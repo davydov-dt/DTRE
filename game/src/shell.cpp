@@ -280,6 +280,8 @@ struct GameShell::State {
     bool close_app = true;        // false: back to the main menu
     bool close_was_paused = false;
     bool close_confirmed = false;
+    // F1: the world stands, the HUD goes, the camera still flies.
+    bool photo_mode = false;
     int resume_frames = 0;
     bool resume_requested = false;
     std::string pause_note;
@@ -348,6 +350,7 @@ struct GameShell::State {
             loading_tip = (loading_tip + 1) % std::size(launch_facts);
         }
         paused = false;
+        photo_mode = false;
         pause_settings = false;
         pause_full_settings = false;
         pause_note.clear();
@@ -366,6 +369,7 @@ struct GameShell::State {
         session.reset();
         session_attached = false;
         paused = false;
+        photo_mode = false;
         pause_settings = false;
         pause_full_settings = false;
         clock_pending = false;
@@ -500,7 +504,7 @@ void GameShell::update(renderer::ModelRenderer& renderer, viewer::ViewerCamera& 
 
     viewer::SceneClock session_clock = clock;
     viewer::SceneInput session_input = input;
-    if (s.paused) {
+    if (s.paused || s.photo_mode) {
         session_clock.time_speed = 0.0f;
         session_clock.elapsed = 0.0f;
         session_input = viewer::SceneInput{};
@@ -932,6 +936,43 @@ bool GameShell::request_close() {
 }
 
 bool GameShell::wants_close() const { return state_->close_confirmed; }
+
+bool GameShell::photo_mode() const { return state_->photo_mode; }
+
+void GameShell::toggle_photo_mode() {
+    auto& s = *state_;
+    if (!s.session || s.building || s.session->networked() || s.loading()) return;
+    s.photo_mode = !s.photo_mode;
+    if (s.photo_mode) {
+        s.paused = false;
+        s.pause_settings = false;
+        s.pause_full_settings = false;
+    }
+}
+
+std::filesystem::path GameShell::screenshot_folder() const {
+    const auto& s = *state_;
+    if (s.request.root.empty()) return {};
+    return s.request.root / "DTRE_SCREENSHOTS";
+}
+
+void GameShell::draw_photo_overlay() const {
+#ifdef OPENRTS_HAS_IMGUI
+    auto& s = *state_;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        s.photo_mode = false;
+        return;
+    }
+    auto* draw = ImGui::GetForegroundDrawList();
+    const auto display = ImGui::GetIO().DisplaySize;
+    const char* text = "ФОТОРЕЖИМ    F1 / Esc — выйти";
+    const auto size = ImGui::CalcTextSize(text);
+    const ImVec2 at{(display.x - size.x) * 0.5f, display.y * 0.045f};
+    draw->AddRectFilled({at.x - 12.0f, at.y - 6.0f}, {at.x + size.x + 12.0f, at.y + size.y + 6.0f},
+                        IM_COL32(10, 12, 16, 150), 5.0f);
+    draw->AddText(at, IM_COL32(235, 238, 242, 235), text);
+#endif
+}
 
 void GameShell::draw_close_overlay() const {
 #ifdef OPENRTS_HAS_IMGUI

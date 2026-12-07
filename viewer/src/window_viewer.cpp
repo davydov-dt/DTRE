@@ -1267,6 +1267,19 @@ private:
             panel.panels_hint_until = -1.0;
             return;
         }
+        if (scene.photo_mode()) {
+            // The picture alone; the game shell has already stopped the
+            // world and hidden its HUD. A small reminder is all that stays.
+            auto* list = ImGui::GetForegroundDrawList();
+            const auto view = ui::game_view();
+            const char* text = tr("PHOTO MODE   F1 / Esc: leave");
+            const auto size = ImGui::CalcTextSize(text);
+            const ImVec2 at = view.offset((view.size.x - size.x) * 0.5f, view.size.y * 0.045f);
+            list->AddRectFilled({at.x - 12.0f, at.y - 6.0f}, {at.x + size.x + 12.0f, at.y + size.y + 6.0f},
+                                IM_COL32(10, 12, 16, 150), 5.0f);
+            list->AddText(at, IM_COL32(235, 238, 242, 235), text);
+            return;
+        }
         {
             // After the loading screen its colour fades away (0.5 s,
             // smoothly) instead of the scene cutting in.
@@ -1281,7 +1294,7 @@ private:
         }
         if (panel.paused && !editor) {
             // As RTS writes it over the picture (the map editor's toolbar says it there).
-            const char* text = tr("PAUSE (Pause or F1)");
+            const char* text = tr("PAUSE (Pause)");
             const auto view = ui::game_view();
             const auto size = ImGui::CalcTextSize(text);
             auto* list = ui::game_foreground();
@@ -1525,7 +1538,7 @@ private:
                 if (ImGui::Button(tr("Save my train (F2)"))) panel.save_request = tr("quick save");
                 disabled_note(tr("Its cab, brakes and devices go to the server and are kept here; when the train is yours again they are offered back."));
             }
-            else ImGui::Checkbox(tr("Pause (Pause or F1)"), &panel.paused);
+            else ImGui::Checkbox(tr("Pause (Pause)"), &panel.paused);
             if (const auto folder = scene.saves_folder(); !folder.empty()) {
                 // Saved games: as RTS, F2 saves at once (the quick save).
                 ImGui::SeparatorText(tr("Saved games"));
@@ -2583,6 +2596,9 @@ struct CameraInput {
     bool toggle_key_down = false;
     bool shading_key_down = false;
     bool pause_key_down = false;
+    bool photo_key_down = false;
+    bool photo_escape_down = false;
+    bool screenshot_key_down = false;
     // Scene keys, for press edges.
     bool follow_key_down = false;
     bool track_key_down = false;
@@ -3606,6 +3622,15 @@ struct FrameCapture {
     if (ppm.empty()) return false;
     std::ofstream out(path, std::ios::binary);
     out.write(ppm.data(), static_cast<std::streamsize>(ppm.size()));
+    return static_cast<bool>(out);
+}
+
+[[nodiscard]] bool write_png_file(const std::string& png, const std::filesystem::path& path) {
+    if (png.empty()) return false;
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    std::ofstream out(path, std::ios::binary);
+    out.write(png.data(), static_cast<std::streamsize>(png.size()));
     return static_cast<bool>(out);
 }
 
@@ -4832,27 +4857,29 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         toggle_shading_from_keyboard(window.get(), input, renderer);
         if (!panel.experimental_supported) renderer.set_shading_path(renderer::ShadingPath::rts_compatible);
         {
-            // Pause: trains, DLLs, the clock and the sound stop; the free camera still flies.
-            // Pause, as RTS; F1 too (openRTS's), for keyboards without Pause
-            // (laptops, testers 2026-11-18): no cab of the installed content
-            // assigns an F key, and RTS's F1 works only with Shift
-            // (0x402C88).
+            // Pause: trains, DLLs, the clock and the sound stop; the free
+            // camera still flies. F1 is the game's photo mode, not a pause:
+            // the pause is Esc (the shell's menu) or the Pause key.
             const bool shift = key_down(window.get(), GLFW_KEY_LEFT_SHIFT)
                                || key_down(window.get(), GLFW_KEY_RIGHT_SHIFT);
-            const bool pause_key = !imgui_has_keyboard()
-                                   && (key_down(window.get(), GLFW_KEY_PAUSE)
-                                       || (key_down(window.get(), GLFW_KEY_F1) && !shift));
+            const bool pause_key = !imgui_has_keyboard() && key_down(window.get(), GLFW_KEY_PAUSE);
             if (pause_key && !input.pause_key_down) panel.paused = !panel.paused;
             input.pause_key_down = pause_key;
+            const bool photo_key = !imgui_has_keyboard() && key_down(window.get(), GLFW_KEY_F1) && !shift;
+            if (photo_key && !input.photo_key_down) scene.toggle_photo_mode();
+            input.photo_key_down = photo_key;
+            const bool photo_escape = key_down(window.get(), GLFW_KEY_ESCAPE);
+            if (scene.photo_mode() && photo_escape && !input.photo_escape_down) scene.toggle_photo_mode();
+            input.photo_escape_down = photo_escape;
             // A network game has none of its own: the engineer's or the
             // dispatcher's clock would stand while the others' run on.
             if (scene.networked()) panel.paused = false;
         }
         // The map editor: the world stands but in a play session (Play).
 #ifdef OPENRTS_HAS_IMGUI
-        const bool world_stands = panel.paused || (editor && !session);
+        const bool world_stands = panel.paused || scene.photo_mode() || (editor && !session);
 #else
-        const bool world_stands = panel.paused;
+        const bool world_stands = panel.paused || scene.photo_mode();
 #endif
         if (sound) {
             sound->set_paused(world_stands || !loading.done);
@@ -5255,6 +5282,17 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                 panel.game_status = error.empty() ? trf("loading: %s", std::string(stem.begin(), stem.end()).c_str()) : error;
                 panel.game_status_until = ImGui::GetTime() + 8.0;
             }
+        }
+        bool screenshot_requested = false;
+        {
+            // Ctrl+S in the game's photo mode: a PNG into the content
+            // root's DTRE_SCREENSHOTS, with no HUD in it.
+            const bool ctrl_now = key_down(window.get(), GLFW_KEY_LEFT_CONTROL)
+                                  || key_down(window.get(), GLFW_KEY_RIGHT_CONTROL);
+            const bool s_now = ctrl_now && key_down(window.get(), GLFW_KEY_S) && !key_down(window.get(), GLFW_KEY_LEFT_ALT)
+                               && !key_down(window.get(), GLFW_KEY_RIGHT_ALT);
+            screenshot_requested = scene.photo_mode() && s_now && !input.screenshot_key_down;
+            input.screenshot_key_down = s_now;
         }
         auto scene_clock = clock.advance(world_stands || scene.paused() || loading.hold_time ? 0.0f : scene_elapsed);
         scene_clock.background = background;
@@ -6027,7 +6065,8 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         shot = {};
         depth_shot = {};
         // A VR frame: the window's shot after the mirror (below), none of an eye.
-        if (capture_now && !vr_frame) shot = begin_capture(device, encoder, capture_texture, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
+        if ((capture_now || screenshot_requested) && !vr_frame)
+            shot = begin_capture(device, encoder, capture_texture, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
 #ifdef OPENRTS_HAS_IMGUI
         // MCP's snapshot once the picture is the tab's as it is now: its
         // camera swapped in, its target at the panel's size (a tab or a
@@ -6124,6 +6163,23 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             }
         }
 #endif
+        if (screenshot_requested && shot.buffer) {
+            auto folder = scene.screenshot_folder();
+            if (folder.empty()) folder = std::filesystem::current_path() / "DTRE_SCREENSHOTS";
+            std::time_t now = std::time(nullptr);
+            std::tm local{};
+#ifdef _WIN32
+            localtime_s(&local, &now);
+#else
+            localtime_r(&now, &local);
+#endif
+            char name[64]{};
+            std::strftime(name, sizeof name, "DTRE-%Y%m%d-%H%M%S.png", &local);
+            const auto path = folder / name;
+            const auto png = ppm_to_png(capture_ppm(context.context, shot, surface.format()));
+            std::cout << (write_png_file(png, path) ? "screenshot: " : "screenshot failed: ") << path.string() << std::endl;
+            shot = {};
+        }
         if (shot.buffer && !capture_last) {
             // A series' frame: kept in memory (no file written between frames).
             const double at = glfwGetTime();

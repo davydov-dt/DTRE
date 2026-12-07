@@ -336,6 +336,14 @@ public:
     // (the game's exit confirmation) and the window must stay open; false
     // closes it at once (the tools).
     virtual bool request_close() { return false; }
+    // The photo mode (F1 in the game): the world stands still, the HUD is
+    // hidden and the free camera still moves. The scene decides whether it
+    // has one (the menu has none).
+    [[nodiscard]] virtual bool photo_mode() const { return false; }
+    virtual void toggle_photo_mode() {}
+    // Where Ctrl+S puts a screenshot: <content root>/DTRE_SCREENSHOTS; empty
+    // when the scene has no content root.
+    [[nodiscard]] virtual std::filesystem::path screenshot_folder() const { return {}; }
     // The scene is done: its window closes (the start menu, updated, starts again).
     [[nodiscard]] virtual bool wants_close() const { return false; }
     // The program's exit code when the scene closed it (exit_codes.hpp).

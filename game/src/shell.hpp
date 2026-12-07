@@ -61,6 +61,9 @@ public:
     [[nodiscard]] int close_code() const override;
     bool request_close() override;
     [[nodiscard]] bool wants_close() const override;
+    [[nodiscard]] bool photo_mode() const override;
+    void toggle_photo_mode() override;
+    [[nodiscard]] std::filesystem::path screenshot_folder() const override;
     [[nodiscard]] bool escape_taken() const override;
     [[nodiscard]] bool takes_scroll() const override;
     void restore_screen_focus() override;
@@ -111,6 +114,7 @@ private:
     void draw_pause_overlay() const;
     void draw_pause_settings_overlay() const;
     void draw_close_overlay() const;
+    void draw_photo_overlay() const;
 
     struct State;
     std::unique_ptr<State> state_;
