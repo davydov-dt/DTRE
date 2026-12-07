@@ -552,6 +552,7 @@ void GameShell::prepare_depth() {
 
 void GameShell::before_main_pass(WGPUCommandEncoder encoder, const viewer::FrameView& frame) {
     if (state_->session) state_->session->before_main_pass(encoder, frame);
+    else state_->menu.before_main_pass(encoder, frame);
 }
 
 void GameShell::draw_after_translucent(WGPURenderPassEncoder pass, const viewer::FrameView& frame) {

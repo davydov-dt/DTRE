@@ -70,6 +70,7 @@ public:
     void update(renderer::ModelRenderer&, viewer::ViewerCamera&, const viewer::SceneClock&, const viewer::SceneInput&) override;
     [[nodiscard]] viewer::SceneEnvironment environment() const override;
     void submit(renderer::ModelRenderer&, const viewer::FrameView&) override;
+    void before_main_pass(WGPUCommandEncoder, const viewer::FrameView&) override;
     void draw_overlay(const viewer::ViewerCamera&) const override;
     // The game's command line for the single player choice and for joining
     // the server (empty: not ready), and what the menu read (for
