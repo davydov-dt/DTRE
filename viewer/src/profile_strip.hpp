@@ -18,7 +18,7 @@
 namespace openrts::viewer {
 
 struct ProfileMark {
-    enum class Kind : std::uint8_t { kilometre, limit, signal, station, siding };
+    enum class Kind : std::uint8_t { kilometre, limit, signal, station, siding, crossing, ktsm, uksps };
     Kind kind{};
     double distance{};      // m from the train's leading end, ahead +
     std::string text;       // the kilometre, the speed, the signal's name, the station's
@@ -35,6 +35,8 @@ struct ProfileView {
     double train_length{};  // m behind the leading end
     double mass_tonnes{};
     std::size_t cars{};
+    // The second press of Ctrl+F4: crossings, КТСМ and УКСПС as well.
+    bool extended = false;
 };
 
 class ProfileStrip {

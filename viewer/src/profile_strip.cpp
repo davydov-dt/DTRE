@@ -251,6 +251,34 @@ void ProfileStrip::draw(const ProfileView& view) {
                                     ImVec2(x, row0 + font * 1.45f), colour);
             station_end = x + w * 0.5f + font * 0.5f;
         }
+        if (view.extended) {
+            // The second Ctrl+F4: crossings and the track-side КТСМ / УКСПС
+            // the route names, on the line and labelled where the span lets.
+            float extended_end = -1e9f;
+            for (const auto& mark : view.marks) {
+                if (mark.kind != ProfileMark::Kind::crossing && mark.kind != ProfileMark::Kind::ktsm &&
+                    mark.kind != ProfileMark::Kind::uksps)
+                    continue;
+                if (mark.distance < left || mark.distance > right) continue;
+                const float x = x_of(mark.distance);
+                const float y = line_y(mark.distance);
+                const ImU32 colour = mark.kind == ProfileMark::Kind::crossing ? IM_COL32(245, 155, 55, 255)
+                                     : mark.kind == ProfileMark::Kind::ktsm   ? IM_COL32(90, 215, 205, 255)
+                                                                             : IM_COL32(135, 170, 255, 255);
+                draw->AddLine(ImVec2(x, top), ImVec2(x, bottom), (colour & 0x00ffffffu) | 0x30000000u, 1.0f);
+                const float r = font * 0.42f;
+                draw->AddQuadFilled(ImVec2(x, y - r), ImVec2(x + r, y), ImVec2(x, y + r), ImVec2(x - r, y), colour);
+                draw->AddQuad(ImVec2(x, y - r), ImVec2(x + r, y), ImVec2(x, y + r), ImVec2(x - r, y), IM_COL32(20, 20, 20, 255),
+                              1.0f);
+                if (span() <= 10000.0 && !mark.text.empty()) {
+                    const float w = ImGui::CalcTextSize(mark.text.c_str()).x;
+                    if (x - w * 0.5f > extended_end + font * 0.5f && x + w * 0.5f < x1) {
+                        draw->AddText(ImVec2(x - w * 0.5f, y - font * 1.55f), colour, mark.text.c_str());
+                        extended_end = x + w * 0.5f;
+                    }
+                }
+            }
+        }
         // The wheel changes the span, a drag shifts it, a double click puts it back.
         if (ImGui::IsWindowHovered()) {
             if (io.MouseWheel > 0.0f && span_index_ > 0) {

@@ -1516,6 +1516,8 @@ private:
     // The profile strip (Ctrl+F4): built again every second, or when its
     // span or shift goes past what was built.
     std::optional<bool> profile_strip_on_;
+    bool profile_strip_extended_ = false; // Ctrl+F4's second press
+    void load_profile_strip_mode();
     std::optional<bool> drive_panel_on_; // F4, remembered
     std::unique_ptr<ProfileStrip> profile_strip_;
     simulation::TrackProfile profile_;

@@ -6572,10 +6572,27 @@ namespace {
 
 } // namespace
 
+void TrainView::load_profile_strip_mode() {
+    if (profile_strip_on_) return;
+    // 0: off, 1: the usual profile, 2: with the crossings and the track-side
+    // КТСМ / УКСПС the route has.
+    const auto mode = std::atoi(remembered("profile_strip").value_or("0").c_str());
+    profile_strip_on_ = mode != 0;
+    profile_strip_extended_ = mode == 2;
+}
+
 void TrainView::toggle_profile_strip() {
-    if (!profile_strip_on_) profile_strip_on_ = remembered("profile_strip").value_or("0") == "1";
-    profile_strip_on_ = !*profile_strip_on_;
-    remember("profile_strip", *profile_strip_on_ ? "1" : "0");
+    load_profile_strip_mode();
+    if (!*profile_strip_on_) {
+        *profile_strip_on_ = true;
+        profile_strip_extended_ = false;
+    } else if (!profile_strip_extended_) {
+        profile_strip_extended_ = true;
+    } else {
+        *profile_strip_on_ = false;
+        profile_strip_extended_ = false;
+    }
+    remember("profile_strip", !*profile_strip_on_ ? "0" : profile_strip_extended_ ? "2" : "1");
     profile_built_at_ = -1e9;
 }
 
@@ -6640,6 +6657,33 @@ void TrainView::draw_profile_strip(const Unit& unit) {
                 if (place.distance > ahead) continue;
                 profile_marks_.push_back({place.siding ? ProfileMark::Kind::siding : ProfileMark::Kind::station, place.distance, place.name, 0});
             }
+            if (profile_strip_extended_ && lead) {
+                // The second Ctrl+F4: what the route puts beside the track.
+                // Crossings are real track items; КТСМ and УКСПС are named
+                // objects on the routes that have them, so a route without
+                // them simply shows no such marks.
+                const auto named = [](const formats::TrackItem& item) {
+                    if (item.kind == formats::TrackItemKind::level_crossing) return true;
+                    if (item.kind != formats::TrackItemKind::other && item.kind != formats::TrackItemKind::hazard) return false;
+                    const std::string text = item.name + " " + item.keyword;
+                    return text.find("КТСМ") != std::string::npos || text.find("УКСПС") != std::string::npos ||
+                           text.find("KTSM") != std::string::npos || text.find("UKSPS") != std::string::npos;
+                };
+                const auto found = simulation::look_ahead(*network_, lead->node(), lead->offset(), lead->forward(), ahead,
+                                                          named, 120);
+                for (const auto& item : found.items) {
+                    if (item.item >= network_->database().items.size()) continue;
+                    const auto& object = network_->database().items[item.item];
+                    if (object.kind == formats::TrackItemKind::level_crossing) {
+                        profile_marks_.push_back({ProfileMark::Kind::crossing, item.distance, "переезд", 0});
+                        continue;
+                    }
+                    const std::string text = object.name + " " + object.keyword;
+                    const bool uksps = text.find("УКСПС") != std::string::npos || text.find("UKSPS") != std::string::npos;
+                    profile_marks_.push_back({uksps ? ProfileMark::Kind::uksps : ProfileMark::Kind::ktsm, item.distance,
+                                              object.name.empty() ? (uksps ? "УКСПС" : "КТСМ") : object.name, 0});
+                }
+            }
         }
     }
     ProfileView view;
@@ -6649,6 +6693,7 @@ void TrainView::draw_profile_strip(const Unit& unit) {
     view.train_length = train.length();
     view.mass_tonnes = train.mass() / 1000.0;
     view.cars = unit.cars.size();
+    view.extended = profile_strip_extended_;
     strip.draw(view);
 #else
     (void)unit;
@@ -6840,7 +6885,7 @@ void TrainView::draw_hud() {
     if (!unit) return;
     const auto& train = *unit->train;
     const auto display = ui::game_view().size;
-    if (!profile_strip_on_) profile_strip_on_ = remembered("profile_strip").value_or("0") == "1";
+    load_profile_strip_mode();
     hud_top_ = *profile_strip_on_ ? ProfileStrip::height() + 4.0f : 0.0f;
     // Default places: 10 px from the side, 60 px from the top.
     const float margin_x = display.x > 0.0f ? 10.0f / display.x : 0.0f;
@@ -7176,7 +7221,7 @@ void TrainView::draw_hud() {
         }
         end_panel(limits_place_);
     }
-    if (!profile_strip_on_) profile_strip_on_ = remembered("profile_strip").value_or("0") == "1";
+    load_profile_strip_mode();
     if (*profile_strip_on_) draw_profile_strip(*unit);
     if (!drive_panel_on_) drive_panel_on_ = remembered("drive_panel").value_or("0") == "1";
     if (*drive_panel_on_) {
