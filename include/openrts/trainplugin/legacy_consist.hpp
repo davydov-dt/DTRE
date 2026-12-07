@@ -83,8 +83,10 @@ struct BrakeCabControls {
     std::vector<float> reducer;
     std::vector<std::int8_t> combined;
     // Its blowdown buttons (NONFIXED, the hint «Продувка …»: the ВЛ10's 15
-    // and 16, the 2ЭС6's, the ЭП1М's): held off their FixedState, each lets
-    // the main reservoir's air out (simulation::air_use_rate).
+    // and 16, the 2ЭС6's, the ЭП1М's; «Резервуар N»: the ВЛ82М's, the
+    // ВЛ80с's; «Водоотвод гл. резервуаров»: the ЧС4т's): held off their
+    // FixedState, each lets the main reservoir's air out
+    // (simulation::air_use_rate).
     std::vector<std::uint32_t> blowdowns;
     // The tables of the locomotive's other cabs (BrakesLibrary::cabs from
     // the second on): the same cab file, their own switches.
@@ -171,6 +173,12 @@ struct KlubCabParameters {
     // ОС switch (SAUT_OSID), its screens (SAUT_DBID, SAUT_DFID).
     std::array<std::int32_t, 6> saut_keys{-1, -1, -1, -1, -1, -1};
     std::int32_t saut_os = -1, saut_db = -1, saut_df = -1;
+    // The КЛУБ block's own САУТ keys, the САУТ block's twins (testers
+    // 2026-12-05: they did nothing): KLUB_BSKID К20, KLUB_BSPID подтяг,
+    // KLUB_BSOID отпр (by SautKey: k20, pod, otp), and KLUB_BSCID ОС, held
+    // as SAUT_OSID.
+    std::array<std::int32_t, 6> klub_saut_keys{-1, -1, -1, -1, -1, -1};
+    std::int32_t klub_saut_os = -1;
     [[nodiscard]] const simulation::KlubPress* key(std::int32_t id) const noexcept;
 };
 
@@ -265,6 +273,9 @@ struct LegacyWorld {
     // The game has the keyboard (its window focused, no text typed): the
     // DLLs' GetAsyncKeyState sees the keys; otherwise none is down.
     bool keyboard = true;
+    // The Windows virtual-key codes the gamepad holds (the viewer's
+    // gamepad.hpp): the DLLs' GetAsyncKeyState sees them down too.
+    std::vector<std::uint8_t> pad_keys;
     // The player sits at the desk at the rear end of a cab with a desk at
     // each end (one shape, two desks: the ЧС4т): the train is driven from
     // that end (RTS train +4 bit 0x40, RTS_TRAINDIR) as from a turned cab.
@@ -491,6 +502,8 @@ private:
     KlubCar* klub_car(std::size_t at);
     void klub_save(std::uint32_t key, std::vector<std::uint8_t>& bytes) const;
     void klub_restore(std::size_t at, std::vector<std::uint8_t>& bytes);
+    void recorder_save(std::uint32_t key, std::vector<std::uint8_t>& bytes) const;
+    void recorder_restore(std::size_t at, std::vector<std::uint8_t>& bytes);
     // By the car's key; nullptr: no КЛУБ of Brakes.dll that openRTS's can take.
     std::unordered_map<std::uint32_t, std::unique_ptr<KlubCar>> klub_;
     // openRTS's speed recorder and ALSN vigilance in place of Brakes.dll's

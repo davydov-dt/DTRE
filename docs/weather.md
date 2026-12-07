@@ -349,6 +349,13 @@ sprites) draws its own (`renderer::WeatherParticleRenderer`):
   The air in the beams has a soft edge and a faint halo past it (the snow
   scattering the light again; from the cab the cone's side had stood as a
   hard line), and round a lamp shining every way a ball of lit air.
+  Since 2026-12-05 a train's short beam (reach under 30 m) that the
+  content puts more than a metre off the car (`ModelExtraLight::in_air`
+  false) lights only surfaces, as in RTS: it is a buffer light's pool, not
+  a lamp (the VL80s' "луч БФ", 10 m, at 4.9 m high and 6 m ahead of its
+  cab, stood as two cones above the headlight; testers). Across TRAINSET
+  such lights reach 10–15 m; the headlights' beams put ahead reach
+  90–300 m and stay in the air.
 - Both lit by the scene's light, fading in near the eye and out at the
   box's edge, hidden by the cab's walls and a tunnel's roof (depth-tested);
   none fall inside the cab the eye is in. They stay in the world when the

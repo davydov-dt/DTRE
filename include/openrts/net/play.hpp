@@ -141,6 +141,14 @@ constexpr std::uint16_t openrts_feature_owners = 32;
 // `from`) and sends openrts_console_free_routes; a console offers them only
 // then (an older server would take the ask as broken and say nothing).
 constexpr std::uint16_t openrts_feature_free_routes = 64;
+// The chat and the voice (net/voice.hpp, 2026-12-06): a player with them
+// takes and sends openrts_chat and openrts_voice; the server's answer has
+// the voice only while it relays it (ServerOptions::voice).
+constexpr std::uint16_t openrts_feature_chat = 128;
+constexpr std::uint16_t openrts_feature_voice = 256;
+// The server's answer only: the voice is recorded (ServerOptions::voice_records);
+// the chat window says so.
+constexpr std::uint16_t openrts_feature_voice_recorded = 512;
 
 // 0x45E4 openrts_handover_ask: server -> a train's owner: hand its cars
 // over. u32 train (his, whose cars go), u32 into (the train they go into, or
@@ -653,6 +661,19 @@ struct ConsoleFreeRoute {
 };
 [[nodiscard]] Bytes encode_console_free_routes(const std::vector<ConsoleFreeRoute>& routes);
 [[nodiscard]] std::optional<std::vector<ConsoleFreeRoute>> decode_console_free_routes(ByteView body);
+// 0x45E0 openrts_console_segment_waits, server -> consoles with each
+// console_state (2026-12-05): why the queue's segments wait, those that do.
+// u32 count, then per segment u32 its id, u8 kind (1 its turn has not come,
+// 2 the segment before holds it, 3 something is in its way), text_u32 why
+// (the server's words, the seconds left in them). An empty list: none
+// waits. Consoles before it leave the package.
+struct ConsoleSegmentWait {
+    std::uint32_t segment{};
+    std::uint8_t kind{};
+    std::u16string why;
+};
+[[nodiscard]] Bytes encode_console_segment_waits(const std::vector<ConsoleSegmentWait>& waits);
+[[nodiscard]] std::optional<std::vector<ConsoleSegmentWait>> decode_console_segment_waits(ByteView body);
 
 // 0x462D player_pos as the server relays it in play: the sender's id in
 // front, the 40 bytes after its first field, its name after (rts_server.exe
@@ -709,7 +730,8 @@ constexpr std::uint16_t openrts_feature_car_view = 4;
 // (2026-11-30: the menu's hello said none, and an owner coming back was
 // not known for one till he had the world).
 constexpr std::uint16_t openrts_player_features =
-    openrts_features | openrts_feature_car_view | openrts_feature_handover | openrts_feature_owners;
+    openrts_features | openrts_feature_car_view | openrts_feature_handover | openrts_feature_owners | openrts_feature_chat |
+    openrts_feature_voice;
 // openrts_car_view (0x45E8, openRTS's own, 2026-11-29): a car of a train as
 // its owner shows it, as a whole: u32 train, u32 car, u8 flags (1: the
 // periodic whole, every 5 s), u16 lights then a bit each (the car's Lights

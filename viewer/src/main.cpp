@@ -56,7 +56,8 @@
 namespace {
 
 void print_banner() {
-    std::cout << "openRTS viewer skeleton\n"
+    // The version first: a player's log says which build wrote it.
+    std::cout << "openRTS " << openrts::core::version_text() << '\n'
               << "assets: " << openrts::assets::module_name() << '\n'
               << "renderer backend: " << openrts::renderer::backend_name() << '\n';
 }
@@ -228,6 +229,13 @@ std::optional<openrts::net::Bytes> wait_for_world(openrts::net::RtsConnection& c
                 report_status("closed");
                 return std::nullopt;
             }
+            // The chat's lines while waiting (its history, the dispatcher's
+            // word) go on to the game's chat; the voice waits for the world.
+            if (package.id == net::id(net::Package::openrts_chat)) {
+                if (early.size() < 200) early.push_back(std::move(package));
+                continue;
+            }
+            if (package.id == net::id(net::Package::openrts_voice)) continue;
             // An openRTS server lets an openRTS player in without a train;
             // only when asked (--mp-no-train): as RTS, the player waits for
             // the dispatcher's train (testers 2026-11-21).
@@ -523,6 +531,8 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             options.capture_cab = true;
         } else if (flags[i] == "--capture-car" && has_value) {
             options.capture_car = static_cast<std::size_t>(std::atoi(std::string(flags[++i]).c_str()));
+        } else if (flags[i] == "--capture-turn" && has_value) {
+            options.capture_turn = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
         } else if (flags[i] == "--capture-camera" && i + 6 < flags.size()) {
             std::array<float, 6> c{};
             for (auto& v : c) v = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
@@ -824,6 +834,16 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     std::cout << trf("content: %s -> %s (%zu sources, %zu files)", target->root.string().c_str(), target->path.str().c_str(), stats.sources,
                      stats.files)
               << '\n';
+    // MVer = 1 in RTS's registry key (core/installation.hpp), where the
+    // rights let it be set.
+    if (openrts::core::registry_mver() == false) {
+        if (openrts::core::set_registry_mver()) {
+            std::cout << tr("RTS's registry: MVer set to 1 (without it traction motors trip on some trains)") << '\n';
+        } else {
+            std::cout << tr("RTS's registry: MVer is not 1 and cannot be set without an administrator's rights: traction motors may trip on some trains. The launcher's Settings set it (Windows asks for the rights).")
+                      << '\n';
+        }
+    }
     for (const auto& source : vfs->sources()) {
         // The layer's name as the log's language has it.
         const char* layer = openrts::core::to_string(source.layer);

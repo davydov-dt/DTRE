@@ -95,8 +95,22 @@ CabSwitch read_switch(const TextNode& node) {
     s.name = text(node.child("name"));
     s.hint = text(node.child("hint"));
     if (const auto* hints = node.child("statehints")) {
-        // StateHints ( n "a" "b" ... ): the count first.
-        for (std::size_t i = 1; i < hints->values.size(); ++i) s.state_hints.push_back(hints->values[i]);
+        // StateHints ( n "a" "b" ... ): the count first. A hint in brackets
+        // but not in quotes ("[Торможение ЭПТ]" in the ВЛ60's cabs) comes
+        // as words: they are joined back up to the bracket's end (testers
+        // 2026-12-07: the ВЛ60's 394 read its Va as V, its V as no
+        // position, its VI as V). Left open at the end, the words stay.
+        std::vector<std::string> joined;
+        bool open = false;
+        for (std::size_t i = 1; i < hints->values.size(); ++i) {
+            const auto& word = hints->values[i];
+            if (open) joined.back() += ' ' + word;
+            else joined.push_back(word);
+            if (!open && !word.empty() && word.front() == '[') open = word.find(']') == std::string::npos;
+            else if (open && word.find(']') != std::string::npos) open = false;
+        }
+        if (open) joined.assign(hints->values.begin() + 1, hints->values.end());
+        s.state_hints = std::move(joined);
     }
     s.position = vec3(node.child("position"));
     s.radius = number(node.child("radius"), 0);

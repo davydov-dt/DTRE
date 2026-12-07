@@ -346,9 +346,11 @@ scenarios run with Brakes.dll and with openRTS side by side
    ALSN off on the move, the РБ and the РБС, the clock), with its own run
    (`..._own`). Not openRTS's yet: the КПД-3 (`SL_KPDSPD1`: ВЛ60к, ВЛ60пк,
    2ВЛ60к, ВЛ80С), the УКБМ (`SL_SETUP` 8: 2ТЭ10У, 2ТЭ10В, 3ТЭ10У, 2М62У),
-   the МУ blocks (`SL_SETUP` `0x10`: no content of the installation); the
-   recorder's state in a saved game (it starts afresh); openRTS's tape
-   (docs/tape.md) from it. The ALSN's state each step starts from
+   the МУ blocks (`SL_SETUP` `0x10`: no content of the installation);
+   openRTS's tape (docs/tape.md) from it. Its state goes with the DLL's
+   state, before its КЛУБ's (a saved game, cars handed over in a network
+   game; 2026-12-07: until then it started afresh, and a ВЛ10 given back at
+   a network cut vented its pipe by the ЭПК at once). The ALSN's state each step starts from
    `Engine::ALSNOn` as the train's DLL left it (2026-11-30): Brakes.dll reads
    the shared field. The ТУ2's tu2.dll keeps it 1 and its recorder
    (`SL_SETUP` `0x20`, no ЭПК key) leaves it so: the "ALSN off on the move"
@@ -626,6 +628,11 @@ Their recordings (the approach to a signal, К282) are not posted yet.
 | The +3 km/h depends on the depot; without it the speed blinks from 97, sounds from 98, whistles over 100 | the same with round limits (the routes' +3 taken off by the game's option) |
 | The ALSN's frequency: no codes off the section's | "50ГЦ" / "25ГЦ" shown by the line's current (DC / AC); no frequency logic |
 | The shunting mode: the signal ahead keeps giving КЖ (the testers' wish) | the shunting mode (МП on Б) shows Б at 60, whatever the codes |
+| The shunting mode gives 60 whatever the track's limits, with a track entered too | САУТ went on braking to the ЭК's limits (the switches ahead); openRTS's since 2026-12-05: 60 for САУТ too, no target shown |
+| Switched on before a prohibiting train signal: КЖ; before a shunting signal: Б. КЖ to a train come in the train order to a train signal (route, exit) at stop, kept when that signal opens on shunting | КЖ at once, whatever stands ahead. openRTS's since 2026-12-05: with a shunting signal (its shunting head alone) nearer than the train signal a КЖ is Б unless the train came in the train order (`KlubState::train_order`: З or Ж in the train mode since the КЛУБ was switched on; off with the power and in the shunting mode). Switched off, the КЛУБ forgets the codes taken (Brakes.dll's showed К after a КЖ) |
+| The МП key on З or Ж: the shunting mode, no Б needed first | on Б only. openRTS's since 2026-12-05: on Б, Ж and З, standing |
+| The КЛУБ block's подтяг, отпр, ОС and К20 keys work as the САУТ block's | `KLUB_BSPID`, `KLUB_BSOID`, `KLUB_BSKID` as САУТ's подтяг, отпр, К20; its ОС did nothing. openRTS's since 2026-12-05: all four (`KLUB_BSCID` the ОС) |
+| The acceleration with its sign, + speeding up the way the cab faces | openRTS's showed it towards the train's front: after a cab change speeding up read "-" (fixed 2026-12-05) |
 | К on the cab signal only once the train passes the signal (even on a white shunting aspect), or on the КЛУБ at a change of the codes' frequency | К as soon as the signal that gave КЖ opens without codes (a shunting aspect), before the train passes it. openRTS's since 2026-12-02 (`KlubState::kzh_distance`): that signal keeps giving КЖ until the train is past it (`klub_kzh_until_passed()`, off in the shadow against Brakes.dll); no frequency logic |
 | К282 | not in Brakes.dll |
 | К799: on white only once the speed on white is entered and confirmed | on white at once, at the speed before, while the speed is entered |
@@ -634,6 +641,11 @@ openRTS's КЛУБ does К799 the real КЛУБ-У's way (2026-11-19, the
 developer's choice; `KlubState::white_799_entry`); К809 and К800 as
 Brakes.dll's. The shadow sets only the entry against Brakes.dll's from К799
 until its screen redraws after the speed is entered.
+
+The testers' rules of 2026-12-05 (no КЖ before a shunting signal, the МП on З and
+Ж, the shunting mode's 60 for САУТ) are openRTS's under one switch,
+`klub_real_rules()`; the shadow against Brakes.dll's golden runs turns it
+off.
 
 So the real КЛУБ-У's map (a target by the track number) and the ALSN's
 frequency are openRTS's to add later as settings (the developer's choice,

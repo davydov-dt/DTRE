@@ -22,6 +22,7 @@
 #ifdef OPENRTS_HAS_IMGUI
 #include <imgui.h>
 #include <openrts/ui/game_view.hpp>
+#include <openrts/ui/layout.hpp>
 #endif
 
 #include "key_layout.hpp"
@@ -614,10 +615,12 @@ void LegacyCab::draw_window(const std::function<void()>& extra) {
     const auto player = driver_->consist().player();
     ImGui::SetNextWindowSize(ImVec2(560.0f, 620.0f), ImGuiCond_FirstUseEver);
     ui::keep_in_game_view("###legacy_cab"); // in the map editor: inside the game's picture
-    if (!ImGui::Begin(tr("Cab (locomotive DLL)###legacy_cab"))) {
+    // Its text wraps at its shown edge; what cannot scrolls sideways.
+    if (!ImGui::Begin(tr("Cab (locomotive DLL)###legacy_cab"), nullptr, ImGuiWindowFlags_HorizontalScrollbar)) {
         ImGui::End();
         return;
     }
+    ImGui::PushTextWrapPos(ui::wrap_pos_here());
     const auto* out = driver_->consist().output(player);
     if (!driver_->consist().alive()) {
         ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "%s %s", tr("The DLL host stopped:"), driver_->consist().error().c_str());
@@ -713,6 +716,7 @@ void LegacyCab::draw_window(const std::function<void()>& extra) {
     if (ImGui::CollapsingHeader(tr("DLL messages"), ImGuiTreeNodeFlags_DefaultOpen)) {
         for (const auto& line : log_) ImGui::TextWrapped("%s", line.c_str());
     }
+    ImGui::PopTextWrapPos();
     ImGui::End();
 #endif
 }

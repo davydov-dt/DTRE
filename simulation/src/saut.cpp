@@ -345,7 +345,17 @@ void step(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOutput&
         // The target.
         float shown_distance = s.saut_from_50;
         double gone = 0.0;
-        if (aspect > 1) {
+        if (!(s.flags & f::train_mode) && klub_real_rules()) {
+            // The КЛУБ's shunting mode (МП): 60, whatever the track's limits
+            // and the codes, as the КЛУБ gives (openRTS; testers 2026-12-05:
+            // with a track entered the ЭК's 43 at the switches had been
+            // braked to, Brakes.dll's САУТ aims at its limits there too).
+            s.saut_target = 60.0f;
+            s.saut_flags &= ~modes;
+            s.saut_mode_start = 0.0f;
+            s.saut_mode_distance = 0.0f;
+            shown_distance = 0.0f;
+        } else if (aspect > 1) {
             if (s.limit <= s.target_speed || static_cast<double>(whole(s.limit - s.target_speed)) * 12.49999999999999974 <= s.target_distance)
                 s.saut_target = s.limit;
             else

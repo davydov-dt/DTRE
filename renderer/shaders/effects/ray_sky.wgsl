@@ -5,12 +5,18 @@
 // (effects.rays.y rays a pixel, 25 of them a block: the blur's box,
 // effects/ray_sky_blur, takes them all, as the sun's points in
 // effects/ray_shadow), turned and moved within its band by the frame
-// (effects.rays.w, effects.sky_history.z) and by the pixel (interleaved
-// gradient noise, Jimenez 2014): the frames averaged (effects/ray_sky_keep)
-// take them all ways, and what one frame's rays miss is noise from pixel to
-// pixel the denoiser (effects/ray_sky_denoise) takes away. Turned alike over
-// the frame, they missed alike: a small bright thing's light thrown back in
-// spokes, a thin thing's shade in stripes.
+// (effects.rays.w, effects.sky_history.z) and by the pixel (a hash, white
+// noise): the frames averaged (effects/ray_sky_keep) take them all ways, and
+// what one frame's rays miss is noise from pixel to pixel the denoiser
+// (effects/ray_sky_denoise) takes away. Turned alike over the frame, they
+// missed alike: a small bright thing's light thrown back in spokes, a thin
+// thing's shade in stripes. Turned by interleaved gradient noise (Jimenez
+// 2014) until 2026-12-06: its pattern, through the blur's box, made
+// diagonal stripes that ran over a surface frame by frame, and a surface
+// just come into view (a fast turn) showed them till the frames had
+// averaged them out (testers 2026-12-06: the light "in waves" for a third
+// of a second); white noise has no pattern to run, the denoiser takes it
+// away at once, and the frames averaged come out the same.
 //
 // The sky: of the rays going up, the light they let by within effects.rays.z
 // metres (light_through: glass lets it by, its colour's brightness) is the
@@ -59,10 +65,17 @@ fn basis_of(n: vec3<f32>) -> mat3x3<f32> {
     return mat3x3<f32>(vec3<f32>(1.0 + s * n.x * n.x * a, s * b, -s * n.x), vec3<f32>(b, s + n.y * n.y * a, -n.y), n);
 }
 
-// Interleaved gradient noise (Jimenez 2014): 0..1 at a pixel, its 3 x 3
-// neighbours spread over the range.
-fn gradient_noise(p: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+// The PCG hash (Jarzynski and Olano 2020, "Hash Functions for GPU
+// Rendering").
+fn pcg_hash(v: u32) -> u32 {
+    let state = v * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+// White noise 0..1 at pixel `p` (`salt`: another one there).
+fn white_noise(p: vec2<i32>, salt: u32) -> f32 {
+    return f32(pcg_hash(pcg_hash(pcg_hash(u32(p.x)) + u32(p.y)) + salt) >> 8u) / 16777216.0;
 }
 
 // The last frame's light at `point` (as it was then) where it saw it
@@ -148,8 +161,8 @@ fn ray_sky(@builtin(global_invocation_id) id: vec3<u32>) {
     let count = max(u32(effects.rays.y), 1u);
     let total = f32(25u * count);
     // This pixel's own turn and place within its bands, beside the frame's.
-    let own_turn = gradient_noise(vec2<f32>(p));
-    let own_place = gradient_noise(vec2<f32>(p) + vec2<f32>(37.0, 17.0));
+    let own_turn = white_noise(p, 0u);
+    let own_place = white_noise(p, 1u);
     var seen = 0.0;
     var up = 0.0;
     var up_light = vec3<f32>(0.0);

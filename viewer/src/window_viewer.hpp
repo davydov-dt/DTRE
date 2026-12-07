@@ -170,6 +170,10 @@ struct WindowOptions {
     // with the reports); for what changes from frame to frame.
     std::uint32_t capture_series = 0;
     std::optional<std::array<float, 6>> capture_camera;
+    // --capture-turn <degrees>: the view that far round for the 0.4 s
+    // before capture_at, then back at once (a check: what a fast turn
+    // leaves on the screen, the light by rays' frames).
+    float capture_turn = 0.0f;
     std::size_t capture_car = 0;
     // Cab switches set before the capture (--capture-switch <id> <state>,
     // repeatable): from half of capture_at on, half a second apart and in

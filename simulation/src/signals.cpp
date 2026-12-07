@@ -1187,6 +1187,14 @@ std::vector<SignalPass> SignalSystem::take_passes() {
     return std::exchange(impl_->passes, {});
 }
 
+bool SignalSystem::take_new(const std::span<const Train* const> trains) {
+    const bool unknown = std::any_of(trains.begin(), trains.end(), [&](const Train* train) {
+        return train && train->placed() && !impl_->trains.contains(train->id());
+    });
+    if (unknown) update(trains, 0.0);
+    return unknown;
+}
+
 // ---- the RTS server's way (rts_server.exe, UnitMode) ------------------------------
 
 namespace {
@@ -1563,17 +1571,36 @@ void SignalSystem::hold_aspect(const std::uint32_t unit, const formats::SignalAs
     d.aspect[unit] = wanted;
     d.pinned[unit] = pinned ? 1 : 0;
     d.changed[unit] = 1;
-    // The first head of the unit's lowest function whose type has it.
-    std::optional<std::uint32_t> chosen;
+    // The head of the unit's lowest function whose type has it, on the way
+    // the junctions are set: a signal of several heads (one per way out, by
+    // their links) lights the one for the way taken, as its heads' scripts
+    // take it (route_set); a head with no links counts as set, of several
+    // set the one with most links met. None set: the first that has it.
+    // Until 2026-12-06 the first that had it, whatever its way: on
+    // Pavlovsk's station signals a shunting order's white went to a head of
+    // another way, dark or red (testers).
+    const Walker walker{*impl_->network, heads_, impl_->node_heads, impl_->occupancy};
+    std::optional<std::uint32_t> chosen, first;
+    int chosen_links = -1;
     for (const auto h : d.heads[unit]) {
-        auto& head = heads_[h];
+        const auto& head = heads_[h];
         if (!head.type || static_cast<int>(head.type->function) != d.lowest[unit] || !type_has(*head.type, wanted)) continue;
+        if (!first) first = h;
+        const int set = walker.route_set(head, 0);
+        if (set <= 0) continue;
+        const int links = head.links.empty() ? 0 : set;
+        if (links > chosen_links) {
+            chosen = h;
+            chosen_links = links;
+        }
+    }
+    if (!chosen) chosen = first;
+    if (chosen) {
+        auto& head = heads_[*chosen];
         const auto [draw, speed] = aspect_entry(*head.type, wanted);
         head.state = static_cast<float>(wanted);
         head.draw_state = static_cast<float>(draw);
         head.speed = speed;
-        chosen = h;
-        break;
     }
     for (const auto h : d.heads[unit]) {
         auto& head = heads_[h];

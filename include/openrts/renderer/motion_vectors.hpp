@@ -4,6 +4,9 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
+
+#include <openrts/renderer/moving_cars.hpp>
 
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
@@ -25,13 +28,17 @@ struct MotionFrame {
     // turn included (2026-11-28: by the train's shift alone, the cab,
     // swaying with the camera, smeared under the TAA and DLSS).
     std::optional<glm::mat4> riding;
+    // The trains' cars near the eye (MovingCars): a train's point in a car's
+    // box moves as that car did; one in none as above.
+    std::span<const MovingBox> cars;
     std::uint32_t width = 0, height = 0;
 };
 
 // The screen's motion of every pixel since the last frame (openRTS; for the
 // temporal AA and the upscalers): from the camera's depth pre-pass through
 // the last frame's view without the jitter, the trains' pixels
-// (SceneEffects::moving_depth) moved by the player's train's move. One
+// (SceneEffects::moving_depth) moved by their car's move (MotionFrame::cars),
+// else by the player's train's. One
 // rgba16f texel a pixel: xy the motion to where it was, in texture
 // coordinates (0..1 across); z 1 a train's; w 1 where there is a last frame
 // (0 after a cut or a jump of the camera).

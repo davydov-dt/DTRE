@@ -473,6 +473,13 @@ openRTS (x64)                                    openrts-dllhost32.exe (x86, sta
 - **Paths**: DLLs are loaded from their real files (`Vfs::real_path`, so
   packs are extracted to the cache); the RTS program folder is the DLL
   directory (for `bass.dll` and `CC3260MT.DLL`).
+- **MVer** (2026-12-06): `MVer` = 1 (a DWORD) in RTS's registry key,
+  beside `Path` and `EXEPath` (`HKLM\SOFTWARE\WOW6432Node\Microsoft\Microsoft
+  Games\Train Simulator\1.0`): without it traction motors trip on some
+  trains. The game sets it at its start (`core::set_registry_mver`); the key
+  is the machine's, so without an administrator's rights the log says so
+  and the launcher's Settings have a button that sets it with the rights
+  Windows asks for.
 - **Tools**: `openrts-dllhost32 --probe <folder>` (versions and layouts of
   every DLL, calls only `DLLVersion` and `InitRTSLibrary`);
   `openrts-train-check <root> --dll <folder> <eng>... | consist <name>

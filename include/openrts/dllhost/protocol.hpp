@@ -23,7 +23,7 @@
 namespace openrts::dllhost {
 
 inline constexpr std::uint32_t protocol_magic = 0x484C444Fu; // "ODLH"
-inline constexpr std::uint32_t protocol_version = 20;
+inline constexpr std::uint32_t protocol_version = 21;
 inline constexpr std::uint32_t shared_size = 8u << 20;
 inline constexpr std::uint32_t payload_offset = 4096;
 inline constexpr std::uint32_t payload_capacity = shared_size - payload_offset;
@@ -571,6 +571,9 @@ struct StepRequest {
     // The game has the keyboard (LegacyWorld::keyboard): otherwise the
     // DLLs' GetAsyncKeyState answers no key down (host_keys.cpp).
     std::uint8_t keyboard = 1;
+    // The Windows virtual-key codes the game's gamepad holds: the DLLs'
+    // GetAsyncKeyState and GetKeyState answer them down (host_keys.cpp).
+    std::vector<std::uint8_t> pad_keys;
     // The player's cab's InteriorWindows as they stand (1 open), of car
     // `cab_windows_car` (Cabin::Windows' State: the ВЛ82М's DLL opens an
     // armrest only by an open window).
@@ -900,7 +903,7 @@ inline void write(Writer& w, const StepRequest& s) {
     write_list(w, s.items); write_pod_list(w, s.track_items); w.put(s.items_range);
     w.put(s.tape_car); w.put(s.want_aux_vars);
     write_pod_list(w, s.aux_parameters); write_pod_list(w, s.aux_writes);
-    w.put(s.keyboard);
+    w.put(s.keyboard); write_pod_list(w, s.pad_keys);
     w.put(s.cab_windows_car); write_pod_list(w, s.cab_windows);
 }
 inline void read(Reader& r, StepRequest& s) {
@@ -915,7 +918,7 @@ inline void read(Reader& r, StepRequest& s) {
     s.tape_car = r.get<std::int32_t>();
     s.want_aux_vars = r.get<std::uint8_t>();
     read_pod_list(r, s.aux_parameters, 4096); read_pod_list(r, s.aux_writes, 4096);
-    s.keyboard = r.get<std::uint8_t>();
+    s.keyboard = r.get<std::uint8_t>(); read_pod_list(r, s.pad_keys, 64);
     s.cab_windows_car = r.get<std::uint32_t>(); read_pod_list(r, s.cab_windows, 256);
 }
 

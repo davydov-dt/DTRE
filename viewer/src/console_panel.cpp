@@ -1,11 +1,15 @@
 #include "console_panel.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 
 #include <openrts/formats/rolling_stock.hpp>
 #include <openrts/ui/game_view.hpp>
+#include <openrts/ui/layout.hpp>
+
+#include "viewer_state.hpp"
 
 namespace openrts::viewer {
 
@@ -131,6 +135,29 @@ std::string consist_name(const std::string& path) {
     if (const auto slash = name.find_last_of("/\\"); slash != std::string::npos) name = name.substr(slash + 1);
     if (name.size() > 4 && core::fold_case(name.substr(name.size() - 4)) == ".con") name.resize(name.size() - 4);
     return name;
+}
+
+// Why a queued segment waits, under it as a line of its own (a label, not
+// a tooltip; 2026-12-05: segments waited without a word, junctions held by
+// routes given up, and the dispatchers took it for the signalling broken):
+// something in its way in orange, its turn not come yet in grey.
+void segment_wait_line(const NetSession& net, const net::ConsoleSegment& g) {
+    if (g.state != 0 && g.state != 2) return;
+    const auto* wait = net.segment_wait(g.id);
+    if (!wait || wait->why.empty()) return;
+    const auto why = net::to_utf8(wait->why);
+    ImGui::PushStyleColor(ImGuiCol_Text, wait->kind == 3 ? ImVec4(1.0f, 0.55f, 0.0f, 1.0f) : ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+    ui::wrapped_text(trf("waits: %s", why.c_str()).c_str());
+    ImGui::PopStyleColor();
+}
+
+// Something is in the way of one of the train's segments.
+bool segment_blocked(const NetSession& net, const net::ConsoleState& state, const std::uint32_t train) {
+    for (const auto& g : state.segments) {
+        if (g.train != train || (g.state != 0 && g.state != 2)) continue;
+        if (const auto* wait = net.segment_wait(g.id); wait && wait->kind == 3) return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -323,7 +350,7 @@ void ConsolePanel::placements(NetSession& net, TrainView& trains) {
     static constexpr const char* kinds[] = {"STATIC", "PLAYER", "TRAFFIC", "LOOSE"};
     const char* states[] = {tr("Cold"), tr("Switched on"), tr("Running")};
     if (ImGui::BeginTable("##placement_trains", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY,
-                          ImVec2(0.0f, 160.0f))) {
+                          ImVec2(ui::visible_width(), 160.0f))) {
         ImGui::TableSetupColumn("");
         ImGui::TableSetupColumn(tr("No."));
         ImGui::TableSetupColumn(tr("Name"));
@@ -393,10 +420,14 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
     // Room for the dispatching tab's two columns at the first opening.
     ImGui::SetNextWindowSize(ImVec2(900.0f, 620.0f), ImGuiCond_FirstUseEver);
     ui::keep_in_game_view("###console_panel"); // in the map editor: inside the game's picture
-    if (!ImGui::Begin(tr("Dispatcher's console###console_panel"))) {
+    // Its text wraps at its shown edge; what cannot (a row of buttons, a
+    // table) scrolls sideways (2026-12-06, the organizer: the console's text
+    // ran past its edges).
+    if (!ImGui::Begin(tr("Dispatcher's console###console_panel"), nullptr, ImGuiWindowFlags_HorizontalScrollbar)) {
         ImGui::End();
         return;
     }
+    ImGui::PushTextWrapPos(ui::wrap_pos_here());
     const auto& state = net.console_state();
     // A train picked on the map is picked here too.
     if (map && map->selected() != map_selected_) {
@@ -457,7 +488,8 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
         }();
         if (ImGui::BeginTabItem(tr("Trains and placement"), nullptr, placement_first ? ImGuiTabItemFlags_SetSelected : 0)) {
             if (state) {
-                if (ImGui::BeginTable("##trains", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY, ImVec2(0.0f, 160.0f))) {
+                if (ImGui::BeginTable("##trains", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY,
+                                      ImVec2(ui::visible_width(), 160.0f))) {
                     ImGui::TableSetupColumn(tr("No."));
                     ImGui::TableSetupColumn(tr("Kind"));
                     ImGui::TableSetupColumn(tr("Driver"));
@@ -681,7 +713,7 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
         if (ImGui::BeginTabItem(tr("Server"))) {
             // The players.
             if (ImGui::CollapsingHeader(tr("Players"), ImGuiTreeNodeFlags_DefaultOpen) && state) {
-                if (ImGui::BeginTable("##users", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
+                if (ImGui::BeginTable("##users", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders, ImVec2(ui::visible_width(), 0.0f))) {
                     ImGui::TableSetupColumn(tr("Nick"));
                     ImGui::TableSetupColumn(tr("Status"));
                     ImGui::TableSetupColumn(tr("Trains"));
@@ -731,8 +763,10 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
             // What the server answered, and any command.
             if (ImGui::CollapsingHeader(tr("Log and commands"), ImGuiTreeNodeFlags_DefaultOpen)) {
                 const auto& log = net.console_log();
-                if (ImGui::BeginChild("##log", ImVec2(0.0f, 140.0f), ImGuiChildFlags_Borders)) {
+                if (ImGui::BeginChild("##log", ImVec2(ui::visible_width(), 140.0f), ImGuiChildFlags_Borders)) {
+                    ImGui::PushTextWrapPos(ui::wrap_pos_here());
                     for (const auto& line : log) ImGui::TextUnformatted(line.c_str());
+                    ImGui::PopTextWrapPos();
                     if (log.size() != log_seen_) {
                         ImGui::SetScrollHereY(1.0f);
                         log_seen_ = log.size();
@@ -751,6 +785,7 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
         }
         ImGui::EndTabBar();
     }
+    ImGui::PopTextWrapPos();
     ImGui::End();
 }
 
@@ -817,18 +852,31 @@ void ConsolePanel::dispatching(NetSession& net, TrainView& trains, TrackControl*
         return {};
     };
     const ImVec4 moving{0.45f, 0.95f, 0.45f, 1.0f}, waiting_colour{1.0f, 0.55f, 0.0f, 1.0f}, routed{0.45f, 0.7f, 1.0f, 1.0f};
-    if (ImGui::BeginTable("##dispatching", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+    if (ImGui::BeginTable("##dispatching", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV, ImVec2(ui::visible_width(), 0.0f))) {
         ImGui::TableSetupColumn("##list", ImGuiTableColumnFlags_WidthFixed, 230.0f);
         ImGui::TableSetupColumn("##route", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
+        // Its order (testers 2026-12-05: a button to sort by the train's
+        // number), remembered.
+        if (!sort_by_number_) sort_by_number_ = remembered("console_sort_by_number").value_or("0") == "1";
+        if (ui::wrapped_checkbox(tr("Sort by the train's number"), &*sort_by_number_))
+            remember("console_sort_by_number", *sort_by_number_ ? "1" : "0");
+        std::vector<const net::ConsoleTrain*> listed;
+        listed.reserve(state->trains.size());
+        for (const auto& t : state->trains) listed.push_back(&t);
+        if (*sort_by_number_)
+            std::stable_sort(listed.begin(), listed.end(), [](const auto* a, const auto* b) { return a->number < b->number; });
         // The list, and under it what its colours say (two lines).
         const float legend = 2.0f * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
-        if (ImGui::BeginChild("##train_list", ImVec2(0.0f, (std::max)(ImGui::GetContentRegionAvail().y - legend, 200.0f)))) {
-            for (const auto& t : state->trains) {
+        // A long name scrolls sideways.
+        if (ImGui::BeginChild("##train_list", ImVec2(0.0f, (std::max)(ImGui::GetContentRegionAvail().y - legend, 200.0f)), ImGuiChildFlags_None,
+                              ImGuiWindowFlags_HorizontalScrollbar)) {
+            for (const auto* listed_train : listed) {
+                const auto& t = *listed_train;
                 const auto* names = net.train_names(t.id);
                 const auto name = names ? net::to_utf8(names->name) : std::string();
-                const bool waits = net.console_waiting(t.id) != nullptr;
+                const bool waits = net.console_waiting(t.id) != nullptr || segment_blocked(net, *state, t.id);
                 const ImVec4 colour = waits ? waiting_colour : t.route_junctions ? routed : !t.stands ? moving : ImGui::GetStyle().Colors[ImGuiCol_TextDisabled];
                 char label[320];
                 std::snprintf(label, sizeof label, "%u%s%s##dispatch%u", t.number, name.empty() ? "" : "  ", name.c_str(), t.id);
@@ -864,15 +912,16 @@ void ConsolePanel::dispatching(NetSession& net, TrainView& trains, TrackControl*
             // Its route to a signal.
             ImGui::SetNextItemWidth(200.0f);
             ImGui::InputTextWithHint("##route_to", tr("signal (litera), e.g. NM1"), signal_, sizeof signal_);
-            ImGui::SameLine();
+            // The buttons break to the next row in a narrow column.
+            ui::same_line_for(tr("Set the route"));
             if (ImGui::Button(tr("Set the route")) && signal_[0]) net.send_command("route " + id + " " + std::string(signal_));
-            ImGui::SameLine();
+            ui::same_line_for(tr("Shunting order"));
             // The same as a shunting order (onto cars there, 5 m short of
             // them) or a reception by the invitation signal (2026-12-03).
             if (ImGui::Button(tr("Shunting order")) && signal_[0]) net.send_command("route " + id + " shunt " + std::string(signal_));
-            ImGui::SameLine();
+            ui::same_line_for(tr("By the invitation signal"));
             if (ImGui::Button(tr("By the invitation signal")) && signal_[0]) net.send_command("route " + id + " invite " + std::string(signal_));
-            ImGui::SameLine();
+            ui::same_line_for(tr("Cancel the route"));
             const auto* waiting = net.console_waiting(chosen->id);
             ImGui::BeginDisabled(chosen->route_junctions == 0 && !waiting);
             if (ImGui::Button(tr("Cancel the route"))) net.send_command("route " + id + " cancel");
@@ -882,7 +931,7 @@ void ConsolePanel::dispatching(NetSession& net, TrainView& trains, TrackControl*
             if (waiting) {
                 ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.0f, 1.0f), "%s",
                                    trf("Its route waits (%u s): %s", waiting->waited, net::to_utf8(waiting->why).c_str()).c_str());
-                ImGui::SameLine();
+                ui::same_line_for(tr("Do not wait"));
                 if (ImGui::SmallButton(tr("Do not wait"))) net.send_command("route " + id + " cancel");
             }
             // A route given up as the train approached: its junctions held
@@ -959,7 +1008,8 @@ void ConsolePanel::route_setting(NetSession& net, const net::ConsoleState& state
             std::snprintf(label, sizeof label, "%s##cancel%u", tr("Cancel"), g.id);
             if (ImGui::SmallButton(label)) net.send_command("segment cancel " + std::to_string(g.id));
             ImGui::SameLine();
-            ImGui::Text("%s, %s", segment_text(g).c_str(), state_text(g).c_str());
+            ImGui::TextWrapped("%s, %s", segment_text(g).c_str(), state_text(g).c_str());
+            segment_wait_line(net, g);
         }
         if (last == 0) ImGui::TextDisabled("%s", tr("nothing queued"));
         // Asked again when the train or its queue's end changes, the way is
@@ -1035,7 +1085,7 @@ void ConsolePanel::route_setting(NetSession& net, const net::ConsoleState& state
             ImGui::EndListBox();
         }
         ImGui::Checkbox(tr("hold the next"), &hold_);
-        ImGui::SameLine();
+        ui::same_line_if_fits(110.0f + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(tr("priority")).x);
         ImGui::SetNextItemWidth(110.0f);
         ImGui::InputInt(tr("priority"), &priority_);
         priority_ = (std::max)(priority_, 0);
@@ -1064,7 +1114,7 @@ void ConsolePanel::all_queues(NetSession& net, const net::ConsoleState& state) {
     };
     if (state.segments.empty()) {
         ImGui::TextDisabled("%s", tr("nothing queued"));
-    } else if (ImGui::BeginTable("##segments", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+    } else if (ImGui::BeginTable("##segments", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit, ImVec2(ui::visible_width(), 0.0f))) {
         ImGui::TableSetupColumn(tr("train"));
         ImGui::TableSetupColumn(tr("station route"), ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn(tr("state"));
@@ -1075,7 +1125,8 @@ void ConsolePanel::all_queues(NetSession& net, const net::ConsoleState& state) {
             ImGui::TableNextColumn();
             ImGui::Text("%u", number_of(g.train));
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(segment_text(g).c_str());
+            ui::wrapped_text(segment_text(g).c_str());
+            segment_wait_line(net, g);
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(state_text(g).c_str());
             ImGui::TableNextColumn();

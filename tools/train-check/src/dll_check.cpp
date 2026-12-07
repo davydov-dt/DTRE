@@ -587,6 +587,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
         // Set against Brakes.dll's own rules: openRTS's КЖ kept before a
         // signal opened without codes is not Brakes.dll's.
         simulation::klub_kzh_until_passed() = false;
+        simulation::klub_real_rules() = false;
         if (const auto* d = train.cars()[player].definition; d && d->engine) klub = trainplugin::klub_parameters(*d->engine);
         if (!klub.present) {
             std::fprintf(stderr, "--klub shadow: the player's engine has no Brakes.dll\n");
@@ -1344,6 +1345,28 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
                 // handbrake <car> <percent>: that car's handbrake (the car menu's)
                 const auto car = static_cast<std::size_t>(std::atoi(c.args[0].c_str()));
                 if (car < train.cars().size()) train.set_handbrake(car, static_cast<float>(std::atof(c.args[1].c_str())) / 100.0f);
+            } else if (c.verb == "end_cock" && c.args.size() >= 2) {
+                // end_cock <car> open | shut: its rear end cock (the
+                // continuity check Т07 opens the tail's).
+                const auto car = static_cast<std::size_t>(std::atoi(c.args[0].c_str()));
+                if (car < train.cars().size())
+                    train.set_car_flags(car, simulation::Train::CarFlags::pipe_ends, simulation::pipe_cock_rear, c.args[1] != "open");
+            } else if (c.verb == "air") {
+                // air: the head's pipe and its gauge, the УР, the middle and
+                // tail pipes, the wagons braked, each locomotive car's 418
+                // and the working cab's lamp ТМ.
+                const auto& cars = train.cars();
+                std::size_t braked = 0;
+                for (const auto& car : cars)
+                    if (car.definition && !car.definition->engine && car.cylinder > 0.3f) ++braked;
+                const auto* asked = train.demands_of(player);
+                const auto* cab = asked && asked->cab_brakes ? &*asked->cab_brakes : nullptr;
+                std::printf("%6.1f air: head %.3f gauge %.3f UR %.3f mid %.3f tail %.3f braked %zu 418", time, cars[player].pipe,
+                            cab ? cab->gauge_pipe : -1.0f, cab ? cab->gauge_equalising : -1.0f, cars[cars.size() / 2].pipe, cars.back().pipe,
+                            braked);
+                for (std::size_t k = 0; k < cars.size(); ++k)
+                    if (cars[k].definition && cars[k].definition->engine) std::printf(" %zu:%d", k, cars[k].sensor418 ? 1 : 0);
+                std::printf(" lamp %d\n", cab && cab->lamp_pipe ? 1 : 0);
             } else if (c.verb == "handbrakes") {
                 // handbrakes: every car's handbrake and cylinder
                 std::printf("%6.1f handbrakes:", time);

@@ -4,7 +4,8 @@
 // keyboard: the ЭР9П's horn blew with the game minimised (testers
 // 2026-11-30). Their imports of it (and of GetKeyState) are pointed here:
 // while the game has not got the keyboard (StepRequest::keyboard) no key is
-// down; otherwise Windows answers.
+// down; otherwise Windows answers, with the game's gamepad's keys down too
+// (StepRequest::pad_keys: its buttons as RTS's cab keys, 2026-12-06).
 #include "host.hpp"
 
 #include <atomic>
@@ -23,17 +24,27 @@ std::atomic<bool> game_keyboard{true};
 // the toggles (2026-11-30: a server on the player's computer, its ЭД9М's
 // DLL took the T and L toggles of his typing for presses).
 std::atomic<bool> ever_keyboard{false};
+// The game's gamepad's keys held (StepRequest::pad_keys): down as the
+// keyboard's, a bit a virtual-key code.
+std::atomic<std::uint32_t> pad_keys[8]{};
+
+[[nodiscard]] bool pad_holds(const int key) noexcept {
+    if (key < 0 || key > 255) return false;
+    return (pad_keys[key >> 5].load(std::memory_order_relaxed) >> (key & 31) & 1u) != 0;
+}
 
 SHORT WINAPI guarded_get_async_key_state(const int key) {
     if (!game_keyboard.load(std::memory_order_relaxed)) return 0;
-    return ::GetAsyncKeyState(key);
+    const SHORT state = ::GetAsyncKeyState(key);
+    return pad_holds(key) ? static_cast<SHORT>(state | 0x8000) : state;
 }
 
 SHORT WINAPI guarded_get_key_state(const int key) {
     if (!ever_keyboard.load(std::memory_order_relaxed)) return 0;
     const SHORT state = ::GetKeyState(key);
     // The toggles (Num Lock and the like) stay; only "down" goes.
-    return game_keyboard.load(std::memory_order_relaxed) ? state : static_cast<SHORT>(state & 1);
+    if (!game_keyboard.load(std::memory_order_relaxed)) return static_cast<SHORT>(state & 1);
+    return pad_holds(key) ? static_cast<SHORT>(state | 0x8000) : state;
 }
 
 // SHELL32's ShellExecuteA / W (2026-11-30): a DLL opening a link or a
@@ -77,6 +88,12 @@ std::wstring take_shell_asked() {
     for (const auto& what : shell_asked) out += L"openrts-open: " + what + L"\n";
     shell_asked.clear();
     return out;
+}
+
+void set_pad_keys(const std::vector<std::uint8_t>& keys) noexcept {
+    std::uint32_t bits[8]{};
+    for (const auto key : keys) bits[key >> 5] |= 1u << (key & 31);
+    for (std::size_t i = 0; i < 8; ++i) pad_keys[i].store(bits[i], std::memory_order_relaxed);
 }
 
 void set_game_keyboard(const bool has) noexcept {

@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 
 #include <openrts/core/core.hpp>
 #include <openrts/core/user_data.hpp>
@@ -55,6 +56,22 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     options.fast_positions = settings.fast_positions;
     options.server_runs_trains = settings.server_runs_trains;
     options.udp_positions = settings.udp_positions;
+    options.voice = settings.voice;
+    if (settings.voice && settings.record_voice) {
+        // <data>/voice_records/<YYYY-MM-DD_HH-MM-SS>: this run's talks.
+        const std::time_t started = std::time(nullptr);
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &started);
+#else
+        localtime_r(&started, &local);
+#endif
+        char name[32];
+        std::strftime(name, sizeof name, "%Y-%m-%d_%H-%M-%S", &local);
+        options.voice_records = settings.data / "voice_records" / name;
+        const auto shown = std::filesystem::path(options.voice_records).make_preferred().u8string();
+        lines.push_back(trf("voice records: each talk into %s", std::string(shown.begin(), shown.end()).c_str()));
+    }
     s.game_ = std::make_unique<GameServer>(*s.tcp_, options, route.network(), route.signals());
     s.game_->set_electrification(route.electrification());
     // The trains the server runs itself load their DLLs from the route's content.

@@ -198,6 +198,17 @@ simulated (`TrainView::add_remote`) and moved along the track
 - Past the last position the train goes on at its speed for one more
   interval and stops where `train_stands` says. A position the track does
   not join to the last one puts the train there when it is due.
+- **A car whose files are not here** (since 2026-12-05, testers: the
+  ДСП's console showed no train whose locomotive its computer lacked; such
+  a train had not been put on the track at all): it stands in as a plain
+  freight car of the size and mass the server gives it
+  (`formats::stand_in_wagon`), drawn as a dark see-through box of that
+  size (`renderer/car_box_shape.hpp`, `<w>x<h>x<l>.carbox`: black, its
+  alpha 210, which dims what is behind it by about two thirds, as a
+  blended primitive's alpha is its coverage too). The log names each such
+  car ("…is not here…: a dark box of its size in its place"). Checked
+  with a server putting the D1-770 on Kuban and the console joining from
+  an installation without its folder: four boxes along the platform.
 
 **Checked against a live server** (2026-11-06: `rts_server.exe` with
 Kuban, one `rts1.exe` driving an ED9M, the observer as openRTS):
@@ -299,6 +310,13 @@ compressor) starts on it (`audio::SoundInstance::restore`; an inactive sound
 keeps it for when it wakes, as RTS `0x4A8C00`). openRTS answers with its own
 trains' streams the same way.
 
+While a car's exterior group is off at its owner's (the engineer in the
+cab), its triggers go out as they come, and its streams are not sent (not
+known there, as with the sound off). Until 2026-12-07 the triggers waited
+for the group's next activation and the streams went as all silent: another
+player heard the ЧМЭ2's diesel stop within 5 s of starting, and its prelube
+and start when the engineer stepped out (testers).
+
 **Couplings and cuts** (`0x460F`, `0x460E`, `0x4610`):
 - **Another client's:** the records follow (`net::coupled_cars`,
   `net::cut_cars`) and the trains come back with their next positions, the
@@ -341,12 +359,57 @@ trains' streams the same way.
     traction, its 367 set as he sets it);
   - a later cut whose part holds B's cab gives that part back to him: A
     hands its cars over the same way (why 2), A's part is taken away, B
-    helps no more and the part is his to drive;
+    helps no more and the part is his to drive. Since 2026-12-07 the other
+    way round too (testers' double traction): when the part cut off holds
+    A's own cab (`cab_car` of A's motion) and the cars left B's, those go
+    back to B and the part stays A's. A part given back with its coupler
+    held open (cut by "Расцепить" on it) closes it once nothing stands at
+    that end within 2 m (`TrainView::watch_open_ends`). The cars handed
+    back carry their DLLs' states also when A's computer ran them as a
+    part cut off its host train (saved at the cut; until 2026-12-07 they
+    went without: the 2ТЭ116 came back with zeros on its instruments and
+    "РУЧНОЙ ТОРМОЗ 100%"), and the train given back offers no states kept
+    from before ("Сохранённое состояние поезда": its state is the one just
+    handed over). Its place: the server sends both parts' (`0x4603`) before
+    it gives the train back;
+  - the cars' air goes with them through a coupling and a cut: each
+    distributor keeps its control chamber and its state
+    (`RealisticAir::join`, `cut`, `reverse`). Until 2026-12-07 a new car
+    count reset all of them to the pipe of that moment, and a double
+    traction coupled while the pipe stood low at the joint gave no service
+    braking on either engine;
   - without it on either side, B loses the train as in RTS. Checked
     2026-11-30 on one computer (server and two players on TestRoute_RTS):
     a ЧС2 backed into another, then two `mdd VL80s-001`: B's two sections
     with their 2 DLL states went into A's train (1 KB), B sat in his front
     section's cab, the server's cut gave them back with A's state.
+
+- **A train pushing another player's (the pusher, 2026-12-07,
+  openRTS's own).** Each computer moves only its own trains; another's is
+  shown where its owner says. Until then a pusher ran into a standing
+  train as into a wall of the same mass and the standing one, its owner
+  knowing nothing of it, stayed where it was ("как будто стоит на
+  тормозах"); the other player saw the pusher apart from his train.
+  Now `simulation::resolve_contacts` with the other's train passive
+  stops ours at its buffers as at a wall and tells the force it puts in
+  (`ContactResult::push`, from the speed taken off ours, at most its
+  mass times 3 m/s²). The pusher's openRTS sends it 10 times a second
+  (`0x45DD openrts_push`: u32 the pushed train, u32 the uid of its end car
+  pushed at, f32 the force in N over that time); the server sends it on to
+  the train's owner, or puts it on a train it runs itself (its own trains
+  do not meet players' trains in its step yet: those meet them on the
+  player's computer). The owner's simulation
+  puts that force on the end car for 0.3 s (`Train::set_push`; an asleep
+  standing train wakes), so his train moves off by its own brakes and
+  mass, and the pusher follows it at its buffers. An older openRTS on
+  either side: as before. Against another's shown train only the speed
+  closing in is an impact: its place already a few tenths of a metre
+  into ours (a late package) is none. The server's place of a train and
+  its owner's next one, a few hundredths of a second apart on two
+  clocks, are joined only if the way between them fits their speeds;
+  otherwise the train is put there (`RemoteMotion`; until 2026-12-07 the
+  0.3 m between them was drawn at 10..15 m/s, and a part given back at
+  a cut ran with it into the other's train and derailed).
 
 **The rest of the server's world:**
 - **Pause** (`0x4616`): time and trains stand; nothing is sent, as RTS.
@@ -579,7 +642,10 @@ to 0.25 s behind instead of 1.75 to 2.6 s, every frame's way within 0.07
 m/s of the speed drawn, no frame back. The hooks for such runs:
 `OPENRTS_NET_DRIVE=<m/s>:<from s>:<to s>` speeds the player's first train
 up at 0.5 m/s² and stops it at 1 m/s²; `OPENRTS_NET_TRACE=1` prints each
-remote train's way, speed and delay each frame and each motion sent.
+remote train's way, speed and delay each frame and each motion sent;
+`OPENRTS_CONTACT_TRACE=1` (2026-12-07) prints both trains of a collision:
+own or another's, their ends' places, their cars' speeds, the gaps at their
+ends and the force.
 
 Since the same day an RTS position after the train stood measures no
 interval (a train that stood a minute is not sent every minute: the delay
@@ -633,7 +699,8 @@ for each player (testers 2026-11-28; "since RTS").
   layout is u32 train, u32 car and u8 flags, where bit 0 means the periodic
   whole. Then come u16 lights with a bit each (light k in byte k/8, bit k%8:
   on), then u16 streams with a u16 each: the exterior sound's streams, the
-  trigger whose loop plays + 1, 0 silent. Since 0.53.1 then u8 the car's
+  trigger whose loop plays + 1, 0 silent; none while the owner's exterior
+  group is off (his camera in the cab). Since 0.53.1 then u8 the car's
   brake pipe ends (`pipe_hose_*`, `pipe_cock_*`, the cables' bits): a train
   taken in by a coupling is made anew on the other computers with every
   inner joint joined, so its hoses showed joined there while the owner's
@@ -718,6 +785,129 @@ A train's **head** and its **way** are two things.
     invitation signal), u32 spans and per span u32 node, u8 forward, f64
     from, f64 to: the stretch still held (from its train's trailing end).
     An empty list clears them.
+- **`openrts_console_segment_waits` (`0x45E0`, 2026-12-05)**, server →
+  consoles with each `console_state`: why the queue's segments wait, those
+  that do (`docs/server.md`, "Why it waits"). u32 count, then per segment
+  u32 its id, u8 kind (1 its turn has not come, 2 the segment before holds
+  it, 3 something is in its way), text_u32 why (the server's words, the
+  seconds left in them). An empty list: none waits; consoles before it
+  leave the package.
+
+## Chat and voice (openRTS's own, 2026-12-06)
+
+The openRTS players and dispatchers write to each other and talk over
+the "train radio" through an openRTS server (`include/openrts/net/voice.hpp`;
+the window: `viewer/src/chat_window.cpp`; the sound:
+`include/openrts/audio/voice.hpp`). A player says it has them in its hello
+(`openrts_feature_chat` 128, `openrts_feature_voice` 256); the server's
+answer has the chat always and the voice while it relays it (its setting
+"Voice between players and dispatchers", `--no-voice`, the console's
+`voice on|off`); a dispatcher's console takes both from any openRTS server.
+
+- **`openrts_chat` (`0x45DF`)**, both ways: u8 kind (0 to everyone, 1 to
+  one player, 2 the server's own word), u8 flags (bit 0: from a dispatcher),
+  text_u16 the sender's nick (the server puts it on), text_u16 the
+  addressee (personal), text_u16 the text (at most 400 units). The server
+  trims it, drops lines beyond 8 a player in 10 s, sends a personal one to
+  its addressee and its sender (no such player: a server line back), every
+  other to all who take the chat, and keeps the last 30 to everyone for
+  those who come later. Its log has the lines to everyone, a personal one
+  without its text. Its console's `chat <text>` is the server's own line.
+- **`openrts_voice` (`0x45DE`)**, both ways: one 20 ms Opus frame of a
+  talk (48 kHz mono, 24 kbit/s, Opus's in-band correction on): u32 the
+  speaker (the server's user id; 0 from a player), u16 its number in the
+  talk (from 0), u8 flags (bit 0 the talk ends, bit 1 a dispatcher, bit 2
+  aloud, not on the radio, bit 3 heard directly: the place follows),
+  text_u16 the speaker's nick, u8 gain and u8 signal (0..255 for 0..1, the
+  server's for this listener), u32 the speaker's distance from this
+  listener in metres (the server's, between two players' places;
+  `0xFFFFFFFF` none: a dispatcher), with bit 3 the speaker's place (i16
+  tile x, i16 tile z, f32 x, y, z as his `player_pos`), u16 length and the
+  Opus bytes (none with the end alone). By UDP while the player's datagrams
+  get through ("Positions by UDP"; the server takes `0x45DE` by UDP too),
+  else TCP. What a player sends of the distance and the place is not
+  taken: the server puts its own on.
+
+The server decides who hears a talk and how loud, the listener mixes:
+
+- two players by the distance between their places (`player_pos`, the
+  camera's): the gain falls from 1 at the speaker's place to 0.2 at 10 km
+  (straight), the signal from 1 to 0; beyond 10 km, or a place not known,
+  nothing (the user's figures, 2026-12-06: no open standard for the
+  locomotive-to-locomotive reach of the train radio was found);
+- a dispatcher is heard everywhere at 0.7 and hears everyone so (one
+  dispatcher for now: the user's 60..80 %);
+- at most 5 talks a listener at once (`voice_channels`): a new one beyond
+  them is not sent him; one that ended or went quiet for 0.5 s frees its
+  place; at most 60 frames a second a speaker;
+- a player gone out of reach while another talks gets the talk's end;
+- heard directly, not by radio (2026-12-06, the user's: the helper does
+  not hear his own engineer through the radio): a player within 15 m of
+  one talking on the radio (`voice_near`: the same cab or section) gets
+  his voice at full gain with his place; a talk **aloud** (a key of its
+  own) reaches only the players within 50 m (`voice_aloud_reach`), with
+  the place, no one farther and no dispatcher (a dispatcher's "aloud" goes
+  by radio: he is nowhere in the world).
+
+On the listener's side (`ChatWindow`) each talk is a stream in the mixer
+(`AudioEngine::open_stream`): it waits for 60 ms of it before it plays and
+again whenever it runs dry, lost frames (UDP) are made up from the next
+one's correction data or by Opus's concealment, and the voice comes as the
+train radio gives it (`audio::RadioVoice`, the setting "As the train radio",
+on by default): first down to 8 kHz and back (a low pass at 4 kHz, every
+sixth sample, straight lines back up, the low pass again: what lies above
+4 kHz folds back below it, the narrow line's grit; as the user's earlier
+TeamSpeak radio did it), then the band 300..3000 Hz, a limiter, a hiss from barely there
+near to plain at the reach, short drop-outs near the reach, and the
+squelch's burst when the talk ends. A voice heard directly is not the
+radio's: it plays as it is from the speaker's place in the scene
+(`AudioEngine::set_stream_place`: panned by its side, full within 2 m,
+falling off as 2 / distance beyond). The others' voices have a volume of
+their own (0..200 %), within the game's sound volume.
+
+The radio is simplex, as a train radio: while the player holds the
+radio's key, the talks heard by radio go silent (decoded on, so each goes
+on where it is when the key is let go), and no squelch burst; the voices
+heard directly are heard on, and talking aloud does not key the radio.
+The chat window says who is talking, a line each: "Player "A" is talking,
+5.68 km away, signal 43%" (from 1 km in km, nearer in m), "Player "A" is
+talking aloud, 3 m away", "Player "A" is talking on the radio next to
+you, 1 m away", "Dispatcher "D" is talking"; folded, the window shows
+them over it too.
+
+The talker holds the radio's key (the mouse's forward side button by
+default; Backspace or the right Ctrl) or "On the radio (hold)", or to
+talk aloud the aloud key (the right Ctrl by default; Backspace or the
+side button) or "Aloud (hold)" (not on a dispatcher's console); both
+held, the radio; from one to the other while talking ends the talk and
+starts another. The voice settings' "Hear myself through the radio (a
+check)" plays the microphone back at once, without the server, while the
+settings are open: through Opus and the radio at a signal chosen (0..100 %,
+"as from (1 - signal) * 10 km"), as loud as the server would give it
+(headphones: through speakers the microphone hears itself). The microphone (the system's
+default or a chosen one, its gain 0..300 %) opens at the first talk and
+stays open for the game, but nothing is sent unless the key is held; the
+last 60 ms before the key and 0.2 s after it go with the talk. Tab goes to
+the chat's line, Enter sends it to everyone, `/л <nick> <text>` (or `/w`)
+to one player. Settings: `viewer_state.ini`'s `voice_*`.
+
+A server may record the talks (server.md, "Voice records"): its hello's
+answer then has `openrts_feature_voice_recorded` (512), the chat window
+says "The server records the voice.", and each one coming gets the
+server's line about it in the chat (the dispatcher's console too).
+The chat's lines that come while a player waits for a train (its
+history, the dispatcher's word) are kept for the game's chat window; the
+server sends the history once a connection.
+
+A test hook: `OPENRTS_VOICE_TONE=1` makes a player "talk" a 440 Hz tone 2 s
+in every 6 instead of its microphone on the radio (`=aloud`: aloud); the
+listeners log each talk heard ("voice: … talked 2.0 s (0 frames lost), at
+100%, signal 100%"; heard directly "voice: … talked aloud 2.3 s (0 frames
+lost), heard directly 0 m away"), the server each talk it relayed
+("voice: … talked 2.1 s, heard by 1"). Checked live 2026-12-06 on
+Kuban_RTS: Alice aloud and Carol on the radio where Bob stood: Bob heard
+both directly, the dispatcher Carol alone by radio, the records' table
+said "aloud" and "by radio".
 
 ## Tests
 
@@ -728,7 +918,8 @@ A train's **head** and its **way** are two things.
   written back); a connection to a fake server on the loopback (the login, its reply
   without a length, an assignment, the snapshot, the hang-up); openRTS's
   own hello and helper packages both ways, a relayed `0x462D` with its id
-  and name.
+  and name; the chat's and the voice's packages both ways, cut and broken
+  ones, the voice's levels by distance, its distance and place both ways.
 - `openrts.net_world`: on a synthetic switch, distances along the track,
   junctions set the server's way, a train's front from its rear end, a
   remote train interpolated, run on, stopped and put across a jump; timed

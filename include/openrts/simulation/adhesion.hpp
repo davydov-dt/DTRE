@@ -19,7 +19,9 @@ enum class RailCondition : std::uint8_t { rts, dry, wet, snow, ice, leaves };
 [[nodiscard]] float rail_factor(RailCondition rails) noexcept;
 // The same for the traction: wet 0.75 (testers 2026-12-05: a ВЛ80с on wet
 // rails let go at about 600 A, the real one at 700-900), the rest as
-// rail_factor. The brakes keep rail_factor (their stopping distances).
+// rail_factor; dry 0.85 (testers 2026-12-06: a ВЛ80с held 1500 A on dry
+// rails without sand; sand still lifts it). The brakes keep rail_factor
+// (their stopping distances).
 [[nodiscard]] float traction_rail_factor(RailCondition rails) noexcept;
 // How wet such rails make the shoes and wheels in the end (0 .. 1): rain 1,
 // snow and ice 0.8 (the shoes pack with snow and ice), leaves 0.6, dry and
@@ -37,6 +39,11 @@ enum class RailCondition : std::uint8_t { rts, dry, wet, snow, ice, leaves };
 // better than the curve above (testers 2026-12-05: a ВЛ80с lets go at
 // about 1000 A on dry rails).
 [[nodiscard]] float ac_locomotive_adhesion(float speed_kmh) noexcept;
+// A diesel locomotive's, by the Правила тяговых расчётов (ψк = 0.118 +
+// 5 / (27.5 + v)): 0.30 standing, 0.19 at 40 km/h, 0.16 at 100 (testers
+// 2026-12-06: a 2ТЭ116 on wet rails reached its own protection before its
+// wheels slipped; Curtius and Kniffler's 0.33 until then).
+[[nodiscard]] float diesel_locomotive_adhesion(float speed_kmh) noexcept;
 
 // A bogie's shoes and wheel treads: how wet (0 dry .. 1 soaked) and how
 // warm (K above the air) they are, whether its wheels slide (locked, юз).

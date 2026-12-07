@@ -156,7 +156,7 @@ enum class Package : std::uint16_t {
     openrts_helper_cars = 0x45E5,
     // Our double traction, kept while the v0.54 owners' model is the rule:
     // a driver's seat in a coupled train and his controls to its owner.
-    openrts_driver_seat = 0x45E0,
+    openrts_driver_seat = 0x4627,
     openrts_driver_control = 0x45EA,
     // Coupling two players' trains: server -> a train's owner, hand its
     // cars over (net::HandoverAsk); the owner -> server -> their new owner,
@@ -170,6 +170,19 @@ enum class Package : std::uint16_t {
     // server -> consoles: the routes without a train (the ДСП console's
     // step 4а, net::ConsoleFreeRoute). 2026-12-03.
     openrts_console_free_routes = 0x45E1,
+    // server -> consoles: why the queue's segments wait (the ДСП console's
+    // queue, net::ConsoleSegmentWait). 2026-12-05.
+    openrts_console_segment_waits = 0x45E0,
+    // Chat and voice between openRTS players and dispatchers (net/voice.hpp,
+    // 2026-12-06): both ways through the server.
+    openrts_chat = 0x45DF,
+    openrts_voice = 0x45DE,
+    // A train pushing another computer's (the pusher, 2026-12-07): the
+    // pusher's openRTS -> server -> the pushed train's owner, or on the
+    // train the server runs. u32 the pushed train, u32 the uid of its end
+    // car pushed at, f32 the force (N) over the last tenth of a second; 10
+    // times a second while pushing (simulation::ContactResult::push).
+    openrts_push = 0x45DD,
     // Between openRTS's server and openRTS players (docs/net.md, "Players
     // and helpers"); a player sends them only after the server's hello.
     openrts_hello = 0x45F4,   // player -> server after the snapshot, the server's answer back: both are openRTS

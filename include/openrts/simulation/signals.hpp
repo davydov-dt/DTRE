@@ -150,6 +150,15 @@ public:
     // One step (after the trains moved): occupancy, train chains, then the
     // free-running heads whose inputs changed.
     void update(std::span<const Train* const> trains, double dt);
+    // Before the trains step: a train placed that it has not run yet (one
+    // just put down; a start's, its time held on the loading screen) taken
+    // in at once by an update of no length (occupancy and the chains: no
+    // time passing, no flashing, no dispatcher's run). `trains`: every
+    // placed train, as update() takes them. Its first step then has its
+    // signal ahead: until 2026-12-06 it had none, the DLLs' ALSN took "no
+    // code" and the real code that came next as a change, the ЭПК's whistle
+    // on every start (the 2ТЭ116 at a КЖ: the ЭПК 13 s after it). True: it ran.
+    bool take_new(std::span<const Train* const> trains);
 
     [[nodiscard]] const std::vector<SignalHead>& heads() const noexcept { return heads_; }
     [[nodiscard]] const std::vector<SignalObject>& objects() const noexcept { return objects_; }

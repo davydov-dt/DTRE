@@ -364,9 +364,10 @@ private:
     [[nodiscard]] int parity_of(const std::vector<std::size_t>& routes) const;
     // The front's metres along `route`: on its way, else abreast of it
     // (within 150 m, running its way; a little past its ends), else none.
-    // `hint`: about where (looked at first).
+    // `hint`: about where (looked at first); `behind`: how far before its
+    // start abreast it may be (m).
     [[nodiscard]] std::optional<double> along_route(const MapRoute& route, const TrackNetwork& network, std::uint32_t node, double offset,
-                                                    bool forward, std::optional<double> hint = std::nullopt) const;
+                                                    bool forward, std::optional<double> hint = std::nullopt, double behind = 2.0) const;
     // The ЭК's routes from route point `name` of `station` the way `heading`
     // runs (pick() each, park by park): up to the entered track and the
     // route out of its last park, else out of the station (or as far as

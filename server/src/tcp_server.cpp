@@ -212,13 +212,13 @@ struct TcpServer::Impl {
                          reinterpret_cast<const sockaddr*>(&from), size);
                 continue;
             }
-            // A package: only the trains' motion comes this way.
+            // A package: only the trains' motion and the voice come this way.
             const auto frame = datagram->payload;
             if (frame.size() < 6) continue;
             const auto package = static_cast<std::uint16_t>(frame[0] | (frame[1] << 8));
             const auto length = static_cast<std::uint32_t>(frame[2]) | (static_cast<std::uint32_t>(frame[3]) << 8) |
                                 (static_cast<std::uint32_t>(frame[4]) << 16) | (static_cast<std::uint32_t>(frame[5]) << 24);
-            if (length != frame.size() || package != 0x45EE) continue;
+            if (length != frame.size() || (package != 0x45EE && package != 0x45DE)) continue;
             NetEvent event{.kind = NetEvent::Kind::package, .connection = connection, .id = package};
             event.body.assign(frame.begin() + 6, frame.end());
             push(std::move(event));

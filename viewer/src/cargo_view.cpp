@@ -12,6 +12,7 @@
 
 #include <imgui.h>
 #include <openrts/ui/game_view.hpp>
+#include <openrts/ui/layout.hpp>
 
 #include <openrts/renderer/cargo_shape.hpp>
 #include <openrts/renderer/model_assets.hpp>
@@ -1057,11 +1058,13 @@ void CargoView::draw_ui(TrainView& trains) {
     bool open = true;
     const std::string title = std::string(tr("Load cargo")) + " — " + tr(formats::pickup_type_name(place.pickup->description().type)) + "###cargo_window";
     ui::keep_in_game_view("###cargo_window"); // in the map editor: inside the game's picture
-    if (!ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+    // Its text wraps at its shown edge; what cannot scrolls sideways.
+    if (!ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_HorizontalScrollbar)) {
         ImGui::End();
         if (!open) close_window();
         return;
     }
+    ImGui::PushTextWrapPos(ui::wrap_pos_here());
     const auto all = offers(place);
     // OPENRTS_CARGO_DEBUG=load (automated runs): the first offer loaded at once.
     // (OPENRTS_CARGO_DEBUG_DELAY: that many seconds after the window opened.)
@@ -1188,6 +1191,7 @@ void CargoView::draw_ui(TrainView& trains) {
     }
     ImGui::Separator();
     if (ImGui::Button(tr("Close"))) open = false;
+    ImGui::PopTextWrapPos();
     ImGui::End();
     if (!open) close_window();
 }

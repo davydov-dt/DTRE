@@ -486,6 +486,11 @@ using WagonRules = std::function<WagonOverrides(const struct WagonDefinition& ca
 [[nodiscard]] WagonDefinition load_wagon(const core::Vfs& vfs, std::string_view folder, std::string_view name,
                                          bool engine, const WagonRules& rules = {});
 [[nodiscard]] core::VirtualPath wagon_path(std::string_view folder, std::string_view name, bool engine);
+// A car whose files this computer does not have, of the size (m) and mass
+// (kg) a network game's train gives it: a plain freight car with an air
+// brake, put in its place so the train is still there (openRTS, testers
+// 2026-12-05: the ДСП saw no train whose locomotive he lacked).
+[[nodiscard]] WagonDefinition stand_in_wagon(float width, float height, float length, float mass);
 // openRTS's companion of a .wag / .eng: <name>.wag.openrts / .eng.openrts,
 // in the file's syntax (Wagon ( ... ) / Engine ( ... ) blocks), merged as RTS
 // merges its .rtswag (its values found first). A mod carries it

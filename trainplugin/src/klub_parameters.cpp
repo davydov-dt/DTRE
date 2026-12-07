@@ -149,6 +149,10 @@ KlubParameters klub_parameters(const formats::EngineDefinition& engine) {
         else if (base == "saut_podid") c.saut_keys[4] = id;
         else if (base == "saut_otpid") c.saut_keys[5] = id;
         else if (base == "saut_osid") c.saut_os = id;
+        else if (base == "klub_bskid") c.klub_saut_keys[3] = id;
+        else if (base == "klub_bspid") c.klub_saut_keys[4] = id;
+        else if (base == "klub_bsoid") c.klub_saut_keys[5] = id;
+        else if (base == "klub_bscid") c.klub_saut_os = id;
         else if (base == "saut_dbid") c.saut_db = id;
         else if (base == "saut_dfid") c.saut_df = id;
         else if (base == "tskbm_pit") c.tskbm_power = id;

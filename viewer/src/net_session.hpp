@@ -15,6 +15,7 @@
 #include <openrts/net/connection.hpp>
 #include <openrts/net/play.hpp>
 #include <openrts/net/snapshot.hpp>
+#include <openrts/net/voice.hpp>
 #include <openrts/net/world.hpp>
 
 namespace openrts::simulation {
@@ -171,6 +172,20 @@ public:
     [[nodiscard]] std::uint64_t view_train(std::uint32_t server_train) const;
     [[nodiscard]] std::uint32_t server_train(std::uint64_t view_train) const;
 
+    // --- Chat and voice (net/voice.hpp, docs/net.md, "Chat and voice").
+    // The server takes them (its hello's answer; a dispatcher's console:
+    // any openRTS server).
+    [[nodiscard]] bool chat_server() const noexcept { return console_ || chat_server_; }
+    [[nodiscard]] bool voice_server() const noexcept { return console_ || voice_server_; }
+    // The server records the talks (its hello; a console hears it in the chat).
+    [[nodiscard]] bool voice_recorded() const noexcept { return voice_recorded_; }
+    void send_chat(const net::ChatMessage& message);
+    // By UDP while the datagrams get through, else TCP.
+    void send_voice(const net::VoiceFrame& frame);
+    // What came since the last take (the chat's lines, the talks' frames).
+    [[nodiscard]] std::vector<net::ChatMessage> take_chat() { return std::exchange(chat_in_, {}); }
+    [[nodiscard]] std::vector<net::VoiceFrame> take_voice() { return std::exchange(voice_in_, {}); }
+
     // --- Players and helpers (docs/net.md, "Players and helpers").
     // The server is openRTS's: it answered openrts_hello (helpers need it).
     [[nodiscard]] bool openrts_server() const noexcept { return openrts_server_; }
@@ -181,6 +196,12 @@ public:
     // 2026-12-03), and those it holds (openrts_console_free_routes).
     [[nodiscard]] bool free_routes_server() const noexcept { return free_routes_server_; }
     [[nodiscard]] const std::vector<net::ConsoleFreeRoute>& console_free_routes() const noexcept { return console_free_routes_; }
+    // Why a queued segment waits (openrts_console_segment_waits,
+    // 2026-12-05); none when it does not, or from a server before it.
+    [[nodiscard]] const net::ConsoleSegmentWait* segment_wait(const std::uint32_t segment) const {
+        const auto it = segment_waits_.find(segment);
+        return it != segment_waits_.end() ? &it->second : nullptr;
+    }
     // Our rights for another player on our trains (docs/train-owners.md,
     // stage 2; net::rights_*), kept on this computer and told to the server.
     [[nodiscard]] std::uint8_t rights_for(const std::string& nick) const;
@@ -333,6 +354,7 @@ private:
     std::uint32_t next_local_ = 100000; // ids of parts we cut off, until the server's (rts1.exe: 100244, ...)
     [[nodiscard]] std::uint32_t driven_id(const TrainView& trains) const;
     void send_own(TrainView& trains, double now);
+    double last_push_ = -1.0; // the pushes sent last (send_own)
     void send_look(std::uint32_t id, Owned& own, TrainView& trains, bool all);
     // Its cars' lights and looping sounds as a whole (openrts_car_view), to
     // a server that relays them; `whole`: every car now (asked, or due).
@@ -451,6 +473,11 @@ private:
     bool openrts_server_ = false;
     bool owners_server_ = false;
     bool free_routes_server_ = false;
+    bool chat_server_ = false;
+    bool voice_server_ = false;
+    bool voice_recorded_ = false;
+    std::vector<net::ChatMessage> chat_in_;
+    std::vector<net::VoiceFrame> voice_in_;
     std::map<std::string, std::uint8_t> grants_;
     bool grants_loaded_ = false;
     void send_rights();
@@ -511,6 +538,7 @@ private:
     std::vector<net::ConsoleWaitingRoute> console_waiting_;
     std::vector<net::ConsoleWaitingRoute> console_releasing_;
     std::vector<net::ConsoleFreeRoute> console_free_routes_;
+    std::map<std::uint32_t, net::ConsoleSegmentWait> segment_waits_;
     struct PowerReport {
         std::uint64_t key{};
         float power{};

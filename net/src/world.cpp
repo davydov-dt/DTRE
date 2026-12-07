@@ -206,6 +206,22 @@ std::optional<double> track_distance(simulation::TrackNetwork& network, const si
     return std::nullopt;
 }
 
+namespace {
+
+// Whether the way between an RTS position and a timed one (taken on another
+// clock: the server's place, then its owner's) fits the speeds they give.
+// Not: the train is put straight there, not drawn along a curve whose speed
+// would be the way over the time between (testers 2026-12-07: a part given
+// back at a cut, the server's place and its owner's 0.3 m apart a few
+// hundredths of a second apart, ran at the other's train at 15 m/s and the
+// collision derailed it).
+[[nodiscard]] bool fits_speeds(const double way, const double span, const float v0, const float v1) {
+    const double fastest = (std::max)(std::abs(static_cast<double>(v0)), std::abs(static_cast<double>(v1)));
+    return std::abs(way) <= (fastest * 1.5 + 2.0) * (std::max)(span, 0.0) + 0.05;
+}
+
+} // namespace
+
 void RemoteMotion::add(simulation::TrackNetwork& network, const double time, const simulation::TrackLocation& front,
                        const float speed) {
     // After timed ones (the server's fast positions switched off): kept, the
@@ -241,6 +257,9 @@ void RemoteMotion::add(simulation::TrackNetwork& network, const double time, con
         }
     }
     if (!samples_.empty()) sample.time = std::max(sample.time, samples_.back().time + 1e-3);
+    if (!samples_.empty() && samples_.back().timed && sample.from_previous &&
+        !fits_speeds(*sample.from_previous, sample.time - samples_.back().time, samples_.back().speed, speed))
+        sample.from_previous.reset();
     standing_ = false;
     samples_.push_back(sample);
     if (samples_.size() > 8) samples_.erase(samples_.begin());
@@ -264,6 +283,8 @@ void RemoteMotion::add_timed(simulation::TrackNetwork& network, double time, con
         if (std::abs(before.time - time) < 1e-4) return;
         Sample late{time, front, speed, acceleration, true, std::nullopt};
         late.from_previous = track_distance(network, before.front, front, 50.0 + 2.0 * (time - before.time) * 112.0);
+        if (!before.timed && late.from_previous && !fits_speeds(*late.from_previous, time - before.time, before.speed, speed))
+            late.from_previous.reset();
         at = samples_.insert(at, late);
         auto& next = *(at + 1);
         next.from_previous = track_distance(network, front, next.front, 50.0 + 2.0 * (next.time - time) * 112.0);
@@ -277,6 +298,8 @@ void RemoteMotion::add_timed(simulation::TrackNetwork& network, double time, con
         // As far as the train can go in twice the gap at 400 km/h, with room.
         const double limit = 50.0 + 2.0 * (time - last.time) * 112.0;
         sample.from_previous = track_distance(network, last.front, front, limit);
+        if (!last.timed && sample.from_previous && !fits_speeds(*sample.from_previous, time - last.time, last.speed, speed))
+            sample.from_previous.reset();
     }
     standing_ = false;
     samples_.push_back(sample);

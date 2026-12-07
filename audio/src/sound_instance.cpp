@@ -223,7 +223,94 @@ void SoundInstance::stop(VoiceSink& sink) {
         stream.one_shots.clear();
     }
     active_ = false;
+    // The crossings while off count from what the variable triggers last
+    // saw (crossings()).
+    off_previous_ = previous_;
+    off_tracked_ = has_previous_;
     has_previous_ = false;
+}
+
+std::vector<std::uint32_t> SoundInstance::queue_codes(const std::span<const std::uint32_t> codes) {
+    std::vector<std::uint32_t> incoming(codes.begin(), codes.end());
+    incoming.insert(incoming.end(), posted_.begin(), posted_.end());
+    posted_.clear();
+    const auto kept = pass_pairs(incoming);
+    queued_.insert(queued_.end(), kept.begin(), kept.end());
+    trim_queue();
+    return kept;
+}
+
+void SoundInstance::follow_off(const SoundInputs& inputs) {
+    const auto kept = queue_codes(inputs.discrete);
+    passed_.insert(passed_.end(), kept.begin(), kept.end());
+    crossings(inputs);
+}
+
+void SoundInstance::crossings(const SoundInputs& inputs) {
+    if (off_tracked_) {
+        for (std::size_t s = 0; s < streams_.size() && s < 0x8000; ++s) {
+            const auto& triggers = streams_[s].definition->triggers;
+            for (std::size_t i = 0; i < triggers.size() && i < 0x10000; ++i) {
+                const auto& trigger = triggers[i];
+                // Distance: the activation takes it as from outside.
+                if (trigger.kind != SoundTriggerKind::variable || trigger.variable == formats::SoundVariable::unknown ||
+                    trigger.variable == formats::SoundVariable::distance)
+                    continue;
+                const auto index = static_cast<std::size_t>(trigger.variable);
+                const float previous = off_previous_[index];
+                const float current = inputs.variables[index];
+                const bool crossed = trigger.increase ? previous < trigger.threshold && current >= trigger.threshold
+                                                      : previous > trigger.threshold && current <= trigger.threshold;
+                if (crossed) queued_.push_back(crossed_mark | static_cast<std::uint32_t>(s << 16) | static_cast<std::uint32_t>(i));
+            }
+        }
+        trim_queue();
+    }
+    off_previous_ = inputs.variables;
+    off_tracked_ = true;
+}
+
+void SoundInstance::trim_queue() {
+    for (const bool crossing : {false, true}) {
+        const auto ours = [&](const std::uint32_t entry) { return ((entry & crossed_mark) != 0) == crossing; };
+        auto extra = static_cast<std::ptrdiff_t>(std::count_if(queued_.begin(), queued_.end(), ours)) - (crossing ? 192 : 96);
+        for (auto it = queued_.begin(); extra > 0 && it != queued_.end();) {
+            if (ours(*it)) {
+                it = queued_.erase(it);
+                --extra;
+            } else {
+                ++it;
+            }
+        }
+    }
+}
+
+void SoundInstance::hold(const std::span<const std::uint32_t> codes, VoiceSink& sink) {
+    if (active_) {
+        if (!trace_.empty()) note(SIZE_MAX, "group off (held by its owner)");
+        stop(sink);
+    }
+    // Only the codes this group hears (a discrete trigger's, a pair's): a
+    // DLL's library posting its other codes every step pushed the
+    // whistle's Off out of the 96 places within two seconds. Not so for
+    // an inactive group (update): its passed codes go over the network,
+    // where the other client may pick another group of the script.
+    std::vector<std::uint32_t> heard;
+    for (const auto code : codes) {
+        bool listened = false;
+        for (const auto& stream : streams_) {
+            for (const auto& trigger : stream.definition->triggers)
+                if (trigger.kind == SoundTriggerKind::discrete && trigger.code == code) listened = true;
+            if (listened) break;
+        }
+        for (const auto& pair : group_->trigger_pairs) {
+            if (listened) break;
+            for (const auto* list : {&pair.on, &pair.off, &pair.halt})
+                if (std::find(list->begin(), list->end(), code) != list->end()) listened = true;
+        }
+        if (listened) heard.push_back(code);
+    }
+    (void)queue_codes(heard);
 }
 
 void SoundInstance::activate(const SoundInputs& inputs, VoiceSink& sink) {
@@ -318,7 +405,11 @@ void SoundInstance::catch_up(const SoundInputs& inputs, VoiceSink& sink) {
     std::vector<std::uint32_t> incoming = std::move(queued_);
     queued_.clear();
     if (incoming.empty() && posted_.empty()) return;
-    if (!trace_.empty()) note(SIZE_MAX, std::to_string(incoming.size()) + " codes queued while off: their states only");
+    if (!trace_.empty()) {
+        const auto crossed = std::count_if(incoming.begin(), incoming.end(), [](const std::uint32_t e) { return (e & crossed_mark) != 0; });
+        note(SIZE_MAX, std::to_string(incoming.size() - static_cast<std::size_t>(crossed)) + " codes and " + std::to_string(crossed) +
+                           " variable triggers crossed while off: their states only");
+    }
     catching_up_ = true;
     // PostTrigger codes they make follow, a few rounds at most. The queued
     // ones went through the pairs already (update_streams).
@@ -328,7 +419,9 @@ void SoundInstance::catch_up(const SoundInputs& inputs, VoiceSink& sink) {
         const auto posted = pass_pairs(posted_);
         posted_.clear();
         codes.insert(codes.end(), posted.begin(), posted.end());
-        passed_.insert(passed_.end(), codes.begin(), codes.end());
+        // The queued codes were passed when they came (follow_off); the
+        // ones they post now go too.
+        passed_.insert(passed_.end(), posted.begin(), posted.end());
         run_codes(codes, inputs, sink);
         incoming.clear();
     }
@@ -374,6 +467,14 @@ void SoundInstance::run_codes(const std::vector<std::uint32_t>& codes, const Sou
     // In the codes' order (RTS runs its queue so): a fan's Off then On left
     // it off when its Off trigger came after its On in the stream.
     for (const auto code : codes) {
+        if ((code & crossed_mark) != 0) {
+            // A variable trigger crossed while the group was off (crossings()).
+            const std::size_t s = (code & ~crossed_mark) >> 16;
+            const std::size_t i = code & 0xFFFFu;
+            if (s < streams_.size() && streams_[s].running && i < streams_[s].enabled.size() && streams_[s].enabled[i])
+                fire(streams_[s], i, 1.0f, inputs, sink);
+            continue;
+        }
         for (auto& stream : streams_) {
             if (!stream.running) continue;
             const auto& triggers = stream.definition->triggers;
@@ -732,14 +833,11 @@ void SoundInstance::update_streams(const float dt, const SoundInputs& raw_inputs
             // the queue with repeats in seconds, and a fan started in the cab
             // was gone from it when the engineer stepped out (testers
             // 2026-11-25: no fans outside after turning them off and on).
-            std::vector<std::uint32_t> incoming(inputs.discrete.begin(), inputs.discrete.end());
-            incoming.insert(incoming.end(), posted_.begin(), posted_.end());
-            posted_.clear();
-            const auto kept = pass_pairs(incoming);
-            queued_.insert(queued_.end(), kept.begin(), kept.end());
-            if (queued_.size() > 96) queued_.erase(queued_.begin(), queued_.end() - 96);
+            // The variable triggers crossed meanwhile follow them.
+            follow_off(inputs);
             return;
         }
+        crossings(inputs);
         activate(inputs, sink);
     // openRTS: an active group whose deactivation distance is not beyond
     // its activation one goes off a little past it (5 %, at least 2 m). The ЭР9П's motor cars (50 / 50 m) stood
@@ -753,6 +851,8 @@ void SoundInstance::update_streams(const float dt, const SoundInputs& raw_inputs
             note(SIZE_MAX, text);
         }
         stop(sink);
+        // This update's codes and crossings wait as the next ones will.
+        follow_off(inputs);
         return;
     }
 
@@ -795,6 +895,8 @@ void SoundInstance::update_streams(const float dt, const SoundInputs& raw_inputs
     // 128th keep no state.
     std::vector<std::uint32_t> incoming = std::move(queued_);
     queued_.clear();
+    // Crossings are taken at the activation only (catch_up).
+    std::erase_if(incoming, [](const std::uint32_t e) { return (e & crossed_mark) != 0; });
     incoming.insert(incoming.end(), inputs.discrete.begin(), inputs.discrete.end());
     incoming.insert(incoming.end(), posted_.begin(), posted_.end());
     posted_.clear();

@@ -1367,7 +1367,7 @@ std::optional<ElectronicMap::OnRoute> ElectronicMap::on_routes(const std::uint32
 }
 
 std::optional<double> ElectronicMap::along_route(const MapRoute& route, const TrackNetwork& network, const std::uint32_t node, const double offset,
-                                                 const bool forward, const std::optional<double> hint) const {
+                                                 const bool forward, const std::optional<double> hint, const double behind) const {
     std::size_t span = 0;
     if (const auto d = route.leg.locate(node, offset, 0, &span); d && route.leg.spans[span].forward == forward) return d;
     // Abreast of it (another track beside, the switches set another way):
@@ -1394,8 +1394,8 @@ std::optional<double> ElectronicMap::along_route(const MapRoute& route, const Tr
             best_gap = gap;
             best = d + dx * std::sin(h) + dz * std::cos(h); // on along its way to abreast
         }
-        // Not before its start, a little past its end (the next route's).
-        if (best && (*best < -2.0 || *best > route.length + MapRoute::end_reach)) return std::nullopt;
+        // Not before its start (`behind`), a little past its end (the next route's).
+        if (best && (*best < -behind || *best > route.length + MapRoute::end_reach)) return std::nullopt;
         return best;
     };
     if (hint) {
@@ -1522,9 +1522,37 @@ std::optional<EkTarget> ElectronicMap::table_update(EkState& state, const TrackN
         along = -*prefix.stopped;
         return true;
     };
+    // The front on a station track of another number than the entered one,
+    // the routes to be planned from that track (route `r` starts on it), its
+    // park having a track of the number: planned from that track instead,
+    // the train taken to stand on it abreast of itself. The КЛУБ-У knows
+    // the entered track, not the one the train is on (testers 2026-12-05,
+    // Немцово: the train on 2 at ЧМ2, 4 entered "без ЭК", 1 entered ЧМ2;
+    // the ЭК to ЧМ4 and ЧМ1 abreast). In the throat past the track's signal
+    // the routes from the train's track (rule 14).
+    const auto own_track = track_at(node, offset);
+    const auto entered_instead = [&](const std::size_t r, const int parity) {
+        const auto& from = routes_[r];
+        if (!own_track || from.from_track != own_track) return false;
+        const auto& own = tracks_[*own_track];
+        if (own.number == number) return false;
+        for (const auto& track : tracks_) {
+            if (track.station != own.station || track.park != own.park || track.number != number) continue;
+            auto planned = plan(track.station, track.name, from.start_heading, number, parity);
+            if (planned.empty()) continue;
+            // Abreast of its route (a little before its start too: the
+            // track's point not at its end).
+            const auto a = along_route(routes_[planned.front()], network, node, offset, forward, std::nullopt, 150.0);
+            if (!a) continue;
+            chain = std::move(planned);
+            along = a;
+            return true;
+        }
+        return false;
+    };
     // A number entered afresh: planned again from the start of the route the
     // train is on (testers' rule 14: past ЧМ4Б 12 entered, from 4Б).
-    if (before) {
+    if (before && !entered_instead(*before, state.parity)) {
         const auto& from = routes_[*before];
         chain = plan(from.station, from.from, from.start_heading, number, state.parity);
         if (!chain.empty()) {
@@ -1576,7 +1604,7 @@ std::optional<EkTarget> ElectronicMap::table_update(EkState& state, const TrackN
     }
     // Else from the route whose first signal the front passed last.
     if (chain.empty()) {
-        if (const auto on = on_routes(node, offset, forward)) {
+        if (const auto on = on_routes(node, offset, forward); on && !entered_instead(on->route, state.parity != 0 ? state.parity : routes_[on->route].parity)) {
             const auto& from = routes_[on->route];
             chain = plan(from.station, from.from, from.start_heading, number, state.parity != 0 ? state.parity : from.parity);
             if (!chain.empty()) {
@@ -1592,7 +1620,7 @@ std::optional<EkTarget> ElectronicMap::table_update(EkState& state, const TrackN
     // before its exit).
     if (chain.empty()) {
         const auto ahead = starts_ahead(network, node, offset, forward);
-        if (!ahead.other && !ahead.routes.empty()) {
+        if (!ahead.other && !ahead.routes.empty() && !entered_instead(ahead.routes.front(), state.parity)) {
             const auto& first = routes_[ahead.routes.front()];
             chain = plan(first.station, first.from, first.start_heading, number, state.parity);
             if (!chain.empty() && !up_to_first()) along = -ahead.distance;

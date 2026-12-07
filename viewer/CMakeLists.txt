@@ -5,6 +5,7 @@ add_library(openrts_viewer_core STATIC
     src/debug_view.cpp
     src/viewer_scene.cpp
     src/net_session.cpp
+    src/chat_window.cpp
     src/console_panel.cpp
     src/players_panel.cpp
     src/track_view.cpp
@@ -30,6 +31,7 @@ add_library(openrts_viewer_core STATIC
     src/drive_panel.cpp
     src/hud_style.cpp
     src/key_repeat.cpp
+    src/gamepad.cpp
     src/file_dialog.cpp
     src/viewer_state.cpp
     src/legacy_cab.cpp

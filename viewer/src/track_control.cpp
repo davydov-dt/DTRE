@@ -451,12 +451,17 @@ void TrackControl::draw(TrainView& trains, simulation::SignalSystem* signals) {
     focused_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     poll_routing();
     hud::push_window_font();
-    ImGui::BeginChild("panel", ImVec2(320.0f, 0.0f), true);
+    // Its text wraps at its shown edge; what cannot (a row of buttons, a
+    // table) scrolls sideways (2026-12-06, the organizer: the console's text
+    // ran past its edges).
+    ImGui::BeginChild("panel", ImVec2(320.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::PushTextWrapPos(ui::wrap_pos_here());
     // Setting a route: the panel greyed under what is asked (as the server's).
     if (routing_.active) routing_banner();
     ImGui::BeginDisabled(routing_.active);
     draw_panel(trains, signals);
     ImGui::EndDisabled();
+    ImGui::PopTextWrapPos();
     ImGui::EndChild();
     hud::pop_window_font();
     ImGui::SameLine();
@@ -1337,8 +1342,10 @@ void TrackControl::draw_signal_window(simulation::SignalSystem* signals) {
     ImGui::SetNextWindowSize(ImVec2(560.0f, 420.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(0.96f);
     hud::push_window_style();
-    if (ImGui::Begin(title, &open)) {
+    ui::keep_in_game_view("###signal_info"); // in the map editor: inside the game's picture
+    if (ImGui::Begin(title, &open, ImGuiWindowFlags_HorizontalScrollbar)) {
         hud::push_window_font();
+        ImGui::PushTextWrapPos(ui::wrap_pos_here());
         const auto& p = object.placement.position;
         ImGui::TextWrapped(tr("Object %u, UiD %u, shape %s"), index, object.placement.uid, object.placement.shape_file.string().c_str());
         ImGui::Text(tr("Tile %d %d, x %.1f, z %.1f"), p.tile_x, p.tile_z, p.x, p.z);
@@ -1394,6 +1401,7 @@ void TrackControl::draw_signal_window(simulation::SignalSystem* signals) {
             }
         }
         hud::pop_window_font();
+        ImGui::PopTextWrapPos();
     }
     ImGui::End();
     hud::pop_window_style();

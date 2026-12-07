@@ -3,7 +3,9 @@
 #include <openrts/core/profile.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstring>
 #include <cmath>
 #include <map>
 #include <unordered_map>
@@ -20,7 +22,67 @@ float doppler_pitch(const float receding_speed) noexcept {
     return speed_of_sound / (speed_of_sound + v);
 }
 
+namespace {
+
+// A stream's samples as miniaudio reads them (the audio thread): a ring the
+// main thread fills, silence while it waits for its first `prime` samples
+// or has run dry.
+struct Stream;
+struct StreamSource {
+    ma_data_source_base base; // first: miniaudio passes the source's address
+    Stream* stream;
+};
+struct Stream {
+    StreamSource source{};
+    ma_pcm_rb ring{};
+    ma_sound sound{};
+    std::uint32_t rate{};
+    std::size_t prime{};
+    float volume = 1.0f; // as set (set_stream_volume)
+    std::atomic<bool> playing{false};
+    std::atomic<bool> ending{false};
+};
+
+ma_result stream_read(ma_data_source* source, void* out, const ma_uint64 count, ma_uint64* read) {
+    auto& s = *static_cast<StreamSource*>(source)->stream;
+    auto* samples = static_cast<float*>(out);
+    ma_uint64 done = 0;
+    const auto queued = ma_pcm_rb_available_read(&s.ring);
+    if (!s.playing && (queued >= s.prime || (s.ending && queued > 0))) s.playing = true;
+    if (s.playing) {
+        while (done < count) {
+            auto part = static_cast<ma_uint32>((std::min<ma_uint64>)(count - done, 4096));
+            void* in = nullptr;
+            if (ma_pcm_rb_acquire_read(&s.ring, &part, &in) != MA_SUCCESS || part == 0) break;
+            std::memcpy(samples + done, in, part * sizeof(float));
+            ma_pcm_rb_commit_read(&s.ring, part);
+            done += part;
+        }
+        if (done < count) s.playing = false; // dry: waits for `prime` again
+    }
+    std::fill(samples + done, samples + count, 0.0f);
+    if (read) *read = count;
+    return MA_SUCCESS;
+}
+
+ma_result stream_seek(ma_data_source*, ma_uint64) { return MA_NOT_IMPLEMENTED; }
+
+ma_result stream_format(ma_data_source* source, ma_format* format, ma_uint32* channels, ma_uint32* rate, ma_channel* map, const size_t map_size) {
+    const auto& s = *static_cast<StreamSource*>(source)->stream;
+    if (format) *format = ma_format_f32;
+    if (channels) *channels = 1;
+    if (rate) *rate = s.rate;
+    if (map && map_size > 0) map[0] = MA_CHANNEL_MONO;
+    return MA_SUCCESS;
+}
+
+ma_data_source_vtable stream_vtable = {stream_read, stream_seek, stream_format, nullptr, nullptr, nullptr, 0};
+
+} // namespace
+
 struct AudioEngine::Impl {
+    std::map<std::uint32_t, std::unique_ptr<Stream>> streams;
+    std::uint32_t next_stream = 1;
     struct Voice {
         std::shared_ptr<const AudioClip> clip;
         ma_audio_buffer buffer{};
@@ -123,6 +185,7 @@ AudioEngine::AudioEngine(const AudioEngineOptions& options) : impl_(std::make_un
 
 AudioEngine::~AudioEngine() {
     if (!impl_->initialized) return;
+    while (!impl_->streams.empty()) close_stream(impl_->streams.begin()->first);
     for (auto& [_, voice] : impl_->voices) impl_->destroy(*voice);
     impl_->voices.clear();
     if (impl_->outside_ready) ma_sound_group_uninit(&impl_->outside);
@@ -204,6 +267,90 @@ std::size_t AudioEngine::active_voices() const noexcept {
 
 std::size_t AudioEngine::audible_voices() const noexcept {
     return impl_->audible;
+}
+
+AudioEngine::StreamId AudioEngine::open_stream(const std::uint32_t rate, const std::size_t prime) {
+    if (!ok() || rate == 0) return 0;
+    auto stream = std::make_unique<Stream>();
+    auto& s = *stream;
+    s.rate = rate;
+    s.prime = prime;
+    s.source.stream = &s;
+    auto config = ma_data_source_config_init();
+    config.vtable = &stream_vtable;
+    if (ma_data_source_init(&config, &s.source.base) != MA_SUCCESS) return 0;
+    if (ma_pcm_rb_init(ma_format_f32, 1, rate * 2, nullptr, nullptr, &s.ring) != MA_SUCCESS) {
+        ma_data_source_uninit(&s.source.base);
+        return 0;
+    }
+    if (ma_sound_init_from_data_source(&impl_->engine, &s.source, MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, &s.sound) != MA_SUCCESS) {
+        ma_pcm_rb_uninit(&s.ring);
+        ma_data_source_uninit(&s.source.base);
+        return 0;
+    }
+    ma_sound_start(&s.sound);
+    const auto id = impl_->next_stream++;
+    impl_->streams.emplace(id, std::move(stream));
+    return id;
+}
+
+bool AudioEngine::push_stream(const StreamId id, const float* samples, const std::size_t count) {
+    const auto it = impl_->streams.find(id);
+    if (it == impl_->streams.end()) return false;
+    auto& ring = it->second->ring;
+    std::size_t done = 0;
+    while (done < count) {
+        auto room = static_cast<ma_uint32>((std::min<std::size_t>)(count - done, 1u << 16));
+        void* out = nullptr;
+        if (ma_pcm_rb_acquire_write(&ring, &room, &out) != MA_SUCCESS || room == 0) return false;
+        std::memcpy(out, samples + done, room * sizeof(float));
+        ma_pcm_rb_commit_write(&ring, room);
+        done += room;
+    }
+    return true;
+}
+
+void AudioEngine::end_stream(const StreamId id, const bool ending) {
+    if (const auto it = impl_->streams.find(id); it != impl_->streams.end()) it->second->ending = ending;
+}
+
+void AudioEngine::set_stream_volume(const StreamId id, const float volume) {
+    if (const auto it = impl_->streams.find(id); it != impl_->streams.end()) {
+        it->second->volume = (std::max)(volume, 0.0f);
+        ma_sound_set_volume(&it->second->sound, it->second->volume);
+    }
+}
+
+void AudioEngine::set_stream_place(const StreamId id, const std::optional<glm::vec3>& position) {
+    const auto it = impl_->streams.find(id);
+    if (it == impl_->streams.end()) return;
+    auto& s = *it->second;
+    float gain = 1.0f, pan = 0.0f;
+    if (position) {
+        // As the voices placed in space (set): panned by its side, full
+        // within stream_reference_distance, falling off as reference / distance.
+        const glm::vec3 away = glm::vec3{-position->x, position->y, position->z} - impl_->listener;
+        const float distance = glm::length(away);
+        if (distance > 1e-3f) pan = std::clamp(glm::dot(away / distance, impl_->right) * pan_depth, -1.0f, 1.0f);
+        if (distance > stream_reference_distance) gain = stream_reference_distance / distance;
+    }
+    ma_sound_set_volume(&s.sound, s.volume * gain);
+    ma_sound_set_pan(&s.sound, pan);
+}
+
+std::size_t AudioEngine::stream_queued(const StreamId id) const {
+    const auto it = impl_->streams.find(id);
+    return it == impl_->streams.end() ? 0 : ma_pcm_rb_available_read(&it->second->ring);
+}
+
+void AudioEngine::close_stream(const StreamId id) {
+    const auto it = impl_->streams.find(id);
+    if (it == impl_->streams.end()) return;
+    auto& s = *it->second;
+    ma_sound_uninit(&s.sound);
+    ma_pcm_rb_uninit(&s.ring);
+    ma_data_source_uninit(&s.source.base);
+    impl_->streams.erase(it);
 }
 
 VoiceId AudioEngine::play(std::shared_ptr<const AudioClip> clip, const VoicePlayback playback, const VoiceSpace space) {

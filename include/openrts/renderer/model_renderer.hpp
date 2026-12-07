@@ -59,6 +59,10 @@ struct ModelExtraLight {
     // scene's units, w 1; the experimental path's physical light takes it
     // (inverse square) in place of `diffuse` and the fall-off. w 0: none.
     glm::vec4 photometric{0.0f};
+    // It lights the falling rain and snow and the air in them (its beam
+    // seen in the air, LightShaftBeams). False: surfaces only (a train's
+    // fill light the content puts metres off the car, openRTS 2026-12-05).
+    bool in_air = true;
 };
 
 // A light's own reach as a sphere round the lamp (its shape's: a cone's by

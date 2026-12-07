@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -13,6 +14,7 @@
 #include <openrts/formats/route_database.hpp>
 #include <openrts/net/play.hpp>
 #include <openrts/net/snapshot.hpp>
+#include <openrts/net/voice.hpp>
 #include <openrts/net/wire.hpp>
 #include <openrts/server/server_route.hpp>
 #include <openrts/server/transport.hpp>
@@ -92,6 +94,14 @@ struct ServerOptions {
     // physics and DLLs here, the players at their controls as its
     // helpers). Off: each player's client runs his (as always).
     bool server_runs_trains = false;
+    // Voice between openRTS players and dispatchers (2026-12-06, docs/net.md,
+    // "Chat and voice"): the server relays each talk to those within its
+    // reach (net::voice_level). Off: no voice; the text chat stays.
+    bool voice = true;
+    // Where the talks are recorded (VoiceRecorder: an Ogg Opus file each
+    // and talks.csv); empty: not recorded. The players are told
+    // (openrts_feature_voice_recorded, a server line in the chat).
+    std::filesystem::path voice_records;
 };
 
 // A train the dispatcher puts on the track.
@@ -278,6 +288,12 @@ public:
     [[nodiscard]] bool server_runs_trains() const noexcept { return options_.server_runs_trains; }
     // To one player (by nick) or to everyone ("*").
     bool message(std::string_view nick, std::u16string_view text, std::string& error);
+    // The server's own line in the openRTS chat, to everyone (net/voice.hpp).
+    void chat(std::u16string_view text);
+    // The voice relayed or not (ServerOptions::voice): the openRTS players
+    // are told at once.
+    void set_voice(bool on);
+    [[nodiscard]] bool voice() const noexcept { return options_.voice; }
     void set_paused(bool paused);
     [[nodiscard]] bool paused() const noexcept { return paused_; }
 
@@ -512,6 +528,10 @@ public:
         std::uint16_t thrown{};
         std::size_t junctions{};
         float length{};
+        // Why it waits: 0 it does not, 1 its turn has not come, 2 the one
+        // before holds it, 3 something is in its way (`waits` says what).
+        std::uint8_t waits_kind{};
+        std::string waits;
     };
     // Checked as rts_server.exe checks a segment (0x469804: the train, an
     // oncoming route on the stretch it leads to, a way from the train's
@@ -627,6 +647,11 @@ private:
     std::unique_ptr<Impl> impl_;
     // The positions by UDP offered to an openRTS player (ServerOptions::udp_positions).
     void offer_udp(User& user);
+    // A chat line to everyone who takes the chat, kept for those who come later.
+    void chat_to_all(const net::ChatMessage& message);
+    // A player's or dispatcher's voice frame to those who hear him.
+    void relay_voice(User& speaker, net::VoiceFrame frame);
+    [[nodiscard]] net::Bytes recording_notice() const;
     Transport& transport_;
     ServerOptions options_;
     net::OpenrtsWeather weather_;

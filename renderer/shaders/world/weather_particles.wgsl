@@ -51,10 +51,16 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> Out {
     // Its own fall: rain 7..9.5 m/s, snow 0.7..1.4 m/s tumbling.
     var v = u.flow.xyz;
     var drift = vec3<f32>(0.0);
+    var drift_v = vec3<f32>(0.0);
     if (snow) {
         v.y = v.y - (0.7 + 0.7 * h.w);
         let ph = h2.xyz * 6.2831853;
-        drift = vec3<f32>(sin(t * (0.9 + h2.w) + ph.x), 0.0, cos(t * (0.7 + h2.w * 0.8) + ph.y)) * (0.25 + 0.3 * h2.z);
+        let sway = 0.25 + 0.3 * h2.z;
+        let wx = 0.9 + h2.w;
+        let wz = 0.7 + h2.w * 0.8;
+        drift = vec3<f32>(sin(t * wx + ph.x), 0.0, cos(t * wz + ph.y)) * sway;
+        // Its tumbling's own speed: the streak follows it too.
+        drift_v = vec3<f32>(cos(t * wx + ph.x) * wx, 0.0, -sin(t * wz + ph.y) * wz) * sway;
     } else {
         v.y = v.y - (7.0 + 2.5 * h.w);
     }
@@ -85,10 +91,25 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> Out {
     if (snow) {
         // Finer than they were (1.2 .. 2.8 cm; testers 2026-11-23).
         let r = 0.007 + 0.01 * h2.y;
-        let along = select(up, normalize(rel), length(rel) > 0.1);
+        // On the move the air thrown aside by the train carries them a
+        // little out from its way, each its own (up to some 15 degrees,
+        // a few a little up or down): the streaks fan out to the sides,
+        // not all straight back (the user 2026-12-05).
+        var flight = rel + drift_v;
+        let ground = vec2<f32>(u.eye_vel.x, u.eye_vel.z);
+        let pace = length(ground);
+        if (pace > 0.5) {
+            let ahead = ground / pace;
+            let aside = vec3<f32>(-ahead.y, 0.0, ahead.x);
+            let off = p - u.eye.xyz;
+            let outward = select(-1.0, 1.0, dot(off, aside) >= 0.0);
+            let spread = pace * (0.04 + 0.22 * h.y);
+            flight = flight + aside * outward * spread + vec3<f32>(0.0, (h2.x - 0.5) * 0.12 * pace, 0.0);
+        }
+        let along = select(up, normalize(flight), length(flight) > 0.1);
         // Drawn out by the speed against it: a 1/60 s exposure, at most
         // 0.8 m (on the move, streaks flying at the eye, a blizzard's).
-        let stretch = min(length(rel) * (1.0 / 60.0), 0.8);
+        let stretch = min(length(flight) * (1.0 / 60.0), 0.8);
         a = p + along * r;
         b = p - along * (r + stretch);
         width = r * 2.0;

@@ -1496,6 +1496,7 @@ bool Host::step(const StepRequest& request, StepReply& reply) {
     day_time_ = request.day_time;
     night_ = request.night != 0;
     set_game_keyboard(request.keyboard != 0);
+    set_pad_keys(request.pad_keys);
     train_reversed_ = request.train_direction == 0;
     air_temperature_ = request.air_temperature;
     // The player's cab's windows as the game has them (RTS keeps their State).

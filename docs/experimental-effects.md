@@ -1079,12 +1079,17 @@ by default. The experimental path's HDR frame, not in VR.
   they were: the point from the camera's depth pre-pass (drawn for TAA too)
   through the last frame's view, both without the jitter.
 - The trains (ModelRenderer::set_train; not switch blades or crossing
-  gates) get a depth of their own, in a depth slot of their own; their
-  points are taken as moving by the player's train's move (in the cab as
-  the eye; round a standing train with F3, not at all). Another train
-  passing is not followed; there, as everywhere, the history is clipped
-  to the colours round the pixel (YCoCg, towards the box's centre), with
-  more of the new frame.
+  gates) get a depth of their own, in a depth slot of their own; a
+  train's point moves as its car did (2026-12-05, `renderer/moving_cars.hpp`:
+  each car drawn is a box with its place this frame and the last, by its
+  key; the 256 nearest within 2 km, 0.3 m round each). A point in no box
+  moves by the player's train's move (in the cab as the eye; round a
+  standing train with F3, not at all). Before, another train passing was
+  not followed: under the TAA its history was let go on its whole body,
+  and under the light thrown back by rays it was the rays' grain (the
+  developer's network game, a ЭП20 running in at night). As everywhere,
+  the history is clipped to the colours round the pixel (YCoCg, towards
+  the box's centre), with more of the new frame on trains.
 - The new frame's share: 5 % where the history and the frame agree (still
   things stay still, thin wires do not flicker), up to 15 % where they
   differ, more on fast motion and on trains.
@@ -1123,11 +1128,16 @@ by default. The experimental path's HDR frame, not in VR.
   over the camera's depth pre-pass (`WeatherParticleRenderer::render_mask`,
   `TemporalAA::reactive_target`), and there the pixel is taken from this
   frame. DLSS's own such mask (its bias-current-colour hint) is not taken
-  by its current models (its programming guide, 3.15): under DLAA the rain
-  and snow are left out of the main pass and drawn over DLSS's output,
-  one sample, against the pre-pass, without the jitter
-  (`ViewerScene::draw_precipitation_late`). DLSS's upscaling modes (the
-  pre-pass smaller than the output) keep them in the main pass.
+  by its current models (its programming guide, 3.15): under DLSS the rain
+  and snow are left out of the main pass and drawn over DLSS's output at
+  the window's size, one sample, without the jitter
+  (`ViewerScene::draw_precipitation_late`): under DLAA against the
+  camera's pre-pass, under the upscaling modes (since 2026-12-05; until
+  then they stayed in the main pass, and the fine flakes were smeared and
+  fewer) against the pre-pass taken to the window's size, each pixel the
+  depth of the pre-pass's pixel it lies in (`SceneEffects::
+  camera_depth_at`). The snow and the drops on the cab's glass are the
+  glass's own shading and still go through DLSS.
 - The cab screens (КЛУБ, САУТ, МСУД ...; 2026-12-02): their text was
   smeared by the jitter and the history. Under DLAA, and under the TAA at
   the window's size (not TAAU), they are left out of the main pass and

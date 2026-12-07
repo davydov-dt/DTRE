@@ -39,6 +39,8 @@ openrts-server --route Kuban_RTS --root D:\Games\MDDRTS --port 800 --season summ
 | `--server-runs-trains` | experimental: the server runs the trains it gives openRTS players (their physics and DLLs here, the players at the controls as its helpers; car-architecture.md, step 5 part 6; the window's "The server runs the players' trains", the console's `serverruns on\|off`) |
 | `--no-fast-positions` | the players send their trains' positions as RTS, every 1.5 s, not 10 times a second (net.md, "Fast positions"; the window's "Fast train positions", the console's `fastpos on\|off` at any time) |
 | `--udp-positions` | experimental: those positions by UDP on the same port number where it gets through, else TCP (net.md, "Positions by UDP"; the window's "Positions by UDP (experimental)", the console's `udppos on\|off`) |
+| `--no-voice` | no voice between openRTS players and dispatchers, the text chat alone (net.md, "Chat and voice"; the window's "Voice between players and dispatchers", the console's `voice on\|off` at any time) |
+| `--record-voice` | each talk kept, with the times of the talks ("Voice records" below; the window's "Record the voice") |
 | `--dispatcher-password <text>` | the dispatcher's console from another computer logs in with it (none: only from this one; "The dispatcher's console (in the game)" below) |
 | `--data <folder>` | where the server keeps its files (the route database it saves); openRTS's user data folder by default (`%LOCALAPPDATA%\openRTS`, or next to the program with a `portable.txt`), never the RTS installation |
 | `--command "<line>"` | a console line run at the start (repeatable) |
@@ -175,6 +177,8 @@ before step 7, TRAFFIC).
 | `move <train> <node> <offset> <0\|1>`, `chocks <train> none\|head\|tail\|both` | a standing train put again: elsewhere, or with chocks under its ends (Placements) |
 | `name <train> [text]`, `notes <train> [text]` | its name (the console's map shows it after the number) and its notes, one line here (the console's train form takes several); `0x461A` to everyone and in the snapshot; no text: cleared |
 | `say <nick\|*> <text>` | a message (`0x4611`) |
+| `chat <text>` | a line in the openRTS players' and dispatchers' chat from the server (`0x45DF`, net.md, "Chat and voice"); the chat's lines to everyone are in the log |
+| `voice on\|off` | the voice between openRTS players and dispatchers relayed or not; the players are told at once |
 | `pause`, `resume` | `0x4616`; nothing goes out while paused, as RTS |
 | `time [HH:MM[:SS]]` | shown or set (`0x460D` to everyone) |
 | `speed [1\|60\|600\|3600]` | how fast the clock runs (1 to 3600): the server's time and its dynamic weather run so; `0x45EF` `openrts_clock` to openRTS players and consoles, who run their clocks alike, and the time again to everyone (RTS's players see it jump at each sync) |
@@ -276,16 +280,25 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     busy junction.
 - **Approach locking (2026-12-03, as an ЭЦ's):** a cancel dropped a route
   at once, a train at speed in front of its signal, the signal red, its
-  junctions free to throw under the train. Now a route given up while its
-  train is on its approach (`Impl::approaching`: the train's leading end
-  on the way within 1500 m of the first junction or signal the route holds
-  ahead, 200 m for a shunting route, plus the train's braking way at its
-  speed at 0.4 m/s², or already past one of them) closes its signals at
-  once and keeps its junctions 3 minutes more (a shunting route 1 minute:
-  the usual МРЦ / БМРЦ delays of the artificial release, from the
-  textbooks, not checked against a standard here). Meanwhile:
+  junctions free to throw under the train. Now a route given up closes its
+  signals at once and keeps the junctions its train could still run onto
+  3 minutes more (a shunting route 1 minute: the usual МРЦ / БМРЦ delays
+  of the artificial release, from the textbooks, not checked against a
+  standard here). Which it could run onto (2026-12-06; before, every
+  junction not passed, the train within 1500 m of the first: a segment
+  cancelled held all of its 40 km, a standing train's route laid anew held
+  the ones under its rear, and the routes to and from its track waited 3
+  minutes, testers): the ones ahead of its leading end within
+  `stop_reach`, 10 m + its speed × 5 s (the driver's reaction) + its
+  braking way at 0.4 m/s²; none while it stands (below 0.5 m/s). The ones
+  it has passed are not held: those under it stay occupied by its cars. A
+  way without junctions (onto a single-track stretch) stays kept against
+  oncoming routes unless the train can stop short of a signal of it ahead.
+  Meanwhile:
   - the junctions behind the train's rear are freed one by one, as a
-    route's are; once it has passed them all, the rest of the time goes;
+    route's are; those ahead once it can stop short of them (it slowed or
+    stopped: all at once when it stands); none left, the rest of the time
+    goes;
   - another train's way may not pass them (its route to a signal waits),
     nor a route come the other way over the stretch; the dispatcher, the
     players and the server's own trains cannot throw them;
@@ -362,9 +375,10 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     `route free <n> cancel`): taken, its train approaching it holds its
     junctions as a train route's; not taken yet, the train on its approach
     is found going back from its start signal along the junctions as they
-    stand (`Impl::approaching_free`, within 1500 m, 200 m for a shunting
-    one, plus its braking way), and its junctions stay held for that train
-    3 minutes (1 a shunting one) or till it has passed them.
+    stand (`Impl::approaching_free`, one that cannot stop short of the
+    signal, `stop_reach`), and its junctions stay held for that train 3
+    minutes (1 a shunting one), till it has passed them, or till it is no
+    longer found so (looked for once a second: it stopped short).
   - Both maps draw them by their order (green, white, pale blue) with their
     number at the start of what is still held; `route free` lists them.
     Over the wire: `openrts_console_free_routes` `0x45E1` and the start in
@@ -411,7 +425,9 @@ openRTS itself is the console (the user's choice, 2026-11-09):
 - The window "Пульт ДСП" (three tabs from 2026-11-29, testers: "the trains
   placed, dispatching to the fore"): the time and the pause above them;
   - **"Диспетчеризация"**: on the left the trains by number and name alone,
-    their colour what they do (moves, stands, route set, route waits); on
+    their colour what they do (moves, stands, route set, route waits),
+    in the order put on or, "Sort by the train's number" ticked
+    (remembered; testers 2026-12-05), by number; on
     the right the picked one's route only: its queue, the routes it can
     take (the list as tall as the window), "Задать", the route to a signal
     and its cancel, a waiting route; every train's queue folded below;
@@ -790,6 +806,20 @@ how RTS does it: `reverse/dispatcher.md`, "Station routes and segments"):
   it back to waiting.
 - Cancelled: the train's route goes (laid again to its previous segment's
   end when that one is set).
+- **Why it waits (2026-12-05).** A segment waiting, or set part of the
+  way, says why: its turn after segment N; segment N before it holds it;
+  an oncoming train's segment or a train coming on the stretch beyond its
+  end; a train between the train and the route's start; a junction locked
+  by the dispatcher, on another train's route, or held so many seconds
+  more by a route given up as its train approached; a train between two
+  junctions; the train's route that cannot be laid. Something in its way
+  goes to the log once per reason ("segment 12 (train 25) waits: …"; a
+  junction of it thrown elsewhere too), and the consoles show the reason
+  under the segment (orange; its turn not come yet, grey), with the train
+  orange in the dispatching list; the server window's lists and
+  `segments` show it too. Before it, segments waited without a word, their
+  junctions held by routes given up, and the dispatchers took it for the
+  signalling broken (the evening of 2026-12-05).
 - Consoles get `0x450B` when a segment is queued and in their world,
   `0x450E` with each change of its state, `0x450D` when it goes; a
   console's `0x450B` (checked by its station and its start point's tile)
@@ -806,7 +836,11 @@ make couplings and cuts exact:
   showed. A second coupling naming a train gone does nothing;
 - `0x460E` (a cut): the part gets the lowest free id, keeps the kind, owner,
   number and state; the sender gets `0x4610` (its local id → the server's),
-  the others `0x460E` with the new id and the part's `0x4603`.
+  the others `0x460E` with the new id and the part's `0x4603`, then (since
+  2026-12-07, openRTS's own) the train's own `0x4603` where the server
+  knows it: openRTS drops its view of both parts at a cut and waits for
+  their places, and the cars left could be given back to another player
+  (net.md, the handover).
 - Standing trains grow cold as on RTS's server: `0x4605` "Включен" 480 s
   after they stopped, "Холодный" 1 200 s after.
 
@@ -836,6 +870,35 @@ the clients load them, `simulation::Electrification`).
   Electrification panel switches a section's source and the substations
   through the server (its commands), and shows the loads the server
   relays.
+
+## Voice records (2026-12-06)
+
+With "Record the voice" in the start form (`--record-voice`; `record_voice` in
+`server_window.ini`) the server keeps every talk it relays
+(`include/openrts/server/voice_recorder.hpp`) in
+`<the server's folder>/voice_records/<the start, YYYY-MM-DD_HH-MM-SS>/`,
+the folder made at the first talk:
+
+- each talk an Ogg Opus file, `<hh-mm-ss-mmm>_<nick>.opus` by this
+  computer's clock at its start: the frames as they came, not encoded
+  again (about 3 KB a second, some 11 MB an hour of talking); VLC, a
+  browser, Audacity play it. Its tags: `ARTIST` the speaker, `DATE` its
+  start, `OPENRTS_GAME_TIME` the game's time then, `OPENRTS_DISPATCHER`,
+  `OPENRTS_ALOUD` (aloud, not on the radio).
+  A frame lost on the way (UDP) is written as a lost one, Opus conceals it
+  on playing, so the talk keeps its length; one that comes late is dropped;
+- `talks.csv` (UTF-8, `;` between the fields, as Excel takes it): a line
+  for each talk ended: the date, its start and end to the millisecond, its
+  length in seconds, the game's time at its start, the speaker, a
+  dispatcher or not, how (by radio or aloud), the most who heard it at
+  once, the frames lost, its file. A talk whose end frame was lost ends a
+  second after its last one; one going from the radio to aloud is two.
+
+The players are told: the server's hello says it
+(`openrts_feature_voice_recorded`), and their chat window says "The server
+records the voice."; each player and dispatcher coming gets the server's
+line "This server records the voice of the game." in the chat. Without the
+voice ("Voice between players and dispatchers" off) nothing is recorded.
 
 ## Helpers
 
@@ -881,6 +944,13 @@ the clients load them, `simulation::Electrification`).
     relays, junctions and locks, a coupling and a cut with the live
     capture's order of packages, pause and time, a reconnect, a takeover,
     flooding;
+  - the chat and the voice: lines to everyone, to one player, the history
+    once, the flood limit; the voice by distance, none beyond 10 km, the
+    dispatcher at 70 %, five talks a listener, the voice off; within 15 m
+    heard directly with the speaker's place, aloud within 50 m alone and
+    not by the dispatcher, a dispatcher's "aloud" by radio; the voice
+    recorded: the players told, the Ogg Opus pages and their CRCs, a lost
+    frame kept as lost, talks.csv;
   - over TCP: openRTS's own client (`net::RtsConnection`) logs in, gets
     the train the dispatcher gives it, and the world;
   - with an installation (`openrts.content.server_kuban`): on the 2025

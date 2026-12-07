@@ -130,6 +130,8 @@ constexpr const char* help_text =
     "  fastpos on|off                 openRTS players send their trains' motion 10 times a second, or as RTS every 1.5 s\n"
     "  serverruns on|off              the server runs the trains it gives openRTS players (experimental), or their clients\n"
     "  udppos on|off                  experimental: that motion by UDP where it gets through, else TCP\n"
+    "  chat <text>                    a line in the openRTS players' and dispatchers' chat, from the server\n"
+    "  voice on|off                   the voice between openRTS players and dispatchers (on by default)\n"
     "  quit                          stop the server\n";
 
 // The help in Russian (the interface language's, 2026-12-03): the commands as
@@ -225,6 +227,8 @@ constexpr const char* help_text_ru =
     "  serverruns on|off              поезда, которые сервер выдаёт игрокам openRTS, ведёт сервер (экспериментально)\n"
     "                                 или их клиенты\n"
     "  udppos on|off                  экспериментально: это движение по UDP, где он проходит, иначе по TCP\n"
+    "  chat <текст>                   строка в чате игроков openRTS и диспетчеров от имени сервера\n"
+    "  voice on|off                   голосовая связь игроков openRTS и диспетчеров (по умолчанию включена)\n"
     "  quit                          остановить сервер\n";
 
 std::string time_text(const double seconds) {
@@ -1478,6 +1482,7 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
                 << (s.reverse ? tr(" from its end") : "") << (s.hold ? tr(", holds the next") : "") << (s.reversed ? tr(", rear first") : "")
                 << trf(", priority %u: ", static_cast<unsigned>(s.priority)) << state_name(s.state)
                 << trf(", %u of %zu junctions set, %d m\n", static_cast<unsigned>(s.thrown), s.junctions, static_cast<int>(s.length));
+            if ((s.state == 0 || s.state == 2) && s.waits_kind != 0 && !s.waits.empty()) out << "    " << trf("waits: %s", s.waits.c_str()) << '\n';
         }
         return out.str().empty() ? tr("no segments") : out.str();
     }
@@ -1658,6 +1663,19 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
         if (w != "on" && w != "off") return std::string("usage: fastpos on|off (now ") + (server.fast_positions() ? "on" : "off") + ")";
         server.set_fast_positions(w == "on");
         return w == "on" ? tr("fast positions on") : tr("fast positions off");
+    }
+    if (command == "chat") {
+        if (words.size() < 2) return "usage: chat <text>";
+        std::string text;
+        for (std::size_t i = 1; i < words.size(); ++i) text += (i > 1 ? " " : "") + words[i];
+        server.chat(net::from_utf8(text));
+        return tr("sent");
+    }
+    if (command == "voice") {
+        const auto w = lower(arg(1));
+        if (w != "on" && w != "off") return std::string("usage: voice on|off (now ") + (server.voice() ? "on" : "off") + ")";
+        server.set_voice(w == "on");
+        return w == "on" ? tr("voice on") : tr("voice off");
     }
     if (command == "udppos") {
         const auto w = lower(arg(1));

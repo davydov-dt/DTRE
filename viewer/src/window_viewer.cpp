@@ -73,6 +73,7 @@
 #include <webgpu/wgpu.h>
 
 #include "exit_codes.hpp"
+#include "gamepad.hpp"
 
 #if defined(OPENRTS_HAS_GLFW) && defined(_WIN32)
 #include <GLFW/glfw3.h>
@@ -86,6 +87,7 @@
 #include <imgui_impl_wgpu.h>
 #include <openrts/editor/host.hpp>
 #include <openrts/ui/game_view.hpp>
+#include <openrts/ui/layout.hpp>
 #endif
 #include <openrts/core/core.hpp>
 #include <openrts/core/json5.hpp>
@@ -93,6 +95,18 @@
 
 namespace openrts::viewer {
 namespace {
+
+// The gamepad as the keyboard and the mouse (gamepad.hpp): its keys held
+// count as the keyboard's wherever the keys are read as they stand.
+Gamepad* gamepad = nullptr;
+// The settings' "Gamepad" (viewer_state.ini's gamepad=0: not read; a
+// keyboard with a gamepad mode, as Wooting's, is an XInput pad to Windows
+// all the time) and the pad found now (GLFW's name; empty: none).
+bool gamepad_on = true;
+std::string gamepad_found;
+[[nodiscard]] bool key_down(GLFWwindow* window, const int key) {
+    return glfwGetKey(window, key) == GLFW_PRESS || (gamepad && gamepad->holds_key(key));
+}
 
 #ifdef OPENRTS_HAS_IMGUI
 // The map editor round the game (--editor, docs/editor.md): null without it.
@@ -118,9 +132,9 @@ struct GameRect {
 // the settings cut at their edges).
 void disabled_note(const char* text) {
 #ifdef OPENRTS_HAS_IMGUI
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("%s", text);
-    ImGui::PopTextWrapPos();
+    // Not ImGui's own (0): in a window that scrolls sideways it follows the
+    // widest item, past the shown edge.
+    ui::wrapped_hint(text);
 #else
     (void)text;
 #endif
@@ -1348,7 +1362,10 @@ private:
         }
         // In the map editor: its Settings window, docked.
         if (editor) ui::dockable_next_window();
-        ImGui::Begin(editor ? tr("Settings###viewer") : tr("openRTS viewer###viewer"));
+        // Its text wraps at its shown edge; what cannot (a row of buttons, a
+        // wide table) scrolls sideways (2026-12-06: text ran past the edges).
+        ImGui::Begin(editor ? tr("Settings###viewer") : tr("openRTS viewer###viewer"), nullptr, ImGuiWindowFlags_HorizontalScrollbar);
+        ImGui::PushTextWrapPos(ui::wrap_pos_here());
         // What is open and how fast it runs; then a tab each: general,
         // graphics, the train, the world, performance, the keys.
         // Scene titles are literals: their text is NUL-terminated.
@@ -1381,6 +1398,7 @@ private:
         if (panel.tab == PanelState::Tab::controls) {
             draw_controls_help();
             draw_scene_unseen(scene, camera);
+            ImGui::PopTextWrapPos();
             ImGui::End();
             return;
         }
@@ -1388,6 +1406,7 @@ private:
             // The buttons and switches on top, the train's state below.
             scene.draw_train_panel();
             draw_scene_unseen(scene, camera);
+            ImGui::PopTextWrapPos();
             ImGui::End();
             return;
         }
@@ -1459,6 +1478,12 @@ private:
                 remember("mouse_lock", lock ? "1" : "0");
             }
             disabled_note(tr("(the view always turns with the mouse, the cursor hidden; a dot in the middle clicks the cab's controls; while the panel (Esc) is shown the cursor is free)"));
+            if (ImGui::Checkbox(tr("Gamepad as the keyboard and the mouse (its buttons: F1)"), &gamepad_on)) remember("gamepad", gamepad_on ? "1" : "0");
+            if (gamepad_found.empty()) {
+                disabled_note(tr("(no gamepad connected now)"));
+            } else {
+                disabled_note(trf("(connected: %s; a keyboard with a gamepad mode, as Wooting's, counts as one too)", gamepad_found.c_str()).c_str());
+            }
             float head = head_motion();
             ImGui::SetNextItemWidth(220.0f);
             if (slider_with_input(tr("Head motion in the cab"), &head, 0.0f, max_head_motion, "%.2f", "%.2f")) {
@@ -2240,6 +2265,7 @@ private:
                 ImGui::SetTooltip("%s", tr("The shadow cascades and the depth pre-pass are recorded on worker threads while the main pass is."));
         }
 
+        ImGui::PopTextWrapPos();
         ImGui::End();
 
         // The HDR calibration (its patterns drawn under the panels).
@@ -2805,7 +2831,7 @@ void on_scroll(GLFWwindow* window, [[maybe_unused]] const double x, const double
         // Ctrl and the wheel zoom the view (the field of view), in the cab
         // too (its controls then keep still); else outside the cab the wheel
         // brings the camera nearer, in it the cab has it.
-        const bool ctrl = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
+        const bool ctrl = key_down(window, GLFW_KEY_LEFT_CONTROL) || key_down(window, GLFW_KEY_RIGHT_CONTROL);
         if (input->zoom_held) {
             // The wheel held down: the held zoom, nothing else.
             input->camera->zoom_hold(static_cast<float>(y));
@@ -2856,6 +2882,77 @@ void on_char([[maybe_unused]] GLFWwindow* window, [[maybe_unused]] const unsigne
 #endif
 }
 
+// The gamepad each frame (gamepad.hpp): the first one GLFW knows the
+// buttons of, while the game's window is in front, its events through the
+// window's own callbacks as the keyboard's and the mouse's.
+void pad_frame(GLFWwindow* window, Gamepad& pad, CameraInput& input, const double now) {
+    static double carry_x = 0.0, carry_y = 0.0;
+    std::optional<PadState> state;
+    std::string name;
+    for (int j = GLFW_JOYSTICK_1; j <= GLFW_JOYSTICK_LAST; ++j) {
+        if (glfwJoystickIsGamepad(j) != GLFW_TRUE) continue;
+        GLFWgamepadstate s{};
+        if (glfwGetGamepadState(j, &s) != GLFW_TRUE) continue;
+        if (const char* n = glfwGetGamepadName(j)) name = n;
+        if (name.empty()) name = "?";
+        PadState p;
+        for (std::size_t i = 0; i < p.buttons.size(); ++i) p.buttons[i] = s.buttons[i] == GLFW_PRESS;
+        for (std::size_t i = 0; i < p.axes.size(); ++i) p.axes[i] = s.axes[i];
+        state = p;
+        break;
+    }
+    if (name != gamepad_found) {
+        if (name.empty()) std::cout << tr("gamepad: gone") << std::endl;
+        else if (gamepad_on) std::cout << trf("gamepad: %s, as the keyboard and the mouse (F1: its keys)", name.c_str()) << std::endl;
+        else std::cout << trf("gamepad: %s, off in the settings", name.c_str()) << std::endl;
+        gamepad_found = name;
+    }
+    if (!gamepad_on || glfwGetWindowAttrib(window, GLFW_FOCUSED) != GLFW_TRUE || glfwGetWindowAttrib(window, GLFW_ICONIFIED) == GLFW_TRUE)
+        state.reset();
+    int width = 0, height = 0;
+    glfwGetWindowSize(window, &width, &height);
+    const auto aim = !input.locked ? PadAim::cursor : input.control_in_hand ? PadAim::drag : PadAim::look;
+    const auto real = [window](const int a, const int b) { return glfwGetKey(window, a) == GLFW_PRESS || glfwGetKey(window, b) == GLFW_PRESS; };
+    const int mods = (real(GLFW_KEY_LEFT_SHIFT, GLFW_KEY_RIGHT_SHIFT) ? GLFW_MOD_SHIFT : 0)
+                     | (real(GLFW_KEY_LEFT_CONTROL, GLFW_KEY_RIGHT_CONTROL) ? GLFW_MOD_CONTROL : 0)
+                     | (real(GLFW_KEY_LEFT_ALT, GLFW_KEY_RIGHT_ALT) ? GLFW_MOD_ALT : 0);
+    for (const auto& e : pad.update(state, now, aim, static_cast<double>(height), mods)) {
+        switch (e.kind) {
+        case PadEvent::Kind::key:
+            on_key(window, e.code, glfwGetKeyScancode(e.code), e.down ? GLFW_PRESS : GLFW_RELEASE, e.mods);
+            break;
+        case PadEvent::Kind::mouse_button:
+            on_mouse_button(window, e.code, e.down ? GLFW_PRESS : GLFW_RELEASE, e.mods);
+            break;
+        case PadEvent::Kind::scroll:
+            on_scroll(window, 0.0, e.y);
+            break;
+        case PadEvent::Kind::move: {
+            double x = 0.0, y = 0.0;
+            glfwGetCursorPos(window, &x, &y);
+            if (input.cursor_captured) {
+                // Hidden (the lock, a turn): GLFW's own position, unbounded.
+                x += e.x;
+                y += e.y;
+            } else {
+                // The cursor on the screen moves by whole pixels: the rest is kept.
+                carry_x += e.x;
+                carry_y += e.y;
+                const double wx = std::trunc(carry_x), wy = std::trunc(carry_y);
+                carry_x -= wx;
+                carry_y -= wy;
+                if (wx == 0.0 && wy == 0.0) break;
+                x = std::clamp(x + wx, 0.0, (std::max)(width - 1, 0) * 1.0);
+                y = std::clamp(y + wy, 0.0, (std::max)(height - 1, 0) * 1.0);
+            }
+            glfwSetCursorPos(window, x, y);
+            on_cursor_moved(window, x, y);
+            break;
+        }
+        }
+    }
+}
+
 void install_input_callbacks(GLFWwindow* window, CameraInput& input) {
     glfwSetWindowUserPointer(window, &input);
     glfwSetMouseButtonCallback(window, on_mouse_button);
@@ -2888,7 +2985,7 @@ struct FovReturn {
 
 // True when the key that changed the field of view was let go (remember it).
 [[nodiscard]] bool update_fov_keys(GLFWwindow* window, FovKeys& state, float& fov, const float seconds, const bool keyboard_free) {
-    const auto down = [window](const int key) { return glfwGetKey(window, key) == GLFW_PRESS; };
+    const auto down = [window](const int key) { return key_down(window, key); };
     const bool ctrl = down(GLFW_KEY_LEFT_CONTROL) || down(GLFW_KEY_RIGHT_CONTROL);
     int key = 0;
     if (keyboard_free && !ctrl) key = down(GLFW_KEY_KP_ADD) ? 1 : down(GLFW_KEY_KP_SUBTRACT) ? -1 : 0;
@@ -2938,7 +3035,7 @@ void update_camera_from_keyboard(GLFWwindow* window, CameraInput& input, const f
     // while the right button turns it, at its speed (the wheel's).
     if (editing()) {
         if (!input.fly_looking || ImGui::GetIO().WantTextInput) return;
-        const auto held = [window](const int key) { return glfwGetKey(window, key) == GLFW_PRESS; };
+        const auto held = [window](const int key) { return key_down(window, key); };
         camera.fly = true;
         camera.move(
             {
@@ -2956,7 +3053,7 @@ void update_camera_from_keyboard(GLFWwindow* window, CameraInput& input, const f
     }
 #endif
     const bool typing = imgui_has_keyboard();
-    const auto down = [window, typing](const int key) { return !typing && glfwGetKey(window, key) == GLFW_PRESS; };
+    const auto down = [window, typing](const int key) { return !typing && key_down(window, key); };
 
     // F alone no longer turns the free camera into the orbit (2026-11-25:
     // not wanted any more); Ctrl+F is the scene's (SceneInput::free_camera).
@@ -2993,7 +3090,7 @@ void update_camera_from_keyboard(GLFWwindow* window, CameraInput& input, const f
 // T track overlay.
 [[nodiscard]] SceneInput scene_input(GLFWwindow* window, CameraInput& input) {
     const bool typing = imgui_has_keyboard();
-    const auto down = [window, typing](const int key) { return !typing && glfwGetKey(window, key) == GLFW_PRESS; };
+    const auto down = [window, typing](const int key) { return !typing && key_down(window, key); };
     // A key the events left down that is up now (its release lost: taken by
     // a window, or two keys at once on some keyboards) is let go, as RTS
     // reads the keys' state each frame: a whistle and a horn pressed
@@ -3003,7 +3100,7 @@ void update_camera_from_keyboard(GLFWwindow* window, CameraInput& input, const f
         else input.keys_held.erase(e.key);
     }
     for (auto it = input.keys_held.begin(); it != input.keys_held.end();) {
-        if (glfwGetKey(window, *it) == GLFW_RELEASE) {
+        if (!key_down(window, *it)) {
             input.key_events.push_back({.key = *it, .down = false});
             it = input.keys_held.erase(it);
         } else {
@@ -3134,7 +3231,7 @@ void update_camera_from_keyboard(GLFWwindow* window, CameraInput& input, const f
         in.pointer_y = static_cast<float>(1.0 - cursor_y / height * 2.0);
         in.click = clicks > 0 && pointer;
         in.release = releases > 0;
-        in.held = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+        in.held = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS || (gamepad && gamepad->holds_mouse(GLFW_MOUSE_BUTTON_LEFT));
         in.cursor_x = static_cast<float>(cursor_x);
         in.cursor_y = static_cast<float>(cursor_y);
         in.click_shift = shift;
@@ -3221,7 +3318,7 @@ void update_camera_from_keyboard(GLFWwindow* window, CameraInput& input, const f
 
 // F10 (until 2026-11-14 R, which cabs take too: both went at once).
 void toggle_shading_from_keyboard(GLFWwindow* window, CameraInput& input, renderer::ModelRenderer& renderer) {
-    const bool down = glfwGetKey(window, GLFW_KEY_F10) == GLFW_PRESS;
+    const bool down = key_down(window, GLFW_KEY_F10);
     if (down && !input.shading_key_down) {
         renderer.set_shading_path(renderer.shading_path() == renderer::ShadingPath::rts_compatible
                                       ? renderer::ShadingPath::experimental
@@ -3863,6 +3960,17 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     }
     // VR: the eyes' textures are shared with Vulkan only.
     if (options.vr && !options.editor) backend = renderer::GraphicsBackend::vulkan;
+    // Said, so a log shows a chosen API apart from the automatic one (a
+    // tester's log had OpenGL and no word of the others: chosen, not tried).
+    {
+        const auto key = renderer::graphics_backend_key(backend.value_or(renderer::GraphicsBackend::automatic));
+        std::cout << trf("Graphics API asked: %s (%s)", std::string(key).c_str(),
+                         options.vr && !options.editor ? "VR"
+                         : options.backend            ? tr("--backend")
+                         : backend                    ? tr("chosen in the settings")
+                                                      : tr("the automatic choice"))
+                  << std::endl;
+    }
     auto context = renderer::create_wgpu_device(backend.value_or(renderer::GraphicsBackend::automatic));
     if (!context.ok()) {
         std::cerr << trf("WebGPU device failed: %s", context.error.c_str()) << '\n';
@@ -3918,6 +4026,12 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     ViewerCamera camera;
     CameraInput input{.camera = &camera};
     install_input_callbacks(window.get(), input);
+    // The gamepad (gamepad.hpp), its keys as viewer_state.ini's gamepad_* give them.
+    Gamepad game_pad(remembered_pad_bindings());
+    gamepad = &game_pad;
+    struct GamepadGone {
+        ~GamepadGone() { gamepad = nullptr; }
+    } gamepad_gone;
 
     renderer::render_sample_count() = renderer::supported_sample_count(context.context, options.msaa);
     // The map editor always with the HDR frame: its material views
@@ -4083,6 +4197,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     std::unique_ptr<renderer::ToneMapper> tone;
     std::unique_ptr<renderer::TemporalAA> temporal_aa;
     std::unique_ptr<renderer::MotionVectors> motion_vectors; // the jitter and the screen's motion (TAA, the upscalers)
+    renderer::MovingCars moving_cars;                        // the trains' cars' moves frame to frame (motion, the rays' light kept)
     std::unique_ptr<DlssUpscaler> dlss;                    // made when DLSS is first chosen
     SceneTargets dlss_targets;                             // the depth and MSAA at DLSS's internal size
     SceneTargets taau_targets;                             // the frame, depth and MSAA at TAAU's internal size
@@ -4146,6 +4261,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     set_mouse_sensitivity(parse_mouse_sensitivity(remembered("mouse_sensitivity").value_or("1").c_str()));
     set_mouse_smoothing(parse_mouse_smoothing(remembered("mouse_smoothing_ms").value_or("").c_str()));
     set_mouse_lock(remembered("mouse_lock").value_or("0") == "1");
+    gamepad_on = remembered("gamepad").value_or("1") != "0";
     set_head_motion(parse_head_motion(remembered("head_motion").value_or("").c_str()));
     set_background_sound(parse_background_sound(remembered("background_sound").value_or("").c_str()));
     set_rail_joint_layout(parse_rail_joint_layout(remembered("rail_joints").value_or("openrts").c_str()));
@@ -4203,6 +4319,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     std::uint32_t capture_series_taken = 0;
     std::vector<std::vector<char>> capture_series_frames;
     double capture_series_last = 0.0;
+    bool capture_turned = false; // --capture-turn: the view round now
     bool capture_taped = false;
     bool capture_profiled = false;
     bool capture_boarded = false;
@@ -4340,6 +4457,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         panel.effects.ray_bounce = has("gi");
         // nodenoise: the sky's rays' frames averaged alone, without the filter.
         panel.effects.ray_sky_denoise = !has("nodenoise");
+        // history<N>: the sky's rays' frames averaged at most N (a check: a
+        // still view as N frames after a fast turn).
+        if (const auto at = list.find("history"); at != std::string::npos)
+            panel.effects.ray_sky_frames = static_cast<std::uint32_t>(std::clamp(std::atoi(list.c_str() + at + 7), 0, 128));
         // sky1, sky2 or sky4: the sky by rays, its rays a pixel.
         if (const auto at = list.find("sky"); at != std::string::npos && at + 3 < list.size() && list[at + 3] >= '0' && list[at + 3] <= '4')
             panel.effects.ray_sky = static_cast<std::uint32_t>(list[at + 3] - '0');
@@ -4545,9 +4666,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         glfwPollEvents();
         input.skip_motion = false;
         const double now = glfwGetTime();
+        pad_frame(window.get(), game_pad, input, now);
         if (!panel.window_mode_fixed) {
             // Alt+Enter: the window, or the full screen kind chosen last.
-            const auto down = [&window](const int key) { return glfwGetKey(window.get(), key) == GLFW_PRESS; };
+            const auto down = [&window](const int key) { return key_down(window.get(), key); };
             // OPENRTS_TEST_ALT_ENTER=<s>[,<s>...] (automated runs): Alt+Enter held for a frame at those seconds.
             static std::vector<double> test_at = [] {
                 std::vector<double> times;
@@ -4658,7 +4780,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             // Num*, or Ctrl+0 without a keypad (no cab assigns it): the field
             // of view back to where it starts and Ctrl+wheel's zoom off
             // (testers 2026-11-18; Num+ / Num- move it, as in RTS).
-            const auto held = [&](const int key) { return glfwGetKey(window.get(), key) == GLFW_PRESS; };
+            const auto held = [&](const int key) { return key_down(window.get(), key); };
             const bool reset = fov_keyboard_free
                                && (held(GLFW_KEY_KP_MULTIPLY)
                                    || ((held(GLFW_KEY_LEFT_CONTROL) || held(GLFW_KEY_RIGHT_CONTROL)) && held(GLFW_KEY_0)));
@@ -4695,11 +4817,11 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             // (laptops, testers 2026-11-18): no cab of the installed content
             // assigns an F key, and RTS's F1 works only with Shift
             // (0x402C88).
-            const bool shift = glfwGetKey(window.get(), GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS
-                               || glfwGetKey(window.get(), GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+            const bool shift = key_down(window.get(), GLFW_KEY_LEFT_SHIFT)
+                               || key_down(window.get(), GLFW_KEY_RIGHT_SHIFT);
             const bool pause_key = !imgui_has_keyboard()
-                                   && (glfwGetKey(window.get(), GLFW_KEY_PAUSE) == GLFW_PRESS
-                                       || (glfwGetKey(window.get(), GLFW_KEY_F1) == GLFW_PRESS && !shift));
+                                   && (key_down(window.get(), GLFW_KEY_PAUSE)
+                                       || (key_down(window.get(), GLFW_KEY_F1) && !shift));
             if (pause_key && !input.pause_key_down) panel.paused = !panel.paused;
             input.pause_key_down = pause_key;
             // A network game has none of its own: the engineer's or the
@@ -4856,9 +4978,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             }
         }
         if (const auto view_camera = capture_view()) frame_input.light_eye = view_camera->eye();
-        std::erase_if(input.window_keys, [&](const int key) { return glfwGetKey(window.get(), key) != GLFW_PRESS; });
+        std::erase_if(input.window_keys, [&](const int key) { return !key_down(window.get(), key); });
         frame_input.keyboard = glfwGetWindowAttrib(window.get(), GLFW_FOCUSED) == GLFW_TRUE && glfwGetWindowAttrib(window.get(), GLFW_ICONIFIED) == GLFW_FALSE
                                && !ImGui::GetIO().WantTextInput && input.window_keys.empty();
+        if (frame_input.keyboard) frame_input.pad_keys = game_pad.virtual_keys();
         if (capture && !capture_switched && glfwGetTime() - capture_start >= options.capture_at * 0.5) {
             if (options.capture_cab) scene.enter_cab();
             if (options.capture_menu) frame_input.car_menu = true;
@@ -5085,8 +5208,8 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         {
             // Saved games: the panel's requests and F2 (RTS: F2 saves the game).
             // Ctrl+F2 is the console's.
-            const bool ctrl_down = glfwGetKey(window.get(), GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(window.get(), GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
-            const bool f2 = !imgui_has_keyboard() && !ctrl_down && glfwGetKey(window.get(), GLFW_KEY_F2) == GLFW_PRESS;
+            const bool ctrl_down = key_down(window.get(), GLFW_KEY_LEFT_CONTROL) || key_down(window.get(), GLFW_KEY_RIGHT_CONTROL);
+            const bool f2 = !imgui_has_keyboard() && !ctrl_down && key_down(window.get(), GLFW_KEY_F2);
             if (f2 && !panel.quick_save_key_down && (!scene.saves_folder().empty() || scene.networked())) panel.save_request = tr("quick save");
             panel.quick_save_key_down = f2;
             // --save-game-after: once, that long after the loading ended.
@@ -5179,6 +5302,14 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             }
         }
         if (const auto view_camera = capture_view()) camera = *view_camera;
+        if (capture && options.capture_turn != 0.0f) {
+            const double since = glfwGetTime() - capture_start;
+            const bool away = since >= options.capture_at - 0.4 && since < options.capture_at;
+            if (away != capture_turned) {
+                camera.yaw += glm::radians(away ? options.capture_turn : -options.capture_turn);
+                capture_turned = away;
+            }
+        }
         // --fly-test: the free camera flies on level at a speed and turns (a
         // moving view without a driver: the shadow cache's check, benchmarks).
         if (options.fly_speed > 0.0f && scene.loading().done) {
@@ -5199,8 +5330,8 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         stage_clock.mark(FrameStage::update, stages);
 #ifdef OPENRTS_HAS_IMGUI
         // Ctrl+F6 (F6 alone is RTS's stations-ahead panel).
-        const bool save_keys = glfwGetKey(window.get(), GLFW_KEY_F6) == GLFW_PRESS
-            && (glfwGetKey(window.get(), GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(window.get(), GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS);
+        const bool save_keys = key_down(window.get(), GLFW_KEY_F6)
+            && (key_down(window.get(), GLFW_KEY_LEFT_CONTROL) || key_down(window.get(), GLFW_KEY_RIGHT_CONTROL));
         panel.save_view = save_keys && !input.save_key_down;
         if (options.save_view_after && !scripted_view_saved && scripted_save_loaded_at >= 0.0
             && glfwGetTime() - scripted_save_loaded_at >= *options.save_view_after) {
@@ -5252,7 +5383,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
 #ifdef OPENRTS_HAS_XR
         if (vr) {
             // Insert or the keypad's point (the controller's button: VrSession).
-            const bool keys = glfwGetKey(window.get(), GLFW_KEY_INSERT) == GLFW_PRESS || glfwGetKey(window.get(), GLFW_KEY_KP_DECIMAL) == GLFW_PRESS;
+            const bool keys = key_down(window.get(), GLFW_KEY_INSERT) || key_down(window.get(), GLFW_KEY_KP_DECIMAL);
             if (keys && !vr_recenter_down) vr->recenter();
             vr_recenter_down = keys;
         }
@@ -5502,6 +5633,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         scene.prepare_depth();
         // Nothing moving moved: the shadow maps may stay as they are.
         effects.set_moving_signature(renderer.moving_signature(), renderer.moving_signature(false));
+        // The trains' cars as drawn: their moves since the last frame (once
+        // a frame: the second eye's would see the first's as the last).
+        if (view_index == 0) moving_cars.update(scene.moving_cars(), frame.eye);
+        effects.set_moving_cars(moving_cars.boxes());
         // In parallel the workers record and finish a command buffer each
         // (the cascades, the pre-pass) while this thread records the main pass.
         renderer.set_multi_draw(panel.multi_draw);
@@ -5512,10 +5647,14 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             effects.record(encoder, depth_draw);
         }
         effects.record_check(encoder);
-        // DLAA (its output the scene's size, the camera's pre-pass there):
-        // the rain and snow over its output, after it (draw_precipitation_late).
-        const bool precipitation_late = dlss_frame && effects.camera_depth() && dlss->render_width() == static_cast<std::uint32_t>(output_width)
-                                        && dlss->render_height() == static_cast<std::uint32_t>(output_height);
+        // DLSS: the rain and snow over its output, after it, at the window's
+        // size (draw_precipitation_late): DLAA against the camera's
+        // pre-pass, the upscaling against the pre-pass taken to the
+        // window's size (SceneEffects::camera_depth_at; testers 2026-12-05:
+        // with the upscaling the flakes were smeared and fewer).
+        const bool dlaa_size = dlss_frame && dlss->render_width() == static_cast<std::uint32_t>(output_width)
+                               && dlss->render_height() == static_cast<std::uint32_t>(output_height);
+        const bool precipitation_late = dlss_frame && effects.camera_depth();
         scene.set_precipitation_late(precipitation_late);
         // The cab screens likewise over DLAA's output, or over the temporal
         // AA's at the window's size (not TAAU's: the depth is smaller): their
@@ -5523,7 +5662,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         // 2026-12-02: "the text is smeared").
         const bool taa_resolves = taa_frame && temporal_aa && temporal_aa->ready() && motion_vectors && motion_vectors->ready();
         const bool screens_late = effects.camera_depth()
-                                  && (precipitation_late
+                                  && ((precipitation_late && dlaa_size)
                                       || (taa_resolves && width == output_width && height == output_height));
         scene.set_screens_late(screens_late);
         scene.before_main_pass(encoder, frame);
@@ -5615,12 +5754,18 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             // Drawn over an output (DLAA's, the temporal AA's): one sample,
             // the camera's pre-pass for what stands in front, without the
             // jitter (the encoder as it is then: DLSS begins a new one).
-            const auto draw_late = [&](const WGPUTextureView target, const auto& draw) {
+            // Over `target` of the window's size (an AA's output) or the
+            // frame's: the camera's pre-pass at that size.
+            const auto draw_late = [&](const WGPUTextureView target, const auto& draw, const bool output_size = false) {
+                const auto depth = output_size ? effects.camera_depth_at(encoder, static_cast<std::uint32_t>(output_width),
+                                                                         static_cast<std::uint32_t>(output_height))
+                                               : effects.camera_depth();
+                if (!depth) return;
                 const WGPURenderPassColorAttachment late_colour{.view = target,
                                                                 .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
                                                                 .loadOp = WGPULoadOp_Load,
                                                                 .storeOp = WGPUStoreOp_Store};
-                const WGPURenderPassDepthStencilAttachment late_depth{.view = effects.camera_depth(),
+                const WGPURenderPassDepthStencilAttachment late_depth{.view = depth,
                                                                       .depthLoadOp = WGPULoadOp_Undefined,
                                                                       .depthStoreOp = WGPUStoreOp_Undefined,
                                                                       .depthReadOnly = true,
@@ -5633,6 +5778,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                 const auto late_pass = wgpuCommandEncoderBeginRenderPass(encoder, &late_descriptor);
                 FrameView steady = frame;
                 steady.projection = steady_projection;
+                if (output_size) {
+                    steady.viewport_width = static_cast<float>(output_width);
+                    steady.viewport_height = static_cast<float>(output_height);
+                }
                 draw(late_pass, steady);
                 wgpuRenderPassEncoderEnd(late_pass);
                 wgpuRenderPassEncoderRelease(late_pass);
@@ -5647,6 +5796,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                                                              .eye = frame.eye,
                                                              .train = scene.player_train_place(),
                                                              .riding = scene.riding_body(),
+                                                             .cars = moving_cars.boxes(),
                                                              .width = static_cast<std::uint32_t>(width),
                                                              .height = static_cast<std::uint32_t>(height)});
                 toned = temporal_aa->resolve(encoder, hdr_view, effects.camera_depth(), motion,
@@ -5674,6 +5824,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                                                              .eye = frame.eye,
                                                              .train = scene.player_train_place(),
                                                              .riding = scene.riding_body(),
+                                                             .cars = moving_cars.boxes(),
                                                              .width = static_cast<std::uint32_t>(width),
                                                              .height = static_cast<std::uint32_t>(height)},
                                                             dlss->motion_view());
@@ -5706,10 +5857,13 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                     // the jitter: its models smoothed them away.
                     // The cab screens over it too.
                     if (output && (precipitation_late || screens_late)) {
-                        draw_late(output, [&](const WGPURenderPassEncoder late, const FrameView& steady) {
-                            (void)scene.draw_precipitation_late(late, steady);
-                            (void)scene.draw_screens_late(late, steady, false);
-                        });
+                        draw_late(
+                            output,
+                            [&](const WGPURenderPassEncoder late, const FrameView& steady) {
+                                (void)scene.draw_precipitation_late(late, steady);
+                                (void)scene.draw_screens_late(late, steady, false);
+                            },
+                            true);
                     }
                 }
             }

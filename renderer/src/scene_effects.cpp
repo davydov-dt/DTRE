@@ -1,6 +1,7 @@
 #include <openrts/renderer/scene_effects.hpp>
 #include <openrts/renderer/ray_scene.hpp>
 #include <openrts/renderer/gpu_pass_timer.hpp>
+#include <openrts/renderer/moving_cars.hpp>
 
 #include <openrts/core/profile.hpp>
 
@@ -430,6 +431,7 @@ struct SceneEffects::Impl {
     WGPUComputePipeline cluster = nullptr;
 
     WGPUBuffer uniform = nullptr;
+    WGPUBuffer moving_boxes = nullptr; // MovingBoxesHead and the trains' cars' boxes (set_moving_cars)
     WGPUBuffer lights = nullptr;
     WGPUBuffer spheres = nullptr;
     WGPUBuffer counts = nullptr;
@@ -742,6 +744,12 @@ struct SceneEffects::Impl {
     WGPURenderPipeline unwrap = nullptr;
     WGPURenderPipeline fill_far = nullptr;
     WGPUBuffer unwrap_params = nullptr;
+    // camera_depth_at: the pre-pass taken to another size.
+    Texture resampled;
+    WGPUBindGroupLayout resample_layout = nullptr;
+    WGPURenderPipeline resample = nullptr;
+    WGPUBuffer resample_params = nullptr;
+    std::array<float, 4> resample_scale{};
     WGPUBindGroup unwrap_group = nullptr;
     // Maps kept while nothing in them changed (set_moving_signature): the
     // cascades' working maps, then the cab's map.
@@ -844,14 +852,15 @@ struct SceneEffects::Impl {
         shadow.release();
         release_still();
         release_whole();
-        for (const auto pipeline : {unwrap, fill_far}) {
+        for (const auto pipeline : {unwrap, fill_far, resample}) {
             if (pipeline) wgpuRenderPipelineRelease(pipeline);
         }
         if (check) wgpuComputePipelineRelease(check);
-        for (const auto layout : {unwrap_layout, check_layout}) {
+        for (const auto layout : {unwrap_layout, check_layout, resample_layout}) {
             if (layout) wgpuBindGroupLayoutRelease(layout);
         }
-        for (const auto buffer : {unwrap_params, check_counts}) {
+        resampled.release();
+        for (const auto buffer : {unwrap_params, check_counts, resample_params}) {
             if (buffer) wgpuBufferRelease(buffer);
         }
         for (auto& layer : lamp_layers) {
@@ -881,7 +890,7 @@ struct SceneEffects::Impl {
         sky_cube_stand_in.release();
         sky_brdf_stand_in.release();
         if (sky_sampler) wgpuSamplerRelease(sky_sampler);
-        for (const auto buffer : {uniform, lights, spheres, counts, indices, sky_buffer_stand_in}) {
+        for (const auto buffer : {uniform, moving_boxes, lights, spheres, counts, indices, sky_buffer_stand_in}) {
             if (buffer) wgpuBufferRelease(buffer);
         }
         if (compare_sampler) wgpuSamplerRelease(compare_sampler);
@@ -1115,13 +1124,14 @@ struct SceneEffects::Impl {
                 const WGPUBindGroupDescriptor blur_descriptor{.layout = sky_blur_layout, .entryCount = blur_entries.size(), .entries = blur_entries.data()};
                 sky_blur_group = wgpuDeviceCreateBindGroup(device, &blur_descriptor);
                 for (std::size_t turn = 0; turn < 2; ++turn) {
-                    std::array<WGPUBindGroupEntry, 6> keep_entries{};
+                    std::array<WGPUBindGroupEntry, 7> keep_entries{};
                     keep_entries[0] = {.binding = 0, .buffer = uniform, .size = sizeof(EffectsUniform)};
                     keep_entries[1] = {.binding = 1, .textureView = depth.view};
                     keep_entries[2] = {.binding = 2, .textureView = sky_fresh.view};
                     keep_entries[3] = {.binding = 3, .textureView = sky_kept_frames[1 - turn].view};
                     keep_entries[4] = {.binding = 4, .textureView = sky_kept_frames[turn].view};
                     keep_entries[5] = {.binding = 5, .textureView = moving_depth.view ? moving_depth.view : depth.view};
+                    keep_entries[6] = {.binding = 6, .buffer = moving_boxes, .size = MovingCars::buffer_size};
                     const WGPUBindGroupDescriptor keep_descriptor{.layout = sky_keep_layout, .entryCount = keep_entries.size(),
                                                                   .entries = keep_entries.data()};
                     sky_keep_groups[turn] = wgpuDeviceCreateBindGroup(device, &keep_descriptor);
@@ -1508,8 +1518,8 @@ SceneEffects::SceneEffects(const WGPUDevice device) : impl_(std::make_unique<Imp
             impl.sky_blur = make_compute(device, impl.sky_blur_layout, header + detail::shader_code("effects/ray_sky_blur"), "ray_sky_blur");
             // Over the frames: the uniform, the depth (0, 1), the blur's and
             // the last frame's (2, 3), the two layers written (4), the
-            // trains' depth (5).
-            std::array<WGPUBindGroupLayoutEntry, 6> sky_keep_entries{};
+            // trains' depth (5), the trains' cars' boxes (6).
+            std::array<WGPUBindGroupLayoutEntry, 7> sky_keep_entries{};
             sky_keep_entries[0] = entries[0];
             sky_keep_entries[1] = entries[1];
             for (const std::uint32_t k : {2u, 3u}) {
@@ -1522,6 +1532,10 @@ SceneEffects::SceneEffects(const WGPUDevice device) : impl_(std::make_unique<Imp
             sky_keep_entries[4].binding = 4;
             sky_keep_entries[5] = entries[1];
             sky_keep_entries[5].binding = 5;
+            sky_keep_entries[6].binding = 6;
+            sky_keep_entries[6].visibility = WGPUShaderStage_Compute;
+            sky_keep_entries[6].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+            sky_keep_entries[6].buffer.minBindingSize = MovingCars::buffer_size;
             const WGPUBindGroupLayoutDescriptor sky_keep_descriptor{.entryCount = sky_keep_entries.size(), .entries = sky_keep_entries.data()};
             impl.sky_keep_layout = wgpuDeviceCreateBindGroupLayout(device, &sky_keep_descriptor);
             impl.sky_keep = make_compute(device, impl.sky_keep_layout, header + detail::shader_code("effects/ray_sky_keep"), "ray_sky_keep");
@@ -1636,6 +1650,13 @@ SceneEffects::SceneEffects(const WGPUDevice device) : impl_(std::make_unique<Imp
     }
 
     impl.uniform = make_buffer(device, WGPUBufferUsage_Uniform, sizeof(EffectsUniform));
+    impl.moving_boxes = make_buffer(device, WGPUBufferUsage_Storage, MovingCars::buffer_size);
+    if (impl.moving_boxes) {
+        const MovingBoxesHead none{};
+        const auto queue = wgpuDeviceGetQueue(device);
+        wgpuQueueWriteBuffer(queue, impl.moving_boxes, 0, &none, sizeof(none));
+        wgpuQueueRelease(queue);
+    }
     impl.lights = make_buffer(device, WGPUBufferUsage_Storage, sizeof(detail::GpuLight) * max_lights);
     impl.spheres = make_buffer(device, WGPUBufferUsage_Storage, sizeof(glm::vec4) * 4 * max_lights);
     impl.counts = make_buffer(device, WGPUBufferUsage_Storage, sizeof(std::uint32_t) * cluster_count);
@@ -1938,7 +1959,8 @@ void SceneEffects::begin_frame(const SceneEffectView& view, const ModelLighting&
     }
     impl.sky_clock = sky_now;
     const float sky_least_frames = sky_rays_a_pixel >= 4u ? 16.0f : sky_rays_a_pixel >= 2u ? 24.0f : 32.0f;
-    const float sky_most_frames = std::clamp(sky_least_frames / 64.0f / impl.sky_frame_seconds, sky_least_frames, 128.0f);
+    const float sky_most_frames = s.ray_sky_frames > 0 ? static_cast<float>((std::min)(s.ray_sky_frames, 128u))
+                                                       : std::clamp(sky_least_frames / 64.0f / impl.sky_frame_seconds, sky_least_frames, 128.0f);
     const bool sky_history = impl.sky_this_frame && impl.sky_kept;
     if (!impl.sky_this_frame) impl.sky_kept = false;
     frame.sky_history = glm::vec4{sky_history ? 1.0f : 0.0f, sky_most_frames,
@@ -2773,6 +2795,77 @@ WGPUTextureView SceneEffects::camera_depth() const noexcept {
     return impl_->camera_depth_wanted ? impl_->depth.view : nullptr;
 }
 
+WGPUTextureView SceneEffects::camera_depth_at(const WGPUCommandEncoder encoder, const std::uint32_t width, const std::uint32_t height) {
+    auto& impl = *impl_;
+    const auto source = camera_depth();
+    if (!source || !encoder || width == 0 || height == 0 || impl.depth.width == 0 || impl.depth.height == 0) return nullptr;
+    if (width == impl.depth.width && height == impl.depth.height) return source;
+    const auto device = impl.device;
+    if (!impl.resample) {
+        std::array<WGPUBindGroupLayoutEntry, 2> entries{};
+        entries[0].binding = 0;
+        entries[0].visibility = WGPUShaderStage_Fragment;
+        entries[0].buffer.type = WGPUBufferBindingType_Uniform;
+        entries[0].buffer.minBindingSize = sizeof(impl.resample_scale);
+        entries[1].binding = 1;
+        entries[1].visibility = WGPUShaderStage_Fragment;
+        entries[1].texture.sampleType = WGPUTextureSampleType_Depth;
+        entries[1].texture.viewDimension = WGPUTextureViewDimension_2D;
+        const WGPUBindGroupLayoutDescriptor descriptor{.entryCount = entries.size(), .entries = entries.data()};
+        impl.resample_layout = wgpuDeviceCreateBindGroupLayout(device, &descriptor);
+        const WGPUPipelineLayoutDescriptor with{.bindGroupLayoutCount = 1, .bindGroupLayouts = &impl.resample_layout};
+        const auto layout = wgpuDeviceCreatePipelineLayout(device, &with);
+        impl.resample = make_full_pipeline(device, layout, detail::shader_code("effects/depth_resample"), "fs_resample");
+        wgpuPipelineLayoutRelease(layout);
+        impl.resample_params = make_buffer(device, WGPUBufferUsage_Uniform, sizeof(impl.resample_scale));
+    }
+    if (!impl.resample || !impl.resample_params) return nullptr;
+    if (impl.resampled.width != width || impl.resampled.height != height) {
+        impl.resampled.release();
+        impl.resampled = make_texture(device, WGPUTextureFormat_Depth32Float, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding,
+                                      width, height, 1, WGPUTextureViewDimension_2D);
+        if (!impl.resampled.view) return nullptr;
+    }
+    const std::array<float, 4> scale{static_cast<float>(impl.depth.width) / static_cast<float>(width),
+                                     static_cast<float>(impl.depth.height) / static_cast<float>(height), 0.0f, 0.0f};
+    if (scale != impl.resample_scale) {
+        impl.resample_scale = scale;
+        const auto queue = wgpuDeviceGetQueue(device);
+        wgpuQueueWriteBuffer(queue, impl.resample_params, 0, scale.data(), sizeof(scale));
+        wgpuQueueRelease(queue);
+    }
+    // The group made anew each time: the pre-pass's texture is made anew
+    // with the frame's size.
+    std::array<WGPUBindGroupEntry, 2> entries{};
+    entries[0].binding = 0;
+    entries[0].buffer = impl.resample_params;
+    entries[0].size = sizeof(impl.resample_scale);
+    entries[1].binding = 1;
+    entries[1].textureView = source;
+    const WGPUBindGroupDescriptor descriptor{.layout = impl.resample_layout, .entryCount = entries.size(), .entries = entries.data()};
+    const auto group = wgpuDeviceCreateBindGroup(device, &descriptor);
+    if (!group) return nullptr;
+    const WGPURenderPassDepthStencilAttachment attachment{
+        .view = impl.resampled.view,
+        .depthLoadOp = WGPULoadOp_Clear,
+        .depthStoreOp = WGPUStoreOp_Store,
+        .depthClearValue = 0.0f,
+        .depthReadOnly = false,
+        .stencilLoadOp = WGPULoadOp_Undefined,
+        .stencilStoreOp = WGPUStoreOp_Undefined,
+        .stencilReadOnly = true,
+    };
+    const WGPURenderPassDescriptor pass_descriptor{.depthStencilAttachment = &attachment};
+    const auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &pass_descriptor);
+    wgpuRenderPassEncoderSetPipeline(pass, impl.resample);
+    wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, nullptr);
+    wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+    wgpuRenderPassEncoderEnd(pass);
+    wgpuRenderPassEncoderRelease(pass);
+    wgpuBindGroupRelease(group);
+    return impl.resampled.view;
+}
+
 WGPUTextureView SceneEffects::moving_depth() const noexcept {
     return impl_->moving_wanted ? impl_->moving_depth.view : nullptr;
 }
@@ -2826,6 +2919,17 @@ SceneEffectStats SceneEffects::stats() const noexcept {
 
 void SceneEffects::set_shadow_cache_check(const bool on) {
     impl_->check_on = on && impl_->check && impl_->check_counts;
+}
+
+void SceneEffects::set_moving_cars(const std::span<const MovingBox> boxes) {
+    auto& impl = *impl_;
+    if (!impl.moving_boxes) return;
+    const auto cars = boxes.first((std::min)(boxes.size(), MovingCars::most));
+    const MovingBoxesHead head{.count = static_cast<std::uint32_t>(cars.size())};
+    const auto queue = wgpuDeviceGetQueue(impl.device);
+    wgpuQueueWriteBuffer(queue, impl.moving_boxes, 0, &head, sizeof(head));
+    if (!cars.empty()) wgpuQueueWriteBuffer(queue, impl.moving_boxes, sizeof(head), cars.data(), cars.size_bytes());
+    wgpuQueueRelease(queue);
 }
 
 void SceneEffects::set_moving_signature(const std::uint64_t signature, const std::uint64_t outside) {

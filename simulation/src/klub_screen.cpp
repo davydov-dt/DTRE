@@ -472,9 +472,11 @@ void draw_klub(const KlubState& s, const KlubSettings& k, const KlubScreenInputs
         text(b[26], ascii(block ? "%02d:%02d:%02d" : "%02d.%02d.%02d", static_cast<int>(h), static_cast<int>(m), static_cast<int>(sec)));
     }
     // With its sign (Brakes.dll showed it without: -0.2 read 0.2; testers
-    // 2026-11-26); -0.0 shown as 0.0.
+    // 2026-11-26), + speeding up the way the cab faces (its PB_FLIP's
+    // direction, as the arrows; testers 2026-12-05: inverted after a cab
+    // change); -0.0 shown as 0.0.
     {
-        const double a = std::round(static_cast<double>(in.acceleration) * 10.0) / 10.0;
+        const double a = std::round(static_cast<double>(in.acceleration) * static_cast<double>(in.direction) * 10.0) / 10.0;
         text(b[18], ascii("%0.1f", a == 0.0 ? 0.0 : a));
     }
     if ((k.setup & 1) && in.saut_coefficient >= 0.0f && in.working_cab) text(b[19], ascii("%0.2f", static_cast<double>(in.saut_coefficient)));

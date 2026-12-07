@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <glm/vec3.hpp>
@@ -35,6 +36,9 @@ struct AudioEngineOptions {
 // they fall off as reference / distance. openRTS choice: RTS places no sound
 // (docs/sound.md), its rolling stock fades only by its scripts' curves.
 inline constexpr float positional_reference_distance = 15.0f;
+// The same for a voice heard directly (AudioEngine::set_stream_place): a
+// man's voice is full within 2 m.
+inline constexpr float stream_reference_distance = 2.0f;
 
 // How far a voice placed in space is panned (openRTS: RTS pans nothing):
 // straight ahead or behind both sides at full level, as RTS plays every
@@ -87,6 +91,24 @@ public:
     [[nodiscard]] std::size_t audible_voices() const noexcept;
     // Offline engines: mixes `frames` interleaved float frames into `out`.
     void render(float* out, std::uint64_t frames);
+
+    // Streams (the voice chat's talks, audio/voice.hpp): mono samples at
+    // `rate` pushed as they come, played flat in the mix (not placed, no
+    // echo). A stream waits until `prime` samples are in before it plays,
+    // and again whenever it runs dry, unless its talk is ending
+    // (end_stream: what it has plays out). 0: none (no sound).
+    using StreamId = std::uint32_t;
+    StreamId open_stream(std::uint32_t rate, std::size_t prime);
+    // false: no room (more than two seconds behind): the samples are dropped.
+    bool push_stream(StreamId stream, const float* samples, std::size_t count);
+    void end_stream(StreamId stream, bool ending);
+    void set_stream_volume(StreamId stream, float volume);
+    // A stream placed in space (a voice heard directly, not by radio; call
+    // after set_stream_volume and as the listener moves): panned by its
+    // side, quieter with its distance (stream_reference_distance); none: flat.
+    void set_stream_place(StreamId stream, const std::optional<glm::vec3>& position);
+    [[nodiscard]] std::size_t stream_queued(StreamId stream) const;
+    void close_stream(StreamId stream);
 
     VoiceId play(std::shared_ptr<const AudioClip> clip, VoicePlayback playback, VoiceSpace space) override;
     void release(VoiceId voice) override;

@@ -305,6 +305,12 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
         auto result = try_backend(single);
         if (result.ok()) return result;
         error = result.error;
+        // Said, so a log shows why an older video card ended on OpenGL
+        // (2026-12-06: a Radeon R7 APU's OpenGL driver crashed, and the log
+        // said nothing of its Vulkan and Direct3D 12).
+        const auto key = graphics_backend_key(single);
+        std::fprintf(stderr, "No %.*s device (%s).%c", static_cast<int>(key.size()), key.data(), result.error.c_str(), 10);
+        std::fflush(stderr);
     }
     return {.error = error};
 }

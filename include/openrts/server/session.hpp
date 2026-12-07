@@ -37,6 +37,10 @@ struct SessionSettings {
     bool fast_positions = true;    // ServerOptions::fast_positions
     bool udp_positions = false;    // ServerOptions::udp_positions (experimental)
     bool server_runs_trains = false; // ServerOptions::server_runs_trains (experimental)
+    bool voice = true;             // ServerOptions::voice
+    // Each talk kept (VoiceRecorder) in <data>/voice_records/<the start's
+    // date and time> (ServerOptions::voice_records).
+    bool record_voice = false;
     // Every train on the track saved as the placement "autosave" so often
     // and when the server stops (0: never); at the start the last run's is
     // kept as "autosave-previous" (docs/server.md, "Placements").

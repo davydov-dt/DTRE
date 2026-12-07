@@ -24,6 +24,8 @@
 #endif
 
 #include <openrts/core/core.hpp>
+#include <openrts/renderer/webgpu_context.hpp>
+
 #include "update.hpp"
 #include <openrts/ui/fonts.hpp>
 
@@ -147,6 +149,11 @@ int main(int argc, char* argv[]) {
         } else if (args[i] == "--consist") {
             play_consist = std::string(args[++i]);
             options.capture_ui = true; // the menu is all interface
+        } else if (args[i] == "--backend") {
+            // The graphics API for this run (auto, vulkan, dx12, opengl), as
+            // the game's: a video card whose automatic choice crashes the
+            // menu itself (2026-12-06, an AMD R7's OpenGL) still opens it.
+            options.backend = openrts::renderer::parse_graphics_backend(args[++i]);
         }
     }
     if (!play_route.empty() && !shell.play(play_route, play_consist)) {

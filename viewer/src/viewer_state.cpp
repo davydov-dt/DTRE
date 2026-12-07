@@ -5,6 +5,7 @@
 #include <openrts/core/user_data.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -159,8 +160,23 @@ void set_sound_extras(const SoundExtras& extras) {
 
 void apply_settings_defaults() {
     constexpr std::string_view mark = "defaults_openrts_brakes";
+    // The pressing's 100% became the old 130% (2026-12-06,
+    // brake_force_base): a pressing kept from before, once, to the new scale
+    // (the old 130% the new 100%).
+    constexpr std::string_view pressing_mark = "brake_pressing_scale_130";
     auto values = read_state();
-    if (values[std::string(mark)] == "1") return;
+    if (values[std::string(mark)] == "1") {
+        if (values[std::string(pressing_mark)] == "1") return;
+        if (const auto old = values.find("brake_pressing"); old != values.end() && !old->second.empty()) {
+            const int pressing = static_cast<int>(std::lround(std::atoi(old->second.c_str()) / 1.3));
+            old->second = std::to_string(std::clamp(pressing, 50, 150));
+        }
+        values[std::string(pressing_mark)] = "1";
+        std::ofstream output(state_file(), std::ios::binary | std::ios::trunc);
+        for (const auto& [name, text] : values) output << name << '=' << text << '\n';
+        return;
+    }
+    values[std::string(pressing_mark)] = "1";
     // The Train window's "realistic (openRTS)" preset and openRTS's devices,
     // with the books' numbers (2026-12-05: a new player's start).
     const std::pair<const char*, const char*> settings[] = {

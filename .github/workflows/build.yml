@@ -159,6 +159,9 @@ jobs:
           # The OpenXR loader's (Apache 2.0).
           New-Item -ItemType Directory -Force "$out/licenses/openxr" | Out-Null
           Copy-Item build/_deps/openxr_loader-src/share/doc/openxr/LICENSE "$out/licenses/openxr"
+          # Opus's (BSD 3-clause): the voice chat's codec, built in.
+          New-Item -ItemType Directory -Force "$out/licenses/opus" | Out-Null
+          Copy-Item build/_deps/opus-src/COPYING "$out/licenses/opus"
           # openRTS's own packs (the thunder) and their authors.
           Copy-Item build/game/Release/PACKS "$out/PACKS" -Recurse
           Copy-Item packs/thunder/CREDITS.txt "$out/PACKS/openrts-thunder-CREDITS.txt"

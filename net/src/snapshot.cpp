@@ -1035,6 +1035,33 @@ Bytes encode_console_free_routes(const std::vector<ConsoleFreeRoute>& routes) {
     return w.take();
 }
 
+Bytes encode_console_segment_waits(const std::vector<ConsoleSegmentWait>& waits) {
+    WireWriter w;
+    w.u32(static_cast<std::uint32_t>(waits.size()));
+    for (const auto& wait : waits) {
+        w.u32(wait.segment);
+        w.u8(wait.kind);
+        w.text_u32(wait.why);
+    }
+    return w.take();
+}
+
+std::optional<std::vector<ConsoleSegmentWait>> decode_console_segment_waits(const ByteView body) {
+    WireReader r(body);
+    const auto count = r.u32();
+    if (!r.ok() || count > 65536) return std::nullopt;
+    std::vector<ConsoleSegmentWait> out;
+    for (std::uint32_t i = 0; i < count && r.ok(); ++i) {
+        ConsoleSegmentWait wait;
+        wait.segment = r.u32();
+        wait.kind = r.u8();
+        wait.why = r.text_u32();
+        out.push_back(std::move(wait));
+    }
+    if (!r.ok()) return std::nullopt;
+    return out;
+}
+
 std::optional<std::vector<ConsoleFreeRoute>> decode_console_free_routes(const ByteView body) {
     WireReader r(body);
     const auto count = r.u32();

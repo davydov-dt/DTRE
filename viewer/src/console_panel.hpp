@@ -65,6 +65,9 @@ private:
     int type_ = -1;
     std::uint32_t selected_train_ = 0; // the server's id
     std::uint64_t map_selected_ = 0;   // the map's pick last followed
+    // The dispatching tab's train list by the trains' numbers, else in the
+    // server's order (as they were put on); remembered ("console_sort_by_number").
+    std::optional<bool> sort_by_number_;
     std::uint32_t selected_user_ = 0;
     char signal_[64]{};
     char free_from_[64]{}; // a route without a train: its start signal

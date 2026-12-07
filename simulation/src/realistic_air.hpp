@@ -43,6 +43,15 @@ struct AirCar {
     // car goes into emergency and closes after a few seconds; the car stays
     // in emergency (its distributor full on) until the pipe is charged again.
     float accelerator{};
+    // A 292's (a 305's) emergency accelerator chamber (УК, atm): it follows
+    // the pipe through its 0.4 mm hole (accelerator_chamber_time); a pipe
+    // falling faster than it can follow opens the accelerator, which closes
+    // once the two stand nearly equal (testers' note 2026-12-06, the 242).
+    // Not saved: 0 follows the pipe up without opening.
+    float chamber{};
+    // Its accelerator fired by the pipe's fall at it (no front sent: the
+    // neighbours' own accelerators carry the emergency on).
+    bool local = false;
     // A 483's own discharge in emergency still to go, atm of its pipe (it
     // has no accelerator that vents for seconds); not saved: a tenth of a
     // second's.
@@ -78,8 +87,9 @@ struct AirInputs {
     bool auto_mode = false;
 };
 
-// An engine's main reservoir, m³ (AirBrakesMainResVolume: litres above 50,
-// else cubic feet as MSTS gives it).
+// An engine's main reservoir, m³: the stock rules' main_reservoir_volume,
+// else AirBrakesMainResVolume (litres above 100, else cubic feet as MSTS
+// gives it).
 [[nodiscard]] float main_reservoir_volume(const formats::EngineDefinition& engine);
 
 // Air out of a reservoir at `pressure` (atm, gauge) through an orifice of
@@ -96,8 +106,24 @@ public:
     // A saved game: each car's distributor state ("a3.braking" ...).
     void save(StateWriter& out) const;
     void restore(const StateReader& in);
+    // The distributors go with their cars (Train::uncouple, couple,
+    // reverse_cars), each with its state: until 2026-12-07 a change of the
+    // car count reset every car's on the next step, its РК to the pipe as
+    // it stood then. A network coupling (another player's engine taken in)
+    // came at a pipe fallen at the joint: the 483s' РК stayed low and a
+    // service application of the driver's valve braked no engine (testers'
+    // double traction). A state not the cars' (not stepped yet: another
+    // computer's train) starts afresh from them, as a step would.
+    // Cars [index, end) go to `rear` (its own cars `cars`, before the cut).
+    void cut(const std::vector<CarState>& cars, std::size_t index, RealisticAir& rear);
+    // `other`'s cars join ours: ahead of them or behind; `other` left empty.
+    void join(const std::vector<CarState>& cars, RealisticAir& other, const std::vector<CarState>& other_cars, bool other_ahead);
+    // The car order reversed (the pipe's flows turn with it).
+    void reverse(const std::vector<CarState>& cars);
     // Train::take_emergency_starts.
     [[nodiscard]] std::vector<Train::EmergencyStart> take_starts() { return std::exchange(starts_, {}); }
+    // Train::take_accelerators_fired.
+    [[nodiscard]] std::vector<std::size_t> take_fired() { return std::exchange(fired_, {}); }
 
 private:
     std::vector<AirCar> air_;
@@ -106,6 +132,7 @@ private:
     std::vector<float> link_flow_;
     std::uint32_t fronts_{}; // the last emergency front's id
     std::vector<Train::EmergencyStart> starts_; // not taken yet (64 at most)
+    std::vector<std::size_t> fired_;            // cars whose accelerator fired by the fall, not taken yet (256 at most)
 };
 
 } // namespace openrts::simulation::detail

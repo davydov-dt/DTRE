@@ -54,7 +54,7 @@ constexpr const char* usage =
     "                      [--season spring|summer|autumn|winter] [--weather clear|snow|rain|storm] [--time HH:MM]\n"
     "                      [--no-admit] [--data <folder>] [--dispatcher-password <text>]\n"
     "                      [--discord-join] [--public-address <host:port>] [--max-players <n>] [--autosave <minutes>]\n"
-    "                      [--no-fast-positions] [--udp-positions] [--server-runs-trains] [--run <seconds>] [--command \"<line>\"]... [--no-window]\n"
+    "                      [--no-fast-positions] [--udp-positions] [--server-runs-trains] [--no-voice] [--record-voice] [--run <seconds>] [--command \"<line>\"]... [--no-window]\n"
     "  without --no-window (or --run) the server's window opens: its start form, then its map console;\n"
     "  --no-window runs it at the console (--route needed)\n"
     "  --data      where the server keeps its files (openRTS's user data folder by default)\n"
@@ -67,6 +67,9 @@ constexpr const char* usage =
     "  --server-runs-trains (experimental) the server runs the trains it gives openRTS players: their physics and DLLs\n"
     "                      here, the players at the controls as its helpers\n"
     "  --udp-positions      experimental: those positions by UDP (the same port number) where it gets through\n"
+    "  --no-voice           no voice between openRTS players and dispatchers (the text chat stays)\n"
+    "  --record-voice       each talk kept as an .opus file in <data>/voice_records/<the start>, with talks.csv\n"
+    "                      (the talks' times); the players are told\n"
     "  --autosave  every train saved as the placement autosave so often (2 minutes by default, 0 never)\n"
     "              and at the stop; the last run's kept as autosave-previous\n"
     "  --run      stop after so many seconds (tests); --command runs a console line at start\n"
@@ -153,6 +156,8 @@ int main(int argc, char** argv) {
     bool fast_positions = true;
     bool udp_positions = false;
     bool server_runs_trains = false;
+    bool voice = true;
+    bool record_voice = false;
     std::string public_address;
     std::uint32_t max_players = 0;
     double autosave_minutes = 2.0;
@@ -178,6 +183,10 @@ int main(int argc, char** argv) {
             udp_positions = true;
         } else if (a == "--server-runs-trains") {
             server_runs_trains = true;
+        } else if (a == "--no-voice") {
+            voice = false;
+        } else if (a == "--record-voice") {
+            record_voice = true;
         } else if (a == "--public-address" && has_value) {
             public_address = args[++i];
         } else if (a == "--autosave" && has_value) {
@@ -237,7 +246,7 @@ int main(int argc, char** argv) {
                                      .dispatcher_password = dispatcher_password, .discord_join = discord_join,
                                      .public_address = public_address, .max_players = max_players,
                                      .fast_positions = fast_positions, .udp_positions = udp_positions, .server_runs_trains = server_runs_trains,
-                                     .autosave_minutes = autosave_minutes};
+                                     .voice = voice, .record_voice = voice && record_voice, .autosave_minutes = autosave_minutes};
 #ifdef OPENRTS_SERVER_WINDOW
     // The window (as rts_server.exe: its start form, then its map console),
     // unless the console is asked for or a test runs it.

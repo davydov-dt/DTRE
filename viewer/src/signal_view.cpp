@@ -10,6 +10,7 @@
 #include <iostream>
 
 #include <glm/geometric.hpp>
+#include <glm/trigonometric.hpp>
 #include <glm/vec4.hpp>
 
 #include <openrts/formats/ace_file.hpp>
@@ -156,6 +157,22 @@ void SignalView::set_player(std::function<bool(const simulation::Train&)> is_pla
     if (system_) system_->set_player(player_);
 }
 
+namespace {
+
+std::vector<const simulation::Train*> placed_trains(const std::span<const simulation::Train* const> trains) {
+    std::vector<const simulation::Train*> placed;
+    for (const auto* each : trains) {
+        if (each && each->placed()) placed.push_back(each);
+    }
+    return placed;
+}
+
+} // namespace
+
+void SignalView::take_new_trains(const std::span<const simulation::Train* const> trains) {
+    if (system_) system_->take_new(placed_trains(trains));
+}
+
 void SignalView::update(const float elapsed, const simulation::Train* train,
                         const std::span<const simulation::Train* const> trains, const glm::vec3& eye) {
     eye_ = eye;
@@ -215,10 +232,7 @@ void SignalView::update(const float elapsed, const simulation::Train* train,
         }
     }
     accumulator_ += (std::min)(elapsed, 0.25f);
-    std::vector<const simulation::Train*> placed;
-    for (const auto* each : trains) {
-        if (each && each->placed()) placed.push_back(each);
-    }
+    const auto placed = placed_trains(trains);
     while (accumulator_ >= simulation::train_step) {
         accumulator_ -= simulation::train_step;
         system_->update(placed, simulation::train_step);
@@ -318,10 +332,15 @@ void SignalView::collect_lights(const std::span<const renderer::StreamedInstance
             far_scale /= (std::max)(zoom, 1.0f);
             // openRTS (a setting, not as in RTS): the lens's own size however
             // far, a dot of 2 pixels at least, as a far signal is seen.
+            // A dot made bigger than the lens keeps half of its light spread
+            // over it: far off the dot was as bright as the whole lens near
+            // (testers 2026-12-05: a little too strong far off).
             float min_pixels = 0.0f;
+            float spread_light = 0.0f;
             if (renderer::signal_lights_real_size()) {
                 far_scale = 0.0f;
                 min_pixels = 2.0f;
+                spread_light = 0.5f;
             }
             if (head.draw_state < 0.0f) continue;
             const auto draw = static_cast<std::uint32_t>(head.draw_state);
@@ -384,8 +403,22 @@ void SignalView::collect_lights(const std::span<const renderer::StreamedInstance
                 // (testers 2026-11-15; openrts-signal-check --lenses).
                 const auto facing = -glm::normalize(glm::vec3{frame[2]});
                 if (glm::dot(eye - world, facing) <= 0.0f) continue;
+                // openRTS with the lens-sized lights: a lens throws its light
+                // along its axis, its spreading glass a little to the sides;
+                // off the axis the light falls off: full within 8 degrees,
+                // about half at 25, a tenth at 45, a glint of 4 % from the
+                // side. RTS lights the quad the same from any angle (testers
+                // 2026-12-05: the lights were seen too strongly from the side).
+                float glow = 1.0f;
+                if (renderer::signal_lights_real_size()) {
+                    const float along = glm::dot(glm::normalize(eye - world), facing);
+                    const float off = glm::degrees(std::acos(std::clamp(along, -1.0f, 1.0f)));
+                    const float t = (std::max)(off - 8.0f, 0.0f) / 25.0f;
+                    glow = 0.04f + 0.96f * std::exp(-t * t);
+                }
+                const auto alpha = static_cast<std::uint32_t>(std::lround(static_cast<float>(colour->argb[0]) * glow));
                 const auto packed = static_cast<std::uint32_t>(colour->argb[1]) | (static_cast<std::uint32_t>(colour->argb[2]) << 8)
-                    | (static_cast<std::uint32_t>(colour->argb[3]) << 16) | (static_cast<std::uint32_t>(colour->argb[0]) << 24);
+                    | (static_cast<std::uint32_t>(colour->argb[3]) << 16) | (alpha << 24);
                 // openRTS: the light texture's bright core is about a fifth of
                 // the quad, right for a lens (Radius 0.49: a core of some
                 // 20 cm), not for a route indicator's dots (Kuban's
@@ -402,7 +435,8 @@ void SignalView::collect_lights(const std::span<const renderer::StreamedInstance
                                     .far_scale = far_scale,
                                     .axis_x = axis_x,
                                     .axis_y = axis_y,
-                                    .min_pixels = min_pixels});
+                                    .min_pixels = min_pixels,
+                                    .spread_light = spread_light});
             }
         }
     }

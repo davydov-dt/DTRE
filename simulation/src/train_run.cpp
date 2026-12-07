@@ -12,7 +12,7 @@ void step_sleep(const std::span<TrainRun* const> runs) {
         if (!run || !run->train || run->remote) continue;
         auto& train = *run->train;
         if (train.asleep()) {
-            if (run->role != TrainRole::standing || std::abs(train.speed()) > 0.01) {
+            if (run->role != TrainRole::standing || std::abs(train.speed()) > 0.01 || train.pushed()) {
                 train.set_asleep(false);
                 run->still = 0.0f;
             }

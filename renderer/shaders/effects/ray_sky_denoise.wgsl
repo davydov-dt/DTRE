@@ -133,7 +133,12 @@ fn ray_sky_denoise(@builtin(global_invocation_id) id: vec3<u32>) {
         // Fewer frames, the more of it.
         variance = max(square / max(weight, 1e-4) - mean * mean, vec2<f32>(0.0)) * (4.0 / max(frames, 1.0));
     }
-    let deviation = sqrt(variance);
+    // Its first 3 frames (a fast turn, a surface just come into view):
+    // three times as wide again, down to once by the 4th. The few rays'
+    // grain stood out for a third of a second (testers 2026-12-06); a
+    // shade's edge blurred over 3 frames is not seen, the plane's and the
+    // normal's weights keep the things' own edges.
+    let deviation = sqrt(variance) * mix(3.0, 1.0, clamp((frames - 1.0) / 3.0, 0.0, 1.0));
 
     // The 3 x 3 à-trous pass.
     var seen_sum = 0.0;

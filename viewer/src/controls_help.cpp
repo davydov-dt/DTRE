@@ -1,11 +1,14 @@
 ﻿#include "controls_help.hpp"
 
+#include "gamepad.hpp"
 #include "key_layout.hpp"
 #include "ui_text.hpp"
 
 #include <string>
+#include <string_view>
 
 #ifdef OPENRTS_HAS_IMGUI
+#include <GLFW/glfw3.h>
 #include <imgui.h>
 #endif
 
@@ -119,6 +122,49 @@ void draw_controls_help() {
         row("Ctrl+F9", "the speed recorder tape: the tapes drawn as on a 3SL-2M's paper (openRTS)");
         row("Ctrl+F6", "save the view for a bug report");
         ImGui::EndTable();
+    }
+    if (begin_section("Network game", "##keys_network")) {
+        row("Tab", "the chat's line; Enter sends it to everyone, /л <nick> <text> to one player");
+        row("Mouse side button (forward)", "held: talk on the radio (or Backspace, or the right Ctrl: the chat's \"Voice settings\")");
+        row("Right Ctrl", "held: talk aloud, not on the radio: heard within 50 m (another key: the chat's \"Voice settings\")");
+        ImGui::EndTable();
+    }
+    if (begin_section("Gamepad (as the keyboard and the mouse)", "##keys_gamepad")) {
+        // As the game took them at its start (viewer_state.ini's gamepad_*).
+        static const auto bindings = remembered_pad_bindings();
+        for (std::size_t i = 0; i < pad_controls; ++i) {
+            const auto& b = bindings[i];
+            if (b.kind == PadTarget::Kind::none) continue;
+            std::string action;
+            if (b.kind == PadTarget::Kind::mouse) {
+                switch (b.code) {
+                case 0: action = tr("the left mouse button: a tap clicks, held holds; held with RT / LT the wheel (a handle a position, no click), with the right stick a drag"); break;
+                case 1: action = tr("the right mouse button"); break;
+                case 2: action = tr("the mouse wheel held: with RT / LT the zoom"); break;
+                case 3: action = tr("the mouse's back side button (the mouse lock)"); break;
+                default: action = tr("the mouse's forward side button (held: the radio)"); break;
+                }
+            } else if (b.code == GLFW_KEY_CAPS_LOCK) {
+                action = tr("Caps Lock: the mouse lock (the right stick turns the view)");
+            } else if (b.code == GLFW_KEY_ESCAPE) {
+                action = tr("Esc: the openRTS panel");
+            } else {
+                action = trf("the key %s", pad_target_name(b).c_str());
+            }
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            // The buttons' own names (A, LB, View) as printed on the pad; the D-pad's in words.
+            const char* label = pad_control_name(static_cast<PadControl>(i));
+            ImGui::TextUnformatted(std::string_view(label).starts_with("D-pad") ? tr(label) : label);
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextWrapped("%s", action.c_str());
+        }
+        row("Right stick", "the mouse: in the mouse lock the view (a control in hand: drags it), else the cursor");
+        row("Left stick", "the arrows: walk");
+        ImGui::EndTable();
+        note("The keys are RTS's cabs': A / D the controller, ; / ' the driver's brake valve, [ / ] the independent brake, W / S the reverser, "
+             "M the vigilance button, Space the horn, X the sand. Another key: viewer_state.ini's gamepad_<control> (gamepad_rt=A, "
+             "gamepad_y=Ctrl+F5, gamepad_x=none; the controls: a b x y lb rb back start l3 r3 up down left right lt rt).");
     }
 #endif
 }

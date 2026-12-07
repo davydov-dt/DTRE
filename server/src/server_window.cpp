@@ -46,6 +46,7 @@
 #include <openrts/simulation/track_traveller.hpp>
 #include <openrts/trackmap/track_map.hpp>
 #include <openrts/ui/fonts.hpp>
+#include <openrts/ui/layout.hpp>
 #include <openrts/ui/text.hpp>
 
 namespace openrts::server {
@@ -303,6 +304,8 @@ struct StartForm {
     bool fast_positions = true; // ServerOptions::fast_positions
     bool server_runs_trains = false; // ServerOptions::server_runs_trains (experimental)
     bool udp_positions = false; // ServerOptions::udp_positions (experimental)
+    bool voice = true; // ServerOptions::voice
+    bool record_voice = false; // SessionSettings::record_voice
     std::string error;
     int loading = 0; // frames since "Start": the load runs after "Loading" is shown
 
@@ -346,6 +349,8 @@ struct StartForm {
                 else if (key == "fast_positions") fast_positions = value == "1";
                 else if (key == "server_runs_trains") server_runs_trains = value == "1";
                 else if (key == "udp_positions") udp_positions = value == "1";
+                else if (key == "voice") voice = value == "1";
+                else if (key == "record_voice") record_voice = value == "1";
             } catch (const std::exception&) {
                 // a number spoilt by hand: the default kept
             }
@@ -359,7 +364,8 @@ struct StartForm {
             << "\nweather=" << weather << "\ntime=" << time << "\nport=" << port << "\nadmit=" << (admit ? 1 : 0)
             << "\ndispatcher_password=" << password << "\nplaces=" << places << "\ndiscord_join=" << (discord ? 1 : 0) << "\npublic_address=" << address
             << "\nweather_dynamic=" << (weather_dynamic ? 1 : 0) << "\nfast_positions=" << (fast_positions ? 1 : 0) << "\nserver_runs_trains=" << (server_runs_trains ? 1 : 0)
-            << "\nudp_positions=" << (udp_positions ? 1 : 0) << '\n';
+            << "\nudp_positions=" << (udp_positions ? 1 : 0) << "\nvoice=" << (voice ? 1 : 0)
+            << "\nrecord_voice=" << (record_voice ? 1 : 0) << '\n';
     }
 };
 
@@ -485,7 +491,10 @@ public:
         ImGui::Begin("##server", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
         top_bar(running);
-        ImGui::BeginChild("panel", ImVec2(460.0f, 0.0f), ImGuiChildFlags_Borders);
+        // Its text wraps at its shown edge; what cannot (a row of buttons, a
+        // wide table) scrolls sideways (2026-12-06: text ran past the edges).
+        ImGui::BeginChild("panel", ImVec2(460.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+        ImGui::PushTextWrapPos(ui::wrap_pos_here());
         // Setting a route: the panel greyed under what is being asked.
         const bool routing = routing_.active;
         if (routing) {
@@ -531,6 +540,7 @@ public:
             ImGui::EndTabBar();
         }
         if (routing) ImGui::EndDisabled();
+        ImGui::PopTextWrapPos();
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::BeginChild("map", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -2023,6 +2033,15 @@ private:
         }
         update_current_point();
         static constexpr const char* states[] = {"waiting", "set", "set part of the way", "the train on it", "left"};
+        // Why it waits, under it (2026-12-05): something in its way in
+        // orange, its turn not come yet in grey.
+        const auto wait_line = [](const GameServer::SegmentSummary& segment) {
+            if ((segment.state != 0 && segment.state != 2) || segment.waits_kind == 0 || segment.waits.empty()) return;
+            ImGui::PushStyleColor(ImGuiCol_Text,
+                                  segment.waits_kind == 3 ? ImVec4(1.0f, 0.55f, 0.0f, 1.0f) : ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+            ui::wrapped_text(trf("waits: %s", segment.waits.c_str()).c_str());
+            ImGui::PopStyleColor();
+        };
         if (selected_train_) {
             // Its queue (rts_server.exe's upper list).
             ImGui::SeparatorText(tr("Its queue"));
@@ -2034,8 +2053,9 @@ private:
                 std::snprintf(label, sizeof label, "%s##cancel%u", tr("Cancel"), segment.id);
                 if (ImGui::SmallButton(label)) report(game.cancel_segment(segment.id, error), trf("segment %u cancelled", segment.id), error);
                 ImGui::SameLine();
-                ImGui::Text("%s: %s%s, %s %u/%zu", segment.station.c_str(), segment.name.c_str(), segment.reverse ? tr(" (from its end)") : "",
-                            tr(segment.state < 5 ? states[segment.state] : "?"), static_cast<unsigned>(segment.thrown), segment.junctions);
+                ImGui::TextWrapped("%s: %s%s, %s %u/%zu", segment.station.c_str(), segment.name.c_str(), segment.reverse ? tr(" (from its end)") : "",
+                                   tr(segment.state < 5 ? states[segment.state] : "?"), static_cast<unsigned>(segment.thrown), segment.junctions);
+                wait_line(segment);
             }
             if (!any) ImGui::TextDisabled("%s", tr("nothing queued"));
             // What can be set next, from there, the way chosen.
@@ -2123,7 +2143,8 @@ private:
                 ImGui::TableNextColumn();
                 ImGui::Text("%u", segment.train);
                 ImGui::TableNextColumn();
-                ImGui::Text("%s: %s", segment.station.c_str(), segment.name.c_str());
+                ui::wrapped_text((segment.station + ": " + segment.name).c_str());
+                wait_line(segment);
                 ImGui::TableNextColumn();
                 ImGui::Text("%s, %u/%zu", tr(segment.state < 5 ? states[segment.state] : "?"), static_cast<unsigned>(segment.thrown), segment.junctions);
                 ImGui::TableNextColumn();
@@ -2677,6 +2698,15 @@ bool draw_form(StartForm& form) {
     ImGui::Checkbox(tr("Positions by UDP (experimental)"), &form.udp_positions);
     ImGui::EndDisabled();
     ImGui::TextDisabled("%s", tr("The fast positions by UDP on the same port number where it gets through (open the UDP port too), else by TCP."));
+    ImGui::Checkbox(tr("Voice between players and dispatchers"), &form.voice);
+    ImGui::TextDisabled("%s", form.voice ? tr("Players hear each other within 10 km, quieter farther off; the dispatcher everywhere.")
+                                         : tr("No voice: the text chat alone."));
+    ImGui::BeginDisabled(!form.voice);
+    ImGui::Checkbox(tr("Record the voice"), &form.record_voice);
+    ImGui::EndDisabled();
+    ImGui::TextWrapped("%s", form.voice && form.record_voice
+                                 ? tr("Each talk an .opus file in voice_records in the server's folder, with a table of the talks' times (talks.csv); the players are told it is recorded.")
+                                 : tr("The talks are not kept."));
     ImGui::Checkbox(tr("The server runs the players' trains (experimental)"), &form.server_runs_trains);
     ImGui::TextDisabled("%s", form.server_runs_trains ? tr("A train given to an openRTS player runs here (its physics and DLLs); he is at its controls as the server's helper.")
                                                     : tr("Each player's openRTS runs his own train (as always)."));
@@ -2768,6 +2798,8 @@ int run_server_window(SessionSettings settings, const std::vector<std::string>& 
         form.fast_positions = settings.fast_positions;
         form.server_runs_trains = settings.server_runs_trains;
         form.udp_positions = settings.udp_positions;
+        form.voice = settings.voice;
+        form.record_voice = settings.record_voice;
         if (settings.max_players > 0) form.places = static_cast<int>(settings.max_players);
         std::snprintf(form.address, sizeof form.address, "%s", settings.public_address.c_str());
         form.list_routes();
@@ -2847,6 +2879,8 @@ int run_server_window(SessionSettings settings, const std::vector<std::string>& 
                 chosen.fast_positions = form.fast_positions;
                 chosen.server_runs_trains = form.server_runs_trains;
                 chosen.udp_positions = form.udp_positions;
+                chosen.voice = form.voice;
+                chosen.record_voice = form.voice && form.record_voice;
                 chosen.max_players = static_cast<std::uint32_t>(form.places);
                 chosen.public_address = form.address;
                 std::string error;

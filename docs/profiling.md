@@ -198,7 +198,9 @@ front), several runs, the median. Shader variants without a build:
 `--capture-at` on, kept in memory and written at the end as
 `<name>-000.ppm` on (the log gives each one's time after the last); at
 30 and 120 fps (`--fps-background`) the same second shows how the frame
-rate changes it.
+rate changes it. `--capture-turn <degrees>` turns the view that far for
+the 0.4 s before `--capture-at` and back at once: the series then shows
+what a fast turn leaves (the light by rays' frames, docs/ray-tracing.md).
 
 ### The night (2026-11-23)
 

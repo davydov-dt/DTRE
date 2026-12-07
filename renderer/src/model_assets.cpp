@@ -11,6 +11,7 @@
 #include <openrts/formats/cab_description.hpp>
 #include <openrts/formats/shape_file.hpp>
 
+#include "car_box_shape.hpp"
 #include "cargo_shape.hpp"
 #include "dynamic_track_shape.hpp"
 #include "forest_shape.hpp"
@@ -103,6 +104,23 @@ namespace {
     std::vector<core::VirtualPath> candidates;
     if (cargo.texture) candidates.push_back(*cargo.texture);
     result.textures.push_back(resolve_texture(vfs, result.model.images.front().generic_string(), std::move(candidates), {}, cache));
+    return result;
+}
+
+// The stand-in box of a car whose files are not here (car_box_shape.hpp),
+// loaded as a shape; its texture made with it.
+[[nodiscard]] StreamedModelAsset load_car_box_asset(const core::VirtualPath& path) {
+    StreamedModelAsset result{.source_path = path};
+    auto box = build_car_box_shape(path);
+    if (!box.error.empty()) {
+        result.error = box.error;
+        return result;
+    }
+    result.model = std::move(box.model);
+    StreamedTextureAsset texture{.image_name = "openrts-car-box"};
+    texture.source_path = core::VirtualPath::parse("TRAINS/TRAINSET/openrts-car-box.ace");
+    texture.image = std::move(box.image);
+    result.textures.push_back(std::move(texture));
     return result;
 }
 
@@ -332,6 +350,7 @@ StreamedModelAsset load_model_asset_unguarded(const core::Vfs& vfs,
     if (shape.extension() == ".dyntrack") return load_dynamic_track_asset(vfs, shape, texture_directories, cache, variant);
     if (shape.extension() == ".forest") return load_forest_asset(vfs, shape, cache, variant);
     if (shape.extension() == ".cargopile" || shape.extension() == ".cargostream") return load_cargo_asset(vfs, shape, cache, variant);
+    if (shape.extension() == ".carbox") return load_car_box_asset(shape);
     StreamedModelAsset result{.source_path = shape};
     // An RTS .repaint (TSR's ChS2 and others: the .rtseng's WagonShape, a
     // cab's Cabin): Repaint ( Shape ( "x.s" ) ShapeDescription ( "x.sd" )

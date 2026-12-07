@@ -571,6 +571,12 @@ blob many times the lens: at 0.012 rad a half size of about 15 pixels at
 1440 lines, wherever the signal stood. Off, RTS's rule as above. The
 trains' lights keep RTS's size, with a least size of their own
 (train-dll.md, exterior lights: 1.5 pixels, the light spread over it).
+Since 2026-12-05 (testers: a little too strong far off and seen from the
+side) the setting also gives a lens its beam: off its axis the light falls
+off (full within 8 degrees, about half at 25, a tenth at 45, 4 % from the
+side), and a dot made bigger than the lens keeps half of its light spread
+over it (`GlowSprite::spread_light` 0.5): far off about half as bright as
+before. RTS lights the quad the same from any angle.
 
 **Quirk — a light's size follows the field of view.** The factor fov/45 is
 computed by `rts1.exe` and handed to `lamp.vert.shader` in `Size` (the

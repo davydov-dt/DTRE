@@ -9,6 +9,7 @@
 #include <future>
 #include <map>
 #include <set>
+#include <span>
 #include <memory>
 #include <cstdint>
 #include <tuple>
@@ -481,6 +482,29 @@ public:
     // again (the DLLs' once they run). Empty: no such train of ours.
     [[nodiscard]] std::string own_state(std::uint64_t id);
     void restore_own_state(std::uint64_t id, const std::string& text);
+    // A train of ours whose cars came from another computer (a handover):
+    // a free end whose coupler the cut there held open closes once no
+    // train's end is within 2 m, as a cut here (step_parted). Testers
+    // 2026-12-05: the ВЛ10 given back at the double traction's cut only
+    // pushed ever after, "автосцепка открыта", as a pusher too.
+    void watch_open_ends(std::uint64_t id);
+    // The network game's pusher (2026-12-07): our trains' pushes on another
+    // computer's trains since the last take (ContactResult::push), by that
+    // train: its end pushed at (its car list's front or rear) and N s.
+    struct PushOut {
+        std::uint64_t train{};
+        bool front = false;
+        float impulse{};
+    };
+    [[nodiscard]] std::vector<PushOut> take_pushes() {
+        std::vector<PushOut> out;
+        for (auto& [_, p] : pushes_) out.push_back(p);
+        pushes_.clear();
+        return out;
+    }
+    // Another computer's train pushing one of ours at its front end (its car
+    // list's) or rear: the force for the next 0.3 s (Train::set_push).
+    void push_train(std::uint64_t id, bool front, float newtons);
     // The player drives from the cab facing the train's rear (its car
     // turned, or its Cabin ( x 1 ) turned in it): the train runs that way
     // for the cab's devices and the dispatcher (RTS train +4 bit 0x40).
@@ -529,6 +553,12 @@ public:
         // comes back finds its DLL as it left it (RTS binds a DLL to its car
         // once, 0x5026FC).
         std::vector<std::uint32_t> keys;
+        // A network game's train: each car's width, height, length (m) and
+        // mass (kg) as the server gives them. A car whose files are not here
+        // is put in as a stand-in of that size, drawn as a dark box (testers
+        // 2026-12-05: the ДСП saw no train whose locomotive he lacked).
+        // Empty: such a train is not made.
+        std::vector<std::array<float, 4>> stand_ins;
     };
     // A new car's key: its CarId in this view's world (car_registry_; never
     // given out before in it).
@@ -881,6 +911,10 @@ public:
     [[nodiscard]] const std::vector<ScreenBatch>& screen_batches() const noexcept { return screen_batches_; }
     // Those screens (the batches' `screen`), in scene coordinates.
     [[nodiscard]] const std::vector<ScreenPlane>& screen_planes() const noexcept { return screen_planes_; }
+    // The cars drawn this frame (filled by submit()), each with its key, the
+    // matrix it was drawn with and its model's box: their moves for the
+    // screen's motion and the rays' light kept (renderer::MovingCars).
+    [[nodiscard]] const std::vector<renderer::MovingCar>& drawn_cars() const noexcept { return drawn_cars_; }
     // The route's paths, then the ones saved from Track control.
     [[nodiscard]] const std::vector<formats::TrainPath>& route_paths() const noexcept { return paths_; }
     [[nodiscard]] const std::vector<std::string>& consist_list();
@@ -1075,6 +1109,10 @@ public:
     void toggle_drive_panel();
     // The names of signal objects (the route database's), for the F4 panel.
     void set_signal_names(std::function<std::string(std::uint32_t object)> names) { signal_names_ = std::move(names); }
+    // Called with every train before they step (after this frame's put
+    // down ones are on the track): the signals take the new ones in, so a
+    // train's first step has its signal ahead (SignalView::take_new_trains).
+    void set_signal_intake(std::function<void(std::span<const simulation::Train* const>)> intake) { signal_intake_ = std::move(intake); }
     void draw_hud();
     // Where Track control keeps saved paths: user_paths/<route> in
     // user_data_directory().
@@ -1144,7 +1182,8 @@ private:
     // The same from its cars, front to back.
     [[nodiscard]] std::string make_unit_from(std::string name, const std::vector<formats::ConsistEntry>& entries, Unit& unit,
                                              std::vector<std::unique_ptr<formats::WagonDefinition>>& stock,
-                                             const std::vector<std::uint32_t>& keys) const;
+                                             const std::vector<std::uint32_t>& keys,
+                                             const std::vector<std::array<float, 4>>& stand_ins = {}) const;
     [[nodiscard]] std::string make_unit_from(std::string name, const std::vector<formats::ConsistEntry>& entries, Unit& unit,
                                              std::vector<std::unique_ptr<formats::WagonDefinition>>& stock) const;
     [[nodiscard]] std::string load_situation(const std::filesystem::path& file);
@@ -1480,6 +1519,7 @@ private:
     float hud_top_ = 0.0f; // px the panels keep below (the profile strip's)
     void draw_profile_strip(const Unit& unit);
     std::function<std::string(std::uint32_t)> signal_names_;
+    std::function<void(std::span<const simulation::Train* const>)> signal_intake_;
     bool service_marks_ = false;       // F6 shows the "%n ..." marks too (remembered as f6_service_marks)
     bool service_marks_loaded_ = false;
     // A HUD panel the user can drag: where its pivot corner sits, as a
@@ -1546,10 +1586,21 @@ private:
     // so the parts only push, till they are more than 2 m apart; then they
     // close and couple again when run together (testers 2026-11-21: a cut
     // coupled again at once as the parts touched, five times running).
+    // `behind` 0: one side only, `ahead`'s train end `end` (1 its front, 2
+    // its rear): a part that came from another computer with that end held
+    // open by the cut there (watch_open_ends); it closes once no train's end
+    // is within 2 m of it.
     struct PartedJoint {
         std::uint32_t ahead{}, behind{}; // the cars' keys
+        std::uint8_t end = 0;
     };
     std::vector<PartedJoint> parted_;
+    // By car key: its DLL's state when its cars were cut off the train
+    // whose DLLs run (split); own_state gives it for a train not running
+    // them (the part given back at a network cut carried none: its
+    // player's engine went on from a stale state, testers 2026-12-07).
+    std::map<std::uint32_t, std::vector<std::uint8_t>> parted_dlls_;
+    std::map<std::uint64_t, PushOut> pushes_; // take_pushes
     void step_parted();
     // Car i of unit u's outside as the engineer walks it this frame (none:
     // nothing to walk on, or not placed).
@@ -1675,6 +1726,7 @@ private:
     glm::vec2 drag_cursor_{};                // where the cursor was when a dragged control last moved
     std::vector<ScreenBatch> screen_batches_; // this frame's cab screens, scene coordinates
     std::vector<ScreenPlane> screen_planes_;  // their screens, scene coordinates
+    std::vector<renderer::MovingCar> drawn_cars_; // this frame's cars as drawn (drawn_cars())
     // The cab shape's placement in the last submitted frame: the mouse ray and
     // the captions use it with that frame's camera, so they keep still on the move.
     std::optional<glm::mat4> cab_to_scene_;
@@ -1721,6 +1773,7 @@ private:
     void update_lights(float elapsed, const glm::vec3& eye);
     bool night_ = false;
     bool keyboard_ = true; // the game has the keyboard (SceneInput::keyboard)
+    std::vector<std::uint8_t> pad_keys_; // the gamepad's keys held (SceneInput::pad_keys)
     float world_lit_ = 1.0f;
     std::uint8_t weather_ = 0;
     std::uint8_t season_ = 1;  // 0 spring, 1 summer, 2 autumn, 3 winter
@@ -1756,6 +1809,18 @@ private:
     bool start_tape(std::size_t unit, std::size_t car);
     void stop_tape(const char* why = nullptr);
     void update_tape();
+    // The emergency accelerators fired by the pipe's fall (the passenger
+    // train's check from the tail, testers' note 2026-12-06): gathered for
+    // every train, said in the log once none has fired for 3 s, when an end
+    // of the train's pipe was open (the check; not after VI or a break).
+    void report_accelerators();
+    struct FiredAccelerators {
+        std::uint64_t train{};
+        std::vector<std::size_t> cars;
+        double quiet = 0.0;
+        bool end_open = false;
+    };
+    std::vector<FiredAccelerators> accelerators_fired_;
     // A DLL's RTSSetIntegerG(7) from the last step.
     void take_dll_tape();
     [[nodiscard]] simulation::TapeRecord tape_record(std::size_t unit, std::size_t car);

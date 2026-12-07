@@ -43,6 +43,9 @@ public:
     // on the track, for occupancy and the signal chains.
     void update(float elapsed, const simulation::Train* train, std::span<const simulation::Train* const> trains,
                 const glm::vec3& eye);
+    // Before the trains step (TrainView's signal intake): the trains just
+    // put down known to the signals at once (SignalSystem::take_new).
+    void take_new_trains(std::span<const simulation::Train* const> trains);
     // Lights of the signal instances drawn this frame. `zoom`: the view's
     // zoom (ViewerCamera::view_zoom); a light far off keeps its size on the
     // screen through it.

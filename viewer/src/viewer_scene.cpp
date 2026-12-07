@@ -71,6 +71,7 @@
 #include "inspector.hpp"
 #include "tape_view.hpp"
 #include "net_session.hpp"
+#include "chat_window.hpp"
 #include "console_panel.hpp"
 #include "activity_view.hpp"
 #include "train_view.hpp"
@@ -780,6 +781,9 @@ public:
         weather_stop(weather_out_);
         weather_stop(weather_in_);
         if (thunder_ && audio_) thunder_->stop(*audio_);
+#ifdef OPENRTS_HAS_IMGUI
+        chat_.stop(audio_);
+#endif
         thunder_.reset();
         track_control_.reset();
         if (signals_) {
@@ -984,6 +988,9 @@ public:
             if (signals_ && !signal_names_set_) {
                 signal_names_set_ = true;
                 train_->set_signal_names([this](const std::uint32_t object) { return signals_ ? signals_->object_name(object) : std::string{}; });
+                train_->set_signal_intake([this](const std::span<const simulation::Train* const> trains) {
+                    if (signals_) signals_->take_new_trains(trains);
+                });
             }
             train_->set_obstacles(streamer_ ? &streamer_->visible_instances() : nullptr);
             train_->set_world_clock(clock.time_of_day, sky_state_ && sky_state_->night);
@@ -2307,6 +2314,9 @@ public:
     [[nodiscard]] std::string tape_report() const override { return tape_view_.report(); }
     [[nodiscard]] std::string timetable_report() const override { return train_ ? train_->timetable_report() : std::string(); }
     [[nodiscard]] std::optional<glm::mat4> riding_body() const override { return train_ ? train_->riding_body() : std::nullopt; }
+    [[nodiscard]] std::span<const renderer::MovingCar> moving_cars() const override {
+        return train_ ? std::span<const renderer::MovingCar>(train_->drawn_cars()) : std::span<const renderer::MovingCar>{};
+    }
     [[nodiscard]] std::optional<glm::vec3> player_train_place() const override {
         if (!train_ || !train_->loaded()) return std::nullopt;
         return train_->head_position();
@@ -2502,6 +2512,8 @@ public:
             editor_map_->draw(*train_, signals_ ? signals_->system() : nullptr);
         }
         if (net_ && net_->down()) draw_server_gone();
+        // The chat and the radio, the players' and the dispatcher's.
+        if (net_ && !net_->down()) chat_.frame(*net_, audio_, origin_);
         if (net_ && net_->console() && train_) console_panel_.draw(*net_, *train_, track_control_.get(), *content_.vfs());
         if (net_ && !net_->console() && train_) {
             if (draw_players_section(*net_, *train_, camera.eye(), origin_, player_names_)) {
@@ -3589,6 +3601,7 @@ private:
     std::optional<SavedClock> saved_clock_; // a loaded game's, for the window's clock
 #ifdef OPENRTS_HAS_IMGUI
     mutable ConsolePanel console_panel_; // --mp-console: the dispatcher's window
+    mutable ChatWindow chat_;            // a network game's chat and radio
 #endif
     std::unique_ptr<TrackControl> track_control_;
     std::unique_ptr<TrackControl> editor_map_;      // the map editor's Map tab (a view only)

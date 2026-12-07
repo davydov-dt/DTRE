@@ -333,6 +333,16 @@ car's sound is made.
 - **CONFIRMED while off:** the object's 96-entry queue of discrete codes is
   not run (`0x4A8284` runs only for an active object); the codes run at the
   next active update.
+- **Variables (`0x4A8284`):** each variable keeps its value of the last
+  run beside the new one. A variable trigger fires when the two lie on
+  either side of its threshold, after the queued codes. At the end of the
+  run the values become the last ones.
+- **An object that is off (`0x4A8C00`):** a branch for it (flag 2 clear)
+  takes the triggers' states only: a loop marked current or not, triggers
+  and streams enabled, volumes, variables; no sound. Whether `0x4A8284`
+  runs for the player's exterior object while the camera is in the cab is
+  not traced. Either way a loop let go at a threshold its variable passed
+  meanwhile is off when the object comes on.
 - openRTS (`audio::SoundInstance`):
   - the first activation enables every trigger, runs the streams at volume
     1 and fires the `Initial_Trigger`s;
@@ -344,6 +354,16 @@ car's sound is made.
     volumes and variables set; a one-shot is not played. RTS runs them all,
     so a horn blown in the cab sounded when the engineer stepped out or put
     his head out of the window, however long after;
+  - since 2026-12-07 the variable triggers too: at each update while off,
+    the ones its values crossed (but `Distance`'s) go into the queue after
+    that update's codes and count for their states at the activation.
+    Before, a group that came on took its variables from their current
+    values, and what they had crossed meanwhile was lost. Testers: the
+    ЧМЭ2 started from the cab; outside, its start loop (let go at
+    `Variable4` past 190) went on for ever and its idle loops (started
+    there) were silent;
+  - the codes and crossings of the update in which the group goes off wait
+    as well (before 2026-12-07 they were lost);
   - before (until 2026-11-01) every activation fired the initial triggers
     again and the loops a DLL had started were lost after a trip into the
     cab.
@@ -393,7 +413,8 @@ car's sound is made.
 - **First update after activation:**
   - `Distance` is evaluated as if the listener came from outside, so a
     station loop starts when the camera appears inside its range;
-  - other variables start from their current value.
+  - other variables start from their current value; what they crossed
+    while the group was off counted already (Activation above).
 - **`Random_Trigger`:**
   - fires after a delay drawn from `Delay_Min_Max`, again and again;
   - `Volume_Min_Max` scales that sound;
@@ -668,6 +689,14 @@ car's sound is made.
   DLL host; the other trains take the external camera, as their exterior
   sounds. `SingleWagon` waits for the engineer in the cab car (RTS: the
   current engine, then the camera rules).
+- openRTS, 2026-12-05: a `SingleWagon` library's sound out of its car,
+  and the copy of its ЭПК whistle streams heard in the F3 view (codes 56,
+  57, 106, 3956, 3957) out of that view, are held
+  (`SoundInstance::hold`): stopped, the codes their group hears kept in
+  its 96-entry queue for when it comes on again, as an inactive group's.
+  They were dropped before: a whistle started in one view and released in
+  the other went on for ever where it had started (testers, the ЭП20's
+  БЛОК whistling in the F3 view, the cab silent).
 
 ## Rooms and sound proofing (2026-11-04)
 

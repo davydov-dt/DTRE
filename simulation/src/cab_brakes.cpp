@@ -78,13 +78,14 @@ CabBrakeNumbers CabBrakeNumbers::openrts() {
     // charge, let off after a step 0.08-0.13, after a full service
     // 0.05-0.10, back at the charge in 30-40 s; a locomotive alone up to the
     // main reservoir's). Brakes.dll has none. The reducer's opening 1.0 /
-    // atm of the УР's shortfall and the hole's 15 s: with MR 8.7 and the
+    // atm of the УР's shortfall and the hole's 20 s: with MR 8.7 and the
     // charge 5.1 a locomotive alone 2.0 atm over the charge from empty, 0.8
     // after a step of 0.5, 1.5 after a full service, 5 wagons 1.7, 0.7,
-    // 1.3, back at the charge in about 35, 15 and 25 s; the УР from empty
-    // at 5.0 in about 30 s.
+    // 1.3; the УР from empty at 5 in 31-37 s (the charge 5.2 / 5.0), the
+    // testers' 30-40 s "from 0 to 5" (2026-12-05; the hole's 15 s until
+    // then gave 23-28).
     n.running_peak = 1.0f;
-    n.running_hole = 15.0f;
+    n.running_hole = 20.0f;
     // ... the УР's rate set at MR 8.7 whatever the main reservoir holds
     // (testers 2026-12-05: "the rate of filling is always the same").
     n.running_supply = 8.7f;

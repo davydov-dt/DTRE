@@ -210,6 +210,9 @@ void __cdecl Run(ElectricEngine* eng, ElectricLocomotive* loco, unsigned state, 
     static Cabin unknown{};
     const auto* display = static_cast<const ActDisplay*>(g_cab_object(g_dll, &unknown, ot_display, 38, -1));
     if (!display || display->values_range[1] < 0.0f) eng->alsn_on += 100;
+    // ';' (VK_OEM_1) down, the game's gamepad's (StepRequest::pad_keys):
+    // ALSNOn + 1000.
+    if ((GetAsyncKeyState(0xBA) & 0x8000) != 0) eng->alsn_on += 1000;
 }
 
 } // extern "C"

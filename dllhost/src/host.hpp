@@ -52,9 +52,12 @@ struct Module {
 bool load_module(Module& module, const std::wstring& path, std::wstring* exports = nullptr);
 // host_keys.cpp: the module's imports of USER32's GetAsyncKeyState and
 // GetKeyState answer no key down while the game has not got the keyboard
-// (set_game_keyboard, StepRequest::keyboard); the count patched.
+// (set_game_keyboard, StepRequest::keyboard), and the game's gamepad's
+// keys down as the keyboard's (set_pad_keys, StepRequest::pad_keys); the
+// count patched.
 int guard_keyboard(HMODULE module);
 void set_game_keyboard(bool has) noexcept;
+void set_pad_keys(const std::vector<std::uint8_t>& keys) noexcept;
 // Their imports of SHELL32's ShellExecuteA / W do nothing here: what they
 // asked to open, as "openrts-open: <what>" lines for the game's log.
 std::wstring take_shell_asked();

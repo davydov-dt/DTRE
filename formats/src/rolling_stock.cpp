@@ -766,6 +766,35 @@ namespace {
 
 } // namespace
 
+WagonDefinition stand_in_wagon(const float width, const float height, const float length, const float mass) {
+    // What the server does not give (0): a common freight car's.
+    const float w = width > 0.5f ? width : 3.2f;
+    const float h = height > 0.5f ? height : 4.5f;
+    const float l = length > 1.0f ? length : 15.0f;
+    const float t = mass > 0.0f ? mass / 1000.0f : 60.0f;
+    char text[640];
+    std::snprintf(text, sizeof(text),
+                  "Wagon ( openrts_stand_in\n"
+                  " Type ( Freight )\n"
+                  " Size ( %.3fm %.3fm %.3fm )\n"
+                  " Mass ( %.3ft )\n"
+                  " WheelRadius ( 0.475m )\n"
+                  " NumWheels ( 8 )\n"
+                  " BrakeEquipmentType ( \"Triple_valve, Auxilary_reservoir, Handbrake\" )\n"
+                  " BrakeSystemType ( \"Air_single_pipe\" )\n"
+                  " MaxBrakeForce ( 120kN )\n"
+                  " MaxHandbrakeForce ( 40kN )\n"
+                  " TripleValveRatio ( 2.5 )\n"
+                  " MaxReleaseRate ( 1.86 )\n"
+                  " MaxApplicationRate ( 2.9 )\n"
+                  " MaxAuxilaryChargingRate ( 2.0 )\n"
+                  ")\n",
+                  w, h, l, t);
+    auto wagon = parse_wagon(text);
+    wagon.display_name = "openRTS stand-in";
+    return wagon;
+}
+
 WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, const std::string_view name,
                            const bool engine, const WagonRules& rules) {
     const auto path = wagon_path(folder, name, engine);

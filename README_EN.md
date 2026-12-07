@@ -1,6 +1,6 @@
 # openRTS
 
-[Русская версия](README.md) · **[Installing and running](INSTALL_EN.md)** · [Discord](https://discord.gg/NGTU7mKJXZ)
+[Русская версия](README.md) · **[Installing and running](INSTALL_EN.md)** · [Discord](https://discord.gg/NGTU7mKJXZ) · [Contributing](CONTRIBUTING_EN.md)
 
 **openRTS** is an open, independent implementation of the RTrainSim (RTS)
 train simulator. The goal is to run existing RTS and MSTS content (routes and
@@ -240,7 +240,7 @@ The main platform is Windows 10/11 x64. You need:
   SDK (`wgpu-windows-x86_64-msvc-release.zip`), extracted to a folder with
   `include/` and `lib/`.
 
-CMake fetches GLFW, Dear ImGui, glm, miniaudio, zlib, zstd and Luau by itself.
+CMake fetches GLFW, Dear ImGui, glm, miniaudio, Opus, zlib, zstd and Luau by itself.
 
 ```powershell
 cmake -S . -B build -DOPENRTS_ENABLE_WGPU=ON -DOPENRTS_WGPU_ROOT=C:\sdk\wgpu-native
@@ -442,6 +442,27 @@ the Train window)
 | F7, Ctrl+F7 | platform names, signal names |
 | Ctrl+Alt+F7 | Track control |
 | Ctrl+F6 | save a debug view |
+
+**A gamepad** (any GLFW knows: Xbox, DualShock, DualSense...) works as the
+keyboard and the mouse: its buttons press RTS's cab keys, so it drives any
+cab, a DLL's too. The buttons and their keys are in F1; `gamepad_<button>`
+in `viewer_state.ini` gives a button another key (`gamepad_rt=A`,
+`gamepad_y=Ctrl+F5`, `gamepad_x=none`). The settings turn it off ("Gamepad
+as the keyboard and the mouse"); keyboards with a gamepad mode (Wooting's
+and the like) are gamepads to Windows too.
+
+| Gamepad | Action |
+|---|---|
+| RT / LT | A / D: the controller |
+| RB / LB | `;` / `'`: the driver's brake valve |
+| D-pad up / down | `[` / `]`: the independent brake |
+| D-pad left / right | S / W: the reverser |
+| Y, B, X | M the vigilance button, Space the horn, X the sand |
+| A | the left mouse button: a tap clicks, held holds; with RT / LT the wheel (a handle a position, no click); with the right stick a drag |
+| Right stick | the mouse: in the mouse lock the view, else the cursor |
+| Left stick | the arrows: walk |
+| L3 (held), R3 | the radio; the wheel held (with RT / LT the zoom) |
+| View, Menu | the mouse lock (Caps Lock), the openRTS panel (Esc) |
 
 ## Tools
 

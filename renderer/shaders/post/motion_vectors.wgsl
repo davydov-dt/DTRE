@@ -10,9 +10,40 @@ struct Params {
     size: vec4<f32>,                       // width, height, 1 / width, 1 / height
 };
 
+// The trains' cars near the eye (renderer/moving_cars.hpp): a train's point
+// in a car's box moved as that car did.
+struct MovingBox {
+    to_local: mat4x4<f32>,    // route space -> the car's own
+    to_previous: mat4x4<f32>, // this frame's route space -> the last's
+    low: vec4<f32>,
+    high: vec4<f32>,
+};
+struct MovingBoxes {
+    count: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    boxes: array<MovingBox>,
+};
+
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var moving: texture_depth_2d;
 @group(0) @binding(2) var<uniform> params: Params;
+@group(0) @binding(3) var<storage, read> cars: MovingBoxes;
+
+// The last frame's place of a train's point: its car's move, else the
+// player's train's (params.train_motion).
+fn train_then(place: vec4<f32>) -> vec4<f32> {
+    let point = vec4<f32>(place.xyz / place.w, 1.0);
+    let count = min(cars.count, arrayLength(&cars.boxes));
+    for (var i = 0u; i < count; i = i + 1u) {
+        let local = (cars.boxes[i].to_local * point).xyz;
+        if (all(local >= cars.boxes[i].low.xyz) && all(local <= cars.boxes[i].high.xyz)) {
+            return cars.boxes[i].to_previous * point;
+        }
+    }
+    return params.train_motion * place;
+}
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -38,7 +69,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let place = params.inverse_view_projection * clip;
     var then_place = place;
     if (is_train) {
-        then_place = params.train_motion * place;
+        then_place = train_then(place);
     }
     let before = params.previous_view_projection * then_place;
     let now = params.steady_view_projection * place;

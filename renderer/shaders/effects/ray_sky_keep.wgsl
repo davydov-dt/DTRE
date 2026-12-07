@@ -37,6 +37,38 @@
 @group(0) @binding(4) var kept_out: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(5) var moving_depth: texture_depth_2d;
 
+// The trains' cars near the eye (renderer/moving_cars.hpp): a train's point
+// in a car's box is looked for where that car had it the last frame
+// (2026-12-05: another train running by was looked for where the car the
+// eye rides in took it, or where it stood, found nowhere, and its whole
+// body was the rays' grain, frame after frame).
+struct MovingBox {
+    to_local: mat4x4<f32>,
+    to_previous: mat4x4<f32>,
+    low: vec4<f32>,
+    high: vec4<f32>,
+};
+struct MovingBoxes {
+    count: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    boxes: array<MovingBox>,
+};
+@group(0) @binding(6) var<storage, read> cars: MovingBoxes;
+
+// The car whose box holds `point` (its index), else -1.
+fn car_of(point: vec3<f32>) -> i32 {
+    let count = min(cars.count, arrayLength(&cars.boxes));
+    for (var i = 0u; i < count; i = i + 1u) {
+        let local = (cars.boxes[i].to_local * vec4<f32>(point, 1.0)).xyz;
+        if (all(local >= cars.boxes[i].low.xyz) && all(local <= cars.boxes[i].high.xyz)) {
+            return i32(i);
+        }
+    }
+    return -1;
+}
+
 const luma = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 // The world point (the effects' space) of pixel `p` (effects/ray_common's).
@@ -129,9 +161,14 @@ fn ray_sky_keep(@builtin(global_invocation_id) id: vec3<u32>) {
             train = abs(train_far - far) <= 0.005 * far + 0.01;
         }
         if (train) {
-            // Where the car the eye rides in took it (another train's: as
-            // good a guess as any), else where it stood.
-            kept = kept_from((effects.previous_riding * vec4<f32>(world, 1.0)).xyz);
+            // Where its car had it; in no car's box, where the car the eye
+            // rides in took it, else where it stood.
+            let car = car_of(world);
+            if (car >= 0) {
+                kept = kept_from((cars.boxes[car].to_previous * vec4<f32>(world, 1.0)).xyz);
+            } else {
+                kept = kept_from((effects.previous_riding * vec4<f32>(world, 1.0)).xyz);
+            }
             if (kept.weight < 0.25) { kept = kept_from(world); }
         } else {
             kept = kept_from(world);

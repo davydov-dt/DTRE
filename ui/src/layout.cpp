@@ -30,10 +30,12 @@ float visible_width() {
 }
 
 void same_line_for(const char* label) {
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float width = ImGui::CalcTextSize(label, nullptr, true).x + style.FramePadding.x * 2.0f;
+    same_line_if_fits(ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+}
+
+void same_line_if_fits(const float width) {
     // From the next row's start (where the cursor is after an item).
-    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= row_right()) ImGui::SameLine();
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= row_right()) ImGui::SameLine();
 }
 
 bool wrapped_checkbox(const char* label, bool* value) {
@@ -53,6 +55,18 @@ bool wrapped_checkbox(const char* label, bool* value) {
         }
     }
     return changed;
+}
+
+void wrapped_text(const char* text, const char* text_end) {
+    ImGui::PushTextWrapPos(wrap_pos_here());
+    ImGui::TextUnformatted(text, text_end);
+    ImGui::PopTextWrapPos();
+}
+
+void wrapped_hint(const char* text, const char* text_end) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+    wrapped_text(text, text_end);
+    ImGui::PopStyleColor();
 }
 
 } // namespace openrts::ui

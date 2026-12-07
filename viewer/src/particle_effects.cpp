@@ -83,6 +83,7 @@ void PrecipitationView::set_lamps(const std::vector<renderer::SceneLight>& light
     };
     std::vector<Pick> picks;
     for (const auto& entry : lights) {
+        if (!entry.light.in_air) continue;
         auto cone = renderer::extra_light_cone(entry.light);
         if (!cone && (static_cast<int>(entry.light.kind) & 31) == 2) {
             // A sphere (a platform's lamp, an arc): round its place, its widest radius (at most 40 m).

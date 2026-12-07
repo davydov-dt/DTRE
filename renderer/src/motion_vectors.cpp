@@ -47,6 +47,7 @@ struct MotionVectors::Impl {
     WGPUBindGroupLayout layout = nullptr;
     WGPURenderPipeline pipeline = nullptr;
     WGPUBuffer params = nullptr;
+    WGPUBuffer cars = nullptr; // MovingBoxesHead and the boxes
     WGPUTexture texture = nullptr;
     WGPUTextureView view = nullptr;
     std::uint32_t width = 0, height = 0;
@@ -88,6 +89,7 @@ struct MotionVectors::Impl {
     ~Impl() {
         release_texture();
         if (params) wgpuBufferRelease(params);
+        if (cars) wgpuBufferRelease(cars);
         if (pipeline) wgpuRenderPipelineRelease(pipeline);
         if (layout) wgpuBindGroupLayoutRelease(layout);
     }
@@ -96,7 +98,7 @@ struct MotionVectors::Impl {
 MotionVectors::MotionVectors(const WGPUDevice device) : impl_(std::make_unique<Impl>()) {
     auto& impl = *impl_;
     impl.device = device;
-    std::array<WGPUBindGroupLayoutEntry, 3> entries{};
+    std::array<WGPUBindGroupLayoutEntry, 4> entries{};
     for (std::uint32_t i : {0u, 1u}) {
         entries[i] = {.binding = i, .visibility = WGPUShaderStage_Fragment};
         entries[i].texture.sampleType = WGPUTextureSampleType_Depth;
@@ -105,10 +107,15 @@ MotionVectors::MotionVectors(const WGPUDevice device) : impl_(std::make_unique<I
     entries[2] = {.binding = 2, .visibility = WGPUShaderStage_Fragment};
     entries[2].buffer.type = WGPUBufferBindingType_Uniform;
     entries[2].buffer.minBindingSize = sizeof(ParamsUniform);
+    entries[3] = {.binding = 3, .visibility = WGPUShaderStage_Fragment};
+    entries[3].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+    entries[3].buffer.minBindingSize = MovingCars::buffer_size;
     const WGPUBindGroupLayoutDescriptor layout_descriptor{.entryCount = entries.size(), .entries = entries.data()};
     impl.layout = wgpuDeviceCreateBindGroupLayout(device, &layout_descriptor);
     const WGPUBufferDescriptor buffer{.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, .size = sizeof(ParamsUniform)};
     impl.params = wgpuDeviceCreateBuffer(device, &buffer);
+    const WGPUBufferDescriptor cars{.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, .size = MovingCars::buffer_size};
+    impl.cars = wgpuDeviceCreateBuffer(device, &cars);
 
     const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL},
                                       .code = wgsl_name(detail::shader_code("post/motion_vectors"))};
@@ -133,7 +140,7 @@ MotionVectors::MotionVectors(const WGPUDevice device) : impl_(std::make_unique<I
 MotionVectors::~MotionVectors() = default;
 
 bool MotionVectors::ready() const noexcept {
-    return impl_->pipeline && impl_->layout && impl_->params;
+    return impl_->pipeline && impl_->layout && impl_->params && impl_->cars;
 }
 
 void MotionVectors::reset() noexcept {
@@ -208,16 +215,22 @@ WGPUTextureView MotionVectors::compute(const WGPUCommandEncoder encoder, const W
         .size = {static_cast<float>(frame.width), static_cast<float>(frame.height), 1.0f / static_cast<float>(frame.width),
                  1.0f / static_cast<float>(frame.height)},
     };
+    // The cars' boxes (none without the trains' depth: no pixel is a train's).
+    const auto cars = moving_depth ? frame.cars.first((std::min)(frame.cars.size(), MovingCars::most)) : std::span<const MovingBox>{};
     if (const auto queue = wgpuDeviceGetQueue(impl.device)) {
         wgpuQueueWriteBuffer(queue, impl.params, 0, &params, sizeof(params));
+        const MovingBoxesHead head{.count = static_cast<std::uint32_t>(cars.size())};
+        wgpuQueueWriteBuffer(queue, impl.cars, 0, &head, sizeof(head));
+        if (!cars.empty()) wgpuQueueWriteBuffer(queue, impl.cars, sizeof(head), cars.data(), cars.size_bytes());
         wgpuQueueRelease(queue);
     }
-    std::array<WGPUBindGroupEntry, 3> entries{};
+    std::array<WGPUBindGroupEntry, 4> entries{};
     entries[0] = {.binding = 0, .textureView = depth};
     // Without the trains' depth the scene's stands in (every pixel then
     // reads as a train's, moved by no shift: as still as the rest).
     entries[1] = {.binding = 1, .textureView = moving_depth ? moving_depth : depth};
     entries[2] = {.binding = 2, .buffer = impl.params, .size = sizeof(ParamsUniform)};
+    entries[3] = {.binding = 3, .buffer = impl.cars, .size = MovingCars::buffer_size};
     const WGPUBindGroupDescriptor group_descriptor{.layout = impl.layout, .entryCount = entries.size(), .entries = entries.data()};
     const auto group = wgpuDeviceCreateBindGroup(impl.device, &group_descriptor);
     const WGPURenderPassColorAttachment colour{

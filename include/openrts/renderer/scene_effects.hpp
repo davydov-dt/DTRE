@@ -24,6 +24,7 @@
 #include <openrts/renderer/cloud_shadow.hpp>
 #include <openrts/renderer/sky_light.hpp>
 #include <openrts/renderer/model_renderer.hpp>
+#include <openrts/renderer/moving_cars.hpp>
 #include <openrts/renderer/task_pool.hpp>
 
 namespace openrts::renderer {
@@ -55,6 +56,10 @@ struct SceneEffectSettings {
     // Their denoiser's filter (effects/ray_sky_denoise, SVGF's edge-aware
     // à-trous after the frames averaged); off: the frames' average alone.
     bool ray_sky_denoise = true;
+    // A check (--effects history<N>): the frames averaged at most N (0: as
+    // the frame rate asks), so a still view looks as a pixel N frames after
+    // it came into view (a fast turn).
+    std::uint32_t ray_sky_frames = 0;
     bool clustered_lights = true;
     // The lamps a cluster keeps at most (4..64), the brightest there
     // (effects/light_clusters): each costs every pixel of it. A station lit
@@ -270,6 +275,11 @@ public:
     // The camera's depth pre-pass of this frame (single-sample, the frame's
     // size), when it is drawn (the ambient occlusion or the bloom); else null.
     [[nodiscard]] WGPUTextureView camera_depth() const noexcept;
+    // That pre-pass at width x height (each pixel the depth of the
+    // pre-pass's pixel it lies in), drawn into `encoder`; the pre-pass
+    // itself at its own size; null without it. DLSS's upscaling: the rain
+    // and snow drawn over its output at the window's size.
+    [[nodiscard]] WGPUTextureView camera_depth_at(WGPUCommandEncoder encoder, std::uint32_t width, std::uint32_t height);
     // With temporal_aa: the moving models' own depth from the camera (the
     // pre-pass's size; 0 where none is), else null.
     [[nodiscard]] WGPUTextureView moving_depth() const noexcept;
@@ -289,6 +299,11 @@ public:
     // the signature without the cab, for the cascades while the cab's map
     // covers the cab (looked up first there); `signature` with it.
     void set_moving_signature(std::uint64_t signature, std::uint64_t outside);
+    // Before record(): the trains' cars near the eye (MovingCars::boxes): the
+    // light the rays throw back, kept over the frames, finds a train's point
+    // where its car had it (the car the eye rides in, or where it stood,
+    // where none holds it).
+    void set_moving_cars(std::span<const MovingBox> boxes);
     // After record() / record_parallel(), in the frame's main encoder (after
     // the workers' buffers): the comparison.
     void record_check(WGPUCommandEncoder encoder);

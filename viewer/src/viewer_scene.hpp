@@ -164,6 +164,9 @@ struct SceneInput {
     // without it they read none (the ЭР9П's horn on Space blew with the game
     // minimised, testers 2026-11-30).
     bool keyboard = true;
+    // The Windows virtual-key codes the gamepad holds (gamepad.hpp): the
+    // DLLs' GetAsyncKeyState sees them down as the keyboard's.
+    std::vector<std::uint8_t> pad_keys;
     // The engineer on foot (engineer.hpp), with the cab keys or without.
     bool walk_forward = false, walk_back = false, walk_left = false, walk_right = false; // arrows held
     bool walk_run = false;             // Shift held
@@ -460,6 +463,9 @@ public:
     [[nodiscard]] virtual std::optional<glm::vec3> player_train_place() const { return std::nullopt; }
     // The body (place and turn, route space) of the car the camera rides in.
     [[nodiscard]] virtual std::optional<glm::mat4> riding_body() const { return std::nullopt; }
+    // The trains' cars drawn this frame (after submit()), for the screen's
+    // motion and the rays' light kept (renderer::MovingCars).
+    [[nodiscard]] virtual std::span<const renderer::MovingCar> moving_cars() const { return {}; }
     // The room the engineer is in (the cab's or salon's box), for the light
     // shafts' dust (renderer/light_shafts.hpp).
     [[nodiscard]] virtual std::optional<renderer::LightShaftRoom> light_shaft_room() const { return std::nullopt; }

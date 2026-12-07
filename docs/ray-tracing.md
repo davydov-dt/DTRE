@@ -297,11 +297,17 @@ same pre-pass depth, the same TLAS and cut-outs (the shared part:
   hemisphere around the surface's normal (from the depth). Each pixel of a
   5 x 5 block takes other directions of a golden-angle spiral (25 a block
   per ray), turned each frame and moved along its radius, and turned and
-  moved again by the pixel itself (interleaved gradient noise, Jimenez
-  2014): turned alike over the frame, the rays missed alike, a small
-  bright thing's light thrown back came in spokes, a thin thing's shade in
-  stripes; now what one frame's rays miss is noise from pixel to pixel,
-  which the denoiser (below) takes away.
+  moved again by the pixel itself (white noise, the PCG hash of Jarzynski
+  and Olano 2020): turned alike over the frame, the rays missed alike, a
+  small bright thing's light thrown back came in spokes, a thin thing's
+  shade in stripes; now what one frame's rays miss is noise from pixel to
+  pixel, which the denoiser (below) takes away. Until 2026-12-06 the
+  pixel's turn was interleaved gradient noise (Jimenez 2014): its pattern,
+  through the blur's 5 x 5 box, left diagonal stripes that ran over a
+  surface from frame to frame, and a surface just come into view (a fast
+  turn of the head) showed them for a third of a second, till the frames
+  had averaged them (testers: the light "in waves"). White noise has no
+  pattern to run; the frames averaged come out the same.
 - Over the frames (`effects/ray_sky_keep.wgsl`, after the blur): the first
   part of the denoiser, below. The turn counts every frame begun
   (`frames_begun`): it counted the frames with the sun's shadow maps, at
@@ -365,8 +371,12 @@ the paper (no engine's code); its anti-lag after ReBLUR's idea.
 
 1. The frames averaged (`effects/ray_sky_keep.wgsl`). A pixel takes what
    the last frame had where it saw the same point (the last frame's clip,
-   four pixels between; a point of the car the eye rides in where the car
-   was; the point's distance from the eye kept to tell the same surface),
+   four pixels between; a train's point where its car had it, by the cars'
+   boxes as the motion vectors take them, `renderer/moving_cars.hpp`,
+   2026-12-05: before, another train running by was looked for where the
+   car the eye rides in took it, found nowhere, and its whole body was the
+   rays' grain; in no box, where the car the eye rides in was; the point's
+   distance from the eye kept to tell the same surface),
    up to 32 frames with 1 ray a pixel, 24 with 2, 16 with 4: so long a time
    as they take at 64 fps (half a second with 1 ray), more frames at a
    higher rate, up to 128 (2026-12-02; counted in frames, at 240 fps the
@@ -397,11 +407,23 @@ the paper (no engine's code); its anti-lag after ReBLUR's idea.
      blurred wide. The variance from the moments, a 3 x 3 Gaussian of it,
      filtered on with the squares of the weights each pass; a pixel with
      fewer than 4 frames (just come into view) takes it from its
-     neighbours on its surface instead.
+     neighbours on its surface instead, and its value's weight is three
+     times as wide on its first frame, down to once by the 4th (a fast
+     turn: the few frames' grain gone at once; the plane's and the
+     normal's weights keep the edges).
    The sky seen and the light thrown back's brightness each weigh their
    own value.
 4. The kept frame (`effects/radiance_keep`) and the next frame's rays see
    the filtered light, so the bounces settle too.
+
+A fast turn, checked (2026-12-06): `--capture-turn <degrees>` turns the
+view that far for the 0.4 s before `--capture-at` and back at once, and
+`--effects ...,history<N>` holds the frames averaged to N (a still view
+as N frames after it came into view). In the ЭД9М's night cab (1280 x
+720, 4 rays), against the view's 64 frames: the first frame after a
+120-degree turn 0.071 off with the gradient noise, 0.041 with white noise
+and the wider first frames, the second 0.040 and 0.017; the still view's
+own 16 frames the same (0.008 both).
 
 `sky_denoise` 0 (or `--effects ...,nodenoise`): the frames averaged alone
 (the five passes copy). Checked 2026-12-02 (1280 x 720): on the ЭП2К's

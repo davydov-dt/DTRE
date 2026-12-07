@@ -56,6 +56,9 @@ void alsn(KlubState& s, const KlubInputs& in) {
     if (s.own_limit > 0.0f) s.limit = s.own_limit;
     s.device &= ~d::distance_white;
     bool found = false, distance_white = false;
+    // A shunting signal (its SHUNTING head alone) nearer than the train
+    // signal whose codes are taken.
+    bool shunting_nearer = false;
     // Its frequency not the route's (KlubInputs::alsn_frequency): no codes
     // from any signal, Б, or К after КЖ.
     const bool lost = klub_codes_lost(s);
@@ -65,6 +68,7 @@ void alsn(KlubState& s, const KlubInputs& in) {
                 distance_white = true;
                 s.device |= d::distance_white;
             }
+            if (!found && (g.flags & 4) && !(g.flags & 1)) shunting_nearer = true;
             if (!(g.flags & 1)) continue;
             if (!found) {
                 found = true;
@@ -73,6 +77,17 @@ void alsn(KlubState& s, const KlubInputs& in) {
                 s.signal.distance = g.distance;
                 s.signal.speed_limit = none ? 0.0f : g.speed_limit;
                 s.signal.flags = g.flags;
+                // No КЖ with a shunting signal ahead: switched on before
+                // one (or come to it in the shunting mode) Б; before a
+                // prohibiting train signal КЖ; a train come in the train
+                // order keeps the КЖ whatever stands between (openRTS, the
+                // real КЛУБ-У's; testers 2026-12-05).
+                if (klub_real_rules() && s.signal.aspect[0] == 1 && shunting_nearer && !s.train_order && !(s.device & d::after_kzh)) {
+                    s.signal.aspect[0] = 2;
+                    s.signal.speed_limit = white_limit;
+                    s.signal.flags |= 0x20;
+                }
+                if (s.signal.aspect[0] >= 3 && s.signal.aspect[0] <= 7 && (s.flags & f::train_mode)) s.train_order = true;
                 if (no_codes(s.signal.aspect[0])) {
                     if (!(s.device & d::after_kzh)) {
                         s.signal.aspect[0] = 2;
@@ -386,6 +401,14 @@ void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sou
         aspect = 2;
         s.permitted = 60.0f;
         set_why(KlubWhy::shunting, 60.0f);
+    }
+    if (!(s.flags & f::train_mode) && klub_real_rules()) {
+        // No target either: the limits ahead (the ЭК's switches with a
+        // track entered) neither shown nor beeped (openRTS; testers
+        // 2026-12-05: the real КЛУБ gives 60 in the shunting mode).
+        s.target_speed = 60.0f;
+        s.target_distance = 10000.0f;
+        s.target_signal = false;
     }
     // Periodic vigilance.
     if (!(k.setup & 4) || (s.device & d::tskbm_on) || (in.speed <= 0.1f && in.speed >= -0.1f) || (s.flags & f::traction_262)) {
@@ -732,8 +755,14 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
             done();
             return;
         }
-        if (s.signal.aspect[0] == 2 && standing && !(s.flags & f::double_traction)) {
+        // On Б, and (openRTS, the real КЛУБ-У's; testers 2026-12-05) on З
+        // or Ж too: no Б needed first. Brakes.dll's took Б alone.
+        if ((s.signal.aspect[0] == 2 || (klub_real_rules() && s.signal.aspect[0] >= 3 && s.signal.aspect[0] <= 7)) && standing &&
+            !(s.flags & f::double_traction)) {
             s.flags ^= f::train_mode;
+            // Out of the train order: a КЖ is taken again only once the
+            // codes have come in the train mode (KlubState::train_order).
+            if (!(s.flags & f::train_mode)) s.train_order = false;
             sound.accept();
         }
         done();
@@ -959,6 +988,20 @@ void step_klub(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOu
     if (!s.started) {
         s.started = true;
         s.delay_timer = k.alsn_delay;
+    }
+    // Switched off: out of the train order, the codes taken forgotten; on
+    // again it takes them as at its start (a КЖ only from a train signal
+    // ahead, else Б; Brakes.dll's remembered the КЖ and showed К).
+    if (!in.powered) {
+        s.train_order = false;
+        if (klub_real_rules()) {
+            s.device &= ~d::after_kzh;
+            s.kzh_distance = -1.0f;
+            s.previous_aspect = 0;
+            s.accepted_aspect = 7;
+            s.accepted_count = 0;
+            s.delay_timer = k.alsn_delay;
+        }
     }
     // The map's answer for the track entered (the last step's number).
     s.ek_off = in.ek.given && !in.ek.matched;

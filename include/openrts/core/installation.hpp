@@ -49,4 +49,13 @@ void mount_installation(Vfs& vfs, const std::filesystem::path& root, const Insta
 // holding ROUTES, or nullopt (none, or not Windows).
 [[nodiscard]] std::optional<std::filesystem::path> registered_installation();
 
+// MVer = 1 (a DWORD) in the same key, beside Path and EXEPath: without it
+// traction motors trip on some trains (testers 2026-12-06). True: it is 1;
+// false: not; nullopt: no key (or not Windows).
+[[nodiscard]] std::optional<bool> registry_mver();
+// Sets MVer = 1 in the key, if it is there: the machine's key, so with an
+// administrator's rights only (else false; the launcher's Settings ask
+// Windows for them).
+bool set_registry_mver();
+
 } // namespace openrts::core

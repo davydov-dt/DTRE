@@ -179,16 +179,23 @@ void ProfileStrip::draw(const ProfileView& view) {
             if (to > from) {
                 const int steps = (std::max)(2, static_cast<int>((x_of(to) - x_of(from)) / 3.0f));
                 ImVec2 last(x_of(from), line_y(from));
+                float highest = last.y, lowest = last.y; // the stroke's top and bottom on the screen
                 for (int k = 1; k <= steps; ++k) {
                     const double d = from + (to - from) * k / steps;
                     const ImVec2 next(x_of(d), line_y(d));
                     draw->AddLine(last, next, hud::text_colour, 5.0f);
                     last = next;
+                    highest = (std::min)(highest, next.y);
+                    lowest = (std::max)(lowest, next.y);
                 }
                 const std::string label = trf("%.0f t, %zu cars", view.mass_tonnes, view.cars);
                 const float w = ImGui::CalcTextSize(label.c_str()).x;
                 const float cx = std::clamp(x_of((from + to) * 0.5) - w * 0.5f, x0, x1 - w);
-                const float ty = (std::max)(top - font * 0.2f, line_y((from + to) * 0.5) - font * 1.6f);
+                // Over the stroke where the strip has room, else under it: the
+                // line high in the strip pressed the label down onto the
+                // stroke (the user 2026-12-05).
+                float ty = highest - font * 1.6f;
+                if (ty < top - font * 0.2f) ty = (std::min)(lowest + font * 0.5f, bottom - font * 1.05f);
                 draw->AddText(ImVec2(cx, ty), hud::text_colour, label.c_str());
             }
         }

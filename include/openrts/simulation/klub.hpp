@@ -252,6 +252,13 @@ struct KlubState {
     // none). Opened without codes (a shunting signal) it keeps giving КЖ
     // until the train passes it; К only past it (the testers, 2026-12-02).
     float kzh_distance = -1.0f;
+    // openRTS's: the train came in the train order, the codes taken in the
+    // train mode (З or Ж) since the КЛУБ was switched on. With a shunting
+    // signal ahead (nearer than the train signal) a КЖ is taken only then,
+    // else Б; before a prohibiting train signal КЖ at once (testers
+    // 2026-12-05, the real КЛУБ-У's). Off with the power and in the
+    // shunting mode (klub_real_rules()).
+    bool train_order = false;
     // _Run's: the ALSN delay, the aspect before, the ЭПК part's last aspect
     // and АЛС-ЕН count, КОН.
     std::uint32_t accepted_aspect = 7, accepted_count{}; // + 72, + 248
@@ -371,6 +378,15 @@ inline bool& saut_service_braking() {
 // the real track's coding). False: К at once, as Brakes.dll and the old RTS
 // (the shadow against Brakes.dll's golden runs). Read each step.
 inline bool& klub_kzh_until_passed() {
+    static bool on = true;
+    return on;
+}
+
+// The real КЛУБ-У's rules the testers gave on 2026-12-05: no КЖ with a
+// shunting signal ahead out of the train order (KlubState::train_order), the МП key on З or Ж as on Б, the
+// shunting mode's 60 for САУТ too. False: Brakes.dll's (the shadow against
+// its golden runs). Read each step.
+inline bool& klub_real_rules() {
     static bool on = true;
     return on;
 }

@@ -204,6 +204,41 @@ std::optional<fs::path> registered_installation() {
     return std::nullopt;
 }
 
+#ifdef _WIN32
+namespace {
+constexpr const wchar_t* train_simulator_key = L"SOFTWARE\\Microsoft\\Microsoft Games\\Train Simulator\\1.0";
+} // namespace
+#endif
+
+std::optional<bool> registry_mver() {
+#ifdef _WIN32
+    // The 32-bit view, as rts1.exe and the DLLs (32-bit) read it.
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, train_simulator_key, 0, KEY_QUERY_VALUE | KEY_WOW64_32KEY, &key) != ERROR_SUCCESS) return std::nullopt;
+    DWORD value = 0;
+    DWORD size = sizeof value;
+    DWORD type = 0;
+    const bool read = RegQueryValueExW(key, L"MVer", nullptr, &type, reinterpret_cast<BYTE*>(&value), &size) == ERROR_SUCCESS;
+    RegCloseKey(key);
+    return read && type == REG_DWORD && value == 1;
+#else
+    return std::nullopt;
+#endif
+}
+
+bool set_registry_mver() {
+#ifdef _WIN32
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, train_simulator_key, 0, KEY_SET_VALUE | KEY_WOW64_32KEY, &key) != ERROR_SUCCESS) return false;
+    const DWORD value = 1;
+    const bool set = RegSetValueExW(key, L"MVer", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof value) == ERROR_SUCCESS;
+    RegCloseKey(key);
+    return set;
+#else
+    return false;
+#endif
+}
+
 std::optional<fs::path> find_installation_root(const fs::path& inside) {
     std::error_code error;
     auto current = fs::weakly_canonical(fs::absolute(inside, error), error);
