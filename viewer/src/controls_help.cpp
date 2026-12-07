@@ -62,7 +62,9 @@ void draw_controls_help() {
         row("T", "track diagram (yellow lines) on / off");
         row("L", "switch and signal labels");
         row("F10", "renderer: RTS / experimental");
-        row("Pause / F1", "pause");
+        row("F1", "photo mode: the world stands, the HUD hides, the camera flies; Esc leaves");
+        row("Ctrl+S", "a screenshot into DTRE_SCREENSHOTS (photo mode)");
+        row("Pause", "pause");
         row("Alt+Enter", "full screen / window");
         ImGui::EndTable();
     }
@@ -96,7 +98,7 @@ void draw_controls_help() {
         row("F12", "settings for developers and the inspector (the map's objects)");
         row("RMB + mouse", "look around");
         row("Mouse", "click: a control; wheel: a handle one position (not buttons and switches); drag: handles and blinds");
-        row("F3", "view from the first car, again from the last, again back; the wheel nearer, Ctrl+wheel zoom");
+        row("F3", "view from the last car, the first, then the cab; a click on a car in the free camera orbits that car; the wheel nearer, Ctrl+wheel zoom");
         row("Wheel at the chair", "off the controls: the head nearer to what the cursor points at, or back");
         row("Wheel on a screen", "the eye up close to the cab's screen under the cursor, reading it; the wheel back lets it go");
         row("Ctrl+wheel", "zoom (in the cab too)");
@@ -111,7 +113,7 @@ void draw_controls_help() {
         row("F5", "the train's cars; again: the next page");
         row("Shift+F5", "the train as a whole");
         row("Ctrl+F5", "speed limits and the kilometre");
-        row("Ctrl+F4", "the track's profile at the top: the grade, the kilometres, the limits, the signals and the stations; the wheel over it changes the span, a drag shifts it, a double click puts it back (openRTS)");
+        row("Ctrl+F4", "the track's profile at the top: the grade, the kilometres, the limits, the signals and the stations; again with the crossings and the route's КТСМ / УКСПС, again off; the wheel over it changes the span, a drag shifts it, a double click puts it back (openRTS)");
         row("F6", "the stations ahead and the sidings (yellow); in a scenario with a timetable, the timetable");
         row(board_key_name(), "a scenario's stop: start the boarding of the passengers");
         row("F7", "platform and siding names");

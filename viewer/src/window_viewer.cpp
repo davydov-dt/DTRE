@@ -2176,7 +2176,7 @@ private:
                                        tr("AMD FSR 1: Balanced (58 %)"), tr("AMD FSR 1: Performance (50 %)"),
                                        tr("AMD FSR 1: Ultra Performance (33 %)")};
                 ImGui::SetNextItemWidth(320.0f);
-                if (ImGui::Combo(tr("FSR: Vulkan, Direct3D 12 and OpenGL (HDR renderer)"), &panel.fsr_mode, modes, 5)) {
+                if (ImGui::Combo(tr("FSR: Vulkan or Direct3D 12 (HDR renderer)"), &panel.fsr_mode, modes, 5)) {
                     remember("effect_fsr", std::to_string(panel.fsr_mode));
                     // FSR reads the tone curve's HDR frame: choosing it turns
                     // the experimental path on rather than doing nothing.

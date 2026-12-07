@@ -6431,12 +6431,10 @@ void TrainView::car_view_key(ViewerCamera& camera) {
                                                .distance = camera.distance,
                                                .zoom = camera.zoom_target};
     }
-    // From the end the player sits nearer (his car in the train's list, F5):
-    // in the rear cab the last car first, then car 0 (testers 2026-11-18).
-    if (before == CarView::off) {
-        const std::size_t at = unit == &units_.front() ? engineer_car_ : 0;
-        car_view_tail_first_ = unit->cars.size() > 1 && at * 2 + 1 > unit->cars.size();
-    }
+    // F3's three states, in the order the request names them: the tail, the
+    // head, then the cab (the camera as it was). A single car has no head to
+    // show beside its tail, so the second press goes back to the cab.
+    if (before == CarView::off) car_view_tail_first_ = true;
     const auto first = car_view_tail_first_ ? CarView::tail : CarView::head;
     const auto second = car_view_tail_first_ ? CarView::head : CarView::tail;
     car_view_ = before == CarView::off ? first : before == first ? second : CarView::off;
