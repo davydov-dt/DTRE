@@ -332,6 +332,10 @@ public:
     // The engineer on his feet (standing in a cab, outside, on a car), not
     // in a chair: W A S D walk him (key_layout.hpp, wasd_walking).
     [[nodiscard]] virtual bool engineer_on_foot() const { return false; }
+    // The window's close button or Alt+F4: true when the scene asks first
+    // (the game's exit confirmation) and the window must stay open; false
+    // closes it at once (the tools).
+    virtual bool request_close() { return false; }
     // The scene is done: its window closes (the start menu, updated, starts again).
     [[nodiscard]] virtual bool wants_close() const { return false; }
     // The program's exit code when the scene closed it (exit_codes.hpp).

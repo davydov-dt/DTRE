@@ -49,6 +49,10 @@ struct ViewerCamera {
     float view_zoom = 1.0f;
     float zoom_target = 1.0f;
     std::optional<float> hold_zoom;
+    // The free camera's speed, times fly_speed: the wheel in flight sets it
+    // (0.1 .. 10), so a long route is crossed quickly and a cab is passed
+    // slowly without leaving the fly mode.
+    float fly_speed_scale = 1.0f;
     // The far plane at least this far, m (the car view's orbit is close but
     // looks along the line); 0: by the distance alone.
     float min_far = 0.0f;
@@ -83,6 +87,8 @@ struct ViewerCamera {
     void rotate(float pixels_x, float pixels_y);
     void zoom(float scroll_steps);
     void zoom_view(float scroll_steps);
+    // The free camera's speed, a wheel step up or down (0.1 .. 10 times).
+    void fly_speed_wheel(float scroll_steps);
     void toggle_fly();
     void move(const FlyMovement& movement, float seconds);
 };

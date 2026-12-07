@@ -274,6 +274,12 @@ struct GameShell::State {
     bool pause_settings = false;
     bool pause_full_settings = false;
     bool pause_next = false;
+    // The close button, Alt+F4 or the pause menu's "leave": asked here, not
+    // acted on, so a long trip is never lost to a stray click.
+    bool close_prompt = false;
+    bool close_app = true;        // false: back to the main menu
+    bool close_was_paused = false;
+    bool close_confirmed = false;
     int resume_frames = 0;
     bool resume_requested = false;
     std::string pause_note;
@@ -574,6 +580,11 @@ void GameShell::draw_overlay(const viewer::ViewerCamera& camera) const {
     // The menu's own sounds ring after every window of this frame is drawn:
     // any hovered button plays select, any click plays click.
     const bool ui_sound_active = (!s.session && !s.building) || s.paused;
+    // A close request dims everything and owns the input until answered.
+    if (s.close_prompt) {
+        draw_close_overlay();
+        return;
+    }
     struct UiSoundTick {
         menu::UiSound& sound;
         bool active;
@@ -866,7 +877,9 @@ void GameShell::draw_pause_overlay() const {
                           exit_hovered ? IM_COL32(255, 255, 255, 255) : viewer::hud::dim_colour,
                           viewer::hud::upper("Выйти в меню"), 1.2f);
         if (exit_pressed) {
-            s.end_session("Вы вышли в главное меню");
+            s.close_prompt = true;
+            s.close_app = false;
+            s.close_was_paused = true;
             close_overlay();
             return;
         }
@@ -903,6 +916,92 @@ void GameShell::draw_pause_settings_overlay() const {
         s.pause_full_settings = false;
         s.pause_settings = false;
     }
+#endif
+}
+
+bool GameShell::request_close() {
+    auto& s = *state_;
+    if (s.close_confirmed || s.close_prompt) return true;
+    s.close_prompt = true;
+    s.close_app = true;
+    s.close_was_paused = s.paused;
+    s.paused = true;
+    s.pause_settings = false;
+    s.pause_full_settings = false;
+    return true;
+}
+
+bool GameShell::wants_close() const { return state_->close_confirmed; }
+
+void GameShell::draw_close_overlay() const {
+#ifdef OPENRTS_HAS_IMGUI
+    auto& s = *state_;
+    const auto display = ImGui::GetIO().DisplaySize;
+    const auto scale = menu_scale();
+
+    ImGui::SetNextWindowPos({0.0f, 0.0f});
+    ImGui::SetNextWindowSize(display);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.0f, 0.0f, 0.0f, 0.0f});
+    ImGui::Begin("##close_confirm", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled({0, 0}, display, IM_COL32(4, 6, 10, 210));
+
+    const auto width = 470.0f * scale;
+    const auto height = 238.0f * scale;
+    const ImVec2 min{(display.x - width) * 0.5f, (display.y - height) * 0.5f};
+    const ImVec2 max{(display.x + width) * 0.5f, (display.y + height) * 0.5f};
+    viewer::hud::plate(draw, min, {width, height}, 24.0f * scale);
+
+    const auto pad = 30.0f * scale;
+    viewer::hud::text(draw, ui::hud_label_font(), 11.0f * scale, {min.x + pad, min.y + 24.0f * scale},
+                      viewer::hud::dim_colour, "ВЫХОД", 1.6f);
+    viewer::hud::text(draw, ui::hud_title_font(), 28.0f * scale, {min.x + pad, min.y + 44.0f * scale},
+                      viewer::hud::text_colour, s.close_app ? "ЗАКРЫТЬ ИГРУ?" : "ВЫЙТИ В ГЛАВНОЕ МЕНЮ?", 0.6f);
+
+    ImGui::PushFont(ui::hud_text_font());
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.22f, 0.22f, 0.22f, 0.95f});
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{0.35f, 0.35f, 0.35f, 1.0f});
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{0.45f, 0.45f, 0.45f, 1.0f});
+    const auto button_width = 150.0f * scale;
+    const auto button_height = 40.0f * scale;
+    const auto buttons_y = min.y + height - 82.0f * scale;
+    ImGui::SetCursorScreenPos({min.x + pad, buttons_y});
+    if (ImGui::Button("Да", {button_width, button_height})) {
+        s.close_prompt = false;
+        if (s.close_app) {
+            s.close_confirmed = true;
+        } else {
+            s.end_session("Вы вышли в главное меню");
+        }
+        ImGui::PopStyleColor(3);
+        ImGui::PopFont();
+        ImGui::End();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
+        return;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Нет", {button_width, button_height}) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        s.close_prompt = false;
+        if (!s.close_was_paused) s.paused = false;
+    }
+    ImGui::PopStyleColor(3);
+    ImGui::PopFont();
+
+    if (s.close_app)
+        viewer::hud::text(draw, ui::small_font(), 12.0f * scale, {min.x + pad, buttons_y - 28.0f * scale},
+                          IM_COL32(150, 156, 168, 255), "Несохранённая поездка будет потеряна.", 0.3f);
+    else
+        viewer::hud::text(draw, ui::small_font(), 12.0f * scale, {min.x + pad, buttons_y - 28.0f * scale},
+                          IM_COL32(150, 156, 168, 255), "Поездка завершится, состав и время сохранятся в меню.", 0.3f);
+
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 #endif
 }
 

@@ -2837,6 +2837,12 @@ void on_scroll(GLFWwindow* window, [[maybe_unused]] const double x, const double
             input->camera->zoom_hold(static_cast<float>(y));
         } else if (ctrl) {
             input->camera->zoom_view(static_cast<float>(y));
+        } else if (input->camera->fly && !input->scene_takes_scroll) {
+            // In flight the wheel sets the free camera's speed: the route
+            // is crossed quickly or the cab passed slowly without the
+            // camera leaving the fly mode. The scene's own wheel keeps the
+            // cab's controls, as before.
+            input->camera->fly_speed_wheel(static_cast<float>(y));
         } else {
             input->scroll += y;
             if (!input->scene_takes_scroll) input->camera->zoom(static_cast<float>(y));
@@ -2953,6 +2959,15 @@ void pad_frame(GLFWwindow* window, Gamepad& pad, CameraInput& input, const doubl
     }
 }
 
+// The scene whose window is closing: the game asks before it goes, the
+// tools close at once (ViewerScene::request_close).
+ViewerScene* close_target = nullptr;
+
+void on_window_close(GLFWwindow* window) {
+    if (close_target && close_target->request_close()) return;
+    glfwSetWindowShouldClose(window, GLFW_TRUE);
+}
+
 void install_input_callbacks(GLFWwindow* window, CameraInput& input) {
     glfwSetWindowUserPointer(window, &input);
     glfwSetMouseButtonCallback(window, on_mouse_button);
@@ -2960,6 +2975,7 @@ void install_input_callbacks(GLFWwindow* window, CameraInput& input) {
     glfwSetScrollCallback(window, on_scroll);
     glfwSetKeyCallback(window, on_key);
     glfwSetCharCallback(window, on_char);
+    glfwSetWindowCloseCallback(window, on_window_close);
 }
 
 // RTS's field of view keys (rts1.exe 0x403715, WM_KEYDOWN): Num+ narrows it
@@ -4025,6 +4041,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
 
     ViewerCamera camera;
     CameraInput input{.camera = &camera};
+    close_target = &scene;
+    struct CloseTargetGone {
+        ~CloseTargetGone() { close_target = nullptr; }
+    } close_target_gone;
     install_input_callbacks(window.get(), input);
     // The gamepad (gamepad.hpp), its keys as viewer_state.ini's gamepad_* give them.
     Gamepad game_pad(remembered_pad_bindings());

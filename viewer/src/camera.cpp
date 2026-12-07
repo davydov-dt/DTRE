@@ -82,6 +82,10 @@ void ViewerCamera::zoom_view(const float scroll_steps) {
     zoom_target = std::clamp(zoom_target * std::exp(scroll_steps * 0.15f), 1.0f, 10.0f);
 }
 
+void ViewerCamera::fly_speed_wheel(const float scroll_steps) {
+    fly_speed_scale = std::clamp(fly_speed_scale * std::exp(scroll_steps * 0.2f), 0.1f, 10.0f);
+}
+
 void ViewerCamera::set_zoom(const float zoom) {
     view_zoom = zoom_target = std::clamp(zoom, 1.0f, 10.0f);
     hold_zoom.reset();
@@ -119,7 +123,7 @@ void ViewerCamera::toggle_fly() {
 void ViewerCamera::move(const FlyMovement& movement, const float seconds) {
     if (!fly) return;
 
-    const float step = (movement.boost ? fly_boost_speed : fly_speed) * movement.speed * seconds;
+    const float step = (movement.boost ? fly_boost_speed : fly_speed) * fly_speed_scale * movement.speed * seconds;
     const auto ahead = forward();
     const glm::vec3 right{ahead.z, 0.0f, -ahead.x};
 

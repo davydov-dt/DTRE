@@ -59,6 +59,8 @@ public:
     void open_track_map() override;
     [[nodiscard]] bool engineer_on_foot() const override;
     [[nodiscard]] int close_code() const override;
+    bool request_close() override;
+    [[nodiscard]] bool wants_close() const override;
     [[nodiscard]] bool escape_taken() const override;
     [[nodiscard]] bool takes_scroll() const override;
     void restore_screen_focus() override;
@@ -108,6 +110,7 @@ private:
     void draw_loading_overlay() const;
     void draw_pause_overlay() const;
     void draw_pause_settings_overlay() const;
+    void draw_close_overlay() const;
 
     struct State;
     std::unique_ptr<State> state_;

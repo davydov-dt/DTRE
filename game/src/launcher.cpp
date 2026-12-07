@@ -35,6 +35,7 @@
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/activity.hpp>
+#include <openrts/formats/rolling_stock.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/train_path.hpp>
 #include <openrts/renderer/webgpu_context.hpp>
@@ -631,6 +632,10 @@ struct Launcher::State {
     std::vector<std::string> route_names; // shown: the .trk's Name, else the folder
     std::vector<std::string> consists;
     std::vector<std::string> consist_search; // viewer::search_form(consists[i])
+    // Wagon-only consists are not shown: RTS's consist list is a list of
+    // trains to drive, and a train without an engine or a motor car cannot
+    // be one. Unreadable files stay visible rather than disappear silently.
+    int consists_without_engine = 0;
     std::vector<formats::TrainPath> paths;
     int route = -1, consist = -1, path = -1; // -1 path: the route's first
     std::array<char, 128> filter{};
@@ -892,6 +897,7 @@ struct Launcher::State {
         routes.clear();
         route_names.clear();
         consists.clear();
+        consists_without_engine = 0;
         paths.clear();
         route = consist = path = -1;
         vfs.reset();
@@ -938,7 +944,17 @@ struct Launcher::State {
                 std::string name(entry.path.filename());
                 if (lower(name).ends_with(".con")) {
                     name.resize(name.size() - 4);
-                    if (seen.insert(core::fold_case(name)).second) consists.push_back(name);
+                    if (!seen.insert(core::fold_case(name)).second) continue;
+                    const auto consist = formats::load_consist(*vfs, name);
+                    // A file the parser cannot read is kept: hiding it would
+                    // make the game look as if the content were absent.
+                    if (!consist.ok() ||
+                        std::any_of(consist.entries.begin(), consist.entries.end(),
+                                    [](const formats::ConsistEntry& entry) { return entry.engine; })) {
+                        consists.push_back(name);
+                    } else {
+                        ++consists_without_engine;
+                    }
                 }
             }
         }
@@ -961,6 +977,8 @@ struct Launcher::State {
                 if (lower(paths[i].file) == lower(*wanted)) path = static_cast<int>(i);
         }
         if (routes.empty()) status = tr("No routes in this folder.");
+        else if (consists.empty() && consists_without_engine > 0)
+            status = tr("No consist here has a locomotive or a motor car.");
     }
 
     [[nodiscard]] fs::path situation_folder() const {
