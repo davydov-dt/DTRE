@@ -524,6 +524,8 @@ public:
     [[nodiscard]] bool selecting() const noexcept { return selecting_; }
     // A click at `aim` (the view's -1..1) with the camera at `eye`.
     void select_at(const glm::vec3& eye, const glm::mat4& view_projection, glm::vec2 aim, bool ctrl, bool shift);
+    // A click in the free camera on a car: the camera orbits that car.
+    void focus_car_at(const glm::vec3& eye, const glm::mat4& view_projection, glm::vec2 aim, ViewerCamera& camera);
     // The picked cars' boxes (yellow) and the preview's (green, red where
     // the track is taken).
     void add_placement_lines(std::vector<renderer::WideLine>& lines) const;
@@ -1121,6 +1123,10 @@ public:
 private:
     struct Car;
     struct Unit;
+    [[nodiscard]] std::optional<std::pair<std::size_t, std::size_t>> pick_car(const glm::vec3& eye,
+                                                                             const glm::mat4& view_projection,
+                                                                             glm::vec2 aim) const;
+    [[nodiscard]] std::size_t car_view_index(const Unit& unit) const;
     struct Pose {
         glm::vec3 front{}, rear{};
         float front_heading{}, rear_heading{};
@@ -1486,9 +1492,11 @@ private:
     void number_cars(Unit& unit);
     float overspeed_time_ = 0.0f;
     bool car_info_ = false;
-    // The car view (F3) and the camera the engineer keeps meanwhile.
-    enum class CarView : std::uint8_t { off, head, tail };
+    // The car view (F3) and the camera the engineer keeps meanwhile. `car`
+    // is a car clicked in the free camera; F3 then returns to the cab.
+    enum class CarView : std::uint8_t { off, head, tail, car };
     CarView car_view_ = CarView::off;
+    std::size_t car_view_car_ = 0;
     bool car_view_tail_first_ = false; // F3 starts at the last car: the player sits nearer it
     ViewerCamera person_camera_{};
     // Each car's view as it was left (by Car::key): the angle from the

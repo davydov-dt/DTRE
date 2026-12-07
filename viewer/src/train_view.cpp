@@ -4330,7 +4330,9 @@ std::vector<std::string> TrainView::placements() const {
     return names;
 }
 
-void TrainView::select_at(const glm::vec3& eye, const glm::mat4& view_projection, const glm::vec2 aim, const bool ctrl, const bool shift) {
+std::optional<std::pair<std::size_t, std::size_t>> TrainView::pick_car(const glm::vec3& eye,
+                                                                        const glm::mat4& view_projection,
+                                                                        const glm::vec2 aim) const {
     // The car whose length on the screen passes nearest the click (a car
     // 1.5 m above its rails), the nearer of two alike.
     const auto screen = [&](const glm::vec3& p) -> std::optional<glm::vec2> {
@@ -4359,6 +4361,11 @@ void TrainView::select_at(const glm::vec3& eye, const glm::mat4& view_projection
             }
         }
     }
+    return best;
+}
+
+void TrainView::select_at(const glm::vec3& eye, const glm::mat4& view_projection, const glm::vec2 aim, const bool ctrl, const bool shift) {
+    const auto best = pick_car(eye, view_projection, aim);
     if (!best) {
         if (!ctrl && !shift) selection_.clear();
         return;
@@ -6398,6 +6405,13 @@ std::string TrainView::save_path(const std::uint64_t id, const std::string& name
 // orbits the shown train's first car, again its last, again back to the
 // camera as it was. The wheel brings the camera nearer, Ctrl and the wheel
 // zoom; the train goes on being driven from the cab's keys.
+std::size_t TrainView::car_view_index(const Unit& unit) const {
+    if (unit.cars.empty()) return 0;
+    if (car_view_ == CarView::head) return 0;
+    if (car_view_ == CarView::tail) return unit.cars.size() - 1;
+    return (std::min)(car_view_car_, unit.cars.size() - 1);
+}
+
 void TrainView::car_view_key(ViewerCamera& camera) {
     if (console_) return;
     const Unit* unit = follow_id_ != 0 ? find_unit(follow_id_) : nullptr;
@@ -6411,7 +6425,7 @@ void TrainView::car_view_key(ViewerCamera& camera) {
     const auto before = car_view_;
     if (before != CarView::off) {
         // The car left: its distance, zoom and angle kept for next time.
-        const std::size_t i = before == CarView::head ? 0 : unit->cars.size() - 1;
+        const std::size_t i = car_view_index(*unit);
         car_view_memory_[unit->cars[i].key] = {.yaw_from_heading = camera.yaw - heading_of(i),
                                                .pitch = camera.pitch,
                                                .distance = camera.distance,
@@ -6437,14 +6451,14 @@ void TrainView::car_view_key(ViewerCamera& camera) {
         say(tr("normal view"));
         return;
     }
-    const std::size_t i = car_view_ == CarView::head ? 0 : unit->cars.size() - 1;
+    const std::size_t i = car_view_index(*unit);
     const auto here = pose(*unit, i);
     glm::vec3 forward = here.front - here.rear;
     forward.y = 0.0f;
     forward = glm::length(forward) > 0.01f ? glm::normalize(forward) : glm::vec3{0.0f, 0.0f, 1.0f};
     const glm::vec3 side{forward.z, 0.0f, -forward.x};
     // The first car seen from ahead and aside, the last from behind.
-    const glm::vec3 towards_eye = glm::normalize((car_view_ == CarView::head ? forward : -forward) + side * 0.6f);
+    const glm::vec3 towards_eye = glm::normalize((car_view_ == CarView::tail ? -forward : forward) + side * 0.6f);
     const float length = unit->cars[i].definition ? unit->cars[i].definition->length : 20.0f;
     camera.yaw = std::atan2(towards_eye.x, towards_eye.z);
     camera.pitch = 0.2f;
@@ -6457,14 +6471,59 @@ void TrainView::car_view_key(ViewerCamera& camera) {
         camera.set_zoom(kept->second.zoom);
     }
     update_car_view(camera);
-    say(car_view_ == CarView::head ? tr("view from the first car") : tr("view from the last car"));
+    say(car_view_ == CarView::head ? tr("view from the first car")
+        : car_view_ == CarView::tail ? tr("view from the last car")
+                                     : tr("view from the car"));
+}
+
+void TrainView::focus_car_at(const glm::vec3& eye, const glm::mat4& view_projection, const glm::vec2 aim, ViewerCamera& camera) {
+    const auto best = pick_car(eye, view_projection, aim);
+    if (!best) return;
+    auto& unit = units_[best->first];
+    if (unit.current.empty() || best->second >= unit.cars.size()) return;
+    const auto heading_of = [&](const std::size_t i) {
+        const auto here = pose(unit, i);
+        const glm::vec3 along = here.front - here.rear;
+        return std::atan2(along.x, along.z);
+    };
+    if (car_view_ == CarView::off) {
+        person_camera_ = camera;
+        follow_ = false;
+    } else {
+        const std::size_t old = car_view_index(unit);
+        car_view_memory_[unit.cars[old].key] = {.yaw_from_heading = camera.yaw - heading_of(old),
+                                                .pitch = camera.pitch,
+                                                .distance = camera.distance,
+                                                .zoom = camera.zoom_target};
+    }
+    car_view_ = CarView::car;
+    car_view_car_ = best->second;
+    const auto here = pose(unit, car_view_car_);
+    glm::vec3 forward = here.front - here.rear;
+    forward.y = 0.0f;
+    forward = glm::length(forward) > 0.01f ? glm::normalize(forward) : glm::vec3{0.0f, 0.0f, 1.0f};
+    const glm::vec3 side{forward.z, 0.0f, -forward.x};
+    const glm::vec3 towards_eye = glm::normalize(forward + side * 0.6f);
+    const float length = unit.cars[car_view_car_].definition ? unit.cars[car_view_car_].definition->length : 20.0f;
+    camera.yaw = std::atan2(towards_eye.x, towards_eye.z);
+    camera.pitch = 0.2f;
+    camera.distance = std::clamp(length * 1.2f, 15.0f, 50.0f);
+    camera.set_zoom(1.0f);
+    if (const auto kept = car_view_memory_.find(unit.cars[car_view_car_].key); kept != car_view_memory_.end()) {
+        camera.yaw = heading_of(car_view_car_) + kept->second.yaw_from_heading;
+        camera.pitch = kept->second.pitch;
+        camera.distance = kept->second.distance;
+        camera.set_zoom(kept->second.zoom);
+    }
+    update_car_view(camera);
+    say(trf("view from car %s", std::to_string(car_view_car_ + 1).c_str()));
 }
 
 void TrainView::update_car_view(ViewerCamera& camera) {
     const Unit* unit = follow_id_ != 0 ? find_unit(follow_id_) : nullptr;
     if (!unit && !units_.empty()) unit = &units_.front();
     if (!unit || unit->current.empty() || unit->cars.empty()) return;
-    const std::size_t i = car_view_ == CarView::head ? 0 : unit->cars.size() - 1;
+    const std::size_t i = car_view_index(*unit);
     const auto body = body_pose(*unit, i, true);
     if (!body) return;
     camera.fly = false;

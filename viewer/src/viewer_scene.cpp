@@ -1004,9 +1004,14 @@ public:
             // loading one put on the track as Track control would, and for 6 s
             // what holds the keyboard from the free camera, logged.
             spawn_check(clock, camera);
-            // Placements: a click in the free flight picks trains.
-            if (train_->selecting() && input.click && input.pointer && !train_->walking())
+            // Placements: a click in the free flight picks trains. In the
+            // free camera a click on a car takes the camera to that car;
+            // F3 then comes back to the cab.
+            if (train_->selecting() && input.click && input.pointer && !train_->walking()) {
                 train_->select_at(last_eye_, last_view_projection_, {input.pointer_x, input.pointer_y}, input.click_ctrl, input.click_shift);
+            } else if (input.click && input.pointer && !train_->walking() && !train_->viewing_inside()) {
+                train_->focus_car_at(last_eye_, last_view_projection_, {input.pointer_x, input.pointer_y}, train_camera);
+            }
             train_->update(input, train_camera, clock.elapsed, *library_, audio_);
             // --load: the saved game once the world stands (a scenario's
             // trains placed, its start not run: the save has its state).
