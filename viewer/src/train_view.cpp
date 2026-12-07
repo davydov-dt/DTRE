@@ -13714,7 +13714,8 @@ bool TrainView::script_squeals(const formats::SoundScript* script) {
 }
 
 std::optional<renderer::ModelRainGlass> TrainView::rain_glass(const float amount, const float time, const float since) {
-    if (amount <= 0.0f || !viewing_inside() || !cab_room_ || units_.empty() || !units_.front().train) return std::nullopt;
+    if ((amount <= 0.0f && season_ != 3) || !viewing_inside() || !cab_room_ || units_.empty() || !units_.front().train)
+        return std::nullopt;
     const CabView* cab = engineer_cab();
     if (!cab) return std::nullopt;
     renderer::ModelRainGlass r{.amount = amount, .time = time, .since = since, .speed = static_cast<float>(std::abs(units_.front().train->speed()))};
@@ -13723,6 +13724,8 @@ std::optional<renderer::ModelRainGlass> TrainView::rain_glass(const float amount
         rain_wiped_.fill(-1.0e9f);
         rain_has_grid_ = false;
         rain_prev_.clear();
+        cab_frost_ = 0.0f;
+        frost_time_ = time;
     }
     // The drops' run: up (back, on the side) on the move, down standing;
     // integrated, so a change of speed carries them on smoothly.
@@ -13751,6 +13754,45 @@ std::optional<renderer::ModelRainGlass> TrainView::rain_glass(const float amount
         r.snow_flow = snow_flow_;
         r.snow_side_x = snow_side_.x;
         r.snow_side_y = snow_side_.y;
+    }
+    // Ice on the windows: only where the cab has a heating switch at all
+    // (the request's mandatory check); a winter with the heating off grows
+    // it, the switch melts it. Window heating clears the glass at once; the
+    // cabin's heater keeps it thinner but does not clear it.
+    {
+        const auto contains = [](const std::string& text, const std::string_view needle) {
+            return text.find(needle) != std::string::npos;
+        };
+        int window_heat = -1, cabin_heat = -1;
+        for (const auto& sw : cab->description().switches) {
+            const std::string text = sw.name + " " + sw.hint;
+            const bool window = contains(text, "окон") || contains(text, "Окон") || contains(text, "стекл") ||
+                                contains(text, "Стекл") || contains(text, "window") || contains(text, "Window") ||
+                                contains(text, "defrost") || contains(text, "Defrost") || contains(text, "обдув") ||
+                                contains(text, "Обдув");
+            const bool heat = contains(text, "обогрев") || contains(text, "Обогрев") || contains(text, "калорифер") ||
+                              contains(text, "Калорифер") || contains(text, "отопление") || contains(text, "Отопление") ||
+                              contains(text, "heat") || contains(text, "Heat");
+            if (window && window_heat < 0) window_heat = static_cast<int>(sw.id);
+            if (heat && cabin_heat < 0) cabin_heat = static_cast<int>(sw.id);
+        }
+        float target = 0.0f;
+        if (season_ == 3 && (window_heat >= 0 || cabin_heat >= 0)) {
+            const auto on = [&](const int id) {
+                if (id < 0) return false;
+                const auto state = cab_switch_state(static_cast<std::uint32_t>(id));
+                return state && state->first > 0;
+            };
+            const bool window_on = on(window_heat);
+            const bool cabin_on = on(cabin_heat);
+            target = window_on ? 0.0f : (cabin_on ? 0.45f : 1.0f);
+            target *= weather_ == 1 ? 1.0f : weather_ == 2 ? 0.45f : 0.7f;
+        }
+        const float dt = std::clamp(time - static_cast<float>(frost_time_), 0.0f, 0.5f);
+        frost_time_ = time;
+        cab_frost_ += (target - cab_frost_) * std::clamp(dt * 0.25f, 0.0f, 1.0f);
+        if (season_ != 3) cab_frost_ = 0.0f;
+        r.frost = cab_frost_;
     }
     std::vector<glm::vec3> points;
     cab->wiper_points(points);

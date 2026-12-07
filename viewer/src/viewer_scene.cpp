@@ -1349,9 +1349,12 @@ public:
         if (train_) lighting.portals = train_->portals();
         if (train_) {
             if (const auto room = train_->light_shaft_room()) lighting.room = renderer::ModelRoom{room->to_room, room->lower, room->upper};
-            // Raindrops on its glass while it rains, snowflakes while it snows.
-            if (lighting.room && effects_.rain_glass && effects_.precipitation && precipitation_ && precipitation_->drops() > 0) {
-                const float amount = weather_precipitation() * 0.6f;
+            // Raindrops on its glass while it rains, snowflakes while it
+            // snows; in winter also the ice the cab's heating keeps off.
+            const bool precipitation_drawn = effects_.precipitation && precipitation_ && precipitation_->drops() > 0;
+            if (lighting.room && effects_.rain_glass &&
+                (precipitation_drawn || last_clock_.season == renderer::rts::Season::winter)) {
+                const float amount = precipitation_drawn ? weather_precipitation() * 0.6f : 0.0f;
                 // Once a frame: environment() is asked several times a
                 // frame, and the wipers' sweep is costly (testers: 10 FPS).
                 if (!rain_cached_ || rain_cached_clock_ != rain_clock_ || rain_cached_amount_ != amount) {

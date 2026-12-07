@@ -182,6 +182,7 @@ struct FrameUniform {
     float rain_grid[4];
     float rain_front[4];
     float rain_side[4]; // xy the side drops' run (m), zw their way now
+    float frost[4];     // x the ice on the cab's glass (0..1)
     float snow_cover[4]; // x how much of the snow maps' snow lies (0..1); y the snow's run up the front glass, zw along the side windows (m)
     // x 1: an alpha test's edge by noise (set_stochastic_alpha), 2: not the
     // trains' (except_trains); y the frame's number for the noise.
@@ -323,6 +324,7 @@ void fill_fog_ring(Uniform& uniform, const FogRing& ring, const glm::vec3& eye) 
         result.rain_side[1] = r.side_y;
         result.rain_side[2] = r.side_dir_x;
         result.rain_side[3] = r.side_dir_y;
+        result.frost[0] = std::clamp(r.frost, 0.0f, 1.0f);
         for (std::size_t i = 0; i < r.wiped.size(); ++i) result.rain_wiped[i] = r.wiped[i];
     }
     result.snow_cover[0] = std::clamp(lighting.snow_cover, 0.0f, 1.0f);

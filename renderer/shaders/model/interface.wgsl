@@ -20,6 +20,7 @@ struct Frame {
     rain_grid: vec4<f32>,   // the wipers' glass: x0, y0, x1, y1 (room)
     rain_front: vec4<f32>,  // x the front's sign, y 1 a grid
     rain_side: vec4<f32>,   // xy the side drops' run (m, z y), zw their way now
+    frost: vec4<f32>,       // x the ice on the cab's glass (0..1), y..w spare
     snow_cover: vec4<f32>,  // x how much of the snow maps' snow lies (0..1)
     temporal: vec4<f32>,    // x 1: an alpha test's edge by noise; y the frame's number; z the textures' LOD bias (an upscaler's)
     rain_wiped: array<vec4<f32>, 2048>, // each cell's last wipe (128 x 64, four a vec4)
@@ -128,6 +129,25 @@ fn snow_on_glass(uv: vec2<f32>, seed: f32, age: f32, side: bool, colour: vec4<f3
     let white = vec3<f32>(light) + colour.xyz * 0.6;
     return vec4<f32>(mix(colour.xyz, white, cover * 0.94), max(colour.w, cover * 0.92));
 }
+// Ice on the cab's glass in winter, before any rain or snow: a thin,
+// uneven film with fern-like veins, grown while the heating is off and
+// melted by it. `amount` 0: none. Drawn over the glass's own colour.
+fn frost_on_glass(uv: vec2<f32>, seed: f32, amount: f32, side: bool, colour: vec4<f32>) -> vec4<f32> {
+    if (amount <= 0.0) {
+        return colour;
+    }
+    let patches = 0.55 * snow_patches(uv, 0.07, seed + 101.0) + 0.45 * snow_patches(uv, 0.021, seed + 103.0);
+    let grain = snow_patches(uv, 0.009, seed + 107.0);
+    // A few branching veins: a slow wave across the glass, its crests
+    // broken by the patches, not a regular pattern.
+    let fern = abs(sin(uv.x * 120.0 + uv.y * 37.0 + patches * 9.0 + seed * 0.13));
+    let vein = smoothstep(0.965, 1.0, fern) * (0.35 + 0.65 * grain);
+    let cover = clamp(amount * (0.18 + 0.62 * patches + 0.12 * grain + 0.12 * vein), 0.0, 0.88);
+    let light = select(0.78, 0.46, frame.shading.z > 0.5) * rain_sky();
+    let white = vec3<f32>(light) + colour.xyz * 0.55;
+    return vec4<f32>(mix(colour.xyz, white, cover * 0.9), max(colour.w, cover * 0.86));
+}
+
 // The last wipe at a point of the wipers' glass (else the rain's start):
 // of the four nearest cells the newest wipe that holds at least half their
 // weight there. Between a wiped cell and one not its edge is a smooth line
@@ -173,7 +193,8 @@ fn rain_on_glass(world: vec3<f32>, n_world: vec3<f32>, colour: vec4<f32>, is_ble
     // see-through: a blended desk's plastic is opaque where it is drawn
     // (the ЭП20's desk panels around its gauges got drops, testers
     // 2026-11-29); glass lets the view through.
-    if (!is_blended || extent < 0.25 || colour.a > 0.9 || frame.rain.x <= 0.0 || frame.room_lower.w < 0.5) {
+    if (!is_blended || extent < 0.25 || colour.a > 0.9 || (frame.rain.x <= 0.0 && frame.frost.x <= 0.0) ||
+        frame.room_lower.w < 0.5) {
         return colour;
     }
     let p = (frame.room * vec4<f32>(world, 1.0)).xyz;
@@ -208,8 +229,11 @@ fn rain_on_glass(world: vec3<f32>, n_world: vec3<f32>, colour: vec4<f32>, is_ble
     let gridded = !side && frame.rain_front.y > 0.5 && sign(rel.z) == frame.rain_front.x;
     let wiped_here = select(frame.rain.w, rain_wipe_at(uv), gridded);
     let age = frame.rain.y - wiped_here;
+    // The ice lies under the drops and the snow; the wipers pass over it
+    // without wiping it off.
+    let frosted = frost_on_glass(uv, floor(wiped_here * 4.0), frame.frost.x, side, colour);
     if (frame.rain_front.z > 0.5) {
-        return snow_on_glass(uv, floor(wiped_here * 4.0), age, side, colour);
+        return snow_on_glass(uv, floor(wiped_here * 4.0), age, side, frosted);
     }
     // On the move the windscreen meets more of them, the side windows fewer.
     let speed = frame.rain.z;
@@ -219,7 +243,7 @@ fn rain_on_glass(world: vec3<f32>, n_world: vec3<f32>, colour: vec4<f32>, is_ble
     // faster on the move.
     let gather = frame.rain.x * 0.06 * hit;
     if (frame.rain.y - frame.rain.w <= 0.0 || gather <= 0.0) {
-        return colour;
+        return frosted;
     }
     // The flow: up (front) or back (side) on the move, down standing.
     let moving = clamp((speed - 3.0) / 12.0, 0.0, 1.0);
@@ -295,7 +319,7 @@ fn rain_on_glass(world: vec3<f32>, n_world: vec3<f32>, colour: vec4<f32>, is_ble
     let streak = select(0.0, 0.14 * exp(-max(age, 0.0) / 0.6), gridded && wiped_here > frame.rain.w);
     let film = film_amount * (0.55 + 0.45 * film_noise) + streak * (0.4 + 0.6 * film_noise);
     let film_light = select(0.7, 0.45, frame.shading.z > 0.5) * rain_sky();
-    let base = vec4<f32>(mix(colour.xyz, vec3<f32>(film_light), film), max(colour.w, film));
+    let base = vec4<f32>(mix(frosted.xyz, vec3<f32>(film_light), film), max(frosted.w, film));
     if (best <= 0.0) {
         return base;
     }

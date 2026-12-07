@@ -2002,6 +2002,8 @@ private:
     glm::vec2 rain_side_{0.0f};
     float snow_flow_ = 0.0f; // the snow's run on the glass (rain_glass)
     glm::vec2 snow_side_{0.0f};
+    float cab_frost_ = 0.0f;   // ice on the cab's glass, grown and melted
+    double frost_time_ = 0.0;
     std::vector<glm::vec3> rain_prev_; // the blades' corners last frame
     float rain_front_ = 1.0f;
     bool rain_has_grid_ = false;

@@ -182,6 +182,9 @@ struct ModelRainGlass {
     // The snow's run (m): only on the move, slower than water (it sticks),
     // up the front glass and back along the side windows.
     float snow_flow{}, snow_side_x{}, snow_side_y{};
+    // Ice on the glass (0..1): grown in winter while the cab's heating is
+    // off, melted by it; only cabs with such switches have it.
+    float frost{};
     // The wipers' glass: the room's front (+z) or back (-z) wall, its x and
     // y range, and when each cell of it (rain_grid_columns x _rows, rows
     // up from y0) was last wiped (on `time`'s clock; very old: never).
