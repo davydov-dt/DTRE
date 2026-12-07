@@ -957,24 +957,6 @@ std::filesystem::path GameShell::screenshot_folder() const {
     return s.request.root / "DTRE_SCREENSHOTS";
 }
 
-void GameShell::draw_photo_overlay() const {
-#ifdef OPENRTS_HAS_IMGUI
-    auto& s = *state_;
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-        s.photo_mode = false;
-        return;
-    }
-    auto* draw = ImGui::GetForegroundDrawList();
-    const auto display = ImGui::GetIO().DisplaySize;
-    const char* text = "ФОТОРЕЖИМ    F1 / Esc — выйти";
-    const auto size = ImGui::CalcTextSize(text);
-    const ImVec2 at{(display.x - size.x) * 0.5f, display.y * 0.045f};
-    draw->AddRectFilled({at.x - 12.0f, at.y - 6.0f}, {at.x + size.x + 12.0f, at.y + size.y + 6.0f},
-                        IM_COL32(10, 12, 16, 150), 5.0f);
-    draw->AddText(at, IM_COL32(235, 238, 242, 235), text);
-#endif
-}
-
 void GameShell::draw_close_overlay() const {
 #ifdef OPENRTS_HAS_IMGUI
     auto& s = *state_;

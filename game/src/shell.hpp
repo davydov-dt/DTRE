@@ -114,7 +114,6 @@ private:
     void draw_pause_overlay() const;
     void draw_pause_settings_overlay() const;
     void draw_close_overlay() const;
-    void draw_photo_overlay() const;
 
     struct State;
     std::unique_ptr<State> state_;

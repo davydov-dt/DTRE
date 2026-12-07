@@ -2893,6 +2893,20 @@ void Launcher::State::draw_graphics(const float height) {
                     row_note(tr("2x and 8x where the video card takes them, else 4x. RTS draws with 4x."));
             }
             {
+                int fsr_mode = std::clamp(remembered_int("effect_fsr", 0), 0, 4);
+                const char* fsr_modes[] = {tr("off"), tr("Quality (67 %)"), tr("Balanced (58 %)"),
+                                           tr("Performance (50 %)"), tr("Ultra Performance (33 %)")};
+                group_row(tr("AMD FSR 1 (upscaling)"), Load::none, fsr_mode == 0 ? Load::none : Load::medium);
+                if (ImGui::Combo("##fsr", &fsr_mode, fsr_modes, 5)) {
+                    remember("effect_fsr", std::to_string(fsr_mode));
+                    if (fsr_mode != 0) {
+                        g.experimental = true;
+                        g.hdr = true;
+                    }
+                }
+                row_note(tr("Vulkan or Direct3D 12: the scene is drawn smaller and FSR makes the window's picture; the game's Graphics panel has the same switch."));
+            }
+            {
                 float shown = game_fov();
                 group_row(tr("Field of view"), Load::negligible, Load::negligible);
                 if (viewer::slider_with_input("##fov", &shown, 15.0f, 100.0f, tr("%.1f degrees"), "%.1f")) {
