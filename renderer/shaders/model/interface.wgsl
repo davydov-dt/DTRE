@@ -92,14 +92,17 @@ fn snow_on_glass(uv: vec2<f32>, seed: f32, age: f32, side: bool, colour: vec4<f3
     // On the move the windscreen meets the falling snow head on: at speed it
     // gets plastered (testers 2026-11-23: it should stick up the glass when
     // it falls), the side windows less.
-    let hit = select(1.0 + min(speed * 0.18, 6.0), 1.0 - 0.5 * clamp(speed / 15.0, 0.0, 1.0), side);
-    let gathered = clamp(age * frame.rain.x * 0.03 * hit, 0.0, 0.97);
+    let hit = select(1.0 + min(speed * 0.22, 7.0), 1.0 - 0.45 * clamp(speed / 15.0, 0.0, 1.0), side);
+    // A snowfall lays a denser cover than the first version: the flakes
+    // gather faster, and once enough has fallen a thin sheet fills the gaps
+    // between them (testers: the glass stayed almost clear in a blizzard).
+    let gathered = clamp(age * frame.rain.x * 0.055 * hit, 0.0, 1.0);
     if (gathered <= 0.0) {
         return colour;
     }
-    // Uneven: patches denser and thinner (0.35 .. 1.45 of it).
-    let patchy = 0.35 + 1.1 * (0.65 * snow_patches(uv, 0.11, seed + 41.0) + 0.35 * snow_patches(uv, 0.037, seed + 43.0));
-    let density = clamp(gathered * patchy, 0.0, 0.97);
+    // Uneven: patches denser and thinner (0.55 .. 1.55 of it).
+    let patchy = 0.55 + 1.0 * (0.65 * snow_patches(uv, 0.11, seed + 41.0) + 0.35 * snow_patches(uv, 0.037, seed + 43.0));
+    let density = clamp(gathered * patchy, 0.0, 0.98);
     // On the move pushed up the windscreen and back along the side windows
     // (frame.snow_cover.yzw: the run TrainView integrates while it moves;
     // standing it stays put), the clumps the most, drawn out in streaks.
@@ -107,10 +110,14 @@ fn snow_on_glass(uv: vec2<f32>, seed: f32, age: f32, side: bool, colour: vec4<f3
     let run = select(vec2<f32>(0.0, frame.snow_cover.y), frame.snow_cover.zw, side);
     let along = select(vec2<f32>(0.0, 1.0), normalize(vec2<f32>(-1.0, -0.25)), side);
     let stretch = 1.0 + moving * min(speed * 0.04, 1.5);
-    let fine = snow_flake(uv, 0.009, 0.45, seed, density, run * 0.6, along, stretch);
-    let middle = snow_flake(uv + vec2<f32>(0.13, 0.29), 0.016, 1.7, seed + 7.0, density * 0.7, run * 0.8, along, stretch);
-    let clump = snow_flake(uv + vec2<f32>(0.37, 0.71), 0.038, 2.9, seed + 11.0, density * 0.4, run, along, stretch);
-    let cover = clamp(max(max(fine, middle * 1.1), clump * 1.25), 0.0, 1.0);
+    let fine = snow_flake(uv, 0.009, 0.58, seed, density, run * 0.6, along, stretch);
+    let middle = snow_flake(uv + vec2<f32>(0.13, 0.29), 0.016, 1.7, seed + 7.0, density * 0.82, run * 0.8, along, stretch);
+    let clump = snow_flake(uv + vec2<f32>(0.37, 0.71), 0.038, 2.9, seed + 11.0, density * 0.55, run, along, stretch);
+    // The thin film that fills the gaps once the glass is well covered; its
+    // own slow patches keep it from becoming a flat white pane.
+    let film = smoothstep(0.42, 0.92, gathered) * (0.14 + 0.26 * patchy)
+               * (0.65 + 0.35 * snow_patches(uv, 0.23, seed + 71.0));
+    let cover = clamp(max(max(fine, middle * 1.1), clump * 1.25) + film, 0.0, 0.99);
     if (cover <= 0.0) {
         return colour;
     }
@@ -119,7 +126,7 @@ fn snow_on_glass(uv: vec2<f32>, seed: f32, age: f32, side: bool, colour: vec4<f3
     // dark unless a lamp is on it (testers 2026-11-23: it shone white).
     let light = select(0.85, 0.5, frame.shading.z > 0.5) * rain_sky();
     let white = vec3<f32>(light) + colour.xyz * 0.6;
-    return vec4<f32>(mix(colour.xyz, white, cover * 0.9), max(colour.w, cover * 0.85));
+    return vec4<f32>(mix(colour.xyz, white, cover * 0.94), max(colour.w, cover * 0.92));
 }
 // The last wipe at a point of the wipers' glass (else the rain's start):
 // of the four nearest cells the newest wipe that holds at least half their
