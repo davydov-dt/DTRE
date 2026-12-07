@@ -22,6 +22,7 @@
 #include <openrts/renderer/motion_vectors.hpp>
 #include "dlss_upscaler.hpp"
 #include <openrts/renderer/temporal_aa.hpp>
+#include <openrts/renderer/fsr_upscaler.hpp>
 #include <openrts/renderer/tone_map.hpp>
 #include <openrts/renderer/bloom.hpp>
 #include <openrts/renderer/light_shafts.hpp>
@@ -139,6 +140,44 @@ void disabled_note(const char* text) {
     (void)text;
 #endif
 }
+
+// The tone-mapped frame FSR reads before it makes the window's picture.
+struct FsrTarget {
+    WGPUTexture texture = nullptr;
+    WGPUTextureView view = nullptr;
+    std::uint32_t width = 0, height = 0;
+
+    FsrTarget() = default;
+    FsrTarget(const FsrTarget&) = delete;
+    FsrTarget& operator=(const FsrTarget&) = delete;
+    ~FsrTarget() { release(); }
+
+    void release() {
+        if (view) wgpuTextureViewRelease(view);
+        if (texture) wgpuTextureRelease(texture);
+        view = nullptr;
+        texture = nullptr;
+        width = height = 0;
+    }
+
+    bool ensure(const WGPUDevice device, const std::uint32_t w, const std::uint32_t h, const WGPUTextureFormat format) {
+        if (view && w == width && h == height) return true;
+        release();
+        const WGPUTextureDescriptor descriptor{
+            .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding,
+            .dimension = WGPUTextureDimension_2D,
+            .size = {w, h, 1},
+            .format = format,
+            .mipLevelCount = 1,
+            .sampleCount = 1,
+        };
+        texture = wgpuDeviceCreateTexture(device, &descriptor);
+        if (texture) view = wgpuTextureCreateView(texture, nullptr);
+        width = texture ? w : 0;
+        height = texture ? h : 0;
+        return view != nullptr;
+    }
+};
 
 // The scene's depth and MSAA colour at a size of their own (an upscaler's
 // internal size), and its HDR frame when asked (TAAU; DLSS draws into its
@@ -1014,6 +1053,7 @@ struct PanelState {
     int taa_scale = 0;                   // TAAU: the scene drawn at taau_scales[] of the window's size, upscaled by the TAA
     int dlss_mode = 0;                   // DlssMode: NVIDIA DLSS (DLAA or upscaling) instead of the temporal AA (dlss_upscaler.hpp)
     std::string dlss_error;              // why DLSS is not available (empty: it is, or not tried)
+    int fsr_mode = 0;                    // AMD FSR 1: 0 off, 1 quality 67 %, 2 balanced 58 %, 3 performance 50 %, 4 ultra 33 %
     float cab_near_plane = 0.0f;         // m, seated in a cab (experiment); 0: as anywhere else
     bool cloud_cover_weather = true; // its clouds' cover by the weather, else cloud_cover
     float cloud_cover = 42.0f;       // %
@@ -2130,6 +2170,22 @@ private:
                 ImGui::Indent();
                 ImGui::TextWrapped(tr("DLSS is not available: %s"), panel.dlss_error.c_str());
                 ImGui::Unindent();
+            }
+            {
+                const char* modes[] = {tr("AMD FSR 1: off"), tr("AMD FSR 1: Quality (67 %)"),
+                                       tr("AMD FSR 1: Balanced (58 %)"), tr("AMD FSR 1: Performance (50 %)"),
+                                       tr("AMD FSR 1: Ultra Performance (33 %)")};
+                ImGui::SetNextItemWidth(320.0f);
+                if (ImGui::Combo(tr("FSR: Vulkan, Direct3D 12 and OpenGL (HDR renderer)"), &panel.fsr_mode, modes, 5)) {
+                    remember("effect_fsr", std::to_string(panel.fsr_mode));
+                    // FSR reads the tone curve's HDR frame: choosing it turns
+                    // the experimental path on rather than doing nothing.
+                    if (panel.fsr_mode != 0 && panel.experimental_supported &&
+                        renderer.shading_path() != renderer::ShadingPath::experimental)
+                        renderer.set_shading_path(renderer::ShadingPath::experimental);
+                }
+                if (panel.fsr_mode != 0 && !panel.experimental_supported)
+                    disabled_note(tr("FSR needs the experimental renderer: choose Vulkan or Direct3D 12 (Graphics API)."));
             }
             if (ImGui::Checkbox(tr("Bloom: light spreads round lamps, signals and the sun (HDR)"), &panel.effects.bloom))
                 remember("effect_bloom", panel.effects.bloom ? "1" : "0");
@@ -4244,8 +4300,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     std::unique_ptr<renderer::MotionVectors> motion_vectors; // the jitter and the screen's motion (TAA, the upscalers)
     renderer::MovingCars moving_cars;                        // the trains' cars' moves frame to frame (motion, the rays' light kept)
     std::unique_ptr<DlssUpscaler> dlss;                    // made when DLSS is first chosen
+    std::unique_ptr<renderer::FsrUpscaler> fsr;            // made when FSR is first chosen
+    FsrTarget fsr_target;                                  // the low-resolution tone-mapped frame FSR reads
     SceneTargets dlss_targets;                             // the depth and MSAA at DLSS's internal size
-    SceneTargets taau_targets;                             // the frame, depth and MSAA at TAAU's internal size
+    SceneTargets taau_targets;                             // the frame, depth and MSAA at TAAU's or FSR's internal size
     std::unique_ptr<renderer::AutoExposure> auto_exposure; // made on first use
     bool auto_exposure_was_on = false;
     if (renderer::scene_hdr()) tone = std::make_unique<renderer::ToneMapper>(device, surface.format());
@@ -4521,12 +4579,17 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     } else if (remembered("effect_dlaa").value_or("0") == "1") {
         panel.dlss_mode = 1;
     }
+    if (const auto mode = remembered("effect_fsr")) panel.fsr_mode = std::clamp(std::atoi(mode->c_str()), 0, 4);
     if (options.effects) {
         // --effects ...,dlaa or dlss1..dlss5 (DlssMode).
         const auto& list = *options.effects;
         panel.dlss_mode = list.find("dlaa") != std::string::npos ? 1 : 0;
         if (const auto at = list.find("dlss"); at != std::string::npos && at + 4 < list.size() && list[at + 4] >= '0' && list[at + 4] <= '5')
             panel.dlss_mode = list[at + 4] - '0';
+        // fsr1 .. fsr4: AMD FSR 1's scales.
+        if (const auto at = list.find("fsr"); at != std::string::npos && at + 3 < list.size() && list[at + 3] >= '1' &&
+                                                     list[at + 3] <= '4')
+            panel.fsr_mode = list[at + 3] - '0';
     }
     // The field of view: the panel's, else RTS's (config.ini FOV, vertical, degrees).
     // Num* brings back RTS's (else the default).
@@ -5567,7 +5630,26 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                 dlss_frame = false;
             }
         }
-        const bool taa_frame = experimental_frame && panel.effects.temporal_aa && !dlss_frame;
+        // AMD FSR 1: the scene at a part of the window's size, a spatial
+        // upscale after the tone curve. It works on every wgpu backend; the
+        // experimental path is needed because that is where the HDR frame
+        // the tone curve reads exists.
+        bool fsr_frame = experimental_frame && panel.fsr_mode > 0 && !dlss_frame;
+        if (fsr_frame) {
+            static constexpr float fsr_scales[] = {1.0f, 0.67f, 0.58f, 0.50f, 0.33f};
+            const float scale = fsr_scales[std::clamp(panel.fsr_mode, 1, 4)];
+            const auto w = static_cast<std::uint32_t>((std::max)(1.0f, std::round(static_cast<float>(width) * scale)));
+            const auto h = static_cast<std::uint32_t>((std::max)(1.0f, std::round(static_cast<float>(height) * scale)));
+            fsr_frame = taau_targets.ensure(device, w, h, renderer::render_sample_count(), true);
+            if (fsr_frame) {
+                width = static_cast<int>(w);
+                height = static_cast<int>(h);
+                hdr_view = taau_targets.colour_view;
+                depth_view = taau_targets.depth_view;
+                msaa_view = taau_targets.msaa_view;
+            }
+        }
+        const bool taa_frame = experimental_frame && panel.effects.temporal_aa && !dlss_frame && !fsr_frame;
         // TAAU: the scene at a part of the window's size in a frame of its
         // own, the TAA upscaling it into its history at the window's.
         if (taa_frame && panel.taa_scale > 0) {
@@ -5999,7 +6081,21 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             // The frame's light kept for the next one's light thrown back by
             // rays (the frame the AA read, before the tone curve; not in VR).
             if (experimental_frame) effects.keep_frame(encoder, hdr_view);
-            tone->render(encoder, toned, frame_view, settings, bloom_view, shafts_view, exposure_state);
+            WGPUTextureView toned_target = frame_view;
+            bool fsr_ready_frame = false;
+            if (fsr_frame && fsr_target.ensure(device, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+                                               surface.format())) {
+                toned_target = fsr_target.view;
+                fsr_ready_frame = true;
+            }
+            tone->render(encoder, toned, toned_target, settings, bloom_view, shafts_view, exposure_state);
+            if (fsr_ready_frame) {
+                if (!fsr) fsr = std::make_unique<renderer::FsrUpscaler>(device, surface.format());
+                if (fsr->ready())
+                    fsr->upscale(encoder, fsr_target.view, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+                                 frame_view, static_cast<std::uint32_t>(output_width),
+                                 static_cast<std::uint32_t>(output_height));
+            }
             if (hdr_calibration && panel.hdr_calibration > 0)
                 hdr_calibration->draw(encoder, frame_view, panel.hdr_calibration, renderer::hdr_peak(), renderer::hdr_paper_white(),
                                       static_cast<std::uint32_t>(output_width), static_cast<std::uint32_t>(output_height));
