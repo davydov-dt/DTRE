@@ -275,6 +275,7 @@ void SmokeView::update(const float elapsed, const std::vector<ExhaustSource>& so
         const float interval = 1.0f / (rate * more);
         const glm::vec4 colour{static_cast<float>((source.colour >> 16) & 0xFFu) / 255.0f, static_cast<float>((source.colour >> 8) & 0xFFu) / 255.0f,
                                static_cast<float>(source.colour & 0xFFu) / 255.0f, static_cast<float>(source.colour >> 24) / 255.0f};
+        std::uniform_real_distribution<float> phase(0.0f, 6.2831853f);
         const auto spawn = [&](const float sent_rate, const float sent_magnitude, const float sent_spread, const glm::vec4& sent_colour) -> Particle& {
             Particle particle;
             particle.growth = sent_magnitude;
@@ -282,6 +283,7 @@ void SmokeView::update(const float elapsed, const std::vector<ExhaustSource>& so
             particle.rate = sent_rate;
             particle.mass = mass;
             particle.colour = sent_colour;
+            particle.phase = phase(random_);
             emitter.particles.push_back(particle);
             return emitter.particles.back();
         };
@@ -349,13 +351,29 @@ void SmokeView::update(const float elapsed, const std::vector<ExhaustSource>& so
                 const float k = (1.0f - particle.position.y / layer.max_height) * dt * 0.1f / (std::max)(particle.alpha, emitter.life > 0.0f ? 0.3f : 0.01f);
                 step += glm::vec3{layer.direction[0], layer.direction[1], layer.direction[2]} * k;
             }
+            // Turbulence of its own: the puffs roll over one another instead
+            // of moving as one column.
+            const float curl = std::sin(particle.age * 1.35f + particle.phase) * std::cos(particle.age * 0.63f + particle.phase * 1.7f);
+            const float curl2 = std::sin(particle.age * 0.91f + particle.phase * 2.1f);
+            step += glm::vec3{curl, 0.22f * curl2, curl * 0.6f} * (1.0f - particle.alpha) * dt;
             particle.position += step;
+            const auto puff_colour = glm::vec3{particle.colour} * glm::vec3{light} * emitter.brightness;
+            const float alpha = std::clamp(particle.colour.a * particle.alpha, 0.0f, 1.0f);
             renderer::GlowSprite sprite;
             sprite.position = particle.position;
             sprite.radius = particle.scale * particle.size * emitter.nozzle_size;
-            sprite.colour = pack_abgr(glm::vec4{glm::vec3{particle.colour} * glm::vec3{light} * emitter.brightness, std::clamp(particle.colour.a * particle.alpha, 0.0f, 1.0f)});
+            sprite.colour = pack_abgr(glm::vec4{puff_colour, alpha});
             sprite.texture = emitter.texture;
             sprites.push_back(sprite);
+            // A smaller, thinner wisp above the core: two layers read as a
+            // volume where one flat sprite read as a disc.
+            if (alpha > 0.08f) {
+                renderer::GlowSprite wisp = sprite;
+                wisp.position += glm::vec3{0.0f, sprite.radius * 0.28f, 0.0f};
+                wisp.radius *= 0.62f;
+                wisp.colour = pack_abgr(glm::vec4{puff_colour * 1.05f, alpha * 0.42f});
+                sprites.push_back(wisp);
+            }
             ++p;
         }
         if (!emitter.seen && emitter.particles.empty()) {

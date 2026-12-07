@@ -133,6 +133,7 @@ private:
         glm::vec3 push{};       // [18..20]
         float head_start{};     // [5] with flag 8: sent part of a frame ago
         float age{};            // seconds (life)
+        float phase{};          // its own turbulence phase
         bool started = false;
     };
     struct Emitter {
