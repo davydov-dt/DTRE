@@ -587,260 +587,6 @@ void page_heading(ImDrawList* draw, const Rect content, const char* name, const 
 
 } // namespace
 
-// The start menu's small 3-D picture: the chosen train's first locomotive (or
-// motor car) alone, drawn into a texture of its own before the interface and
-// shown under the route, consist and path lists. A second ModelRenderer is
-// needed because a frame's camera and light are fixed when it begins.
-class MenuPreview {
-public:
-    ~MenuPreview() { detach(); }
-
-    void attach(const viewer::SceneGpu& gpu) {
-        if (device_ == gpu.device && colour_) return;
-        detach();
-        device_ = gpu.device;
-        // The same target the consist editor's full-screen preview draws
-        // into: its colour encoding is what makes the two pictures match.
-        format_ = gpu.target_format;
-        width_ = 2048;
-        height_ = 512;
-        // 4x MSAA, resolved into the texture the menu shows: the consist
-        // editor gets the main renderer's multisampling; the inset has to
-        // bring its own or its thin rods and handrails break up.
-        const WGPUTextureDescriptor colour_desc{
-            .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding,
-            .dimension = WGPUTextureDimension_2D,
-            .size = {width_, height_, 1},
-            .format = format_,
-            .mipLevelCount = 1,
-            .sampleCount = 1,
-        };
-        colour_ = wgpuDeviceCreateTexture(device_, &colour_desc);
-        if (colour_) colour_view_ = wgpuTextureCreateView(colour_, nullptr);
-        auto msaa_desc = colour_desc;
-        msaa_desc.usage = WGPUTextureUsage_RenderAttachment;
-        msaa_desc.sampleCount = 4;
-        msaa_colour_ = wgpuDeviceCreateTexture(device_, &msaa_desc);
-        if (msaa_colour_) msaa_colour_view_ = wgpuTextureCreateView(msaa_colour_, nullptr);
-        const WGPUTextureDescriptor depth_desc{
-            .usage = WGPUTextureUsage_RenderAttachment,
-            .dimension = WGPUTextureDimension_2D,
-            .size = {width_, height_, 1},
-            .format = WGPUTextureFormat_Depth32Float,
-            .mipLevelCount = 1,
-            .sampleCount = 4,
-        };
-        depth_ = wgpuDeviceCreateTexture(device_, &depth_desc);
-        if (depth_) depth_view_ = wgpuTextureCreateView(depth_, nullptr);
-        const auto previous_samples = renderer::render_sample_count();
-        renderer::render_sample_count() = 4;
-        renderer_ = std::make_unique<renderer::ModelRenderer>(device_, format_);
-        renderer::render_sample_count() = previous_samples;
-        renderer_->set_shading_path(renderer::ShadingPath::experimental);
-        if (vfs_) library_ = std::make_unique<renderer::ModelLibrary>(*renderer_, vfs_);
-    }
-
-    void detach() {
-        library_.reset();
-        renderer_.reset();
-        if (depth_view_) wgpuTextureViewRelease(depth_view_);
-        if (depth_) wgpuTextureRelease(depth_);
-        if (colour_view_) wgpuTextureViewRelease(colour_view_);
-        if (colour_) wgpuTextureRelease(colour_);
-        if (msaa_colour_view_) wgpuTextureViewRelease(msaa_colour_view_);
-        if (msaa_colour_) wgpuTextureRelease(msaa_colour_);
-        depth_view_ = nullptr;
-        depth_ = nullptr;
-        colour_view_ = nullptr;
-        colour_ = nullptr;
-        msaa_colour_view_ = nullptr;
-        msaa_colour_ = nullptr;
-        device_ = nullptr;
-        model_ = nullptr;
-        shape_key_.clear();
-        shape_path_ = {};
-    }
-
-    void set_consist(std::shared_ptr<core::Vfs> vfs, const formats::ConsistDefinition& consist) {
-        if (vfs_ != vfs) {
-            vfs_ = std::move(vfs);
-            if (library_) library_.reset();
-            if (renderer_ && vfs_) library_ = std::make_unique<renderer::ModelLibrary>(*renderer_, vfs_);
-            shape_key_.clear();
-        }
-        const formats::ConsistEntry* engine = nullptr;
-        for (const auto& entry : consist.entries) {
-            if (entry.engine) {
-                engine = &entry;
-                break;
-            }
-        }
-        if (!vfs_ || !engine) {
-            clear_model();
-            return;
-        }
-        const auto wagon = formats::load_wagon(*vfs_, engine->folder, engine->name, true);
-        if (!wagon.ok() || wagon.shape.empty()) {
-            clear_model();
-            return;
-        }
-        std::string shape = wagon.shape;
-        std::replace(shape.begin(), shape.end(), '\\', '/');
-        if (!shape.empty() && shape.front() == '/') shape.erase(shape.begin());
-        const auto path = core::VirtualPath::parse("TRAINS/TRAINSET/" + engine->folder + "/" + shape);
-        if (!path || path->key() == shape_key_) return;
-        clear_model();
-        shape_key_ = path->key();
-        shape_path_ = *path;
-        const auto vfs_copy = vfs_;
-        pending_ = std::async(std::launch::async, [vfs_copy, path = *path] {
-            return renderer::load_model_asset(*vfs_copy, path, {});
-        });
-    }
-
-    void update() {
-        if (!library_ && renderer_ && vfs_) library_ = std::make_unique<renderer::ModelLibrary>(*renderer_, vfs_);
-        if (pending_.valid() && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-            auto asset = pending_.get();
-            if (asset.ok() && library_) library_->add(std::move(asset));
-        }
-        if (library_) {
-            library_->update(2);
-            if (!model_ && !shape_path_.str().empty()) model_ = library_->find(shape_path_);
-        }
-    }
-
-    void render(WGPUCommandEncoder encoder) {
-        if (!encoder || !renderer_ || !model_ || !colour_view_ || !msaa_colour_view_ || !depth_view_) return;
-        const auto bounds = model_->bounds();
-        // The preview turns the shapes to face +X; aim where they are drawn,
-        // not where the model's own axes put them.
-        const glm::mat4 turn = glm::rotate(glm::mat4{1.0f}, glm::radians(90.0f), glm::vec3{0.0f, 1.0f, 0.0f});
-        const glm::vec3 centre = glm::vec3(turn * glm::vec4(bounds.center, 1.0f));
-        const glm::vec3 extent = bounds.max - bounds.min;
-        const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
-        // The strip is 4:1: a vertical field of 40 degrees would mean about
-        // 111 degrees across, the wide-angle look that bent the locomotive's
-        // ends ("the projection breaks"). Hold the horizontal angle instead
-        // and let the vertical follow from the strip's aspect.
-        const float tan_h = std::tan(glm::radians(30.0f) * 0.5f);
-        const float tan_v = tan_h / aspect;
-        const float fov = 2.0f * std::atan(tan_v);
-        // Fit the box, not its bounding sphere: a long locomotive's sphere
-        // is much larger than the model itself, and the first pictures left
-        // it tiny in the middle of the strip.
-        const float length = (std::max)(extent.x, extent.z);
-        float distance = (std::max)(length / (2.0f * tan_h), (std::max)(extent.y, 1.0f) / (2.0f * tan_v)) * 1.12f;
-        const glm::vec3 direction = glm::normalize(glm::vec3{0.62f, 0.25f, 0.74f});
-        glm::vec3 target = centre;
-        const auto view_at = [&] {
-            return glm::lookAt(target + direction * distance, target, glm::vec3{0.0f, 1.0f, 0.0f});
-        };
-        const auto projection_at = [&] {
-            return glm::perspective(fov, aspect, 0.1f, distance * 8.0f + 20.0f);
-        };
-        const auto picture_bounds = [&](glm::vec2& low, glm::vec2& high) {
-            low = glm::vec2{1.0e9f};
-            high = glm::vec2{-1.0e9f};
-            const glm::mat4 view = view_at();
-            const glm::mat4 projection = projection_at();
-            for (int corner = 0; corner < 8; ++corner) {
-                const glm::vec3 point{(corner & 1) ? bounds.max.x : bounds.min.x,
-                                      (corner & 2) ? bounds.max.y : bounds.min.y,
-                                      (corner & 4) ? bounds.max.z : bounds.min.z};
-                const glm::vec4 clip = projection * view * turn * glm::vec4(point, 1.0f);
-                if (clip.w <= 0.0f) continue;
-                const glm::vec2 ndc{clip.x / clip.w, clip.y / clip.w};
-                low = glm::min(low, ndc);
-                high = glm::max(high, ndc);
-            }
-        };
-        // The middle of a box is not the middle of its perspective picture:
-        // from above, the near end fills more of the strip than the far one
-        // and the model hangs at the lower edge ("the locomotive is at the
-        // bottom"). Lower the aim until its picture is centred, then pull
-        // back until it has room above and below.
-        glm::vec2 low, high;
-        picture_bounds(low, high);
-        target.y += (low.y + high.y) * 0.5f * distance * tan_v;
-        picture_bounds(low, high);
-        const float fill = (std::max)({high.x, -low.x, high.y, -low.y});
-        if (fill > 1.0e-4f) distance *= fill / 0.86f;
-        picture_bounds(low, high);
-        target.y += (low.y + high.y) * 0.5f * distance * tan_v;
-        const glm::mat4 view = view_at();
-        const glm::mat4 projection = projection_at();
-        renderer::ModelLighting lighting;
-        lighting.sun_diffuse = {1.18f, 1.12f, 1.05f, 1.0f};
-        lighting.sun_ambient = {0.46f, 0.50f, 0.58f, 1.0f};
-        lighting.sun_direction = glm::normalize(glm::vec3{-0.45f, -1.0f, -0.55f});
-        lighting.fog_end = 0.0f;
-        renderer_->begin_frame({.view_projection = projection * view,
-                                .camera_position = target + direction * distance,
-                                .lighting = lighting});
-        // The consist editor's own transform: its shapes are authored along
-        // Z and turned to face +X for the preview.
-        renderer_->submit(*model_, turn);
-        renderer_->prepare();
-
-        const WGPURenderPassColorAttachment colour_attachment{
-            .view = msaa_colour_view_,
-            .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
-            .resolveTarget = colour_view_,
-            .loadOp = WGPULoadOp_Clear,
-            .storeOp = WGPUStoreOp_Store,
-            .clearValue = {.r = 0.10, .g = 0.11, .b = 0.14, .a = 1.0},
-        };
-        const WGPURenderPassDepthStencilAttachment depth_attachment{
-            .view = depth_view_,
-            .depthLoadOp = WGPULoadOp_Clear,
-            .depthStoreOp = WGPUStoreOp_Store,
-            .depthClearValue = renderer::depth_clear_value,
-            .depthReadOnly = false,
-            .stencilLoadOp = WGPULoadOp_Undefined,
-            .stencilStoreOp = WGPUStoreOp_Undefined,
-            .stencilReadOnly = true,
-        };
-        const WGPURenderPassDescriptor descriptor{
-            .colorAttachmentCount = 1,
-            .colorAttachments = &colour_attachment,
-            .depthStencilAttachment = &depth_attachment,
-        };
-        const auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-        renderer_->render(pass);
-        wgpuRenderPassEncoderEnd(pass);
-        wgpuRenderPassEncoderRelease(pass);
-    }
-
-    [[nodiscard]] WGPUTextureView texture() const { return colour_view_; }
-
-private:
-    void clear_model() {
-        if (!shape_key_.empty() && library_) library_->remove(shape_path_);
-        shape_key_.clear();
-        shape_path_ = {};
-        model_ = nullptr;
-    }
-
-    WGPUDevice device_ = nullptr;
-    WGPUTextureFormat format_ = WGPUTextureFormat_Undefined;
-    WGPUTexture colour_ = nullptr;
-    WGPUTexture msaa_colour_ = nullptr;
-    WGPUTexture depth_ = nullptr;
-    WGPUTextureView colour_view_ = nullptr;
-    WGPUTextureView msaa_colour_view_ = nullptr;
-    WGPUTextureView depth_view_ = nullptr;
-    std::unique_ptr<renderer::ModelRenderer> renderer_;
-    std::unique_ptr<renderer::ModelLibrary> library_;
-    std::shared_ptr<core::Vfs> vfs_;
-    std::future<renderer::StreamedModelAsset> pending_;
-    core::VirtualPath shape_path_{};
-    std::string shape_key_;
-    renderer::RenderModel* model_ = nullptr;
-    std::uint32_t width_ = 512;
-    std::uint32_t height_ = 286;
-};
-
 struct Launcher::State {
     // The new shell's pages: the mockup's home, the solo setup (the old Single
     // player tab), settings, the account place, and a "soon" card's page.
@@ -895,8 +641,6 @@ struct Launcher::State {
     // trains to drive, and a train without an engine or a motor car cannot
     // be one. Unreadable files stay visible rather than disappear silently.
     int consists_without_engine = 0;
-    MenuPreview preview;
-    std::string preview_name;
     std::vector<formats::TrainPath> paths;
     int route = -1, consist = -1, path = -1; // -1 path: the route's first
     std::array<char, 128> filter{};
@@ -1152,19 +896,6 @@ struct Launcher::State {
         remember("mp_servers", join_list(servers));
         remember("mp_spawn", net_spawn_keys[net_spawn]);
         remember("mp_role", net_role_keys[net_role]);
-    }
-
-    void update_preview() {
-        if (page == Page::solo && vfs && consist >= 0 && consist < static_cast<int>(consists.size())) {
-            if (preview_name != consists[static_cast<std::size_t>(consist)]) {
-                preview_name = consists[static_cast<std::size_t>(consist)];
-                preview.set_consist(vfs, formats::load_consist(*vfs, preview_name));
-            }
-        } else {
-            preview_name.clear();
-            preview.set_consist(vfs, {});
-        }
-        preview.update();
     }
 
     void scan() {
@@ -2280,25 +2011,10 @@ void Launcher::State::draw_single(const float height) {
 
     if (ImGui::BeginChild("##lists", {lists_width, height})) {
         constexpr auto table_flags = ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame;
-        const ImVec2 lists_start = ImGui::GetCursorPos();
         const ImVec2 lists_avail = ImGui::GetContentRegionAvail();
-        // The texture is 4:1. The strip keeps exactly that ratio even when
-        // the window is larger than the room left for it: clamping the
-        // height alone stretched the locomotive (the user's "projection
-        // breaks"). When the strip is narrower, the picture is centred.
-        float preview_height = lists_avail.x * 0.25f;
-        float preview_width = lists_avail.x;
-        if (preview_height > 210.0f) {
-            preview_height = 210.0f;
-            preview_width = preview_height * 4.0f;
-        }
-        if (preview_width > lists_avail.x) {
-            preview_width = lists_avail.x;
-            preview_height = preview_width * 0.25f;
-        }
-        const float table_height = (std::max)(140.0f, lists_avail.y - preview_height - 8.0f);
+        const float table_height = lists_avail.y;
         // The list boxes are windows of their own: -FLT_MIN would let them
-        // grow past the table and under the locomotive picture.
+        // grow past the table.
         const float list_height = (std::max)(80.0f, table_height - 48.0f);
         if (ImGui::BeginTable("##choice", 3, table_flags, {lists_avail.x, table_height})) {
             const auto route_header = std::string(tr("Route")) + "  " + std::to_string(routes.size()) + "###route";
@@ -2350,15 +2066,6 @@ void Launcher::State::draw_single(const float height) {
             ImGui::EndDisabled();
             ImGui::EndDisabled();
             ImGui::EndTable();
-        }
-        ImGui::SetCursorPos({lists_start.x + (lists_avail.x - preview_width) * 0.5f, lists_start.y + table_height + 8.0f});
-        if (const auto view = preview.texture()) {
-            ImGui::Image(reinterpret_cast<ImTextureID>(view), {preview_width, preview_height});
-        } else {
-            ImGui::BeginChild("##preview_empty", {preview_width, preview_height}, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
-            ImGui::SetCursorPos({16.0f, preview_height * 0.5f - 8.0f});
-            ImGui::TextDisabled("%s", consist >= 0 ? tr("Loading the locomotive...") : tr("Choose a consist to see its locomotive."));
-            ImGui::EndChild();
         }
     }
     ImGui::EndChild();
@@ -3405,7 +3112,6 @@ std::string Launcher::attach(const viewer::SceneGpu& gpu, viewer::ViewerCamera&)
 #ifdef OPENRTS_HAS_IMGUI
     if (!state_->images) state_->images = std::make_unique<menu::ImageCache>();
     state_->images->set_device(gpu.device);
-    state_->preview.attach(gpu);
     state_->editor.attach(gpu);
     state_->scenario.set_content(state_->vfs, state_->root);
 #endif
@@ -3413,7 +3119,6 @@ std::string Launcher::attach(const viewer::SceneGpu& gpu, viewer::ViewerCamera&)
 }
 
 void Launcher::detach() {
-    state_->preview.detach();
     state_->editor.detach();
     if (state_->images) state_->images->clear();
     state_->editor.detach();
@@ -3535,7 +3240,6 @@ std::optional<viewer::ScenePresence> Launcher::presence() const {
 void Launcher::update(renderer::ModelRenderer& renderer, viewer::ViewerCamera& camera, const viewer::SceneClock&,
                       const viewer::SceneInput& input) {
     state_->poll();
-    state_->update_preview();
     if (state_->page == State::Page::editor && state_->editor_page == State::EditorPage::consist)
         state_->editor.update(renderer, camera, input);
 }
@@ -3552,10 +3256,6 @@ viewer::SceneEnvironment Launcher::environment() const {
 void Launcher::submit(renderer::ModelRenderer& renderer, const viewer::FrameView& frame) {
     if (state_->page == State::Page::editor && state_->editor_page == State::EditorPage::consist)
         state_->editor.submit(renderer, frame);
-}
-
-void Launcher::before_main_pass(WGPUCommandEncoder encoder, const viewer::FrameView&) {
-    if (state_->page == State::Page::solo) state_->preview.render(encoder);
 }
 
 void Launcher::draw_overlay(const viewer::ViewerCamera&) const {
