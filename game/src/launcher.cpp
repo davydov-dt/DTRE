@@ -713,54 +713,63 @@ public:
     void render(WGPUCommandEncoder encoder) {
         if (!encoder || !renderer_ || !model_ || !colour_view_ || !msaa_colour_view_ || !depth_view_) return;
         const auto bounds = model_->bounds();
-        // The preview turns the shapes to face +X, as the consist editor
-        // does, and stands where its camera stands: yaw 0.9, pitch 0.22,
-        // aimed 1.6 m up, its distance from the train's length
-        // (ConsistEditor::update's focus_camera). The strip is 4:1, so its
-        // vertical field comes from the editor's horizontal one: the same
-        // view across, less of the sky and the ground.
+        // The preview turns the shapes to face +X; aim where they are drawn,
+        // not where the model's own axes put them.
         const glm::mat4 turn = glm::rotate(glm::mat4{1.0f}, glm::radians(90.0f), glm::vec3{0.0f, 1.0f, 0.0f});
+        const glm::vec3 centre = glm::vec3(turn * glm::vec4(bounds.center, 1.0f));
         const glm::vec3 extent = bounds.max - bounds.min;
         const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
-        constexpr float yaw = 0.9f;
-        constexpr float pitch = 0.22f;
-        const float cos_pitch = std::cos(pitch);
-        const glm::vec3 direction{cos_pitch * std::sin(yaw), std::sin(pitch), cos_pitch * std::cos(yaw)};
-        // The editor's field of view is the game's own setting.
-        static const float editor_fov = [] {
-            float degrees = 48.7f;
-            if (const auto value = remembered("fov"))
-                degrees = std::clamp(static_cast<float>(std::atof(value->c_str())), 15.0f, 100.0f);
-            return glm::radians(degrees);
-        }();
-        constexpr float editor_aspect = 16.0f / 9.0f;
-        const float tan_h = std::tan(editor_fov * 0.5f) * editor_aspect;
+        // The strip is 4:1: a vertical field of 40 degrees would mean about
+        // 111 degrees across, the wide-angle look that bent the locomotive's
+        // ends ("the projection breaks"). Hold the horizontal angle instead
+        // and let the vertical follow from the strip's aspect.
+        const float tan_h = std::tan(glm::radians(30.0f) * 0.5f);
         const float tan_v = tan_h / aspect;
         const float fov = 2.0f * std::atan(tan_v);
+        // Fit the box, not its bounding sphere: a long locomotive's sphere
+        // is much larger than the model itself, and the first pictures left
+        // it tiny in the middle of the strip.
         const float length = (std::max)(extent.x, extent.z);
-        const float distance = std::clamp(length * 0.75f + 8.0f, 18.0f, 400.0f);
-        // Aim where the consist editor aims: the train stands at the origin,
-        // its middle 1.6 m up.
-        const glm::vec3 target{0.0f, 1.6f, 0.0f};
-        const glm::mat4 view = glm::lookAt(target + direction * distance, target, glm::vec3{0.0f, 1.0f, 0.0f});
-        glm::mat4 projection = glm::perspective(fov, aspect, 0.1f, distance * 20.0f + 20.0f);
-        // The camera stays exactly where the consist editor puts it; only
-        // the lens is shifted, so the locomotive is centred in the strip
-        // instead of hanging at an edge of its 4:1 frame.
-        glm::vec2 low{1.0e9f}, high{-1.0e9f};
-        for (int corner = 0; corner < 8; ++corner) {
-            const glm::vec3 point{(corner & 1) ? bounds.max.x : bounds.min.x,
-                                  (corner & 2) ? bounds.max.y : bounds.min.y,
-                                  (corner & 4) ? bounds.max.z : bounds.min.z};
-            const glm::vec4 clip = projection * view * turn * glm::vec4(point, 1.0f);
-            if (clip.w <= 0.0f) continue;
-            const glm::vec2 ndc{clip.x / clip.w, clip.y / clip.w};
-            low = glm::min(low, ndc);
-            high = glm::max(high, ndc);
-        }
-        const glm::vec2 middle = (low + high) * 0.5f;
-        projection[2][0] += middle.x;
-        projection[2][1] += middle.y;
+        float distance = (std::max)(length / (2.0f * tan_h), (std::max)(extent.y, 1.0f) / (2.0f * tan_v)) * 1.12f;
+        const glm::vec3 direction = glm::normalize(glm::vec3{0.62f, 0.25f, 0.74f});
+        glm::vec3 target = centre;
+        const auto view_at = [&] {
+            return glm::lookAt(target + direction * distance, target, glm::vec3{0.0f, 1.0f, 0.0f});
+        };
+        const auto projection_at = [&] {
+            return glm::perspective(fov, aspect, 0.1f, distance * 8.0f + 20.0f);
+        };
+        const auto picture_bounds = [&](glm::vec2& low, glm::vec2& high) {
+            low = glm::vec2{1.0e9f};
+            high = glm::vec2{-1.0e9f};
+            const glm::mat4 view = view_at();
+            const glm::mat4 projection = projection_at();
+            for (int corner = 0; corner < 8; ++corner) {
+                const glm::vec3 point{(corner & 1) ? bounds.max.x : bounds.min.x,
+                                      (corner & 2) ? bounds.max.y : bounds.min.y,
+                                      (corner & 4) ? bounds.max.z : bounds.min.z};
+                const glm::vec4 clip = projection * view * turn * glm::vec4(point, 1.0f);
+                if (clip.w <= 0.0f) continue;
+                const glm::vec2 ndc{clip.x / clip.w, clip.y / clip.w};
+                low = glm::min(low, ndc);
+                high = glm::max(high, ndc);
+            }
+        };
+        // The middle of a box is not the middle of its perspective picture:
+        // from above, the near end fills more of the strip than the far one
+        // and the model hangs at the lower edge ("the locomotive is at the
+        // bottom"). Lower the aim until its picture is centred, then pull
+        // back until it has room above and below.
+        glm::vec2 low, high;
+        picture_bounds(low, high);
+        target.y += (low.y + high.y) * 0.5f * distance * tan_v;
+        picture_bounds(low, high);
+        const float fill = (std::max)({high.x, -low.x, high.y, -low.y});
+        if (fill > 1.0e-4f) distance *= fill / 0.86f;
+        picture_bounds(low, high);
+        target.y += (low.y + high.y) * 0.5f * distance * tan_v;
+        const glm::mat4 view = view_at();
+        const glm::mat4 projection = projection_at();
         renderer::ModelLighting lighting;
         lighting.sun_diffuse = {1.18f, 1.12f, 1.05f, 1.0f};
         lighting.sun_ambient = {0.46f, 0.50f, 0.58f, 1.0f};
