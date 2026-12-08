@@ -599,29 +599,44 @@ public:
         if (device_ == gpu.device && colour_) return;
         detach();
         device_ = gpu.device;
-        width_ = 512;
-        height_ = 286;
+        // The same target the consist editor's full-screen preview draws
+        // into: its colour encoding is what makes the two pictures match.
+        format_ = gpu.target_format;
+        width_ = 2048;
+        height_ = 512;
+        // 4x MSAA, resolved into the texture the menu shows: the consist
+        // editor gets the main renderer's multisampling; the inset has to
+        // bring its own or its thin rods and handrails break up.
         const WGPUTextureDescriptor colour_desc{
             .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding,
             .dimension = WGPUTextureDimension_2D,
             .size = {width_, height_, 1},
-            .format = WGPUTextureFormat_RGBA8UnormSrgb,
+            .format = format_,
             .mipLevelCount = 1,
             .sampleCount = 1,
         };
         colour_ = wgpuDeviceCreateTexture(device_, &colour_desc);
         if (colour_) colour_view_ = wgpuTextureCreateView(colour_, nullptr);
+        auto msaa_desc = colour_desc;
+        msaa_desc.usage = WGPUTextureUsage_RenderAttachment;
+        msaa_desc.sampleCount = 4;
+        msaa_colour_ = wgpuDeviceCreateTexture(device_, &msaa_desc);
+        if (msaa_colour_) msaa_colour_view_ = wgpuTextureCreateView(msaa_colour_, nullptr);
         const WGPUTextureDescriptor depth_desc{
             .usage = WGPUTextureUsage_RenderAttachment,
             .dimension = WGPUTextureDimension_2D,
             .size = {width_, height_, 1},
             .format = WGPUTextureFormat_Depth32Float,
             .mipLevelCount = 1,
-            .sampleCount = 1,
+            .sampleCount = 4,
         };
         depth_ = wgpuDeviceCreateTexture(device_, &depth_desc);
         if (depth_) depth_view_ = wgpuTextureCreateView(depth_, nullptr);
-        renderer_ = std::make_unique<renderer::ModelRenderer>(device_, WGPUTextureFormat_RGBA8UnormSrgb);
+        const auto previous_samples = renderer::render_sample_count();
+        renderer::render_sample_count() = 4;
+        renderer_ = std::make_unique<renderer::ModelRenderer>(device_, format_);
+        renderer::render_sample_count() = previous_samples;
+        renderer_->set_shading_path(renderer::ShadingPath::experimental);
         if (vfs_) library_ = std::make_unique<renderer::ModelLibrary>(*renderer_, vfs_);
     }
 
@@ -632,10 +647,14 @@ public:
         if (depth_) wgpuTextureRelease(depth_);
         if (colour_view_) wgpuTextureViewRelease(colour_view_);
         if (colour_) wgpuTextureRelease(colour_);
+        if (msaa_colour_view_) wgpuTextureViewRelease(msaa_colour_view_);
+        if (msaa_colour_) wgpuTextureRelease(msaa_colour_);
         depth_view_ = nullptr;
         depth_ = nullptr;
         colour_view_ = nullptr;
         colour_ = nullptr;
+        msaa_colour_view_ = nullptr;
+        msaa_colour_ = nullptr;
         device_ = nullptr;
         model_ = nullptr;
         shape_key_.clear();
@@ -692,26 +711,37 @@ public:
     }
 
     void render(WGPUCommandEncoder encoder) {
-        if (!encoder || !renderer_ || !model_ || !colour_view_ || !depth_view_) return;
+        if (!encoder || !renderer_ || !model_ || !colour_view_ || !msaa_colour_view_ || !depth_view_) return;
         const auto bounds = model_->bounds();
-        const float radius = (std::max)(bounds.radius, 1.0f);
         const glm::vec3 centre = bounds.center;
-        const glm::vec3 eye = centre + glm::vec3{radius * 1.45f, radius * 0.55f, radius * 1.75f};
-        const glm::mat4 view = glm::lookAt(eye, centre, glm::vec3{0.0f, 1.0f, 0.0f});
-        const glm::mat4 projection = glm::perspective(glm::radians(34.0f), static_cast<float>(width_) / static_cast<float>(height_),
-                                                      0.1f, radius * 10.0f + 10.0f);
+        const glm::vec3 extent = bounds.max - bounds.min;
+        const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
+        const float fov = glm::radians(40.0f);
+        const float tan_v = std::tan(fov * 0.5f), tan_h = tan_v * aspect;
+        // Fit the box, not its bounding sphere: a long locomotive's sphere
+        // is much larger than the model itself, and the first pictures left
+        // it tiny in the middle of the strip.
+        const float length = (std::max)(extent.x, extent.z);
+        const float distance = (std::max)(length / (2.0f * tan_h), (std::max)(extent.y, 1.0f) / (2.0f * tan_v)) * 1.78f;
+        const glm::vec3 target = centre;
+        const glm::vec3 eye = target + glm::normalize(glm::vec3{0.62f, 0.25f, 0.74f}) * distance;
+        const glm::mat4 view = glm::lookAt(eye, target, glm::vec3{0.0f, 1.0f, 0.0f});
+        const glm::mat4 projection = glm::perspective(fov, aspect, 0.1f, distance * 8.0f + 20.0f);
         renderer::ModelLighting lighting;
-        lighting.sun_diffuse = {1.0f, 1.0f, 1.0f, 1.0f};
-        lighting.sun_ambient = {0.62f, 0.64f, 0.70f, 1.0f};
-        lighting.sun_direction = glm::normalize(glm::vec3{-0.55f, -1.0f, -0.35f});
+        lighting.sun_diffuse = {1.18f, 1.12f, 1.05f, 1.0f};
+        lighting.sun_ambient = {0.46f, 0.50f, 0.58f, 1.0f};
+        lighting.sun_direction = glm::normalize(glm::vec3{-0.45f, -1.0f, -0.55f});
         lighting.fog_end = 0.0f;
         renderer_->begin_frame({.view_projection = projection * view, .camera_position = eye, .lighting = lighting});
-        renderer_->submit(*model_, glm::mat4{1.0f});
+        // The consist editor's own transform: its shapes are authored along
+        // Z and turned to face +X for the preview.
+        renderer_->submit(*model_, glm::rotate(glm::mat4{1.0f}, glm::radians(90.0f), glm::vec3{0.0f, 1.0f, 0.0f}));
         renderer_->prepare();
 
         const WGPURenderPassColorAttachment colour_attachment{
-            .view = colour_view_,
+            .view = msaa_colour_view_,
             .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
+            .resolveTarget = colour_view_,
             .loadOp = WGPULoadOp_Clear,
             .storeOp = WGPUStoreOp_Store,
             .clearValue = {.r = 0.10, .g = 0.11, .b = 0.14, .a = 1.0},
@@ -748,9 +778,12 @@ private:
     }
 
     WGPUDevice device_ = nullptr;
+    WGPUTextureFormat format_ = WGPUTextureFormat_Undefined;
     WGPUTexture colour_ = nullptr;
+    WGPUTexture msaa_colour_ = nullptr;
     WGPUTexture depth_ = nullptr;
     WGPUTextureView colour_view_ = nullptr;
+    WGPUTextureView msaa_colour_view_ = nullptr;
     WGPUTextureView depth_view_ = nullptr;
     std::unique_ptr<renderer::ModelRenderer> renderer_;
     std::unique_ptr<renderer::ModelLibrary> library_;
@@ -2204,7 +2237,20 @@ void Launcher::State::draw_single(const float height) {
         constexpr auto table_flags = ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame;
         const ImVec2 lists_start = ImGui::GetCursorPos();
         const ImVec2 lists_avail = ImGui::GetContentRegionAvail();
-        const float preview_height = std::clamp(height * 0.26f, 120.0f, 210.0f);
+        // The texture is 4:1. The strip keeps exactly that ratio even when
+        // the window is larger than the room left for it: clamping the
+        // height alone stretched the locomotive (the user's "projection
+        // breaks"). When the strip is narrower, the picture is centred.
+        float preview_height = lists_avail.x * 0.25f;
+        float preview_width = lists_avail.x;
+        if (preview_height > 210.0f) {
+            preview_height = 210.0f;
+            preview_width = preview_height * 4.0f;
+        }
+        if (preview_width > lists_avail.x) {
+            preview_width = lists_avail.x;
+            preview_height = preview_width * 0.25f;
+        }
         const float table_height = (std::max)(140.0f, lists_avail.y - preview_height - 8.0f);
         // The list boxes are windows of their own: -FLT_MIN would let them
         // grow past the table and under the locomotive picture.
@@ -2260,11 +2306,11 @@ void Launcher::State::draw_single(const float height) {
             ImGui::EndDisabled();
             ImGui::EndTable();
         }
-        ImGui::SetCursorPos({lists_start.x, lists_start.y + table_height + 8.0f});
+        ImGui::SetCursorPos({lists_start.x + (lists_avail.x - preview_width) * 0.5f, lists_start.y + table_height + 8.0f});
         if (const auto view = preview.texture()) {
-            ImGui::Image(reinterpret_cast<ImTextureID>(view), {lists_avail.x, preview_height});
+            ImGui::Image(reinterpret_cast<ImTextureID>(view), {preview_width, preview_height});
         } else {
-            ImGui::BeginChild("##preview_empty", {lists_avail.x, preview_height}, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
+            ImGui::BeginChild("##preview_empty", {preview_width, preview_height}, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
             ImGui::SetCursorPos({16.0f, preview_height * 0.5f - 8.0f});
             ImGui::TextDisabled("%s", consist >= 0 ? tr("Loading the locomotive...") : tr("Choose a consist to see its locomotive."));
             ImGui::EndChild();
@@ -2893,18 +2939,23 @@ void Launcher::State::draw_graphics(const float height) {
                     row_note(tr("2x and 8x where the video card takes them, else 4x. RTS draws with 4x."));
             }
             {
-                int fsr_mode = std::clamp(remembered_int("effect_fsr", 0), 0, 4);
-                const char* fsr_modes[] = {tr("off"), tr("Quality (67 %)"), tr("Balanced (58 %)"),
-                                           tr("Performance (50 %)"), tr("Ultra Performance (33 %)")};
-                group_row(tr("AMD FSR 1 (upscaling)"), Load::none, fsr_mode == 0 ? Load::none : Load::medium);
-                if (ImGui::Combo("##fsr", &fsr_mode, fsr_modes, 5)) {
+                int fsr_mode = std::clamp(remembered_int("effect_fsr", 0), 0, 12);
+                const char* fsr_modes[] = {tr("off"),
+                                           tr("FSR 1: Quality (67 %)"), tr("FSR 1: Balanced (58 %)"),
+                                           tr("FSR 1: Performance (50 %)"), tr("FSR 1: Ultra Performance (33 %)"),
+                                           tr("FSR 2: Quality (67 %)"), tr("FSR 2: Balanced (58 %)"),
+                                           tr("FSR 2: Performance (50 %)"), tr("FSR 2: Ultra Performance (33 %)"),
+                                           tr("FSR 3: Quality (67 %)"), tr("FSR 3: Balanced (58 %)"),
+                                           tr("FSR 3: Performance (50 %)"), tr("FSR 3: Ultra Performance (33 %)")};
+                group_row(tr("AMD FSR (upscaling)"), Load::none, fsr_mode == 0 ? Load::none : Load::medium);
+                if (ImGui::Combo("##fsr", &fsr_mode, fsr_modes, static_cast<int>(std::size(fsr_modes)))) {
                     remember("effect_fsr", std::to_string(fsr_mode));
                     if (fsr_mode != 0) {
                         g.experimental = true;
                         g.hdr = true;
                     }
                 }
-                row_note(tr("Vulkan or Direct3D 12: the scene is drawn smaller and FSR makes the window's picture; the game's Graphics panel has the same switch."));
+                row_note(tr("Vulkan or Direct3D 12: FSR 1 is spatial, FSR 2/3 temporal; the scene is drawn smaller and the window's picture made from it. The game's Graphics panel has the same switch. FSR 3 frame generation is not included."));
             }
             {
                 float shown = game_fov();

@@ -1053,7 +1053,9 @@ struct PanelState {
     int taa_scale = 0;                   // TAAU: the scene drawn at taau_scales[] of the window's size, upscaled by the TAA
     int dlss_mode = 0;                   // DlssMode: NVIDIA DLSS (DLAA or upscaling) instead of the temporal AA (dlss_upscaler.hpp)
     std::string dlss_error;              // why DLSS is not available (empty: it is, or not tried)
-    int fsr_mode = 0;                    // AMD FSR 1: 0 off, 1 quality 67 %, 2 balanced 58 %, 3 performance 50 %, 4 ultra 33 %
+    // 0 off; 1..4 FSR 1 (spatial); 5..8 FSR 2 (temporal);
+    // 9..12 FSR 3 (temporal upscaling, not frame generation).
+    int fsr_mode = 0;
     float cab_near_plane = 0.0f;         // m, seated in a cab (experiment); 0: as anywhere else
     bool cloud_cover_weather = true; // its clouds' cover by the weather, else cloud_cover
     float cloud_cover = 42.0f;       // %
@@ -2172,11 +2174,16 @@ private:
                 ImGui::Unindent();
             }
             {
-                const char* modes[] = {tr("AMD FSR 1: off"), tr("AMD FSR 1: Quality (67 %)"),
-                                       tr("AMD FSR 1: Balanced (58 %)"), tr("AMD FSR 1: Performance (50 %)"),
-                                       tr("AMD FSR 1: Ultra Performance (33 %)")};
+                const char* modes[] = {tr("FSR: off"),
+                                       tr("FSR 1: Quality (67 %)"), tr("FSR 1: Balanced (58 %)"),
+                                       tr("FSR 1: Performance (50 %)"), tr("FSR 1: Ultra Performance (33 %)"),
+                                       tr("FSR 2: Quality (67 %)"), tr("FSR 2: Balanced (58 %)"),
+                                       tr("FSR 2: Performance (50 %)"), tr("FSR 2: Ultra Performance (33 %)"),
+                                       tr("FSR 3: Quality (67 %)"), tr("FSR 3: Balanced (58 %)"),
+                                       tr("FSR 3: Performance (50 %)"), tr("FSR 3: Ultra Performance (33 %)")};
                 ImGui::SetNextItemWidth(320.0f);
-                if (ImGui::Combo(tr("FSR: Vulkan or Direct3D 12 (HDR renderer)"), &panel.fsr_mode, modes, 5)) {
+                if (ImGui::Combo(tr("FSR: Vulkan or Direct3D 12 (HDR renderer)"), &panel.fsr_mode, modes,
+                                 static_cast<int>(std::size(modes)))) {
                     remember("effect_fsr", std::to_string(panel.fsr_mode));
                     // FSR reads the tone curve's HDR frame: choosing it turns
                     // the experimental path on rather than doing nothing.
@@ -2186,6 +2193,8 @@ private:
                 }
                 if (panel.fsr_mode != 0 && !panel.experimental_supported)
                     disabled_note(tr("FSR needs the experimental renderer: choose Vulkan or Direct3D 12 (Graphics API)."));
+                if (panel.fsr_mode >= 5)
+                    disabled_note(tr("FSR 2/3 temporal path; FSR 3 frame generation is not part of this build."));
             }
             if (ImGui::Checkbox(tr("Bloom: light spreads round lamps, signals and the sun (HDR)"), &panel.effects.bloom))
                 remember("effect_bloom", panel.effects.bloom ? "1" : "0");
@@ -4579,17 +4588,20 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     } else if (remembered("effect_dlaa").value_or("0") == "1") {
         panel.dlss_mode = 1;
     }
-    if (const auto mode = remembered("effect_fsr")) panel.fsr_mode = std::clamp(std::atoi(mode->c_str()), 0, 4);
+    if (const auto mode = remembered("effect_fsr")) panel.fsr_mode = std::clamp(std::atoi(mode->c_str()), 0, 12);
     if (options.effects) {
         // --effects ...,dlaa or dlss1..dlss5 (DlssMode).
         const auto& list = *options.effects;
         panel.dlss_mode = list.find("dlaa") != std::string::npos ? 1 : 0;
         if (const auto at = list.find("dlss"); at != std::string::npos && at + 4 < list.size() && list[at + 4] >= '0' && list[at + 4] <= '5')
             panel.dlss_mode = list[at + 4] - '0';
-        // fsr1 .. fsr4: AMD FSR 1's scales.
-        if (const auto at = list.find("fsr"); at != std::string::npos && at + 3 < list.size() && list[at + 3] >= '1' &&
-                                                     list[at + 3] <= '4')
-            panel.fsr_mode = list[at + 3] - '0';
+        // fsr1 .. fsr12: FSR 1's, 2's and 3's scales.
+        if (const auto at = list.find("fsr"); at != std::string::npos && at + 3 < list.size()) {
+            const int first = list[at + 3] >= '1' && list[at + 3] <= '9' ? list[at + 3] - '0' : 0;
+            const int second = at + 4 < list.size() && list[at + 4] >= '0' && list[at + 4] <= '9' ? list[at + 4] - '0' : -1;
+            const int value = second >= 0 ? first * 10 + second : first;
+            if (value >= 1 && value <= 12) panel.fsr_mode = value;
+        }
     }
     // The field of view: the panel's, else RTS's (config.ini FOV, vertical, degrees).
     // Num* brings back RTS's (else the default).
@@ -5634,7 +5646,12 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         // upscale after the tone curve. It works on every wgpu backend; the
         // experimental path is needed because that is where the HDR frame
         // the tone curve reads exists.
-        bool fsr_frame = experimental_frame && panel.fsr_mode > 0 && !dlss_frame;
+        // FSR 1: spatial. FSR 2 and 3: the temporal path (jitter, motion
+        // vectors and a history at the window's size), as FSR's temporal
+        // upscalers are; FSR 3's frame generation is a separate present
+        // layer and is not enabled here.
+        const bool fsr_temporal_frame = experimental_frame && panel.fsr_mode >= 5 && !dlss_frame;
+        bool fsr_frame = experimental_frame && panel.fsr_mode >= 1 && panel.fsr_mode <= 4 && !dlss_frame;
         if (fsr_frame) {
             static constexpr float fsr_scales[] = {1.0f, 0.67f, 0.58f, 0.50f, 0.33f};
             const float scale = fsr_scales[std::clamp(panel.fsr_mode, 1, 4)];
@@ -5649,20 +5666,30 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                 msaa_view = taau_targets.msaa_view;
             }
         }
-        const bool taa_frame = experimental_frame && panel.effects.temporal_aa && !dlss_frame && !fsr_frame;
+        const bool taa_frame = experimental_frame && (panel.effects.temporal_aa || fsr_temporal_frame) && !dlss_frame &&
+                               !fsr_frame;
         // TAAU: the scene at a part of the window's size in a frame of its
-        // own, the TAA upscaling it into its history at the window's.
-        if (taa_frame && panel.taa_scale > 0) {
-            static constexpr float taau_scales[] = {1.0f, 0.77f, 0.67f, 0.58f, 0.5f};
-            const float scale = taau_scales[std::clamp(panel.taa_scale, 0, 4)];
-            const auto w = static_cast<std::uint32_t>((std::max)(1.0f, std::round(static_cast<float>(width) * scale)));
-            const auto h = static_cast<std::uint32_t>((std::max)(1.0f, std::round(static_cast<float>(height) * scale)));
-            if (taau_targets.ensure(device, w, h, renderer::render_sample_count(), true)) {
-                width = static_cast<int>(w);
-                height = static_cast<int>(h);
-                hdr_view = taau_targets.colour_view;
-                depth_view = taau_targets.depth_view;
-                msaa_view = taau_targets.msaa_view;
+        // own, the TAA upscaling it into its history at the window's. FSR 2
+        // and 3 choose the part from their own modes.
+        if (taa_frame) {
+            float scale = 0.0f;
+            if (fsr_temporal_frame) {
+                static constexpr float fsr_scales[] = {0.67f, 0.58f, 0.50f, 0.33f};
+                scale = fsr_scales[(panel.fsr_mode - 5) % 4];
+            } else if (panel.taa_scale > 0) {
+                static constexpr float taau_scales[] = {1.0f, 0.77f, 0.67f, 0.58f, 0.5f};
+                scale = taau_scales[std::clamp(panel.taa_scale, 0, 4)];
+            }
+            if (scale > 0.0f) {
+                const auto w = static_cast<std::uint32_t>((std::max)(1.0f, std::round(static_cast<float>(width) * scale)));
+                const auto h = static_cast<std::uint32_t>((std::max)(1.0f, std::round(static_cast<float>(height) * scale)));
+                if (taau_targets.ensure(device, w, h, renderer::render_sample_count(), true)) {
+                    width = static_cast<int>(w);
+                    height = static_cast<int>(h);
+                    hdr_view = taau_targets.colour_view;
+                    depth_view = taau_targets.depth_view;
+                    msaa_view = taau_targets.msaa_view;
+                }
             }
         }
         const glm::vec2 frame_jitter = motion_vectors ? motion_vectors->jitter() : glm::vec2{0.0f};
