@@ -716,13 +716,18 @@ public:
         const glm::vec3 centre = bounds.center;
         const glm::vec3 extent = bounds.max - bounds.min;
         const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
-        const float fov = glm::radians(40.0f);
-        const float tan_v = std::tan(fov * 0.5f), tan_h = tan_v * aspect;
+        // The strip is 4:1: a vertical field of 40 degrees would mean about
+        // 111 degrees across, the wide-angle look that bent the locomotive's
+        // ends ("the projection breaks"). Hold the horizontal angle instead
+        // and let the vertical follow from the strip's aspect.
+        const float tan_h = std::tan(glm::radians(30.0f) * 0.5f);
+        const float tan_v = tan_h / aspect;
+        const float fov = 2.0f * std::atan(tan_v);
         // Fit the box, not its bounding sphere: a long locomotive's sphere
         // is much larger than the model itself, and the first pictures left
         // it tiny in the middle of the strip.
         const float length = (std::max)(extent.x, extent.z);
-        const float distance = (std::max)(length / (2.0f * tan_h), (std::max)(extent.y, 1.0f) / (2.0f * tan_v)) * 1.78f;
+        const float distance = (std::max)(length / (2.0f * tan_h), (std::max)(extent.y, 1.0f) / (2.0f * tan_v)) * 1.22f;
         const glm::vec3 target = centre;
         const glm::vec3 eye = target + glm::normalize(glm::vec3{0.62f, 0.25f, 0.74f}) * distance;
         const glm::mat4 view = glm::lookAt(eye, target, glm::vec3{0.0f, 1.0f, 0.0f});
@@ -2955,7 +2960,7 @@ void Launcher::State::draw_graphics(const float height) {
                         g.hdr = true;
                     }
                 }
-                row_note(tr("Vulkan or Direct3D 12: FSR 1 is spatial, FSR 2/3 temporal; the scene is drawn smaller and the window's picture made from it. The game's Graphics panel has the same switch. FSR 3 frame generation is not included."));
+                row_note(tr("Vulkan or Direct3D 12: FSR 1 is spatial, FSR 2/3 temporal; the scene is drawn smaller and the window's picture made from it. FSR 3 can also make a frame between two drawn ones. The game's Graphics panel has the same switch."));
             }
             {
                 float shown = game_fov();

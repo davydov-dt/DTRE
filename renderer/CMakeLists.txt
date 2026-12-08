@@ -10,6 +10,7 @@ add_library(openrts_renderer STATIC
     src/tone_map.cpp
     src/hdr_output.cpp
     src/fsr_upscaler.cpp
+    src/frame_generator.cpp
     src/temporal_aa.cpp
     src/motion_vectors.cpp
     src/auto_exposure.cpp

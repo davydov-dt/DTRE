@@ -23,6 +23,7 @@
 #include "dlss_upscaler.hpp"
 #include <openrts/renderer/temporal_aa.hpp>
 #include <openrts/renderer/fsr_upscaler.hpp>
+#include <openrts/renderer/frame_generator.hpp>
 #include <openrts/renderer/tone_map.hpp>
 #include <openrts/renderer/bloom.hpp>
 #include <openrts/renderer/light_shafts.hpp>
@@ -1054,8 +1055,9 @@ struct PanelState {
     int dlss_mode = 0;                   // DlssMode: NVIDIA DLSS (DLAA or upscaling) instead of the temporal AA (dlss_upscaler.hpp)
     std::string dlss_error;              // why DLSS is not available (empty: it is, or not tried)
     // 0 off; 1..4 FSR 1 (spatial); 5..8 FSR 2 (temporal);
-    // 9..12 FSR 3 (temporal upscaling, not frame generation).
+    // 9..12 FSR 3 (temporal upscaling, its frame generation too).
     int fsr_mode = 0;
+    bool fsr_frame_generation = true; // FSR 3: a generated frame between rendered ones
     float cab_near_plane = 0.0f;         // m, seated in a cab (experiment); 0: as anywhere else
     bool cloud_cover_weather = true; // its clouds' cover by the weather, else cloud_cover
     float cloud_cover = 42.0f;       // %
@@ -2194,7 +2196,15 @@ private:
                 if (panel.fsr_mode != 0 && !panel.experimental_supported)
                     disabled_note(tr("FSR needs the experimental renderer: choose Vulkan or Direct3D 12 (Graphics API)."));
                 if (panel.fsr_mode >= 5)
-                    disabled_note(tr("FSR 2/3 temporal path; FSR 3 frame generation is not part of this build."));
+                    disabled_note(tr("FSR 2 and 3 are temporal: the scene is drawn smaller and the history upscales it."));
+                if (panel.fsr_mode >= 9) {
+                    ImGui::Indent();
+                    if (ImGui::Checkbox(tr("Frame generation: a picture made between two drawn ones"), &panel.fsr_frame_generation))
+                        remember("effect_fsr_fg", panel.fsr_frame_generation ? "1" : "0");
+                    if (panel.fsr_frame_generation)
+                        disabled_note(tr("Each drawn frame is presented with one made from the two around it; the simulation and the camera advance every other display frame. Off when capturing or in the editors."));
+                    ImGui::Unindent();
+                }
             }
             if (ImGui::Checkbox(tr("Bloom: light spreads round lamps, signals and the sun (HDR)"), &panel.effects.bloom))
                 remember("effect_bloom", panel.effects.bloom ? "1" : "0");
@@ -4310,6 +4320,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     renderer::MovingCars moving_cars;                        // the trains' cars' moves frame to frame (motion, the rays' light kept)
     std::unique_ptr<DlssUpscaler> dlss;                    // made when DLSS is first chosen
     std::unique_ptr<renderer::FsrUpscaler> fsr;            // made when FSR is first chosen
+    std::unique_ptr<renderer::FrameGenerator> frame_generator; // FSR 3: the frames it pairs
     FsrTarget fsr_target;                                  // the low-resolution tone-mapped frame FSR reads
     SceneTargets dlss_targets;                             // the depth and MSAA at DLSS's internal size
     SceneTargets taau_targets;                             // the frame, depth and MSAA at TAAU's or FSR's internal size
@@ -4589,6 +4600,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         panel.dlss_mode = 1;
     }
     if (const auto mode = remembered("effect_fsr")) panel.fsr_mode = std::clamp(std::atoi(mode->c_str()), 0, 12);
+    if (const auto on = remembered("effect_fsr_fg")) panel.fsr_frame_generation = *on != "0";
     if (options.effects) {
         // --effects ...,dlaa or dlss1..dlss5 (DlssMode).
         const auto& list = *options.effects;
@@ -5534,6 +5546,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         bool parallel = false;
         bool depth_copy = false;
         bool hdr = false;
+        // FSR 3's frame generation for this frame (see below): its motion and
+        // whether the present is the pair of pictures.
+        bool fg_active = false;
+        WGPUTextureView fg_motion = nullptr;
         FrameCapture shot, depth_shot, hdr_shot, shafts_shot;
         FrameCapture editor_shot; // MCP's snapshot (the map editor)
         bool hdr_linear = false;
@@ -5828,6 +5844,19 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         // text sharp, without the jitter and the history (testers
         // 2026-12-02: "the text is smeared").
         const bool taa_resolves = taa_frame && temporal_aa && temporal_aa->ready() && motion_vectors && motion_vectors->ready();
+        // FSR 3's frame generation needs the motion of a temporal frame and
+        // reads the finished picture: it is composed into a texture of ours,
+        // then a picture half way to the last one is presented before it.
+        // A capture or a screenshot reads the swapchain's texture, so it must
+        // see the drawn frame alone.
+        const bool fg_wanted = experimental_frame && panel.fsr_mode >= 9 && panel.fsr_frame_generation && !dlss_frame
+                               && !capture_now && !screenshot_requested && !vr_frame && !editor_frame;
+        fg_active = fg_wanted && taa_resolves;
+        if (fg_active) {
+            if (!frame_generator) frame_generator = std::make_unique<renderer::FrameGenerator>(device, surface.format());
+            fg_active = frame_generator->ensure(static_cast<std::uint32_t>(output_width), static_cast<std::uint32_t>(output_height));
+        }
+        if (fg_active) frame_view = frame_generator->display_view();
         const bool screens_late = effects.camera_depth()
                                   && ((precipitation_late && dlaa_size)
                                       || (taa_resolves && width == output_width && height == output_height));
@@ -5966,6 +5995,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                                                              .cars = moving_cars.boxes(),
                                                              .width = static_cast<std::uint32_t>(width),
                                                              .height = static_cast<std::uint32_t>(height)});
+                fg_motion = motion;
                 toned = temporal_aa->resolve(encoder, hdr_view, effects.camera_depth(), motion,
                                              {.width = static_cast<std::uint32_t>(output_width),
                                               .height = static_cast<std::uint32_t>(output_height),
@@ -6387,8 +6417,52 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             wgpuTextureRelease(frame_texture);
             return written ? exit_code::success : exit_code::device_failed;
         }
-        surface.present();
-        wgpuTextureRelease(frame_texture);
+        if (fg_active) {
+            // The pair: the picture half way to the last frame first, the
+            // drawn frame after it, so each present is one step forward in
+            // time and Fifo paces the two at consecutive refreshes.
+            static bool frame_generation_reported = false;
+            if (!frame_generation_reported) {
+                frame_generation_reported = true;
+                std::cout << "frame generation: on (FSR 3)" << std::endl;
+            }
+            const auto queue = wgpuDeviceGetQueue(device);
+            const auto present_picture = [&](WGPUCommandEncoder pair_encoder, const WGPUTextureView target) {
+                if (frame_generator->has_previous())
+                    frame_generator->generate(pair_encoder, fg_motion, target);
+                else
+                    frame_generator->copy(pair_encoder, target);
+                const auto pair_commands = wgpuCommandEncoderFinish(pair_encoder, nullptr);
+                wgpuQueueSubmit(queue, 1, &pair_commands);
+                wgpuCommandBufferRelease(pair_commands);
+                wgpuCommandEncoderRelease(pair_encoder);
+                surface.present();
+            };
+            const auto first_view = wgpuTextureCreateView(frame_texture, nullptr);
+            present_picture(wgpuDeviceCreateCommandEncoder(device, nullptr), first_view);
+            wgpuTextureViewRelease(first_view);
+            wgpuTextureRelease(frame_texture);
+            if (const auto next_texture = surface.acquire()) {
+                const auto next_view = wgpuTextureCreateView(next_texture, nullptr);
+                auto real_encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
+                frame_generator->copy(real_encoder, next_view);
+                const auto real_commands = wgpuCommandEncoderFinish(real_encoder, nullptr);
+                wgpuQueueSubmit(queue, 1, &real_commands);
+                wgpuCommandBufferRelease(real_commands);
+                wgpuCommandEncoderRelease(real_encoder);
+                surface.present();
+                wgpuTextureViewRelease(next_view);
+                wgpuTextureRelease(next_texture);
+            }
+            wgpuQueueRelease(queue);
+            frame_generator->finish_frame();
+        } else {
+            // Turning frame generation off and on again must not pair this
+            // picture with one from before the pause.
+            if (frame_generator) frame_generator->reset();
+            surface.present();
+            wgpuTextureRelease(frame_texture);
+        }
         renderer.collect_retired();
         stage_clock.mark(FrameStage::submit, stages);
         OPENRTS_FRAME();
