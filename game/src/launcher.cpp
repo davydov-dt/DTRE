@@ -713,7 +713,10 @@ public:
     void render(WGPUCommandEncoder encoder) {
         if (!encoder || !renderer_ || !model_ || !colour_view_ || !msaa_colour_view_ || !depth_view_) return;
         const auto bounds = model_->bounds();
-        const glm::vec3 centre = bounds.center;
+        // The preview turns the shapes to face +X; aim where they are drawn,
+        // not where the model's own axes put them.
+        const glm::mat4 turn = glm::rotate(glm::mat4{1.0f}, glm::radians(90.0f), glm::vec3{0.0f, 1.0f, 0.0f});
+        const glm::vec3 centre = glm::vec3(turn * glm::vec4(bounds.center, 1.0f));
         const glm::vec3 extent = bounds.max - bounds.min;
         const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
         // The strip is 4:1: a vertical field of 40 degrees would mean about
@@ -727,20 +730,57 @@ public:
         // is much larger than the model itself, and the first pictures left
         // it tiny in the middle of the strip.
         const float length = (std::max)(extent.x, extent.z);
-        const float distance = (std::max)(length / (2.0f * tan_h), (std::max)(extent.y, 1.0f) / (2.0f * tan_v)) * 1.22f;
-        const glm::vec3 target = centre;
-        const glm::vec3 eye = target + glm::normalize(glm::vec3{0.62f, 0.25f, 0.74f}) * distance;
-        const glm::mat4 view = glm::lookAt(eye, target, glm::vec3{0.0f, 1.0f, 0.0f});
-        const glm::mat4 projection = glm::perspective(fov, aspect, 0.1f, distance * 8.0f + 20.0f);
+        float distance = (std::max)(length / (2.0f * tan_h), (std::max)(extent.y, 1.0f) / (2.0f * tan_v)) * 1.12f;
+        const glm::vec3 direction = glm::normalize(glm::vec3{0.62f, 0.25f, 0.74f});
+        glm::vec3 target = centre;
+        const auto view_at = [&] {
+            return glm::lookAt(target + direction * distance, target, glm::vec3{0.0f, 1.0f, 0.0f});
+        };
+        const auto projection_at = [&] {
+            return glm::perspective(fov, aspect, 0.1f, distance * 8.0f + 20.0f);
+        };
+        const auto picture_bounds = [&](glm::vec2& low, glm::vec2& high) {
+            low = glm::vec2{1.0e9f};
+            high = glm::vec2{-1.0e9f};
+            const glm::mat4 view = view_at();
+            const glm::mat4 projection = projection_at();
+            for (int corner = 0; corner < 8; ++corner) {
+                const glm::vec3 point{(corner & 1) ? bounds.max.x : bounds.min.x,
+                                      (corner & 2) ? bounds.max.y : bounds.min.y,
+                                      (corner & 4) ? bounds.max.z : bounds.min.z};
+                const glm::vec4 clip = projection * view * turn * glm::vec4(point, 1.0f);
+                if (clip.w <= 0.0f) continue;
+                const glm::vec2 ndc{clip.x / clip.w, clip.y / clip.w};
+                low = glm::min(low, ndc);
+                high = glm::max(high, ndc);
+            }
+        };
+        // The middle of a box is not the middle of its perspective picture:
+        // from above, the near end fills more of the strip than the far one
+        // and the model hangs at the lower edge ("the locomotive is at the
+        // bottom"). Lower the aim until its picture is centred, then pull
+        // back until it has room above and below.
+        glm::vec2 low, high;
+        picture_bounds(low, high);
+        target.y += (low.y + high.y) * 0.5f * distance * tan_v;
+        picture_bounds(low, high);
+        const float fill = (std::max)({high.x, -low.x, high.y, -low.y});
+        if (fill > 1.0e-4f) distance *= fill / 0.86f;
+        picture_bounds(low, high);
+        target.y += (low.y + high.y) * 0.5f * distance * tan_v;
+        const glm::mat4 view = view_at();
+        const glm::mat4 projection = projection_at();
         renderer::ModelLighting lighting;
         lighting.sun_diffuse = {1.18f, 1.12f, 1.05f, 1.0f};
         lighting.sun_ambient = {0.46f, 0.50f, 0.58f, 1.0f};
         lighting.sun_direction = glm::normalize(glm::vec3{-0.45f, -1.0f, -0.55f});
         lighting.fog_end = 0.0f;
-        renderer_->begin_frame({.view_projection = projection * view, .camera_position = eye, .lighting = lighting});
+        renderer_->begin_frame({.view_projection = projection * view,
+                                .camera_position = target + direction * distance,
+                                .lighting = lighting});
         // The consist editor's own transform: its shapes are authored along
         // Z and turned to face +X for the preview.
-        renderer_->submit(*model_, glm::rotate(glm::mat4{1.0f}, glm::radians(90.0f), glm::vec3{0.0f, 1.0f, 0.0f}));
+        renderer_->submit(*model_, turn);
         renderer_->prepare();
 
         const WGPURenderPassColorAttachment colour_attachment{
