@@ -4405,6 +4405,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     std::unique_ptr<DlssUpscaler> dlss;                    // made when DLSS is first chosen
     std::unique_ptr<renderer::FsrUpscaler> fsr;            // made when FSR is first chosen
     std::unique_ptr<renderer::FrameGenerator> frame_generator; // FSR 3: the frames it pairs
+    // The drawn frame of an FSR 3 pair waits one iteration: the surface takes
+    // one acquire and one present a frame, and a second acquire in the same
+    // iteration makes wgpu-native panic.
+    bool fg_real_pending = false;
     FsrTarget fsr_target;                                  // the low-resolution tone-mapped frame FSR reads
     SceneTargets dlss_targets;                             // the depth and MSAA at DLSS's internal size
     SceneTargets taau_targets;                             // the frame, depth and MSAA at TAAU's or FSR's internal size
@@ -4887,6 +4891,29 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                       << std::endl;
             lost = true;
             break;
+        }
+        if (fg_real_pending && frame_generator) {
+            // The drawn frame of the pair, one display frame after the made
+            // one. It waits for this iteration because a surface has one
+            // acquire and one present a frame; a second acquire of the same
+            // surface in one iteration panics in wgpu-native.
+            if (const auto texture = surface.acquire()) {
+                const auto view = wgpuTextureCreateView(texture, nullptr);
+                auto hold_encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
+                frame_generator->copy(hold_encoder, view);
+                const auto hold_commands = wgpuCommandEncoderFinish(hold_encoder, nullptr);
+                const auto queue = wgpuDeviceGetQueue(device);
+                wgpuQueueSubmit(queue, 1, &hold_commands);
+                wgpuQueueRelease(queue);
+                surface.present();
+                wgpuCommandBufferRelease(hold_commands);
+                wgpuCommandEncoderRelease(hold_encoder);
+                wgpuTextureViewRelease(view);
+                wgpuTextureRelease(texture);
+            }
+            frame_generator->finish_frame();
+            fg_real_pending = false;
+            continue;
         }
         // The start's loading (as the last update left it): its screen, no
         // input for the scene, and for a start in the cab no time passing.
@@ -6718,20 +6745,11 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             present_picture(wgpuDeviceCreateCommandEncoder(device, nullptr), first_view);
             wgpuTextureViewRelease(first_view);
             wgpuTextureRelease(frame_texture);
-            if (const auto next_texture = surface.acquire()) {
-                const auto next_view = wgpuTextureCreateView(next_texture, nullptr);
-                auto real_encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
-                frame_generator->copy(real_encoder, next_view);
-                const auto real_commands = wgpuCommandEncoderFinish(real_encoder, nullptr);
-                wgpuQueueSubmit(queue, 1, &real_commands);
-                wgpuCommandBufferRelease(real_commands);
-                wgpuCommandEncoderRelease(real_encoder);
-                surface.present();
-                wgpuTextureViewRelease(next_view);
-                wgpuTextureRelease(next_texture);
-            }
             wgpuQueueRelease(queue);
-            frame_generator->finish_frame();
+            if (frame_generator->has_previous())
+                fg_real_pending = true; // the drawn frame: the next iteration's first present
+            else
+                frame_generator->finish_frame();
         } else {
             // Turning frame generation off and on again must not pair this
             // picture with one from before the pause.
