@@ -975,24 +975,25 @@ void GameShell::draw_close_overlay() const {
     draw->AddRectFilled({0, 0}, display, IM_COL32(4, 6, 10, 210));
 
     const auto width = 470.0f * scale;
-    const auto height = 238.0f * scale;
+    const auto height = 200.0f * scale;
     const ImVec2 min{(display.x - width) * 0.5f, (display.y - height) * 0.5f};
     const ImVec2 max{(display.x + width) * 0.5f, (display.y + height) * 0.5f};
     viewer::hud::plate(draw, min, {width, height}, 24.0f * scale);
 
     const auto pad = 30.0f * scale;
-    viewer::hud::text(draw, ui::hud_label_font(), 11.0f * scale, {min.x + pad, min.y + 24.0f * scale},
+    viewer::hud::text(draw, ui::hud_label_font(), 12.0f * scale, {min.x + pad, min.y + 22.0f * scale},
                       viewer::hud::dim_colour, "ВЫХОД", 1.6f);
-    viewer::hud::text(draw, ui::hud_title_font(), 28.0f * scale, {min.x + pad, min.y + 44.0f * scale},
+    viewer::hud::text(draw, ui::hud_title_font(), 27.0f * scale, {min.x + pad, min.y + 40.0f * scale},
                       viewer::hud::text_colour, s.close_app ? "ЗАКРЫТЬ ИГРУ?" : "ВЫЙТИ В ГЛАВНОЕ МЕНЮ?", 0.6f);
 
     ImGui::PushFont(ui::hud_text_font());
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.22f, 0.22f, 0.22f, 0.95f});
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{0.35f, 0.35f, 0.35f, 1.0f});
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{0.45f, 0.45f, 0.45f, 1.0f});
-    const auto button_width = 150.0f * scale;
+    const auto button_gap = 12.0f * scale;
+    const auto button_width = (width - pad * 2.0f - button_gap) * 0.5f;
     const auto button_height = 40.0f * scale;
-    const auto buttons_y = min.y + height - 82.0f * scale;
+    const auto buttons_y = min.y + height - 70.0f * scale;
     ImGui::SetCursorScreenPos({min.x + pad, buttons_y});
     if (ImGui::Button("Да", {button_width, button_height})) {
         s.close_prompt = false;
@@ -1008,7 +1009,7 @@ void GameShell::draw_close_overlay() const {
         ImGui::PopStyleVar(2);
         return;
     }
-    ImGui::SameLine();
+    ImGui::SameLine(0.0f, button_gap);
     if (ImGui::Button("Нет", {button_width, button_height}) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         s.close_prompt = false;
         if (!s.close_was_paused) s.paused = false;
@@ -1017,11 +1018,11 @@ void GameShell::draw_close_overlay() const {
     ImGui::PopFont();
 
     if (s.close_app)
-        viewer::hud::text(draw, ui::small_font(), 12.0f * scale, {min.x + pad, buttons_y - 28.0f * scale},
-                          IM_COL32(150, 156, 168, 255), "Несохранённая поездка будет потеряна.", 0.3f);
+        viewer::hud::text(draw, ui::hud_text_font(), 15.0f * scale, {min.x + pad, min.y + 92.0f * scale},
+                          IM_COL32(168, 174, 186, 255), "Несохранённая поездка будет потеряна.", 0.3f);
     else
-        viewer::hud::text(draw, ui::small_font(), 12.0f * scale, {min.x + pad, buttons_y - 28.0f * scale},
-                          IM_COL32(150, 156, 168, 255), "Поездка завершится, состав и время сохранятся в меню.", 0.3f);
+        viewer::hud::text(draw, ui::hud_text_font(), 15.0f * scale, {min.x + pad, min.y + 92.0f * scale},
+                          IM_COL32(168, 174, 186, 255), "Поездка завершится, состав и время сохранятся в меню.", 0.3f);
 
     ImGui::End();
     ImGui::PopStyleColor();
