@@ -975,7 +975,7 @@ void GameShell::draw_close_overlay() const {
     draw->AddRectFilled({0, 0}, display, IM_COL32(4, 6, 10, 210));
 
     const auto width = 470.0f * scale;
-    const auto height = 200.0f * scale;
+    const auto height = 176.0f * scale;
     const ImVec2 min{(display.x - width) * 0.5f, (display.y - height) * 0.5f};
     const ImVec2 max{(display.x + width) * 0.5f, (display.y + height) * 0.5f};
     viewer::hud::plate(draw, min, {width, height}, 24.0f * scale);
@@ -993,7 +993,7 @@ void GameShell::draw_close_overlay() const {
     const auto button_gap = 12.0f * scale;
     const auto button_width = (width - pad * 2.0f - button_gap) * 0.5f;
     const auto button_height = 40.0f * scale;
-    const auto buttons_y = min.y + height - 70.0f * scale;
+    const auto buttons_y = min.y + height - 64.0f * scale;
     ImGui::SetCursorScreenPos({min.x + pad, buttons_y});
     if (ImGui::Button("Да", {button_width, button_height})) {
         s.close_prompt = false;
@@ -1018,10 +1018,10 @@ void GameShell::draw_close_overlay() const {
     ImGui::PopFont();
 
     if (s.close_app)
-        viewer::hud::text(draw, ui::hud_text_font(), 15.0f * scale, {min.x + pad, min.y + 92.0f * scale},
+        viewer::hud::text(draw, ui::hud_text_font(), 15.0f * scale, {min.x + pad, min.y + 78.0f * scale},
                           IM_COL32(168, 174, 186, 255), "Несохранённая поездка будет потеряна.", 0.3f);
     else
-        viewer::hud::text(draw, ui::hud_text_font(), 15.0f * scale, {min.x + pad, min.y + 92.0f * scale},
+        viewer::hud::text(draw, ui::hud_text_font(), 15.0f * scale, {min.x + pad, min.y + 78.0f * scale},
                           IM_COL32(168, 174, 186, 255), "Поездка завершится, состав и время сохранятся в меню.", 0.3f);
 
     ImGui::End();
