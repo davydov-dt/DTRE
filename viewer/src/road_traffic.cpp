@@ -281,7 +281,9 @@ void RoadTraffic::move(Spawner& spawner, const float elapsed, const CrossingView
         }
         if (crossings) {
             for (const auto& crossing : spawner.crossings) {
-                if (crossings->road_state(crossing.item) == 0) continue;
+                // 1 is the lights' warning: the barriers are still up, so
+                // the cars may still pass. 2 is the closed crossing.
+                if (crossings->road_state(crossing.item) < 2) continue;
                 const float half = (std::max)(crossings->crossing_half_width(crossing.item), 5.0f);
                 const double entry = crossing.at - half;
                 const double exit = crossing.at + half;
@@ -290,17 +292,26 @@ void RoadTraffic::move(Spawner& spawner, const float elapsed, const CrossingView
                 // occupies [along - length, along].
                 const double rear = car.along - car.length;
                 if (rear < exit && car.along > entry) continue;
-                // The stop line is 10 m before the crossing edge (the
-                // crossing signal's distance from the nearest rail). A car
-                // whose front is already past it is committed, too.
+                // Fully past the crossing: nothing to stop for.
+                if (rear >= exit) continue;
+                // The stop line is 10 m before the crossing edge. A car that
+                // has already passed it brakes to the edge itself, not
+                // through it: only a car on the crossing may go on.
                 const double stop = entry - 10.0;
-                const float gap = static_cast<float>(stop - car.along);
-                if (gap <= 0.0f) continue;
-                if (gap < free) {
+                const bool past_stop = car.along > stop;
+                const double hold = past_stop ? entry - 1.0 : stop;
+                const float gap = static_cast<float>(hold - car.along);
+                if (gap <= 0.0f) {
+                    target = 0.0f;
+                    free = 0.0f;
+                    strongest = 1.0e9f;
+                } else if (gap < free) {
                     const float braking = car.speed / (std::max)(gap, 0.5f);
                     if (braking > strongest) {
                         target = 0.0f;
-                        free = gap;
+                        // Between the stop line and the edge stop at once: a
+                        // late stop must not carry the car under the bar.
+                        free = past_stop ? 0.0f : gap;
                         strongest = braking;
                     }
                 }

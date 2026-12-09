@@ -139,16 +139,20 @@ void CrossingSystem::update(std::span<const Train* const> trains, const double e
     for (auto& [_, crossing] : crossings_) {
         crossing.approach_now = false;
         crossing.occupied_now = false;
+        crossing.eta = 1.0e9;
     }
     if (max_approach_ <= 0.0) return;
 
-    const auto mark_approach = [&](const std::uint32_t item, const double distance) {
+    const auto mark_approach = [&](const std::uint32_t item, const double distance, const float speed) {
         const auto found = by_rail_item_.find(item);
         if (found == by_rail_item_.end()) return;
         for (const auto uid : found->second) {
             const auto crossing = crossings_.find(uid);
             if (crossing == crossings_.end()) continue;
-            if (distance <= crossing->second.info.approach_length) crossing->second.approach_now = true;
+            if (distance > crossing->second.info.approach_length) continue;
+            crossing->second.approach_now = true;
+            const double eta = distance / (std::max)(std::abs(static_cast<double>(speed)), 0.1);
+            crossing->second.eta = (std::min)(crossing->second.eta, eta);
         }
     };
     const auto mark_occupied = [&](const std::uint32_t item) {
@@ -182,7 +186,7 @@ void CrossingSystem::update(std::span<const Train* const> trains, const double e
         if (lead) {
             const bool forward = direction >= 0.0f ? lead->forward() : !lead->forward();
             const auto ahead = look_ahead(network_, lead->node(), lead->offset(), forward, max_approach_, is_crossing_item);
-            for (const auto& item : ahead.items) mark_approach(item.item, item.distance);
+            for (const auto& item : ahead.items) mark_approach(item.item, item.distance, speed);
         }
         if (rear) {
             const auto under = look_ahead(network_, rear->node(), rear->offset(), rear->forward(), train->length(), is_crossing_item);
@@ -194,28 +198,43 @@ void CrossingSystem::update(std::span<const Train* const> trains, const double e
         const bool active = crossing.approach_now || crossing.occupied_now;
         crossing.info.occupied = crossing.occupied_now;
         if (active) {
-            // Entering the approach section closes the crossing at once; it
-            // stays closed while any part of the train is in it or on the
-            // crossing, whatever the speed does.
+            // Entering the approach section lights the crossing at once; the
+            // barriers start lowering after the release relay's delay. A
+            // train already on the crossing, or too close to wait, closes it
+            // at once.
             crossing.held = true;
             crossing.release = 0.0;
             crossing.info.warned = true;
-            crossing.info.closed = true;
-            crossing.info.state = CrossingState::closed;
+            if (!crossing.info.closed) {
+                const bool close_now =
+                    crossing.occupied_now || crossing.eta <= settings_.warning_delay + 9.0;
+                if (!close_now) crossing.warning += elapsed;
+                if (close_now || crossing.warning >= settings_.warning_delay) {
+                    crossing.info.closed = true;
+                    crossing.info.state = CrossingState::closed;
+                } else {
+                    crossing.info.closed = false;
+                    crossing.info.state = CrossingState::warned;
+                }
+            } else {
+                crossing.info.closed = true;
+                crossing.info.state = CrossingState::closed;
+            }
         } else if (crossing.held) {
             crossing.release += elapsed;
             if (crossing.release >= settings_.release_delay) {
                 crossing.held = false;
                 crossing.release = 0.0;
+                crossing.warning = 0.0;
                 crossing.info.warned = false;
                 crossing.info.closed = false;
                 crossing.info.state = CrossingState::open;
             } else {
                 crossing.info.warned = true;
-                crossing.info.closed = true;
-                crossing.info.state = CrossingState::closed;
+                crossing.info.state = crossing.info.closed ? CrossingState::closed : CrossingState::warned;
             }
         } else {
+            crossing.warning = 0.0;
             crossing.info.warned = false;
             crossing.info.closed = false;
             crossing.info.state = CrossingState::open;

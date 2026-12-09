@@ -28,6 +28,9 @@ struct CrossingSettings {
     // The minimum notice time of a guarded crossing (АПС): 40 s, 50 s with
     // the attendant's warning signalling. openRTS uses the guarded value.
     double min_notice = 40.0;
+    // The barriers start lowering this long after the lights and the bell:
+    // the release relay's 14..16 s, so a car already entering can clear.
+    double warning_delay = 14.0;
     // t_notice = 0.72 * crossing length + this: 35 s for a crossing the
     // barriers do not fully cover, 45 s for one they do.
     double notice_base = 45.0;
@@ -95,6 +98,8 @@ private:
         bool held = false;
         bool approach_now = false;
         bool occupied_now = false;
+        double warning = 0.0;
+        double eta = 1.0e9;
         double release = 0.0;
     };
 
