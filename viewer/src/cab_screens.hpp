@@ -81,6 +81,26 @@ public:
         std::size_t chars{}, drawn{};
     };
     [[nodiscard]] const std::vector<LabelSeen>& labels_seen() const noexcept { return labels_seen_; }
+    // The sub-object a click on a screen works (RTS 0x417114 -> 0x46DAEC,
+    // docs/reverse/cab-screens.md, "Clicks"): the ray (cab shape
+    // coordinates) meets a screen of a display with a Radius within
+    // `reach`; of its FRAME, LINK, LABEL and BAR objects with a State >= 0
+    // and a texture, the last in the file whose Activation (else its area as
+    // drawn) has the point. The display's own State does not matter: a
+    // screen the DLL keeps dark still takes clicks (the ЧМЭ3эко's «ВКЛ БИ»).
+    struct Picked {
+        std::uint32_t display{}; // the display whose objects these are (a ReferenceScreen's source)
+        std::size_t object{};    // in its objects
+        std::int32_t id{};       // the object's ID: 0 none (the DLL hears nothing)
+        float distance{};
+        // Whether the click changes it (the host's rule, Host::screen_click):
+        // not DISABLED, not a LINK, not dragged, with frames. One that does
+        // nothing (a lit overlay over a keypad: the ЭП20's БЛОК, testers
+        // 2026-12-08) leaves the click to the cab's controls under it.
+        bool works{};
+    };
+    [[nodiscard]] std::optional<Picked> pick(const dllhost::CarOutput* state, const glm::vec3& origin, const glm::vec3& direction,
+                                             float reach) const;
 
 private:
     struct Object {

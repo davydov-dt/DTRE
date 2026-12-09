@@ -135,7 +135,7 @@ without it the camera follows the train from above.
   | `loading` | a train assigned: the world, then the route |
   | `playing` | the window opens |
   | `unreachable` | no connection |
-  | `refused nick` / `full` / `version` / `<code>` | the server refused the login (`0x4701` / `0x4702` / `0x4705` / another) |
+  | `refused nick` / `full` / `version` / `console` / `password` / `<code>` | the server refused the login (`0x4701` / `0x4702` / `0x4705` / `0x4702` to a dispatcher's console from another computer / `0x4707` a wrong dispatcher password / another) |
   | `closed`, `no-world`, `timeout` | the server closed, would not send the world (`0x4703`), no train in 30 minutes |
   | `no-route <route>` | the server's route is not installed |
 
@@ -149,7 +149,8 @@ without it the camera follows the train from above.
 - The reply has no length field: `0x4600`, the version, the description,
   season and weather, the route id and four counts; or a code alone
   (`0x4701` nick in use, `0x4702` no new players, `0x4705` another
-  version).
+  version; openRTS's server to a dispatcher's console: `0x4707` a wrong
+  password, server.md).
 - Then a thread reads whole packages into a queue the main loop takes.
   When the socket closes it queues a `server_down` of its own, as
   `rts1.exe` does. The game then shows "Сервер отключился" in the middle
@@ -421,6 +422,10 @@ and start when the engineer stepped out (testers).
   `simulation::Electrification`; our electric trains' draw goes to the
   dispatchers every 2 s window as `0x4649` (substation, phase, energy,
   seconds; 14 bytes as `rts1.exe` sends them).
+- **Track retarders:** the snapshot's and play's `0x464B` (a retarder's
+  point: its `.objectindex` ref ID, the point, the setting in percent) set
+  `simulation::Retarders`; a dispatcher's console sends its own as RTS's
+  does (`track.md`, "Track retarders").
 
 **Checked against a live server** (2026-11-06, the ChS4z "1337" driven in
 openRTS, an ED9M in `rts1.exe`): the ChS4z moves, stops, raises its
@@ -500,13 +505,40 @@ an owner's openRTS does.
 - **Hello** (`0x45F4 openrts_hello`, `u16` features, 1: players and
   helpers; then, since 2026-11-16, `u8` 1 when the game is a thunderstorm,
   the server's answer: its login said rain, docs/weather.md; a reader of
-  the features alone stops before it). The client sends it right after its login. `rts_server.exe`
+  the features alone stops before it; since 2026-11-21 then, when the
+  server lets its game be joined from Discord, `u8` 1, the address for
+  the others, `text_u16`, empty: the one each player connected to, `u16`
+  the players connected and `u16` its places, 0: no limit; the server
+  sends this answer again whenever the players' number changes; since
+  0.66.0 then, when the server's route is built from an openRTS project,
+  `u8` 1 and its build hash, 4 `u32` low word first, the Discord part's
+  `u8` 0 before it when there is none: a player whose route is another
+  build is told so in the chat, docs/editor.md 2.4). The client sends it right after its login. `rts_server.exe`
   leaves an id it does not know to its main thread
   (`reverse/multiplayer.md`, "Routing"). openRTS's server answers it, and
   only then does the client send the packages below. An openRTS player on
   an openRTS server does not wait in the menu for a train: it asks for the
   world at once and looks round with the free camera. The dispatcher can
   give it a train any time, and another player can take it as his helper.
+- **Joining from Discord** (2026-11-21, discord-rpc's way over the same
+  local pipe as the profile's line, `platform/discord_presence`). When the
+  server allows it (its window's "Вход через Discord", `--discord-join`),
+  a player's profile carries a party (`openrts-<hash of the address>`,
+  the server's count of its players of its places; without a limit no
+  count) and the join secret `openrts1 <host:port>`:
+  the server's address for the others, else the one he connected to (not
+  127.x). Discord then shows the others "Ask to Join" / "Join"; the game's
+  own buttons go meanwhile (Discord takes none with a secret), and the
+  game answers "Ask to Join" yes (`SEND_ACTIVITY_JOIN_INVITE`). The one who
+  joins needs openRTS's start menu started once: it writes Discord's
+  `discord-<application id>` scheme under `HKCU\Software\Classes` to start
+  `openrts_game.exe`, which Discord starts (or finds open) and hands the
+  secret (`ACTIVITY_JOIN`). The menu puts the address in "Сетевая игра" as a
+  driver and connects when the nick and the RTS folder are there. The
+  address goes to whoever joins, as the server's own players have it; the
+  port must be reachable as for any player. Checked 2026-11-21: Discord
+  took the activity with the party and the secret (no error); the
+  buttons at another account and a join wait for a try by two people.
 - **Players.** The other players' places come as RTS relays them
   (`0x462D`: the sender's id, its place, its name). openRTS showed nothing
   of them until now. Now it shows:
@@ -860,10 +892,17 @@ sixth sample, straight lines back up, the low pass again: what lies above
 TeamSpeak radio did it), then the band 300..3000 Hz, a limiter, a hiss from barely there
 near to plain at the reach, short drop-outs near the reach, and the
 squelch's burst when the talk ends. A voice heard directly is not the
-radio's: it plays as it is from the speaker's place in the scene
-(`AudioEngine::set_stream_place`: panned by its side, full within 2 m,
-falling off as 2 / distance beyond). The others' voices have a volume of
-their own (0..200 %), within the game's sound volume.
+radio's: its full band, as loud as the radio's near (the same gain and
+limiter, `audio::plain_voice`; so is a radio talk with the radio's sound
+off), panned by its side from the speaker's place in the scene
+(`AudioEngine::set_stream_place`). Its loudness goes by the frame's
+distance, the server's between the two players' places (full within 15 m,
+down to 30 % at 50 m, `net::direct_voice_gain`), not by the listener's own
+camera against the speaker's place: that place lags a moving train by up
+to a quarter of a second and the way here, metres at speed, and with
+2 / distance from 2 m (as it was until 2026-12-07) the helper in the same
+cab was all but unheard. The others' voices have a volume of their own
+(0..200 %), within the game's sound volume.
 
 The radio is simplex, as a train radio: while the player holds the
 radio's key, the talks heard by radio go silent (decoded on, so each goes
@@ -889,7 +928,12 @@ default or a chosen one, its gain 0..300 %) opens at the first talk and
 stays open for the game, but nothing is sent unless the key is held; the
 last 60 ms before the key and 0.2 s after it go with the talk. Tab goes to
 the chat's line, Enter sends it to everyone, `/л <nick> <text>` (or `/w`)
-to one player. Settings: `viewer_state.ini`'s `voice_*`.
+to one player. The window's cross hides the chat (remembered,
+`chat_hidden`; testers could not get rid of its folded bar): then only the
+last 15 s of lines and who talks show in its corner, with "Tab: the
+chat" (that alone for 10 s after hiding it or after a start with it
+hidden), and Tab shows the window again. Settings: `viewer_state.ini`'s
+`voice_*`.
 
 A server may record the talks (server.md, "Voice records"): its hello's
 answer then has `openrts_feature_voice_recorded` (512), the chat window

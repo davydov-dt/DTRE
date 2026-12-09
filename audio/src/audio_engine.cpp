@@ -325,16 +325,14 @@ void AudioEngine::set_stream_place(const StreamId id, const std::optional<glm::v
     const auto it = impl_->streams.find(id);
     if (it == impl_->streams.end()) return;
     auto& s = *it->second;
-    float gain = 1.0f, pan = 0.0f;
+    float pan = 0.0f;
     if (position) {
-        // As the voices placed in space (set): panned by its side, full
-        // within stream_reference_distance, falling off as reference / distance.
+        // As the voices placed in space (set): panned by its side.
         const glm::vec3 away = glm::vec3{-position->x, position->y, position->z} - impl_->listener;
         const float distance = glm::length(away);
         if (distance > 1e-3f) pan = std::clamp(glm::dot(away / distance, impl_->right) * pan_depth, -1.0f, 1.0f);
-        if (distance > stream_reference_distance) gain = stream_reference_distance / distance;
     }
-    ma_sound_set_volume(&s.sound, s.volume * gain);
+    ma_sound_set_volume(&s.sound, s.volume);
     ma_sound_set_pan(&s.sound, pan);
 }
 

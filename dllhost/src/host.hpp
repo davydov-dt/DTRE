@@ -260,6 +260,8 @@ private:
     void switched(CarMirror& car, std::uint32_t id, std::uint32_t previous);
     // The DLL's (and aux libraries') CanSwitch for moving switch `id` to `state`.
     bool allows_switch(CarMirror& car, std::uint32_t id, std::uint32_t state);
+    // A click on a screen's sub-object (RTS 0x43823C); false: nothing changed.
+    bool screen_click(CarMirror& car, std::uint32_t display, std::uint32_t object);
     // aux_* event dispatch, before (`after` false) or after the main call.
     bool aux_event(CarMirror& car, std::uint16_t event, bool after, std::uint32_t a, std::uint32_t b);
     void aux_change_loco(CarMirror& car, bool lost, const abi::Locomotive* other, std::uint32_t state);

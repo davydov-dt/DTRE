@@ -114,6 +114,41 @@ rts1.exe; findings from the decompiled code, on a copy of the database.
   `\n` (or `\r\n`) starts a line (the line step is not scaled). Unknown
   characters leave a gap.
 
+## Clicks (`0x417114`, `0x46DAEC`, `0x4121BC`, `0x43823C`)
+
+- **CONFIRMED** Picking: every display of the screen type (flag 0x800)
+  with a non-zero Radius in reach is tried, whatever its `State` (a dark
+  screen takes clicks). Its FRAME, LINK, LABEL and BAR objects with a
+  loaded texture and `State` ≥ 0 are drawn as untextured quads into the
+  stencil, depth tested: the `Activation` rectangle (flag 0x40; relative
+  to the parents' activations, `0x52AF5C`), else the area as the frame
+  sets it (`0x52AAD4`). The object counted last over the cursor wins.
+- **CONFIRMED** A click (`0x4121BC`, picked type 18): CONTROLLERX / KEY
+  objects (flags & 3) become held; otherwise `0x43823C` steps the
+  `SetState` by +1, or −1 while bit 0x10 is set. Below 0: LOOP → last
+  frame, else 0 and the bit cleared; above the number of frames (not at
+  it): LOOP → 0, else the last frame and the bit set (only for objects
+  without flags & 7). A NONFIXED object (flags & 4) steps and is held. A
+  changed state on an object with an `ID` (+0, `ID ( n )`) and a wagon:
+  `CanSwitch(ID, new)`; allowed: `SetState` = `State` = new, then
+  `Switched(ID, old)` at once. Without an ID only `SetState` changes. A
+  LINK opens its close-up scene instead.
+- The ЧМЭ3эко's monitor stays dark until its «ВКЛ БИ» (`ID ( 100 )`, an
+  invisible object at the screen's lower left) is clicked: its DLL turns
+  the screen on in `Switched(100)`.
+- openRTS (2026-12-08): `CabScreens::pick` (depth: a switch nearer than
+  the screen wins), the click goes to the host as a CanSwitch request
+  with `dllhost::screen_click_flag` (the switches' road, the server's
+  helpers too), `Host::screen_click`. Not done: held (dragged) objects
+  and LINK.
+- openRTS (2026-12-08, testers: the ЭП20's БЛОК keypad did not answer):
+  an object the click would not change (DISABLED, a LINK, dragged, or
+  without frames: the ЭП20's lit overlay `DISP3` / `DISP4` over the
+  keypad's `block*` buttons) leaves the click to a control under it
+  (`CabScreens::Picked::works`, `screen_takes_click`); with no control
+  there it goes to the screen as before. RTS gets the same by its depth
+  test (its keys work).
+
 ## openRTS
 
 - `formats::CabScreen` / `ScreenObject` (cab_description) parse it; the

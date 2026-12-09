@@ -280,8 +280,12 @@ index with the image. `openrts-shape export` writes each part's steadiest
    the graphics panel's "Show the material (a check)" shows the base colour,
    roughness, metallic, the normals after the map, the occlusion (the map's
    and GTAO's) or the emission as the colour (`--material-view base|roughness|metallic|normal|ao|emissive`, and the
-   shadows by rays' mask: `rays-sun|rays-lamps|rays-pick`, docs/ray-tracing.md
-   for one run). Files are watched: saving a material or a map redraws the
+   shadows by rays' mask: `rays-sun|rays-lamps|rays-pick`, docs/ray-tracing.md;
+   the light alone on a mid grey, the editor's "lighting only": `lighting`;
+   what the light thrown back's rays take of a material, its albedo, own
+   light or normal where a ray from the eye meets it:
+   `hit-albedo|hit-emission|hit-normal`, docs/ray-tracing.md "The surface
+   a ray meets"; for one run). Files are watched: saving a material or a map redraws the
    model. The inspector (F12, "PBR material (openRTS)") shows a part's
    material, where each field came from (RTS, texture, texture variant,
    shape, inspector) and what was wrong with the files.

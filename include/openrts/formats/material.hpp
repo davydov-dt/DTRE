@@ -100,7 +100,7 @@ struct MaterialPatch {
 };
 
 // Where a field of a primitive's material came from.
-enum class MaterialLayer : std::uint8_t { rts, texture, texture_variant, shape, inspector };
+enum class MaterialLayer : std::uint8_t { rts, texture, texture_variant, shape, inspector, model };
 [[nodiscard]] const char* layer_name(MaterialLayer layer) noexcept;
 
 // A primitive's material, every field set.
@@ -161,6 +161,24 @@ struct ShadowCaster {
 // GL_GREATER: 0.3 lets 77 / 255 by, not 76).
 [[nodiscard]] std::uint8_t cutoff_byte(float cutoff) noexcept;
 [[nodiscard]] constexpr bool alpha_passes(std::uint8_t alpha, std::uint8_t cutoff) noexcept { return alpha > cutoff; }
+
+// How much of a cut-out's own surface its texture keeps (texels over
+// `cutoff`, alpha_passes): 10 points inside each triangle (more on one
+// stretched over many texels, a point every 4 or so, 528 at most), the UVs
+// wrapped as the sampler repeats them, the triangles' mean.
+// `uvs`: 6 a triangle (u, v of each corner); `rgba`: width x height texels
+// of 4 bytes. 1 without a triangle or a texture.
+[[nodiscard]] float kept_inside(std::span<const float> uvs, std::uint32_t width, std::uint32_t height,
+                                std::span<const std::uint8_t> rgba, std::uint8_t cutoff);
+// A cut-out keeping at least this much (kept_inside) takes the scene's
+// light as an opaque surface does: the sky seen by rays and the light
+// thrown back. Kuban (2026-12-09): trees, bushes, grass and lattice masts
+// keep 0.05 to 0.68 of their surface, rails 0.48 to 0.74 (when lit, their thin
+// heads went white in dashes under the lamps: too thin for the rays'
+// normals from depth), a ВЛ80с's bogie 0.81 to 0.90, sleepers 0.96 to 0.99,
+// buses and houses mostly 0.85 to 1. Foliage stays out: a tree's crossed
+// cards hide the sky from each other, its crown went near black.
+inline constexpr float cut_out_lit_as_solid = 0.78f;
 
 // A material file (`body.material.json5`, "openrts-material/1").
 struct MaterialFile {

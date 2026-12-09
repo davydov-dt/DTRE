@@ -377,6 +377,7 @@ struct Draw {
     maps: vec4<f32>,       // x the occlusion map's strength, y the normal map's, z 1: an ORM map, w 1: a normal map
     height: vec4<f32>,     // x the height map's depth (m), y 1: a height map, z the map's level the surface lies at
     extent: vec4<f32>,     // x the primitive's second largest extent (m), y 1: a snow map
+    cut_out: vec4<f32>,    // x 1: a cut-out lit as an opaque surface (lit_as_opaque), y its texture's share kept
 };
 
 struct Instance {
@@ -395,6 +396,17 @@ struct Local {
 
 // Alpha test is a pipeline variant: RTS toggles it between primitives.
 override alpha_test: bool = false;
+
+// Whether the drawn surface takes the scene's light as an opaque one does:
+// the sky seen by rays and the light thrown back (effects/ray_sky). Not
+// glass (its pixel's light is of what lies behind it), nor a cut-out whose
+// texture keeps less than formats::cut_out_lit_as_solid of its triangles
+// (foliage: a tree's crossed cards hid the sky from each other, its crown
+// near black). A mostly opaque cut-out does (sleepers, a locomotive's
+// body, a platform; testers' ballast under a train lit as in the open).
+fn lit_as_opaque() -> bool {
+    return !blended && (!alpha_test || draw.cut_out.x > 0.5);
+}
 // MSAA with alpha-to-coverage: the alpha test's edge becomes coverage.
 override alpha_to_coverage: bool = false;
 // HDR frame: the experimental path keeps its highlights for the tone curve.

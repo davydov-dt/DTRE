@@ -5,7 +5,7 @@ folder of its own files beside it (`RTS_ACT/<name>/`: consists, paths,
 sounds). The format is RTS's own, not MSTS's activity format. Sources:
 RTS's `activity.pdf` and `activity_WagonStateVariables.pdf` (in the `RTS`
 folder of the 2026-11 build; the semantics below quote them),
-`docs/RTSFileReference.html` ("Activity"). openRTS reads it in
+`RTS\RTSFileReference.html` (comes with RTS) ("Activity"). openRTS reads it in
 `formats/src/activity.cpp` (`formats::Activity`), puts the trains on the
 track in `TrainView::start_activity` and runs the events in
 `viewer/src/activity_view.cpp` (`ActivityView`, which sees the world

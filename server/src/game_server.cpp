@@ -1,4 +1,6 @@
 #include <openrts/server/game_server.hpp>
+
+#include <openrts/assets/route_content.hpp>
 #include <openrts/server/voice_recorder.hpp>
 
 #include <openrts/net/datagram.hpp>
@@ -401,6 +403,9 @@ struct GameServer::Impl {
     // the world their step reads (made with the first), the step's clock.
     const core::Vfs* vfs = nullptr;
     core::VirtualPath route;
+    // The build hash of a route built from an openRTS project (its
+    // route.orc), told to the players in the hello's answer.
+    std::optional<net::RouteHash> route_hash;
     std::unique_ptr<simulation::SpeedLimits> limits;
     std::unique_ptr<simulation::Dispatcher> dispatcher;
     // The line for them on a route without sections (as a client's openRTS
@@ -422,6 +427,10 @@ struct GameServer::Impl {
     simulation::Electrification* electro = nullptr;
     std::map<std::uint32_t, std::pair<bool, float>> substation_told;
     std::map<std::uint32_t, std::int16_t> section_told;
+    // The track retarders the dispatchers set: by (ref ID, point) the
+    // setting (%), and when each changed (its log line once it settles).
+    std::map<std::pair<std::uint32_t, std::uint32_t>, float> retarder_told;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, double> retarder_changed;
     struct LoadTold {
         float power{};
         double at{};
@@ -1871,6 +1880,9 @@ void GameServer::received(const ConnectionId connection, const std::uint16_t id,
                 {.id = sid, .flags = told.first ? 1u : 0u, .voltage = told.second > 0.0f ? told.second : sub ? sub->voltage : 0.0f});
         }
         for (const auto& [section, source] : impl.section_told) s.sections.push_back({.section = section, .source = source});
+        // The retarders set (0x464B after the trains, as RTS's server).
+        for (const auto& [key, value] : impl.retarder_told)
+            s.other.push_back({P(Package::track_object_value), net::encode_track_object_value({.object = key.first, .index = key.second, .value = value})});
         for (const auto& [tid, t] : impl.trains) {
             auto record = t.record;
             record.assign.reset();
@@ -1959,6 +1971,15 @@ void GameServer::received(const ConnectionId connection, const std::uint16_t id,
         if (const auto s = net::decode_section_source(body)) {
             std::string result;
             if (!set_section_source(s->section, s->source, result)) impl.note(utf8(user->nick) + ": " + result);
+        }
+        return;
+    }
+    // A console's hand on a track retarder (RTS: from dispatchers only).
+    if (id == P(Package::track_object_value)) {
+        if (!user->console) return;
+        if (const auto v = net::decode_track_object_value(body)) {
+            std::string result;
+            if (!set_retarder(v->object, static_cast<int>(v->index), v->value, result)) impl.note(utf8(user->nick) + ": " + result);
         }
         return;
     }
@@ -2663,6 +2684,35 @@ bool GameServer::set_section_source(const std::uint32_t section_id, const int so
     return true;
 }
 
+bool GameServer::set_retarder(const std::uint32_t retarder, const int point, const float setting, std::string& error) {
+    auto& impl = *impl_;
+    auto* retarders = impl.network.retarders();
+    const auto* r = retarders ? retarders->retarder(retarder) : nullptr;
+    if (!r) {
+        error = retarders ? trf("no track retarder %u", retarder) : std::string(tr("the route has no track retarders"));
+        return false;
+    }
+    if (point < -1 || point >= static_cast<int>(r->count)) {
+        error = trf("track retarder %u has %zu points (0..%d)", retarder, r->count, static_cast<int>(r->count) - 1);
+        return false;
+    }
+    if (!std::isfinite(setting)) {
+        error = tr("the setting is not a number");
+        return false;
+    }
+    const float value = std::clamp(setting, 0.0f, 100.0f);
+    for (std::uint32_t k = 0; k < r->count; ++k) {
+        if (point >= 0 && k != static_cast<std::uint32_t>(point)) continue;
+        retarders->set(retarder, k, value);
+        impl.retarder_told[{retarder, k}] = value;
+        impl.retarder_changed[{retarder, k}] = impl.now;
+        const auto bytes = framed(P(Package::track_object_value), net::encode_track_object_value({.object = retarder, .index = k, .value = value}));
+        for (auto& [_, user] : impl.users)
+            if ((user.playing || user.console) && user.connection) transport_.send(user.connection, bytes);
+    }
+    return true;
+}
+
 // ---- the world's step ------------------------------------------------------------------
 
 void GameServer::tick(const double now) {
@@ -2670,6 +2720,20 @@ void GameServer::tick(const double now) {
     const double dt = impl.last_tick < 0.0 ? 0.0 : std::clamp(now - impl.last_tick, 0.0, 0.5);
     impl.last_tick = now;
     impl.now = now;
+    // A retarder's setting in the log once its drag settles (a second still).
+    for (auto it = impl.retarder_changed.begin(); it != impl.retarder_changed.end();) {
+        if (now - it->second < 1.0) {
+            ++it;
+            continue;
+        }
+        const auto* retarders = impl.network.retarders();
+        const auto* r = retarders ? retarders->retarder(it->first.first) : nullptr;
+        const auto* p = retarders ? retarders->point(it->first.first, it->first.second) : nullptr;
+        if (r && p)
+            impl.note(trf("track retarder %u \"%s\", point %u: %.0f %% (%.1f kN)", r->id, r->name.c_str(), it->first.second,
+                          static_cast<double>(p->setting), static_cast<double>(p->force) / 1000.0));
+        it = impl.retarder_changed.erase(it);
+    }
     // Talks recorded whose end frame was lost.
     impl.recorder.tick(now);
     // The trains the server runs itself, at the game's pace.
@@ -3102,6 +3166,16 @@ void GameServer::set_content(const core::Vfs* vfs, core::VirtualPath route, cons
     impl_->vfs = vfs;
     impl_->route = std::move(route);
     impl_->route_database = database;
+    impl_->route_hash.reset();
+    if (vfs) {
+        std::string error;
+        if (const auto manifest = assets::read_route_manifest(*vfs, impl_->route, &error)) {
+            impl_->route_hash = manifest->hash;
+            impl_->note(trf("the route is built from an openRTS project (build %u)", manifest->build));
+        } else if (!error.empty()) {
+            impl_->note(trf("the route's manifest: %s", error.c_str()));
+        }
+    }
 }
 
 // The cars of a train the server runs into its DLL host: anew (`fresh`: its
@@ -6085,7 +6159,7 @@ net::Bytes GameServer::hello_answer() const {
                                                      (options_.fast_positions ? net::openrts_feature_fast_positions : 0) |
                                                      net::openrts_feature_chat | (options_.voice ? net::openrts_feature_voice : 0) |
                                                      (options_.voice && impl_->recorder.on() ? net::openrts_feature_voice_recorded : 0));
-    return framed(P(Package::openrts_hello), net::encode_openrts_hello(features, options_.storm, discord));
+    return framed(P(Package::openrts_hello), net::encode_openrts_hello(features, options_.storm, discord, impl_->route_hash));
 }
 
 void GameServer::offer_udp(User& user) {

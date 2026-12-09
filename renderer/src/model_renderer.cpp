@@ -1,4 +1,7 @@
 #include <mutex>
+#include <openrts/assets/texture.hpp>
+#include <openrts/renderer/webgpu_context.hpp>
+#include <openrts/renderer/renderer_capabilities.hpp>
 #include <openrts/renderer/model_renderer.hpp>
 #include <openrts/renderer/bc7.hpp>
 #include <chrono>
@@ -12,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -103,11 +107,16 @@ struct MaterialUniform {
     // x the primitive's second largest extent (m, its box in the model), z 1: a label laid over a surface (mark_labels: no raindrops):
     // a window's glass is large, a gauge's and its needle small.
     float extent[4];
+    // A cut-out's (alpha test): x 1 it takes the scene's light as an opaque
+    // surface does (the sky seen by rays, the light thrown back; its texture
+    // keeps formats::cut_out_lit_as_solid of its triangles or more), 0 not
+    // (foliage); y the share kept (formats::kept_inside). 1, 1 for the rest.
+    float cut_out[4];
 };
 // The model's draws one after another in a storage buffer (WGSL array<Draw>,
-// stride 240): a binding serves every draw of the model with its texture.
+// stride 256): a binding serves every draw of the model with its texture.
 constexpr std::uint64_t material_stride = sizeof(MaterialUniform);
-static_assert(sizeof(MaterialUniform) == 240);
+static_assert(sizeof(MaterialUniform) == 256);
 
 // One instance of one draw call: the instance and the primitive it draws (its
 // slot in the model's draws). A multi-draw call covers several primitives of
@@ -214,13 +223,13 @@ static_assert(sizeof(FrameUniform) <= 65536);
 
 // Accumulates the matrix chain from `index` up to the hierarchy root. The visit
 // counter guards against cyclic hierarchies in malformed shapes.
-[[nodiscard]] glm::mat4 world_matrix(const formats::ShapeModel& model, std::int32_t index) {
+[[nodiscard]] glm::mat4 world_matrix(const assets::Model& model, std::int32_t index) {
     glm::mat4 result{1.0f};
     std::size_t visited = 0;
-    while (index >= 0 && static_cast<std::size_t>(index) < model.matrices.size()
-           && visited++ <= model.matrices.size()) {
-        result = shape_matrix(model.matrices[index]) * result;
-        index = model.hierarchy[index];
+    while (index >= 0 && static_cast<std::size_t>(index) < model.nodes.size()
+           && visited++ <= model.nodes.size()) {
+        result = shape_matrix(model.nodes[index]) * result;
+        index = model.parents[index];
     }
     return result;
 }
@@ -455,7 +464,8 @@ void fill_fog_ring(Uniform& uniform, const FogRing& ring, const glm::vec3& eye) 
 constexpr std::uint64_t depth_frame_size = sizeof(glm::mat4) * (1 + max_portals) + sizeof(glm::vec4) * (max_portals + 1);
 
 [[nodiscard]] WGPURenderPipeline create_depth_pipeline(const WGPUDevice device, const WGPUPipelineLayout layout, const WGPUShaderModule shader,
-                                                       const bool shadow, const bool cutout, const bool cull, const bool portal = false) {
+                                                       const bool shadow, const bool cutout, const bool cull, const bool portal = false,
+                                                       const bool pick = false) {
     const std::array<WGPUVertexAttribute, 2> attributes{{
         {.format = WGPUVertexFormat_Float32x3, .offset = offsetof(GpuVertex, position), .shaderLocation = 0},
         {.format = WGPUVertexFormat_Float32x2, .offset = offsetof(GpuVertex, uv), .shaderLocation = 2},
@@ -486,8 +496,11 @@ constexpr std::uint64_t depth_frame_size = sizeof(glm::mat4) * (1 + max_portals)
         .depthBiasSlopeScale = shadow ? 2.0f : 0.0f,
         .depthBiasClamp = 0.0f,
     };
-    const char* entry = portal ? (cutout ? "fs_cutout_portal" : "fs_portal") : "fs_cutout";
-    const WGPUFragmentState fragment{.module = shader, .entryPoint = wgsl_name(entry), .targetCount = 0, .targets = nullptr};
+    const char* entry = pick ? (cutout ? "fs_pick_cutout" : "fs_pick") : portal ? (cutout ? "fs_cutout_portal" : "fs_portal") : "fs_cutout";
+    // The pick's id target (DepthPassKind::pick).
+    const WGPUColorTargetState id_target{.format = pick_format, .writeMask = WGPUColorWriteMask_All};
+    const WGPUFragmentState fragment{
+        .module = shader, .entryPoint = wgsl_name(entry), .targetCount = pick ? 1u : 0u, .targets = pick ? &id_target : nullptr};
     const WGPURenderPipelineDescriptor descriptor{
         .layout = layout,
         .vertex = {.module = shader, .entryPoint = wgsl_name("vs_depth"), .bufferCount = 1, .buffers = &vertex_layout},
@@ -496,7 +509,7 @@ constexpr std::uint64_t depth_frame_size = sizeof(glm::mat4) * (1 + max_portals)
                       .cullMode = cull ? WGPUCullMode_Back : WGPUCullMode_None},
         .depthStencil = &depth,
         .multisample = {.count = 1, .mask = ~0u, .alphaToCoverageEnabled = false},
-        .fragment = cutout || portal ? &fragment : nullptr,
+        .fragment = cutout || portal || pick ? &fragment : nullptr,
     };
     return wgpuDeviceCreateRenderPipeline(device, &descriptor);
 }
@@ -643,6 +656,53 @@ constexpr std::size_t shading_path_count = 2;
     return buffer;
 }
 
+// The nearest level's drawn triangles in the shape's space, at rest: what
+// a ray is tested against to choose an object by its mesh, not its box
+// (RenderModel::ray_hit). Equal points are shared: a shape repeats a point
+// for each normal and UV it has there.
+struct PickMeshBuilder {
+    struct Key {
+        std::uint32_t x{}, y{}, z{};
+        bool operator==(const Key&) const = default;
+    };
+    struct KeyHash {
+        std::size_t operator()(const Key& k) const noexcept {
+            std::uint64_t h = k.x * 0x9E3779B97F4A7C15ull;
+            h ^= (h >> 29) + k.y * 0xBF58476D1CE4E5B9ull;
+            h ^= (h >> 31) + k.z * 0x94D049BB133111EBull;
+            return static_cast<std::size_t>(h ^ (h >> 32));
+        }
+    };
+    std::vector<glm::vec3> points;
+    std::vector<std::uint32_t> triangles;
+    std::unordered_map<Key, std::uint32_t, KeyHash> known;
+
+    std::uint32_t point(const glm::vec3& p) {
+        const Key key{std::bit_cast<std::uint32_t>(p.x + 0.0f), std::bit_cast<std::uint32_t>(p.y + 0.0f), std::bit_cast<std::uint32_t>(p.z + 0.0f)};
+        const auto [at, fresh] = known.try_emplace(key, static_cast<std::uint32_t>(points.size()));
+        if (fresh) points.push_back(p);
+        return at->second;
+    }
+
+    void add(const assets::Model& model, const assets::Draw& range, const glm::mat4& world) {
+        const auto end = (std::min)(range.first_index + range.index_count, static_cast<std::uint32_t>(model.indices.size()));
+        for (auto index = range.first_index; index + 3 <= end; index += 3) {
+            std::uint32_t corner[3];
+            bool ok = true;
+            for (int k = 0; k < 3; ++k) {
+                const auto vertex = model.indices[index + static_cast<std::uint32_t>(k)];
+                if (vertex >= model.vertices.size()) {
+                    ok = false;
+                    break;
+                }
+                corner[k] = point(glm::vec3{world * glm::vec4{to_vec3(model.vertices[vertex].position), 1.0f}});
+            }
+            if (!ok || corner[0] == corner[1] || corner[1] == corner[2] || corner[0] == corner[2]) continue;
+            triangles.insert(triangles.end(), std::begin(corner), std::end(corner));
+        }
+    }
+};
+
 struct BoundsAccumulator {
     glm::vec3 min{};
     glm::vec3 max{};
@@ -751,6 +811,8 @@ private:
 // The model generations' vertex and index buffers alive (ModelRendererStats).
 std::atomic<std::uint64_t> live_geometry_bytes{0};
 std::atomic<std::uint64_t> live_train_geometry_bytes{0};
+// The models' meshes kept for picking (RenderModel::ray_hit), in memory.
+std::atomic<std::uint64_t> live_pick_bytes{0};
 
 // openRTS (2026-11-20): the models' vertices, indices and materials in
 // shared pages, so draws of different models with the same textures share
@@ -847,7 +909,7 @@ using BindingKey = std::tuple<const MaterialPage*, WGPUTextureView, WGPUTextureV
 // The pages and the bindings, shared by the renderer and its models (a
 // model may outlive the renderer in its library).
 struct ModelPools {
-    static constexpr std::uint64_t material_slots = 1u << 16; // a page's (15.7 MB of 240-byte MaterialUniforms)
+    static constexpr std::uint64_t material_slots = 1u << 16; // a page's (16.8 MB of 256-byte MaterialUniforms)
     WGPUDevice device = nullptr;
     // Off (OPENRTS_SHARED_MODEL_BUFFERS=0): every model its own buffers, as
     // before 2026-11-20 (a check, or a driver that does not take them).
@@ -1025,7 +1087,7 @@ struct GpuTexture {
 // and released once the GPU no longer uses it.
 struct RenderModel::Impl {
     struct Draw {
-        formats::ShapeDrawRange range;
+        assets::Draw range;
         rts::PrimitiveMaterial material;
         WGPUBindGroup binding = nullptr;
         WGPUTextureView view = nullptr; // the texture `binding` samples
@@ -1050,10 +1112,23 @@ struct RenderModel::Impl {
         // Its texture opaque all over its triangles (not only at their
         // middles): a cut-out the rays take as solid.
         bool opaque_all_over = false;
+        // A cut-out's share of its triangles its texture keeps
+        // (formats::kept_inside) and whether that makes it take the scene's
+        // light as an opaque surface (MaterialUniform::cut_out).
+        float kept_inside = 1.0f;
+        bool lit_as_solid = true;
         // A cut-out's own (the ray scene reads its texture's alpha): its
         // triangles' UVs (u, v of each corner) and its texture's mask layer.
         std::vector<float> ray_uvs;
         std::int64_t ray_mask = -1;
+        // The surface a ray meets (effects/ray_hit): each triangle's normal
+        // in the mesh's own space (detail::pack_hit_normal); its texture's
+        // mean in linear light times its base colour, and its glow (its
+        // material's emission); known: a texture was there to take it from.
+        std::vector<std::uint32_t> ray_normals;
+        glm::vec3 hit_colour{0.0f};
+        glm::vec3 hit_glow{0.0f};
+        bool hit_known = false;
         // How it casts the shadows by rays (formats::shadow_caster) and a
         // cut-out's alpha a texel passes over (cutoff_byte); the drawing's
         // and the depth passes' cut-off (0: not cut out).
@@ -1096,7 +1171,7 @@ struct RenderModel::Impl {
     std::vector<std::string> material_messages; // what was wrong with its material files
     // Matrices, hierarchy and animations, kept when the shape is animated so
     // instances can be drawn at their own frame.
-    std::shared_ptr<const formats::ShapeModel> rig;
+    std::shared_ptr<const assets::Model> rig;
     // RenderModel::wheel: per node (formats::shape_wheels).
     std::vector<formats::ShapeWheel> wheels;
     std::shared_ptr<const GpuGeometry> geometry;
@@ -1122,6 +1197,11 @@ struct RenderModel::Impl {
     std::uint32_t slot_count = 0;
     std::uint16_t model_flags = 0;
     ModelBounds bounds{};
+    // The nearest level's triangles in the shape's space, at rest
+    // (PickMeshBuilder): RenderModel::ray_hit.
+    std::vector<glm::vec3> pick_points;
+    std::vector<std::uint32_t> pick_triangles;
+    std::uint64_t pick_bytes = 0;
     // Distance levels (ShapeModel::level_distances); empty: one level.
     std::vector<float> level_distances;
 
@@ -1143,6 +1223,13 @@ struct RenderModel::Impl {
     std::uint32_t level_custom = 0;            // its table entries' first (the level BLAS)
     std::vector<std::uint32_t> blas_custom;    // each primitive BLAS's entry
     std::vector<std::int64_t> ray_uv_first;    // each cut-out draw's UVs' first (-1 not yet, -2 none)
+    std::uint32_t level_entries = 0;           // the level BLAS's entries (from level_custom)
+    // The surfaces rays meet: each draw's normals in the BLAS's own space,
+    // as the level BLAS has them (its rest pose) and as its own BLAS (the
+    // mesh's) has them (-1 not yet, -2 none); its draws' materials, one
+    // each in a row (-1 not yet, -2 none).
+    std::vector<std::int64_t> hit_normals_level, hit_normals_own;
+    std::int64_t hit_material_first = -1;
     // Each cut-out draw's opacity micromap (opacity_micromap.hpp; none: not
     // made, or not a mask), and whether it was tried.
     std::vector<WGPUOpacityMicromap> ray_omm;
@@ -1164,12 +1251,26 @@ struct RenderModel::Impl {
         for (const auto o : ray_omm) {
             if (o) wgpuOpacityMicromapRelease(o);
         }
+        // Its ranges of the ray scene's tables back (after the GPU is done:
+        // a retired model goes once its frames are).
+        auto& scene = detail::RayScene::get();
+        for (std::size_t i = 0; i < draws.size(); ++i) {
+            const auto triangles = static_cast<std::uint32_t>(draws[i].ray_normals.size());
+            if (i < ray_uv_first.size() && ray_uv_first[i] >= 0)
+                scene.release_uvs(static_cast<std::uint32_t>(ray_uv_first[i]), static_cast<std::uint32_t>(draws[i].ray_uvs.size() / 2));
+            if (i < hit_normals_level.size() && hit_normals_level[i] >= 0) scene.release_normals(static_cast<std::uint32_t>(hit_normals_level[i]), triangles);
+            if (i < hit_normals_own.size() && hit_normals_own[i] >= 0) scene.release_normals(static_cast<std::uint32_t>(hit_normals_own[i]), triangles);
+            if (i < blas_custom.size() && blas_custom[i] != 0) scene.release_entries(blas_custom[i], 1);
+        }
+        if (level_custom != 0) scene.release_entries(level_custom, level_entries);
+        if (hit_material_first >= 0) scene.release_materials(static_cast<std::uint32_t>(hit_material_first), static_cast<std::uint32_t>(draws.size()));
 #endif
         // Its slots back to the pages (a queue write after the frames using them).
         if (pools) {
             if (!material_own) pools->free_materials(material_range);
             if (!unlit_own) pools->free_materials(unlit_range);
         }
+        live_pick_bytes -= pick_bytes;
     }
 };
 
@@ -1195,8 +1296,39 @@ std::vector<std::string> RenderModel::dependency_keys() const {
     return impl_ ? impl_->dependencies : std::vector<std::string>{};
 }
 
-const formats::ShapeModel* RenderModel::rig() const noexcept {
+const assets::Model* RenderModel::rig() const noexcept {
     return impl_ ? impl_->rig.get() : nullptr;
+}
+
+bool RenderModel::has_pick_mesh() const noexcept {
+    return impl_ && !impl_->pick_triangles.empty();
+}
+
+std::optional<float> RenderModel::ray_hit(const glm::vec3& origin, const glm::vec3& direction) const noexcept {
+    if (!impl_) return std::nullopt;
+    const auto& points = impl_->pick_points;
+    const auto& triangles = impl_->pick_triangles;
+    // Möller-Trumbore, both faces (a shape's single-sided parts are seen
+    // from either side through the camera as often as not).
+    std::optional<float> nearest;
+    for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
+        const auto& a = points[triangles[i]];
+        const glm::vec3 ab = points[triangles[i + 1]] - a;
+        const glm::vec3 ac = points[triangles[i + 2]] - a;
+        const glm::vec3 p = glm::cross(direction, ac);
+        const float det = glm::dot(ab, p);
+        if (std::abs(det) < 1e-12f) continue;
+        const float inverse = 1.0f / det;
+        const glm::vec3 s = origin - a;
+        const float u = glm::dot(s, p) * inverse;
+        if (u < 0.0f || u > 1.0f) continue;
+        const glm::vec3 q = glm::cross(s, ab);
+        const float v = glm::dot(direction, q) * inverse;
+        if (v < 0.0f || u + v > 1.0f) continue;
+        const float t = glm::dot(ac, q) * inverse;
+        if (t >= 0.0f && (!nearest || t < *nearest)) nearest = t;
+    }
+    return nearest;
 }
 
 std::optional<formats::ShapeWheel> RenderModel::wheel(const std::size_t node) const noexcept {
@@ -1368,6 +1500,8 @@ struct ModelRenderer::Impl {
     // Whether depth passes are wanted this frame (set_depth_passes), and the
     // workers for the frame's per-instance data (set_task_pool).
     bool depth_passes = true;
+    bool pick_wanted = false; // set_pick
+    bool cover_wanted = false; // set_cover
     TaskPool* pool = nullptr;
 
     // Depth-only passes: a view-projection per slot (dynamic offset).
@@ -1386,10 +1520,11 @@ struct ModelRenderer::Impl {
     WGPUBindGroup depth_binding = nullptr;
     // Shadow opaque, shadow cut-out; camera opaque, cut-out (culled), then
     // two-sided; then the camera's four again for instances seen through a
-    // portal (set_portal).
-    std::array<WGPURenderPipeline, 10> depth_pipelines{};
-    [[nodiscard]] WGPURenderPipeline depth_pipeline(const bool shadow, const bool cutout, const bool portal = false) const {
+    // portal (set_portal); then the editor's pick's four (DepthPassKind::pick).
+    std::array<WGPURenderPipeline, 14> depth_pipelines{};
+    [[nodiscard]] WGPURenderPipeline depth_pipeline(const bool shadow, const bool cutout, const bool portal = false, const bool pick = false) const {
         if (shadow) return depth_pipelines[cutout ? 1 : 0];
+        if (pick) return depth_pipelines[10 + (cutout ? 1 : 0) + (face_culling ? 0 : 2)];
         return depth_pipelines[2 + (cutout ? 1 : 0) + (face_culling ? 0 : 2) + (portal ? 4 : 0)];
     }
 
@@ -1464,7 +1599,7 @@ struct ModelRenderer::Impl {
     // Whether a queued instance leaves this draw out (a hidden node's own primitive).
     [[nodiscard]] bool hides(const QueuedModel& queued, const RenderModel::Impl::Draw& draw) const {
         for (std::uint32_t k = 0; k < queued.hidden_count; ++k) {
-            if (frame_hidden[queued.hidden + k] == draw.range.matrix_index) return true;
+            if (frame_hidden[queued.hidden + k] == draw.range.node) return true;
         }
         return false;
     }
@@ -1476,7 +1611,7 @@ struct ModelRenderer::Impl {
             .local_normal = glm::transpose(glm::inverse(draw.world)),
             .light_material = light_material,
             .named_shader = static_cast<std::int32_t>(draw.material.shader_uniform),
-            .matrix_index = draw.range.matrix_index,
+            .matrix_index = draw.range.node,
             .lod_bias = draw.material.lod_bias,
             .surface = {surface.roughness, surface.metallic, surface.reflectance, surface.specular},
             .base_color = {draw.base_color.x, draw.base_color.y, draw.base_color.z, draw.base_color.w},
@@ -1486,6 +1621,7 @@ struct ModelRenderer::Impl {
             // w: a cut-out's alpha a texel passes over (the drawing's and the
             // depth passes': RTS's 0.3, a blended one's 0.9, a material's).
             .extent = {draw.extent, draw.snow_view ? 1.0f : 0.0f, draw.label ? 1.0f : 0.0f, draw.alpha_cutoff},
+            .cut_out = {draw.lit_as_solid ? 1.0f : 0.0f, draw.kept_inside, 0.0f, 0.0f},
         };
     }
 
@@ -1505,7 +1641,7 @@ struct ModelRenderer::Impl {
         }
         bool unlit = false;
         for (std::uint32_t k = 0; k < queued.unlit_count && !unlit; ++k) {
-            unlit = frame_unlit[queued.unlit + k] == draw.range.matrix_index;
+            unlit = frame_unlit[queued.unlit + k] == draw.range.node;
         }
         if (!texture && !unlit) return draw.binding;
         const auto& model = *queued.model;
@@ -1540,7 +1676,7 @@ struct ModelRenderer::Impl {
         const auto& model = *queued.model;
         if (!model.unlit_range.page) return draw.slot;
         for (std::uint32_t k = 0; k < queued.unlit_count; ++k) {
-            if (frame_unlit[queued.unlit + k] == draw.range.matrix_index)
+            if (frame_unlit[queued.unlit + k] == draw.range.node)
                 return model.unlit_range.base + (draw.slot - model.material_range.base);
         }
         return draw.slot;
@@ -1582,7 +1718,15 @@ struct ModelRenderer::Impl {
         entries[2].offset = 0;
         entries[2].size = page->slots * material_stride;
         const WGPUBindGroupDescriptor descriptor{.layout = material_layout, .entryCount = entries.size(), .entries = entries.data()};
-        return wgpuDeviceCreateBindGroup(device, &descriptor);
+        // An invalid one (a resource in it not made: the video memory short)
+        // is not kept: a frame with it could not be submitted.
+        const GpuErrorCheck check;
+        WGPUBindGroup group = wgpuDeviceCreateBindGroup(device, &descriptor);
+        if (group && check.failed()) {
+            wgpuBindGroupRelease(group);
+            group = nullptr;
+        }
+        return group;
         });
         if (!shared) return nullptr;
         model.bindings.emplace(key, shared);
@@ -1654,6 +1798,10 @@ struct ModelRenderer::Impl {
     enum class MapUse : std::uint8_t { colour, normal, height };
     [[nodiscard]] std::shared_ptr<const GpuTexture> upload(const core::VirtualPath& path, const formats::AceRgbaImage& image,
                                                            MapUse use = MapUse::colour) const;
+    // One try at most `limit` texels a side (0: as given); `short_of_memory`
+    // set when the video memory did not take it.
+    [[nodiscard]] std::shared_ptr<const GpuTexture> upload_at(const core::VirtualPath& path, const formats::AceRgbaImage& image,
+                                                              MapUse use, std::uint32_t limit, bool& short_of_memory) const;
     // Texture of one shape image: the cached generation, or a fresh upload.
     [[nodiscard]] TextureAvailability texture_for(const StreamedTextureAsset& asset,
                                                   std::shared_ptr<const GpuTexture>& texture);
@@ -1662,8 +1810,7 @@ struct ModelRenderer::Impl {
     [[nodiscard]] std::shared_ptr<const GpuTexture> material_texture(const MaterialMapAsset& map);
     // Texture a primitive samples, or nullopt when RTS-equivalent drawing skips it.
     [[nodiscard]] std::optional<WGPUTextureView> primitive_texture(const RenderModel::Impl& gpu,
-                                                                   const formats::ShapeModel& model,
-                                                                   const formats::ShapePrimitiveState& state) const;
+                                                                   const assets::Material& state) const;
 };
 
 void ModelRenderer::Impl::ensure_capacity(const std::uint64_t instances,
@@ -1759,10 +1906,39 @@ namespace {
 
 std::shared_ptr<const GpuTexture> ModelRenderer::Impl::upload(const core::VirtualPath& path, const formats::AceRgbaImage& given,
                                                               const MapUse use) const {
-    // The Graphics panel's limit on the textures' size.
-    const auto smaller = limited(given, texture_size_limit());
+    // The Graphics panel's limit on the textures' size; the video memory
+    // short (an integrated card's share of the memory): half the size, twice
+    // at most and not under 256, else none (drawn without it, not a crash).
+    std::uint32_t limit = texture_size_limit();
+    for (int attempt = 0;; ++attempt) {
+        bool short_of_memory = false;
+        auto texture = upload_at(path, given, use, limit, short_of_memory);
+        if (texture || !short_of_memory) return texture;
+        const auto side = limit == 0 ? (std::max)(given.width, given.height) : (std::min)(limit, (std::max)(given.width, given.height));
+        static std::atomic<int> told{0};
+        if (attempt == 2 || side <= 256) {
+            if (told++ < 20)
+                std::cout << ui::trf("texture '%s': not enough video memory, left out", path.str().c_str()) << '\n';
+            return nullptr;
+        }
+        limit = side / 2;
+        if (told++ < 20)
+            std::cout << ui::trf("texture '%s': not enough video memory, trying %u texels a side", path.str().c_str(),
+                                 static_cast<unsigned>(limit))
+                      << '\n';
+    }
+}
+
+std::shared_ptr<const GpuTexture> ModelRenderer::Impl::upload_at(const core::VirtualPath& path, const formats::AceRgbaImage& given,
+                                                                 const MapUse use, const std::uint32_t limit, bool& short_of_memory) const {
+    const auto smaller = limited(given, limit);
     const formats::AceRgbaImage& image = smaller ? *smaller : given;
     auto texture = std::make_shared<GpuTexture>();
+    // Out of video memory: no larger fallback (RGBA8 is 4 to 8 times BC's).
+    const auto short_now = [&](const WgpuTextureUploadResult& result) {
+        if (result.out_of_memory) short_of_memory = true;
+        return short_of_memory;
+    };
     // An openRTS ACE of blocks (DXT3, DXT5, BC4, BC5, BC7: formats/ace_file.hpp):
     // its levels as they are.
     if (!image.blocks.empty() && bc_textures) {
@@ -1777,7 +1953,7 @@ std::shared_ptr<const GpuTexture> ModelRenderer::Impl::upload(const core::Virtua
                                                      formats::block_bytes(format));
         if (texture->texture.ok()) {
             for (const auto& level : image.blocks) texture->bytes += level.size();
-        } else {
+        } else if (!short_now(texture->texture)) {
             std::cout << ui::trf("texture '%s': %s: %s; decoded", path.str().c_str(), std::string(formats::block_format_name(format)).c_str(),
                                  texture->texture.error.c_str())
                       << '\n';
@@ -1786,7 +1962,7 @@ std::shared_ptr<const GpuTexture> ModelRenderer::Impl::upload(const core::Virtua
     // A train's DXT1 without its blocks' squares, kept in BC7 (renderer/bc7.hpp;
     // the Graphics panel's choice, openRTS's own).
     const auto path_key = path.key();
-    if (!texture->texture.ok() && !image.bc1.empty() && bc_textures && smooth_train_textures()
+    if (!texture->texture.ok() && !short_of_memory && !image.bc1.empty() && bc_textures && smooth_train_textures()
         && path_key.rfind("trains/trainset/", 0) == 0) {
         const auto started = std::chrono::steady_clock::now();
         if (const auto levels = smoothed_bc7_levels(image.width, image.height, image.pixels, image.bc1.front())) {
@@ -1797,17 +1973,17 @@ std::shared_ptr<const GpuTexture> ModelRenderer::Impl::upload(const core::Virtua
             texture->texture = upload_bc7_texture(device, image.width, image.height, *levels, std::string(path.filename()));
             if (texture->texture.ok()) {
                 for (const auto& level : *levels) texture->bytes += level.size();
-            } else {
+            } else if (!short_now(texture->texture)) {
                 std::cout << ui::trf("texture '%s': as BC7: %s; as BC1", path.str().c_str(), texture->texture.error.c_str()) << '\n';
             }
         }
     }
     // A DXT1 ACE as its blocks (8x less than RGBA8, RTS's own way), else RGBA8.
-    if (!texture->texture.ok() && !image.bc1.empty() && bc_textures) {
+    if (!texture->texture.ok() && !short_of_memory && !image.bc1.empty() && bc_textures) {
         texture->texture = upload_bc1_texture(device, image.width, image.height, image.bc1, std::string(path.filename()));
         if (texture->texture.ok()) {
             for (const auto& level : image.bc1) texture->bytes += level.size();
-        } else {
+        } else if (!short_now(texture->texture)) {
             std::cout << ui::trf("texture '%s': as BC1: %s; as RGBA8", path.str().c_str(), texture->texture.error.c_str()) << '\n';
         }
     }
@@ -1816,7 +1992,8 @@ std::shared_ptr<const GpuTexture> ModelRenderer::Impl::upload(const core::Virtua
     // quarter (BC4 an eighth) of RGBA8's memory (renderer/bc7.hpp; the
     // Graphics panel's choice, openRTS's own).
     const auto compression = texture_compression();
-    if (!texture->texture.ok() && image.bc1.empty() && image.blocks.empty() && bc_textures && compression != TextureCompression::off
+    if (!texture->texture.ok() && !short_of_memory && image.bc1.empty() && image.blocks.empty() && bc_textures
+        && compression != TextureCompression::off
         && image.width >= 8 && image.height >= 8 && image.width % 4 == 0 && image.height % 4 == 0) {
         const auto format = use == MapUse::normal ? BlockFormat::bc5 : use == MapUse::height ? BlockFormat::bc4 : BlockFormat::bc7;
         const auto started = std::chrono::steady_clock::now();
@@ -1836,11 +2013,12 @@ std::shared_ptr<const GpuTexture> ModelRenderer::Impl::upload(const core::Virtua
                                                          formats::block_bytes(format));
             if (texture->texture.ok()) {
                 for (const auto& level : *levels) texture->bytes += level.size();
-            } else {
+            } else if (!short_now(texture->texture)) {
                 std::cout << ui::trf("texture '%s': compressed: %s; as RGBA8", path.str().c_str(), texture->texture.error.c_str()) << '\n';
             }
         }
     }
+    if (short_of_memory) return nullptr;
     if (!texture->texture.ok()) {
         texture->texture = upload_rgba8_texture(device,
                                                 {.width = image.width, .height = image.height, .pixels = &image.pixels,
@@ -1851,6 +2029,7 @@ std::shared_ptr<const GpuTexture> ModelRenderer::Impl::upload(const core::Virtua
         texture->rgba8 = true;
     }
     if (!texture->texture.ok()) {
+        if (short_now(texture->texture)) return nullptr;
         std::cout << ui::trf("texture '%s': upload failed (%s)", path.str().c_str(), texture->texture.error.c_str()) << '\n';
         return nullptr;
     }
@@ -1888,12 +2067,12 @@ TextureAvailability ModelRenderer::Impl::texture_for(const StreamedTextureAsset&
 }
 
 std::optional<WGPUTextureView> ModelRenderer::Impl::primitive_texture(const RenderModel::Impl& gpu,
-                                                                      const formats::ShapeModel& model,
-                                                                      const formats::ShapePrimitiveState& state) const {
+                                                                      const assets::Material& state) const {
     // A primitive without textures samples texture name 0, which reads black.
-    if (state.texture_count == 0 || state.texture_index >= model.textures.size()) return black_view;
+    const auto* drawn = state.drawn_texture();
+    if (!drawn) return black_view;
 
-    const auto image = model.textures[state.texture_index].image_index;
+    const auto image = drawn->image;
     if (image >= gpu.availability.size()) return black_view;
     switch (gpu.availability[image]) {
     case TextureAvailability::uploaded:
@@ -1938,7 +2117,7 @@ std::shared_ptr<const GpuTexture> ModelRenderer::Impl::material_texture(const Ma
 // it lies on a surface; a window has nothing behind it but its frame at its
 // edges.
 template <typename Draw>
-void mark_labels(const formats::ShapeModel& model, std::vector<Draw>& draws) {
+void mark_labels(const assets::Model& model, std::vector<Draw>& draws) {
     struct Triangle {
         glm::vec3 a, b, c, low, high;
     };
@@ -2035,15 +2214,16 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
     gpu.level_distances = model.level_distances;
 
     BoundsAccumulator bounds;
+    PickMeshBuilder pick;
     std::vector<WGPUTextureView> views; // per kept draw
     for (const auto& range : model.draws) {
-        if (range.primitive_state_index >= model.primitive_states.size()) continue;
-        const auto& state = model.primitive_states[range.primitive_state_index];
+        if (range.material >= model.materials.size()) continue;
+        const auto& state = model.materials[range.material];
 
         RenderModel::Impl::Draw draw{
             .range = range,
-            .material = rts::classify_primitive(model, state),
-            .world = world_matrix(model, range.matrix_index),
+            .material = rts::classify_primitive(state),
+            .world = world_matrix(model, range.node),
         };
 
         glm::vec3 local_sum{};
@@ -2078,18 +2258,17 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
             draw.extent = size.y; // the middle one
         }
 
-        auto view = primitive_texture(gpu, model, state);
+        auto view = primitive_texture(gpu, state);
         if (!view) continue;
-        if (state.texture_count > 0 && state.texture_index < model.textures.size())
-            draw.image = model.textures[state.texture_index].image_index;
+        if (const auto* drawn = state.drawn_texture()) draw.image = drawn->image;
         // Its cut-off and how it casts the ray shadows (formats::shadow_caster):
         // RTS's, or openRTS's material's.
         const auto fixed = rts::apply_material(draw.material);
         const bool blend_shader =
             draw.material.shader == rts::NamedShader::blend_a_tex || draw.material.shader == rts::NamedShader::blend_a_tex_diff;
         const formats::Material* own_material =
-            range.primitive_state_index < asset.materials.size() && !asset.materials[range.primitive_state_index].layers.empty()
-            ? &asset.materials[range.primitive_state_index].material
+            range.material < asset.materials.size() && !asset.materials[range.material].layers.empty()
+            ? &asset.materials[range.material].material
             : nullptr;
         // A blended one (BlendATexDiff) without its alpha test: the depth
         // passes cut it out at a nearly opaque alpha (depth.wgsl).
@@ -2128,6 +2307,9 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
                 return at < image.pixels.size() && formats::alpha_passes(image.pixels[at], draw.ray_cutoff);
             };
             const auto last = (std::min)(range.first_index + range.index_count, static_cast<std::uint32_t>(model.indices.size()));
+            // A cut-out's corners' UVs, for how much of it its texture keeps.
+            const bool cut_out = draw.alpha_cutoff > 0.0f;
+            std::vector<float> cut_uvs;
             for (auto t = range.first_index; t + 2 < last; t += 3) {
                 glm::vec2 corner[3];
                 bool ok = true;
@@ -2140,6 +2322,12 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
                     corner[k] = {model.vertices[vertex].uv[0], model.vertices[vertex].uv[1]};
                 }
                 if (!ok) continue;
+                if (cut_out) {
+                    for (const auto& c : corner) {
+                        cut_uvs.push_back(c.x);
+                        cut_uvs.push_back(c.y);
+                    }
+                }
                 const glm::vec2 middle = (corner[0] + corner[1] + corner[2]) / 3.0f;
                 ++triangles;
                 if (opaque_at(middle.x, middle.y)) ++opaque;
@@ -2154,6 +2342,10 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
             }
             if (triangles > 0) draw.opaque_share = static_cast<float>(opaque) / static_cast<float>(triangles);
             draw.opaque_all_over = triangles > 0 && all_opaque;
+            if (cut_out) {
+                draw.kept_inside = formats::kept_inside(cut_uvs, image.width, image.height, image.pixels, draw.ray_cutoff);
+                draw.lit_as_solid = draw.kept_inside >= formats::cut_out_lit_as_solid;
+            }
 #ifdef OPENRTS_HAS_RAY_QUERY
             // A cut-out (not all opaque): the rays read its alpha.
             if (draw.ray_kind == formats::ShadowCaster::Kind::mask && draw.opaque_all_over) draw.ray_kind = formats::ShadowCaster::Kind::solid;
@@ -2175,10 +2367,10 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
                             if (a > 0 && a < 230) ++partial;
                         }
                         const double n = static_cast<double>(image.pixels.size() / 4);
-                        std::printf("ray cut-out %s kind %d shader %d alpha_test %d blend %d cutoff %d share %.2f texels >0.3 %.2f >=0.9 %.2f some %.2f partial %.2f\n",
+                        std::printf("ray cut-out %s kind %d shader %d alpha_test %d blend %d cutoff %d share %.2f texels >0.3 %.2f >=0.9 %.2f some %.2f partial %.2f kept inside %.2f lit as solid %d\n",
                                     asset.textures[draw.image].source_path->key().c_str(), static_cast<int>(draw.ray_kind), static_cast<int>(draw.material.shader),
                                     fixed.alpha_test ? 1 : 0, fixed.blend ? 1 : 0, draw.ray_cutoff, draw.opaque_share, over03 / n, over09 / n,
-                                    some / n, partial / n);
+                                    some / n, partial / n, draw.kept_inside, draw.lit_as_solid ? 1 : 0);
                     }
                     // Every corner's UV, in the index order (3 a triangle).
                     for (auto t = range.first_index; t < last; ++t) {
@@ -2191,8 +2383,8 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
             }
 #endif
         }
-        if (range.primitive_state_index < asset.materials.size() && !asset.materials[range.primitive_state_index].layers.empty()) {
-            const auto& m = asset.materials[range.primitive_state_index];
+        if (range.material < asset.materials.size() && !asset.materials[range.material].layers.empty()) {
+            const auto& m = asset.materials[range.material];
             const auto& f = m.material;
             draw.has_material = true;
             draw.surface = {.roughness = f.roughness, .metallic = f.metallic, .reflectance = f.reflectance, .specular = f.specular};
@@ -2213,6 +2405,52 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
             draw.snow_view = map_view(m.snow);
             if (const auto base = map_view(m.base_color)) view = base;
         }
+#ifdef OPENRTS_HAS_RAY_QUERY
+        // The surface a ray meets (effects/ray_hit): its triangles' normals
+        // (the mesh's own space; the level BLAS's turned by its rest pose in
+        // build_ray_scene), and the drawn texture's mean in linear light (the
+        // material's base colour map where it has one; a cut-out's holes
+        // left out) times its base colour, as the main pass takes them
+        // (model/experimental.wgsl: to_linear(texel) * base_color); its glow
+        // the material's emission (times its map's mean).
+        if (ray_queries()) {
+            const auto last = (std::min)(range.first_index + range.index_count, static_cast<std::uint32_t>(model.indices.size()));
+            draw.ray_normals.reserve(last > range.first_index ? (last - range.first_index) / 3 : 0);
+            for (auto t = range.first_index; t + 2 < last; t += 3) {
+                glm::vec3 corner[3]{};
+                for (std::uint32_t k = 0; k < 3; ++k) {
+                    const auto vertex = model.indices[t + k];
+                    if (vertex < model.vertices.size()) corner[k] = to_vec3(model.vertices[vertex].position);
+                }
+                draw.ray_normals.push_back(detail::pack_hit_normal(glm::cross(corner[1] - corner[0], corner[2] - corner[0])));
+            }
+            const PrimitiveMaterialAsset* own =
+                range.material < asset.materials.size() && !asset.materials[range.material].layers.empty() ? &asset.materials[range.material] : nullptr;
+            const auto map_image = [&](const std::int32_t index) -> const MaterialMapAsset* {
+                if (index < 0 || static_cast<std::size_t>(index) >= asset.material_maps.size()) return nullptr;
+                const auto& map = asset.material_maps[static_cast<std::size_t>(index)];
+                return map.image && map.image->image && map.image->image->width > 0 ? &map : nullptr;
+            };
+            auto& rays = detail::RayScene::get();
+            const std::uint8_t cutoff = draw.alpha_cutoff > 0.0f ? draw.ray_cutoff : std::uint8_t{0};
+            const auto mean_of = [&](const std::string& key, const formats::AceRgbaImage& image, const std::uint8_t cut) {
+                return rays.texture_mean(key, cut, image.width, image.height, image.pixels.data());
+            };
+            if (const auto* base = own ? map_image(own->base_color) : nullptr) {
+                draw.hit_colour = mean_of(base->key, *base->image->image, cutoff);
+                draw.hit_known = true;
+            } else if (draw.image < asset.textures.size() && asset.textures[draw.image].image && asset.textures[draw.image].image->width > 0
+                       && asset.textures[draw.image].source_path) {
+                draw.hit_colour = mean_of(asset.textures[draw.image].source_path->key(), *asset.textures[draw.image].image, cutoff);
+                draw.hit_known = true;
+            }
+            draw.hit_colour *= glm::vec3{draw.base_color};
+            draw.hit_glow = glm::vec3{draw.emissive};
+            if (draw.emissive.w > 0.5f) {
+                if (const auto* glow = own ? map_image(own->emissive) : nullptr) draw.hit_glow *= mean_of(glow->key, *glow->image->image, 0);
+            }
+        }
+#endif
         // The axes whose UVs stay within the image (keep_inside).
         if (point_count > 0) {
             constexpr float slack = 1e-3f;
@@ -2220,10 +2458,17 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
             const bool v_inside = v_low >= -slack && v_high <= 1.0f + slack;
             draw.height.w = (u_inside ? 1.0f : 0.0f) + (v_inside ? 2.0f : 0.0f);
         }
+        if (range.level == 0) pick.add(model, range, draw.world);
         gpu.draws.push_back(draw);
         views.push_back(*view);
     }
     gpu.bounds = bounds.sphere();
+    gpu.pick_points = std::move(pick.points);
+    gpu.pick_triangles = std::move(pick.triangles);
+    gpu.pick_points.shrink_to_fit();
+    gpu.pick_triangles.shrink_to_fit();
+    gpu.pick_bytes = gpu.pick_points.size() * sizeof(glm::vec3) + gpu.pick_triangles.size() * sizeof(std::uint32_t);
+    live_pick_bytes += gpu.pick_bytes;
     if (gpu.draws.empty()) return;
     mark_labels(model, gpu.draws);
 
@@ -2375,6 +2620,10 @@ ModelRenderer::ModelRenderer(const WGPUDevice device, const WGPUTextureFormat ta
         p[7] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, true, true);
         p[8] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, false, false, true);
         p[9] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, false, true);
+        p[10] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, false, true, false, true);
+        p[11] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, true, false, true);
+        p[12] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, false, false, false, true);
+        p[13] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, false, false, true);
         wgpuShaderModuleRelease(shader);
         wgpuPipelineLayoutRelease(depth_pipeline_layout);
     }
@@ -2432,23 +2681,22 @@ RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
 
     auto gpu = std::make_shared<RenderModel::Impl>();
     gpu->source = asset.source_path;
-    gpu->alternative_texture = asset.alternative_texture;
+    gpu->alternative_texture = model.description.alternative_texture;
     gpu->texture_folders = asset.texture_folders;
     gpu->texture_key = asset.texture_key;
-    gpu->lights = asset.lights;
-    gpu->pickup = asset.pickup;
+    gpu->lights = model.description.lights;
+    gpu->pickup = model.description.pickup;
     gpu->dependencies = asset.dependency_keys();
     gpu->material_messages = asset.material_messages;
-    gpu->primitives.reserve(model.primitive_states.size());
-    for (std::size_t i = 0; i < model.primitive_states.size(); ++i) {
-        const auto& state = model.primitive_states[i];
-        ModelPrimitive p{.index = static_cast<std::uint32_t>(i), .image = formats::primitive_image(model, static_cast<std::uint32_t>(i))};
-        if (state.shader_index < model.shader_names.size()) p.shader = model.shader_names[state.shader_index];
-        if (state.vertex_state_index >= 0 && static_cast<std::size_t>(state.vertex_state_index) < model.vertex_states.size()) {
-            const auto& vertex_state = model.vertex_states[static_cast<std::size_t>(state.vertex_state_index)];
-            p.light_material = vertex_state.light_material_index;
-            if (vertex_state.matrix_index >= 0 && static_cast<std::size_t>(vertex_state.matrix_index) < model.matrices.size())
-                p.matrix = model.matrices[static_cast<std::size_t>(vertex_state.matrix_index)].name;
+    gpu->primitives.reserve(model.materials.size());
+    for (std::size_t i = 0; i < model.materials.size(); ++i) {
+        const auto& state = model.materials[i];
+        ModelPrimitive p{.index = static_cast<std::uint32_t>(i), .image = assets::material_image(model, static_cast<std::uint32_t>(i))};
+        p.shader = state.shader;
+        if (state.vertex_state) {
+            p.light_material = state.light_material;
+            if (state.node >= 0 && static_cast<std::size_t>(state.node) < model.nodes.size())
+                p.matrix = model.nodes[static_cast<std::size_t>(state.node)].name;
         }
         p.shape_light_material = i < asset.original_light.size() ? asset.original_light[i] : p.light_material;
         // openRTS's material (PBR stage 4) and where its fields came from.
@@ -2460,37 +2708,38 @@ RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
             p.material = rts_material(p.light_material);
         }
         for (const auto& draw : model.draws)
-            if (draw.primitive_state_index == i) ++p.draws;
+            if (draw.material == i) ++p.draws;
         gpu->primitives.push_back(std::move(p));
     }
     {
         // Kept for every model: animations, and posing named nodes (bogies,
         // wheels) of rolling stock.
-        auto rig = std::make_shared<formats::ShapeModel>();
-        rig->matrices = model.matrices;
-        rig->hierarchy = model.hierarchy;
+        auto rig = std::make_shared<assets::Model>();
+        rig->nodes = model.nodes;
+        rig->parents = model.parents;
         rig->animations = model.animations;
+        rig->wheels = model.wheels;
         // The pantographs' own geometry (the nearest level's primitives on a
         // PANTOGRAPH* node or under one): where each one's head is when up,
         // for its arcs (the viewer's fit_shapes).
         {
             const auto pantograph = [&](std::int32_t node) {
-                for (std::size_t guard = 0; node >= 0 && static_cast<std::size_t>(node) < model.matrices.size() && guard <= model.matrices.size();
+                for (std::size_t guard = 0; node >= 0 && static_cast<std::size_t>(node) < model.nodes.size() && guard <= model.nodes.size();
                      ++guard) {
-                    const auto& name = model.matrices[static_cast<std::size_t>(node)].name;
+                    const auto& name = model.nodes[static_cast<std::size_t>(node)].name;
                     if (name.size() >= 10) {
                         std::string head = name.substr(0, 10);
                         for (auto& c : head) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
                         if (head == "PANTOGRAPH") return true;
                     }
-                    node = static_cast<std::size_t>(node) < model.hierarchy.size() ? model.hierarchy[static_cast<std::size_t>(node)] : -1;
+                    node = static_cast<std::size_t>(node) < model.parents.size() ? model.parents[static_cast<std::size_t>(node)] : -1;
                 }
                 return false;
             };
             std::unordered_map<std::uint32_t, std::uint32_t> kept;
             for (const auto& draw : model.draws) {
-                if (draw.level != 0 || draw.matrix_index < 0 || !pantograph(draw.matrix_index)) continue;
-                formats::ShapeDrawRange range = draw;
+                if (draw.level != 0 || draw.node < 0 || !pantograph(draw.node)) continue;
+                assets::Draw range = draw;
                 range.first_index = static_cast<std::uint32_t>(rig->indices.size());
                 range.index_count = 0;
                 for (std::uint32_t k = 0; k < draw.index_count && draw.first_index + k < model.indices.size(); ++k) {
@@ -2506,7 +2755,7 @@ RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
         }
         gpu->rig = std::move(rig);
         // The WHEELS* nodes' drawn wheels (RenderModel::wheel).
-        gpu->wheels = formats::shape_wheels(model);
+        gpu->wheels = model.wheels;
     }
 
     std::vector<GpuVertex> vertices;
@@ -2523,7 +2772,7 @@ RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
     auto geometry = std::make_shared<GpuGeometry>();
     // In a shared page (ModelPools); a normal-mapped model keeps its own,
     // its tangents beside its vertices.
-    const bool tangents = asset.tangents.size() == model.vertices.size();
+    const bool tangents = model.tangents.size() == model.vertices.size();
     if (!tangents) {
         if (const auto range = impl_->pools->place_geometry(vertices.data(), vertices.size(), sizeof(GpuVertex), model.indices.data(),
                                                             model.indices.size())) {
@@ -2543,9 +2792,9 @@ RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
     geometry->bytes = vertices.size() * sizeof(GpuVertex) + model.indices.size() * sizeof(std::uint32_t);
     geometry->vertex_count = vertices.size();
     if (tangents) {
-        geometry->tangents = create_buffer(impl_->device, WGPUBufferUsage_Vertex, asset.tangents.size() * sizeof(asset.tangents[0]),
-                                           asset.tangents.data());
-        if (geometry->tangents) geometry->bytes += asset.tangents.size() * sizeof(asset.tangents[0]);
+        geometry->tangents = create_buffer(impl_->device, WGPUBufferUsage_Vertex, model.tangents.size() * sizeof(model.tangents[0]),
+                                           model.tangents.data());
+        if (geometry->tangents) geometry->bytes += model.tangents.size() * sizeof(model.tangents[0]);
     }
     geometry->train = asset.source_path.key().rfind("trains/", 0) == 0;
     live_geometry_bytes += geometry->bytes;
@@ -2560,7 +2809,7 @@ RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
     const auto has = [](const std::vector<std::string>& list, const char* item) {
         return std::find(list.begin(), list.end(), item) != list.end();
     };
-    gpu->night_unlit = (asset.alternative_texture & 0x100u) != 0 && has(asset.texture_folders, "NIGHT");
+    gpu->night_unlit = (model.description.alternative_texture & 0x100u) != 0 && has(asset.texture_folders, "NIGHT");
 
     impl_->create_draws(*gpu, asset);
     if (gpu->draws.empty()) return result;
@@ -2701,7 +2950,7 @@ std::string ModelRenderer::draw_report(const std::size_t top) const {
         for (const auto& draw : model->draws) {
             if (draw.range.level != 0) continue;
             ++all_parts;
-            states.insert(draw.range.primitive_state_index);
+            states.insert(draw.range.material);
         }
         all_states += states.size();
     }
@@ -2714,7 +2963,7 @@ std::string ModelRenderer::draw_report(const std::size_t top) const {
             for (const auto& draw : row.model->draws) {
                 if (draw.range.level != 0) continue;
                 ++parts;
-                states.insert(draw.range.primitive_state_index);
+                states.insert(draw.range.material);
             }
         }
         out << "  " << row.calls << " calls, " << row.instances << " instances, " << row.singles << " single, " << row.translucent
@@ -2746,6 +2995,7 @@ ModelRendererStats ModelRenderer::stats() const {
         .rgba8_texture_bytes = rgba8_bytes,
         .geometry_bytes = live_geometry_bytes.load(),
         .train_geometry_bytes = live_train_geometry_bytes.load(),
+        .pick_mesh_bytes = live_pick_bytes.load(),
         .retired_pending = impl_->retired.pending(),
         .completed_frame = impl_->retired.completed_frame(),
         .instances = impl_->last_instances,
@@ -2867,11 +3117,11 @@ void ModelRenderer::submit(RenderModel& model, const ModelTransform& transform, 
         return;
     }
     // World matrices of every node at this frame, through the hierarchy.
-    const auto animated = formats::animate_matrices(*rig, 0, frame);
+    const auto animated = assets::animate_nodes(*rig, 0, frame);
     std::vector<glm::mat4> local(animated.size());
     for (std::size_t index = 0; index < animated.size(); ++index) local[index] = shape_matrix(animated[index]);
     const auto first = static_cast<std::ptrdiff_t>(impl_->frame_locals.size());
-    append_locals(impl_->frame_locals, local, rig->hierarchy);
+    append_locals(impl_->frame_locals, local, rig->parents);
     submit(model, transform);
     impl_->queue.back().matrices = first;
     impl_->queue.back().matrix_count = local.size();
@@ -2899,7 +3149,7 @@ std::shared_ptr<const GpuTexture> ModelRenderer::texture(const core::Vfs& vfs, c
             if (auto texture = it->second.lock()) return texture;
         }
     }
-    const auto decoded = formats::decode_ace_rgba(vfs, path);
+    const auto decoded = assets::load_texture_image(vfs, path);
     if (!decoded.ok()) return nullptr;
     auto texture = impl_->upload(path, *decoded.image);
     const std::lock_guard lock(impl_->shared_mutex);
@@ -2936,20 +3186,20 @@ void ModelRenderer::submit_posed(RenderModel& model, const ModelTransform& trans
         submit(model, transform);
         return;
     }
-    const auto count = rig->matrices.size();
+    const auto count = rig->nodes.size();
     std::vector<glm::mat4> local(count);
-    for (std::size_t index = 0; index < count; ++index) local[index] = shape_matrix(rig->matrices[index]);
+    for (std::size_t index = 0; index < count; ++index) local[index] = shape_matrix(rig->nodes[index]);
     for (const auto& adjustment : adjustments) {
         if (adjustment.matrix < 0 || static_cast<std::size_t>(adjustment.matrix) >= count) continue;
         const auto m = static_cast<std::size_t>(adjustment.matrix);
         // A node posed at its own animation frame (pantographs, cab switches).
         if (adjustment.frame >= 0.0f && !rig->animations.empty()) {
-            local[m] = shape_matrix(formats::animate_matrix(*rig, 0, m, adjustment.frame));
+            local[m] = shape_matrix(assets::animate_node(*rig, 0, m, adjustment.frame));
         }
         local[m] *= adjustment.local;
     }
     const auto first = static_cast<std::ptrdiff_t>(impl_->frame_locals.size());
-    append_locals(impl_->frame_locals, local, rig->hierarchy);
+    append_locals(impl_->frame_locals, local, rig->parents);
     submit(model, transform);
     impl_->queue.back().matrices = first;
     impl_->queue.back().matrix_count = local.size();
@@ -3002,7 +3252,8 @@ void ModelRenderer::prepare() {
     // the queue and takes each draw's own binding (binding_for may make new
     // ones, on this thread only), so a texture override does not reach a
     // cut-out's shadow.
-    const bool build_depth_batches = impl_->shading == ShadingPath::experimental && impl_->depth_passes;
+    const bool build_depth_batches =
+        (impl_->shading == ShadingPath::experimental && impl_->depth_passes) || impl_->pick_wanted || impl_->cover_wanted;
     const auto build_depth = [this] {
         OPENRTS_ZONE("models: depth draws");
         auto& scratch = impl_->depth_scratch;
@@ -3090,23 +3341,37 @@ void ModelRenderer::prepare() {
         // (0x4B042C); nothing is sorted.
         for (const int object_pass_number : {rts::transfer_pass, rts::terrain_pass, rts::global_pass, rts::opaque_pass,
                                              rts::translucent_pass, rts::last_pass}) {
-            for (std::size_t instance = 0; instance < impl_->queue.size(); ++instance) {
-                const auto& queued = impl_->queue[instance];
-                if (queued.shadow_only || queued.last_pass != (object_pass_number == rts::last_pass)) continue;
-                const auto& model = *queued.model;
-                const auto object_pass = queued.transfer ? rts::transfer_pass : rts::object_pass(model.model_flags, queued.static_flags);
-                for (const auto index : model.draws_at(queued.level)) {
-                    const auto& draw = model.draws[index];
-                    if (impl_->hides(queued, draw)) continue;
-                    if (object_pass_number != rts::last_pass
-                        && !rts::draws_in_pass(object_pass_number, object_pass, model.model_flags, draw.material.flags,
-                                               queued.static_flags)) {
-                        continue;
+            // The cab (pass 3). RTS draws it in the shape's order, and its
+            // glass (BlendATexDiff, z_buf_mode 1) writes depth: what the shape
+            // has after it behind a window (the ЧМЭ3эко's walkway and hood)
+            // shows there only by RTS's alpha-to-coverage ("4x MSAA +Alpha":
+            // the glass's alpha of about 0.3 writes few samples). openRTS
+            // draws its opaque and alpha-tested primitives first, then the
+            // blended ones, each in the shape's order: what lies behind the
+            // glass is there without MSAA too (TAA, DLSS), the glass over it
+            // (testers 2026-12-07: the walkway seen through, or gone).
+            const bool cab = object_pass_number == rts::last_pass;
+            for (const bool blended_part : {false, true}) {
+                if (blended_part && !cab) break;
+                for (std::size_t instance = 0; instance < impl_->queue.size(); ++instance) {
+                    const auto& queued = impl_->queue[instance];
+                    if (queued.shadow_only || queued.last_pass != cab) continue;
+                    const auto& model = *queued.model;
+                    const auto object_pass = queued.transfer ? rts::transfer_pass : rts::object_pass(model.model_flags, queued.static_flags);
+                    for (const auto index : model.draws_at(queued.level)) {
+                        const auto& draw = model.draws[index];
+                        if (impl_->hides(queued, draw)) continue;
+                        if (!cab
+                            && !rts::draws_in_pass(object_pass_number, object_pass, model.model_flags, draw.material.flags,
+                                                   queued.static_flags)) {
+                            continue;
+                        }
+                        const auto state = rts::apply_material(draw.material);
+                        if (cab && state.blend != blended_part) continue;
+                        emit(instance, draw,
+                             {.blend = state.blend, .depth_write = draw.material.depth_write, .alpha_test = state.alpha_test},
+                             object_pass_number);
                     }
-                    const auto state = rts::apply_material(draw.material);
-                    emit(instance, draw,
-                         {.blend = state.blend, .depth_write = draw.material.depth_write, .alpha_test = state.alpha_test},
-                         object_pass_number);
                 }
             }
         }
@@ -3149,20 +3414,24 @@ void ModelRenderer::prepare() {
             // through the glass.
             emit(item.instance, *item.draw, {.blend = true, .depth_write = item.draw->material.depth_write, .alpha_test = false}, 2);
         }
-        // The cab last, in its shape's order (RTS pass 3).
-        for (std::size_t instance = 0; instance < impl_->queue.size(); ++instance) {
-            const auto& submitted = impl_->queue[instance];
-            if (!submitted.last_pass || submitted.shadow_only) continue;
-            for (const auto index : submitted.model->draws_at(submitted.level)) {
-                const auto& draw = submitted.model->draws[index];
-                if (impl_->hides(submitted, draw)) continue;
-                const auto& material = draw.material;
-                const bool blend_shader = material.shader == rts::NamedShader::blend_a_tex
-                    || material.shader == rts::NamedShader::blend_a_tex_diff;
-                emit(instance, draw,
-                     {.blend = blend_shader && !material.alpha_test_mode, .depth_write = material.depth_write,
-                      .alpha_test = blend_shader && material.alpha_test_mode},
-                     rts::last_pass);
+        // The cab last (RTS pass 3): its opaque and alpha-tested primitives,
+        // then the blended ones, each in the shape's order (as the RTS path
+        // above: what lies behind its glass is drawn before the glass).
+        for (const bool blended_part : {false, true}) {
+            for (std::size_t instance = 0; instance < impl_->queue.size(); ++instance) {
+                const auto& submitted = impl_->queue[instance];
+                if (!submitted.last_pass || submitted.shadow_only) continue;
+                for (const auto index : submitted.model->draws_at(submitted.level)) {
+                    const auto& draw = submitted.model->draws[index];
+                    if (impl_->hides(submitted, draw)) continue;
+                    const auto& material = draw.material;
+                    const bool blend_shader = material.shader == rts::NamedShader::blend_a_tex
+                        || material.shader == rts::NamedShader::blend_a_tex_diff;
+                    const bool blended = blend_shader && !material.alpha_test_mode;
+                    if (blended != blended_part) continue;
+                    emit(instance, draw, {.blend = blended, .depth_write = material.depth_write, .alpha_test = blend_shader && material.alpha_test_mode},
+                         rts::last_pass);
+                }
             }
         }
     }
@@ -3434,22 +3703,83 @@ void ModelRenderer::build_ray_scene() {
     const auto traced = [](const RenderModel::Impl& model, const std::size_t index, const GpuGeometry& geometry) {
         return in_rays(model, index) && geometry.vertex_count > 0;
     };
+    // The draws' materials as the rays read them (effects/ray_hit), one each
+    // in a row: its first, or none. Unlit as the main pass has it
+    // (model/experimental.wgsl: shaders 1, 3, 6, light materials -8 and -16,
+    // a night texture's model): no light given back, its texture's colour
+    // its own light. The per-instance unlit nodes (NodeAdjustment) not.
+    const auto materials_of = [&](RenderModel::Impl& model) -> std::uint32_t {
+        if (model.hit_material_first == -1) {
+            std::vector<std::uint32_t> words;
+            words.reserve(model.draws.size() * 4);
+            for (const auto& draw : model.draws) {
+                const auto shader = draw.material.shader_uniform;
+                const bool unlit = shader == rts::NamedShader::tex || shader == rts::NamedShader::blend_a_tex ||
+                                   shader == rts::NamedShader::add_a_tex || draw.material.light_material == -8 || model.night_unlit;
+                const glm::vec3 albedo = unlit ? glm::vec3{0.0f} : glm::min(draw.hit_colour, glm::vec3{0.95f});
+                const glm::vec3 emission = (unlit ? draw.hit_colour : glm::vec3{0.0f}) + draw.hit_glow;
+                auto packed = detail::pack_hit_material(albedo, emission);
+                packed[3] = draw.hit_known ? 1u : 0u;
+                words.insert(words.end(), packed.begin(), packed.end());
+            }
+            const auto first = scene.add_materials(impl_->device, words.data(), model.draws.size());
+            model.hit_material_first = first ? static_cast<std::int64_t>(*first) : -2;
+        }
+        return model.hit_material_first >= 0 ? static_cast<std::uint32_t>(model.hit_material_first) : detail::RayScene::none;
+    };
+    // A draw's triangles' normals in its BLAS's space: the level BLAS's (its
+    // rest pose: the normals turned by draw.world's inverse transpose) or
+    // its own BLAS's (the mesh's); their first, or none.
+    const auto normals_of = [&](RenderModel::Impl& model, const std::size_t index, const bool level) -> std::uint32_t {
+        auto& firsts = level ? model.hit_normals_level : model.hit_normals_own;
+        if (firsts.size() != model.draws.size()) firsts.assign(model.draws.size(), -1);
+        if (firsts[index] == -1) {
+            const auto& draw = model.draws[index];
+            std::optional<std::uint32_t> first;
+            if (!draw.ray_normals.empty()) {
+                if (level) {
+                    const glm::mat3 turn = glm::transpose(glm::inverse(glm::mat3{draw.world}));
+                    std::vector<std::uint32_t> turned(draw.ray_normals.size());
+                    for (std::size_t t = 0; t < turned.size(); ++t)
+                        turned[t] = detail::pack_hit_normal(turn * detail::unpack_hit_normal(draw.ray_normals[t]));
+                    first = scene.add_normals(impl_->device, turned.data(), turned.size());
+                } else {
+                    first = scene.add_normals(impl_->device, draw.ray_normals.data(), draw.ray_normals.size());
+                }
+            }
+            firsts[index] = first ? static_cast<std::int64_t>(*first) : -2;
+        }
+        return firsts[index] >= 0 ? static_cast<std::uint32_t>(firsts[index]) : detail::RayScene::none;
+    };
     // A geometry's entry in the cut-outs' table: (its UVs' first, its mask
-    // layer), or opaque (a solid one, or the buffer full).
-    const auto entry_of = [&](RenderModel::Impl& model, const std::size_t index, std::uint32_t& flags) -> std::array<std::uint32_t, 4> {
+    // layer), or opaque (a solid one, or the buffer full); then the surface
+    // a ray meets (its normals, its material).
+    const auto entry_of = [&](RenderModel::Impl& model, const std::size_t index, std::uint32_t& flags,
+                              const bool level) -> std::array<std::uint32_t, detail::RayScene::entry_words> {
         auto& draw = model.draws[index];
+        const auto material = materials_of(model);
+        const std::uint32_t hit_material = material == detail::RayScene::none ? material : material + static_cast<std::uint32_t>(index);
+        const auto normals = normals_of(model, index, level);
         flags = WGPUAccelerationStructureGeometryFlag_Opaque;
-        if (draw.ray_mask < 0 || draw.ray_uvs.empty()) return {0u, detail::RayScene::opaque_layer, 0u, 0u};
+        const std::array<std::uint32_t, detail::RayScene::entry_words> opaque{
+            0u, detail::RayScene::opaque_layer, 0u, 0u, normals, hit_material, 0u, 0u};
+        if (draw.ray_mask < 0 || draw.ray_uvs.empty()) return opaque;
         if (model.ray_uv_first.size() != model.draws.size()) model.ray_uv_first.assign(model.draws.size(), -1);
-        if (model.ray_uv_first[index] < 0) {
+        if (model.ray_uv_first[index] == -1) {
             const auto first = scene.add_uvs(impl_->device, draw.ray_uvs.data(), draw.ray_uvs.size() / 2);
             model.ray_uv_first[index] = first ? static_cast<std::int64_t>(*first) : -2;
         }
-        if (model.ray_uv_first[index] < 0) return {0u, detail::RayScene::opaque_layer, 0u, 0u};
+        if (model.ray_uv_first[index] < 0) return opaque;
         flags = 0; // not opaque: its candidates go to the shader
         const std::uint32_t kind = draw.ray_kind == formats::ShadowCaster::Kind::transmission ? 1u : 0u;
         return {static_cast<std::uint32_t>(model.ray_uv_first[index]),
-                static_cast<std::uint32_t>(draw.ray_mask) | (static_cast<std::uint32_t>(draw.ray_cutoff) << 16) | (kind << 24), draw.ray_tint, 0u};
+                static_cast<std::uint32_t>(draw.ray_mask) | (static_cast<std::uint32_t>(draw.ray_cutoff) << 16) | (kind << 24),
+                draw.ray_tint,
+                0u,
+                normals,
+                hit_material,
+                0u,
+                0u};
     };
     // A cut-out's opacity micromap (its mask's; none for an opaque geometry,
     // a transmission, or without the device's).
@@ -3491,7 +3821,9 @@ void ModelRenderer::build_ray_scene() {
             .indices = baked.indices.data(),
             .indexCount = baked.indices.size(),
         };
+        const GpuErrorCheck check;
         model.ray_omm[index] = wgpuDeviceCreateOpacityMicromap(impl_->device, &descriptor);
+        if (model.ray_omm[index] && !check.failed()) mark_capability_verified(Capability::opacity_micromaps, "a micromap made");
         return model.ray_omm[index];
     };
     const auto queue_handle = wgpuDeviceGetQueue(impl_->device);
@@ -3527,7 +3859,7 @@ void ModelRenderer::build_ray_scene() {
                         const auto& draw = model.draws[index];
                         if (!traced(model, index, geometry)) continue;
                         std::uint32_t flags = 0;
-                        const auto entry = entry_of(model, index, flags);
+                        const auto entry = entry_of(model, index, flags, true);
                         entries.insert(entries.end(), entry.begin(), entry.end());
                         omms.push_back(micromap_of(model, index, flags, omm_pending));
                         const WGPUBlasTriangleGeometrySize size{
@@ -3582,6 +3914,7 @@ void ModelRenderer::build_ray_scene() {
                             model.level_state[level] = 1;
                             const auto first = scene.add_entries(impl_->device, entries.data(), entries.size() / detail::RayScene::entry_words);
                             model.level_custom = first ? *first : 0u;
+                            model.level_entries = first ? static_cast<std::uint32_t>(entries.size() / detail::RayScene::entry_words) : 0u;
                             if (!first) {
                                 // The table full: every geometry taken as opaque is
                                 // not possible after the build's flags; it reads entry 0.
@@ -3609,18 +3942,18 @@ void ModelRenderer::build_ray_scene() {
                     }
                     if (made >= most_new) continue;
                     std::uint32_t flags = 0;
-                    const auto entry = entry_of(model, index, flags);
+                    const auto entry = entry_of(model, index, flags, false);
                     // Its micromap not baked yet: tried again next frame.
                     bool omm_pending = false;
                     const auto omm = micromap_of(model, index, flags, omm_pending);
                     if (omm_pending) continue;
                     ++made;
                     if (model.blas_custom.size() != model.draws.size()) model.blas_custom.assign(model.draws.size(), 0u);
-                    if (flags == 0) {
-                        const auto first = scene.add_entries(impl_->device, entry.data(), 1);
-                        if (first) model.blas_custom[index] = *first;
-                        else flags = WGPUAccelerationStructureGeometryFlag_Opaque;
-                    }
+                    // An entry of its own, opaque too (its surface for the
+                    // rays); none left: entry 0's (opaque, nothing known).
+                    const auto first = scene.add_entries(impl_->device, entry.data(), 1);
+                    if (first) model.blas_custom[index] = *first;
+                    else flags = WGPUAccelerationStructureGeometryFlag_Opaque;
                     const WGPUBlasTriangleGeometrySize size{
                         .vertexFormat = WGPUVertexFormat_Float32x3,
                         .vertexCount = static_cast<std::uint32_t>(geometry.vertex_count),
@@ -3657,7 +3990,7 @@ void ModelRenderer::build_ray_scene() {
                 if (state != 1) continue;
                 // The world from the primitive's own: as placement() in model/interface.
                 glm::mat4 local = draw.world;
-                const auto matrix = draw.range.matrix_index;
+                const auto matrix = draw.range.node;
                 if (queued.matrices >= 0 && matrix >= 0 && static_cast<std::size_t>(matrix) < queued.matrix_count) {
                     const auto at = static_cast<std::size_t>(queued.matrices) + static_cast<std::size_t>(matrix);
                     if (at < impl_->frame_locals.size()) local = impl_->frame_locals[at].matrix;
@@ -3789,7 +4122,8 @@ void ModelRenderer::render_depth(const WGPURenderPassEncoder pass, const std::ui
     OPENRTS_ZONE("models: depth pass");
     if (!impl_->uploaded || impl_->depth_batches.empty() || !impl_->depth_binding) return;
     auto& impl = *impl_;
-    const bool shadow = kind != DepthPassKind::camera;
+    const bool pick = kind == DepthPassKind::pick;
+    const bool shadow = kind != DepthPassKind::camera && !pick;
     // The untraced cascades (shadows by rays): what the rays do not see
     // alone. The sun's other cascades take everything (the light shafts
     // and the glass read them; until 2026-11-30 they left out the moving
@@ -3836,15 +4170,16 @@ void ModelRenderer::render_depth(const WGPURenderPassEncoder pass, const std::ui
         if ((casters == DepthCasters::still && batch.moving) || (casters == DepthCasters::moving && !batch.moving)
             || (casters == DepthCasters::trains && !batch.train))
             continue;
-        // The camera's pass: the instances without a portal, then those with one.
-        for (int with_portal = 0; with_portal < (shadow ? 1 : 2); ++with_portal) {
+        // The camera's pass: the instances without a portal, then those with
+        // one; the pick's: every one whole.
+        for (int with_portal = 0; with_portal < (shadow || pick ? 1 : 2); ++with_portal) {
             const auto first = ids.size();
             for (std::uint32_t k = batch.first; k < batch.first + batch.count; ++k) {
                 const auto instance = impl.depth_instances[k];
                 if (skip_owner != 0 && instance < impl.instance_owners.size() && impl.instance_owners[instance] == skip_owner) continue;
                 const std::int32_t code = instance < impl.instance_portals.size() ? impl.instance_portals[instance] : 0;
                 if (shadow && code > 8) continue; // his car's gangway: no shadow
-                const bool portal = !shadow && code != 0;
+                const bool portal = !shadow && !pick && code != 0;
                 if (portal != (with_portal == 1)) continue;
                 const auto& sphere = impl.instance_spheres[instance];
                 if (frustum.intersects_sphere(glm::vec3{sphere}, sphere.w)) ids.push_back({instance, batch.draw->slot});
@@ -3937,7 +4272,7 @@ void ModelRenderer::render_depth(const WGPURenderPassEncoder pass, const std::ui
     };
     for (std::size_t i = 0; i < runs.size(); ++i) {
         const auto& batch = *runs[i].batch;
-        const auto pipeline = impl.depth_pipeline(shadow, batch.alpha_test, runs[i].portal);
+        const auto pipeline = impl.depth_pipeline(shadow, batch.alpha_test, runs[i].portal, pick);
         if (!pipeline) {
             flush();
             continue;
@@ -3965,6 +4300,10 @@ void ModelRenderer::render_depth(const WGPURenderPassEncoder pass, const std::ui
     flush();
 }
 
+std::vector<std::uint32_t> ModelRenderer::instance_owners() const {
+    return impl_ ? impl_->instance_owners : std::vector<std::uint32_t>{};
+}
+
 void ModelRenderer::submit_shadow_caster(RenderModel& model, const ModelTransform& transform) {
     if (!impl_ || !model.impl_) return;
     submit(model, transform);
@@ -3973,6 +4312,14 @@ void ModelRenderer::submit_shadow_caster(RenderModel& model, const ModelTransfor
 
 void ModelRenderer::set_effects(const WGPUBindGroup effects) {
     if (impl_) impl_->effects_binding = effects;
+}
+
+void ModelRenderer::set_cover(const bool wanted) {
+    if (impl_) impl_->cover_wanted = wanted;
+}
+
+void ModelRenderer::set_pick(const bool wanted) {
+    if (impl_) impl_->pick_wanted = wanted;
 }
 
 void ModelRenderer::set_depth_passes(const bool wanted) {

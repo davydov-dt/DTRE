@@ -785,7 +785,10 @@ Brakes.dll's way above.
   600 m 43, from 600 m 83 (1/18), from 1100 m 123 (1/22): each + 3 km/h,
   as the routes' speed posts give their limits (testers 2026-11-29). No
   lower one: the 25 of a slip ("Slip" in the shape's file name) came also
-  where there was no English switch.
+  where there was no English switch. Off by default since 2026-12-07 (the
+  КЛУБ settings, once for every player) until the ЭК's way is fixed:
+  testers had 40 km/h on Pavlovsk_RTS from Сеченово to Ильичёвск-1, an
+  even train on track 1 taken as going off the straight.
   The way goes by the switches as they lie where it can (0.53.1): a
   facing junction passed against its position counts 1 km more in the
   search, so a crossover onto the other main track a metre shorter is not
@@ -848,9 +851,9 @@ Brakes.dll's way above.
     end); without one, the default, even trains (a route named Ч…) onto
     track 2, odd (Н…) onto 1, and from that park's 2 / 1 where its track has
     none; out of the last park onto the line by the route that keeps the
-    train's parity, onto the main track, not onto the wrong one. Numbers 1
-    and 2 go on to the line; another stops past the route out of its last
-    park.
+    train's parity, onto the main track, not onto the wrong one (with 1 or
+    2 entered onto the line track of that number first). Numbers 1 and 2
+    go on to the line; another stops past the route out of its last park.
   - **Where the train is on it:** by its metres along the chain (from the
     last frame, within 300 m); else the table's routes the front is on
     (the one entered past its first signal); else ahead, the switches as
@@ -865,9 +868,31 @@ Brakes.dll's way above.
   - **A number entered on the way** (rule 14) is planned from the start of
     the route the train is on: 12 entered past ЧМI with 1 gives ЧМ12 at
     once.
+  - **Another track of the station entered** (testers 2026-12-05): the
+    train on a track of another number, its park having a track of the
+    entered number, is taken to stand on that track abreast of itself,
+    the chain starting there. This holds also short of the route out of
+    its track (Chernyshevsk's Дачная: the routes out by Ч4–Ч7 start 5 m
+    before them) and running onto the track through a throat the table has
+    no routes of; there the ЭК starts at the signal before the one that
+    leads onto the track. At Немцово, on 2 at ЧМ2: 4 gives ЧМ4, 1 gives
+    ЧМ1, not "без ЭК" or ЧМ2. At Дачная, on 5 anywhere: 6 gives Ч6, then
+    ПЧ past Ч6 abreast (it stands 46 m short of Ч5), not "без ЭК" or Ч5.
+    In the throat past the track's signal the routes from the train's own
+    track (rule 14).
+  - **A main track's number entered, the train on the other line track**
+    (testers 2026-12-08): the ЭК knows the entered track, not where the
+    train runs. Come in from the line on the other line track, the chain
+    starts at the entry of the line track of the entered number beside
+    the train's (within 300 m), the train taken to run on it abreast, and
+    leaves onto the line track of that number. At Игнатово an even train
+    on 2 with 1 entered: ЧД, ЧМ1, Ч1А, then line 1's 2-1 (was: the real
+    Ч over the crossover onto 1, ЧМ1, Ч1А, then 2-2 back on 2).
   - The way's signals are the chain's, its limits the switches its routes
     take off the straight (43 km/h, as above), then 1.5 km on along
-    MainRoute. Stations without the table, and a train on none of its
+    MainRoute; with 1 or 2 entered no switch limits at all (testers
+    2026-12-08: the ЭК takes the train straight on along that main
+    track). Stations without the table, and a train on none of its
     routes, as before.
 - Not yet: crossings, К280 / К282, manual tables for stations the database names
   otherwise. The log says each change (`КЛУБ ЭК, track 3: target НМ3 in
@@ -877,7 +902,12 @@ Brakes.dll's way above.
   standing on its track 1 with each other track entered, both ways; the
   station routes' table: every route laid, Албаши's route to track 3;
   Pavlovsk_RTS's Краснодар-1 by the table: 12 from the line, 7 from 7, 12
-  entered on the way with 1),
+  entered on the way with 1; Немцово: 4, 1 and 2 entered on 2 at ЧМ2, the
+  run along 2 out onto the line with 4, and with 2 then 4 or 1;
+  Игнатово: an even train along 2 with 1 entered (from ЧД along 1 out
+  onto line track 1, no switch limits) and with 2;
+  Chernyshevsk_RTS's Дачная: 4-7 entered on 5 400 m short of Ч5, the run
+  along 5 with 6, and with 5 then 7),
   `tests/klub_test.cpp` (`test_electronic_map`).
 
 ## Open

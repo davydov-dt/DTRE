@@ -396,8 +396,11 @@ inline bool& klub_real_rules() {
 // later, kept a setting for now). Off a while on 2026-11-28 (40
 // km/h at switches passed straight: the turns were taken from the shapes'
 // MainRoute), on again with the curve read from the path's own sections.
+// Off by default since 2026-12-07 until the ЭК's way is fixed (testers: 40
+// km/h on Pavlovsk_RTS, Сеченово to Ильичёвск-1, an even train on track 1
+// taken as going off the straight).
 inline bool& ek_switch_limits() {
-    static bool on = true;
+    static bool on = false;
     return on;
 }
 

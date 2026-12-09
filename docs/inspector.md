@@ -16,9 +16,13 @@ windows:
     kind and shape name.
   - *Trains:* every train, its cars in order.
   - A filter by name; "Choose with a click in the world": a click in the
-    scene then chooses the object under the cursor (its shape's box, the
-    nearest one; a box the eye is in only when nothing else is in the way)
-    instead of working a control. Double-click in the tree: go to it.
+    scene then chooses the object under the cursor instead of working a
+    control: the nearest one whose triangles the ray meets (the nearest
+    distance level at rest, either face), not its box, so a catenary's
+    wires no longer cover what is behind them. The boxes only sort out the
+    ones worth testing; the triangles are kept in memory for it ("meshes
+    kept to choose by" in the `perf memory` line, some 10 MB for a route's
+    loaded models). Alpha-tested holes still count as the surface. Double-click in the tree: go to it.
 - **Properties** of the chosen object, its box drawn in the scene:
   - a world object: kind, UiD, world tile, position, collide and static
     flags; a car: its train and place, `.eng` / `.wag`, mass, size, DLL;

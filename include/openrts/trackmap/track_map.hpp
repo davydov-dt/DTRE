@@ -61,7 +61,7 @@ struct MapMark {
     bool ring = false;
 };
 
-enum class PickKind : std::uint8_t { none, train, junction, signal, track };
+enum class PickKind : std::uint8_t { none, train, junction, signal, track, retarder };
 
 // What is under the cursor.
 struct Pick {
@@ -69,6 +69,7 @@ struct Pick {
     std::uint64_t train{};
     std::uint32_t junction{};
     std::uint32_t signal{}; // signal object
+    std::uint32_t retarder{}, retarder_point{}; // a track retarder's point (its ref ID, its index)
     simulation::TrackLocation location; // track
     double x{}, z{};                    // route metres at the cursor
 };
@@ -81,6 +82,7 @@ struct Layers {
     bool station_names = true;
     bool signal_names = true;
     bool junction_ids = false;
+    bool retarders = true; // the hump's track retarders (their points, each one's setting)
 };
 
 class TrackMap {
@@ -101,6 +103,9 @@ public:
     std::function<std::vector<std::string>(std::uint32_t object)> signal_notes;
     // The owner's own drawing, after the map's layers, in its clip.
     std::function<void(ImDrawList*)> overlay;
+    // A left drag up or down on a track retarder's point sets it (0..100 %;
+    // the owner applies Frame::retarder): a dispatcher's map.
+    bool retarders_editable = false;
 
     struct Frame {
         bool hovered = false; // the cursor is on the map
@@ -108,6 +113,14 @@ public:
         ImVec2 mouse;
         std::optional<Pick> left_click;  // pressed this frame
         std::optional<Pick> right_click; // released without a drag: a menu
+        // A track retarder's point being dragged: its new setting (%),
+        // `done` as the button is let go.
+        struct RetarderSetting {
+            std::uint32_t retarder{}, point{};
+            float setting{};
+            bool done = false;
+        };
+        std::optional<RetarderSetting> retarder;
     };
     // Draws the map in the current ImGui window's free region. `quiet`: no
     // tooltips (a menu of the owner's is open).
@@ -173,6 +186,10 @@ private:
     void build_places();
     void hover_tooltip(ImVec2 mouse, const simulation::SignalSystem* signals) const;
     [[nodiscard]] std::pair<double, double> unproject(ImVec2 mouse) const;
+    // The track retarder's point within `reach` px of a screen point (an
+    // index in Retarders::points()).
+    [[nodiscard]] std::optional<std::size_t> retarder_at(ImVec2 mouse, double reach) const;
+    void draw_retarders(ImDrawList* draw, ImVec2 corner, ImVec2 far_corner) const;
 
     const simulation::TrackNetwork* network_;
     formats::RoutePosition origin_;
@@ -182,6 +199,15 @@ private:
     double centre_x_ = 0.0, centre_z_ = 0.0, scale_ = 0.25;
     float canvas_x_ = 0.0f, canvas_y_ = 0.0f, canvas_w_ = 1.0f, canvas_h_ = 1.0f;
     float drag_ = 0.0f;
+    // A retarder's point held by a left drag: its index in points(), the
+    // setting and the cursor's height as it was pressed.
+    struct RetarderDrag {
+        std::size_t point{};
+        float start{};
+        float press_y{};
+        float last{};
+    };
+    std::optional<RetarderDrag> retarder_drag_;
 };
 
 } // namespace openrts::trackmap

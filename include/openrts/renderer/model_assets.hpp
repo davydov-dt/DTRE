@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <openrts/assets/model.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/ace_file.hpp>
 #include <openrts/formats/material.hpp>
@@ -72,28 +73,25 @@ struct PrimitiveMaterialAsset {
 // remains a render-thread operation because it owns WebGPU calls.
 struct StreamedModelAsset {
     core::VirtualPath source_path;
-    formats::ShapeModel model;
+    // openRTS's model (assets/model.hpp), with the .sd's data (its
+    // ESD_Alternative_Texture bits, light sources, ESD_Pickup_Object) in its
+    // `description` and the normal maps' tangents in its `tangents`.
+    assets::Model model;
     std::vector<StreamedTextureAsset> textures;
-    // From the shape's .sd: its ESD_Alternative_Texture bits and the folders
-    // they gave for the variant it was loaded with, and its light sources.
-    std::uint32_t alternative_texture{};
+    // The folders the alternative textures gave for the variant it was loaded with.
     std::vector<std::string> texture_folders;
     std::vector<std::string> texture_key; // texture_variant_key it was loaded with
-    std::vector<formats::ShapeLight> lights;
-    std::optional<formats::PickupDescription> pickup; // the .sd's ESD_Pickup_Object
     // The light material each primitive state has in the shape itself,
     // before its `<shape>.openrts` (the inspector's override) changed some.
     std::vector<std::int32_t> original_light;
     // For an RTS .repaint (source_path): the shape and .sd it names.
     std::vector<core::VirtualPath> sources;
     // openRTS's materials (load_model_materials): per primitive state (empty:
-    // RTS's for all), their maps, the tangents of the vertices of primitives
-    // with a normal map (MikkTSpace, xyz and the bitangent's sign; empty
-    // without), the material files and maps looked for (hot reload), and what
-    // was wrong with them.
+    // RTS's for all), their maps, the material files and maps looked for (hot
+    // reload), and what was wrong with them. The tangents of the vertices of
+    // primitives with a normal map are the model's (Model::tangents).
     std::vector<PrimitiveMaterialAsset> materials;
     std::vector<MaterialMapAsset> material_maps;
-    std::vector<std::array<float, 4>> tangents;
     std::vector<core::VirtualPath> material_files;
     std::vector<std::string> material_messages;
     std::string error;
@@ -149,7 +147,7 @@ struct MaterialTangents {
     std::size_t split = 0;
     bool failed = false;
 };
-[[nodiscard]] MaterialTangents make_material_tangents(formats::ShapeModel& model, const std::vector<bool>& normal_mapped);
+[[nodiscard]] MaterialTangents make_material_tangents(assets::Model& model, const std::vector<bool>& normal_mapped);
 
 // The primitives' materials of `asset` (a shape's, loaded): RTS's, then the
 // texture's file (and its night or season variant's), then the shape's

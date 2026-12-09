@@ -143,7 +143,17 @@ PngDecodeResult decode_png(const std::string_view bytes) {
     }
 
     PngImage image{.width = width, .height = height, .pixels = std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * 4)};
+    const bool grey = colour == 0 || colour == 4;
+    if (grey) image.grey16.resize(static_cast<std::size_t>(width) * height);
     const int max_value = (1 << (std::min)(depth, 8)) - 1;
+    // A grey sample at 16 bits (its first: grey + alpha has two a pixel).
+    const auto grey_wide = [&](const std::uint8_t* row, const std::size_t index) -> std::uint16_t {
+        if (depth == 16) return static_cast<std::uint16_t>((row[index * 2] << 8) | row[index * 2 + 1]);
+        if (depth == 8) return static_cast<std::uint16_t>(row[index] * 257);
+        const std::size_t bit = index * depth;
+        const int v = (row[bit / 8] >> (8 - depth - bit % 8)) & max_value;
+        return static_cast<std::uint16_t>(v * 65535 / max_value);
+    };
     // A sample of a row (its value at the file's depth; 16 bits: the high byte).
     const auto sample = [&](const std::uint8_t* row, const std::size_t index) -> int {
         if (depth == 16) return row[index * 2];
@@ -167,7 +177,9 @@ PngDecodeResult decode_png(const std::string_view bytes) {
         for (std::size_t y = 0; y < h; ++y) {
             const std::uint8_t* row = raw.data() + offset + y * (row_bytes + 1) + 1;
             for (std::size_t x = 0; x < w; ++x) {
-                std::uint8_t* out = image.pixels.data() + ((pass.y0 + y * pass.dy) * width + pass.x0 + x * pass.dx) * 4;
+                const std::size_t pixel = (pass.y0 + y * pass.dy) * width + pass.x0 + x * pass.dx;
+                std::uint8_t* out = image.pixels.data() + pixel * 4;
+                if (grey) image.grey16[pixel] = grey_wide(row, colour == 4 ? x * 2 : x);
                 const auto scale = [&](const int v) { return static_cast<std::uint8_t>(depth >= 8 ? v : v * 255 / max_value); };
                 switch (colour) {
                 case 0: {
@@ -212,24 +224,27 @@ PngDecodeResult decode_png_path(const std::filesystem::path& file) {
     return decode_png(bytes);
 }
 
-std::string encode_png(const std::uint32_t width, const std::uint32_t height, const std::vector<std::uint8_t>& rgba) {
-    if (width == 0 || height == 0 || rgba.size() != static_cast<std::size_t>(width) * height * 4) return {};
-    const std::size_t row_bytes = static_cast<std::size_t>(width) * 4;
-    // Each row with the filter whose bytes sum smallest (signed): the usual
-    // way to pick it, and it packs about as well as trying them all.
+namespace {
+
+// Rows of `row_bytes` (`bpp` bytes a pixel) as a PNG of the given bit depth
+// and colour type: each row with the filter whose bytes sum smallest
+// (signed), the usual way to pick it, about as good as trying them all.
+[[nodiscard]] std::string encode_rows(const std::uint32_t width, const std::uint32_t height, const std::uint8_t* pixels,
+                                      const std::size_t bpp, const std::uint8_t depth, const std::uint8_t colour) {
+    const std::size_t row_bytes = static_cast<std::size_t>(width) * bpp;
     std::vector<std::uint8_t> filtered((row_bytes + 1) * height);
     std::vector<std::uint8_t> trial(row_bytes);
     for (std::uint32_t y = 0; y < height; ++y) {
-        const std::uint8_t* row = rgba.data() + y * row_bytes;
+        const std::uint8_t* row = pixels + y * row_bytes;
         const std::uint8_t* above = y > 0 ? row - row_bytes : nullptr;
         std::uint8_t* out = filtered.data() + y * (row_bytes + 1);
         long best = std::numeric_limits<long>::max();
         for (int filter = 0; filter < 5; ++filter) {
             long sum = 0;
             for (std::size_t x = 0; x < row_bytes; ++x) {
-                const int a = x >= 4 ? row[x - 4] : 0;
+                const int a = x >= bpp ? row[x - bpp] : 0;
                 const int b = above ? above[x] : 0;
-                const int c = above && x >= 4 ? above[x - 4] : 0;
+                const int c = above && x >= bpp ? above[x - bpp] : 0;
                 int predicted = 0;
                 switch (filter) {
                 case 1: predicted = a; break;
@@ -264,11 +279,31 @@ std::string encode_png(const std::uint32_t width, const std::uint32_t height, co
     std::string header;
     append_u32_be(header, width);
     append_u32_be(header, height);
-    header += std::string("\x08\x06\x00\x00\x00", 5); // 8 bits, RGBA, deflate, filters, not interlaced
+    header += static_cast<char>(depth);
+    header += static_cast<char>(colour);
+    header += std::string(3, '\0'); // deflate, filters, not interlaced
     chunk("IHDR", header);
     chunk("IDAT", packed);
     chunk("IEND", {});
     return png;
+}
+
+} // namespace
+
+std::string encode_png(const std::uint32_t width, const std::uint32_t height, const std::vector<std::uint8_t>& rgba) {
+    if (width == 0 || height == 0 || rgba.size() != static_cast<std::size_t>(width) * height * 4) return {};
+    return encode_rows(width, height, rgba.data(), 4, 8, 6);
+}
+
+std::string encode_png_grey16(const std::uint32_t width, const std::uint32_t height, const std::vector<std::uint16_t>& grey) {
+    if (width == 0 || height == 0 || grey.size() != static_cast<std::size_t>(width) * height) return {};
+    // PNG keeps 16-bit samples high byte first.
+    std::vector<std::uint8_t> bytes(grey.size() * 2);
+    for (std::size_t i = 0; i < grey.size(); ++i) {
+        bytes[i * 2] = static_cast<std::uint8_t>(grey[i] >> 8);
+        bytes[i * 2 + 1] = static_cast<std::uint8_t>(grey[i] & 0xFF);
+    }
+    return encode_rows(width, height, bytes.data(), 2, 16, 0);
 }
 
 } // namespace openrts::formats

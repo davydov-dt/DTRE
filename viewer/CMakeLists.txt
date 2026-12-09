@@ -24,6 +24,8 @@ add_library(openrts_viewer_core STATIC
     src/cargo_system.cpp
     src/track_control.cpp
     src/inspector.cpp
+    src/editor_pick.cpp
+    src/editor_thumbnails.cpp
     src/inspector_lamps.cpp
     src/mod_files.cpp
     src/tape_view.cpp

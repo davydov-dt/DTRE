@@ -211,6 +211,13 @@ constexpr TextPair texts[] = {
     {"cannot listen", "не удалось начать приём подключений"},
     {"openRTS server %s: loading %s from %s", "сервер openRTS %s: загрузка маршрута %s из %s"},
     {"type \"help\" for the dispatcher's commands", "команды диспетчера: введите \"help\""},
+    // The track retarders (retarders, retarder).
+    {"the route has no track retarders (.objectindex)", "на маршруте нет вагонных замедлителей (.objectindex)"},
+    {"  %u %s: %.0f..%.0f kN", "  %u %s: %.0f..%.0f кН"},
+    {"; point %zu: %.0f %% (%.1f kN)", "; точка %zu: %.0f %% (%.1f кН)"},
+    {"; point %zu: not on the track", "; точка %zu: не на пути"},
+    {"track retarder %u: every point %.0f %%", "замедлитель %u: все точки %.0f %%"},
+    {"track retarder %u, point %d: %.0f %%", "замедлитель %u, точка %d: %.0f %%"},
     {"server stopped", "сервер остановлен"},
 };
 

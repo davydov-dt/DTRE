@@ -1,0 +1,201 @@
+#pragma once
+
+// The editor's live world (docs/editor.md, 3.1): the open project's scenes
+// in memory over the route the game shows, its built route. Each tile's
+// scene is read when first asked for; an edit goes into it at once, its
+// tile's placements go to the game (RouteContent's live tiles, and the
+// changes object by object for the streamer), Ctrl+S writes the changed
+// scenes and the project builds them in the background.
+//
+// Every edit is a step of the undo: touch() each object before changing
+// (or making) it, changed() after, commit() at the end of the gesture; a
+// step keeps each object's state before and after (scene_file's
+// object_to_json5), so undo and redo make, change or delete them alike.
+
+#include <compare>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+#include <openrts/editor/undo.hpp>
+#include <openrts/formats/route_world.hpp>
+#include <openrts/project/project.hpp>
+#include <openrts/scene/scene.hpp>
+
+namespace openrts::assets {
+class RouteContent;
+}
+
+namespace openrts::editor {
+
+// A scene of the project: the route's (Scenes/route.scene.json5) or a
+// tile's (Scenes/tiles/<x>_<z>.scene.json5).
+struct SceneKey {
+    bool route = false;
+    std::int32_t tile_x = 0;
+    std::int32_t tile_z = 0;
+    auto operator<=>(const SceneKey&) const = default;
+    [[nodiscard]] static SceneKey tile(const std::int32_t x, const std::int32_t z) { return {false, x, z}; }
+};
+
+struct ObjectKey {
+    SceneKey scene;
+    scene::ObjectId id = 0;
+    auto operator<=>(const ObjectKey&) const = default;
+    [[nodiscard]] bool valid() const noexcept { return id != 0; }
+};
+
+// A world object's placement as it changed, for the streamer: added or
+// changed (`placement`), or removed (none); by its world file's tile and UiD.
+struct PlacementChange {
+    std::int32_t tile_x = 0;
+    std::int32_t tile_z = 0;
+    std::uint32_t uid = 0;
+    std::optional<formats::WorldObjectPlacement> placement;
+};
+
+// Where an object is on the route: its tile and its pose in the tile's
+// metres (with its parents').
+struct RoutePose {
+    std::int32_t tile_x = 0;
+    std::int32_t tile_z = 0;
+    glm::dvec3 position{0.0};
+    glm::quat rotation = glm::identity<glm::quat>();
+    glm::vec3 scale{1.0f};
+};
+
+enum class ChooseMode : std::uint8_t { replace, add, toggle };
+
+class World {
+public:
+    World();
+    ~World();
+    World(const World&) = delete;
+    World& operator=(const World&) = delete;
+
+    // The project over the route the game shows (`content`): active when it
+    // is the project's built route (its manifest's id the project's).
+    bool attach(const project::Project& project, std::shared_ptr<assets::RouteContent> content, std::string& why);
+    // The live tiles off: the game's tiles back as built (take_changes).
+    void detach();
+    [[nodiscard]] bool active() const noexcept;
+    [[nodiscard]] const project::Project* project() const noexcept;
+    [[nodiscard]] assets::RouteContent* content() const noexcept;
+
+    // The route's scene, then the tiles' (by x, then z).
+    [[nodiscard]] std::vector<SceneKey> scenes() const;
+    // Read when first asked for (null: none, or it did not load: load_error).
+    [[nodiscard]] scene::Scene* scene(const SceneKey& key);
+    [[nodiscard]] bool loaded(const SceneKey& key) const;
+    [[nodiscard]] std::string load_error(const SceneKey& key) const;
+    [[nodiscard]] scene::Object* find(const ObjectKey& key);
+    // A world object of the streamer (its world file's tile and UiD).
+    [[nodiscard]] std::optional<ObjectKey> by_uid(std::int32_t tile_x, std::int32_t tile_z, std::uint32_t uid);
+    [[nodiscard]] static ObjectKey key_of(const SceneKey& scene, const scene::Object& object) { return {scene, object.id()}; }
+    // Its name for the lists: its own, else its model's file name, else its id.
+    [[nodiscard]] static std::string label(const scene::Object& object);
+
+    // Why it may not be moved, deleted or edited ("" it may): locked, or a
+    // kind the track database refers to (till the track stages).
+    [[nodiscard]] std::string why_fixed(const ObjectKey& key);
+    // A kind the track database refers to, itself or one under it (not
+    // copied, not duplicated: its track links would not come along).
+    [[nodiscard]] bool tied(const ObjectKey& key);
+    [[nodiscard]] bool hidden(const ObjectKey& key);
+    [[nodiscard]] bool locked(const ObjectKey& key);
+
+    // The undo's steps (World's and others').
+    [[nodiscard]] UndoStack& undo() noexcept;
+    // Before an object is changed, made or deleted: its state kept once a
+    // step (a step opened by the first).
+    void touch(const ObjectKey& key);
+    // Its subtree too.
+    void touch_tree(const ObjectKey& key);
+    // After: the scene's placements go to the game at the next flush().
+    void changed(const SceneKey& scene);
+    // The step ends: on the undo stack when anything changed (false: not).
+    bool commit(const std::string& name);
+    // Put before each step's name ("MCP: " while a tool's call runs).
+    void set_step_prefix(std::string prefix) { step_prefix_ = std::move(prefix); }
+    // The step so far undone and dropped (Esc during a drag).
+    void cancel();
+    [[nodiscard]] bool stepping() const noexcept;
+
+    // Whole steps.
+    std::vector<ObjectKey> duplicate(std::span<const ObjectKey> keys);
+    void destroy(std::span<const ObjectKey> keys);
+    [[nodiscard]] std::string copy(std::span<const ObjectKey> keys);
+    // Pasted into the tile of `at` (route metres from its tile), each root
+    // moved by the same offset so the first stands at `at`; or where they
+    // were copied, in the active choice's tile (`at` none).
+    std::vector<ObjectKey> paste(std::string_view text, const std::optional<RoutePose>& at, std::string& error);
+    // A parent made at their centre, they under it (in the first's scene;
+    // others' left as they are).
+    std::optional<ObjectKey> group(std::span<const ObjectKey> keys, const std::string& name);
+    void rename(const ObjectKey& key, const std::string& name);
+    void set_hidden(std::span<const ObjectKey> keys, bool hidden);
+    void set_locked(std::span<const ObjectKey> keys, bool locked);
+    bool set_parent(const ObjectKey& key, const std::optional<ObjectKey>& parent, std::size_t index = static_cast<std::size_t>(-1));
+    // A new object with a Model (a static object of its tile); `commit_now`
+    // false: the step left open (a model dragged in: moved till let go).
+    std::optional<ObjectKey> create_model(const std::string& model_file, const RoutePose& at, const std::string& name, std::string& error,
+                                          bool commit_now = true);
+    // An empty object (a group, a light holder) under `parent` or a root of the tile at `at`.
+    std::optional<ObjectKey> create_empty(const RoutePose& at, const std::string& name, const std::optional<ObjectKey>& parent = std::nullopt);
+
+    // An object's place on the route, and set (in a step: touch() first);
+    // a root that left its tile goes into the tile's scene at commit(), its
+    // id kept (moved()).
+    [[nodiscard]] std::optional<RoutePose> route_pose(const ObjectKey& key);
+    bool set_route_pose(const ObjectKey& key, const RoutePose& pose);
+    // Objects that went to another scene in the last commit: old → new key.
+    [[nodiscard]] const std::map<ObjectKey, ObjectKey>& moved() const noexcept { return moved_; }
+
+    // The choice: the objects chosen, the active one (the last).
+    [[nodiscard]] const std::vector<ObjectKey>& choice() const noexcept { return choice_; }
+    [[nodiscard]] std::optional<ObjectKey> active_choice() const;
+    void choose(std::span<const ObjectKey> keys, ChooseMode mode = ChooseMode::replace);
+    void choose_none();
+    [[nodiscard]] bool chosen(const ObjectKey& key) const;
+    // Every object of the loaded tiles with the same model as the chosen ones.
+    void choose_same_model();
+    // Every object of the scenes the chosen ones are in.
+    void choose_all();
+
+    // Once a frame: the changed tiles' placements to the game.
+    void flush();
+    [[nodiscard]] std::vector<PlacementChange> take_changes();
+    // Grows with every change (the windows' caches).
+    [[nodiscard]] std::uint64_t revision() const noexcept { return revision_; }
+
+    [[nodiscard]] std::vector<SceneKey> unsaved() const;
+    // The changed scenes written (atomically); false with `error`.
+    bool save(std::string& error);
+    // The scene's file in the project.
+    [[nodiscard]] std::filesystem::path file_of(const SceneKey& key) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    std::vector<ObjectKey> choice_;
+    std::map<ObjectKey, ObjectKey> moved_;
+    std::uint64_t revision_ = 0;
+    std::string step_prefix_;
+
+    void apply_states(const std::vector<std::pair<ObjectKey, std::string>>& states);
+    void rehome_roots();
+    std::uint32_t new_uid(const SceneKey& tile);
+    void fix_links(const SceneKey& scene, std::span<scene::Object* const> objects);
+};
+
+} // namespace openrts::editor

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string_view>
 
+#include <openrts/assets/model.hpp>
 #include <openrts/formats/shape_binary.hpp>
 
 // Shape material rules of the original RTS renderer (rts1.exe 2021-08), see
@@ -49,7 +50,7 @@ enum class TextureFilter {
 inline constexpr std::uint16_t primitive_translucent = 1;     // blend shader without alpha test
 inline constexpr std::uint16_t primitive_no_depth_write = 2;  // z_buf_mode 3
 
-[[nodiscard]] std::uint16_t primitive_flags(const formats::ShapePrimitiveState& state, NamedShader shader) noexcept;
+[[nodiscard]] std::uint16_t primitive_flags(const assets::Material& state, NamedShader shader) noexcept;
 
 struct PrimitiveMaterial {
     NamedShader shader = NamedShader::unknown;
@@ -63,11 +64,10 @@ struct PrimitiveMaterial {
     float lod_bias = 0.0f;
 };
 
-[[nodiscard]] PrimitiveMaterial classify_primitive(const formats::ShapeModel& model,
-                                                   const formats::ShapePrimitiveState& state);
+[[nodiscard]] PrimitiveMaterial classify_primitive(const assets::Material& state);
 
 // OR of primitive_flags over all primitive states of a model.
-[[nodiscard]] std::uint16_t model_flags(const formats::ShapeModel& model);
+[[nodiscard]] std::uint16_t model_flags(const assets::Model& model);
 
 // Blend and alpha-test enables of a primitive in RTS's object passes. Every
 // primitive sets its own (draw_elements 0x4B042C, called with flags 0): blend

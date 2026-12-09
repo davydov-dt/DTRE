@@ -16,7 +16,10 @@
 #include <unordered_map>
 #include <vector>
 
+#include <array>
+
 #include <glm/mat4x4.hpp>
+#include <glm/vec3.hpp>
 #include <webgpu/webgpu.h>
 
 #ifdef OPENRTS_HAS_RAY_QUERY
@@ -60,6 +63,35 @@ namespace detail {
 // ray queries, else the stub.
 [[nodiscard]] const char* ray_shadow_code();
 
+// What a ray meets, its surface (2026-12-08, docs/ray-tracing.md "The
+// surface a ray meets"): its triangle's normal packed (octahedral, two
+// 16-bit snorms: WGSL's unpack2x16snorm, x in the low half).
+[[nodiscard]] std::uint32_t pack_hit_normal(const glm::vec3& normal);
+[[nodiscard]] glm::vec3 unpack_hit_normal(std::uint32_t packed);
+// A surface's material as the rays read it (effects/ray_hit): its albedo
+// and the light it gives of its own (linear, as the main pass draws them,
+// before the exposure), f16 each: (albedo r g, albedo b emission r,
+// emission g b, 0).
+[[nodiscard]] std::array<std::uint32_t, 4> pack_hit_material(const glm::vec3& albedo, const glm::vec3& emission);
+// An sRGB texture's mean in linear light (up to 256 x 256 texels read,
+// evenly over it); with `cutoff` (an 8-bit alpha, formats::alpha_passes)
+// only its texels over it, a cut-out's holes not in it. None over it: 0.
+[[nodiscard]] glm::vec3 linear_mean(std::uint32_t width, std::uint32_t height, const std::uint8_t* rgba, std::uint8_t cutoff = 0);
+
+// Free ranges of [0, capacity), first fit (the ray scene's tables: a
+// model's or a tile's, given back when it goes).
+class RangeList {
+public:
+    explicit RangeList(std::uint32_t capacity);
+    [[nodiscard]] std::optional<std::uint32_t> take(std::uint32_t count);
+    void give_back(std::uint32_t first, std::uint32_t count);
+    [[nodiscard]] std::uint32_t used() const noexcept { return used_; }
+
+private:
+    std::map<std::uint32_t, std::uint32_t> free_; // first -> count
+    std::uint32_t used_ = 0;
+};
+
 #ifdef OPENRTS_HAS_RAY_QUERY
 // The frame's TLAS, one per program (the device's first use makes it).
 class RayScene {
@@ -100,11 +132,37 @@ public:
     // texels' mean), for a transmission's layer.
     [[nodiscard]] std::optional<std::uint32_t> alpha_layer(WGPUDevice device, const std::string& key, std::uint32_t width,
                                                            std::uint32_t height, const std::uint8_t* rgba);
-    static constexpr std::size_t entry_words = 4;
+    //
+    // An entry's second four words, the surface a ray meets (effects/ray_hit;
+    // none: not known): its triangles' normals' first in normals() (one a
+    // triangle, pack_hit_normal, in the BLAS's own space), its material's
+    // first in materials() (pack_hit_material), the triangles a material
+    // has (0: one for all; the terrain's: a patch's), 0.
+    static constexpr std::size_t entry_words = 8;
+    static constexpr std::uint32_t none = 0xFFFFFFFFu;
+    static constexpr std::uint32_t max_normals = 8u << 20, max_materials = 1u << 18;
     // `count` UVs (u, v pairs) in the buffer: the first's index; none when full.
     [[nodiscard]] std::optional<std::uint32_t> add_uvs(WGPUDevice device, const float* uv, std::size_t count);
     // Table entries (entry_words each) in a row: the first's index; none when full.
     [[nodiscard]] std::optional<std::uint32_t> add_entries(WGPUDevice device, const std::uint32_t* entries, std::size_t count);
+    // `count` packed normals, materials (4 words each): the first's index; none when full.
+    [[nodiscard]] std::optional<std::uint32_t> add_normals(WGPUDevice device, const std::uint32_t* normals, std::size_t count);
+    [[nodiscard]] std::optional<std::uint32_t> add_materials(WGPUDevice device, const std::uint32_t* materials, std::size_t count);
+    // Given back when what holds them goes (after the GPU is done with it:
+    // ModelRenderer's retired models; a queue write to a range taken again
+    // comes after the frames already submitted).
+    void release_uvs(std::uint32_t first, std::uint32_t count);
+    void release_entries(std::uint32_t first, std::uint32_t count);
+    void release_normals(std::uint32_t first, std::uint32_t count);
+    void release_materials(std::uint32_t first, std::uint32_t count);
+    // How much of the tables is taken (a capture's report: the room left).
+    struct TableUse {
+        std::uint32_t uvs = 0, entries = 0, normals = 0, materials = 0;
+    };
+    [[nodiscard]] TableUse table_use() const;
+    // A texture's linear_mean, kept by its key and cut-off (models share them).
+    [[nodiscard]] glm::vec3 texture_mean(const std::string& key, std::uint8_t cutoff, std::uint32_t width, std::uint32_t height,
+                                         const std::uint8_t* rgba);
     // A mask layer's pixels (mask_size a side, 0 or 255; coverage_mask), for
     // its opacity micromaps (opacity_micromap.hpp); empty for a transmission's.
     [[nodiscard]] std::vector<std::uint8_t> mask_pixels(std::uint32_t layer);
@@ -114,6 +172,8 @@ public:
     [[nodiscard]] WGPUTextureView masks() const noexcept { return mask_view_; }
     [[nodiscard]] WGPUBuffer uvs() const noexcept { return uv_buffer_; }
     [[nodiscard]] WGPUBuffer table() const noexcept { return table_buffer_; }
+    [[nodiscard]] WGPUBuffer normals() const noexcept { return normal_buffer_; }
+    [[nodiscard]] WGPUBuffer materials() const noexcept { return material_buffer_; }
     // Builds the BLAS given (pending first-builds) and the TLAS of the
     // instances added since the last build, on its own command buffer.
     void build(WGPUDevice device, const WGPUBlasBuildEntry* blas, std::size_t blas_count);
@@ -132,15 +192,17 @@ private:
     std::uint32_t count_ = 0;
     std::map<const void*, std::function<void(RayScene&)>> adders_;
     void ensure_cut_outs(WGPUDevice device);
-    std::mutex mutex_; // the cut-outs: models load on several threads
+    mutable std::mutex mutex_; // the cut-outs: models load on several threads
     WGPUTexture mask_texture_ = nullptr;
     WGPUTextureView mask_view_ = nullptr;
     WGPUBuffer uv_buffer_ = nullptr, table_buffer_ = nullptr, owner_buffer_ = nullptr;
+    WGPUBuffer normal_buffer_ = nullptr, material_buffer_ = nullptr;
     std::vector<std::uint32_t> owners_;
     std::unordered_map<std::string, std::uint32_t> mask_layers_;
+    std::unordered_map<std::string, glm::vec3> texture_means_;
     std::vector<std::vector<std::uint8_t>> mask_pixels_;
     int opacity_micromaps_ = -1; // -1 not asked yet
-    std::uint32_t uv_count_ = 0, entry_count_ = 0;
+    RangeList uv_ranges_{max_uvs}, entry_ranges_{max_entries}, normal_ranges_{max_normals}, material_ranges_{max_materials};
 };
 #endif
 

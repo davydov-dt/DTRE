@@ -48,6 +48,8 @@ private:
 struct WgpuTextureUploadResult {
     WgpuTexture texture;
     std::string error;
+    // Not made for want of video memory (a smaller one may still fit).
+    bool out_of_memory = false;
 
     [[nodiscard]] bool ok() const noexcept { return static_cast<bool>(texture); }
 };

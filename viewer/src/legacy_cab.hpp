@@ -214,6 +214,12 @@ public:
     [[nodiscard]] static std::unique_ptr<LegacyCab> remote(Remote target, std::size_t player);
     // The cab the helper is at (its keys bound).
     void set_remote_player(std::size_t car);
+    // A click on a screen's sub-object (CabScreens::pick): to the DLLs as a
+    // switch request marked dllhost::screen_click_flag (the same road a
+    // switch takes, the network's too). `car`: SIZE_MAX the player's.
+    void click_screen(std::uint32_t display, std::size_t object, std::size_t car = SIZE_MAX);
+    // The DLLs' output for the car (SIZE_MAX: the player's); null: none yet.
+    [[nodiscard]] const dllhost::CarOutput* output_of(std::size_t car = SIZE_MAX) const { return out_of(car_or_player(car)); }
     // The engineer's side: a helper's hand, done here as his own would be.
     bool operate_switch(std::size_t car, std::uint32_t id, std::uint32_t state);
     void drag_switch(std::size_t car, std::uint32_t id, float delta, bool release);

@@ -278,7 +278,8 @@ public:
                             double beyond = 1500.0) const;
     // The way of the ЭК as update() left `state`: by the table its planned
     // routes from the front (and `beyond` m on past their end along
-    // MainRoute), else as above.
+    // MainRoute), else as above. With the main tracks 1 and 2 entered no
+    // switch limits (testers 2026-12-08).
     [[nodiscard]] EkWay way(const EkState& state, const TrackNetwork& network, std::uint32_t node, double offset, bool forward,
                             std::uint32_t number, double beyond = 1500.0) const;
     // Whether a station has routes in the table (the ЭК takes its way by them).
@@ -295,6 +296,9 @@ public:
     static constexpr double line_carry = 40000.0;
     // A line track of the number entered taken at most this far aside, m.
     static constexpr double line_reach = 200.0;
+    // A station end's entry from the other line track taken at most this
+    // far from the train's own, m (Игнатово's Ч and ЧД).
+    static constexpr double line_entry_reach = 300.0;
 
 private:
     struct Signal {
@@ -362,6 +366,9 @@ private:
                                                   std::optional<std::size_t> track, double heading) const;
     // The trains' direction the routes are for (their parities' sum's sign).
     [[nodiscard]] int parity_of(const std::vector<std::size_t>& routes) const;
+    // The line track's number (line_number()) at route `r`'s start or its
+    // end, 0 if none there.
+    [[nodiscard]] std::uint32_t route_line(const MapRoute& r, bool end) const;
     // The front's metres along `route`: on its way, else abreast of it
     // (within 150 m, running its way; a little past its ends), else none.
     // `hint`: about where (looked at first); `behind`: how far before its

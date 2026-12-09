@@ -1,4 +1,5 @@
 #include <openrts/renderer/auto_exposure.hpp>
+#include <openrts/renderer/webgpu_context.hpp>
 #include <openrts/renderer/gpu_pass_timer.hpp>
 
 #ifdef OPENRTS_HAS_WGPU
@@ -212,9 +213,9 @@ AutoExposureState AutoExposure::read_state(const WGPUInstance instance) const {
     const auto queue = wgpuDeviceGetQueue(impl.device);
     const auto encoder = wgpuDeviceCreateCommandEncoder(impl.device, nullptr);
     wgpuCommandEncoderCopyBufferToBuffer(encoder, impl.state, 0, buffer, 0, 16);
-    const auto commands = wgpuCommandEncoderFinish(encoder, nullptr);
-    wgpuQueueSubmit(queue, 1, &commands);
-    wgpuCommandBufferRelease(commands);
+    const auto commands = finish_commands(encoder);
+    if (commands) wgpuQueueSubmit(queue, 1, &commands);
+    if (commands) wgpuCommandBufferRelease(commands);
     wgpuCommandEncoderRelease(encoder);
     bool done = false, mapped = false;
     struct State {

@@ -1,0 +1,14 @@
+# ЧС2-077 switched on (--start on, its main reservoir at 7 atm), openRTS's
+# cab brakes: a DLL alone in its train that charges its main reservoir
+# itself charges it at its own rate, as RTS adds it (testers 2026-12-07:
+# in RTS 0 to 9 atm in some 50 s with both compressors, 90 s with one).
+# Both compressors (switches 25 and 31, "Компрессор 1 / 2", in Автомат):
+# from 7 to 9 atm in some 25 s (chs2_compressors_one.script: some 50 s).
+#
+#   openrts-train-check <RTS root> --dll tsrLoco_CHS2-077 tsrLoco_chs2-077 --start on --brakes openrts
+#       --script tests/data/chs2_compressors_both.script --seconds 31
+0    voltage 3000
+0.5  switch 25 0
+0.5  switch 31 0
+15   expect mr > 8.2
+30   expect mr > 8.9

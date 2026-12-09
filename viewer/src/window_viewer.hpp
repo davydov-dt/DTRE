@@ -70,6 +70,14 @@ struct WindowOptions {
     renderer::rts::Season season = renderer::rts::Season::summer;
     renderer::rts::Weather weather = renderer::rts::Weather::clear;
     bool storm = false; // --weather storm: a thunderstorm (the weather rain)
+    // --snow-eddies: snow in the wind's eddies this run (renderer::snow_eddies), not remembered.
+    bool snow_eddies = false;
+    // --snow-volume: the wind round the trains and shelters, the drifting
+    // snow, the wheels' snow carried this run (renderer::snow_wind_volume,
+    // the eddies with it), not remembered.
+    bool snow_volume = false;
+    // --wind <m/s>: the wind near the ground this run (renderer::wind_override; < 0 the weather's).
+    float wind = -1.0f;
     bool vsync = true;
     // The FPS limit: 30..500 frames per second, 0 none (--fps-limit; else
     // the remembered "fps_limit", the start menu's and the panel's setting).
@@ -119,6 +127,8 @@ struct WindowOptions {
     // this port (with this token), its settings not changed (scripts, tests).
     std::uint16_t editor_mcp_port = 0;
     std::string editor_mcp_token;
+    // --project: the editor's project opened at start.
+    std::filesystem::path editor_project;
     // --editor-fps: the editor's windows at most this many frames a second
     // (0: the screen's refresh rate); the game's picture keeps fps_limit.
     int editor_fps = 0;
@@ -225,6 +235,9 @@ struct WindowOptions {
     // branch and the prompt go to the log, at 0.5 Enter is pressed, at 0.7
     // the branch goes to the log again.
     bool capture_hand_switch = false;
+    // --capture-screen-click <display>:<object>: 10 s before the capture, a
+    // click on that object of that display's screen in the driven cab.
+    std::optional<std::pair<std::uint32_t, std::size_t>> capture_screen_click;
     // --capture-passage <index>: at 0.3 of capture_at the engineer stands in
     // the cab or salon of car `index` (from 0) of the driven train, at its
     // passage door to the next car, the door opened (the next car's room
@@ -254,6 +267,14 @@ struct WindowOptions {
 };
 
 [[nodiscard]] int run_window_viewer(ViewerScene& scene, const WindowOptions& options);
+
+// The map editor asked to start again on its project's built route
+// (editor::Commands::restart_route): taken once run_window_viewer returned.
+struct EditorRestart {
+    std::string route;
+    std::string project; // the project's folder, UTF-8
+};
+[[nodiscard]] std::optional<EditorRestart> take_editor_restart();
 
 } // namespace openrts::viewer
 #endif

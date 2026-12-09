@@ -533,6 +533,10 @@ public:
                 power_tab();
                 ImGui::EndTabItem();
             }
+            if (s_.route().network().retarders() && ImGui::BeginTabItem(tr("Track retarders"))) {
+                retarders_tab();
+                ImGui::EndTabItem();
+            }
             if (ImGui::BeginTabItem(tr("Log"))) {
                 log_tab();
                 ImGui::EndTabItem();
@@ -776,8 +780,10 @@ private:
             if (routing_.active) draw_routing(draw);
         };
         const bool menu_open = ImGui::IsPopupOpen("map_menu");
+        map_.retarders_editable = !placing_.active && !routing_.active;
         const auto frame = map_.draw(route.signals(), menu_open);
         map_.overlay = nullptr;
+        if (frame.retarder) set_retarder(frame.retarder->retarder, frame.retarder->point, frame.retarder->setting, frame.retarder->done);
         if (placing_.active) {
             // The consist being placed: drag a car along the track; a click
             // on another track moves its front there.
@@ -2335,6 +2341,53 @@ private:
     // (their supply type now; a section with several sources fed from one
     // of them, which at a station of two kinds of current is its kind; any
     // one as the route has it or off). Every change goes to the players.
+    // A track retarder's point set for everyone: every 0.1 s of a drag and
+    // as it ends (the server sends each to the players and consoles).
+    void set_retarder(const std::uint32_t retarder, const std::uint32_t point, const float setting, const bool done) {
+        const double now = ImGui::GetTime();
+        if (!done && retarder_sent_at_ >= 0.0 && now - retarder_sent_at_ < 0.1) {
+            // Shown at once, sent with the next.
+            if (auto* retarders = s_.route().network().retarders()) retarders->set(retarder, point, setting);
+            return;
+        }
+        retarder_sent_at_ = done ? -1.0 : now;
+        std::string error;
+        if (!s_.game().set_retarder(retarder, static_cast<int>(point), setting, error)) report(false, {}, error);
+    }
+
+    // The hump's track retarders: what the map shows, how they are set, and
+    // each one's points with a slider.
+    void retarders_tab() {
+        auto* retarders = s_.route().network().retarders();
+        if (!retarders) return;
+        ImGui::TextWrapped("%s", tr("The violet bars across the track on the map: the deeper, the harder they brake. Drag one up or down "
+                                    "to set it (up: harder); the players' trains and the consoles get it."));
+        if (retarders->unplaced() > 0) ImGui::TextWrapped(tr("%zu points found no track: they brake nothing."), retarders->unplaced());
+        ImGui::Checkbox(tr("Track retarders on the map"), &map_.layers.retarders);
+        for (const auto& r : retarders->retarders()) {
+            ImGui::PushID(static_cast<int>(r.id));
+            ImGui::TextWrapped(tr("%u \"%s\": %.0f..%.0f kN"), r.id, r.name.c_str(), r.min_force / 1000.0f, r.max_force / 1000.0f);
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("Show it"))) {
+                const auto& first = retarders->points()[r.first];
+                const auto track = first.placed ? s_.route().network().point(first.node, first.offset) : std::nullopt;
+                map_.centre_on(track ? *track : first.at, 1.0);
+            }
+            for (std::uint32_t k = 0; k < r.count; ++k) {
+                const auto& p = retarders->points()[r.first + k];
+                float value = p.setting;
+                char label[64];
+                std::snprintf(label, sizeof label, tr("point %u: %%.0f %%%% (%.1f kN)"), k, p.force / 1000.0f);
+                ImGui::PushID(static_cast<int>(k));
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::SliderFloat("##setting", &value, 0.0f, 100.0f, label)) set_retarder(r.id, k, std::round(value), false);
+                if (ImGui::IsItemDeactivatedAfterEdit()) set_retarder(r.id, k, std::round(value), true);
+                ImGui::PopID();
+            }
+            ImGui::PopID();
+        }
+    }
+
     void power_tab() {
         auto& game = s_.game();
         const auto* electro = game.electrification();
@@ -2538,6 +2591,7 @@ private:
 
     ServerSession& s_;
     trackmap::TrackMap map_;
+    double retarder_sent_at_ = -1.0;
     std::map<std::uint32_t, std::string> names_; // signal object -> its name
     std::deque<std::string> log_;
     std::ofstream journal_;          // this run's journal file

@@ -92,6 +92,14 @@ inline constexpr std::size_t voice_channels = 5;
 // A talk aloud is heard within 50 m; a radio talk within 15 m directly.
 inline constexpr double voice_aloud_reach = 50.0;
 inline constexpr double voice_near = 15.0;
+// A voice heard directly, by the frame's distance (the server's, between the
+// two players' places, both as old): full within voice_near (the same cab or
+// section), then down to voice_direct_far_gain at voice_aloud_reach; full
+// with none. Not by the listener's own place against the speaker's: that
+// one lags a moving train by up to a quarter of a second and the way here,
+// metres at speed (testers 2026-12-07: the helper all but unheard).
+inline constexpr float voice_direct_far_gain = 0.3f;
+[[nodiscard]] float direct_voice_gain(std::uint32_t distance);
 struct VoiceLevel {
     float gain{};
     float signal{};

@@ -181,6 +181,7 @@ std::u16string u16(std::string_view s) { return utf8_to_utf16(s); }
 // A screen sub-object for the host: RTS CloseUpSubObject's Pt by type (0x519B8C).
 dllhost::ScreenObjectSpec screen_object_spec(const formats::ScreenObject& o) {
     dllhost::ScreenObjectSpec s;
+    s.id = static_cast<std::uint32_t>(o.id);
     s.type = static_cast<std::uint32_t>(o.type);
     s.flags = o.flags;
     s.initial_state = o.initial_state;
@@ -390,6 +391,23 @@ public:
             if (k < outputs->cars.size() && outputs->cars[k].has_engine) unit_rate += outputs->cars[k].engine.main_reservoir_rate;
         const bool dll_pumps = out.engine.main_reservoir_rate > 0.01f && unit_rate > 0.01f;
         if (dll_pumps) dll_pumps_seen_ = true;
+        // openRTS's cab brake devices in place of Brakes.dll's
+        // (DllAirSetting::own_brakes, below). The marker is ignored without
+        // Brakes.dll: there is nothing to keep.
+        const bool own_brakes = !(default_brakes && brakes_.present) && air_->own_brakes && brakes_.understood();
+        // A DLL alone in its train that charges its main reservoir itself
+        // (MainResRate > 0) charges it at its own rate under openRTS's cab
+        // brake devices, as RTS adds it (MainResPressure += MainResRate ·
+        // dt): its compressors as its switches have them. Testers
+        // 2026-12-07: the ЧС2 in RTS from 0 to 9 atm in some 50 s with both
+        // compressors, 90 s with one (its DLL's rate halves); openRTS took
+        // the .eng's capacity whatever the switches. Brakes.dll's devices
+        // take the pipe's charging off that rate (the realistic air takes it
+        // itself), and the DLLs of several cars move air between them by
+        // pairs of rates (the ВЛ10's sections, ±0.5 atm/s): there the
+        // .eng's capacity as before.
+        const bool own_rate = own_brakes && dll_pumps && compressor_codes_.peers.empty();
+        const auto delivery = [&] { return own_rate ? out.engine.main_reservoir_rate : simulation::compressor_delivery(inputs); };
         bool unfed = electric && ((inputs.line_voltage >= 0.0f && inputs.line_voltage < 1.0f) ||
                                   (main_switch_seen_ && out.engine.main_switch == 0));
         // A multiple unit's (a motor car with seats) compressors start some
@@ -413,7 +431,7 @@ public:
             if (wrong_line || unfed) compressor_ = false;
         } else if (dll_compressor_ && inputs.main_reservoir < limit) {
             compressor_ = true;
-            demands.main_reservoir_rate = simulation::compressor_delivery(inputs);
+            demands.main_reservoir_rate = delivery();
         } else if (!compressor_codes_.on.empty() || compressor_codes_.elsewhere || dll_pumps_seen_) {
             // A DLL runs its compressor itself, behind its main switch and
             // its compressor switch, when
@@ -445,7 +463,7 @@ public:
                 for (const auto k : compressor_codes_.peers)
                     if (k < outputs->cars.size() && outputs->cars[k].has_engine && outputs->cars[k].engine.main_reservoir_rate > 0.01f) peer_pumps = true;
             compressor_ = (dll_pumps || peer_pumps) && inputs.main_reservoir < limit;
-            demands.main_reservoir_rate = compressor_ ? simulation::compressor_delivery(inputs) : 0.0f;
+            demands.main_reservoir_rate = compressor_ ? delivery() : 0.0f;
         } else {
             demands.main_reservoir_rate = simulation::compressor_rate(compressor_, inputs);
         }
@@ -508,8 +526,6 @@ public:
         // other cars, BR_MODE 1, take the ЭПТ in their independent brake
         // from the head car's Brakes.dll) gets the driven cab's ЭПТ through
         // the line and no brake of its own.
-        // The marker is ignored without Brakes.dll: there is nothing to keep.
-        const bool own_brakes = !(default_brakes && brakes_.present) && air_->own_brakes && brakes_.understood();
         if (!own_brakes) brakes_started_ = false;
         if (own_brakes && (out.loco_flags & 1u) == 0) {
             demands.independent_brake = 0.0f;
@@ -1794,7 +1810,7 @@ bool LegacyConsist::operate(std::size_t car, std::uint32_t id, std::uint32_t sta
     const bool ok = host_->can_switch({static_cast<std::uint32_t>(car), id, state}, allowed);
     messages_ += host_->take_messages();
     // A КЛУБ key acts at the click (Brakes.dll: CanSwitch to a state not 0).
-    if (ok && state != 0) klub_key(flat(0, car), id);
+    if (ok && state != 0 && (id & dllhost::screen_click_flag) == 0) klub_key(flat(0, car), id);
     return ok && allowed;
 }
 

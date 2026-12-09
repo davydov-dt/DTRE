@@ -211,7 +211,14 @@ after every other object, all of its primitives in the shape's order in one
 pass (pass 3 filters none), `z_buf_mode 3` ones included. Its draw is the
 same `0x4B042C` (`0x40BB90`, flags 0). openRTS: `ObjectPass::last` for the
 cab, in both shading paths (the experimental path does not sort the cab's
-blended primitives either).
+blended primitives either). Since 2026-12-07 openRTS draws the cab's opaque
+and alpha-tested primitives first, then its blended ones, each in the
+shape's order. In RTS the glass (BlendATexDiff, `z_buf_mode` 1) writes
+depth, and what a shape has after it behind a window (the ЧМЭ3эко-4423's
+walkway and hood: glass at draws 24..26, the walkway at 110..113) shows
+there only by alpha-to-coverage: the glass's alpha of about 0.3 covers few
+of the 4 samples. Without MSAA (openRTS with TAA or DLSS) it was gone, with
+MSAA half seen (testers: "the body translucent from the cab").
 
 **CONFIRMED** node state flag 0x01 (not drawn) leaves out the node's own
 primitives only, its children still show (the same lookup); RTS sets it for

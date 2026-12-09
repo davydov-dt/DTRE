@@ -1610,6 +1610,26 @@ std::optional<PieceSupply> decode_piece_supply(const ByteView body) {
     return x;
 }
 
+std::optional<TrackObjectValue> decode_track_object_value(const ByteView body) {
+    TrackObjectValue x;
+    if (!parse_body(body, [&](WireReader& r) {
+            x.object = r.u32();
+            x.index = r.u32();
+            x.value = r.f32();
+        })) {
+        return std::nullopt;
+    }
+    return x;
+}
+
+Bytes encode_track_object_value(const TrackObjectValue& value) {
+    WireWriter w;
+    w.u32(value.object);
+    w.u32(value.index);
+    w.f32(value.value);
+    return w.take();
+}
+
 Bytes encode_substation_load(const SubstationLoadReport& load) {
     WireWriter w;
     w.u32(load.substation);
@@ -2242,7 +2262,8 @@ std::optional<OtherPlayer> decode_other_player(const ByteView body) {
     return p;
 }
 
-Bytes encode_openrts_hello(const std::uint16_t features, const bool storm, const std::optional<OpenrtsDiscord> discord) {
+Bytes encode_openrts_hello(const std::uint16_t features, const bool storm, const std::optional<OpenrtsDiscord> discord,
+                           const std::optional<RouteHash> route_hash) {
     WireWriter w;
     w.u16(features);
     w.u8(storm ? 1 : 0);
@@ -2251,8 +2272,38 @@ Bytes encode_openrts_hello(const std::uint16_t features, const bool storm, const
         w.text_u16(discord->address);
         w.u16(discord->players);
         w.u16(discord->places);
+    } else if (route_hash) {
+        w.u8(0);
+    }
+    if (route_hash) {
+        w.u8(1);
+        for (const auto word : *route_hash) {
+            w.u32(static_cast<std::uint32_t>(word));
+            w.u32(static_cast<std::uint32_t>(word >> 32));
+        }
     }
     return w.take();
+}
+
+std::optional<RouteHash> openrts_hello_route_hash(const ByteView body) {
+    WireReader r(body);
+    (void)r.u16();
+    (void)r.u8();
+    if (!r.ok() || r.at_end()) return std::nullopt;
+    if (r.u8() == 1) {
+        (void)r.text_u16();
+        (void)r.u16();
+        (void)r.u16();
+    }
+    if (!r.ok() || r.at_end() || r.u8() != 1) return std::nullopt;
+    RouteHash hash{};
+    for (auto& word : hash) {
+        const std::uint64_t low = r.u32();
+        const std::uint64_t high = r.u32();
+        word = low | (high << 32);
+    }
+    if (!r.ok()) return std::nullopt;
+    return hash;
 }
 
 std::optional<OpenrtsDiscord> openrts_hello_discord(const ByteView body) {

@@ -104,10 +104,11 @@ constexpr const char* default_mod = default_edits_mod;
 
 // Where the ray from `eye` along `direction` enters the box `bounds` of a
 // shape placed by `transform` (the ray's parameter); `inside`: the eye is
-// in it (then where it leaves).
+// in it (then where it leaves); `enter`: where it enters, 0 inside.
 struct Hit {
     float t{};
     bool inside = false;
+    float enter{};
 };
 [[nodiscard]] std::optional<Hit> ray_box(const glm::vec3& eye, const glm::vec3& direction, const glm::mat4& transform,
                                          const renderer::ModelBounds& bounds) {
@@ -132,7 +133,7 @@ struct Hit {
         if (near_t > far_t) return std::nullopt;
     }
     if (far_t < 0.0f) return std::nullopt;
-    return Hit{.t = inside ? far_t : near_t, .inside = inside};
+    return Hit{.t = inside ? far_t : near_t, .inside = inside, .enter = near_t};
 }
 
 } // namespace
@@ -167,21 +168,27 @@ std::optional<Inspector::Resolved> Inspector::resolve(const InspectorWorld& worl
 
 void Inspector::pick(const glm::vec3& eye, const glm::vec3& direction, const InspectorWorld& world) {
     if (!world.library) return;
-    std::optional<std::pair<Hit, Selection>> best;
-    const auto consider = [&](const Hit& hit, const Selection& selection) {
-        // A box the eye is in (a big building, a ground texture) only when
-        // nothing else is in the way.
-        if (!best || (best->first.inside && !hit.inside) || (best->first.inside == hit.inside && hit.t < best->first.t))
-            best = std::pair{hit, selection};
+    // By the meshes, not the boxes (2026-12-08: a catenary's box, one big
+    // cube round its wires, took the clicks meant for what is behind): the
+    // boxes the ray goes through, nearest first, each model's triangles
+    // tested until a box begins past the nearest triangle met.
+    struct Candidate {
+        float enter{};
+        const renderer::RenderModel* model = nullptr;
+        glm::mat4 transform{1.0f};
+        Selection selection;
+    };
+    std::vector<Candidate> candidates;
+    const auto consider = [&](const renderer::RenderModel* model, const glm::mat4& transform, const Selection& selection) {
+        if (!model || !model->has_pick_mesh()) return; // nothing drawn near to choose by
+        if (const auto hit = ray_box(eye, direction, transform, model->bounds()))
+            candidates.push_back({.enter = hit->enter, .model = model, .transform = transform, .selection = selection});
     };
     if (world.instances) {
         for (const auto& instance : *world.instances) {
             if (instance.source_path.empty()) continue;
-            auto* model = world.library->find(instance.source_path);
-            if (!model) continue;
-            if (const auto hit = ray_box(eye, direction, instance.transform, model->bounds())) {
-                consider(*hit, {.kind = Selection::Kind::world, .tile_x = instance.world_tile_x, .tile_z = instance.world_tile_z, .uid = instance.uid});
-            }
+            consider(world.library->find(instance.source_path), instance.transform,
+                     {.kind = Selection::Kind::world, .tile_x = instance.world_tile_x, .tile_z = instance.world_tile_z, .uid = instance.uid});
         }
     }
     if (world.trains) {
@@ -189,13 +196,19 @@ void Inspector::pick(const glm::vec3& eye, const glm::vec3& direction, const Ins
             const auto cars = world.trains->inspected_cars(train.id);
             for (const auto& car : cars) {
                 if (!car.transform || car.shape.empty()) continue;
-                auto* model = world.library->find(car.shape);
-                if (!model) continue;
-                if (const auto hit = ray_box(eye, direction, *car.transform, model->bounds())) {
-                    consider(*hit, {.kind = Selection::Kind::car, .train = train.id, .car = car.index});
-                }
+                consider(world.library->find(car.shape), *car.transform, {.kind = Selection::Kind::car, .train = train.id, .car = car.index});
             }
         }
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.enter < b.enter; });
+    std::optional<std::pair<float, Selection>> best;
+    for (const auto& candidate : candidates) {
+        if (best && candidate.enter > best->first) break;
+        // The ray in the shape's space: the same steps (an affine map).
+        const glm::mat4 inverse = glm::inverse(candidate.transform);
+        const glm::vec3 origin{inverse * glm::vec4{eye, 1.0f}};
+        const glm::vec3 way{inverse * glm::vec4{direction, 0.0f}};
+        if (const auto t = candidate.model->ray_hit(origin, way); t && (!best || *t < best->first)) best = std::pair{*t, candidate.selection};
     }
     if (best) select(best->second);
 }
@@ -349,8 +362,9 @@ void Inspector::save_material(const InspectorWorld& world, const core::VirtualPa
 
 void Inspector::draw(const InspectorWorld& world) {
 #ifdef OPENRTS_HAS_IMGUI
+    apply_lamp_requests(world);
     if (!open_) return;
-    draw_tree(world);
+    if (!objects_mode_) draw_tree(world);
     if (open_) draw_properties(world);
 #else
     (void)world;
@@ -470,10 +484,15 @@ void Inspector::draw_properties(const InspectorWorld& world) {
 #ifdef OPENRTS_HAS_IMGUI
     ImGui::SetNextWindowPos({412.0f, 96.0f}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize({520.0f, 560.0f}, ImGuiCond_FirstUseEver);
+    if (editor_) ui::dockable_next_window();
     hud::push_window_style(20.0f, 16.0f, true);
     ImGui::SetNextWindowBgAlpha(0.96f);
-    const std::string title = std::string(tr("Inspector: properties")) + "###inspector_properties";
-    if (!ImGui::Begin(title.c_str(), &open_, ImGuiWindowFlags_NoCollapse)) {
+    // The editor's live world: the Model window beside its own Inspector.
+    const std::string title = objects_mode_ ? std::string(tr("Model: lamps and materials")) + "###inspector_model"
+                                            : std::string(editor_ ? tr("Inspector") : tr("Inspector: properties")) + "###inspector_properties";
+    // A narrow window (the editor's dock): the text wraps, the button rows
+    // break; what cannot (a wide table) scrolls sideways.
+    if (!ImGui::Begin(title.c_str(), editor_ ? nullptr : &open_, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_HorizontalScrollbar)) {
         ImGui::End();
         hud::pop_window_style();
         return;
@@ -481,7 +500,8 @@ void Inspector::draw_properties(const InspectorWorld& world) {
     hud::push_window_font();
     const auto chosen = resolve(world);
     if (!chosen) {
-        ImGui::TextWrapped("%s", tr("Nothing is chosen: choose an object in the tree, or click it in the world."));
+        ImGui::TextWrapped("%s", objects_mode_ ? tr("Choose a world object with a model: its lamps and materials show here.")
+                                               : tr("Nothing is chosen: choose an object in the tree, or click it in the world."));
         hud::pop_window_font();
         ImGui::End();
         hud::pop_window_style();

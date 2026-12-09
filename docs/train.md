@@ -26,7 +26,7 @@ plug in without rework.
     brakes;
   - car movement by travellers `0x4F5B34`;
   - wagon type parser `0x44247C` with the coupling block and defaults.
-- **Schema:** `docs/RTSFileFormat.dat`, the RTS file schema: 803 node types
+- **Schema:** `RTS\RTSFileFormat.dat` (comes with RTS), the RTS file schema: 803 node types
   with parents, parameters and descriptions, including Coupling, Friction,
   brakes, TrainCfg, EngineData. It is the field reference for the parsers.
   It has no `MaxPower`: RTS leaves traction to the locomotive DLL.
@@ -885,7 +885,15 @@ built, against the proposal below:
   - not at an engine whose driver's valve works the pipe: after I the
     valve lets an overcharge out fast there. The 4.5 atm for the same
     reason: a ВЛ10's sections let an overcharge out from 8.7 to 5.1 in a
-    second and went into emergency (`tests/data/vl10_compressor_dc.script`).
+    second and went into emergency (`tests/data/vl10_compressor_dc.script`);
+  - not by its own car's quick service: a 292 draws its КДР
+    (0.02-0.025 MPa, Крылов §31) as its service application starts, and
+    the chamber goes down with it. Until 2026-12-09 every 292 of a
+    passenger train drew it at once, the chamber took that for a fast
+    fall, and a service step of 0.5 atm or deeper put the train into
+    emergency from the tail (testers: a 2ТЭ10М with 19 passenger cars;
+    `test_passenger_service_steps`). The neighbours' draws still come
+    along the pipe.
 
   The fall comes on from the tail: on 17 cars with 292s
   (`tests/train_test.cpp`) the last car fires first, 16 of 17 fire, 3
@@ -1341,7 +1349,21 @@ The other two choices take the air after the valve from the model:
   sum over its car and the cars with the same DLL is above 0: the ВЛ10's
   `vl10.dll` moves air between its sections by a pair of rates (-0.505 /
   +0.495 after a hot start, its compressor off), and until 2026-12-05 the
-  section with +0.495 charged silently up to the safety valve. The horn
+  section with +0.495 charged silently up to the safety valve. How fast:
+  by the .eng's capacity (`compressor_delivery`), but a DLL alone in its
+  train that charges its main reservoir itself charges it at its own
+  MainResRate (atm/s, as RTS adds it) under openRTS's cab brake devices
+  (the default): its compressors as its switches have them. Since
+  2026-12-07 (testers: the ЧС2 in RTS from 0 to 9 atm in some 50 s with
+  both compressors and 90 s with one, its DLL's rate halving; openRTS
+  took the .eng's capacity whatever the switches, 7 to 9 in 55 s): the
+  ЧС2-077 from 7 to 9 in 25 s with both, 50 s with one
+  (`tests/data/chs2_compressors_*.script`). Not under Brakes.dll's
+  devices (they take the pipe's charging off the rate, which the
+  realistic air takes itself: -0.1 atm/s while the ЧС2's pipe charged)
+  and not with another car of the same DLL in the train (sections, a
+  double traction: such DLLs move air between the cars by pairs of rates,
+  the ВЛ10's ±0.5 atm/s, so a car's rate is not its compressor's). The horn
   (the DLL's 8 / 9), the whistle (10 / 11) and the cab's blowdown buttons
   held (NONFIXED, the hint «Продувка …», «Резервуар N» on the ВЛ82М and
   the ВЛ80с since 2026-12-07, «Водоотвод гл. резервуаров» on the ЧС4т)

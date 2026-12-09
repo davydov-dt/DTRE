@@ -1,4 +1,4 @@
-#include "directory_watcher.hpp"
+#include <openrts/core/directory_watcher.hpp>
 
 #include <atomic>
 #include <span>

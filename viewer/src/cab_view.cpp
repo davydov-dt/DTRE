@@ -1,5 +1,7 @@
 #include "cab_view.hpp"
 
+#include <openrts/assets/model_loader.hpp>
+
 #include <algorithm>
 #include <cstring>
 #include <cctype>
@@ -47,12 +49,12 @@ glm::vec3 to_parent(const formats::ShapeMatrix& m, const glm::vec3& p) {
             p.x * v[2] + p.y * v[5] + p.z * v[8] + v[11]};
 }
 
-glm::vec3 to_shape(const formats::ShapeModel& model, std::int32_t node, glm::vec3 p) {
-    for (std::size_t guard = 0; node >= 0 && static_cast<std::size_t>(node) < model.matrices.size()
-                                && guard <= model.matrices.size();
+glm::vec3 to_shape(const assets::Model& model, std::int32_t node, glm::vec3 p) {
+    for (std::size_t guard = 0; node >= 0 && static_cast<std::size_t>(node) < model.nodes.size()
+                                && guard <= model.nodes.size();
          ++guard) {
-        p = to_parent(model.matrices[static_cast<std::size_t>(node)], p);
-        node = static_cast<std::size_t>(node) < model.hierarchy.size() ? model.hierarchy[static_cast<std::size_t>(node)] : -1;
+        p = to_parent(model.nodes[static_cast<std::size_t>(node)], p);
+        node = static_cast<std::size_t>(node) < model.parents.size() ? model.parents[static_cast<std::size_t>(node)] : -1;
     }
     return p;
 }
@@ -63,7 +65,7 @@ bool skipped(const std::vector<std::uint8_t>& skip, const std::int32_t node) {
 
 } // namespace
 
-CabCollision CabCollision::build(const formats::ShapeModel& model) {
+CabCollision CabCollision::build(const assets::Model& model) {
     CabCollision out;
     glm::vec2 lo{1e9f}, hi{-1e9f};
     out.lower_ = glm::vec3{1e9f};
@@ -81,14 +83,14 @@ CabCollision CabCollision::build(const formats::ShapeModel& model) {
                     break;
                 }
                 const auto& v = model.vertices[model.indices[index]];
-                *corners[k] = to_shape(model, draw.matrix_index, {v.position[0], v.position[1], v.position[2]});
+                *corners[k] = to_shape(model, draw.node, {v.position[0], v.position[1], v.position[2]});
             }
             if (!valid) continue;
             const auto n = glm::cross(t.b - t.a, t.c - t.a);
             const float length = glm::length(n);
             if (length < 1e-8f) continue;
             t.normal_y = n.y / length;
-            t.node = draw.matrix_index;
+            t.node = draw.node;
             for (const auto* p : corners) {
                 lo = glm::min(lo, glm::vec2{p->x, p->z});
                 hi = glm::max(hi, glm::vec2{p->x, p->z});
@@ -189,9 +191,7 @@ std::optional<CabCollision::Hit> CabCollision::ray(const glm::vec3& origin, cons
 }
 
 std::shared_ptr<CabCollision> CabCollision::load(const core::Vfs& vfs, const core::VirtualPath& shape) {
-    const auto body = formats::load_binary_shape_body(vfs, shape);
-    if (!body.ok()) return nullptr;
-    const auto model = formats::parse_binary_shape_model(*body.body);
+    const auto model = assets::load_msts_shape(vfs, shape).model;
     if (!model.ok()) return nullptr;
     return std::make_shared<CabCollision>(build(model));
 }
@@ -345,7 +345,7 @@ std::unique_ptr<CabView> CabView::create(const core::Vfs& vfs, const formats::Wa
         }
     }
     const auto bytes = vfs.read(sd);
-    if (!bytes || !vfs.exists(*shape)) return nullptr;
+    if (!bytes || !assets::exists(vfs, *shape)) return nullptr;
     auto view = std::make_unique<CabView>();
     view->shape_ = *drawn;
     view->shape_file_ = *shape;
@@ -379,23 +379,21 @@ std::unique_ptr<CabView> CabView::create(const core::Vfs& vfs, const formats::Wa
     // The cab shape's surfaces and nodes for the engineer on foot, read
     // aside (the renderer keeps no vertices on the CPU).
     view->loading_ = std::async(std::launch::async, [&vfs, path = *shape]() -> std::shared_ptr<Geometry> {
-        const auto body = formats::load_binary_shape_body(vfs, path);
-        if (!body.ok()) return nullptr;
-        const auto model = formats::parse_binary_shape_model(*body.body);
+        const auto model = assets::load_msts_shape(vfs, path).model;
         if (!model.ok()) return nullptr;
         auto g = std::make_shared<Geometry>();
         g->collision = CabCollision::build(model);
-        g->rig = std::make_shared<const formats::ShapeModel>(model);
-        g->hierarchy = model.hierarchy;
-        g->origins.resize(model.matrices.size());
-        g->last_frames.resize(model.matrices.size());
-        g->first_frames.resize(model.matrices.size());
+        g->rig = std::make_shared<const assets::Model>(model);
+        g->hierarchy = model.parents;
+        g->origins.resize(model.nodes.size());
+        g->last_frames.resize(model.nodes.size());
+        g->first_frames.resize(model.nodes.size());
         if (!model.animations.empty() && model.animations.front().frame_rate > 0) g->frame_rate = model.animations.front().frame_rate;
-        for (std::size_t i = 0; i < model.matrices.size(); ++i) {
+        for (std::size_t i = 0; i < model.nodes.size(); ++i) {
             g->origins[i] = to_shape(model, static_cast<std::int32_t>(i), glm::vec3{0.0f});
-            g->nodes.emplace(lower(model.matrices[i].name), static_cast<std::int32_t>(i));
-            g->last_frames[i] = formats::last_key_frame(model, 0, i);
-            g->first_frames[i] = formats::first_key_frame(model, 0, i);
+            g->nodes.emplace(lower(model.nodes[i].name), static_cast<std::int32_t>(i));
+            g->last_frames[i] = assets::last_key_frame(model, 0, i);
+            g->first_frames[i] = assets::first_key_frame(model, 0, i);
         }
         return g;
     });
@@ -429,14 +427,14 @@ void CabView::unbind_state() {
     state_ = &own_;
 }
 
-void CabView::bind(const formats::ShapeModel& rig) {
+void CabView::bind(const assets::Model& rig) {
     std::map<std::string, std::int32_t> nodes;
-    for (std::size_t i = 0; i < rig.matrices.size(); ++i) nodes.emplace(lower(rig.matrices[i].name), static_cast<std::int32_t>(i));
+    for (std::size_t i = 0; i < rig.nodes.size(); ++i) nodes.emplace(lower(rig.nodes[i].name), static_cast<std::int32_t>(i));
     auto find = [&](const std::string& name) -> Bound {
         const auto it = nodes.find(lower(name));
         if (it == nodes.end()) return {};
-        return {it->second, formats::last_key_frame(rig, 0, static_cast<std::size_t>(it->second)),
-                formats::first_key_frame(rig, 0, static_cast<std::size_t>(it->second))};
+        return {it->second, assets::last_key_frame(rig, 0, static_cast<std::size_t>(it->second)),
+                assets::first_key_frame(rig, 0, static_cast<std::size_t>(it->second))};
     };
     switches_.clear();
     displays_.clear();
@@ -693,7 +691,7 @@ std::vector<float> CabView::switch_node_frames() const {
     // vent ftchm on its sliding window oktchm) is drawn where the window
     // takes it, and picked there (testers 2026-12-05: the vent answered only
     // where it hung with the window shut).
-    std::vector<float> frames(geometry_ && geometry_->rig ? geometry_->rig->matrices.size() : 0, -1.0f);
+    std::vector<float> frames(geometry_ && geometry_->rig ? geometry_->rig->nodes.size() : 0, -1.0f);
     const auto set = [&](const std::int32_t node, const float frame) {
         if (node >= 0 && static_cast<std::size_t>(node) < frames.size()) frames[static_cast<std::size_t>(node)] = frame;
     };
@@ -725,21 +723,21 @@ glm::mat4 CabView::switch_pose(const std::size_t index, const std::vector<float>
     if (!geometry_ || !geometry_->rig || index >= switches_.size()) return glm::mat4{1.0f};
     const auto& rig = *geometry_->rig;
     const auto node = switches_[index].node;
-    const auto count = rig.matrices.size();
+    const auto count = rig.nodes.size();
     if (node < 0 || static_cast<std::size_t>(node) >= count) return glm::mat4{1.0f};
     glm::mat4 parent{1.0f}, parent_posed{1.0f};
     std::size_t guard = 0;
-    for (auto p = rig.hierarchy[static_cast<std::size_t>(node)]; p >= 0 && static_cast<std::size_t>(p) < count && guard <= count;
-         p = rig.hierarchy[static_cast<std::size_t>(p)], ++guard) {
+    for (auto p = rig.parents[static_cast<std::size_t>(node)]; p >= 0 && static_cast<std::size_t>(p) < count && guard <= count;
+         p = rig.parents[static_cast<std::size_t>(p)], ++guard) {
         const auto at = static_cast<std::size_t>(p);
-        const auto rest_local = column_matrix(rig.matrices[at]);
+        const auto rest_local = column_matrix(rig.nodes[at]);
         parent = rest_local * parent;
         const bool posed = at < node_frames.size() && node_frames[at] >= 0.0f;
-        parent_posed = (posed ? column_matrix(formats::animate_matrix(rig, 0, at, node_frames[at])) : rest_local) * parent_posed;
+        parent_posed = (posed ? column_matrix(assets::animate_node(rig, 0, at, node_frames[at])) : rest_local) * parent_posed;
     }
-    const auto rest = column_matrix(rig.matrices[static_cast<std::size_t>(node)]);
+    const auto rest = column_matrix(rig.nodes[static_cast<std::size_t>(node)]);
     const bool own = index < switch_frames_.size() && switch_frames_[index] >= 0.0f;
-    const auto posed = own ? column_matrix(formats::animate_matrix(rig, 0, static_cast<std::size_t>(node), switch_frames_[index])) : rest;
+    const auto posed = own ? column_matrix(assets::animate_node(rig, 0, static_cast<std::size_t>(node), switch_frames_[index])) : rest;
     return parent_posed * posed * glm::inverse(rest) * glm::inverse(parent);
 }
 
@@ -747,12 +745,12 @@ bool CabView::switch_moved(const std::size_t index, const std::vector<float>& no
     if (index < switch_frames_.size() && switch_frames_[index] >= 0.0f) return true;
     if (!geometry_ || !geometry_->rig || index >= switches_.size()) return false;
     const auto& rig = *geometry_->rig;
-    const auto count = rig.matrices.size();
+    const auto count = rig.nodes.size();
     const auto node = switches_[index].node;
     if (node < 0 || static_cast<std::size_t>(node) >= count) return false;
     std::size_t guard = 0;
-    for (auto p = rig.hierarchy[static_cast<std::size_t>(node)]; p >= 0 && static_cast<std::size_t>(p) < count && guard <= count;
-         p = rig.hierarchy[static_cast<std::size_t>(p)], ++guard)
+    for (auto p = rig.parents[static_cast<std::size_t>(node)]; p >= 0 && static_cast<std::size_t>(p) < count && guard <= count;
+         p = rig.parents[static_cast<std::size_t>(p)], ++guard)
         if (static_cast<std::size_t>(p) < node_frames.size() && node_frames[static_cast<std::size_t>(p)] >= 0.0f) return true;
     return false;
 }
@@ -815,7 +813,7 @@ std::optional<CabView::Picked> CabView::pick(const glm::vec3& origin, const glm:
         const auto posed_frame = switch_node_frames();
         for (std::size_t i = 0; i < switches_.size(); ++i) {
             const auto node = switches_[i].node;
-            if (node < 0 || static_cast<std::size_t>(node) >= rig->matrices.size() || !switch_moved(i, posed_frame)) continue;
+            if (node < 0 || static_cast<std::size_t>(node) >= rig->nodes.size() || !switch_moved(i, posed_frame)) continue;
             if (i >= switch_owned_.size() || switch_owned_[i].empty()) continue;
             // Its nodes leave the rest-pose test and are tried posed.
             for (const auto n : switch_owned_[i]) skip[n] = 1;
@@ -904,30 +902,30 @@ namespace {
 // A node posed at `frame`, in shape coordinates: what takes its rest-pose
 // surfaces (and its children's) to where they are drawn.
 // parent chain x (posed local) x (rest local)^-1 x (parent chain)^-1, as a switch's (pick()).
-glm::mat4 posed_correction(const formats::ShapeModel& rig, const std::int32_t node, const float frame) {
-    const auto count = rig.matrices.size();
+glm::mat4 posed_correction(const assets::Model& rig, const std::int32_t node, const float frame) {
+    const auto count = rig.nodes.size();
     glm::mat4 parent{1.0f};
     std::size_t guard = 0;
-    for (auto p = static_cast<std::size_t>(node) < rig.hierarchy.size() ? rig.hierarchy[static_cast<std::size_t>(node)] : -1;
+    for (auto p = static_cast<std::size_t>(node) < rig.parents.size() ? rig.parents[static_cast<std::size_t>(node)] : -1;
          p >= 0 && static_cast<std::size_t>(p) < count && guard <= count;
-         p = static_cast<std::size_t>(p) < rig.hierarchy.size() ? rig.hierarchy[static_cast<std::size_t>(p)] : -1, ++guard)
-        parent = column_matrix(rig.matrices[static_cast<std::size_t>(p)]) * parent;
-    const auto posed = column_matrix(formats::animate_matrix(rig, 0, static_cast<std::size_t>(node), frame));
-    const auto rest = column_matrix(rig.matrices[static_cast<std::size_t>(node)]);
+         p = static_cast<std::size_t>(p) < rig.parents.size() ? rig.parents[static_cast<std::size_t>(p)] : -1, ++guard)
+        parent = column_matrix(rig.nodes[static_cast<std::size_t>(p)]) * parent;
+    const auto posed = column_matrix(assets::animate_node(rig, 0, static_cast<std::size_t>(node), frame));
+    const auto rest = column_matrix(rig.nodes[static_cast<std::size_t>(node)]);
     return parent * posed * glm::inverse(rest) * glm::inverse(parent);
 }
 
 } // namespace
 
-glm::mat4 CabCollision::pose_of(const formats::ShapeModel& rig, const std::int32_t node, const float frame) {
-    if (node < 0 || static_cast<std::size_t>(node) >= rig.matrices.size() || rig.animations.empty()) return glm::mat4{1.0f};
+glm::mat4 CabCollision::pose_of(const assets::Model& rig, const std::int32_t node, const float frame) {
+    if (node < 0 || static_cast<std::size_t>(node) >= rig.nodes.size() || rig.animations.empty()) return glm::mat4{1.0f};
     return posed_correction(rig, node, frame);
 }
 
-std::optional<CabCollision::Hit> CabCollision::ray_posed(const formats::ShapeModel& rig, const std::int32_t node, const float frame,
+std::optional<CabCollision::Hit> CabCollision::ray_posed(const assets::Model& rig, const std::int32_t node, const float frame,
                                                          const std::vector<std::int32_t>& nodes, const glm::vec3& origin,
                                                          const glm::vec3& direction, const float reach) const {
-    const auto count = rig.matrices.size();
+    const auto count = rig.nodes.size();
     if (node < 0 || static_cast<std::size_t>(node) >= count || rig.animations.empty() || nodes.empty()) return std::nullopt;
     const glm::mat4 back = glm::inverse(posed_correction(rig, node, frame));
     const glm::vec3 o{back * glm::vec4{origin, 1.0f}};
@@ -1014,8 +1012,8 @@ std::string CabView::door_pick_report(const glm::vec3& eye) const {
         if (!picked) {
             const auto first = geometry_->collision.ray(eye, to / d, d + 0.5f, skip_);
             std::string name = "?";
-            if (first && geometry_->rig && first->node >= 0 && static_cast<std::size_t>(first->node) < geometry_->rig->matrices.size())
-                name = geometry_->rig->matrices[static_cast<std::size_t>(first->node)].name;
+            if (first && geometry_->rig && first->node >= 0 && static_cast<std::size_t>(first->node) < geometry_->rig->nodes.size())
+                name = geometry_->rig->nodes[static_cast<std::size_t>(first->node)].name;
             for (std::size_t j = 0; first && j < doors_.size(); ++j)
                 if (std::find(doors_[j].nodes.begin(), doors_[j].nodes.end(), first->node) != doors_[j].nodes.end())
                     name += " (of door " + cab_.doors[j].name + ")";
@@ -1443,9 +1441,9 @@ void CabView::adjustments(const dllhost::CarOutput* state, std::vector<renderer:
 void CabView::wiper_points(std::vector<glm::vec3>& out) const {
     if (!geometry_ || !geometry_->rig) return;
     const auto& rig = *geometry_->rig;
-    const auto count = static_cast<std::int32_t>(rig.matrices.size());
+    const auto count = static_cast<std::int32_t>(rig.nodes.size());
     const auto parent_of = [&](const std::int32_t n) {
-        return n >= 0 && static_cast<std::size_t>(n) < rig.hierarchy.size() ? rig.hierarchy[static_cast<std::size_t>(n)] : -1;
+        return n >= 0 && static_cast<std::size_t>(n) < rig.parents.size() ? rig.parents[static_cast<std::size_t>(n)] : -1;
     };
     std::vector<glm::vec3> rest;
     for (std::size_t k = 0; k < free_anims_.size() && k < state_->animations.size(); ++k) {

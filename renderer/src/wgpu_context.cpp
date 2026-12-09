@@ -2,7 +2,9 @@
 
 #include <webgpu/wgpu.h>
 #include <openrts/renderer/ray_scene.hpp>
+#include <openrts/renderer/renderer_capabilities.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +13,7 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <type_traits>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -42,12 +45,35 @@ void on_adapter(const WGPURequestAdapterStatus status, const WGPUAdapter adapter
     request.complete = true;
 }
 
+// The errors of the calls made on this thread (GpuErrorCheck), those for
+// want of video memory of them, and whether it ran out anywhere.
+thread_local std::uint64_t thread_errors = 0;
+thread_local std::uint64_t thread_memory_errors = 0;
+std::atomic<bool> memory_ran_out{false};
+
 // Validation and out-of-memory errors nobody caught: printed, so a broken
-// pipeline or binding says what is wrong instead of failing silently.
+// pipeline or binding says what is wrong instead of failing silently; counted
+// for the thread that made the call (wgpu-native calls this at once, there).
 void on_uncaptured_error(WGPUDevice const*, const WGPUErrorType type, const WGPUStringView message, void*, void*) {
-    std::fprintf(stderr, "WebGPU error %d: %.*s\n", static_cast<int>(type),
-                 static_cast<int>(message.data ? (message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length) : 0),
-                 message.data ? message.data : "");
+    ++thread_errors;
+    const std::string_view text(message.data ? message.data : "",
+                                message.data ? (message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length) : 0);
+    if (type == WGPUErrorType_OutOfMemory || text.find("Not enough memory left") != std::string_view::npos
+        || text.find("OutOfMemory") != std::string_view::npos || text.find("out of memory") != std::string_view::npos) {
+        ++thread_memory_errors;
+        memory_ran_out = true;
+        // Out of memory comes in hundreds while a place loads: the first few
+        // as they are, then their count.
+        static std::atomic<std::uint64_t> memory_errors{0};
+        if (const auto n = ++memory_errors; n > 8) {
+            if (n % 100 == 0) {
+                std::fprintf(stderr, "WebGPU: %llu out-of-memory errors so far\n", static_cast<unsigned long long>(n));
+                std::fflush(stderr);
+            }
+            return;
+        }
+    }
+    std::fprintf(stderr, "WebGPU error %d: %.*s\n", static_cast<int>(type), static_cast<int>(text.size()), text.data());
     std::fflush(stderr);
 }
 
@@ -128,6 +154,35 @@ WGPUBackendType adapter_backend(const GraphicsBackend backend) {
 
 } // namespace
 
+GpuErrorCheck::GpuErrorCheck() noexcept : errors_(thread_errors), memory_(thread_memory_errors) {}
+
+bool GpuErrorCheck::failed() const noexcept {
+    return thread_errors != errors_;
+}
+
+bool GpuErrorCheck::out_of_memory() const noexcept {
+    return thread_memory_errors != memory_;
+}
+
+bool video_memory_ran_out() noexcept {
+    return memory_ran_out.exchange(false);
+}
+
+void note_video_memory_short() noexcept {
+    ++thread_memory_errors;
+    memory_ran_out = true;
+}
+
+WGPUCommandBuffer finish_commands(const WGPUCommandEncoder encoder) {
+    const GpuErrorCheck check;
+    WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, nullptr);
+    if (commands && check.failed()) {
+        wgpuCommandBufferRelease(commands);
+        return nullptr;
+    }
+    return commands;
+}
+
 std::string_view graphics_backend_key(const GraphicsBackend backend) noexcept {
     switch (backend) {
     case GraphicsBackend::vulkan: return "vulkan";
@@ -162,6 +217,113 @@ std::string_view adapter_backend_name(const WGPUAdapter adapter) {
     default: return "?";
     }
 }
+
+namespace {
+
+std::string string_of(const WGPUStringView view) {
+    if (!view.data) return {};
+    return std::string(view.data, view.length == WGPU_STRLEN ? std::strlen(view.data) : view.length);
+}
+
+// Every limit unset (wgpu-native keeps its own for those), then raised to
+// what openRTS wants where the adapter has as much (else the adapter's).
+WGPULimits wanted_limits(const WGPUAdapter adapter) {
+    WGPULimits limits{};
+    std::memset(&limits, 0xFF, sizeof limits); // WGPU_LIMIT_U32_UNDEFINED / U64
+    limits.nextInChain = nullptr;
+    WGPULimits offered{};
+    if (wgpuAdapterGetLimits(adapter, &offered) != WGPUStatus_Success) return limits;
+    const auto take = [](auto& field, const auto adapter_has, const auto wanted) {
+        using T = std::remove_reference_t<decltype(field)>;
+        field = static_cast<T>(std::min<std::uint64_t>(adapter_has, wanted));
+    };
+    take(limits.maxStorageBuffersPerShaderStage, offered.maxStorageBuffersPerShaderStage, 16u);
+    take(limits.maxStorageTexturesPerShaderStage, offered.maxStorageTexturesPerShaderStage, 8u);
+    take(limits.maxSampledTexturesPerShaderStage, offered.maxSampledTexturesPerShaderStage, 32u);
+    take(limits.maxBindGroups, offered.maxBindGroups, 8u);
+    take(limits.maxTextureArrayLayers, offered.maxTextureArrayLayers, 2048u);
+    take(limits.maxComputeWorkgroupStorageSize, offered.maxComputeWorkgroupStorageSize, 32768u);
+    take(limits.maxComputeInvocationsPerWorkgroup, offered.maxComputeInvocationsPerWorkgroup, 1024u);
+    take(limits.maxComputeWorkgroupSizeX, offered.maxComputeWorkgroupSizeX, 1024u);
+    take(limits.maxComputeWorkgroupSizeY, offered.maxComputeWorkgroupSizeY, 1024u);
+    // wgpu-native takes a binding's size as 32 bits: 1 GB at most.
+    take(limits.maxStorageBufferBindingSize, offered.maxStorageBufferBindingSize, std::uint64_t{1} << 30);
+    take(limits.maxBufferSize, offered.maxBufferSize, std::uint64_t{1} << 32);
+    limits.maxStorageBufferBindingSize = std::min(limits.maxStorageBufferBindingSize, limits.maxBufferSize);
+    return limits;
+}
+
+// The capabilities (renderer_capabilities.hpp) of the device just made: its
+// features as the adapter offers them and the device has them, its limits.
+void record_capabilities(const WGPUAdapter adapter, const WGPUDevice device) {
+    RendererCapabilities capabilities;
+    WGPUAdapterInfo info{};
+    if (wgpuAdapterGetInfo(adapter, &info) == WGPUStatus_Success) {
+        capabilities.adapter = string_of(info.device);
+        if (capabilities.adapter.empty()) capabilities.adapter = string_of(info.description);
+        capabilities.driver = string_of(info.description);
+        capabilities.vendor_id = info.vendorID;
+        capabilities.device_id = info.deviceID;
+        wgpuAdapterInfoFreeMembers(info);
+    }
+    capabilities.backend = std::string(adapter_backend_name(adapter));
+    const auto feature = [&](const Capability c, const std::uint32_t name) {
+        auto& state = capabilities.states[static_cast<std::size_t>(c)];
+        state.in_api = true;
+        state.offered = wgpuAdapterHasFeature(adapter, static_cast<WGPUFeatureName>(name));
+        state.enabled = wgpuDeviceHasFeature(device, static_cast<WGPUFeatureName>(name));
+    };
+    feature(Capability::timestamp_query, WGPUFeatureName_TimestampQuery);
+    feature(Capability::bc_textures, WGPUFeatureName_TextureCompressionBC);
+    feature(Capability::texture_binding_array, WGPUNativeFeature_TextureBindingArray);
+    feature(Capability::buffer_binding_array, WGPUNativeFeature_BufferBindingArray);
+    feature(Capability::storage_binding_array, WGPUNativeFeature_StorageResourceBindingArray);
+    feature(Capability::non_uniform_indexing, WGPUNativeFeature_SampledTextureAndStorageBufferArrayNonUniformIndexing);
+    feature(Capability::partially_bound, WGPUNativeFeature_PartiallyBoundBindingArray);
+    feature(Capability::subgroups, WGPUNativeFeature_Subgroup);
+    feature(Capability::shader_f16, WGPUFeatureName_ShaderF16);
+    feature(Capability::shader_int64, WGPUNativeFeature_ShaderInt64);
+#ifdef OPENRTS_HAS_RAY_QUERY
+    feature(Capability::ray_query, WGPUNativeFeature_RayQuery);
+    auto& micromaps = capabilities.states[static_cast<std::size_t>(Capability::opacity_micromaps)];
+    micromaps.in_api = true;
+    micromaps.offered = micromaps.enabled = wgpuDeviceSupportsOpacityMicromaps(device);
+#else
+    capabilities.states[static_cast<std::size_t>(Capability::ray_query)].note = "wgpu-native without openRTS's ray queries";
+#endif
+    // wgpu has them (SHADER_FLOAT32_ATOMIC; EXPERIMENTAL_RAY_HIT_VERTEX_RETURN,
+    // Vulkan only), the C API of wgpu-native 27 not.
+    capabilities.states[static_cast<std::size_t>(Capability::float32_atomics)].note = "not in wgpu-native's C API";
+    capabilities.states[static_cast<std::size_t>(Capability::ray_hit_vertex_return)].note = "not in wgpu-native's C API (wgpu: Vulkan only)";
+
+    WGPULimits adapter_limits{};
+    WGPULimits device_limits{};
+    const bool have_adapter = wgpuAdapterGetLimits(adapter, &adapter_limits) == WGPUStatus_Success;
+    const bool have_device = wgpuDeviceGetLimits(device, &device_limits) == WGPUStatus_Success;
+    const auto limit = [&](const char* name, const std::uint64_t adapter_has, const std::uint64_t device_has) {
+        capabilities.limits.push_back({name, have_adapter ? adapter_has : 0, have_device ? device_has : 0});
+    };
+    const auto& a = adapter_limits;
+    const auto& d = device_limits;
+    limit("bind_groups", a.maxBindGroups, d.maxBindGroups);
+    limit("bindings_per_group", a.maxBindingsPerBindGroup, d.maxBindingsPerBindGroup);
+    limit("storage_buffers_per_stage", a.maxStorageBuffersPerShaderStage, d.maxStorageBuffersPerShaderStage);
+    limit("storage_textures_per_stage", a.maxStorageTexturesPerShaderStage, d.maxStorageTexturesPerShaderStage);
+    limit("sampled_textures_per_stage", a.maxSampledTexturesPerShaderStage, d.maxSampledTexturesPerShaderStage);
+    limit("samplers_per_stage", a.maxSamplersPerShaderStage, d.maxSamplersPerShaderStage);
+    limit("uniform_buffers_per_stage", a.maxUniformBuffersPerShaderStage, d.maxUniformBuffersPerShaderStage);
+    limit("storage_buffer_binding_size", a.maxStorageBufferBindingSize, d.maxStorageBufferBindingSize);
+    limit("buffer_size", a.maxBufferSize, d.maxBufferSize);
+    limit("texture_2d_size", a.maxTextureDimension2D, d.maxTextureDimension2D);
+    limit("texture_array_layers", a.maxTextureArrayLayers, d.maxTextureArrayLayers);
+    limit("workgroup_storage_size", a.maxComputeWorkgroupStorageSize, d.maxComputeWorkgroupStorageSize);
+    limit("workgroup_invocations", a.maxComputeInvocationsPerWorkgroup, d.maxComputeInvocationsPerWorkgroup);
+    for (const auto& line : describe_capabilities(capabilities)) std::fprintf(stdout, "%s%c", line.c_str(), 10);
+    std::fflush(stdout);
+    set_renderer_capabilities(std::move(capabilities));
+}
+
+} // namespace
 
 WgpuDeviceContext::~WgpuDeviceContext() {
     if (device_) wgpuDeviceRelease(device_);
@@ -273,9 +435,16 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
             wgpuAdapterHasFeature(context.adapter_, rays))
             features.push_back(rays);
 #endif
+        // The limits above WebGPU's least (8 storage buffers a stage, 4
+        // storage textures, 16 textures, 128 MB a storage binding, ...):
+        // what the effects and the rays' scene tables want, as far as the
+        // adapter goes (a weak one keeps its own); the rest wgpu-native's
+        // (the least, and the ray queries' as the adapter has them).
+        const WGPULimits required = wanted_limits(context.adapter_);
         const WGPUDeviceDescriptor device_descriptor{
             .requiredFeatureCount = features.size(),
             .requiredFeatures = features.empty() ? nullptr : features.data(),
+            .requiredLimits = &required,
             .deviceLostCallbackInfo = {.mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_device_lost},
             .uncapturedErrorCallbackInfo = {.callback = on_uncaptured_error},
         };
@@ -287,6 +456,7 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
 #ifdef OPENRTS_HAS_RAY_QUERY
         ray_queries() = wgpuDeviceHasFeature(context.device_, static_cast<WGPUFeatureName>(WGPUNativeFeature_RayQuery));
 #endif
+        record_capabilities(context.adapter_, context.device_);
         return {.context = std::move(context)};
     };
 

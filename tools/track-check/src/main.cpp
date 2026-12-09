@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include <openrts/assets/route_content.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/route_world.hpp>
@@ -260,11 +261,10 @@ struct WorldTrackObjects {
 
 WorldTrackObjects load_track_objects(const core::Vfs& vfs, const core::VirtualPath& route) {
     WorldTrackObjects result;
-    const auto world = route.resolve(std::string_view("WORLD"));
-    if (!world) return result;
-    for (const auto& entry : vfs.list(*world)) {
-        if (entry.directory || core::fold_case(entry.path.extension()) != ".w") continue;
-        const auto tile = formats::load_world_tile(vfs, entry.path);
+    // Through the route's content: a built route's tiles are scenes.
+    const auto content = assets::RouteContent::open(vfs, route);
+    for (const auto& [_, tile_file] : content->world_tiles()) {
+        const auto tile = content->read_world_tile(tile_file);
         if (!tile.ok()) continue;
         for (const auto& object : tile.objects) {
             if (object.kind != formats::WorldObjectKind::track) continue;

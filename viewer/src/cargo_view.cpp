@@ -11,6 +11,8 @@
 #include <glm/mat4x4.hpp>
 
 #include <imgui.h>
+#include <openrts/assets/route_content.hpp>
+#include <openrts/assets/model_loader.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
 
@@ -40,7 +42,7 @@ namespace {
 }
 
 // The last key frame of a node's animation (its open, tipped pose).
-[[nodiscard]] float last_frame(const formats::ShapeModel& rig, const std::int32_t matrix) {
+[[nodiscard]] float last_frame(const assets::Model& rig, const std::int32_t matrix) {
     float last = 0.0f;
     for (const auto& animation : rig.animations) {
         for (const auto& node : animation.nodes) {
@@ -108,7 +110,7 @@ std::optional<core::VirtualPath> CargoCatalog::texture(const formats::CargoKind&
     if (const auto found = textures_.find(kind.code); found != textures_.end()) return found->second;
     std::optional<core::VirtualPath> result;
     for (const char* tail : {"1.ace", ".ace", "1.png", ".png", "1.dds", ".dds"}) {
-        if (const auto path = core::VirtualPath::parse("GLOBAL/TEXTURES/" + kind.texture + tail); path && vfs_->exists(*path)) {
+        if (const auto path = core::VirtualPath::parse("GLOBAL/TEXTURES/" + kind.texture + tail); path && assets::exists(*vfs_, *path)) {
             result = path;
             break;
         }
@@ -117,7 +119,7 @@ std::optional<core::VirtualPath> CargoCatalog::texture(const formats::CargoKind&
     // a bulk cargo drawn with RTS's gravel rather than not at all.
     if (!result && (kind.loading & formats::cargo_pile)) {
         for (const char* fallback : {"GLOBAL/TEXTURES/RTSCargo_gravel1.ace", "GLOBAL/TEXTURES/RTSCargo_coal1.ace"}) {
-            if (const auto path = core::VirtualPath::parse(fallback); path && vfs_->exists(*path)) {
+            if (const auto path = core::VirtualPath::parse(fallback); path && assets::exists(*vfs_, *path)) {
                 result = path;
                 break;
             }
@@ -132,7 +134,7 @@ std::optional<core::VirtualPath> CargoCatalog::shape(const formats::CargoObject&
     if (const auto found = shapes_.find(object.shape); found != shapes_.end()) return found->second;
     std::optional<core::VirtualPath> result;
     for (const char* base : {"TRAINS/OBJECTS/CARGO/", "TRAINS/OBJECTS/", "GLOBAL/SHAPES/"}) {
-        if (const auto path = core::VirtualPath::parse(std::string(base) + object.shape); path && vfs_->exists(*path)) {
+        if (const auto path = core::VirtualPath::parse(std::string(base) + object.shape); path && assets::exists(*vfs_, *path)) {
             result = path;
             break;
         }
@@ -218,8 +220,8 @@ void cargo_node_adjustments(const simulation::CarCargo& cargo, const renderer::R
     for (const auto& animation : description->animations) {
         if (!(animation.loading_unloading & cargo.opening_for)) continue;
         for (const auto& name : animation.nodes) {
-            for (std::size_t m = 0; m < rig->matrices.size(); ++m) {
-                if (!same_name(rig->matrices[m].name, name)) continue;
+            for (std::size_t m = 0; m < rig->nodes.size(); ++m) {
+                if (!same_name(rig->nodes[m].name, name)) continue;
                 const float last = animation.frame >= 0 ? static_cast<float>(animation.frame) : last_frame(*rig, static_cast<std::int32_t>(m));
                 adjustments.push_back({.matrix = static_cast<std::int32_t>(m), .frame = cargo.opening * last});
             }
@@ -255,7 +257,7 @@ const formats::WorldObjectPlacement* CargoView::world_object(const Key& key) {
         if (job == loading_.end()) {
             const auto file = route_.resolve(std::string_view("WORLD")).value_or(route_).resolve(world_file_name(tile.first, tile.second));
             if (!file) return nullptr;
-            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { return formats::load_world_tile(*vfs, path); }));
+            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { return *assets::RouteContent::for_world_file(*vfs, path)->world_tile(path); }));
             return nullptr;
         }
         if (job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
@@ -323,7 +325,7 @@ void CargoView::start_sound(Place& place, const std::uint32_t seed) {
         }
         if (const auto global = core::VirtualPath::parse("SOUND/pickup.sms")) candidates.push_back(*global);
         for (const auto& candidate : candidates) {
-            if (!vfs_->exists(candidate)) continue;
+            if (!assets::exists(*vfs_, candidate)) continue;
             auto script = std::make_shared<formats::SoundScript>(formats::load_sound_script(*vfs_, candidate));
             if (!script->ok()) continue;
             sound_script_ = std::move(script);
@@ -768,8 +770,8 @@ std::optional<std::vector<renderer::NodeAdjustment>> CargoView::adjustments(cons
     const float across = glm::dot(target, across_axis);
     const float drop = target.y + place.crane_hook - nodes->hook_height;
     std::vector<renderer::NodeAdjustment> out;
-    for (std::size_t m = 0; m < rig->matrices.size(); ++m) {
-        const auto& name = rig->matrices[m].name;
+    for (std::size_t m = 0; m < rig->nodes.size(); ++m) {
+        const auto& name = rig->nodes[m].name;
         glm::vec3 move{0.0f};
         if (!nodes->bridge.empty() && same_name(name, nodes->bridge)) move = along_axis * along;
         else if (!nodes->cabin.empty() && same_name(name, nodes->cabin)) move = across_axis * across;

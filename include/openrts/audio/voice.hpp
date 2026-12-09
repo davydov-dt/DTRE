@@ -116,6 +116,11 @@ private:
     float noise();
 };
 
+// A voice not through the radio (heard directly, or the radio's sound off):
+// as loud as the radio gives it near (its gain and limiter), its full band
+// (testers 2026-12-07: as it was, it came well below the radio's).
+void plain_voice(float* samples, std::size_t count);
+
 // The level (0..1) of some samples: their peak, for the microphone's meter.
 [[nodiscard]] float voice_peak(const float* samples, std::size_t count);
 

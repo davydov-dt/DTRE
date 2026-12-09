@@ -127,8 +127,14 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
         condition = std::atoi((flag + 1)->c_str());
         args.erase(flag, flag + 2);
     }
+    // --seed <n>: the condition's seed (each car's leak and tempo).
+    unsigned seed = 1;
+    if (const auto flag = std::find(args.begin(), args.end(), "--seed"); flag != args.end() && flag + 1 != args.end()) {
+        seed = static_cast<unsigned>(std::atoi((flag + 1)->c_str()));
+        args.erase(flag, flag + 2);
+    }
     if (args.size() < 3) {
-        std::fprintf(stderr, "--charge <wagons> <folder/eng>[!] ... <folder/wag> [--realistic] [--auto-mode] [--condition <1..10>]\n");
+        std::fprintf(stderr, "--charge <wagons> <folder/eng>[!] ... <folder/wag>[,<folder/wag>...] [--realistic] [--auto-mode] [--condition <1..10>] [--seed <n>]\n");
         return 2;
     }
     const auto count = static_cast<std::size_t>(std::atoi(args[0].c_str()));
@@ -156,9 +162,19 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
         if (!engine) return 2;
         cars.push_back({.definition = engine, .flipped = !args[k].empty() && args[k].back() == '!'});
     }
-    const auto* wagon = load(args.back(), false);
-    if (!wagon) return 2;
-    for (std::size_t k = 0; k < count; ++k) cars.push_back({.definition = wagon});
+    // The wagons: one kind, or several by commas taken in turn (a mixed
+    // train as a tester's).
+    std::vector<const formats::WagonDefinition*> wagons;
+    for (std::size_t from = 0; from <= args.back().size();) {
+        const auto comma = args.back().find(',', from);
+        const auto spec = args.back().substr(from, comma == std::string::npos ? std::string::npos : comma - from);
+        const auto* wagon = load(spec, false);
+        if (!wagon) return 2;
+        wagons.push_back(wagon);
+        if (comma == std::string::npos) break;
+        from = comma + 1;
+    }
+    for (std::size_t k = 0; k < count; ++k) cars.push_back({.definition = wagons[k % wagons.size()]});
     double length = 0.0, mass = 0.0;
     for (const auto& car : cars) {
         length += car.definition->length;
@@ -167,7 +183,7 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
     auto network = simulation::straight_test_track(length + 2000.0);
     simulation::Train train(cars);
     train.set_freight_auto_mode(auto_mode);
-    if (condition > 0) train.set_brake_condition(condition, 1u);
+    if (condition > 0) train.set_brake_condition(condition, seed);
     std::string error;
     if (!network || !train.place(*network, 1, length + 100.0, true, &error)) {
         std::fprintf(stderr, "cannot place the train: %s\n", error.c_str());
@@ -434,6 +450,77 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
         }
         std::printf("; every cylinder < 0.4 again at %s\n",
                     released < 0.0 ? "not in 5 min" : (std::to_string(static_cast<int>(released + 0.5)) + " s").c_str());
+        // Service steps by the УР (testers 2026-12-09: a 2ТЭ10М with 19
+        // passenger cars went into emergency from the tail at 0.5): for each
+        // depth, charged in II, V until the УР is that far down, then IV;
+        // which car's accelerator fired first and why. The pipe's fall
+        // behind a 0.6 s chamber as realistic_air.cpp keeps one, at the
+        // train's step, the most each car saw before any emergency; with the
+        // car's own КДР draw, which the model's chamber leaves out (0.25).
+        for (const float depth : {0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 1.0f, 1.5f}) {
+            driver->brake = simulation::DriverHandles::BrakeHandle::running;
+            for (int k = 0; k < static_cast<int>(600.0 / simulation::train_step); ++k) train.step();
+            (void)train.take_emergency_starts();
+            (void)train.take_accelerators_fired();
+            const float ur0 = driver->equalising;
+            const bool detail = depth == 0.5f;
+            if (detail)
+                std::printf("УР 0.5 down (V, then IV), from УР %.2f, head %.2f, tail %.2f:" "\n"
+                            "     s  head pipe  mid pipe  tail pipe    УР  most wagon cyl" "\n",
+                            ur0, train.cars().front().pipe, train.cars().back().pipe);
+            driver->brake = simulation::DriverHandles::BrakeHandle::service;
+            std::vector<float> lowest(n, 99.0f), chamber(n), most_lag(n, 0.0f);
+            for (std::size_t c = 0; c < n; ++c) chamber[c] = train.cars()[c].pipe;
+            std::vector<simulation::Train::EmergencyStart> starts;
+            float least_pipe_before = 99.0f; // the first-fired car's pipe when it fired
+            for (int k = 1; k <= static_cast<int>(40.0 / simulation::train_step); ++k) {
+                if (driver->brake == simulation::DriverHandles::BrakeHandle::service && driver->equalising <= ur0 - depth)
+                    driver->brake = simulation::DriverHandles::BrakeHandle::lap_feed;
+                train.step();
+                const auto now = train.take_emergency_starts();
+                if (starts.empty() && !now.empty()) least_pipe_before = train.cars()[now.front().car].pipe;
+                for (std::size_t c = 0; c < n; ++c) {
+                    const float p = train.cars()[c].pipe;
+                    if (starts.empty() && now.empty()) {
+                        lowest[c] = (std::min)(lowest[c], p);
+                        most_lag[c] = (std::max)(most_lag[c], chamber[c] - p);
+                    }
+                    chamber[c] += (p - chamber[c]) * (std::min)(static_cast<float>(simulation::train_step) / 0.6f, 1.0f);
+                }
+                for (const auto& s : now) starts.push_back(s);
+                const double t = k * simulation::train_step;
+                if (detail && t <= 8.0 && std::fmod(t + 1e-6, 0.25) < simulation::train_step) {
+                    float most = 0.0f;
+                    for (std::size_t c = first; c <= last; ++c) most = (std::max)(most, train.cars()[c].cylinder);
+                    std::printf("  %4.2f  %9.2f  %8.2f  %9.2f  %5.2f  %14.2f" "\n", t, train.cars().front().pipe, train.cars()[n / 2].pipe,
+                                train.cars().back().pipe, driver->equalising, most);
+                }
+            }
+            (void)train.take_accelerators_fired();
+            float most = 0.0f;
+            for (std::size_t c = first; c <= last; ++c) most = (std::max)(most, train.cars()[c].cylinder);
+            std::printf("УР %.1f down: ", depth);
+            if (starts.empty()) {
+                std::printf("no emergency");
+            } else {
+                using C = simulation::Train::EmergencyStart::Cause;
+                const auto& s = starts.front();
+                std::printf("EMERGENCY, first car %zu (%s, its pipe %.2f), %zu cars", s.car + 1,
+                            s.cause == C::valve      ? "valve"
+                            : s.cause == C::open_end ? "open end"
+                            : s.cause == C::fast_fall ? "fast fall"
+                            : s.cause == C::script   ? "script"
+                                                     : "restored",
+                            least_pipe_before, starts.size());
+            }
+            std::printf("; wagons' cylinders up to %.2f; before it, the lowest pipe / most fall behind 0.6 s (head, mid, tail): %.2f/%.2f %.2f/%.2f %.2f/%.2f" "\n",
+                        most, lowest[0], most_lag[0], lowest[n / 2], most_lag[n / 2], lowest[n - 1], most_lag[n - 1]);
+            if (detail) {
+                std::printf("  each car's lowest pipe / most fall behind 0.6 s before it:");
+                for (std::size_t c = 0; c < n; ++c) std::printf(" %zu:%.2f/%.2f", c + 1, lowest[c], most_lag[c]);
+                std::printf("\n");
+            }
+        }
         // The valve held in I (testers 2026-12-05: a passenger train's
         // pipe at the head rose to about 5.8 and stood there): charged in
         // II, then 30 s in I.

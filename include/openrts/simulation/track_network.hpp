@@ -13,6 +13,7 @@
 #include <openrts/formats/track_database.hpp>
 #include <openrts/formats/track_sections.hpp>
 #include <openrts/simulation/rail_joints.hpp>
+#include <openrts/simulation/retarders.hpp>
 #include <openrts/simulation/track_geometry.hpp>
 
 // Track topology as a graph, joined with geometry for positions. See
@@ -180,6 +181,13 @@ public:
     [[nodiscard]] const RailJoints& rail_joints() const noexcept { return rail_joints_; }
     void set_rail_joint_layout(RailJointLayout layout);
 
+    // The route's track retarders (retarders.hpp; none on most routes): the
+    // trains on this track feel them (Train::step), the dispatcher's map
+    // shows and sets them.
+    void set_retarders(std::unique_ptr<Retarders> retarders) noexcept { retarders_ = std::move(retarders); }
+    [[nodiscard]] Retarders* retarders() noexcept { return retarders_.get(); }
+    [[nodiscard]] const Retarders* retarders() const noexcept { return retarders_.get(); }
+
 private:
     float throw_seconds_ = 0.0f;
     bool switches_stay_ = false;
@@ -191,6 +199,7 @@ private:
     std::map<std::tuple<std::int32_t, std::int32_t, std::uint32_t>, std::uint32_t> junction_objects_;
     std::vector<NetworkIssue> issues_;
     RailJoints rail_joints_;
+    std::unique_ptr<Retarders> retarders_;
 };
 
 } // namespace openrts::simulation

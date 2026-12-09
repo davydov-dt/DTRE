@@ -192,6 +192,131 @@ by distance and visited (node, direction) pairs.
 - **The two other numbers of `TrJunctionNode`.**
 - **The hex string in vector sections.**
 
+## Track retarders (2026-12-08)
+
+Hump retarders: a world object that brakes the cars near it with a force
+the dispatcher sets. They come only from the route's `.objectindex`;
+nothing in the shape's `.sd` or in the `.w` makes one (the shape alone, as
+on Kuban_RTS, is a plain static). openRTS: `track.md`, "Track retarders".
+
+| Address | Role |
+|---|---|
+| `0x4DB6C0` | `<route>.objectindex` loader (types `0x4DBBFC`, refs `0x4DBDF8`) |
+| `0x4EC194` / `0x4ED400` | the retarder's description / a ref's over its type's |
+| `0x4EDB4C` | the points onto the track (`0x47E26C`) |
+| `0x4ECC6C` | a point's setting: force, animation frame, sound |
+| `0x424488` | car physics: the retarder force (both integration paths) |
+| `0x548C8C` / `0x548058` / `0x5480D8` | the dispatcher's map: press, pick, drag |
+| `0x4D277C` / `0x4C3DE0` | network: send / apply `0x464B` |
+| `0x5788A0` | save restore, block `0x456F` |
+
+### CONFIRMED — the file
+
+- `ROUTES/<route>/<route>.objectindex`: the `SIMRTS` header, UTF-16 text.
+  RTS's route utility writes it.
+- `GlobalObjectTypes ( n ObjectType ( ID ( i ) Type ( t ) Name ( "…" ) Filename ( shape.s ) [ObjDescr ( … )] ) … )`:
+  `Type ( 2 )` is a track retarder, `Type ( 1 )` a loading object
+  (`cargo.md`).
+- `GlobalObjectRefs ( n Ref ( ID ( i ) ObjType ( type ID ) ObjUiD ( uid ) Position ( tx tz x y z ) QDirection ( x y z w ) [ObjDescr ( … )] ) … )`:
+  one retarder each. A ref's `ObjDescr` replaces its type's block by
+  block: `BrakeForceRange`, `Points` (all the points), `Sound`,
+  `InitialState` (every point).
+- A ref's description is put together in this order (`0x4DBDF8`, each
+  over the one before by `0x4ED400`): the `ESD_Retarder` block of its own
+  shape's `.sd` (its `Filename`, when it has one), that of its type's
+  shape's `.sd` (read once with the type, `0x4DBBFC`), its type's
+  `ObjDescr`, its own `ObjDescr`. A ref with none of them is no retarder.
+- The `.sd` is looked for as `<base>SHAPES\<shape>d`, then
+  `<base>GLOBAL\SHAPES\<shape>d`, the same base string for both
+  (`0x4ED08C`), and read for the token `esd_retarder` (type 2; type 1 has
+  its own block). PROBABLE: the base is the route's folder, so the second
+  path is never found. No installed shape's `.sd` has the block. openRTS
+  looks in the route's `SHAPES`, then in `GLOBAL/SHAPES`.
+- The retarder's `ObjDescr`:
+  - `BrakeForceRange ( min max )`, newtons;
+  - `InitialState ( p )`, the setting at start in percent; none is 0;
+  - `Points ( n Point ( X Y Z MaxY MaxEffRadius EffDecline [Animation ( … )] ) … )`;
+  - `Sound ( file.sms )`.
+- A point's place: (X, Y, Z) in the ref's frame (X mirrored, as in
+  shapes), turned by `QDirection`, plus `Position`.
+
+### CONFIRMED — on the track
+
+- At load each point is put on the track by the search of `0x47E364`
+  (above) with a tolerance of 2.5 m: the first 5 m sample within 5.1 m.
+  The point gets that vector node and its offset along the node (the
+  sample's, so in 5 m steps). A point found on no track brakes nothing.
+- The node keeps a list of its points. A car looks only at the points of
+  the node its own position is on: a point near a node's end does not
+  reach a car on the next node.
+
+### CONFIRMED — the force
+
+- A point's setting is a percent `p`, 0..100. Its force is
+  `F = min + (max − min) × p / 100` (`0x4ECC6C`; below 0 is 0, the
+  dispatcher's drag keeps 0..100).
+- Each car, each physics step, each point of its node with `F > 0`:
+  ```
+  d = | car offset along the node − point offset − car length / 4 |
+  d ≤ MaxEffRadius:  F
+  EffDecline = 0:    0
+  otherwise:         max(0, F − (d − MaxEffRadius) × EffDecline)
+  ```
+- The result joins the car's brake force (`brakes.md`), next to the shoes
+  and the chocks. So it is friction: it slows a car to a stop in either
+  direction and never pushes it, whatever the speed.
+- Every car, locomotives too. The points add up: two refs in one place
+  brake twice.
+- `MaxY` is read and saved; the physics, the track search, the map and the
+  sound do not read it. PROBABLE: unused.
+
+### CONFIRMED — control
+
+- The dispatcher's map draws retarders with "Show retarders"; the point
+  under the mouse is picked. The left button pressed on it hides the
+  cursor, and a vertical drag changes `p`: up is more, the whole 0..100
+  per a tenth of the map's height (`Δp = −Δy × 100 / (0.1 × height)`).
+  Released, the cursor is back.
+- The drag is taken only when `max − min > min` (`0x548058`); PROBABLE
+  meant as `max > min`.
+- A point's `Animation` does not play: its frame shows the setting,
+  `round(p / 100 × (frames − 1))`.
+- Sound: `Sound ( file.sms )`, one sound at the ref's `Position`
+  (`0x4EC958`). Discrete triggers (`0x4A9F48`): 1 / 2 the setting rises /
+  falls, 3 / 4 it is changing / it stopped, 5 / 6 a car starts / stops
+  being braked. Curves (the `.sms` parser `0x4DD0EC`, the values
+  `0x4A769C`):
+  - `SpeedControlled` — the speed of the car braked last, m/s (absolute);
+  - `Variable1Controlled` — the setting `p`, 0..100;
+  - `Variable2Controlled` — the force on that car, N (after the distance
+    falloff; 0 when no car is braked);
+  - `Variable3Controlled` — the set force `F`, N.
+
+  `Variable*_Inc_Past` / `_Dec_Past` triggers work on the same values.
+
+### CONFIRMED — network and saves
+
+- `0x464B` (`multiplayer-protocol.md`): ref ID `u32`, point index `u32`,
+  `p` `f32`. The client sends one per change, or every point of a ref
+  (`0x4D277C`). An ID that is not a retarder: "Object ID %i not found or
+  is not a track retarder. Server route mismatch". The server takes it
+  from dispatchers only.
+- A save keeps every ref's `p` per point (block `0x456F`). Restoring
+  checks the ref and the point count ("point count not match", "object
+  not found or not a track retarder").
+
+### Installed routes
+
+| Route | Retarders |
+|---|---|
+| Novokuznetsk | type `TKG_zamedl.s`, 26 refs, each its own `BrakeForceRange` (40, 70 or 250 kN) and one point: radius 10 m, decline 5000 N/m |
+| Stepy_Priazovya | 2 refs in the same place, 50 kN |
+| Chernyshevsk_RTS | an empty file |
+| Kuban_RTS, Uspensk_RTS | no file: their `TKG_zamedl.s` are statics |
+
+None has `InitialState`, `Sound` or `Animation`: every retarder starts
+released and does not move.
+
 ## Measurements on installed routes (`openrts-track-check`)
 
 | Route | Vector / junction / end | Joints median / p95 / max | Components |

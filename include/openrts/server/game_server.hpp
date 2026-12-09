@@ -340,6 +340,10 @@ public:
     // `source`: >= 0 that one of the section's, -1 as the route file has it,
     // -2 off ("отключено").
     bool set_section_source(std::uint32_t section_id, int source, std::string& error);
+    // A track retarder's point (docs/track.md, "Track retarders"): its
+    // setting in percent (0..100) for everyone (0x464B); `point` -1 every
+    // point of it. The route's retarders as they stand: the network's.
+    bool set_retarder(std::uint32_t retarder, int point, float setting, std::string& error);
     void set_time(double seconds);
     [[nodiscard]] double time_of_day() const noexcept { return time_; }
     // The clock's pace (1 real time .. 3600) and the season: openrts_clock

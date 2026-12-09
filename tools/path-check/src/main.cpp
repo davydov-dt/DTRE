@@ -23,6 +23,7 @@
 #include <tuple>
 #include <vector>
 
+#include <openrts/assets/route_content.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/sound.hpp>
@@ -150,10 +151,10 @@ int main(int argc, char** argv) {
     auto config = std::make_shared<formats::SignalConfig>(formats::load_signal_config(vfs, route));
     auto scripts = std::make_shared<formats::SignalScriptFile>(formats::load_signal_scripts(vfs, route, *config));
     std::vector<formats::WorldObjectPlacement> placements;
-    if (const auto world = route.resolve(std::string_view("WORLD"))) {
-        for (const auto& entry : vfs.list(*world)) {
-            if (entry.directory) continue;
-            const auto tile = formats::load_world_tile(vfs, entry.path);
+    {
+        const auto content = assets::RouteContent::open(vfs, route);
+        for (const auto& [_, tile_file] : content->world_tiles()) {
+            const auto tile = content->read_world_tile(tile_file);
             for (const auto& object : tile.objects) {
                 if (object.kind == formats::WorldObjectKind::signal) placements.push_back(object);
             }

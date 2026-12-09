@@ -17,6 +17,7 @@
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
+#include <openrts/assets/route_content.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/terrain.hpp>
 
@@ -43,7 +44,9 @@ TransferShape build_transfer_shape(const core::Vfs& vfs, const core::VirtualPath
         result.error = "bad world file";
         return result;
     }
-    const auto tile = formats::load_world_tile(vfs, *world_file);
+    // Through the route's shared tiles: read once for every object of it.
+    const auto shared_tile = assets::RouteContent::for_world_file(vfs, *world_file)->world_tile(*world_file);
+    const auto& tile = *shared_tile;
     if (!tile.ok()) {
         result.error = tile.error;
         return result;

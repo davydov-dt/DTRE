@@ -443,6 +443,9 @@ std::string quote(const std::string_view text) {
 std::string number(const double value, const bool single) {
     if (std::isnan(value)) return "NaN";
     if (std::isinf(value)) return value < 0 ? "-Infinity" : "Infinity";
+    // A zero keeps its sign (a rotation's conjugate has -0 parts: read
+    // back, the same bits).
+    if (value == 0.0 && std::signbit(value)) return "-0";
     if (value == std::floor(value) && std::abs(value) < 1e15) return std::to_string(static_cast<long long>(value));
     char buffer[32];
     for (int precision = 1; precision <= 17; ++precision) {

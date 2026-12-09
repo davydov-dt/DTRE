@@ -1,0 +1,7 @@
+add_executable(openrts_build_tool src/main.cpp)
+set_target_properties(openrts_build_tool PROPERTIES OUTPUT_NAME openrts-build)
+openrts_configure_target(openrts_build_tool)
+target_link_libraries(openrts_build_tool PRIVATE openrts_project)
+if(WIN32)
+    target_link_libraries(openrts_build_tool PRIVATE shell32)
+endif()

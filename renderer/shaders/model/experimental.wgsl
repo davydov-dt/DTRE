@@ -322,13 +322,24 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         // The sky seen by rays (effects/ray_sky) hides the sky's own light
         // and its reflection, not the light indoors and the ground's below
         // (they stand for the light the walls and the ground throw back).
-        // Not on the cut-outs (alpha_test): a tree's crossed planes hid the
-        // sky from each other, its crown near black, more so past the masks'
-        // reach (solid there); foliage's light goes through it.
-        let sky_occlusion = min(occlusion, select(effects_sky_seen_facing(input.clip, n), 1.0, blended || alpha_test));
+        // Not on foliage (lit_as_opaque): a tree's crossed planes hid the sky
+        // from each other, its crown near black, more so past the masks'
+        // reach (solid there); foliage's light goes through it. A branch,
+        // not select (which reads both): the same for a whole draw, and
+        // foliage left the reads out (0.1 to 0.27 ms of the main pass on
+        // Direct3D 12 at Kuban with select, 2026-12-09).
+        var sky_seen_facing = 1.0;
+        var sky_seen_all = 1.0;
+        var thrown_here = vec3<f32>(0.0);
+        if (lit_as_opaque()) {
+            sky_seen_facing = effects_sky_seen_facing(input.clip, n);
+            sky_seen_all = effects_sky_seen(input.clip);
+            thrown_here = effects_bounce(input.clip);
+        }
+        let sky_occlusion = min(occlusion, sky_seen_facing);
         // The reflection: the sky's and the ground's in it hidden alike (a
         // cab's walls reflect the cab, neither of them).
-        let reflection_occlusion = min(occlusion, select(effects_sky_seen(input.clip), 1.0, blended || alpha_test));
+        let reflection_occlusion = min(occlusion, sky_seen_all);
         ambient = ambient * sky_occlusion;
         // The light thrown back by rays (effects/ray_sky, effects_bounce):
         // the lamps', the sun's and the sky's light on what the rays meet,
@@ -337,7 +348,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         // stood for it; the room's light (the cab's daylight setting) stays,
         // a cab's walls lit by its windows alone being darker than liked.
         let thrown_on = effects.light.x > 0.5;
-        let ray_thrown = select(effects_bounce(input.clip), vec3<f32>(0.0), blended || alpha_test) * material_ao;
+        let ray_thrown = thrown_here * material_ao;
         // Indoors (the cab or salon the eye is in): the sun come in through
         // the windows and the sky's light, thrown about the room
         // (SceneEffectSettings::indoor_light, effects.lamps.w); the shadows
@@ -496,7 +507,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     if (effects.flags.y == 2u) {
         // The occlusion itself (--effects show-ao), shown alike in either
         // encoding; with the sky seen by rays where it is taken.
-        let ao = vec3<f32>(min(effects_ao(input.clip), select(effects_sky_seen(input.clip), 1.0, alpha_test)));
+        let ao = vec3<f32>(min(effects_ao(input.clip), select(1.0, effects_sky_seen(input.clip), !alpha_test || draw.cut_out.x > 0.5)));
         return vec4<f32>(select(ao, pow(ao, vec3<f32>(2.2)), frame.shading.z > 0.5), coverage);
     }
     // The linear HDR frame (frame_encoding()): the light as computed, RTS's

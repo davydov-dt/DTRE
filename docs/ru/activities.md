@@ -5,7 +5,7 @@
 Формат — собственный формат RTS, а не формат активностей MSTS. Источники:
 `activity.pdf` и `activity_WagonStateVariables.pdf` RTS (в папке `RTS`
 сборки 2026-11; описанное ниже опирается на них),
-`docs/RTSFileReference.html` («Activity»). openRTS читает файл в
+`RTS\RTSFileReference.html` (идёт с RTS) («Activity»). openRTS читает файл в
 `formats/src/activity.cpp` (`formats::Activity`), ставит поезда на путь в
 `TrainView::start_activity` и выполняет события в
 `viewer/src/activity_view.cpp` (`ActivityView`, который видит мир через

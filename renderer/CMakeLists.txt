@@ -6,6 +6,7 @@ add_library(openrts_renderer STATIC
     src/wide_lines.cpp
     src/glow_sprites.cpp
     src/weather_particles.cpp
+    src/snow_air.cpp
     src/screen_quads.cpp
     src/tone_map.cpp
     src/hdr_output.cpp
@@ -31,6 +32,7 @@ add_library(openrts_renderer STATIC
     src/grass_blockers.cpp
     src/scene_effects.cpp
     src/ray_scene.cpp
+    src/renderer_capabilities.cpp
     src/opacity_micromap.cpp
     src/video_memory.cpp
     src/task_pool.cpp

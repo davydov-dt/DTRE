@@ -8,6 +8,8 @@
 
 #include "inspector.hpp"
 
+#include <openrts/editor/undo.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -271,6 +273,7 @@ std::optional<Inspector::HeldLamp> Inspector::held_lamp() const {
 
 void Inspector::draw_lamps(const InspectorWorld& world, const core::VirtualPath& shape) {
 #ifdef OPENRTS_HAS_IMGUI
+    lamp_shape_ = shape;
     if (lamp_of_ != lamp_key()) {
         lamp_of_ = lamp_key();
         lamp_ = 0;
@@ -323,15 +326,26 @@ void Inspector::draw_lamps(const InspectorWorld& world, const core::VirtualPath&
         ImGui::TextWrapped("%s", tr("The chosen lamp's gizmo: the Edit tab's Moving (W) and Turning (E) tools, World or Local beside them. Shift: by 1 cm / 1 degree; Ctrl: turn slower."));
     ui::wrapped_checkbox(tr("Hold the chosen lamp on (to set it by day, paused too)"), &lamp_hold_);
     // Undo and redo: the buttons, and Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) while
-    // the inspector has the keyboard (not in a text field: its own).
-    ImGui::BeginDisabled(lamp_undo_.empty());
-    if (ImGui::Button(tr("Undo (Ctrl+Z)"))) step_lamps(world, shape, false);
-    ImGui::EndDisabled();
-    ui::same_line_for(tr("Redo (Ctrl+Y)"));
-    ImGui::BeginDisabled(lamp_redo_.empty());
-    if (ImGui::Button(tr("Redo (Ctrl+Y)"))) step_lamps(world, shape, true);
-    ImGui::EndDisabled();
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && ImGui::GetIO().KeyCtrl) {
+    // the inspector has the keyboard (not in a text field: its own). With
+    // the map editor's project: its stack, its keys (Edit menu).
+    if (shared_undo_) {
+        auto& undo = *shared_undo_;
+        ImGui::BeginDisabled(!undo.can_undo());
+        if (ImGui::Button(undo.can_undo() ? trf("Undo: %s", undo.undo_name().c_str()).c_str() : tr("Undo"))) undo.undo();
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!undo.can_redo());
+        if (ImGui::Button(undo.can_redo() ? trf("Redo: %s", undo.redo_name().c_str()).c_str() : tr("Redo"))) undo.redo();
+        ImGui::EndDisabled();
+    } else {
+        ImGui::BeginDisabled(lamp_undo_.empty());
+        if (ImGui::Button(tr("Undo (Ctrl+Z)"))) step_lamps(world, shape, false);
+        ImGui::EndDisabled();
+        ui::same_line_for(tr("Redo (Ctrl+Y)"));
+        ImGui::BeginDisabled(lamp_redo_.empty());
+        if (ImGui::Button(tr("Redo (Ctrl+Y)"))) step_lamps(world, shape, true);
+        ImGui::EndDisabled();
+    }
+    if (!shared_undo_ && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && ImGui::GetIO().KeyCtrl) {
         const bool shift = ImGui::GetIO().KeyShift;
         if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) step_lamps(world, shape, shift);
         else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) step_lamps(world, shape, true);
@@ -689,9 +703,73 @@ void Inspector::draw_shape_lamps(const InspectorWorld& world, const core::Virtua
 
 void Inspector::remember_lamps(LampSnapshot before, const bool continuing) {
     if (continuing) return;
+    before.shape = lamp_shape_;
+    before.car_train = selection_.train;
+    before.car_index = selection_.car;
+    if (shared_undo_) {
+        // On the map editor's stack: done at the next frame (the step's
+        // after taken as it is undone).
+        auto step = std::make_shared<LampStep>(LampStep{.before = std::move(before)});
+        const std::weak_ptr<std::vector<LampRequest>> requests = lamp_requests_;
+        const auto bytes = 512 + step->before.shape_lamps.size() * 2 * sizeof(formats::ShapeLight)
+                         + step->before.car_lights.size() * 2 * sizeof(formats::LightDefinition);
+        shared_undo_->push({.name = tr("Change the lamps"),
+                            .undo = [requests, step] {
+                                if (const auto queue = requests.lock()) queue->push_back({step, false});
+                            },
+                            .redo = [requests, step] {
+                                if (const auto queue = requests.lock()) queue->push_back({step, true});
+                            },
+                            .bytes = bytes});
+        return;
+    }
     lamp_undo_.push_back(std::move(before));
     if (lamp_undo_.size() > 200) lamp_undo_.erase(lamp_undo_.begin());
     lamp_redo_.clear();
+}
+
+std::optional<Inspector::LampSnapshot> Inspector::snapshot_like(const InspectorWorld& world, const LampSnapshot& like) const {
+    LampSnapshot now{.key = like.key, .car = like.car, .lamp = lamp_, .state = lamp_state_, .shape = like.shape, .car_train = like.car_train,
+                     .car_index = like.car_index};
+    if (like.car) {
+        const auto* lights = world.trains ? world.trains->car_lights(like.car_train, like.car_index) : nullptr;
+        if (!lights) return std::nullopt;
+        now.car_lights = *lights;
+        return now;
+    }
+    const auto* model = world.library ? world.library->find(like.shape) : nullptr;
+    if (!model) return std::nullopt;
+    now.shape_lamps = model->lights();
+    return now;
+}
+
+void Inspector::restore_lamps(const InspectorWorld& world, const LampSnapshot& snapshot) {
+    if (snapshot.car) {
+        if (auto* lights = world.trains ? world.trains->car_lights(snapshot.car_train, snapshot.car_index) : nullptr) *lights = snapshot.car_lights;
+    } else {
+        apply_shape_lamps(world, snapshot.shape, snapshot.shape_lamps);
+    }
+    if (snapshot.key == lamp_key()) {
+        lamp_ = snapshot.lamp;
+        lamp_state_ = snapshot.state;
+    }
+    lamp_dirty_ = true;
+    lamp_editing_ = false;
+}
+
+void Inspector::apply_lamp_requests(const InspectorWorld& world) {
+    if (lamp_requests_->empty()) return;
+    const auto requests = std::exchange(*lamp_requests_, {});
+    for (const auto& request : requests) {
+        auto& step = *request.step;
+        if (!request.redo) {
+            // Its after: as the lamps are now (the stack undoes in order).
+            if (auto now = snapshot_like(world, step.before)) step.after = std::move(*now);
+            restore_lamps(world, step.before);
+        } else if (step.after) {
+            restore_lamps(world, *step.after);
+        }
+    }
 }
 
 std::optional<Inspector::LampSnapshot> Inspector::lamp_snapshot(const InspectorWorld& world, const core::VirtualPath& shape) const {

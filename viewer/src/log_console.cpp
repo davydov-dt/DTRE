@@ -43,9 +43,10 @@ Store& store() {
 void keep(std::string text) {
     auto& s = store();
     const auto level = classify_log_line(text);
+    const auto category = classify_log_category(text);
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - s.start).count();
     const std::lock_guard lock(s.mutex);
-    s.lines.push_back({seconds, level, std::move(text)});
+    s.lines.push_back({seconds, level, category, std::move(text)});
     ++s.counts.lines;
     if (level == LogLevel::warning) ++s.counts.warnings;
     if (level == LogLevel::error) ++s.counts.errors;
@@ -191,6 +192,28 @@ constexpr const char* warning_words[] = {"warning", "not found", "missing", "can
 
 } // namespace
 
+LogCategory classify_log_category(std::string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+    const auto lower = lower_case(text.substr(0, 64));
+    const auto starts = [&](const auto& words) {
+        return std::any_of(std::begin(words), std::end(words), [&](const char* w) { return std::string_view(lower).starts_with(w); });
+    };
+    // The game's own words (Russian) and the English some parts still write.
+    constexpr const char* performance[] = {"perf"};
+    constexpr const char* project[] = {"сборка", "проект", "конвертац", "converted", "converting", "build:", "перенос", "mcp"};
+    constexpr const char* graphics[] = {"графика", "видеокарта", "surface format", "renderer", "тени", "сглаживание", "кадр hdr",
+                                        "Запрошенный графический", "dlss", "taa", "vr", "openxr", "шейдер", "shader"};
+    constexpr const char* content[] = {"материал", "текстура", "огонь светофора", "светофор", "контент", "основа", "assets", "загрузка",
+                                       "подгрузка", "груз", "горячая перезагрузка", "просеки", "модель", "shape", "звук", "sound", "маршрут"};
+    constexpr const char* network[] = {"сеть", "сервер", "mp:", "mp ", "net:", "игрок", "диспетчер"};
+    if (starts(performance)) return LogCategory::performance;
+    if (starts(project)) return LogCategory::project;
+    if (starts(graphics)) return LogCategory::graphics;
+    if (starts(content)) return LogCategory::content;
+    if (starts(network)) return LogCategory::network;
+    return LogCategory::general;
+}
+
 LogLevel classify_log_line(const std::string_view text) {
     const auto lower = lower_case(text);
     const auto any = [&](const auto& words) { return std::any_of(std::begin(words), std::end(words), [&](const char* w) { return has(lower, w); }); };
@@ -279,6 +302,22 @@ void draw_log_console(LogConsole& console) {
         console.next = log_lines_from(0).next;
         console.chosen = console.choosing = false;
     }
+    // The kinds shown, each with its lines here; a hidden kind's warnings and
+    // errors still shown.
+    {
+        std::size_t per_kind[log_category_count]{};
+        for (const auto& line : console.lines) ++per_kind[static_cast<std::size_t>(line.category)];
+        const char* kinds[log_category_count] = {tr("Other messages"), tr("Content loading"), tr("Graphics"), tr("Project and building"), tr("Network"),
+                                                 tr("Performance (perf)")};
+        ImGui::TextUnformatted(tr("Show:"));
+        for (std::size_t i = 0; i < log_category_count; ++i) {
+            const std::string label = std::string(kinds[i]) + " (" + std::to_string(per_kind[i]) + ")##kind" + std::to_string(i);
+            ui::same_line_if_fits(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label.c_str(), nullptr, true).x);
+            ImGui::Checkbox(label.c_str(), &console.categories[i]);
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", tr("(warnings and errors always)"));
+    }
     ImGui::TextDisabled(tr("%llu lines, of them %llu warnings and %llu errors since the start (also in openrts.log)"),
                         static_cast<unsigned long long>(counts.lines), static_cast<unsigned long long>(counts.warnings),
                         static_cast<unsigned long long>(counts.errors));
@@ -292,6 +331,7 @@ void draw_log_console(LogConsole& console) {
     for (const auto& line : console.lines) {
         if (console.shown == 1 && line.level == LogLevel::info) continue;
         if (console.shown == 2 && line.level != LogLevel::error) continue;
+        if (line.level == LogLevel::info && !console.categories[static_cast<std::size_t>(line.category)]) continue;
         if (!filter.empty()) {
             std::string lower(line.text);
             for (auto& c : lower) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);

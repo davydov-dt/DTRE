@@ -81,6 +81,9 @@ struct ScreenFrame {
 struct ScreenObject {
     ScreenObjectType type = ScreenObjectType::frame;
     std::int32_t sub_id = -1; // SubID ( n ): the author's number (RTS reads none; read_screen)
+    // ID ( n ) (RTS +0): a click on the object is a switch of this number to
+    // the DLL (CanSwitch / Switched, RTS 0x43823C); 0 none.
+    std::int32_t id{};
     std::string hint;
     std::uint32_t flags{};
     std::array<float, 4> area{}, uv{}, activation{}; // x0 y0 x1 y1 of the screen / texture, 0..1

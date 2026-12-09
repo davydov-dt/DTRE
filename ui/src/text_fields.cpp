@@ -23,6 +23,9 @@ constexpr TextPair texts[] = {
     {"Tile X", "Тайл X"},
     {"Tile Z", "Тайл Z"},
     {"UiD", "UiD"},
+    {"Hidden in the editor", "Скрыт в редакторе"},
+    {"Locked", "Закреплён"},
+    {"Note", "Заметка"},
     // The cars' components (simulation/src/car_reflect.cpp)
     {"Index in the shape's doors", "Номер среди дверей модели"},
     {"Side (GlobalID)", "Сторона (GlobalID)"},

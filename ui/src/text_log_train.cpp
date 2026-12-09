@@ -74,6 +74,9 @@ constexpr TextPair texts[] = {
     {"locomotive DLLs: %zu cars of %s back with their DLLs as they left them",
      "DLL локомотивов: вагоны (%zu) поезда %s вернулись со своими DLL в том состоянии, в каком их оставили"},
     {"locomotive DLLs: asked to open %s", "DLL локомотивов: просит открыть %s"},
+    {"locomotive DLLs: RTS's program folder (bass.dll and the like) %s", "DLL локомотивов: папка программы RTS (bass.dll и другие) — %s"},
+    {"locomotive DLLs: no rts1.exe or bass.dll by %s: a DLL that needs bass.dll will not load (put bass.dll beside openRTS)",
+     "DLL локомотивов: рядом с %s нет ни rts1.exe, ни bass.dll — DLL, которым нужна bass.dll, не загрузятся (положите bass.dll рядом с openRTS)"},
     {"legacy: car %zu: its compressor's sound codes, on%s, off%s", "DLL локомотивов: вагон %zu: звуковые коды компрессора, включение:%s, выключение:%s"},
     {"native plugin %s: not found %s", "нативный плагин %s: не найден %s"},
     {"native plugin: %s on car %zu", "нативный плагин: %s на вагоне %zu"},
@@ -95,6 +98,8 @@ constexpr TextPair texts[] = {
     {"the engineer opens door %s of car %zu with the mouse", "машинист открывает мышью дверь %s вагона %zu"},
     {"the engineer shuts the cab's door %s with the mouse", "машинист закрывает мышью дверь кабины %s"},
     {"the engineer opens the cab's door %s with the mouse", "машинист открывает мышью дверь кабины %s"},
+    {"the engineer clicks object %zu of the screen %u with the mouse (as asked)", "машинист нажимает мышью объект %zu экрана %u (по ключу запуска)"},
+    {"the engineer clicks object %zu of the screen %u (ID %d) with the mouse", "машинист нажимает мышью объект %zu экрана %u (ID %d)"},
     // Where the player starts.
     {"start: cab, engineer seated in chair %zu of car %zu", "старт: кабина, машинист сидит в кресле %zu вагона %zu"},
     {"start: cab, engineer on foot by chair %zu of car %zu", "старт: кабина, машинист стоит у кресла %zu вагона %zu"},

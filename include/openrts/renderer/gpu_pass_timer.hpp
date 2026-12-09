@@ -47,6 +47,10 @@ enum class GpuPass : std::uint8_t {
     ray_sky,          // the sky seen by rays, its blur and its frames averaged (effects/ray_sky, ray_sky_keep)
     ray_sky_denoise,  // their denoiser's filter: five passes (effects/ray_sky_denoise)
     light_kept,       // the frame's light kept for the next's light thrown back (effects/radiance_keep)
+    light_cache,      // the light kept in the world kept up: its cells' pixels and rays (effects/radiance_cache)
+    snow_eddies,      // the flakes moved by the wind's eddies (WeatherParticleRenderer::update)
+    snow_cover,       // the snow's shelters drawn from above and opened (snow_wind.hpp)
+    wind_volume,      // the air round the eye solved (snow_wind.hpp)
     count
 };
 inline constexpr std::size_t gpu_pass_count = static_cast<std::size_t>(GpuPass::count);

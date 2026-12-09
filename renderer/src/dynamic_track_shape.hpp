@@ -8,6 +8,7 @@
 // the same; the bent model is an ordinary model then (materials, shadows,
 // rays). Internal to openrts_renderer.
 
+#include <openrts/assets/model.hpp>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -40,7 +41,7 @@ struct DynamicTrackObject {
 // piece is `length` m long along +z; it is repeated along the track, the
 // last one cut where the track ends, and cut across every `subdivision` m
 // to bend. One node; the piece's textures and primitive states as they are.
-[[nodiscard]] formats::ShapeModel bend_dynamic_track(const formats::ShapeModel& piece, const std::vector<formats::DynamicTrackSection>& sections,
-                                                     float length, float subdivision);
+[[nodiscard]] assets::Model bend_dynamic_track(const assets::Model& piece, const std::vector<formats::DynamicTrackSection>& sections,
+                                               float length, float subdivision);
 
 } // namespace openrts::renderer

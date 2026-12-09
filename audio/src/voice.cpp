@@ -243,6 +243,8 @@ constexpr double butterworth_q1 = 0.5412, butterworth_q2 = 1.3066;
 // A radio's limiter: a soft voice as it is, a loud one held below 0.87.
 constexpr float limiter_drive = 1.5f;
 float limit(const float x) { return std::tanh(limiter_drive * x) / limiter_drive * 1.3f; }
+// The voice's own gain into the radio (and a voice not through it).
+constexpr float voice_drive = 1.4f;
 
 } // namespace
 
@@ -291,7 +293,7 @@ void RadioVoice::process(float* samples, const std::size_t count, const float si
         if (chance(random_) < (0.3f - signal) * 0.25f) fade_left_ = static_cast<int>(voice_frame) * (1 + static_cast<int>(random_() % 3));
     }
     for (std::size_t i = 0; i < count; ++i) {
-        float voice = narrow(samples[i]) * 1.4f;
+        float voice = narrow(samples[i]) * voice_drive;
         float h = hiss;
         if (fade_left_ > 0) {
             --fade_left_;
@@ -314,6 +316,10 @@ std::vector<float> RadioVoice::squelch_tail(const float signal) {
         out[i] = limit(low2_.run(low_.run(high_.run(narrow(level * envelope * noise())))));
     }
     return out;
+}
+
+void plain_voice(float* samples, const std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) samples[i] = limit(samples[i] * voice_drive);
 }
 
 float voice_peak(const float* samples, const std::size_t count) {

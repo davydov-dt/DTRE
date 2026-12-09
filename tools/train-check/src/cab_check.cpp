@@ -454,7 +454,20 @@ int shape_check(const core::Vfs& vfs, const std::vector<std::string>& args) {
         const int material = p.vertex_state_index >= 0 && static_cast<std::size_t>(p.vertex_state_index) < model.vertex_states.size()
                                  ? model.vertex_states[static_cast<std::size_t>(p.vertex_state_index)].light_material_index
                                  : -5;
-        std::printf("prim state %zu: %s, shader %s, light material %d, flags 0x%X\n", i, image.c_str(), shader.c_str(), material, p.flags);
+        std::printf("prim state %zu: %s, shader %s, light material %d, flags 0x%X, alpha test %u, z-buffer %u\n", i, image.c_str(),
+                    shader.c_str(), material, p.flags, p.alpha_test_mode, p.z_buffer_mode);
+    }
+    // --draw-order: the nearest level's draws in the shape's order (RTS draws
+    // a cab so, unsorted), each one's prim state and node.
+    if (std::find(args.begin(), args.end(), "--draw-order") != args.end()) {
+        for (std::size_t d = 0; d < model.draws.size(); ++d) {
+            const auto& draw = model.draws[d];
+            if (draw.level != 0) continue;
+            const auto node = draw.matrix_index >= 0 && static_cast<std::size_t>(draw.matrix_index) < model.matrices.size()
+                                  ? model.matrices[static_cast<std::size_t>(draw.matrix_index)].name
+                                  : std::string("-");
+            std::printf("draw %zu: prim state %u, node %s, %u indices\n", d, draw.primitive_state_index, node.c_str(), draw.index_count);
+        }
     }
     report_shape(model, args);
     // The animated nodes (a second argument: only names containing it):

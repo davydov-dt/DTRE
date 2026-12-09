@@ -12,7 +12,7 @@
 
 // RTS scenarios (activities): ROUTES/<route>/RTS_ACT/<name>.act, the
 // scenario's own consists, paths and sounds in RTS_ACT/<name>/. The format
-// is RTS's own (docs/RTSFileReference.html, "Activity"); see
+// is RTS's own (RTS\RTSFileReference.html in the installation, "Activity"); see
 // docs/activities.md for what openRTS reads and runs.
 namespace openrts::formats {
 

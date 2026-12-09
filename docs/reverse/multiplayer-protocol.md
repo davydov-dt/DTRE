@@ -268,12 +268,14 @@ A name says what the package is about; the rows below hold the details.
 | `0x461D` | player → server → others | object (`u32`, 3 × `f32` position, `u32` id), then `u8` `+65`, `u8` `+64`, `f32` | a world object found within 50 m (`0x4E0E4C`) gets two bytes and, unless the float is −1, a value at its `+40 → +44`. PROBABLE: crossings and animated objects |
 | `0x463F` | player → server → others | the same object key, then `u16` code | a sound trigger on that object's sound (`0x4A9F48`). The data channel of `multiplayer.md` uses this one |
 | `0x4618` | console ↔ server | signal object index, state `u16`, mode `f32`, `u8` | the dispatcher's control of a signal: mode 0 manual, 1 open (until a train reaches it), 2 automatic block, CONFIRMED (`dispatcher.md`, "Signal modes on the server"); `u8` the dispatcher picked the aspect (`+17`); the server applies a manual state at once and sends `0x460C` ("Live capture"). The table (`dword_54C5BC` entries of 56 bytes) holds the signal objects |
-| `0x464B` | both ways | object id, index `u32`, `f32` | a track object of kind 2 (`0x4C90E8`; client `0x4ECC6C`) |
+| `0x464B` | both ways | object id, index `u32`, `f32` | a track retarder's point: ref ID, point index, setting in percent (`track.md`, "Track retarders"; client `0x4ECC6C`) |
 | `0x464C` | both ways | object id, `u8` (`+64`) | a track object of kind 1 (`0x42139C`) |
 | `0x464D` | both ways | object id, `u16` (`+14`) | a track object of kind 1 (`0x4214F4`) |
-| `0x464E` | both ways | object id, `u32 n` (−1 clears), then per entry `u16`, `u16`, `u16` name length + name, `u32`, `u32` | a track object of kind 1: its list. PROBABLE: pickups and the route's global objects |
+| `0x464E` | both ways | object id, `u32 n` (−1 clears), then per entry `u16`, `u16`, `u16` name length + name, `u32`, `u32` | a track object of kind 1: its list |
 
 - `0x464B`..`0x464E` from a player go to the others; the server keeps them.
+- Kind is the `.objectindex` type's `Type`: 2 a track retarder, 1 a
+  loading object (CONFIRMED, `track.md`).
 
 **Electrification:**
 

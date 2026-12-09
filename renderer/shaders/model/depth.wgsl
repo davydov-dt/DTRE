@@ -5,6 +5,8 @@
 // The camera's pass keeps the frame's portals as the main pass does
 // (fs_portal: GTAO and the light clusters see the next car's salon through
 // the doorway, not its end wall); the shadow passes draw every instance whole.
+// The map editor's pick (fs_pick*, docs/editor.md 3.1): the instance's index
+// + 1 into an R32Uint target, the cut-outs cut as here.
 struct DepthFrame {
     view_projection: mat4x4<f32>, // from `reference`: clip = this x (world - reference)
     portals: array<mat4x4<f32>, 2>, // the camera's pass: as Frame.portals
@@ -24,6 +26,7 @@ struct Draw { // as the shading paths' (MaterialUniform)
     maps: vec4<f32>,
     height: vec4<f32>,
     extent: vec4<f32>,
+    cut_out: vec4<f32>,
 };
 struct Instance {
     transform: mat4x4<f32>,
@@ -53,6 +56,7 @@ struct DepthOut {
     // Cut out under this alpha: 0.5 alpha-tested, 0.9 blended (nearly
     // opaque only: a blended body is there, its glass not).
     @location(3) @interpolate(flat) cut: f32,
+    @location(4) @interpolate(flat) pick: u32, // the instance's index + 1
 };
 
 fn through_portal(p: mat4x4<f32>, world: vec3<f32>) -> bool {
@@ -127,6 +131,7 @@ fn vs_depth(@location(0) position: vec3<f32>, @location(2) uv: vec2<f32>, @built
     // The drawing's cut-off (ModelRenderer: RTS's 0.3, a blended one's 0.9,
     // a material's alpha_cutoff): a texel kept over it.
     out.cut = draw.extent.w;
+    out.pick = entry.x + 1u;
     return out;
 }
 
@@ -149,4 +154,17 @@ fn fs_cutout_portal(input: DepthOut) {
     if (!portal_keeps(input.portal, input.world) || !(textureSample(source_texture, source_sampler, input.uv).a > input.cut)) {
         discard;
     }
+}
+
+@fragment
+fn fs_pick(input: DepthOut) -> @location(0) u32 {
+    return input.pick;
+}
+
+@fragment
+fn fs_pick_cutout(input: DepthOut) -> @location(0) u32 {
+    if (!(textureSample(source_texture, source_sampler, input.uv).a > input.cut)) {
+        discard;
+    }
+    return input.pick;
 }

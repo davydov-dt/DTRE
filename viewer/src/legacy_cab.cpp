@@ -285,6 +285,12 @@ bool LegacyCab::operate_switch(const std::size_t car, const std::uint32_t id, co
     return done;
 }
 
+void LegacyCab::click_screen(const std::uint32_t display, const std::size_t object, const std::size_t car) {
+    if (!working()) return;
+    (void)apply_operate(car_or_player(car), dllhost::screen_click_id(display, static_cast<std::uint32_t>(object)), 1);
+    take_log();
+}
+
 void LegacyCab::drag_switch(const std::size_t car, const std::uint32_t id, const float delta, const bool release) {
     if (!driver_) return;
     driver_->consist().drag(car, id, delta, release);

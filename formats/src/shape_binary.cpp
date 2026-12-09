@@ -274,7 +274,8 @@ using Normal = std::array<float, 3>;
         if (!vertex_indices || vertex_indices->token != token_vertex_indices) return std::nullopt;
         std::size_t index_offset = vertex_indices->payload;
         const auto index_count = read_u32(body, index_offset, vertex_indices->end);
-        if (!index_count || *index_count == 0 || *index_count % 3 != 0) return std::nullopt;
+        if (!index_count || *index_count % 3 != 0) return std::nullopt;
+        if (*index_count == 0) continue; // an empty list (exporters leave some): the next
         std::vector<std::uint32_t> indices;
         indices.reserve(*index_count);
         for (std::uint32_t index = 0; index < *index_count; ++index) {
@@ -392,7 +393,8 @@ struct RawLodLevel {
         if (child->token != token_vertex_indices) continue;
         std::size_t index_offset = child->payload;
         const auto count = read_u32(body, index_offset, child->end);
-        if (!count || *count == 0 || *count % 3 != 0) return std::nullopt;
+        // None at all is a list too (an exporter's empty primitive): nothing drawn.
+        if (!count || *count % 3 != 0) return std::nullopt;
         std::vector<std::uint32_t> result;
         result.reserve(*count);
         for (std::uint32_t index = 0; index < *count; ++index) {
@@ -434,7 +436,7 @@ struct RawLodLevel {
                 } else if (primitive->token == token_indexed_trilist) {
                     const auto indices = read_triangle_indices(body, *primitive);
                     if (!indices) return std::nullopt;
-                    result.lists.push_back({.primitive_state = current_state, .indices = *indices});
+                    if (!indices->empty()) result.lists.push_back({.primitive_state = current_state, .indices = *indices});
                 }
             }
             if (primitive_offset != child->end) return std::nullopt;

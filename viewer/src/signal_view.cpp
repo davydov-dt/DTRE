@@ -1,6 +1,10 @@
 #ifdef OPENRTS_HAS_WGPU
 #include "signal_view.hpp"
 
+#include <openrts/assets/route_content.hpp>
+#include <openrts/assets/texture.hpp>
+#include <openrts/assets/model_loader.hpp>
+
 #include "ui_text.hpp"
 
 #include <openrts/formats/route_database.hpp>
@@ -61,19 +65,18 @@ SignalView::SignalView(std::shared_ptr<const core::Vfs> vfs, core::VirtualPath r
             for (const auto* folder : {"TEXTURES", "../../GLOBAL/TEXTURES"}) {
                 const auto directory = route.resolve(std::string_view(folder));
                 const auto path = directory ? directory->resolve(texture.file) : std::nullopt;
-                if (!path || !vfs->exists(*path)) continue;
-                auto decoded = formats::decode_ace_rgba(*vfs, *path);
+                if (!path || !assets::exists(*vfs, *path)) continue;
+                auto decoded = assets::load_texture_image(*vfs, *path);
                 if (decoded.ok()) loaded->light_images[key] = std::move(*decoded.image);
                 break;
             }
         }
         // Every world signal of the route (the streamer only loads tiles near the camera).
-        if (const auto world = route.resolve(std::string_view("WORLD"))) {
-            for (const auto& entry : vfs->list(*world)) {
-                if (entry.directory) continue;
-                const auto file = std::string(entry.path.filename());
-                if (file.empty() || (file.back() != 'w' && file.back() != 'W')) continue;
-                const auto tile = formats::load_world_tile(*vfs, entry.path);
+        // Through the route's content: a built route's tiles are scenes.
+        {
+            const auto content = assets::RouteContent::open(*vfs, route);
+            for (const auto& [_, file] : content->world_tiles()) {
+                const auto tile = content->read_world_tile(file);
                 for (const auto& object : tile.objects) {
                     if (object.kind == formats::WorldObjectKind::signal) loaded->signals.push_back(object);
                 }
@@ -276,8 +279,8 @@ std::vector<renderer::NodeAdjustment> SignalView::hidden_parts(const renderer::S
         if (sub.kind != formats::SignalSubObjectKind::decor) continue;
         if (sub.index < 32 && (object.placement.signal_sub_objects & (1u << sub.index))) continue;
         const auto name = lower(sub.name);
-        for (std::size_t m = 0; m < rig->matrices.size(); ++m) {
-            if (lower(rig->matrices[m].name) == name) {
+        for (std::size_t m = 0; m < rig->nodes.size(); ++m) {
+            if (lower(rig->nodes[m].name) == name) {
                 hidden.push_back({.matrix = static_cast<std::int32_t>(m), .local = glm::mat4{0.0f}});
             }
         }
@@ -360,7 +363,7 @@ void SignalView::collect_lights(const std::span<const renderer::StreamedInstance
             if (rig && shape) {
                 for (const auto& sub : shape->sub_objects) {
                     if (sub.index != head.sub_object) continue;
-                    for (const auto& matrix : rig->matrices) {
+                    for (const auto& matrix : rig->nodes) {
                         std::string a = matrix.name;
                         std::string b = sub.name;
                         for (auto& c : a) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -452,15 +455,13 @@ float SignalView::lens_front(const core::VirtualPath& shape, const std::string& 
     if (inserted && vfs_) {
         // The shape's triangles in its root space (through the matrix
         // hierarchy, row vectors), the nearest distance level only.
-        const auto body = formats::load_binary_shape_body(*vfs_, shape);
-        if (body.ok()) {
-            const auto model = formats::parse_binary_shape_model(*body.body);
+        if (const auto model = assets::load_msts_shape(*vfs_, shape).model; model.ok()) {
             const auto to_root = [&](std::int32_t m, glm::vec3 p) {
-                for (int guard = 0; m >= 0 && static_cast<std::size_t>(m) < model.matrices.size() && guard < 64; ++guard) {
-                    const auto& v = model.matrices[static_cast<std::size_t>(m)].values;
+                for (int guard = 0; m >= 0 && static_cast<std::size_t>(m) < model.nodes.size() && guard < 64; ++guard) {
+                    const auto& v = model.nodes[static_cast<std::size_t>(m)].values;
                     p = {p.x * v[0] + p.y * v[3] + p.z * v[6] + v[9], p.x * v[1] + p.y * v[4] + p.z * v[7] + v[10],
                          p.x * v[2] + p.y * v[5] + p.z * v[8] + v[11]};
-                    m = static_cast<std::size_t>(m) < model.hierarchy.size() ? model.hierarchy[static_cast<std::size_t>(m)] : -1;
+                    m = static_cast<std::size_t>(m) < model.parents.size() ? model.parents[static_cast<std::size_t>(m)] : -1;
                 }
                 return p;
             };
@@ -470,7 +471,7 @@ float SignalView::lens_front(const core::VirtualPath& shape, const std::string& 
                     const auto index = model.indices[draw.first_index + k];
                     if (index >= model.vertices.size()) break;
                     const auto& p = model.vertices[index].position;
-                    geometry->second.push_back(to_root(draw.matrix_index, {p[0], p[1], p[2]}));
+                    geometry->second.push_back(to_root(draw.node, {p[0], p[1], p[2]}));
                 }
                 geometry->second.resize(geometry->second.size() / 3 * 3);
             }

@@ -23,7 +23,7 @@
 namespace openrts::dllhost {
 
 inline constexpr std::uint32_t protocol_magic = 0x484C444Fu; // "ODLH"
-inline constexpr std::uint32_t protocol_version = 21;
+inline constexpr std::uint32_t protocol_version = 22;
 inline constexpr std::uint32_t shared_size = 8u << 20;
 inline constexpr std::uint32_t payload_offset = 4096;
 inline constexpr std::uint32_t payload_capacity = shared_size - payload_offset;
@@ -202,6 +202,7 @@ struct SwitchSpec { // .sd Switch: what the mirror ActSwitch starts with
 
 // A SCREEN display's sub-object as the host builds it (RTS CloseUpSubObject).
 struct ScreenObjectSpec {
+    std::uint32_t id{};            // ID ( n ) (RTS +0), 0 none
     std::uint32_t type{};          // formats::ScreenObjectType
     std::uint32_t flags{};
     std::int32_t initial_state{};
@@ -706,6 +707,16 @@ struct StepReply {
 struct CanSwitchRequest {
     std::uint32_t car{}, id{}, set_state{};
 };
+
+// A click on a SCREEN sub-object (RTS 0x43823C) goes as a CanSwitch request
+// with this bit in `id`, so it takes every road a switch does (the server's
+// helpers too): the display in bits 16..30, the object's position in its
+// screen in bits 0..15. The host steps the object's state and asks the DLL
+// with the object's own ID.
+inline constexpr std::uint32_t screen_click_flag = 0x80000000u;
+[[nodiscard]] constexpr std::uint32_t screen_click_id(std::uint32_t display, std::uint32_t object) {
+    return screen_click_flag | (display & 0x7FFFu) << 16 | (object & 0xFFFFu);
+}
 
 // The player drags a switch (CONTROLLERX / CONTROLLERY with SwitchPrecision,
 // or PRECISE; RTS 0x437E64, 0x527190). `delta`: how far its frame moves, in

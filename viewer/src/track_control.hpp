@@ -125,6 +125,9 @@ public:
         std::function<void(std::uint32_t section, int source)> set_section_source;
         std::function<void(std::uint32_t substation, bool off)> set_substation;
         std::function<std::vector<std::pair<std::uint64_t, float>>()> power_loads;
+        // A track retarder's point set by the console (0x464B to the server,
+        // which tells everyone); empty in a network game: not set here.
+        std::function<void(std::uint32_t retarder, std::uint32_t point, float setting)> set_retarder;
     };
     // The train picked on the map (as drawn here, 0 none).
     [[nodiscard]] std::uint64_t selected() const noexcept { return selected_; }
@@ -136,6 +139,11 @@ public:
         network_actions_.set_section_source = std::move(section);
         network_actions_.set_substation = std::move(substation);
         network_actions_.power_loads = std::move(loads);
+    }
+    // The console's hand on the track retarders (NetworkActions'
+    // set_retarder), after set_network_actions.
+    void set_retarder_action(std::function<void(std::uint32_t, std::uint32_t, float)> action) {
+        network_actions_.set_retarder = std::move(action);
     }
     void open() noexcept { open_ = true; }
     // A player's map in a network game (2026-11-30): a view only — the
@@ -160,12 +168,13 @@ public:
     void show_train(TrainView& trains, std::uint64_t train);
 
 private:
-    enum class PickKind : std::uint8_t { none, train, junction, signal, track, start_point, plan_point, placement };
+    enum class PickKind : std::uint8_t { none, train, junction, signal, track, start_point, plan_point, placement, retarder };
     struct Pick {
         PickKind kind = PickKind::none;
         std::uint64_t train{};
         std::uint32_t junction{};
         std::uint32_t signal{};     // signal object
+        std::uint32_t retarder{}, retarder_point{}; // a track retarder's point
         std::size_t point{};        // plan point
         simulation::TrackLocation location; // track
         double x{}, z{};            // route metres of the click
@@ -298,6 +307,14 @@ private:
     std::vector<std::vector<simulation::Electrification::Stretch>> electro_stretches_;
     std::vector<bool> electro_built_;
     void draw_electrification_panel(TrainView& trains);
+    // The track retarders: whether they can be set here (not a player's
+    // map, not while placing), one set (here, and by the console's server
+    // too: every 0.1 s of a drag and as it ends), and their list.
+    [[nodiscard]] bool retarders_editable() const noexcept;
+    void set_retarder(std::uint32_t retarder, std::uint32_t point, float setting, bool done);
+    void draw_retarder_panel();
+    double retarder_sent_at_ = -1.0;
+    bool show_retarder_list_ = false;
     NetworkActions network_actions_;
     bool read_only_ = false;
     bool editor_tab_ = false;

@@ -9,3 +9,10 @@ struct Draw {
 fn vs_depth(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
     return draw.mvp * vec4<f32>(position, 1.0);
 }
+
+// The map editor's pick (docs/editor.md 3.1): the ground's id
+// (renderer::pick_terrain).
+@fragment
+fn fs_pick() -> @location(0) u32 {
+    return 0xFFFFFFFFu;
+}

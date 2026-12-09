@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include <openrts/assets/route_content.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/route_world.hpp>
@@ -178,12 +179,10 @@ int check_route(const net::Snapshot& s, const std::filesystem::path& root, const
     // Signal heads: a TDB signal item that a world signal shows.
     const auto& tdb = network->database();
     std::set<std::uint32_t> shown;
-    if (const auto world = route->resolve(std::string_view("WORLD"))) {
-        for (const auto& entry : vfs.list(*world)) {
-            if (entry.directory) continue;
-            const auto file = std::string(entry.path.filename());
-            if (file.empty() || (file.back() != 'w' && file.back() != 'W')) continue;
-            for (const auto& object : formats::load_world_tile(vfs, entry.path).objects) {
+    {
+        const auto content = assets::RouteContent::open(vfs, *route);
+        for (const auto& [_, tile_file] : content->world_tiles()) {
+            for (const auto& object : content->read_world_tile(tile_file).objects) {
                 if (object.kind != formats::WorldObjectKind::signal) continue;
                 for (const auto& unit : object.signal_units) shown.insert(unit.track_item);
             }

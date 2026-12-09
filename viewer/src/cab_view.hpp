@@ -44,7 +44,7 @@ namespace openrts::viewer {
 // doors), by matrix index.
 class CabCollision {
 public:
-    [[nodiscard]] static CabCollision build(const formats::ShapeModel& model);
+    [[nodiscard]] static CabCollision build(const assets::Model& model);
     // A shape file's surfaces (null when it does not read).
     [[nodiscard]] static std::shared_ptr<CabCollision> load(const core::Vfs& vfs, const core::VirtualPath& shape);
     [[nodiscard]] bool empty() const noexcept { return triangles_.empty(); }
@@ -70,8 +70,8 @@ public:
     // goes back into it.
     // What takes a node's rest-pose surfaces (and its children's) to where
     // they are drawn at `frame`, in shape coordinates.
-    [[nodiscard]] static glm::mat4 pose_of(const formats::ShapeModel& rig, std::int32_t node, float frame);
-    [[nodiscard]] std::optional<Hit> ray_posed(const formats::ShapeModel& rig, std::int32_t node, float frame,
+    [[nodiscard]] static glm::mat4 pose_of(const assets::Model& rig, std::int32_t node, float frame);
+    [[nodiscard]] std::optional<Hit> ray_posed(const assets::Model& rig, std::int32_t node, float frame,
                                                const std::vector<std::int32_t>& nodes, const glm::vec3& origin,
                                                const glm::vec3& direction, float reach) const;
     // The box around each node's own surfaces, by matrix index (lower > upper: none).
@@ -128,7 +128,7 @@ public:
     // The LocomotiveSignalization lights' nodes in the cab shape (-1: not found), once bound.
     [[nodiscard]] const std::vector<std::int32_t>& signal_light_nodes() const noexcept { return signal_lights_; }
     // Finds the nodes once the cab model has loaded.
-    void bind(const formats::ShapeModel& rig);
+    void bind(const assets::Model& rig);
     [[nodiscard]] bool bound() const noexcept { return bound_; }
     // Bound, and its own reading of the shape (doors, chairs' floors) done.
     [[nodiscard]] bool loaded() const {
@@ -334,7 +334,7 @@ private:
         std::vector<float> first_frames;           // and its first
         std::uint32_t frame_rate = 30;             // the shape's animation, frames a second
         // Matrices, hierarchy and animations, to pose the controls' nodes for picking.
-        std::shared_ptr<const formats::ShapeModel> rig;
+        std::shared_ptr<const assets::Model> rig;
     };
     // How a door or window is drawn (its state: door_state / window_state).
     struct Door {

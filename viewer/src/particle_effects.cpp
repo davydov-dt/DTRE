@@ -7,6 +7,8 @@
 
 #include <glm/geometric.hpp>
 
+#include <openrts/assets/model_loader.hpp>
+#include <openrts/assets/texture.hpp>
 #include <openrts/formats/ace_file.hpp>
 
 #include "ui_text.hpp"
@@ -28,7 +30,7 @@ constexpr float drop_size = 4.0f;
 }
 
 [[nodiscard]] std::uint32_t upload(renderer::GlowSpriteRenderer& sprites, const core::Vfs& vfs, const core::VirtualPath& path) {
-    const auto decoded = formats::decode_ace_rgba(vfs, path);
+    const auto decoded = assets::load_texture_image(vfs, path);
     if (!decoded.ok()) {
         std::cout << trf("effect texture %s: %s", path.str().c_str(), decoded.error.c_str()) << '\n';
         return 0;
@@ -58,14 +60,14 @@ void PrecipitationView::set_environment(const formats::EnvPrecipitation* precipi
     precipitation_ = *precipitation;
     for (const auto& folder : folders) {
         if (precipitation->shader.texture.empty()) break;
-        if (auto file = folder.resolve(precipitation->shader.texture); file && vfs_->exists(*file)) {
+        if (auto file = folder.resolve(precipitation->shader.texture); file && assets::exists(*vfs_, *file)) {
             texture_ = upload(*sprites_, *vfs_, *file);
             break;
         }
     }
 }
 
-void PrecipitationView::set_lamps(const std::vector<renderer::SceneLight>& lights, const glm::vec3& eye) {
+void PrecipitationView::set_lamps(const std::vector<renderer::SceneLight>& lights, const glm::vec3& eye, const float strength) {
     // Around the eye: the box the particles fill (the reach set, a margin).
     const float box = renderer::precipitation_reach() + 7.0f;
     // A photometric lamp (candela or lumen given): its light on the flakes
@@ -104,19 +106,28 @@ void PrecipitationView::set_lamps(const std::vector<renderer::SceneLight>& light
     }
     std::sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.distance < b.distance; });
     weather_.lamp_count = (std::min)(picks.size(), renderer::WeatherParticles::max_lamps);
-    for (std::size_t i = 0; i < weather_.lamp_count; ++i) weather_.lamps[i] = picks[i].lamp;
+    for (std::size_t i = 0; i < weather_.lamp_count; ++i) {
+        weather_.lamps[i] = picks[i].lamp;
+        weather_.lamps[i].colour *= std::clamp(strength, 0.0f, 1.0f);
+    }
 }
 
 void PrecipitationView::update(const float elapsed, const glm::vec3& eye, const glm::vec3& right, const float amount, const glm::vec4& light) {
     drawn_ = false;
     own_drawn_ = false;
     // openRTS's look: the particles' frame (the drops' count kept for those
-    // who ask whether it falls).
-    if (renderer::own_precipitation() && particles_ && precipitation_ && amount > 0.0f) {
-        const auto count = static_cast<std::size_t>(static_cast<float>(precipitation_->density) * std::clamp(amount, 0.0f, 2.0f));
+    // who ask whether it falls). With the air round the eye, the drifting
+    // snow and the snow thrown up from under the trains without a snowfall too.
+    const bool falling = precipitation_ && amount > 0.0f;
+    const bool air = air_on();
+    weather_.volume = air;
+    if (renderer::own_precipitation() && particles_ && (falling || air)) {
+        const auto count =
+            falling ? static_cast<std::size_t>(static_cast<float>(precipitation_->density) * std::clamp(amount, 0.0f, 2.0f)) : std::size_t{0};
         drops_.resize(count, eye);
-        weather_.amount = amount;
-        weather_.snow = precipitation_->snow;
+        weather_.amount = falling ? amount : 0.0f;
+        weather_.snow = precipitation_ && precipitation_->snow;
+        weather_.eddies = renderer::snow_eddies();
         weather_.wind = {};
         if (!wind_.empty()) {
             const auto& layer = wind_.front();
@@ -131,11 +142,14 @@ void PrecipitationView::update(const float elapsed, const glm::vec3& eye, const 
         last_eye_ = eye;
         has_eye_ = true;
         weather_.eye = eye;
+        renderer::update_weather_ground(weather_, ground_);
         weather_.light = light;
         weather_.time += elapsed;
-        own_drawn_ = count > 0;
+        own_drawn_ = count > 0 || particles_->wind_drawn(weather_);
         return;
     }
+    weather_.cars.clear();
+    weather_.dust.clear();
     if (!precipitation_ || amount <= 0.0f || texture_ == 0) {
         drops_.clear();
         return;
@@ -213,6 +227,34 @@ void PrecipitationView::render(const WGPURenderPassEncoder pass, const glm::mat4
     sprites_->render(pass, projection, view, viewport_height, renderer::GlowBlend::over);
 }
 
+void PrecipitationView::simulate(const WGPUCommandEncoder encoder) {
+    if (particles_) particles_->update(encoder, own_drawn_ ? weather_ : renderer::WeatherParticles{});
+}
+
+bool PrecipitationView::air_on() const noexcept {
+    return particles_ && renderer::own_precipitation() && renderer::snow_eddies() && renderer::snow_wind_volume();
+}
+
+void PrecipitationView::set_air(const float snow_cover, const std::span<const renderer::MovingCar> cars,
+                                std::vector<renderer::SnowDustEmitter> dust, const float dust_rate) {
+    weather_.snow_cover = snow_cover;
+    weather_.cars.assign(cars.begin(), cars.end());
+    weather_.dust = std::move(dust);
+    weather_.dust_rate = dust_rate;
+}
+
+bool PrecipitationView::cover_wanted() const {
+    return own_drawn_ && particles_ && particles_->cover_wanted(weather_);
+}
+
+float PrecipitationView::cover_range() const {
+    return renderer::WeatherParticleRenderer::cover_range(weather_);
+}
+
+void PrecipitationView::draw_cover(const WGPUCommandEncoder encoder, const renderer::WeatherParticleRenderer::CoverDraw& draw) {
+    if (own_drawn_ && particles_) particles_->draw_cover(encoder, weather_, draw);
+}
+
 bool PrecipitationView::render_mask(const WGPURenderPassEncoder pass) {
     return own_drawn_ && particles_ && particles_->render_mask(pass);
 }
@@ -227,7 +269,7 @@ SmokeView::~SmokeView() = default;
 std::uint32_t SmokeView::texture(const core::VirtualPath& path) {
     const auto found = textures_.find(path.key());
     if (found != textures_.end()) return found->second;
-    const auto id = vfs_->exists(path) ? upload(*sprites_, *vfs_, path) : 0u;
+    const auto id = assets::exists(*vfs_, path) ? upload(*sprites_, *vfs_, path) : 0u;
     textures_.emplace(path.key(), id);
     return id;
 }

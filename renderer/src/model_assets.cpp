@@ -8,6 +8,9 @@
 #include <string>
 #include <mutex>
 
+#include <openrts/assets/model_loader.hpp>
+#include <openrts/assets/msts_shape_import.hpp>
+#include <openrts/assets/texture.hpp>
 #include <openrts/formats/cab_description.hpp>
 #include <openrts/formats/shape_file.hpp>
 
@@ -39,8 +42,9 @@ namespace {
         }
         texture.candidates.insert(texture.candidates.begin(), alternatives.begin(), alternatives.end());
     }
+    // A candidate is there as its file or built (`<file>.orc`, assets::locate).
     for (const auto& candidate : texture.candidates) {
-        if (vfs.exists(candidate)) {
+        if (assets::exists(vfs, candidate)) {
             texture.source_path = candidate;
             break;
         }
@@ -54,7 +58,8 @@ namespace {
         if (const auto it = cache->find(texture.source_path->key()); it != cache->end()) decoded = it->second;
     }
     if (!decoded) {
-        decoded = std::make_shared<formats::AceDecodeResult>(formats::decode_ace_rgba(vfs, *texture.source_path));
+        // openRTS's texture (assets/texture.hpp): built, or imported from the file.
+        decoded = std::make_shared<formats::AceDecodeResult>(assets::load_texture_image(vfs, *texture.source_path));
         if (cache) cache->emplace(texture.source_path->key(), decoded);
     }
     if (decoded->ok()) {
@@ -63,6 +68,14 @@ namespace {
         texture.error = decoded->error;
     }
     return texture;
+}
+
+// A model openRTS makes (a transfer, forest, cargo pile, car box) as its own:
+// through the shape importer, named for what made it.
+[[nodiscard]] assets::Model procedural_model(const formats::ShapeModel& shape, const char* importer) {
+    auto model = assets::import_msts_shape(shape);
+    model.origin.importer = importer;
+    return model;
 }
 
 // A transfer (transfer_shape.hpp), loaded as a shape. Its texture comes from
@@ -76,10 +89,10 @@ namespace {
         result.error = transfer.error;
         return result;
     }
-    result.model = std::move(transfer.model);
-    result.alternative_texture = 1;
-    result.texture_folders = alternative_texture_folders(result.alternative_texture, variant);
-    result.texture_key = texture_variant_key(result.alternative_texture, variant);
+    result.model = procedural_model(transfer.model, "transfer");
+    result.model.description.alternative_texture = 1;
+    result.texture_folders = alternative_texture_folders(result.model.description.alternative_texture, variant);
+    result.texture_key = texture_variant_key(result.model.description.alternative_texture, variant);
     std::vector<core::VirtualPath> candidates;
     if (transfer.texture_folder) {
         if (auto file = transfer.texture_folder->resolve(transfer.texture)) candidates.push_back(std::move(*file));
@@ -98,12 +111,12 @@ namespace {
         result.error = cargo.error;
         return result;
     }
-    result.model = std::move(cargo.model);
+    result.model = procedural_model(cargo.model, "cargo");
     result.texture_folders = alternative_texture_folders(0, variant);
     result.texture_key = texture_variant_key(0, variant);
     std::vector<core::VirtualPath> candidates;
     if (cargo.texture) candidates.push_back(*cargo.texture);
-    result.textures.push_back(resolve_texture(vfs, result.model.images.front().generic_string(), std::move(candidates), {}, cache));
+    result.textures.push_back(resolve_texture(vfs, result.model.images.front(), std::move(candidates), {}, cache));
     return result;
 }
 
@@ -116,7 +129,7 @@ namespace {
         result.error = box.error;
         return result;
     }
-    result.model = std::move(box.model);
+    result.model = procedural_model(box.model, "car_box");
     StreamedTextureAsset texture{.image_name = "openrts-car-box"};
     texture.source_path = core::VirtualPath::parse("TRAINS/TRAINSET/openrts-car-box.ace");
     texture.image = std::move(box.image);
@@ -135,10 +148,10 @@ namespace {
         result.error = forest.error;
         return result;
     }
-    result.model = std::move(forest.model);
-    result.alternative_texture = 252;
-    result.texture_folders = alternative_texture_folders(result.alternative_texture, variant);
-    result.texture_key = texture_variant_key(result.alternative_texture, variant);
+    result.model = procedural_model(forest.model, "forest");
+    result.model.description.alternative_texture = 252;
+    result.texture_folders = alternative_texture_folders(result.model.description.alternative_texture, variant);
+    result.texture_key = texture_variant_key(result.model.description.alternative_texture, variant);
     std::vector<core::VirtualPath> candidates;
     if (forest.route_textures) {
         if (auto file = forest.route_textures->resolve(forest.texture)) candidates.push_back(std::move(*file));
@@ -187,7 +200,7 @@ formats::ShapeOverride find_shape_override(const core::Vfs& vfs, const core::Vir
         if (const auto it = held.by_shape.find(shape.key()); it != held.by_shape.end()) return it->second;
     }
     const auto file = shape_override_path(shape);
-    if (!vfs.exists(file)) return {};
+    if (!assets::exists(vfs, file)) return {};
     if (const auto text = vfs.read(file)) return formats::parse_shape_override(*text);
     return {};
 }
@@ -297,19 +310,18 @@ namespace {
         std::fprintf(stderr, "dynamic track %s: %s\n", path.str().c_str(), result.error.c_str());
         return result;
     }
+    // The piece's ESD_Dyntrack, read with its .sd into its description.
     float length = 20.0f, subdivision = 5.0f;
-    if (const auto description = formats::load_shape_description(vfs, piece.with_extension(".sd")); description.ok()) {
-        if (description.value->dyntrack_length > 0.0f) length = description.value->dyntrack_length;
-        if (description.value->dyntrack_subdivision > 0.0f) subdivision = description.value->dyntrack_subdivision;
-    }
+    if (result.model.description.dyntrack_length > 0.0f) length = result.model.description.dyntrack_length;
+    if (result.model.description.dyntrack_subdivision > 0.0f) subdivision = result.model.description.dyntrack_subdivision;
     result.model = bend_dynamic_track(result.model, object.sections, length, subdivision);
     if (!result.model.error.empty()) result.error = result.model.error;
     // Said in the log: a track that is not drawn is not something to guess at.
     if (!result.error.empty()) std::fprintf(stderr, "dynamic track %s: %s\n", path.str().c_str(), result.error.c_str());
     // Per vertex of the piece: not the bent model's.
-    result.tangents.clear();
-    result.lights.clear();
-    result.pickup.reset();
+    result.model.tangents.clear();
+    result.model.description.lights.clear();
+    result.model.description.pickup.reset();
     return result;
 }
 
@@ -377,40 +389,40 @@ StreamedModelAsset load_model_asset_unguarded(const core::Vfs& vfs,
         }
         result.sources = {geometry, description_file};
     }
+    assets::ModelDescription about;
     if (const auto description = formats::load_shape_description(vfs, description_file); description.ok()) {
-        result.alternative_texture = description.value->alternative_texture;
-        result.lights = description.value->lights;
-        result.pickup = description.value->pickup;
+        about.alternative_texture = description.value->alternative_texture;
+        about.lights = description.value->lights;
+        about.pickup = description.value->pickup;
+        about.dyntrack_length = description.value->dyntrack_length;
+        about.dyntrack_subdivision = description.value->dyntrack_subdivision;
     }
     // openRTS's own changes to it (the inspector's, from a mod): NightTextures
     // ( 0 ) drops the night from its alternative textures (256 none, 257 the
     // snow alone), so every key made of them agrees.
     const auto own = find_shape_override(vfs, shape);
-    if (own.lights) result.lights = *own.lights; // the inspector's lamps over the .sd's
+    if (own.lights) about.lights = *own.lights; // the inspector's lamps over the .sd's
     if (own.night_textures && !*own.night_textures) {
-        if (result.alternative_texture == 0x100) result.alternative_texture = 0;
-        else if (result.alternative_texture == 0x101) result.alternative_texture = 1;
+        if (about.alternative_texture == 0x100) about.alternative_texture = 0;
+        else if (about.alternative_texture == 0x101) about.alternative_texture = 1;
     }
-    result.texture_folders = alternative_texture_folders(result.alternative_texture, variant);
+    result.texture_folders = alternative_texture_folders(about.alternative_texture, variant);
 
-    const auto body = formats::load_binary_shape_body(vfs, geometry);
-    if (!body.ok()) {
-        result.error = body.error;
-        return result;
-    }
-    result.model = formats::parse_binary_shape_model(*body.body);
+    // The geometry as openRTS's model: built, cached or imported (assets/model_loader.hpp).
+    auto loaded = assets::load_msts_shape(vfs, geometry);
+    result.model = std::move(loaded.model);
     if (!result.model.ok()) {
         result.error = result.model.error;
         return result;
     }
-    result.original_light = formats::apply_shape_override(result.model, own);
+    result.model.description = std::move(about);
+    result.original_light = assets::apply_override(result.model, own);
 
-    result.texture_key = texture_variant_key(result.alternative_texture, variant);
+    result.texture_key = texture_variant_key(result.model.description.alternative_texture, variant);
 
     result.textures.reserve(result.model.images.size());
     for (std::size_t index = 0; index < result.model.images.size(); ++index) {
-        const auto& image = result.model.images[index];
-        const auto name = image.generic_string();
+        const auto& name = result.model.images[index];
         const auto& folders = result.texture_folders;
         if (repaint.ok()) {
             // A replaced image: its new file beside the repaint, then beside

@@ -19,6 +19,32 @@ struct WgpuDeviceContextResult;
 // Windows Vulkan, else DirectX 12).
 enum class GraphicsBackend { automatic, vulkan, d3d12, opengl };
 
+// The WebGPU errors of the calls made on this thread since it was made
+// (wgpu-native reports a failed call's error at once, on the calling thread,
+// and still hands back a handle: an invalid one). `failed`: one came;
+// `out_of_memory`: one for want of video memory (wgpu-native gives that as a
+// validation error, "Not enough memory left").
+class GpuErrorCheck {
+public:
+    GpuErrorCheck() noexcept;
+    [[nodiscard]] bool failed() const noexcept;
+    [[nodiscard]] bool out_of_memory() const noexcept;
+
+private:
+    std::uint64_t errors_ = 0;
+    std::uint64_t memory_ = 0;
+};
+// The video memory ran out somewhere (any thread) since the last call;
+// clears it. For the viewer to take its textures down a size.
+[[nodiscard]] bool video_memory_ran_out() noexcept;
+// A creation on this thread refused for want of video memory that
+// wgpu-native did not report as such (the textures' test hook).
+void note_video_memory_short() noexcept;
+// The encoder's commands, or null when they are invalid (an error finishing
+// them: a resource in them that could not be made). wgpu-native aborts the
+// program on an invalid submit, so null is not submitted.
+[[nodiscard]] WGPUCommandBuffer finish_commands(WGPUCommandEncoder encoder);
+
 // "auto", "vulkan", "dx12", "opengl" (as on the command line and in viewer_state.ini).
 [[nodiscard]] std::string_view graphics_backend_key(GraphicsBackend backend) noexcept;
 [[nodiscard]] std::optional<GraphicsBackend> parse_graphics_backend(std::string_view key) noexcept;

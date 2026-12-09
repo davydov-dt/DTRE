@@ -155,5 +155,6 @@ layout"; `editor.md`, stage 1):
 
 The order of work is `editor.md`: the container, the model of openRTS's
 own and its importers, then projects and building (stage 2, 2.2–2.3); the
-asset inspector, glTF and thumbnails with the objects (stage 3, 3.1).
+asset inspector, glTF and thumbnails with the objects (stage 3, 3.1;
+glTF and thumbnails built 2026-12-08, the asset inspector not yet).
 `Handle<T>`, the database and "where used" come with them.

@@ -12,6 +12,10 @@
 @group(0) @binding(2) var frame_colour: texture_2d<f32>;
 @group(0) @binding(3) var kept: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(4) var moving_depth: texture_depth_2d;
+// The surface's normal (effects/ray_sky's for the denoiser; 0: none): each
+// texel's light also into the light kept in the world (effects.cache.x,
+// effects/radiance_cache_common), its cell's face by it.
+@group(0) @binding(5) var guide: texture_2d<f32>;
 
 // The world point (the effects' space) of pixel `p` and its depth `d`.
 fn kept_world(p: vec2<i32>, d: f32, size: vec2<f32>) -> vec3<f32> {
@@ -36,7 +40,8 @@ fn radiance_keep(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(kept, out, vec4<f32>(0.0));
         return;
     }
-    let far = distance(kept_world(first, d, size), effects.eye.xyz);
+    let world = kept_world(first, d, size);
+    let far = distance(world, effects.eye.xyz);
     var sum = vec3<f32>(0.0);
     var count = 0.0;
     for (var k = 0; k < 4; k = k + 1) {
@@ -56,5 +61,14 @@ fn radiance_keep(@builtin(global_invocation_id) id: vec3<u32>) {
     if (md != 0.0 && md != 1.0) {
         train = abs(distance(kept_world(first, md, size), effects.eye.xyz) - far) <= 0.005 * far + 0.01;
     }
-    textureStore(kept, out, vec4<f32>(sum / max(count, 1.0), select(far, -far, train)));
+    let light = sum / max(count, 1.0);
+    textureStore(kept, out, vec4<f32>(light, select(far, -far, train)));
+    // Within the light thrown back's reach (effects/ray_sky's sky_far).
+    if (effects.cache.x != 0u && far < 400.0 && count > 0.0) {
+        let n = textureLoad(guide, first, 0).xyz;
+        if (dot(n, n) > 0.25) {
+            let salt = cache_unit(cache_mix(u32(out.x) * 7919u + u32(out.y)) ^ effects.cache.y);
+            cache_add(world, normalize(n), light, salt);
+        }
+    }
 }

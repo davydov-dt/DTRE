@@ -34,11 +34,34 @@ void describe(reflect::Type<MstsLink>& type) {
     type.field("uid", &MstsLink::uid, {.label = "UiD"});
 }
 
+void describe(reflect::Type<EditorState>& type) {
+    type.name("EditorState");
+    type.field("hidden", &EditorState::hidden, {.label = "Hidden in the editor"});
+    type.field("locked", &EditorState::locked, {.label = "Locked"});
+    type.field("note", &EditorState::note, {.label = "Note"});
+}
+
+bool editor_only(const reflect::TypeInfo& type) noexcept {
+    return &type == &reflect::type_of<EditorState>();
+}
+
+bool strip_editor_only(Scene& scene) {
+    bool any = false;
+    for (auto* object : scene.ordered()) {
+        std::vector<const Component*> gone;
+        for (const auto& component : object->components())
+            if (editor_only(component->type())) gone.push_back(component.get());
+        for (const auto* component : gone) any = object->remove(*component) || any;
+    }
+    return any;
+}
+
 void register_scene_components(Registry& registry) {
     registry.add<Transform>();
     registry.add<Model>();
     registry.add<Light>();
     registry.add<MstsLink>();
+    registry.add<EditorState>();
 }
 
 const reflect::TypeInfo& Unknown::type() const noexcept {
@@ -118,7 +141,7 @@ void Scene::destroy(Object& object) {
     objects_.erase(object.id_);
 }
 
-bool Scene::set_parent(Object& object, Object* parent) {
+bool Scene::set_parent(Object& object, Object* parent, const std::size_t index) {
     if (&object.scene() != this || (parent && &parent->scene() != this)) return false;
     for (const Object* up = parent; up; up = up->parent_) {
         if (up == &object) return false;
@@ -126,8 +149,50 @@ bool Scene::set_parent(Object& object, Object* parent) {
     auto& siblings = object.parent_ ? object.parent_->children_ : roots_;
     siblings.erase(std::remove(siblings.begin(), siblings.end(), &object), siblings.end());
     object.parent_ = parent;
-    (parent ? parent->children_ : roots_).push_back(&object);
+    auto& now = parent ? parent->children_ : roots_;
+    now.insert(now.begin() + static_cast<std::ptrdiff_t>((std::min)(index, now.size())), &object);
     return true;
+}
+
+std::size_t Object::index() const noexcept {
+    const std::span<Object* const> siblings = parent_ ? std::span<Object* const>(parent_->children_) : scene_->roots();
+    const auto it = std::find(siblings.begin(), siblings.end(), this);
+    return static_cast<std::size_t>(it - siblings.begin());
+}
+
+bool Object::active_in_hierarchy() const noexcept {
+    for (const Object* up = this; up; up = up->parent_)
+        if (!up->active) return false;
+    return true;
+}
+
+Pose world_pose(const Object& object) {
+    const auto& t = object.transform();
+    Pose pose{t.position, t.rotation, t.scale};
+    for (const Object* up = object.parent(); up; up = up->parent()) {
+        const auto& p = up->transform();
+        const glm::dquat turn(p.rotation);
+        pose.position = p.position + turn * (glm::dvec3(p.scale) * pose.position);
+        pose.rotation = p.rotation * pose.rotation;
+        pose.scale = p.scale * pose.scale;
+    }
+    return pose;
+}
+
+void set_world_pose(Object& object, const Pose& pose) {
+    auto& t = object.transform();
+    if (!object.parent()) {
+        t.position = pose.position;
+        t.rotation = pose.rotation;
+        t.scale = pose.scale;
+        return;
+    }
+    const auto parent = world_pose(*object.parent());
+    const glm::dquat back = glm::inverse(glm::dquat(parent.rotation));
+    const glm::dvec3 scale(parent.scale);
+    t.position = (back * (pose.position - parent.position)) / glm::max(glm::abs(scale), glm::dvec3(1e-9)) * glm::sign(scale);
+    t.rotation = glm::normalize(glm::inverse(parent.rotation) * pose.rotation);
+    t.scale = pose.scale / glm::max(glm::abs(parent.scale), glm::vec3(1e-6f)) * glm::sign(parent.scale);
 }
 
 Object* Scene::find(const ObjectId id) const noexcept {

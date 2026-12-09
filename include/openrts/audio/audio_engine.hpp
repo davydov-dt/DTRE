@@ -36,9 +36,6 @@ struct AudioEngineOptions {
 // they fall off as reference / distance. openRTS choice: RTS places no sound
 // (docs/sound.md), its rolling stock fades only by its scripts' curves.
 inline constexpr float positional_reference_distance = 15.0f;
-// The same for a voice heard directly (AudioEngine::set_stream_place): a
-// man's voice is full within 2 m.
-inline constexpr float stream_reference_distance = 2.0f;
 
 // How far a voice placed in space is panned (openRTS: RTS pans nothing):
 // straight ahead or behind both sides at full level, as RTS plays every
@@ -105,7 +102,8 @@ public:
     void set_stream_volume(StreamId stream, float volume);
     // A stream placed in space (a voice heard directly, not by radio; call
     // after set_stream_volume and as the listener moves): panned by its
-    // side, quieter with its distance (stream_reference_distance); none: flat.
+    // side; none: flat. Its loudness is the caller's (the chat's goes by the
+    // server's distance: the place it has lags a moving speaker).
     void set_stream_place(StreamId stream, const std::optional<glm::vec3>& position);
     [[nodiscard]] std::size_t stream_queued(StreamId stream) const;
     void close_stream(StreamId stream);

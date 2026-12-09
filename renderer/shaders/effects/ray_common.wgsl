@@ -11,10 +11,15 @@
 // its first) an entry: x its UVs' first; y its layer (bits 0-15; 0xFFFFFFFF:
 // opaque), cut-off (bits 16-23: an 8-bit alpha a texel casts over, as the
 // drawing's, formats::cutoff_byte) and kind (bits 24-31: 0 a mask, 1
-// transmission, its layer the alpha as it is); z a transmission's RGB.
+// transmission, its layer the alpha as it is); z a transmission's RGB. Then
+// `hit`, the surface a ray meets (effects/ray_hit, RayScene::entry_words).
+struct RayEntry {
+    cut: vec4<u32>,
+    hit: vec4<u32>,
+};
 @group(0) @binding(7) var cut_out_masks: texture_2d_array<f32>;
 @group(0) @binding(8) var<storage, read> cut_out_uvs: array<vec2<f32>>;
-@group(0) @binding(9) var<storage, read> cut_out_table: array<vec4<u32>>;
+@group(0) @binding(9) var<storage, read> cut_out_table: array<RayEntry>;
 // Each instance's owner (RayScene::owners): a lamp's own model lets its ray
 // by (lamp_skips_own_model, as its shadow map is drawn without it: a lamp
 // whose place is inside its body threw the body's shadow all round,
@@ -116,13 +121,19 @@ fn light_through(origin: vec3<f32>, towards: vec3<f32>, reach: f32, far: bool, o
 // colours) and how far it went to it, -1 nothing. `nearest`: the nearest
 // thing it meets (the light thrown back takes that point's light); else
 // the first found, as a shadow needs (cheaper: the search ends there).
+// What it met (effects/ray_hit): its entry in the cut-outs' table, its
+// triangle, the world into its BLAS's own space.
 struct RayMeets {
     through: vec3<f32>,
     at: f32,
+    entry: u32,
+    primitive: u32,
+    to_object: mat4x3<f32>,
 }
 
 fn ray_meets(origin: vec3<f32>, towards: vec3<f32>, reach: f32, far: bool, own: u32, nearest: bool) -> RayMeets {
-    if (reach <= 0.0) { return RayMeets(vec3<f32>(1.0), -1.0); }
+    let unmoved = mat4x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0));
+    if (reach <= 0.0) { return RayMeets(vec3<f32>(1.0), -1.0, 0u, 0u, unmoved); }
     var rq: ray_query;
     // 4: the search ends at the first hit (RAY_FLAG_TERMINATE_ON_FIRST_HIT).
     rayQueryInitialize(&rq, ray_scene, RayDesc(select(4u, 0u, nearest), 0xFFu, 0.0, reach, origin, towards));
@@ -133,7 +144,7 @@ fn ray_meets(origin: vec3<f32>, towards: vec3<f32>, reach: f32, far: bool, own: 
         let c = rayQueryGetCandidateIntersection(&rq);
         if (c.kind != 1u) { continue; }
         if (own != 0u && instance_owners[c.instance_index] == own) { continue; }
-        let entry = cut_out_table[c.instance_custom_data + c.geometry_index];
+        let entry = cut_out_table[c.instance_custom_data + c.geometry_index].cut;
         if (entry.y == 0xFFFFFFFFu) {
             rayQueryConfirmIntersection(&rq);
             continue;
@@ -161,7 +172,10 @@ fn ray_meets(origin: vec3<f32>, towards: vec3<f32>, reach: f32, far: bool, own: 
         if (max(through.x, max(through.y, through.z)) < 0.02) { rayQueryConfirmIntersection(&rq); }
     }
     let committed = rayQueryGetCommittedIntersection(&rq);
-    if (committed.kind != 0u) { return RayMeets(through, committed.t); }
-    return RayMeets(through, -1.0);
+    if (committed.kind != 0u) {
+        return RayMeets(through, committed.t, committed.instance_custom_data + committed.geometry_index, committed.primitive_index,
+                        committed.world_to_object);
+    }
+    return RayMeets(through, -1.0, 0u, 0u, unmoved);
 }
 

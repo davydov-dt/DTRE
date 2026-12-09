@@ -174,6 +174,7 @@ std::uint16_t screen_alignment(std::string_view word) {
 ScreenObject read_screen_object(const TextNode& node) {
     ScreenObject o;
     if (const auto* id = node.child("subid")) o.sub_id = static_cast<std::int32_t>(number(id, 0, -1.0f));
+    if (const auto* id = node.child("id")) o.id = static_cast<std::int32_t>(number(id, 0));
     const auto type = lower(text(node.child("type")));
     o.type = type == "arrow"    ? ScreenObjectType::arrow
         : type == "link"        ? ScreenObjectType::link

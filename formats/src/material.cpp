@@ -32,6 +32,7 @@ const char* layer_name(const MaterialLayer layer) noexcept {
     case MaterialLayer::texture_variant: return "texture variant";
     case MaterialLayer::shape: return "shape";
     case MaterialLayer::inspector: return "inspector";
+    case MaterialLayer::model: return "model";
     }
     return "RTS";
 }
@@ -148,6 +149,56 @@ ShadowCaster shadow_caster(const Material* own, const bool alpha_test, const boo
 std::uint8_t cutoff_byte(const float cutoff) noexcept {
     const float at = std::clamp(cutoff, 0.0f, 1.0f) * 255.0f + 1e-3f;
     return static_cast<std::uint8_t>(std::clamp(std::floor(at), 0.0f, 255.0f));
+}
+
+float kept_inside(const std::span<const float> uvs, const std::uint32_t width, const std::uint32_t height,
+                  const std::span<const std::uint8_t> rgba, const std::uint8_t cutoff) {
+    if (width == 0 || height == 0 || rgba.size() < static_cast<std::size_t>(width) * height * 4) return 1.0f;
+    const auto kept_at = [&](float u, float v) {
+        u -= std::floor(u);
+        v -= std::floor(v);
+        const auto x = (std::min)(static_cast<std::uint32_t>(u * static_cast<float>(width)), width - 1);
+        const auto y = (std::min)(static_cast<std::uint32_t>(v * static_cast<float>(height)), height - 1);
+        return alpha_passes(rgba[(static_cast<std::size_t>(y) * width + x) * 4 + 3], cutoff);
+    };
+    double sum = 0.0;
+    std::size_t triangles = 0;
+    for (std::size_t t = 0; t + 6 <= uvs.size(); t += 6) {
+        const auto corner = uvs.subspan(t, 6);
+        if (!std::all_of(corner.begin(), corner.end(), [](const float x) { return std::isfinite(x); })) continue;
+        // Points spread over the triangle by the R2 sequence (a square's
+        // points folded into the triangle), not a grid: a grid's points fall
+        // on the same texel of every repeat of a texture stretched over the
+        // triangle. 10 on a triangle a few texels long, up to 528 on one
+        // stretched over the texture repeated (a rail's, 0.49 to 0.80 from 10
+        // points of a grid), a point every 4 texels or so along its longest
+        // side.
+        const float texels = (std::max)({std::abs(corner[2] - corner[0]) * static_cast<float>(width),
+                                         std::abs(corner[4] - corner[0]) * static_cast<float>(width),
+                                         std::abs(corner[4] - corner[2]) * static_cast<float>(width),
+                                         std::abs(corner[3] - corner[1]) * static_cast<float>(height),
+                                         std::abs(corner[5] - corner[1]) * static_cast<float>(height),
+                                         std::abs(corner[5] - corner[3]) * static_cast<float>(height)});
+        const int steps = static_cast<int>(std::clamp(std::ceil(texels / 4.0f), 4.0f, 32.0f));
+        const int points = steps * (steps + 1) / 2;
+        int kept = 0;
+        for (int k = 0; k < points; ++k) {
+            float a = 0.5f + 0.7548776662f * static_cast<float>(k);
+            float b = 0.5f + 0.5698402910f * static_cast<float>(k);
+            a -= std::floor(a);
+            b -= std::floor(b);
+            if (a + b > 1.0f) {
+                a = 1.0f - a;
+                b = 1.0f - b;
+            }
+            const float u = corner[0] + a * (corner[2] - corner[0]) + b * (corner[4] - corner[0]);
+            const float v = corner[1] + a * (corner[3] - corner[1]) + b * (corner[5] - corner[1]);
+            if (kept_at(u, v)) ++kept;
+        }
+        sum += static_cast<double>(kept) / static_cast<double>(points);
+        ++triangles;
+    }
+    return triangles > 0 ? static_cast<float>(sum / static_cast<double>(triangles)) : 1.0f;
 }
 
 namespace {

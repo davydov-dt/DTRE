@@ -674,7 +674,9 @@ live server's order (`net::write_snapshot`):
 
 The line goes out as the dispatcher set it (`0x4646` for each substation
 set, `0x4647` for each electrosection; the rest is the route's own, which
-every client loads): see "The line" below.
+every client loads): see "The line" below. The track retarders as the
+dispatchers set them follow the trains (`0x464B` for each point set): see
+"Track retarders".
 
 **In play**, by `rts_server.exe`'s rules:
 - `0x4603` of a PLAYER train from any sender (RTS checks no owner) is kept
@@ -870,6 +872,22 @@ the clients load them, `simulation::Electrification`).
   Electrification panel switches a section's source and the substations
   through the server (its commands), and shows the loads the server
   relays.
+
+## Track retarders (2026-12-08)
+
+The hump's retarders (`track.md`, "Track retarders") run on the server as
+on a client: its trains feel them, the dispatchers set them.
+- **Seen:** the server window's tab "Вагонные замедлители" (each one's
+  points with their setting and force, "Показать" on the map) and the map
+  (violet bars across the track, the deeper the harder); the console's
+  `retarders [text]`.
+- **Set:** dragging a bar up or down on the window's map, a slider in the
+  tab, `retarder <id> <point|all> <percent>` at the console, or a
+  dispatcher's console in the game (`0x464B`, as `rts1.exe` sends it; the
+  server takes it from consoles only). Each change goes to every player and
+  console at once (`0x464B`) and into the snapshot of those who join later
+  (after the trains, as `rts_server.exe`). The log has a line for each
+  point once its drag settles.
 
 ## Voice records (2026-12-06)
 

@@ -1,3 +1,5 @@
+#include <openrts/assets/model_loader.hpp>
+#include <openrts/assets/texture.hpp>
 #include <openrts/renderer/sky_renderer.hpp>
 #include <openrts/renderer/gpu_pass_timer.hpp>
 
@@ -283,7 +285,7 @@ struct SkyRenderer::Impl {
         std::optional<core::VirtualPath> path;
         for (const auto& directory : directories) {
             const auto candidate = directory.resolve(std::string_view(shader.texture));
-            if (candidate && vfs.exists(*candidate)) {
+            if (candidate && assets::exists(vfs, *candidate)) {
                 path = candidate;
                 break;
             }
@@ -292,7 +294,7 @@ struct SkyRenderer::Impl {
             std::cout << ui::trf("sky texture '%s': not found", shader.texture.c_str()) << '\n';
             return false;
         }
-        auto decoded = formats::decode_ace_rgba(vfs, *path);
+        auto decoded = assets::load_texture_image(vfs, *path);
         if (!decoded.ok()) {
             std::cout << ui::trf("sky texture '%s': %s", shader.texture.c_str(), decoded.error.c_str()) << '\n';
             return false;

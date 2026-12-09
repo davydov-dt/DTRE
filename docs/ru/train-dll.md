@@ -17,9 +17,9 @@ DLL), игра запускает локомотивы с `ORTSTrainPlugin`, а 
 - `TRAINS/TRAINSET/tsrLoco_VL80k-125/CAB/ts.h`, заголовок, который RTS
   поставляет авторам DLL (TS_VERSION 104);
 - исходник ВЛ10к (`tsrLoco_VL10k-1461/cab/vl10k_main.cpp`);
-- `docs/export.pdf` («Создание кабин для RTrainSim», v0.43, глава
+- `RTS\export.pdf` (идёт с RTS) («Создание кабин для RTrainSim», v0.43, глава
   «DLL-модуль»);
-- `docs/ext.pdf` («Расширенные настройки дополнений RTS 0.43»,
+- `RTS\ext.pdf` (идёт с RTS) («Расширенные настройки дополнений RTS 0.43»,
   «DLL-библиотеки локомотивов», AuxLibraries);
 - экспорты `rts1.exe` и установленных DLL.
 
@@ -491,7 +491,12 @@ openRTS (x64)                                    openrts-dllhost32.exe (x86, с�
   получил ли каждый свой объект) идут в журнал DLL.
 - **Пути**: DLL загружаются из своих настоящих файлов (`Vfs::real_path`,
   поэтому паки извлекаются в кэш); папка программы RTS — каталог DLL (для
-  `bass.dll` и `CC3260MT.DLL`).
+  `bass.dll` и `CC3260MT.DLL`). Её ищут от корня контента: сам корень, его
+  `RTS`, любая папка прямо в корне с `rts1.exe`; иначе одна из них с
+  `bass.dll`; иначе папка самого openRTS, если рядом лежит `bass.dll` (до
+  2026-12-07 только корень и `RTS`: у тестеров ЧМЭ3, его `chme3.dll`
+  импортирует `bass.dll`, ошибка LoadLibrary 126). Лог пишет, какая папка
+  взята или что ни одной не нашлось.
 - **MVer** (2026-12-06): `MVer` = 1 (DWORD) в ключе RTS в реестре, рядом
   с `Path` и `EXEPath` (`HKLM\SOFTWARE\WOW6432Node\Microsoft\Microsoft
   Games\Train Simulator\1.0`): без него на некоторых поездах выбивает ТД.

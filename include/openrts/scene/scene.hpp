@@ -110,6 +110,10 @@ public:
     [[nodiscard]] Object* parent() const noexcept { return parent_; }
     // In order (the file's, the hierarchy's).
     [[nodiscard]] std::span<Object* const> children() const noexcept { return children_; }
+    // Its place among its parent's children (or the roots).
+    [[nodiscard]] std::size_t index() const noexcept;
+    // Active, and every parent too.
+    [[nodiscard]] bool active_in_hierarchy() const noexcept;
 
     [[nodiscard]] Transform& transform() noexcept { return *transform_; }
     [[nodiscard]] const Transform& transform() const noexcept { return *transform_; }
@@ -161,9 +165,10 @@ public:
     Object& create(std::string name, Object* parent = nullptr, ObjectId id = 0);
     // With its children.
     void destroy(Object& object);
-    // Moves it under `parent` (null: a root), last among its children; a
-    // place in its own subtree, or another scene's object, refused (false).
-    bool set_parent(Object& object, Object* parent);
+    // Moves it under `parent` (null: a root), at `index` among its children
+    // (past the end: last); a place in its own subtree, or another scene's
+    // object, refused (false).
+    bool set_parent(Object& object, Object* parent, std::size_t index = static_cast<std::size_t>(-1));
 
     [[nodiscard]] Object* find(ObjectId id) const noexcept;
     [[nodiscard]] std::span<Object* const> roots() const noexcept { return roots_; }
@@ -182,6 +187,17 @@ private:
     std::vector<Object*> roots_;
     std::mt19937_64 random_;
 };
+
+// Where an object is in its scene's space: its parents' transforms with
+// its own (a root's is its own, to the bit).
+struct Pose {
+    glm::dvec3 position{0.0};
+    glm::quat rotation = glm::identity<glm::quat>();
+    glm::vec3 scale{1.0f};
+};
+[[nodiscard]] Pose world_pose(const Object& object);
+// Sets its Transform so that its pose in the scene's space is `pose`.
+void set_world_pose(Object& object, const Pose& pose);
 
 // Type name → how to make it: the loader makes components by it, the
 // editor's "Add component" lists it. Filled by explicit calls

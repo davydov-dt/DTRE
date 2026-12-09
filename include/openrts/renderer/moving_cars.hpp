@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -35,7 +36,9 @@ struct MovingCar {
 
 // As the shaders take it (std430, 160 bytes): from route space into the
 // car's own, its move since the last frame (this frame's route space to the
-// last's: none for a car new this frame), its box with a margin.
+// last's: none for a car new this frame), its box with a margin; low.w the
+// car's id (its key's bits), high.w its distance from the eye (the boxes
+// nearest first).
 struct MovingBox {
     glm::mat4 to_local{1.0f};
     glm::mat4 to_previous{1.0f};
@@ -78,7 +81,12 @@ public:
                 it != last_.end() && glm::distance(glm::vec3(it->second[3]), glm::vec3(car.transform[3])) < jump)
                 box.to_previous = it->second * box.to_local;
             box.low = glm::vec4(car.low - glm::vec3(margin), 0.0f);
-            box.high = glm::vec4(car.high + glm::vec3(margin), 0.0f);
+            box.high = glm::vec4(car.high + glm::vec3(margin), d);
+            // The car's id for the light kept in the world (its cells in the
+            // car's own space, effects/radiance_cache_common): its key's bits,
+            // never 0 (the world's).
+            const auto id = static_cast<std::uint32_t>(car.key ^ (car.key >> 32)) | 1u;
+            std::memcpy(&box.low.w, &id, sizeof(id));
             boxes_.push_back(box);
         }
         last_.clear();

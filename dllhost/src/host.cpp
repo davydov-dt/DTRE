@@ -1840,7 +1840,9 @@ void Host::signals(const StepRequest& request) {
 
 void Host::switched(CarMirror& car, std::uint32_t id, std::uint32_t previous) {
     if (!car.module || car.module->failed) return;
-    if (GetEnvironmentVariableW(L"OPENRTS_DLLHOST_TRACE", nullptr, 0)) log(L"Switched " + std::to_wstring(id) + L" from " + std::to_wstring(previous) + L" to " + std::to_wstring(car.switches[id].state));
+    if (GetEnvironmentVariableW(L"OPENRTS_DLLHOST_TRACE", nullptr, 0))
+        log(L"Switched " + std::to_wstring(id) + L" from " + std::to_wstring(previous) +
+            (id < car.switches.size() ? L" to " + std::to_wstring(car.switches[id].state) : std::wstring(L" (a screen object)")));
     prepare_fpu();
     aux_event(car, aux_switched, false, id, previous);
     if (car.module->switched) {
@@ -1960,6 +1962,10 @@ bool Host::can_switch(const CanSwitchRequest& request, bool& allowed) {
     allowed = false;
     if (request.car >= cars_.size()) return false;
     CarMirror& car = *cars_[request.car];
+    if ((request.id & screen_click_flag) != 0) {
+        allowed = screen_click(car, (request.id >> 16) & 0x7FFFu, request.id & 0xFFFFu);
+        return true;
+    }
     if (request.id >= car.switches.size()) return false;
     abi::ActSwitch& sw = car.switches[request.id];
     // RTS 0x437AA4: SetState takes the new state before CanSwitch and a
@@ -1971,6 +1977,52 @@ bool Host::can_switch(const CanSwitchRequest& request, bool& allowed) {
     allowed = allows_switch(car, request.id, request.set_state);
     if (!allowed) sw.set_state = before;
     return true;
+}
+
+// RTS 0x4121BC -> 0x43823C: a click on a screen's sub-object steps its
+// state by one, down while its turn-back bit (0x10) is set; past either end
+// it stops there and turns (LOOP: goes round). Note RTS lets the state reach
+// the number of frames before it turns. An object with an ID asks the DLL
+// (CanSwitch with that ID, then Switched at once); without one it only
+// changes. A LINK (to a close-up scene) and the dragged kinds
+// (CONTROLLERX / KEY) are not done: no cab uses them so far.
+bool Host::screen_click(CarMirror& car, const std::uint32_t display, const std::uint32_t object) {
+    constexpr std::uint32_t turn_back = 0x10, loop = 0x10000, disabled = 0x20000;
+    for (auto& m : car.screens) {
+        if (m.display != display) continue;
+        if (object >= m.objects.size()) return false;
+        auto& o = m.objects[object];
+        if ((o.flags & disabled) != 0 || o.type == 2 || (o.flags & 3) != 0 || o.num_frames == 0) return false;
+        const auto frames = static_cast<std::int32_t>(o.num_frames);
+        std::int32_t to = o.set_state + ((o.flags & turn_back) != 0 ? -1 : 1);
+        if (to < 0) {
+            if ((o.flags & loop) != 0) {
+                to = frames - 1;
+            } else {
+                to = 0;
+                if ((o.flags & 7) == 0) o.flags &= ~turn_back;
+            }
+        }
+        if (to > frames) {
+            if ((o.flags & loop) != 0) {
+                to = 0;
+            } else {
+                to = frames - 1;
+                if ((o.flags & 7) == 0) o.flags |= turn_back;
+            }
+        }
+        if (to == o.set_state) return true;
+        if (o.id == 0) {
+            o.set_state = to;
+            return true;
+        }
+        if (!allows_switch(car, o.id, static_cast<std::uint32_t>(to))) return false;
+        const auto before = static_cast<std::uint32_t>(o.set_state);
+        o.set_state = o.state = to;
+        switched(car, o.id, before);
+        return true;
+    }
+    return false;
 }
 
 SwitchState Host::switch_state(const std::uint32_t car, const std::uint32_t id) const {
@@ -2207,7 +2259,7 @@ void Host::build_screens(CarMirror& car, const CabSpec& cab) {
         for (std::size_t k = 0; k < d.screen.size(); ++k) {
             const auto& spec = d.screen[k];
             auto& o = m.objects[k];
-            o.id = static_cast<abi::u32>(k);
+            o.id = spec.id; // ID ( n ) as written, 0 without (RTS +0)
             o.type = spec.type;
             o.shader = spec.shader;
             o.parent = car.wagon();

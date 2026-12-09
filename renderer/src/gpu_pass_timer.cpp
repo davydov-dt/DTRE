@@ -1,5 +1,7 @@
 #ifdef OPENRTS_HAS_WGPU
 #include <openrts/renderer/gpu_pass_timer.hpp>
+#include <openrts/renderer/webgpu_context.hpp>
+#include <openrts/renderer/renderer_capabilities.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -37,6 +39,10 @@ const char* gpu_pass_name(const GpuPass pass) noexcept {
     case GpuPass::ray_sky: return "sky by rays";
     case GpuPass::ray_sky_denoise: return "rays' denoiser";
     case GpuPass::light_kept: return "light kept for rays";
+    case GpuPass::light_cache: return "light kept in the world";
+    case GpuPass::snow_eddies: return "snow in the wind's eddies";
+    case GpuPass::snow_cover: return "the snow's shelters";
+    case GpuPass::wind_volume: return "the air round the eye";
     case GpuPass::count: break;
     }
     return "";
@@ -57,6 +63,7 @@ GpuPassTimer::GpuPassTimer(const WGPUDevice device, const WGPUQueue queue) : dev
     }
     // Timestamps are in ticks of this many nanoseconds.
     period_ns_ = wgpuQueueGetTimestampPeriod(queue);
+    if (resolve_ && period_ns_ > 0.0f) mark_capability_verified(Capability::timestamp_query, "the passes' timer made");
 }
 
 GpuPassTimer::~GpuPassTimer() {
@@ -118,7 +125,7 @@ WGPUCommandBuffer GpuPassTimer::finish() {
     const auto encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
     wgpuCommandEncoderResolveQuerySet(encoder, query_set_, 0, pairs * 2, resolve_, 0);
     wgpuCommandEncoderCopyBufferToBuffer(encoder, resolve_, 0, current_->buffer, 0, pairs * 2 * sizeof(std::uint64_t));
-    const auto commands = wgpuCommandEncoderFinish(encoder, nullptr);
+    const auto commands = finish_commands(encoder);
     wgpuCommandEncoderRelease(encoder);
     return commands;
 }

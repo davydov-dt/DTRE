@@ -57,6 +57,8 @@ struct ShapeLight {
     // (not given), 2 a station lamp whose shadow falls into the cab, 5 a
     // floodlight over most of a station. ORTSNoShadow ( 1 ) reads as 0.
     int shadow_priority = 1;
+
+    [[nodiscard]] bool operator==(const ShapeLight&) const = default;
 };
 
 // A box the engineer walks on, climbs or is stopped by (RTS 0x4BB7BC,

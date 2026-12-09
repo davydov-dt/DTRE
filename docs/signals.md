@@ -379,3 +379,11 @@ makes them visible.
   into one at danger.
 - `block_state` counts a train only when it is strictly inside the bounds
   (a front exactly at the signal is not in its block yet).
+- The locomotive DLLs' next signal (`Cabin::Signal`, the cab's aspect) is
+  the first train signal beyond the passing distance, as ALSN's arrays
+  (2026-12-09). The one the front passes this step may already count the
+  train in its block and show its stop: at speed a step now and then fell
+  within those last centimetres before a block signal, the cab got КЖ for
+  it and the САВПЭ said "впереди красный" in a stretch of greens (an ЭД9М
+  at 76–84 km/h, 0.1–0.2 m before the signal; 2 of 21 signals before,
+  none of 25 after).

@@ -187,8 +187,30 @@ void DllWorldFeed::feed(LegacyWorld& world, const DllRoute& route, const DllTrai
         }
         return;
     }
-    const auto next = signals->ahead(train);
+    auto next = signals->ahead(train);
     if (!next.valid) return;
+    // Not the train signal the front passes this step, as ALSN's arrays and
+    // the rear cab's (0x508520 no longer runs it for the train): at the
+    // signal it may already count the train in its block and show its stop.
+    // At speed a step now and then fell within those last centimetres and
+    // the cab got КЖ for it: the САВПЭ said "впереди красный" in the middle
+    // of a stretch of greens (the user 2026-12-09; ЭД9М at 84 km/h, 0.1 m
+    // before a block signal).
+    if (next.distance <= passing) {
+        const auto all = signals->positions(train, true);
+        const auto own = std::find_if(all.begin(), all.end(), [&](const simulation::SignalPosition& p) { return p.object == next.object; });
+        if (own != all.end() && (own->flags & 1u)) {
+            const auto beyond = std::find_if(all.begin(), all.end(), [&](const simulation::SignalPosition& p) {
+                return p.distance > passing && (p.flags & 1u);
+            });
+            if (beyond != all.end()) {
+                next.object = beyond->object;
+                next.distance = beyond->distance;
+                next.aspect = static_cast<formats::SignalAspect>((std::min)(beyond->aspect[0], 9u));
+                next.speed = beyond->speed;
+            }
+        }
+    }
     dllhost::SignalInput s;
     s.distance = static_cast<float>(next.distance);
     for (auto& a : s.aspect) a = static_cast<std::uint32_t>(next.aspect);

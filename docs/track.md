@@ -224,12 +224,58 @@ state. This needs (see `docs/reverse/shape-animation.md`):
 
 Blades then follow `JunctionState`.
 
+## Track retarders (2026-12-08)
+
+The hump's retarders (вагонные замедлители) as RTS has them
+(`reverse/track.md`, "Track retarders"):
+- **Data:** the route's `<RouteID>.objectindex` (`formats/object_index.hpp`):
+  each `Ref` of an `ObjectType` of `Type ( 2 )`. Its description is put
+  together as RTS does: the ref's shape's `.sd` (`ESD_Retarder`), its
+  type's shape's `.sd`, its type's `ObjDescr`, its own `ObjDescr`, each
+  block (`BrakeForceRange`, `InitialState`, `Points`, `Sound`) over the one
+  before.
+- **On the track:** each `Point ( X Y Z MaxY MaxEffRadius EffDecline )`
+  turned by the ref's `QDirection` (X mirrored, as RTS) and put on the
+  nearest track within 5.1 m (`simulation/retarders.hpp`). A point with no
+  track brakes nothing; the log says how many there are.
+- **The force:** min + (max − min) × setting / 100, the setting 0..100 %
+  (`InitialState` at the start). A car whose centre is within
+  `MaxEffRadius` of the point along the track gets all of it; beyond,
+  `EffDecline` N less a metre (0: none beyond). The points add up. It joins
+  the car's brake force as friction (`CarState::retarder_force`): it slows
+  the car to a stop and never pushes it; it does not lock the wheels or
+  wear flats on them.
+- **Unlike RTS** (general, on every route): the distance runs along the
+  track through junctions (from the trunk on to either branch, whichever
+  way it is set; from a branch on to the trunk; RTS: within the point's own
+  TDB node only), from the car's centre (RTS: a quarter of the car's length
+  off it); the point goes on the nearest track (RTS: the first 5 m sample
+  within 5.1 m). `MaxY` is read and used by nothing, as in RTS.
+- **Set:** in Track control (a free run) or the dispatcher's console
+  (`--mp-console`): the violet bars across the track, the deeper the
+  harder, with a gauge beside each and the percent when zoomed in. Drag one
+  up or down (150 px the whole range), right-click it for 0, 25, 50, 75 or
+  100 %, or use the panel "Вагонные замедлители" → "Список с ползунками".
+  The console sends each change to the server as `0x464B`, as `rts1.exe`
+  does. The server sends it to every player and console and puts it into
+  the snapshot. The server window (its tab "Вагонные замедлители" and its
+  map) and the console commands `retarders` and `retarder <id>
+  <point|all> <percent>` set them too. A player's map only shows them.
+- **Saved** with the game: `@@ retarders`, a line `retarder=<id> <point>
+  <percent>` for each point.
+- **Not yet:** the sound (`Sound ( .sms )`, its curves and triggers:
+  `reverse/track.md`), the animation frame of the points with
+  `Animation`, the loading objects (`Type ( 1 )`).
+- **Installed routes:** Novokuznetsk has 26 retarders with one point each,
+  Stepy_Priazovya 2. The test `openrts.content.retarders` checks that every
+  point lies on the track.
+
 ## 6. Later in this area
 
 - **openRTS's own track** (splines with transition curves and cant, laid
   with a magnet in the editor, compiled into the same network): `editor.md`,
   stage 4.
-- **RTS additions:** track retarders, `.rdb` roads (car spawners). The
+- **RTS additions:** `.rdb` roads (car spawners). The
   `.electrodb` / `.electrotype` electrification is done
   (`docs/electrification.md`); RTS's own drawing of the wires from the
   catenary types is not.

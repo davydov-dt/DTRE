@@ -27,7 +27,9 @@
 // point's light as the last frame had it (effects/radiance_keep: the lamps,
 // the sun, the sky, the cab's lamps on it, all lit as drawn), where the last
 // frame saw it (the point that far from its eye; a point of the car the eye
-// rides in moved with it, effects.previous_riding). A ray up: its light, in
+// rides in moved with it, effects.previous_riding). With the light kept in
+// the world (effects.cache.x, effects/radiance_cache_common) its cell's
+// light first: what the last frame did not see too. A ray up: its light, in
 // place of the sky's there. A ray down: its light, less the ground's the
 // sky's light has (the blur takes that off), so a platform under its lamps
 // lights a car's side at night, the ground in a car's shade lights it less.
@@ -187,7 +189,17 @@ fn ray_sky(@builtin(global_invocation_id) id: vec3<u32>) {
             if (meets.at < 0.0) { seen = seen + dot(meets.through, vec3<f32>(0.2126, 0.7152, 0.0722)); }
         }
         if (!thrown || meets.at < 0.0) { continue; }
-        let met = kept_at(base + towards * meets.at);
+        // The light kept in the world first (effects/radiance_cache_common:
+        // what is off the screen or hidden too; the cell of the surface met,
+        // effects/ray_hit, its normal's face, made with its material), else
+        // the last frame's; else an unlit surface's own light.
+        let hit = base + towards * meets.at;
+        let surface = ray_surface(meets, towards);
+        var met = cache_light_at(hit, towards, vec2<f32>(white_noise(p, 2u + 2u * k), white_noise(p, 3u + 2u * k)), true,
+                                 select(vec3<f32>(0.0), surface.normal, surface.known.x == 1u),
+                                 vec4<f32>(surface.albedo, f32(surface.known.y)), surface.emission);
+        if (met.a < 0.5) { met = kept_at(hit); }
+        if (met.a < 0.5) { met = ray_surface_own_light(surface); }
         if (going_up) {
             up_met = up_met + 1.0;
             up_light = up_light + met.rgb * meets.through;

@@ -94,6 +94,7 @@ using Lookup = std::function<std::optional<std::string>(std::string_view)>;
         {"sky_rays_reach", text(e.ray_sky_reach)},
         {"sky_bounce", text(e.ray_bounce)},
         {"sky_bounce_strength", text(e.ray_bounce_strength)},
+        {"sky_bounce_world", text(e.ray_bounce_world)},
         {"sky_denoise", text(e.ray_sky_denoise)},
         {"lamp_shadows", text(e.lamp_shadows)},
         {"lamps_daylight", text(e.lamps_in_daylight)},
@@ -182,6 +183,7 @@ void read_settings(GraphicsSettings& s, const Lookup& value_of) {
     e.ray_sky_reach = number(value_of, "sky_rays_reach", e.ray_sky_reach, 10.0f, 400.0f);
     e.ray_bounce = flag_one(value_of, "sky_bounce", e.ray_bounce);
     e.ray_bounce_strength = number(value_of, "sky_bounce_strength", e.ray_bounce_strength, 0.0f, 2.0f);
+    e.ray_bounce_world = flag_one(value_of, "sky_bounce_world", e.ray_bounce_world);
     e.ray_sky_denoise = flag_one(value_of, "sky_denoise", e.ray_sky_denoise);
     e.lamp_shadows = static_cast<std::uint32_t>(
         whole(value_of, "lamp_shadows", static_cast<int>(e.lamp_shadows), 0, static_cast<int>(renderer::SceneEffects::max_lamp_shadows)));
@@ -505,6 +507,7 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
         e.ray_sky_reach = 100.0f;
         e.ray_bounce = true;
         e.ray_bounce_strength = 1.0f;
+        e.ray_bounce_world = true;
         break;
     }
 }

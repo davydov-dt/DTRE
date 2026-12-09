@@ -40,6 +40,8 @@ public:
     // The game ends (or its sound goes): the talks' streams closed, the
     // microphone too.
     void stop(audio::AudioEngine* sound);
+    // A line of the game's own (the server's word) in the chat.
+    void note(const std::string& text, double now);
 
 private:
     struct Line {
@@ -66,7 +68,6 @@ private:
 
     void load_settings();
     void add_line(net::ChatMessage message, double now);
-    void note(const std::string& text, double now);
     void send(NetSession& net, double now);
     void hear(NetSession& net, audio::AudioEngine* sound, double now);
     void talk(NetSession& net, audio::AudioEngine* sound, double now);
@@ -88,8 +89,17 @@ private:
     int last_frame_ = -1;
     std::deque<Line> lines_;
     std::size_t lines_added_ = 0, lines_shown_ = 0;
+    // The server's message to the player (its window's "To the player" /
+    // "To everyone"), shown in a window of its own as RTS does.
+    std::string server_message_;
     char input_[512]{};
     bool focus_input_ = false;
+    // Hidden by its window's cross (remembered, "chat_hidden"): only the
+    // last 15 s of lines and who talks show; Tab shows it again.
+    bool hidden_ = false;
+    // When it was hidden (or the game began with it hidden; < 0 not yet):
+    // "Tab: the chat" stays 10 s after it even with no lines.
+    double hidden_since_ = -1.0;
     bool settings_open_ = false;
     bool button_held_ = false;       // "Talk on the radio" held (last frame)
     bool aloud_button_held_ = false; // "Talk aloud" held

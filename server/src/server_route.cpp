@@ -1,4 +1,5 @@
 #include <map>
+#include <openrts/assets/route_content.hpp>
 #include <openrts/server/server_route.hpp>
 
 #include <algorithm>
@@ -33,13 +34,10 @@ const formats::TrackDatabase& database_of(const simulation::TrackNetwork& networ
 // Every world Signal of the route (the shapes' heads come with them).
 std::vector<formats::WorldObjectPlacement> world_signals(const core::Vfs& vfs, const core::VirtualPath& route) {
     std::vector<formats::WorldObjectPlacement> signals;
-    const auto world = route.resolve(std::string_view("WORLD"));
-    if (!world) return signals;
-    for (const auto& entry : vfs.list(*world)) {
-        if (entry.directory) continue;
-        const auto file = std::string(entry.path.filename());
-        if (file.size() < 2 || (file.back() != 'w' && file.back() != 'W')) continue;
-        const auto tile = formats::load_world_tile(vfs, entry.path);
+    // Through the route's content: a built route's tiles are scenes.
+    const auto content = assets::RouteContent::open(vfs, route);
+    for (const auto& [_, file] : content->world_tiles()) {
+        const auto tile = content->read_world_tile(file);
         for (const auto& object : tile.objects) {
             if (object.kind == formats::WorldObjectKind::signal) signals.push_back(object);
         }
@@ -146,6 +144,13 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
     if (!electrification.error.empty()) r.notes_.push_back(trf("electrification: %s", electrification.error.c_str()));
     if (electrification.has_types && electrification.has_database)
         r.electrification_ = std::make_unique<simulation::Electrification>(electrification, *r.network_);
+    // The hump's retarders (.objectindex): the server's trains feel them,
+    // the dispatchers set them.
+    if (const auto retarders = simulation::load_retarders(r.vfs_, r.route_, *r.network_); !retarders.error.empty()) {
+        r.notes_.push_back(trf("track retarders: %s", retarders.error.c_str()));
+    } else if (retarders.retarders) {
+        r.notes_.push_back(trf("track retarders: %zu, their points %zu (not on the track %zu)", retarders.retarders, retarders.points, retarders.unplaced));
+    }
 
     // The signals with their scripts; without them the server still runs
     // (the heads keep what the clients show by themselves).

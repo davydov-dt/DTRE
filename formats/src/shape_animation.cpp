@@ -81,9 +81,9 @@ void pose(const ShapeAnimationNode& node, const float frame, ShapeMatrix& matrix
         }
 }
 
-const ShapeAnimationNode* node_of(const ShapeModel& model, const std::size_t animation, const std::size_t matrix) {
-    if (animation >= model.animations.size()) return nullptr;
-    for (const auto& node : model.animations[animation].nodes) {
+const ShapeAnimationNode* node_of(const std::vector<ShapeAnimation>& animations, const std::size_t animation, const std::size_t matrix) {
+    if (animation >= animations.size()) return nullptr;
+    for (const auto& node : animations[animation].nodes) {
         if (node.matrix_index >= 0 && static_cast<std::size_t>(node.matrix_index) == matrix) return &node;
     }
     return nullptr;
@@ -91,10 +91,11 @@ const ShapeAnimationNode* node_of(const ShapeModel& model, const std::size_t ani
 
 } // namespace
 
-std::vector<ShapeMatrix> animate_matrices(const ShapeModel& model, const std::size_t animation, const float frame) {
-    auto matrices = model.matrices;
-    if (animation >= model.animations.size()) return matrices;
-    for (const auto& node : model.animations[animation].nodes) {
+std::vector<ShapeMatrix> animate_matrices(const std::vector<ShapeMatrix>& stored, const std::vector<ShapeAnimation>& animations,
+                                          const std::size_t animation, const float frame) {
+    auto matrices = stored;
+    if (animation >= animations.size()) return matrices;
+    for (const auto& node : animations[animation].nodes) {
         // Matrix 0 is never applied in RTS, animated or not (shape_binary.cpp).
         if (node.matrix_index <= 0 || static_cast<std::size_t>(node.matrix_index) >= matrices.size()) continue;
         pose(node, frame, matrices[static_cast<std::size_t>(node.matrix_index)]);
@@ -102,15 +103,16 @@ std::vector<ShapeMatrix> animate_matrices(const ShapeModel& model, const std::si
     return matrices;
 }
 
-ShapeMatrix animate_matrix(const ShapeModel& model, const std::size_t animation, const std::size_t matrix, const float frame) {
-    ShapeMatrix out = matrix < model.matrices.size() ? model.matrices[matrix] : ShapeMatrix{};
+ShapeMatrix animate_matrix(const std::vector<ShapeMatrix>& stored, const std::vector<ShapeAnimation>& animations,
+                           const std::size_t animation, const std::size_t matrix, const float frame) {
+    ShapeMatrix out = matrix < stored.size() ? stored[matrix] : ShapeMatrix{};
     if (matrix == 0) return out; // never applied in RTS (shape_binary.cpp)
-    if (const auto* node = node_of(model, animation, matrix)) pose(*node, frame, out);
+    if (const auto* node = node_of(animations, animation, matrix)) pose(*node, frame, out);
     return out;
 }
 
-float first_key_frame(const ShapeModel& model, const std::size_t animation, const std::size_t matrix) {
-    const auto* node = node_of(model, animation, matrix);
+float first_key_frame(const std::vector<ShapeAnimation>& animations, const std::size_t animation, const std::size_t matrix) {
+    const auto* node = node_of(animations, animation, matrix);
     if (!node || (node->rotations.empty() && node->positions.empty())) return 0.0f;
     auto first = std::numeric_limits<std::uint32_t>::max();
     for (const auto& k : node->rotations) first = (std::min)(first, static_cast<std::uint32_t>(k.frame));
@@ -118,8 +120,8 @@ float first_key_frame(const ShapeModel& model, const std::size_t animation, cons
     return static_cast<float>(first);
 }
 
-float last_key_frame(const ShapeModel& model, const std::size_t animation, const std::size_t matrix) {
-    const auto* node = node_of(model, animation, matrix);
+float last_key_frame(const std::vector<ShapeAnimation>& animations, const std::size_t animation, const std::size_t matrix) {
+    const auto* node = node_of(animations, animation, matrix);
     if (!node) return 0.0f;
     std::uint32_t last = 0;
     for (const auto& k : node->rotations) last = (std::max)(last, static_cast<std::uint32_t>(k.frame));

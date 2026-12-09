@@ -8,6 +8,8 @@
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/geometric.hpp>
 
+#include <openrts/assets/route_content.hpp>
+#include <openrts/assets/model_loader.hpp>
 #include <openrts/formats/track_database.hpp>
 #include <openrts/formats/track_sections.hpp>
 #include <openrts/renderer/forest_clearance.hpp>
@@ -104,7 +106,7 @@ RoadTraffic::RoadTraffic(std::shared_ptr<const core::Vfs> vfs, core::VirtualPath
         const auto& shape = types_.types[i].shape;
         for (const auto& folder : {route_.resolve(std::string_view("SHAPES")), core::VirtualPath::parse("GLOBAL/SHAPES")}) {
             if (!folder) continue;
-            if (auto file = folder->resolve(shape); file && vfs_->exists(*file)) {
+            if (auto file = folder->resolve(shape); file && assets::exists(*vfs_, *file)) {
                 models_[i].shape = *file;
                 break;
             }
@@ -129,7 +131,7 @@ const formats::WorldObjectPlacement* RoadTraffic::world_object(const Key& key) {
         if (job == loading_.end()) {
             const auto file = route_.resolve(std::string_view("WORLD")).value_or(route_).resolve(world_file_name(tile.first, tile.second));
             if (!file) return nullptr;
-            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { return formats::load_world_tile(*vfs, path); }));
+            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { return *assets::RouteContent::for_world_file(*vfs, path)->world_tile(path); }));
             return nullptr;
         }
         if (job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;

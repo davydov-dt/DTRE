@@ -79,9 +79,11 @@ void ChatWindow::load_settings() {
     talk_key_ = number_or(remembered("voice_talk_key"), 0, 0, 2);
     aloud_key_ = number_or(remembered("voice_aloud_key"), 0, 0, 2);
     radio_ = remembered("voice_radio").value_or("1") == "1";
+    hidden_ = remembered("chat_hidden").value_or("0") == "1";
 }
 
 void ChatWindow::add_line(net::ChatMessage message, const double now) {
+    if (message.kind == net::ChatKind::server && message.dispatcher) server_message_ = net::to_utf8(message.text);
     lines_.push_back({.message = std::move(message), .time = clock_now(), .at = now});
     while (lines_.size() > lines_kept) lines_.pop_front();
     ++lines_added_;
@@ -201,11 +203,13 @@ void ChatWindow::hear(NetSession& net, audio::AudioEngine* sound, const double n
     const bool deaf = talking_ && !talking_aloud_;
     const auto put = [&](Talk& t, const float signal) {
         if (t.place) {
-            // As it is.
+            audio::plain_voice(samples, audio::voice_frame);
         } else if (deaf) {
             std::fill(std::begin(samples), std::end(samples), 0.0f);
+        } else if (radio_) {
+            t.radio->process(samples, audio::voice_frame, signal, true);
         } else {
-            t.radio->process(samples, audio::voice_frame, signal, radio_);
+            audio::plain_voice(samples, audio::voice_frame);
         }
         sound->push_stream(t.stream, samples, audio::voice_frame);
     };
@@ -285,11 +289,13 @@ void ChatWindow::hear(NetSession& net, audio::AudioEngine* sound, const double n
     }
     // A talk whose frames stopped without its end (lost, gone): what came
     // plays out; one silent for a while gives its place up. Each frame: its
-    // loudness, and a voice heard directly from the speaker's place in the
-    // scene (the listener moves).
+    // loudness (a voice heard directly by the server's distance,
+    // net::direct_voice_gain), and its side from the speaker's place in the
+    // scene (the listener turns).
     for (auto it = talks_.begin(); it != talks_.end();) {
         auto& t = it->second;
-        sound->set_stream_volume(t.stream, t.gain * static_cast<float>(voice_volume_) / 100.0f);
+        const float direct = t.place ? net::direct_voice_gain(t.distance) : 1.0f;
+        sound->set_stream_volume(t.stream, t.gain * direct * static_cast<float>(voice_volume_) / 100.0f);
         std::optional<glm::vec3> at;
         if (t.place && origin_) {
             constexpr double tile = 2048.0;
@@ -445,18 +451,37 @@ void ChatWindow::send(NetSession& net, const double now) {
 
 void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double now) {
     const auto& io = ImGui::GetIO();
-    // Tab: to the chat's line (not while writing elsewhere).
-    if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Tab, false)) focus_input_ = true;
+    // Tab: to the chat's line (not while writing elsewhere); a hidden chat
+    // shown again.
+    if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
+        focus_input_ = true;
+        if (hidden_) {
+            hidden_ = false;
+            remember("chat_hidden", "0");
+        }
+    }
+    if (hidden_ && hidden_since_ < 0.0) hidden_since_ = now;
 
     const auto view = ui::game_view();
-    ImGui::SetNextWindowPos(view.offset(12.0f, view.size.y - 12.0f), ImGuiCond_FirstUseEver, ImVec2(0.0f, 1.0f));
-    ImGui::SetNextWindowSize(ImVec2(460.0f, 260.0f), ImGuiCond_FirstUseEver);
-    if (focus_input_) ImGui::SetNextWindowCollapsed(false);
-    ImGui::SetNextWindowBgAlpha(0.8f);
-    const std::string title = std::string(tr("Chat and radio")) + "###chat_radio";
-    const bool open = ImGui::Begin(title.c_str(), nullptr, ImGuiWindowFlags_NoFocusOnAppearing);
-    const ImVec2 window_pos = ImGui::GetWindowPos();
     const auto speaking = talkers(now);
+    bool open = false;
+    ImVec2 window_pos = view.offset(12.0f, view.size.y - 12.0f);
+    if (!hidden_) {
+        ImGui::SetNextWindowPos(view.offset(12.0f, view.size.y - 12.0f), ImGuiCond_FirstUseEver, ImVec2(0.0f, 1.0f));
+        ImGui::SetNextWindowSize(ImVec2(460.0f, 260.0f), ImGuiCond_FirstUseEver);
+        if (focus_input_) ImGui::SetNextWindowCollapsed(false);
+        ImGui::SetNextWindowBgAlpha(0.8f);
+        const std::string title = std::string(tr("Chat and radio (the cross hides it, Tab shows it)")) + "###chat_radio";
+        bool shown = true;
+        open = ImGui::Begin(title.c_str(), &shown, ImGuiWindowFlags_NoFocusOnAppearing);
+        window_pos = ImGui::GetWindowPos();
+        if (!shown) {
+            hidden_ = true;
+            hidden_since_ = now;
+            remember("chat_hidden", "1");
+            open = false;
+        }
+    }
     if (open) {
         // The radio's state, in words.
         const bool can_talk = voice_on_ && sound && net.voice_server();
@@ -558,16 +583,22 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
         if (ImGui::Button(tr("Voice settings"))) settings_open_ = !settings_open_;
     } else {
         button_held_ = false;
+        aloud_button_held_ = false;
     }
-    ImGui::End();
+    if (!hidden_) ImGui::End();
 
-    // Folded: the lines of the last 15 s over it, and who is talking.
+    // Folded: the lines of the last 15 s over it, and who is talking; hidden:
+    // the same where it was, with how to show it (that alone for 10 s after
+    // it was hidden: testers could not tell how to get it back).
     if (!open) {
+        // Hidden, they stand where the window's corner was.
+        const ImVec2 at = hidden_ ? window_pos : ImVec2(window_pos.x, window_pos.y - 4.0f);
         std::vector<const Line*> recent;
         for (const auto& line : lines_)
             if (now - line.at < 15.0) recent.push_back(&line);
-        if (!recent.empty() || !speaking.empty()) {
-            ImGui::SetNextWindowPos(ImVec2(window_pos.x, window_pos.y - 4.0f), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+        const bool just_hidden = hidden_ && now - hidden_since_ < 10.0;
+        if (!recent.empty() || !speaking.empty() || just_hidden) {
+            ImGui::SetNextWindowPos(at, ImGuiCond_Always, ImVec2(0.0f, 1.0f));
             ImGui::SetNextWindowSizeConstraints(ImVec2(200.0f, 0.0f), ImVec2(view.size.x * 0.4f, view.size.y * 0.4f));
             ImGui::SetNextWindowBgAlpha(0.55f);
             if (ImGui::Begin("##chat_recent", nullptr,
@@ -581,12 +612,26 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 1.0f, 0.55f, 1.0f));
                 for (const auto& line : speaking) ImGui::TextWrapped("%s", line.c_str());
                 ImGui::PopStyleColor();
+                if (hidden_) ImGui::TextDisabled("%s", tr("Tab: the chat"));
                 ImGui::PopTextWrapPos();
             }
             ImGui::End();
         }
     }
     if (settings_open_) draw_settings(now);
+    if (!server_message_.empty()) {
+        const auto view = ui::game_view();
+        ImGui::SetNextWindowPos(view.offset(view.size.x * 0.5f, view.size.y * 0.3f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_Appearing);
+        const std::string title = std::string(tr("Message from the server")) + "###server_message";
+        bool shown = true;
+        if (ImGui::Begin(title.c_str(), &shown, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoFocusOnAppearing)) {
+            ui::wrapped_text(server_message_.c_str());
+            if (ImGui::Button((std::string(tr("OK")) + "##server_message").c_str())) shown = false;
+        }
+        ImGui::End();
+        if (!shown) server_message_.clear();
+    }
 }
 
 void ChatWindow::draw_settings(const double now) {

@@ -9,9 +9,13 @@
 // properties, its console, its settings) it makes dockable
 // (ui::dockable_next_window).
 
+#include <openrts/editor/world.hpp>
+#include <openrts/formats/route_world.hpp>
 #include <openrts/mcp/endpoint.hpp>
 
 #include <imgui.h>
+
+#include <glm/glm.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -20,9 +24,13 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace openrts::core {
 class Vfs;
+}
+namespace openrts::assets {
+class RouteContent;
 }
 
 namespace openrts::editor {
@@ -60,6 +68,54 @@ struct Snapping {
     SurfaceSnap surface = SurfaceSnap::none;
 };
 
+// The Edit camera as the last frame drew it (docs/editor.md 3.1: the
+// gizmo, the pick, the ground under the cursor): the scene's space is
+// metres from `origin` on the route, MSTS axes (x east, y up, z north).
+struct EditCamera {
+    bool valid = false;
+    glm::mat4 view{1.0f};
+    float fov = 1.0f;    // vertical, radians
+    float aspect = 1.0f; // width / height
+    glm::vec3 eye{0.0f};
+    formats::RoutePosition origin;
+};
+
+// A world object the game draws (its world file's tile and UiD).
+struct PickedObject {
+    std::int32_t tile_x = 0;
+    std::int32_t tile_z = 0;
+    std::uint32_t uid = 0;
+    auto operator<=>(const PickedObject&) const = default;
+};
+// What a rectangle of the Edit picture shows (the GPU's ids, docs/editor.md
+// 3.1): its objects, the one at the centre first; whether the ground shows.
+struct PickResult {
+    bool done = false; // false: not drawn (the route not loaded, no GPU pick)
+    std::vector<PickedObject> objects;
+    bool ground = false;
+};
+using PickReply = std::function<void(const PickResult&)>;
+
+// A point on the ground or the track (the surface snapping, a paste under
+// the cursor): its place, the ground's normal (y up), the track's heading
+// (radians from north towards east).
+struct SurfaceHit {
+    formats::RoutePosition place;
+    glm::vec3 normal{0.0f, 1.0f, 0.0f};
+    float heading = 0.0f;
+    bool track = false;
+};
+
+// A chosen object's frame for the viewer to draw: a world object's (tile,
+// UiD) by its model's box, else a small cross at its pose.
+struct ObjectMark {
+    std::int32_t tile_x = 0;
+    std::int32_t tile_z = 0;
+    std::uint32_t uid = 0; // 0: not a world object
+    RoutePose pose;
+    bool active = false;
+};
+
 // What the viewer tells the editor each frame.
 struct FrameState {
     ImTextureID game_texture = 0; // the game's picture (the last frame drawn)
@@ -74,6 +130,10 @@ struct FrameState {
     std::string selection;     // what the inspector has chosen ("" nothing)
     std::string session_note;  // what Play starts
     std::string preview_note;  // why the preview modes do nothing now ("" they work)
+    EditCamera edit_camera;
+    // The route the game shows (null: none yet): the live world works on it
+    // when it is the open project's built route.
+    std::shared_ptr<assets::RouteContent> route_content;
 };
 
 // What the editor asks of the viewer, taken once a frame.
@@ -85,17 +145,48 @@ struct Commands {
     bool deselect = false;       // Esc in Edit: nothing chosen
     bool quit = false;
     bool toggle_labels = false;  // the Show menu's names
+    // The editor started again on this route with this project (UTF-8): the
+    // open project's built route, when the game shows another.
+    std::string restart_route;
+    std::string restart_project;
 };
 
 // The viewer's side of MCP's tools (called on the main thread).
+// A file's picture for the Assets window (Bridge::thumbnail).
+struct Thumbnail {
+    enum class State : std::uint8_t { waiting, ready, failed } state = State::waiting;
+    ImTextureID texture{};
+    std::string error; // failed: why
+    // ready: the same picture as a PNG (size x size), for MCP.
+    std::shared_ptr<const std::string> png;
+    std::uint32_t size = 0;
+};
+
 struct Bridge {
     std::function<std::string()> state; // the game's state, a JSON object
     std::function<std::string(int lines, int level, const std::string& filter)> log_tail;
+    // The graphics device: its features (offered, enabled, seen to work)
+    // and limits, a JSON object (renderer::capabilities_json).
+    std::function<std::string()> capabilities;
     std::function<void(mcp::Reply)> snapshot; // the next frame's picture of the game, a PNG
     std::function<std::string(const mcp::json5::Value& place)> set_camera; // "" done, else why not
     // A click of the Select tool in the Edit picture at x, y (0..1 from its
     // top left), or (`none`) nothing chosen; "" done, else why not.
     std::function<std::string(double x, double y, bool none)> select;
+    // The live world (3.1). What a rectangle of the Edit picture shows (0..1
+    // from its top left), answered a frame or two later on the main thread.
+    std::function<void(float x0, float y0, float x1, float y1, PickReply reply)> pick;
+    // The ground under a point of the Edit picture (0..1), or nothing.
+    std::function<std::optional<SurfaceHit>(float x, float y)> ground_under;
+    // The ground under a route point (its height and normal), or nothing.
+    std::function<std::optional<SurfaceHit>(const formats::RoutePosition& place)> ground_at;
+    // The track nearest a route point within `metres`, or nothing.
+    std::function<std::optional<SurfaceHit>(const formats::RoutePosition& place, double metres)> track_near;
+    // A world object's model box in its own axes (min, max), if it is drawn.
+    std::function<std::optional<std::pair<glm::vec3, glm::vec3>>(const PickedObject& object)> model_box;
+    // The picture of a VFS file (a model or an image), made in the
+    // background: asked for each frame it is shown.
+    std::function<Thumbnail(const std::string& path)> thumbnail;
 };
 
 struct Options {
@@ -106,6 +197,10 @@ struct Options {
     // say), with this token (empty: the settings'); not saved.
     std::uint16_t mcp_port = 0;
     std::string mcp_token;
+    // The installation built routes go to (ROUTES_OPENRTS), and the
+    // project opened at start (--project).
+    std::filesystem::path installation;
+    std::filesystem::path project;
 };
 
 class Host {
@@ -153,8 +248,27 @@ public:
     // Shift+Space: the game over the whole window.
     [[nodiscard]] bool maximized() const noexcept;
 
+    // Files dropped on the window from Explorer: into the project (on the
+    // Assets window: the folder by kind; see docs/editor.md, 2.3).
+    void drop_files(const std::vector<std::filesystem::path>& files);
+
     [[nodiscard]] Commands take_commands();
     void set_bridge(Bridge bridge);
+
+    // The live world (docs/editor.md 3.1): active while the game shows the
+    // open project's built route; its changes for the game's streamer (once
+    // a frame), the chosen objects' frames.
+    [[nodiscard]] bool objects_active() const noexcept;
+    [[nodiscard]] std::vector<PlacementChange> take_world_changes();
+    [[nodiscard]] std::vector<ObjectMark> object_marks() const;
+    // The editor's windows have the mouse over the picture this frame (its
+    // gizmo, a box being drawn): the game takes no click.
+    [[nodiscard]] bool objects_have_mouse() const noexcept;
+    // Unsaved scenes (the window's close asks first).
+    [[nodiscard]] bool unsaved_objects() const;
+    // The undo stack, while a project is open (the inspector's lamps' steps
+    // go on it too); none without one.
+    [[nodiscard]] UndoStack* shared_undo() noexcept;
     // "MCP: off" / "MCP: waiting for a client (port N)" / ..., translated.
     [[nodiscard]] std::string mcp_status() const;
     [[nodiscard]] std::uint16_t mcp_port() const;

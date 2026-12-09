@@ -21,6 +21,7 @@
 #include <tuple>
 #include <vector>
 
+#include <openrts/assets/route_content.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/ace_file.hpp>
@@ -684,12 +685,10 @@ int main(int argc, char** argv) {
         const auto tdb = formats::load_track_database(vfs, route);
         std::size_t objects = 0, heads = 0, unknown_shape = 0, missing_item = 0, not_signal_item = 0, unknown_type = 0;
         std::vector<formats::WorldObjectPlacement> placements;
-        const auto world = route.resolve(std::string_view("WORLD"));
-        for (const auto& entry : vfs.list(*world)) {
-            if (entry.directory) continue;
-            const auto file = std::string(entry.path.filename());
-            if (file.size() < 2 || (file.back() != 'w' && file.back() != 'W')) continue;
-            const auto tile = formats::load_world_tile(vfs, entry.path);
+        // Through the route's content: a built route's tiles are scenes.
+        const auto content = assets::RouteContent::open(vfs, route);
+        for (const auto& [_, tile_file] : content->world_tiles()) {
+            const auto tile = content->read_world_tile(tile_file);
             for (const auto& object : tile.objects) {
                 if (object.kind != formats::WorldObjectKind::signal) continue;
                 ++objects;

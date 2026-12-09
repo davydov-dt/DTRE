@@ -8,6 +8,8 @@
 
 #include <glm/geometric.hpp>
 
+#include <openrts/assets/route_content.hpp>
+#include <openrts/assets/model_loader.hpp>
 #include <openrts/formats/sound.hpp>
 #include <openrts/simulation/track_traveller.hpp>
 
@@ -23,7 +25,7 @@ namespace {
 }
 
 // The last key frame of matrix `m`'s tracks in the shape's first animation.
-[[nodiscard]] float last_frame(const formats::ShapeModel& rig, const std::int32_t m) {
+[[nodiscard]] float last_frame(const assets::Model& rig, const std::int32_t m) {
     float last = 0.0f;
     if (rig.animations.empty()) return last;
     for (const auto& node : rig.animations.front().nodes) {
@@ -62,7 +64,7 @@ const formats::WorldObjectPlacement* CrossingView::world_object(const Key& key) 
         if (job == loading_.end()) {
             const auto file = route_.resolve(std::string_view("WORLD")).value_or(route_).resolve(world_file_name(tile.first, tile.second));
             if (!file) return nullptr;
-            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { return formats::load_world_tile(*vfs, path); }));
+            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { return *assets::RouteContent::for_world_file(*vfs, path)->world_tile(path); }));
             return nullptr;
         }
         if (job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
@@ -85,7 +87,7 @@ void CrossingView::start_sound(Crossing& crossing) {
         }
         if (const auto global = core::VirtualPath::parse("SOUND/crossing.sms")) candidates.push_back(*global);
         for (const auto& candidate : candidates) {
-            if (!vfs_->exists(candidate)) continue;
+            if (!assets::exists(*vfs_, candidate)) continue;
             auto script = std::make_shared<formats::SoundScript>(formats::load_sound_script(*vfs_, candidate));
             if (!script->ok()) continue;
             bell_ = std::move(script);
@@ -207,8 +209,8 @@ std::optional<std::vector<renderer::NodeAdjustment>> CrossingView::adjustments(c
     const auto* rig = model ? model->rig() : nullptr;
     if (!rig) return std::nullopt;
     std::vector<renderer::NodeAdjustment> nodes;
-    for (std::size_t m = 0; m < rig->matrices.size(); ++m) {
-        const auto& name = rig->matrices[m].name;
+    for (std::size_t m = 0; m < rig->nodes.size(); ++m) {
+        const auto& name = rig->nodes[m].name;
         // 0x420E7C: nodes named gate* are the gates, signal* the lights.
         const bool gate = starts_with_ignoring_case(name, "gate");
         const bool light = !gate && starts_with_ignoring_case(name, "signal");

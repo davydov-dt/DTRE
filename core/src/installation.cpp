@@ -163,6 +163,33 @@ void mount_installation(Vfs& vfs, const fs::path& root, const InstallationConfig
         const auto point = VirtualPath::parse(std::string_view(reinterpret_cast<const char*>(spelled.data()), spelled.size()));
         vfs.mount_directory(*directory, {.layer = VfsLayer::folder, .mount_point = point.value_or(VirtualPath{})});
     }
+    // Routes built from openRTS projects (docs/editor.md, 2.3): each folder
+    // or <id>.zip of ROUTES_OPENRTS as ROUTES/<id>, never over an installed
+    // route of that name.
+    if (const auto built = find_child(root, "ROUTES_OPENRTS")) {
+        std::error_code error;
+        const auto routes = find_child(root, "ROUTES");
+        std::vector<fs::path> found;
+        for (const auto& entry : fs::directory_iterator(*built, error)) found.push_back(entry.path());
+        std::sort(found.begin(), found.end());
+        for (const auto& path : found) {
+            const bool folder = fs::is_directory(path, error);
+            auto name = path.filename();
+            if (!folder) {
+                if (path.extension() != ".zip" && path.extension() != ".ZIP") continue;
+                name = path.stem();
+                // A packed route beside its folder: the folder wins.
+                if (fs::is_directory(path.parent_path() / name, error)) continue;
+            }
+            if (routes && fs::exists(*routes / name, error)) continue;
+            const auto spelled = (fs::path("ROUTES") / name).generic_u8string();
+            const auto point = VirtualPath::parse(std::string_view(reinterpret_cast<const char*>(spelled.data()), spelled.size()));
+            if (!point) continue;
+            const VfsMountOptions options{.layer = VfsLayer::folder, .mount_point = *point};
+            if (folder) vfs.mount_directory(path, options);
+            else vfs.mount_zip(path, options);
+        }
+    }
     if (const auto packs = find_child(root, "PACKS")) {
         if (const auto patch = find_child(*packs, "patch")) vfs.mount_pack_directory(*patch, VfsLayer::patch_pack);
     }

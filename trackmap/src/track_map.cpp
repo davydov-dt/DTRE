@@ -338,6 +338,28 @@ void TrackMap::build_places() {
 }
 
 void TrackMap::hover_tooltip(const ImVec2 mouse, const simulation::SignalSystem* signals) const {
+    // A track retarder's point within 8 px.
+    if (const auto i = retarder_at(mouse, 8.0)) {
+        const auto& retarders = *network_->retarders();
+        const auto& p = retarders.points()[*i];
+        const auto* r = retarders.retarder(p.retarder);
+        ImGui::BeginTooltip();
+        ImGui::Text(tr("Track retarder %u \"%s\", point %u"), p.retarder, r ? r->name.c_str() : "", p.index);
+        if (r) {
+            ImGui::Text(tr("setting %.0f %%: %.1f kN (from %.0f to %.0f kN)"), p.setting, p.force / 1000.0f, r->min_force / 1000.0f,
+                        r->max_force / 1000.0f);
+        }
+        if (!p.placed) {
+            ImGui::TextDisabled("%s", tr("not on the track (none within 5 m): it brakes nothing"));
+        } else if (p.decline > 0.0f) {
+            ImGui::TextDisabled(tr("the whole force within %.1f m of it, beyond %.1f kN less a metre"), p.radius, p.decline / 1000.0f);
+        } else {
+            ImGui::TextDisabled(tr("the whole force within %.1f m of it, none beyond"), p.radius);
+        }
+        if (retarders_editable) ImGui::TextDisabled("%s", tr("drag it up or down to set it"));
+        ImGui::EndTooltip();
+        return;
+    }
     // A signal within 8 px.
     if (signals && layers.signals && scale_ > 0.15) {
         const auto& objects = signals->objects();
@@ -464,6 +486,14 @@ Pick TrackMap::pick(const ImVec2 mouse, const simulation::SignalSystem* signals)
             consider(std::hypot(p.x - mouse.x, p.y - mouse.y) + 1.0, Pick{.kind = PickKind::signal, .signal = i});
         }
     }
+    // Track retarders' points, before the junctions and signals near them.
+    // (A train over one: the train, unless the cursor is right on its mark.)
+    if (const auto i = retarder_at(mouse, 9.0)) {
+        const auto& p = network_->retarders()->points()[*i];
+        const auto track = p.placed ? network_->point(p.node, p.offset) : std::nullopt;
+        const auto s = screen(track ? *track : p.at);
+        consider(std::hypot(s.x - mouse.x, s.y - mouse.y) - 3.0, Pick{.kind = PickKind::retarder, .retarder = p.retarder, .retarder_point = p.index});
+    }
     if (result.kind != PickKind::none) return result;
     if (const auto track = nearest_track(mouse, 12.0)) {
         result.kind = PickKind::track;
@@ -486,6 +516,80 @@ std::optional<simulation::TrackLocation> TrackMap::nearest_track(const ImVec2 mo
         }
     }
     return result;
+}
+
+std::optional<std::size_t> TrackMap::retarder_at(const ImVec2 mouse, const double reach) const {
+    const auto* retarders = network_->retarders();
+    if (!retarders || !layers.retarders || scale_ < 0.05) return std::nullopt;
+    std::optional<std::size_t> found;
+    double best = reach;
+    const auto& points = retarders->points();
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto& p = points[i];
+        const auto track = p.placed ? network_->point(p.node, p.offset) : std::nullopt;
+        const auto s = screen(track ? *track : p.at);
+        const double d = std::hypot(s.x - mouse.x, s.y - mouse.y);
+        if (d < best) {
+            best = d;
+            found = i;
+        }
+    }
+    return found;
+}
+
+// Track retarders' points: a mark across the track in violet, the deeper
+// the harder it brakes, with a gauge of its setting beside it; zoomed in,
+// the stretch it brakes with its whole force and the setting in figures.
+// A point off the track: a hollow grey mark where the file puts it.
+void TrackMap::draw_retarders(ImDrawList* draw, const ImVec2 corner, const ImVec2 far_corner) const {
+    const auto* retarders = network_->retarders();
+    if (!retarders || !layers.retarders || scale_ < 0.05) return;
+    const auto& points = retarders->points();
+    std::vector<ImVec2> line;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto& p = points[i];
+        const auto track = p.placed ? network_->point(p.node, p.offset) : std::nullopt;
+        const auto s = screen(track ? *track : p.at);
+        if (s.x < corner.x - 40 || s.x > far_corner.x + 40 || s.y < corner.y - 40 || s.y > far_corner.y + 40) continue;
+        const bool held = retarder_drag_ && retarder_drag_->point == i;
+        if (!track) {
+            draw->AddCircle(s, 5.0f, IM_COL32(120, 120, 120, 255), 0, 2.0f);
+            continue;
+        }
+        const float k = std::clamp(p.setting / 100.0f, 0.0f, 1.0f);
+        const auto mix = [&](const int a, const int b) { return static_cast<int>(static_cast<float>(a) + (static_cast<float>(b - a)) * k); };
+        const ImU32 colour = IM_COL32(mix(150, 190), mix(130, 0), mix(190, 170), 255);
+        // The stretch of its whole force.
+        if (scale_ > 0.3 && p.radius > 0.0f && p.force > 0.0f) {
+            if (const auto* node = network_->node(p.node)) {
+                const auto stretch = along(p.node, (std::max)(0.0, p.offset - p.radius), (std::min)(node->length, p.offset + p.radius));
+                line.clear();
+                for (const auto& q : stretch) line.push_back(screen(q));
+                if (line.size() > 1) draw->AddPolyline(line.data(), static_cast<int>(line.size()), (colour & 0x00FFFFFFu) | 0x90000000u, 0, 7.0f);
+            }
+        }
+        // A bar across the track.
+        const ImVec2 along_dir(std::sin(track->heading), -std::cos(track->heading));
+        const ImVec2 across(-along_dir.y, along_dir.x);
+        const float half = std::clamp(static_cast<float>(scale_ * 3.0), 5.0f, 11.0f);
+        const float thick = 2.5f;
+        const ImVec2 a(s.x - across.x * half - along_dir.x * thick, s.y - across.y * half - along_dir.y * thick);
+        const ImVec2 b(s.x + across.x * half - along_dir.x * thick, s.y + across.y * half - along_dir.y * thick);
+        const ImVec2 c(s.x + across.x * half + along_dir.x * thick, s.y + across.y * half + along_dir.y * thick);
+        const ImVec2 d(s.x - across.x * half + along_dir.x * thick, s.y - across.y * half + along_dir.y * thick);
+        draw->AddQuadFilled(a, b, c, d, colour);
+        draw->AddQuad(a, b, c, d, held ? IM_COL32(255, 255, 255, 255) : IM_COL32(40, 0, 50, 255), held ? 2.0f : 1.0f);
+        // The gauge: 0 % empty, 100 % full.
+        const ImVec2 g0(s.x + half + 3.0f, s.y - 9.0f), g1(s.x + half + 8.0f, s.y + 9.0f);
+        draw->AddRectFilled(g0, g1, IM_COL32(255, 255, 255, 200));
+        draw->AddRectFilled(ImVec2(g0.x, g1.y - (g1.y - g0.y) * k), g1, colour);
+        draw->AddRect(g0, g1, IM_COL32(40, 0, 50, 255));
+        if (scale_ > 0.8 || held) {
+            char text[16];
+            std::snprintf(text, sizeof text, "%.0f%%", static_cast<double>(p.setting));
+            draw->AddText(ImVec2(g1.x + 3.0f, s.y - 8.0f), IM_COL32(60, 0, 80, 255), text);
+        }
+    }
 }
 
 TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bool quiet) {
@@ -528,6 +632,34 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
     }
     if (frame.hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && drag_ < 4.0f) frame.right_click = pick(io.MousePos, signals);
     if (frame.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) frame.left_click = pick(io.MousePos, signals);
+    // A track retarder's point dragged up (harder) or down (softer): 150 px
+    // the whole range, in steps of 1 %.
+    if (const auto* retarders = network_->retarders(); !retarders || !retarders_editable) {
+        retarder_drag_.reset();
+    } else {
+        if (frame.left_click && frame.left_click->kind == PickKind::retarder) {
+            if (const auto i = retarder_at(io.MousePos, 9.0)) {
+                const float setting = retarders->points()[*i].setting;
+                retarder_drag_ = RetarderDrag{.point = *i, .start = setting, .press_y = io.MousePos.y, .last = setting};
+            }
+        }
+        if (retarder_drag_ && retarder_drag_->point < retarders->points().size()) {
+            const auto& p = retarders->points()[retarder_drag_->point];
+            const bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+            const float value = std::round(std::clamp(retarder_drag_->start + (retarder_drag_->press_y - io.MousePos.y) * (100.0f / 150.0f), 0.0f, 100.0f));
+            if (value != retarder_drag_->last || !down) {
+                frame.retarder = Frame::RetarderSetting{.retarder = p.retarder, .point = p.index, .setting = value, .done = !down};
+                retarder_drag_->last = value;
+            }
+            if (down) {
+                ImGui::SetTooltip(tr("Track retarder %u, point %u: %.0f %%"), p.retarder, p.index, value);
+            } else {
+                retarder_drag_.reset();
+            }
+        } else {
+            retarder_drag_.reset();
+        }
+    }
     if (frame.hovered && !frame.active && !quiet) hover_tooltip(io.MousePos, signals);
 
     const auto at = [&](const simulation::TrackPoint& p) { return screen(p); };
@@ -687,6 +819,7 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
             }
         }
     }
+    draw_retarders(draw, corner, far_corner);
     // Station names (RTS 0x53F990): black Arial at the middle of the
     // station's platform items, a little right and up. RTS shows them while
     // its zoom (half the view in units of 64 m) is below 3500 and the station

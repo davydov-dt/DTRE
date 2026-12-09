@@ -1902,6 +1902,27 @@ void Train::step() {
     for (std::size_t i = 0; i < n; ++i) cars_[i].brake_force += impl.demands[i].brake_force;
     // The realistic air slides by bogie (adhesion.hpp, shoe_state): a locked
     // wheel's flat grows with the slide above, not by a whole-car grip check.
+    // Track retarders (retarders.hpp) at each car's centre: their beams
+    // squeeze the wheels' sides, friction the car feels with its brakes;
+    // after the wheels' grip above (a retarder does not stand the wheels
+    // or wear flats on them).
+    {
+        const auto* retarders = network_ ? network_->retarders() : nullptr;
+        if (retarders && retarders->active() && impl.tail) {
+            TrackTraveller at = *impl.tail;
+            const double first = length_of(cars_.back()) * 0.5;
+            double moved = 0.0;
+            for (std::size_t i = n; i-- > 0;) {
+                const double want = first + cars_[i].offset;
+                at.move(want - moved);
+                moved = want;
+                cars_[i].retarder_force = retarders->force_at(at.node(), at.offset());
+                cars_[i].brake_force += cars_[i].retarder_force;
+            }
+        } else {
+            for (auto& car : cars_) car.retarder_force = 0.0f;
+        }
+    }
 
     // 3. Air: the pneumatics of the realistic model.
     {

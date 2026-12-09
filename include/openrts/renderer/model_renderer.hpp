@@ -15,6 +15,7 @@
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 
+#include <openrts/assets/model.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/core/virtual_path.hpp>
 #include <openrts/formats/ace_file.hpp>
@@ -240,7 +241,12 @@ class TaskPool;
 // sun_shadow: a shadow pass of the sun's cascades (with shadows by rays the
 // models the rays see stay out of it, ray_scene.hpp); shadow: any other (the
 // lamps', the cab's map).
-enum class DepthPassKind { shadow, camera, sun_shadow };
+// pick: the map editor's (docs/editor.md 3.1): as the camera's, every
+// instance whole (no portals), its index + 1 into an R32Uint target
+// (pick_format), the terrain pick_terrain.
+enum class DepthPassKind { shadow, camera, sun_shadow, pick };
+inline constexpr WGPUTextureFormat pick_format = WGPUTextureFormat_R32Uint;
+inline constexpr std::uint32_t pick_terrain = 0xFFFFFFFFu;
 // Which casters a depth pass draws: all, those that stay where they are (the
 // world's objects, the terrain), or those that move (ModelRenderer::set_moving:
 // trains, road traffic, crossing gates, switch blades). The sun's shadow cache
@@ -329,6 +335,7 @@ struct ModelRendererStats {
     std::uint64_t rgba8_texture_bytes{}; // of them, uncompressed (RGBA8: 4 bytes a texel; BC1 has a half)
     std::uint64_t geometry_bytes{};       // the models' vertex and index buffers alive
     std::uint64_t train_geometry_bytes{}; // of them, the stock's
+    std::uint64_t pick_mesh_bytes{};      // the meshes kept in memory to choose objects by (RenderModel::ray_hit)
     std::size_t retired_pending{}; // generations waiting for the GPU
     std::uint64_t completed_frame{};
     // Last rendered frame.
@@ -356,7 +363,13 @@ public:
     // The shape's first animation (switch blades, doors, ...).
     [[nodiscard]] ModelAnimationInfo animation() const noexcept;
     // Matrices (with names), hierarchy and animations of the shape.
-    [[nodiscard]] const formats::ShapeModel* rig() const noexcept;
+    [[nodiscard]] const assets::Model* rig() const noexcept;
+    // Choosing it by its mesh: where a ray (in the shape's space; `direction`
+    // need not be of length 1, the answer is in its steps) first meets a
+    // triangle of the nearest distance level at rest, either face; nullopt
+    // when it misses. has_pick_mesh: there are triangles to test.
+    [[nodiscard]] bool has_pick_mesh() const noexcept;
+    [[nodiscard]] std::optional<float> ray_hit(const glm::vec3& origin, const glm::vec3& direction) const noexcept;
     // A WHEELS* node's wheel as drawn (formats::shape_wheels: its height and
     // its rim); none for other nodes or one that draws nothing. Rolling
     // stock puts the drawn wheel on the rails with it where the file's
@@ -535,8 +548,14 @@ public:
                       std::uint32_t skip_owner = 0, DepthCasters casters = DepthCasters::all);
     // Depth slots: the cascades, the camera, the focus, 8 lamps, the shadow
     // cache's pieces (8 a cascade), its check (a cascade each), the moving
-    // models' camera depth and the untraced cascades (one each).
-    static constexpr std::uint32_t depth_slots = 55;
+    // models' camera depth, the untraced cascades (one each), the snow's
+    // shelters seen from above (snow_wind.hpp) and the map editor's pick (the last).
+    static constexpr std::uint32_t depth_slots = 57;
+    static constexpr std::uint32_t pick_slot = depth_slots - 1;
+    static constexpr std::uint32_t cover_slot = depth_slots - 2;
+    // The last frame's instances' owners (set_owner) by index, for a pick
+    // (its ids are instance indices + 1): copied when the pick is drawn.
+    [[nodiscard]] std::vector<std::uint32_t> instance_owners() const;
     // An instance out of view that casts a shadow into it: shadow passes only.
     void submit_shadow_caster(RenderModel& model, const ModelTransform& transform);
     // Group 2 of the experimental path (SceneEffects::bind_group); nullptr: a
@@ -545,6 +564,12 @@ public:
     // Whether this frame has depth passes (render_depth): without them
     // prepare() does not build their draws.
     void set_depth_passes(bool wanted);
+    // The map editor's pick this frame (DepthPassKind::pick): the depth
+    // passes' draws made though no other depth pass is wanted (the RTS path).
+    void set_pick(bool wanted);
+    // The snow's shelters drawn from above this frame (cover_slot, a shadow
+    // pass of the still casters): the depth draws made on the RTS path too.
+    void set_cover(bool wanted);
     // Workers prepare() may spread the per-instance data over (nullptr: none).
     void set_task_pool(TaskPool* pool);
     void draw(WGPURenderPassEncoder pass, RenderModel& model, const ModelFrameContext& frame);

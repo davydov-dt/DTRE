@@ -1,6 +1,10 @@
 #include <openrts/trainplugin/legacy_driver.hpp>
 
+#include <openrts/core/installation.hpp>
+#include <openrts/ui/text.hpp>
+
 #include <filesystem>
+#include <iostream>
 #include <system_error>
 #include <utility>
 
@@ -9,22 +13,50 @@ namespace openrts::trainplugin {
 namespace {
 
 // The folder holding rts1.exe (bass.dll and CC3260MT.DLL, which some DLLs
-// import, live there): the content root or its RTS subfolder.
+// import, live there; the DLL host adds it to the DLL search path). Looked
+// for by the content root: the root itself, its RTS subfolder, any folder
+// right under it with rts1.exe; else one of them with bass.dll; else
+// openRTS's own folder with bass.dll beside it. Testers 2026-12-07: the
+// ЧМЭ3's chme3.dll (it imports bass.dll) failed with LoadLibrary error 126
+// where rts1.exe lay in neither the root nor RTS. Said in the log either
+// way.
 std::filesystem::path rts_program_folder(const core::Vfs& vfs, const std::vector<LegacyCarRef>& cars) {
+    std::filesystem::path root;
     for (const auto& car : cars) {
         if (!car.definition) continue;
         const auto path = formats::wagon_path(car.folder, car.definition->name, car.definition->engine.has_value());
         const auto real = vfs.real_path(path, std::filesystem::temp_directory_path() / "openrts");
         if (!real) continue;
         // <root>/TRAINS/TRAINSET/<folder>/<file>
-        const auto root = real->parent_path().parent_path().parent_path().parent_path();
-        std::error_code ec;
-        for (const auto& candidate : {root, root / "RTS"}) {
-            if (std::filesystem::exists(candidate / "rts1.exe", ec)) return candidate;
-        }
-        return root;
+        root = real->parent_path().parent_path().parent_path().parent_path();
+        break;
     }
-    return {};
+    if (root.empty()) return {};
+    std::error_code ec;
+    std::vector<std::filesystem::path> candidates{root, root / "RTS"};
+    for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_directory(ec) && it->path() != root / "RTS") candidates.push_back(it->path());
+    }
+    std::filesystem::path found;
+    for (const auto& candidate : candidates)
+        if (found.empty() && std::filesystem::exists(candidate / "rts1.exe", ec)) found = candidate;
+    for (const auto& candidate : candidates)
+        if (found.empty() && std::filesystem::exists(candidate / "bass.dll", ec)) found = candidate;
+    if (found.empty()) {
+        const auto own = core::program_directory();
+        if (!own.empty() && std::filesystem::exists(own / "bass.dll", ec)) found = own;
+    }
+    static std::filesystem::path said;
+    if (found != said || said.empty()) {
+        said = found.empty() ? root : found;
+        if (found.empty())
+            std::cout << ui::trf("locomotive DLLs: no rts1.exe or bass.dll by %s: a DLL that needs bass.dll will not load (put bass.dll beside openRTS)",
+                                 utf16_to_utf8(root.u16string()).c_str())
+                      << std::endl;
+        else
+            std::cout << ui::trf("locomotive DLLs: RTS's program folder (bass.dll and the like) %s", utf16_to_utf8(found.u16string()).c_str()) << std::endl;
+    }
+    return found.empty() ? root : found;
 }
 
 std::vector<LegacyCar> legacy_cars(const std::vector<LegacyCarRef>& cars) {

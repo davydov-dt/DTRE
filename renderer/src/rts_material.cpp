@@ -68,31 +68,25 @@ TextureFilter texture_filter_from_name(const std::string_view name) noexcept {
     return TextureFilter::unspecified;
 }
 
-std::uint16_t primitive_flags(const formats::ShapePrimitiveState& state, const NamedShader shader) noexcept {
+std::uint16_t primitive_flags(const assets::Material& state, const NamedShader shader) noexcept {
     std::uint16_t flags = 0;
-    if (is_blend_shader(shader) && state.alpha_test_mode == 0) flags |= primitive_translucent;
-    if (state.z_buffer_mode == 3) flags |= primitive_no_depth_write;
+    if (is_blend_shader(shader) && state.alpha_test == 0) flags |= primitive_translucent;
+    if (state.z_buffer == 3) flags |= primitive_no_depth_write;
     return flags;
 }
 
-PrimitiveMaterial classify_primitive(const formats::ShapeModel& model, const formats::ShapePrimitiveState& state) {
+PrimitiveMaterial classify_primitive(const assets::Material& state) {
     PrimitiveMaterial material;
-    if (state.shader_index < model.shader_names.size()) {
-        material.shader = named_shader_from_shape_name(model.shader_names[state.shader_index]);
-    }
-    if (state.vertex_state_index >= 0 && static_cast<std::size_t>(state.vertex_state_index) < model.vertex_states.size()) {
-        material.light_material = model.vertex_states[state.vertex_state_index].light_material_index;
-    }
-    if (state.texture_index < model.textures.size()) {
-        const auto& texture = model.textures[state.texture_index];
-        if (texture.filter_mode_index < model.filter_names.size()) {
-            material.filter = texture_filter_from_name(model.filter_names[texture.filter_mode_index]);
-        }
-        material.lod_bias = texture.mipmap_lod_bias;
+    material.shader = named_shader_from_shape_name(state.shader);
+    if (state.vertex_state) material.light_material = state.light_material;
+    if (!state.textures.empty()) {
+        const auto& texture = state.textures.front();
+        if (!texture.filter.empty()) material.filter = texture_filter_from_name(texture.filter);
+        material.lod_bias = texture.mip_bias;
     }
 
-    material.alpha_test_mode = state.alpha_test_mode != 0;
-    material.depth_write = state.z_buffer_mode != 3;
+    material.alpha_test_mode = state.alpha_test != 0;
+    material.depth_write = state.z_buffer != 3;
     material.flags = primitive_flags(state, material.shader);
     material.shader_uniform = forced_unlit(material.shader, material.light_material, state.flags)
         ? NamedShader::blend_a_tex
@@ -100,14 +94,9 @@ PrimitiveMaterial classify_primitive(const formats::ShapeModel& model, const for
     return material;
 }
 
-std::uint16_t model_flags(const formats::ShapeModel& model) {
+std::uint16_t model_flags(const assets::Model& model) {
     std::uint16_t flags = 0;
-    for (const auto& state : model.primitive_states) {
-        const auto shader = state.shader_index < model.shader_names.size()
-            ? named_shader_from_shape_name(model.shader_names[state.shader_index])
-            : NamedShader::unknown;
-        flags |= primitive_flags(state, shader);
-    }
+    for (const auto& state : model.materials) flags |= primitive_flags(state, named_shader_from_shape_name(state.shader));
     return flags;
 }
 

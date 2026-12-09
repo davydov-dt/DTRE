@@ -8,8 +8,10 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <functional>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -38,6 +40,22 @@ public:
     // `amount` 0..2 (RTS's precipitation density 1; a thunderstorm's more); `light` the scene's
     // light on a surface facing up (RGBA).
     void update(float elapsed, const glm::vec3& eye, const glm::vec3& right, float amount, const glm::vec4& light);
+    // Before the frame's passes: snow in the wind's eddies moved
+    // (renderer::snow_eddies; nothing otherwise).
+    void simulate(WGPUCommandEncoder encoder);
+    // The air round the eye (renderer::snow_wind_volume with the eddies,
+    // openRTS's look): on this frame.
+    [[nodiscard]] bool air_on() const noexcept;
+    // Its frame (before update()): the snow lying (0..1), the trains' cars,
+    // the snow thrown up from under them (the nearest first) and how much a
+    // bogie throws up a second at full strength.
+    void set_air(float snow_cover, std::span<const renderer::MovingCar> cars, std::vector<renderer::SnowDustEmitter> dust, float dust_rate);
+    // The snow's shelters drawn from above this frame (before the frame's
+    // passes; renderer::WeatherParticleRenderer::draw_cover): wanted, the
+    // still casters wanted so far round the eye then (m).
+    [[nodiscard]] bool cover_wanted() const;
+    [[nodiscard]] float cover_range() const;
+    void draw_cover(WGPUCommandEncoder encoder, const renderer::WeatherParticleRenderer::CoverDraw& draw);
     // `single_sample`: openRTS's own drops over DLAA's output (one sample,
     // the camera's depth pre-pass); RTS's sprites never so.
     void render(WGPURenderPassEncoder pass, const glm::mat4& projection, const glm::mat4& view, float viewport_height,
@@ -54,6 +72,12 @@ public:
         weather_.origin_shift += glm::dvec3{shift};
         last_eye_ -= shift;
     }
+    // The ground under a scene point (x, z; none: no ground there): no drop
+    // or flake below it (openRTS's look).
+    void set_ground(std::function<std::optional<float>(float x, float z)> ground) { ground_ = std::move(ground); }
+    // The trains' cars as drawn this frame (before render()): none fall
+    // inside them (openRTS's look).
+    void set_cars(std::span<const renderer::MovingCar> cars) { weather_.cars.assign(cars.begin(), cars.end()); }
     // The cab he is in (none fall inside it; openRTS's look).
     void set_room(const std::optional<renderer::LightShaftRoom>& room) {
         weather_.has_room = room.has_value();
@@ -68,7 +92,9 @@ public:
     [[nodiscard]] const renderer::WeatherParticles& weather() const noexcept { return weather_; }
     // The scene's lights: the nearest beams (cones: headlights, searchlights)
     // that reach the box of falling drops around `eye` light them.
-    void set_lamps(const std::vector<renderer::SceneLight>& lights, const glm::vec3& eye);
+    // `strength`: the lamps' by day (SceneEffects stats), their light on the
+    // drops as on the ground.
+    void set_lamps(const std::vector<renderer::SceneLight>& lights, const glm::vec3& eye, float strength = 1.0f);
 
 private:
     std::unique_ptr<renderer::GlowSpriteRenderer> sprites_;
@@ -76,6 +102,7 @@ private:
     // GPU; the eye's velocity (smoothed) and the clock they run on.
     std::unique_ptr<renderer::WeatherParticleRenderer> particles_;
     renderer::WeatherParticles weather_;
+    std::function<std::optional<float>(float, float)> ground_;
     glm::vec3 last_eye_{};
     bool has_eye_ = false;
     bool own_drawn_ = false;

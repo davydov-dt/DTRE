@@ -1,3 +1,5 @@
+#include <openrts/assets/model_loader.hpp>
+#include <openrts/assets/texture.hpp>
 #include <openrts/renderer/terrain_renderer.hpp>
 
 #include <openrts/core/profile.hpp>
@@ -255,7 +257,7 @@ std::optional<core::VirtualPath> resolve_terrain_texture(const core::Vfs& vfs,
     }
     for (const auto* folder : folders) {
         const auto candidate = terrtex->resolve(std::string(folder) + "/" + texture);
-        if (candidate && vfs.exists(*candidate)) return candidate;
+        if (candidate && assets::exists(vfs, *candidate)) return candidate;
     }
     return terrtex->resolve(std::string_view(texture));
 }
@@ -458,6 +460,17 @@ struct TerrainRenderer::Impl {
         std::uint32_t surface_index_count = 0;
 #ifdef OPENRTS_HAS_RAY_QUERY
         WGPUBlas blas = nullptr; // the ground's, for the ray scene (ray_scene.hpp)
+        // The surface its rays meet (effects/ray_hit): each triangle's normal
+        // (the tile's own space), each patch's material (made once its
+        // textures are in), its entry in the cut-outs' table (0: none yet,
+        // entry 0's: opaque, nothing known).
+        std::uint32_t ray_normals = detail::RayScene::none;
+        std::uint32_t ray_normal_count = 0;
+        std::uint32_t ray_materials = detail::RayScene::none;
+        std::uint32_t ray_material_count = 0;
+        std::uint32_t ray_patch_triangles = 0;
+        std::uint32_t ray_entry = 0;
+        bool ray_surface_tried = false;
 #endif
     };
 
@@ -491,6 +504,8 @@ struct TerrainRenderer::Impl {
         WgpuTextureUploadResult texture;
         WGPUTextureView view = nullptr;
         bool failed = false;
+        glm::vec3 mean{0.0f}; // in linear light (detail::linear_mean), for the rays
+        std::optional<core::VirtualPath> path; // its file, to finish it in update()
     };
 
     WGPUDevice device = nullptr;
@@ -543,6 +558,7 @@ struct TerrainRenderer::Impl {
     WGPUBindGroupLayout depth_layout = nullptr;
     WGPURenderPipeline shadow_pipeline = nullptr;
     WGPURenderPipeline camera_depth_pipeline = nullptr;
+    WGPURenderPipeline pick_pipeline = nullptr; // the map editor's (DepthPassKind::pick)
     WGPUBuffer depth_buffer = nullptr;
     std::uint64_t depth_capacity = 0; // tiles a slot holds
     WGPUBindGroup depth_binding = nullptr;
@@ -630,6 +646,7 @@ struct TerrainRenderer::Impl {
         if (depth_buffer) wgpuBufferRelease(depth_buffer);
         if (shadow_pipeline) wgpuRenderPipelineRelease(shadow_pipeline);
         if (camera_depth_pipeline) wgpuRenderPipelineRelease(camera_depth_pipeline);
+        if (pick_pipeline) wgpuRenderPipelineRelease(pick_pipeline);
         if (depth_layout) wgpuBindGroupLayoutRelease(depth_layout);
         if (effects_layout) wgpuBindGroupLayoutRelease(effects_layout);
         if (frame_layout) wgpuBindGroupLayoutRelease(frame_layout);
@@ -645,6 +662,10 @@ struct TerrainRenderer::Impl {
     static void release_tile(GpuTile& tile) {
 #ifdef OPENRTS_HAS_RAY_QUERY
         if (tile.blas) wgpuBlasRelease(tile.blas);
+        auto& scene = detail::RayScene::get();
+        if (tile.ray_normals != detail::RayScene::none) scene.release_normals(tile.ray_normals, tile.ray_normal_count);
+        if (tile.ray_materials != detail::RayScene::none) scene.release_materials(tile.ray_materials, tile.ray_material_count);
+        if (tile.ray_entry != 0) scene.release_entries(tile.ray_entry, 1);
 #endif
         terrain_tile_bytes -= tile_bytes(tile);
         if (tile.surface_indices) wgpuBufferRelease(tile.surface_indices);
@@ -675,7 +696,8 @@ struct TerrainRenderer::Impl {
         auto [it, inserted] = textures.try_emplace(path->key());
         auto& texture = it->second;
         if (inserted) {
-            texture.decoding = std::async(std::launch::async, [vfs = vfs, path = *path] { return formats::decode_ace_rgba(*vfs, path); });
+            texture.path = path;
+            texture.decoding = std::async(std::launch::async, [vfs = vfs, path = *path] { return assets::load_texture_image(*vfs, path); });
         }
         if (is_ready(texture.decoding)) {
             auto decoded = texture.decoding.get();
@@ -686,6 +708,9 @@ struct TerrainRenderer::Impl {
                      .mips = &decoded.image->mips},
                     std::string(path->filename()));
                 if (texture.texture.ok()) texture.view = wgpuTextureCreateView(texture.texture.texture.get(), nullptr);
+#ifdef OPENRTS_HAS_RAY_QUERY
+                if (ray_queries()) texture.mean = detail::linear_mean(decoded.image->width, decoded.image->height, decoded.image->pixels.data());
+#endif
             }
             if (!texture.view) {
                 texture.failed = true;
@@ -698,6 +723,65 @@ struct TerrainRenderer::Impl {
         if (texture.failed) return fallback;
         return std::nullopt;
     }
+
+#ifdef OPENRTS_HAS_RAY_QUERY
+    // A ground texture's mean in linear light once it is in (`fallback`'s
+    // for a texture not found or failed: black for the base, the grey of
+    // the micro texture's stand-in), none while it loads.
+    [[nodiscard]] std::optional<glm::vec3> texture_mean(const std::string& name, const glm::vec3 fallback) {
+        if (name.empty()) return fallback;
+        const auto path = resolve_terrain_texture(*vfs, route, name, season, weather);
+        if (!path) return fallback;
+        if (!texture_view_at(path, nullptr)) return std::nullopt;
+        const auto it = textures.find(path->key());
+        if (it == textures.end() || it->second.failed || !it->second.view) return fallback;
+        return it->second.mean;
+    }
+
+    // The surface a tile's rays meet: each patch's material (as terrain.wgsl
+    // draws it: to_linear(base * micro * 2), taken as the means' product,
+    // 2^2.2 the factor in linear light) and its entry; tried each build till
+    // its textures are in.
+    void make_ray_surface(GpuTile& tile) {
+        if (tile.ray_surface_tried || tile.ray_normals == detail::RayScene::none || tile.patches.empty()) return;
+        constexpr float doubled = 4.594794f; // 2^2.2
+        const glm::vec3 micro_grey{0.2158605f}; // the grey stand-in's 128 in linear light
+        std::vector<std::uint32_t> words;
+        words.reserve(tile.patches.size() * 4);
+        for (const auto& patch : tile.patches) {
+            const auto base = texture_mean(patch.texture, glm::vec3{0.0f});
+            const auto micro = texture_mean(patch.microtexture, micro_grey);
+            if (!base || !micro) return; // still loading: next build
+            const glm::vec3 albedo = glm::min(*base * *micro * doubled, glm::vec3{0.95f});
+            auto packed = detail::pack_hit_material(albedo, glm::vec3{0.0f});
+            packed[3] = 1u;
+            words.insert(words.end(), packed.begin(), packed.end());
+        }
+        tile.ray_surface_tried = true;
+        auto& scene = detail::RayScene::get();
+        const auto first = scene.add_materials(device, words.data(), tile.patches.size());
+        if (!first) return;
+        tile.ray_materials = *first;
+        tile.ray_material_count = static_cast<std::uint32_t>(tile.patches.size());
+        const std::uint32_t entry[detail::RayScene::entry_words] = {
+            0u, detail::RayScene::opaque_layer, 0u, 0u, tile.ray_normals, tile.ray_materials, tile.ray_patch_triangles, 0u};
+        if (const auto at = scene.add_entries(device, entry, 1)) tile.ray_entry = *at;
+    }
+
+    // The tiles' materials for the rays made again (another season or
+    // weather: other textures); their normals stay.
+    void forget_ray_surfaces() {
+        auto& scene = detail::RayScene::get();
+        for (auto& [_, tile] : tiles) {
+            if (tile.ray_materials != detail::RayScene::none) scene.release_materials(tile.ray_materials, tile.ray_material_count);
+            if (tile.ray_entry != 0) scene.release_entries(tile.ray_entry, 1);
+            tile.ray_materials = detail::RayScene::none;
+            tile.ray_material_count = 0;
+            tile.ray_entry = 0;
+            tile.ray_surface_tried = false;
+        }
+    }
+#endif
 
     // A ground texture's material once loaded (nullptr while it loads; one
     // with nothing for a texture that is not found or has no file).
@@ -880,6 +964,28 @@ struct TerrainRenderer::Impl {
                     .indexBuffer = tile.indices,
                 };
                 detail::RayScene::get().build_blas(device, {.blas = tile.blas, .geometryCount = 1, .geometries = &geometry});
+                // Its triangles' normals (the tile's own space: its instance
+                // only moves it); a patch's triangles in a row, as many each.
+                std::vector<std::uint32_t> normals(mesh.indices.size() / 3);
+                for (std::size_t t = 0; t < normals.size(); ++t) {
+                    glm::vec3 corner[3]{};
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        const auto v = mesh.indices[t * 3 + k];
+                        if (v < mesh.vertices.size())
+                            corner[k] = {mesh.vertices[v].position[0], mesh.vertices[v].position[1], mesh.vertices[v].position[2]};
+                    }
+                    normals[t] = detail::pack_hit_normal(glm::cross(corner[1] - corner[0], corner[2] - corner[0]));
+                }
+                const bool even = !mesh.patches.empty() && std::all_of(mesh.patches.begin(), mesh.patches.end(), [&](const auto& p) {
+                    return p.index_count == mesh.patches.front().index_count;
+                });
+                if (even && mesh.patches.front().index_count >= 3) {
+                    if (const auto first = detail::RayScene::get().add_normals(device, normals.data(), normals.size())) {
+                        tile.ray_normals = *first;
+                        tile.ray_normal_count = static_cast<std::uint32_t>(normals.size());
+                        tile.ray_patch_triangles = mesh.patches.front().index_count / 3;
+                    }
+                }
             }
         }
 #endif
@@ -966,7 +1072,7 @@ namespace {
 }
 
 [[nodiscard]] WGPURenderPipeline create_depth_pipeline(const WGPUDevice device, const WGPUPipelineLayout layout, const WGPUShaderModule shader,
-                                                       const bool shadow) {
+                                                       const bool shadow, const bool pick = false) {
     const WGPUVertexAttribute attribute{.format = WGPUVertexFormat_Float32x3, .offset = offsetof(TerrainVertex, position), .shaderLocation = 0};
     const WGPUVertexBufferLayout vertex_layout{
         .stepMode = WGPUVertexStepMode_Vertex,
@@ -992,13 +1098,16 @@ namespace {
         .depthBiasSlopeScale = shadow ? 2.0f : 0.0f,
         .depthBiasClamp = 0.0f,
     };
+    // The map editor's pick: the ground's id (pick_terrain).
+    const WGPUColorTargetState id_target{.format = pick_format, .writeMask = WGPUColorWriteMask_All};
+    const WGPUFragmentState id_fragment{.module = shader, .entryPoint = wgsl_name("fs_pick"), .targetCount = 1, .targets = &id_target};
     const WGPURenderPipelineDescriptor descriptor{
         .layout = layout,
         .vertex = {.module = shader, .entryPoint = wgsl_name("vs_depth"), .bufferCount = 1, .buffers = &vertex_layout},
         .primitive = {.topology = WGPUPrimitiveTopology_TriangleList},
         .depthStencil = &depth,
         .multisample = {.count = 1, .mask = ~0u, .alphaToCoverageEnabled = false},
-        .fragment = nullptr,
+        .fragment = pick ? &id_fragment : nullptr,
     };
     return wgpuDeviceCreateRenderPipeline(device, &descriptor);
 }
@@ -1267,13 +1376,14 @@ TerrainRenderer::TerrainRenderer(const WGPUDevice device,
         detail::RayScene::get().set_adder(impl_.get(), [impl = impl_.get()](detail::RayScene& scene) {
             if (!ray_scene_wanted()) return;
             constexpr double size = formats::route_tile_size;
-            for (const auto& [key, tile] : impl->tiles) {
+            for (auto& [key, tile] : impl->tiles) {
                 if (!tile.blas) continue;
+                impl->make_ray_surface(tile);
                 glm::mat4 place{1.0f};
                 place[3] = glm::vec4{static_cast<float>((key.first - impl->origin.tile_x) * size - impl->origin.x),
                                      static_cast<float>(-impl->origin.y),
                                      static_cast<float>((key.second - impl->origin.tile_z) * size - impl->origin.z), 1.0f};
-                scene.add(tile.blas, place);
+                scene.add(tile.blas, place, tile.ray_entry);
             }
         });
     }
@@ -1413,6 +1523,7 @@ TerrainRenderer::TerrainRenderer(const WGPUDevice device,
         const auto depth_shader = wgpuDeviceCreateShaderModule(device, &depth_descriptor);
         impl_->shadow_pipeline = create_depth_pipeline(device, depth_pipeline_layout, depth_shader, true);
         impl_->camera_depth_pipeline = create_depth_pipeline(device, depth_pipeline_layout, depth_shader, false);
+        impl_->pick_pipeline = create_depth_pipeline(device, depth_pipeline_layout, depth_shader, false, true);
         wgpuShaderModuleRelease(depth_shader);
         wgpuPipelineLayoutRelease(depth_pipeline_layout);
     }
@@ -1436,6 +1547,9 @@ void TerrainRenderer::set_conditions(const rts::Season season, const rts::Weathe
     impl_->weather = weather;
     // Texture paths depend on the conditions; decoded textures stay cached by path.
     impl_->release_materials();
+#ifdef OPENRTS_HAS_RAY_QUERY
+    impl_->forget_ray_surfaces();
+#endif
 }
 
 void TerrainRenderer::set_shading_path(const ShadingPath path) noexcept {
@@ -1458,6 +1572,14 @@ void TerrainRenderer::update(const formats::RoutePosition& camera) {
         }
         impl.upload(it->second.get());
         it = impl.tile_jobs.erase(it);
+    }
+
+    // Textures decoded and not yet asked for again finished here: the rays'
+    // materials start those of patches not drawn (make_ray_surface), and the
+    // ray scene may not be built again (a still view, paused), the loading
+    // waiting for them meanwhile (Vulkan, 2026-12-08: "terrain 1" for 120 s).
+    for (auto& [key, texture] : impl.textures) {
+        if (!texture.view && !texture.failed && texture.path && is_ready(texture.decoding)) (void)impl.texture_view_at(texture.path, nullptr);
     }
 
     // Wanted tiles, nearest first.
@@ -1545,7 +1667,9 @@ void TerrainRenderer::render_depth(const WGPURenderPassEncoder pass, const std::
     const auto queue = wgpuDeviceGetQueue(impl.device);
     wgpuQueueWriteBuffer(queue, impl.depth_buffer, base, uniforms.data(), uniforms.size());
     if (queue) wgpuQueueRelease(queue);
-    wgpuRenderPassEncoderSetPipeline(pass, kind != DepthPassKind::camera ? impl.shadow_pipeline : impl.camera_depth_pipeline);
+    wgpuRenderPassEncoderSetPipeline(pass, kind == DepthPassKind::pick     ? impl.pick_pipeline
+                                           : kind != DepthPassKind::camera ? impl.shadow_pipeline
+                                                                           : impl.camera_depth_pipeline);
     const auto frustum = Frustum::from_view_projection(view_projection);
     index = 0;
     for (auto& [key, tile] : impl.tiles) {
@@ -1870,7 +1994,7 @@ void TerrainRenderer::set_water(const formats::EnvWater* water, std::vector<core
         layer.blended = name.find("blend") != std::string::npos || name.find("add") != std::string::npos;
         for (const auto& folder : texture_folders) {
             if (shader.texture.empty()) break;
-            if (auto file = folder.resolve(shader.texture); file && impl.vfs->exists(*file)) {
+            if (auto file = folder.resolve(shader.texture); file && assets::exists(*impl.vfs, *file)) {
                 layer.texture = *file;
                 break;
             }

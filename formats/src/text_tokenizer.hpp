@@ -123,6 +123,10 @@ public:
     }
 
     // Consumes an opening bracket; returns false when something else follows.
+    // Where it reads, in the text (a block's raw text kept: route_world).
+    [[nodiscard]] std::size_t position() const noexcept { return at_; }
+    [[nodiscard]] std::string_view text() const noexcept { return text_; }
+
     [[nodiscard]] bool open_block() {
         const auto token = next();
         return token && *token == "(";

@@ -15,6 +15,7 @@
 #include <utility>
 
 #include <openrts/assets/content_resolver.hpp>
+#include <openrts/assets/route_content.hpp>
 #include <openrts/renderer/route_space.hpp>
 
 #include "dynamic_track_shape.hpp"
@@ -58,6 +59,8 @@ struct RouteStreamer::Impl {
     formats::RoutePosition origin;
     int radius{};
     std::map<TileKey, core::VirtualPath> world_files;
+    // The route's shared tiles (docs/editor.md, 2.4).
+    std::shared_ptr<assets::RouteContent> content;
     std::map<TileKey, TileState> tiles;
     std::map<std::string, std::future<StreamedModelAsset>> model_tasks;
     std::set<std::string> requested_models;
@@ -80,7 +83,12 @@ struct RouteStreamer::Impl {
 
     explicit Impl(std::shared_ptr<const core::Vfs> shared) : vfs(shared), resolver(std::move(shared)) {}
 
+    // The route's tiles (a built route's are scenes: their WORLD names).
     void index_world_files() {
+        if (content) {
+            world_files = content->world_tiles();
+            return;
+        }
         const auto world = route.resolve(std::string_view("WORLD"));
         if (!world) return;
         for (const auto& entry : vfs->list(*world)) {
@@ -91,17 +99,11 @@ struct RouteStreamer::Impl {
         }
     }
 
-    // Worker-thread job: read a world file and resolve the shapes it places.
-    [[nodiscard]] TileLoadResult load_tile(const core::VirtualPath& file) const {
-        TileLoadResult result;
-        const auto tile = formats::load_world_tile(*vfs, file);
-        if (!tile.ok()) {
-            result.error = tile.error;
-            return result;
-        }
-
+    // An object's instance (none: nothing drawn of it).
+    [[nodiscard]] std::optional<StreamedInstance> instance_of(const core::VirtualPath& file, const std::int32_t tile_x, const std::int32_t tile_z,
+                                                              const formats::WorldObjectPlacement& object) const {
         const assets::AssetContext context{.route_name = route_name};
-        for (const auto& object : tile.objects) {
+        {
             std::optional<core::VirtualPath> source;
             if (object.kind == formats::WorldObjectKind::transfer) {
                 // A ground texture: its own shape, built from the world file
@@ -119,25 +121,47 @@ struct RouteStreamer::Impl {
                 // Road traffic: no shape of its own; listed (an empty path)
                 // for the viewer's RoadTraffic to find it.
                 source = core::VirtualPath{};
+            } else if (object.shape_file.empty() && !object.lights.empty()) {
+                // A lamp alone (a scene's Light): no model, its light only.
+                source = core::VirtualPath{};
             } else {
                 const auto resolved = resolver.resolve(assets::AssetKind::shape, object.shape_file.generic_string(), context);
                 if (resolved.found()) source = *resolved.resolved_path;
             }
-            if (!source) continue;
-            result.instances.push_back({
+            if (!source) return std::nullopt;
+            return StreamedInstance{
                 .source_path = *source,
                 .position = object.position,
                 .transform = placement_transform(object, origin),
                 .kind = object.kind,
-                .world_tile_x = tile.tile_x,
-                .world_tile_z = tile.tile_z,
+                .world_tile_x = tile_x,
+                .world_tile_z = tile_z,
                 .uid = object.uid,
                 .collide_flags = object.collide_flags,
                 .static_flags = object.static_flags,
-            });
+                .lights = object.lights.empty() ? nullptr : std::make_shared<const std::vector<formats::ShapeLight>>(object.lights),
+            };
         }
+    }
+
+    // Worker-thread job: read a world file and resolve the shapes it places.
+    [[nodiscard]] TileLoadResult load_tile(const core::VirtualPath& file) const {
+        TileLoadResult result;
+        const auto shared_tile = content ? content->world_tile(file)
+                                         : std::make_shared<const formats::WorldTile>(formats::load_world_tile(*vfs, file));
+        const auto& tile = *shared_tile;
+        if (!tile.ok()) {
+            result.error = tile.error;
+            return result;
+        }
+        for (const auto& object : tile.objects)
+            if (auto instance = instance_of(file, tile.tile_x, tile.tile_z, object)) result.instances.push_back(std::move(*instance));
         return result;
     }
+
+    // Generated models of changed objects, to build again.
+    std::vector<core::VirtualPath> rebuilt;
+    std::uint64_t indexed_revision = 0;
 
     // The instance's translation relative to the current origin.
     void relocate(StreamedInstance& instance) const {
@@ -243,6 +267,7 @@ RouteStreamer::RouteStreamer(std::shared_ptr<const core::Vfs> vfs,
     }
     impl_->origin = origin;
     impl_->radius = (std::max)(radius, 0);
+    impl_->content = assets::RouteContent::open(*impl_->vfs, impl_->route);
     impl_->index_world_files();
 }
 
@@ -299,6 +324,52 @@ void RouteStreamer::update(const formats::RoutePosition& camera) {
         impl_->desired_tiles = std::move(desired);
         impl_->prune_models = true;
     }
+}
+
+void RouteStreamer::apply(const std::span<const StreamedChange> changes) {
+    auto& impl = *impl_;
+    // Tiles the editor added: listed (read when around the camera).
+    if (impl.content && impl.content->revision() != impl.indexed_revision) {
+        impl.indexed_revision = impl.content->revision();
+        impl.world_files.clear();
+        impl.index_world_files();
+    }
+    const auto generated = [](const formats::WorldObjectKind kind) {
+        return kind == formats::WorldObjectKind::transfer || kind == formats::WorldObjectKind::forest
+               || kind == formats::WorldObjectKind::dynamic_track;
+    };
+    for (const auto& change : changes) {
+        const TileKey key{change.tile_x, change.tile_z};
+        const auto state = impl.tiles.find(key);
+        // Not read yet (or being read): it reads the live content.
+        if (state == impl.tiles.end() || !state->second.loaded) continue;
+        auto& instances = state->second.instances;
+        const auto had = std::find_if(instances.begin(), instances.end(), [&](const StreamedInstance& i) { return i.uid == change.uid; });
+        const auto file = impl.world_files.find(key);
+        std::optional<StreamedInstance> made;
+        if (change.placement && file != impl.world_files.end()) made = impl.instance_of(file->second, key.first, key.second, *change.placement);
+        if (made) impl.relocate(*made);
+        if (change.placement && generated(change.placement->kind) && made) impl.rebuilt.push_back(made->source_path);
+        if (had != instances.end() && made && had->source_path == made->source_path && had->kind == made->kind
+            && had->static_flags == made->static_flags && had->collide_flags == made->collide_flags) {
+            // Moved (or turned): where it stands, in the visible list too.
+            *had = *made;
+            if (!impl.visible_stale)
+                for (auto& v : impl.visible)
+                    if (v.uid == change.uid && v.world_tile_x == key.first && v.world_tile_z == key.second) v = *made;
+            continue;
+        }
+        if (had != instances.end()) instances.erase(had);
+        if (made) {
+            impl.request_model(made->source_path);
+            instances.push_back(std::move(*made));
+        }
+        impl.visible_stale = true;
+    }
+}
+
+std::vector<core::VirtualPath> RouteStreamer::take_rebuilt_models() {
+    return std::exchange(impl_->rebuilt, {});
 }
 
 void RouteStreamer::poll() {

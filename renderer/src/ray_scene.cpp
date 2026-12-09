@@ -3,6 +3,9 @@
 #include "shader_code.hpp"
 
 #include <openrts/ui/text.hpp>
+#include <openrts/renderer/webgpu_context.hpp>
+
+#include <openrts/formats/material.hpp>
 
 #include <algorithm>
 #include <array>
@@ -20,6 +23,127 @@ const char* ray_shadow_code() {
     if (ray_queries()) return shader_code("common/ray_shadow");
 #endif
     return shader_code("common/ray_shadow_off");
+}
+
+namespace {
+
+std::uint32_t snorm16(const float v) {
+    const auto q = static_cast<std::int32_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f));
+    return static_cast<std::uint32_t>(q) & 0xFFFFu;
+}
+
+// IEEE half of a float (round to nearest; past its range its largest).
+std::uint32_t half_of(float v) {
+    v = std::isfinite(v) ? std::clamp(v, -65504.0f, 65504.0f) : 0.0f;
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, 4);
+    const std::uint32_t sign = (bits >> 16) & 0x8000u;
+    const int exponent = static_cast<int>((bits >> 23) & 0xFFu) - 127 + 15;
+    std::uint32_t mantissa = bits & 0x7FFFFFu;
+    if (exponent <= 0) {
+        if (exponent < -10) return sign;
+        mantissa |= 0x800000u;
+        const auto shift = static_cast<std::uint32_t>(14 - exponent);
+        std::uint32_t h = mantissa >> shift;
+        if ((mantissa >> (shift - 1)) & 1u) ++h;
+        return sign | h;
+    }
+    std::uint32_t h = (static_cast<std::uint32_t>(exponent) << 10) | (mantissa >> 13);
+    if (mantissa & 0x1000u) ++h; // rounding may carry into the exponent: still right
+    return sign | (h & 0x7FFFu);
+}
+
+} // namespace
+
+std::uint32_t pack_hit_normal(const glm::vec3& normal) {
+    const float sum = std::abs(normal.x) + std::abs(normal.y) + std::abs(normal.z);
+    if (sum <= 1e-12f) return snorm16(0.0f) | (snorm16(0.0f) << 16);
+    glm::vec3 m = normal / sum;
+    float ex = m.x, ey = m.y;
+    if (m.z < 0.0f) {
+        ex = (1.0f - std::abs(m.y)) * (m.x >= 0.0f ? 1.0f : -1.0f);
+        ey = (1.0f - std::abs(m.x)) * (m.y >= 0.0f ? 1.0f : -1.0f);
+    }
+    return snorm16(ex) | (snorm16(ey) << 16);
+}
+
+glm::vec3 unpack_hit_normal(const std::uint32_t packed) {
+    const auto snorm = [](const std::uint32_t v) {
+        return (std::max)(static_cast<float>(static_cast<std::int16_t>(static_cast<std::uint16_t>(v & 0xFFFFu))) / 32767.0f, -1.0f);
+    };
+    glm::vec3 n{snorm(packed), snorm(packed >> 16), 0.0f};
+    n.z = 1.0f - std::abs(n.x) - std::abs(n.y);
+    const float t = (std::max)(-n.z, 0.0f);
+    n.x += n.x >= 0.0f ? -t : t;
+    n.y += n.y >= 0.0f ? -t : t;
+    const float length = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+    return length > 0.0f ? n / length : glm::vec3{0.0f};
+}
+
+std::array<std::uint32_t, 4> pack_hit_material(const glm::vec3& albedo, const glm::vec3& emission) {
+    return {half_of(albedo.r) | (half_of(albedo.g) << 16), half_of(albedo.b) | (half_of(emission.r) << 16),
+            half_of(emission.g) | (half_of(emission.b) << 16), 0u};
+}
+
+glm::vec3 linear_mean(const std::uint32_t width, const std::uint32_t height, const std::uint8_t* rgba, const std::uint8_t cutoff) {
+    if (!rgba || width == 0 || height == 0) return glm::vec3{0.0f};
+    static const auto table = [] {
+        std::array<float, 256> t{};
+        for (int i = 0; i < 256; ++i) {
+            const float c = static_cast<float>(i) / 255.0f;
+            t[static_cast<std::size_t>(i)] = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        }
+        return t;
+    }();
+    const std::uint32_t across = (std::min)(width, 256u), down = (std::min)(height, 256u);
+    glm::dvec3 sum{0.0};
+    std::size_t count = 0;
+    for (std::uint32_t j = 0; j < down; ++j) {
+        const auto y = static_cast<std::size_t>((static_cast<std::uint64_t>(j) * 2 + 1) * height / (2 * down));
+        for (std::uint32_t i = 0; i < across; ++i) {
+            const auto x = static_cast<std::size_t>((static_cast<std::uint64_t>(i) * 2 + 1) * width / (2 * across));
+            const auto* t = rgba + (y * width + x) * 4;
+            if (cutoff > 0 && !formats::alpha_passes(t[3], cutoff)) continue;
+            sum += glm::dvec3{table[t[0]], table[t[1]], table[t[2]]};
+            ++count;
+        }
+    }
+    return count > 0 ? glm::vec3{sum / static_cast<double>(count)} : glm::vec3{0.0f};
+}
+
+RangeList::RangeList(const std::uint32_t capacity) {
+    if (capacity > 0) free_.emplace(0u, capacity);
+}
+
+std::optional<std::uint32_t> RangeList::take(const std::uint32_t count) {
+    if (count == 0) return std::nullopt;
+    for (auto it = free_.begin(); it != free_.end(); ++it) {
+        if (it->second < count) continue;
+        const auto first = it->first;
+        const auto left = it->second - count;
+        free_.erase(it);
+        if (left > 0) free_.emplace(first + count, left);
+        used_ += count;
+        return first;
+    }
+    return std::nullopt;
+}
+
+void RangeList::give_back(const std::uint32_t first, const std::uint32_t count) {
+    if (count == 0) return;
+    auto [it, added] = free_.emplace(first, count);
+    if (!added) return;
+    used_ -= (std::min)(used_, count);
+    if (const auto next = std::next(it); next != free_.end() && it->first + it->second == next->first) {
+        it->second += next->second;
+        free_.erase(next);
+    }
+    if (it != free_.begin()) {
+        if (const auto previous = std::prev(it); previous->first + previous->second == it->first) {
+            previous->second += it->second;
+            free_.erase(it);
+        }
+    }
 }
 
 #ifdef OPENRTS_HAS_RAY_QUERY
@@ -79,12 +203,20 @@ void RayScene::ensure_cut_outs(const WGPUDevice device) {
                                      .usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
                                      .size = static_cast<std::uint64_t>(max_entries) * entry_words * 4};
     table_buffer_ = wgpuDeviceCreateBuffer(device, &table);
-    // Entry 0: opaque (the terrain, models with no cut-out).
-    const std::uint32_t opaque[entry_words] = {0u, opaque_layer, 0u, 0u};
+    const WGPUBufferDescriptor normals{.label = {.data = "ray hit normals", .length = WGPU_STRLEN},
+                                       .usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                       .size = static_cast<std::uint64_t>(max_normals) * 4};
+    normal_buffer_ = wgpuDeviceCreateBuffer(device, &normals);
+    const WGPUBufferDescriptor materials{.label = {.data = "ray hit materials", .length = WGPU_STRLEN},
+                                         .usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
+                                         .size = static_cast<std::uint64_t>(max_materials) * 16};
+    material_buffer_ = wgpuDeviceCreateBuffer(device, &materials);
+    // Entry 0: opaque, its surface not known (what has no entry of its own).
+    const std::uint32_t opaque[entry_words] = {0u, opaque_layer, 0u, 0u, none, none, 0u, 0u};
     const auto queue = wgpuDeviceGetQueue(device);
     if (table_buffer_) wgpuQueueWriteBuffer(queue, table_buffer_, 0, opaque, sizeof(opaque));
     wgpuQueueRelease(queue);
-    entry_count_ = 1;
+    (void)entry_ranges_.take(1);
 }
 
 std::vector<std::uint8_t> coverage_mask(const std::uint32_t width, const std::uint32_t height, const std::uint8_t* rgba,
@@ -199,28 +331,97 @@ bool RayScene::opacity_micromaps(const WGPUDevice device) {
     return opacity_micromaps_ == 1;
 }
 
+namespace {
+
+// `count` items of `bytes` each into `buffer`, at a range taken from `ranges`;
+// no room: `full` (a trf with the items in use) in the log, once (`told`).
+std::optional<std::uint32_t> put(const WGPUDevice device, const WGPUBuffer buffer, RangeList& ranges, const void* data,
+                                 const std::size_t count, const std::size_t bytes, const char* full = nullptr, bool* told = nullptr) {
+    if (!buffer || count == 0 || count > 0xFFFFFFFFu) return std::nullopt;
+    const auto first = ranges.take(static_cast<std::uint32_t>(count));
+    if (!first) {
+        if (full && told && !*told) {
+            *told = true;
+            std::cout << ui::trf(full, ranges.used()) << std::endl;
+        }
+        return std::nullopt;
+    }
+    const auto queue = wgpuDeviceGetQueue(device);
+    wgpuQueueWriteBuffer(queue, buffer, static_cast<std::uint64_t>(*first) * bytes, data, count * bytes);
+    wgpuQueueRelease(queue);
+    return first;
+}
+
+} // namespace
+
 std::optional<std::uint32_t> RayScene::add_uvs(const WGPUDevice device, const float* uv, const std::size_t count) {
     ensure_cut_outs(device);
     const std::lock_guard lock(mutex_);
-    if (!uv_buffer_ || count == 0 || uv_count_ + count > max_uvs) return std::nullopt;
-    const auto first = uv_count_;
-    const auto queue = wgpuDeviceGetQueue(device);
-    wgpuQueueWriteBuffer(queue, uv_buffer_, static_cast<std::uint64_t>(first) * 8, uv, count * 8);
-    wgpuQueueRelease(queue);
-    uv_count_ += static_cast<std::uint32_t>(count);
-    return first;
+    return put(device, uv_buffer_, uv_ranges_, uv, count, 8);
 }
 
 std::optional<std::uint32_t> RayScene::add_entries(const WGPUDevice device, const std::uint32_t* entries, const std::size_t count) {
     ensure_cut_outs(device);
     const std::lock_guard lock(mutex_);
-    if (!table_buffer_ || count == 0 || entry_count_ + count > max_entries) return std::nullopt;
-    const auto first = entry_count_;
-    const auto queue = wgpuDeviceGetQueue(device);
-    wgpuQueueWriteBuffer(queue, table_buffer_, static_cast<std::uint64_t>(first) * entry_words * 4, entries, count * entry_words * 4);
-    wgpuQueueRelease(queue);
-    entry_count_ += static_cast<std::uint32_t>(count);
-    return first;
+    static bool told = false;
+    return put(device, table_buffer_, entry_ranges_, entries, count, entry_words * 4,
+               "rays: no room for more geometries' entries (%u in use); the rest opaque, their surfaces not known", &told);
+}
+
+std::optional<std::uint32_t> RayScene::add_normals(const WGPUDevice device, const std::uint32_t* normals, const std::size_t count) {
+    ensure_cut_outs(device);
+    const std::lock_guard lock(mutex_);
+    static bool told = false;
+    return put(device, normal_buffer_, normal_ranges_, normals, count, 4,
+               "rays: no room for more surfaces' normals (%u in use); the rest without theirs", &told);
+}
+
+std::optional<std::uint32_t> RayScene::add_materials(const WGPUDevice device, const std::uint32_t* materials, const std::size_t count) {
+    ensure_cut_outs(device);
+    const std::lock_guard lock(mutex_);
+    static bool told = false;
+    return put(device, material_buffer_, material_ranges_, materials, count, 16,
+               "rays: no room for more surfaces' materials (%u in use); the rest without theirs", &told);
+}
+
+RayScene::TableUse RayScene::table_use() const {
+    const std::lock_guard lock(mutex_);
+    return {uv_ranges_.used(), entry_ranges_.used(), normal_ranges_.used(), material_ranges_.used()};
+}
+
+void RayScene::release_uvs(const std::uint32_t first, const std::uint32_t count) {
+    const std::lock_guard lock(mutex_);
+    uv_ranges_.give_back(first, count);
+}
+
+void RayScene::release_entries(const std::uint32_t first, const std::uint32_t count) {
+    // Entry 0 is everyone's (opaque, nothing known).
+    if (first == 0) return;
+    const std::lock_guard lock(mutex_);
+    entry_ranges_.give_back(first, count);
+}
+
+void RayScene::release_normals(const std::uint32_t first, const std::uint32_t count) {
+    const std::lock_guard lock(mutex_);
+    normal_ranges_.give_back(first, count);
+}
+
+void RayScene::release_materials(const std::uint32_t first, const std::uint32_t count) {
+    const std::lock_guard lock(mutex_);
+    material_ranges_.give_back(first, count);
+}
+
+glm::vec3 RayScene::texture_mean(const std::string& key, const std::uint8_t cutoff, const std::uint32_t width, const std::uint32_t height,
+                                 const std::uint8_t* rgba) {
+    const auto name = key + '#' + std::to_string(cutoff);
+    {
+        const std::lock_guard lock(mutex_);
+        if (const auto it = texture_means_.find(name); it != texture_means_.end()) return it->second;
+    }
+    const auto mean = linear_mean(width, height, rgba, cutoff);
+    const std::lock_guard lock(mutex_);
+    texture_means_[name] = mean;
+    return mean;
 }
 
 void RayScene::add(const WGPUBlas blas, const glm::mat4& m, const std::uint32_t custom, const std::uint32_t owner) {
@@ -247,11 +448,11 @@ void RayScene::build(const WGPUDevice device, const WGPUBlasBuildEntry* blas, co
     }
     const auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
     wgpuCommandEncoderBuildAccelerationStructures(encoder, blas_count, blas, 1, &entry);
-    const auto commands = wgpuCommandEncoderFinish(encoder, nullptr);
+    const auto commands = finish_commands(encoder);
     const auto queue = wgpuDeviceGetQueue(device);
-    wgpuQueueSubmit(queue, 1, &commands);
+    if (commands) wgpuQueueSubmit(queue, 1, &commands);
     wgpuQueueRelease(queue);
-    wgpuCommandBufferRelease(commands);
+    if (commands) wgpuCommandBufferRelease(commands);
     wgpuCommandEncoderRelease(encoder);
     count_ = 0;
 }
@@ -264,11 +465,11 @@ void RayScene::build_blas(const WGPUDevice device, const WGPUBlasBuildEntry& bla
     if (!device) return;
     const auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
     wgpuCommandEncoderBuildAccelerationStructures(encoder, 1, &blas, 0, nullptr);
-    const auto commands = wgpuCommandEncoderFinish(encoder, nullptr);
+    const auto commands = finish_commands(encoder);
     const auto queue = wgpuDeviceGetQueue(device);
-    wgpuQueueSubmit(queue, 1, &commands);
+    if (commands) wgpuQueueSubmit(queue, 1, &commands);
     wgpuQueueRelease(queue);
-    wgpuCommandBufferRelease(commands);
+    if (commands) wgpuCommandBufferRelease(commands);
     wgpuCommandEncoderRelease(encoder);
 }
 #endif

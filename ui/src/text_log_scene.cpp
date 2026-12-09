@@ -31,6 +31,14 @@ constexpr TextPair texts[] = {
     {"loading: done in %.1f s", "загрузка: готово за %.1f с"},
     {"ray shadows: opacity micromaps on", "тени лучами: микрокарты прозрачности включены"},
     {"ray shadows: opacity micromaps off", "тени лучами: микрокарты прозрачности выключены"},
+    {"rays: no room for more geometries' entries (%u in use); the rest opaque, their surfaces not known",
+     "лучи: нет места для записей новых геометрий (занято %u); остальные непрозрачны, их поверхности не известны"},
+    {"rays: no room for more surfaces' normals (%u in use); the rest without theirs",
+     "лучи: нет места для новых нормалей поверхностей (занято %u); остальные — без них"},
+    {"rays: tables in use: entries %u of %u, cut-outs' UVs %u of %u, normals %u of %u, materials %u of %u",
+     "лучи: занято в таблицах: записей %u из %u, UV вырезов %u из %u, нормалей %u из %u, материалов %u из %u"},
+    {"rays: no room for more surfaces' materials (%u in use); the rest without theirs",
+     "лучи: нет места для новых материалов поверхностей (занято %u); остальные — без них"},
     {"loading: given up after %g s, %zu still loading (train settled %s, %zu of its shapes; tiles %zu, models %zu, uploads %zu, terrain %zu)",
      "загрузка: ожидание прервано через %g с, ещё грузится %zu (поезд на месте: %s, его моделей ещё %zu; тайлов %zu, моделей %zu, "
      "загрузок на видеокарту %zu, земли %zu)"},
@@ -41,6 +49,8 @@ constexpr TextPair texts[] = {
     {"world: %zu models of tiles left behind let go (%zu in all; the route keeps %zu, the library %zu)",
      "мир: отпущено моделей оставшихся позади тайлов: %zu (всего %zu; маршрут держит %zu, библиотека %zu)"},
     {"cab screen texture %s: %s", "текстура экрана кабины %s: %s"},
+    {"track retarders: %s", "вагонные замедлители: %s"},
+    {"track retarders: %zu, their points %zu (not on the track %zu)", "вагонных замедлителей: %zu, их точек %zu (не на пути %zu)"},
     {"track network not loaded: %s", "путевая сеть не загружена: %s"},
 
     // viewer/src/activity_view.cpp
@@ -108,6 +118,14 @@ constexpr TextPair texts[] = {
     {"texture '%s': %ux%u %s in %d ms", "текстура '%s': %ux%u %s за %d мс"},
     {"texture '%s': compressed: %s; as RGBA8", "текстура '%s': сжатая: %s; взята RGBA8"},
     {"texture '%s': upload failed (%s)", "текстура '%s': не удалось загрузить на видеокарту (%s)"},
+    {"texture '%s': not enough video memory, left out", "текстура '%s': не хватило видеопамяти, пропущена"},
+    {"texture '%s': not enough video memory, trying %u texels a side", "текстура '%s': не хватило видеопамяти, пробуем %u текселей по стороне"},
+    {"the frame's commands are invalid (see the WebGPU error above): the frame is left out",
+     "команды кадра недействительны (см. ошибку WebGPU выше): кадр пропущен"},
+    {"video memory short (%s): the textures at most %u texels a side in this run",
+     "не хватает видеопамяти (%s): текстуры в этом запуске не больше %u текселей по стороне"},
+    {"a texture or buffer not made", "не создалась текстура или буфер"},
+    {"its budget nearly used", "её бюджет почти исчерпан"},
     {"texture '%s': %s", "текстура '%s': %s"},
 
     // renderer/src/model_library.cpp

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <openrts/core/vfs.hpp>
+#include <openrts/formats/shape_description.hpp>
 
 namespace openrts::formats {
 
@@ -99,6 +100,9 @@ struct WorldObjectPlacement {
     std::filesystem::path shape_file;
     RoutePosition position;
     std::array<float, 4> rotation{0.f, 0.f, 0.f, 1.f};
+    // Its scale along its own axes: 1 in MSTS's files (no Matrix3x3 read);
+    // an openRTS scene's object may set it (docs/editor.md, 3.1).
+    std::array<float, 3> scale{1.f, 1.f, 1.f};
     // Signals: SignalSubObj (bit n = sub-object n shown) and the heads.
     std::uint32_t signal_sub_objects{};
     std::vector<WorldSignalUnit> signal_units;
@@ -150,6 +154,13 @@ struct WorldObjectPlacement {
     // Dyntrack: its sections in order (the used ones), Elevation (read).
     std::vector<DynamicTrackSection> dynamic_track;
     float elevation{};
+    // The object's fields openRTS does not read (VDbId, StaticDetailLevel,
+    // ...), as the file has them: kept by the converter's scenes.
+    std::vector<std::string> other_fields;
+    // openRTS's own: the object's lamps (an openRTS scene's Light
+    // components, docs/editor.md 3.1), in its space; a .w has none. With no
+    // shape_file the object is its lamps alone.
+    std::vector<ShapeLight> lights;
 };
 
 struct WorldTile {
@@ -157,6 +168,10 @@ struct WorldTile {
     std::int32_t tile_z{};
     // Every object with a shape file, in file order.
     std::vector<WorldObjectPlacement> objects;
+    // The file's other blocks inside Tr_Worldfile (VDbIdCount, ViewDbSphere,
+    // objects of kinds openRTS does not place), as written: kept by the
+    // converter's scenes.
+    std::vector<std::string> other_blocks;
     std::string error;
     [[nodiscard]] bool ok() const noexcept { return error.empty(); }
 };
@@ -168,6 +183,15 @@ parse_world_tile_name(std::string_view filename);
 
 // Parsing from decoded file contents; `filename` gives the tile address.
 [[nodiscard]] RouteDefinition parse_route_definition(std::string_view trk_bytes);
+
+// The .trk written back (docs/editor.md, 2.5: a converted route's Route
+// component): the blocks parse_route_definition reads, from `route`, and the
+// file's other top-level blocks as they were (route_file_other_blocks: a
+// .trk's blocks inside Tr_RouteFile but those). UTF-8 text; utf16_file_bytes
+// makes it an MSTS file (UTF-16LE with its BOM).
+[[nodiscard]] std::vector<std::string> route_file_other_blocks(std::string_view trk_bytes, std::string* error = nullptr);
+[[nodiscard]] std::string route_file_text(const RouteDefinition& route, const std::vector<std::string>& other_blocks);
+[[nodiscard]] std::string utf16_file_bytes(std::string_view utf8);
 [[nodiscard]] WorldTile parse_world_tile(std::string_view bytes, std::string_view filename);
 
 // Through the content VFS: `route` is the route folder (ROUTES/<name>); the

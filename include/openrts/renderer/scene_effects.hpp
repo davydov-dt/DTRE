@@ -53,6 +53,16 @@ struct SceneEffectSettings {
     // kept for the next). With ray_sky only; `ray_bounce_strength` its factor.
     bool ray_bounce = false;
     float ray_bounce_strength = 1.0f; // 0..2
+    // The light kept in the world (effects/radiance_cache_common): a ray
+    // meeting something takes its cell's light, kept from the frames that
+    // saw it and worked out by the cell's own rays where none does, so what
+    // is off the screen or hidden still throws its light (2026-12-08); off:
+    // the last frame's screen alone, as before.
+    bool ray_bounce_world = true;
+    // The surfaces the light thrown back's rays meet read (effects/ray_hit:
+    // their normals and materials; 2026-12-08), else the cells' own
+    // guesses (a grey, the way back). A check: `nohit` in --effects.
+    bool ray_hit_surfaces = true;
     // Their denoiser's filter (effects/ray_sky_denoise, SVGF's edge-aware
     // à-trous after the frames averaged); off: the frames' average alone.
     bool ray_sky_denoise = true;
@@ -148,8 +158,9 @@ struct SceneEffectSettings {
     // the colour: 0 the picture, 1 the base colour, 2 roughness, 3 metallic,
     // 4 the normal (after its map), 5 the occlusion (the map's and GTAO's),
     // 6 the emission, 7 .. 9 the shadows by rays' masks, 10 the light alone
-    // (a mid grey for every base colour: the editor's "lighting only").
-    // Not kept.
+    // (a mid grey for every base colour: the editor's "lighting only");
+    // 11 .. 13 the surfaces the rays meet (show_hits: their albedo, own
+    // light, normal). Not kept.
     int material_view = 0;
     bool operator==(const SceneEffectSettings&) const = default;
 };
@@ -169,6 +180,10 @@ struct SceneEffectView {
     // riding): its points moved with it since the last frame (the light
     // thrown back by rays finds their last light by it).
     std::optional<glm::mat4> riding;
+    // Where this space's origin is in the route (metres from the route's
+    // tile 0, 0): the light kept in the world keeps a place's cell however
+    // far the eye has gone (the space moves with it, ViewerScene::rebase_near).
+    glm::dvec3 origin{0.0};
 };
 
 // A sphere the shadows look at most closely (the cab): its own map, fitted
@@ -257,6 +272,10 @@ public:
     // light thrown back by rays (SceneEffectSettings::ray_bounce); nothing
     // when that is off. After the scene is drawn.
     void keep_frame(WGPUCommandEncoder encoder, WGPUTextureView hdr);
+    // Material views 11 .. 13: the surfaces the rays meet (effects/ray_hit),
+    // a ray from the eye through each pixel, drawn over `hdr` (the frame
+    // keep_frame takes, which skips it then). After keep_frame.
+    void show_hits(WGPUCommandEncoder encoder, WGPUTextureView hdr);
     void record(WGPUCommandEncoder encoder, const DepthDraw& draw);
     // The same on `pool`'s threads: each shadow cascade, and the depth
     // pre-pass with GTAO and the clusters, into command buffers of their own

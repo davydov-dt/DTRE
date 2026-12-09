@@ -101,6 +101,12 @@ std::optional<VoiceLevel> voice_level(const double distance) {
     return VoiceLevel{.gain = voice_far_gain + (1.0f - voice_far_gain) * closeness, .signal = closeness};
 }
 
+float direct_voice_gain(const std::uint32_t distance) {
+    if (distance == voice_no_distance || distance <= voice_near) return 1.0f;
+    const double share = std::clamp((static_cast<double>(distance) - voice_near) / (voice_aloud_reach - voice_near), 0.0, 1.0);
+    return static_cast<float>(1.0 - (1.0 - voice_direct_far_gain) * share);
+}
+
 VoiceLevel dispatcher_voice_level() {
     return {.gain = voice_dispatcher_gain, .signal = 1.0f};
 }

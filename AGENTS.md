@@ -342,10 +342,10 @@ GPL-лицензия Open Rails **не является причиной ост�
 
 ### 6.1. Официальные/project RTS материалы
 
-Ожидаются в:
+Идут с игрой (в репозиторий не кладутся: это файлы RTS), в папке установки:
 
 ```text
-docs/RTS/
+<установка RTS>/RTS/
     RTSFileFormat.dat
     RTSFileReference.html
     export.pdf

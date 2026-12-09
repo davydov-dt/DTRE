@@ -15,9 +15,15 @@ namespace openrts::viewer {
 
 enum class LogLevel : std::uint8_t { info, warning, error };
 
+// What a line is about, by its first words: the window shows or hides each
+// kind (performance reports hidden at first; warnings and errors always shown).
+enum class LogCategory : std::uint8_t { general, content, graphics, project, network, performance };
+constexpr std::size_t log_category_count = 6;
+
 struct LogLine {
     double seconds = 0.0; // since the capture began
     LogLevel level = LogLevel::info;
+    LogCategory category = LogCategory::general;
     std::string text;
     std::uint64_t number = 0; // its number (log_lines_from)
 };
@@ -45,11 +51,15 @@ struct LogCounts {
 void clear_log();
 // An error or a warning by its words (English as the log writes them, some Russian).
 [[nodiscard]] LogLevel classify_log_line(std::string_view text);
+// Its kind by the words it begins with ("perf", "материал", "сборка" ...).
+[[nodiscard]] LogCategory classify_log_category(std::string_view text);
 
 // The window (ImGui): open or not, what it shows, the lines it has.
 struct LogConsole {
     bool open = false;
     int shown = 0; // 0 everything, 1 warnings and errors, 2 errors
+    // The kinds shown (LogCategory's order): all but the performance reports.
+    bool categories[log_category_count] = {true, true, true, true, true, false};
     char filter[160]{};
     bool follow = true; // scrolled to the newest line
     std::vector<LogLine> lines;

@@ -274,7 +274,9 @@ light by rays" (`sky_rays`: 0 off, 1, 2 or 4 rays a pixel; `sky_rays_reach`
 in metres), off by default. "Denoise the rays (SVGF)" (`sky_denoise`, 0 or
 1, on by default with the sky's light by rays). "Light thrown back by rays"
 (`sky_bounce`, 0 or 1, with the sky's light by rays only;
-`sky_bounce_strength` 0..2, 1 by default), off by default.
+`sky_bounce_strength` 0..2, 1 by default), off by default. "Light from
+what is off the screen or hidden (kept in the world)" (`sky_bounce_world`,
+0 or 1, with the light thrown back only), on by default.
 `OPENRTS_RAY_SHADOWS=0`: off for one run (a check beside the maps).
 
 Checked on 2026-11-27 (RTX 4070 Ti SUPER, Direct3D 12, 1280 x 720): on
@@ -343,9 +345,11 @@ same pre-pass depth, the same TLAS and cut-outs (the shared part:
   reflection: times the sky seen itself (a cab's walls reflect the cab,
   neither the sky nor the ground). Not the light indoors
   (`indoor_light`) and the ground's bounce: they stand for the light the
-  walls and the ground throw back, the next step's. Not the cut-outs
-  (`alpha_test`) and glass: a tree's crossed planes hid the sky from each
-  other (and past the masks' 60 m they are solid), its crown near black.
+  walls and the ground throw back, the next step's. Not glass and not
+  foliage: a tree's crossed planes hid the sky from each other (and past
+  the masks' 60 m they are solid), its crown near black. Until 2026-12-09
+  no cut-out (`alpha_test`) took it; now a mostly opaque one does
+  ("Cut-outs lit as opaque").
 - `--effects ...,sky2` (sky1, sky2, sky4); `--effects ...,show-ao` shows
   the occlusion with the sky seen.
 
@@ -454,8 +458,9 @@ lit floor a cab's desk; the light takes the colour of what it came from.
   the camera's passes still being recorded on another thread
   (`record_parallel`), and the first frame with the light thrown back
   could stop with a WebGPU validation error (a dispatch without its group).
-- In `effects/ray_sky.wgsl` a ray that meets something takes that point's
-  light as the last frame drew it: the point projected by the last frame's
+- In `effects/ray_sky.wgsl` a ray that meets something takes the light its
+  cell of the world keeps (the next section); none there (or that off), the
+  point's light as the last frame drew it: the point projected by the last frame's
   world -> clip, taken only where the kept distance is the point's (3% and
   8 cm), so what was hidden or off the screen is not taken. A point of
   the car the eye rides in: where it was by the car's own move
@@ -473,24 +478,324 @@ lit floor a cab's desk; the light takes the colour of what it came from.
 - The light of the kept frame has the last frame's light thrown back in
   it: the bounces add up frame by frame (many bounces, one ray each).
 - The main pass adds it to the sky's light (times the material's
-  occlusion map; not the cut-outs and glass, as the sky seen). It takes
+  occlusion map; not foliage and glass, as the sky seen). It takes
   the place of the ground's bounce (`ground_bounce`); the cab's daylight
   (`indoor_light`) stays: a cab's walls lit by its windows alone are darker
   than liked.
-- `--effects ...,sky2,gi`. A view of it alone is not given: such a frame
-  would be kept as the scene's light, and the light thrown back faded out
-  in a few frames.
+- `--effects ...,sky2,gi`; `...,sky2,giscreen` the last frame's screen
+  alone, without the light kept in the world. A view of it alone is not
+  given: such a frame would be kept as the scene's light (and into the
+  world's cells), and the light thrown back faded out in a few frames;
+  `--material-view lighting` (the editor's "lighting only", a mid grey for
+  every base colour) shows the light with it.
 
 Cost (2026-12-02, RTX 4070 Ti SUPER, 1280 x 720, 2 rays a pixel, with the
 sky): the rays and the blur 0.8 to 1.8 ms (the rays down and the nearest
 hit; about four times that at 2560 x 1440), the light kept 0.01 to 0.04
 ms. Off by default; on in the "Watt-burning" preset.
 
+## The light kept in the world (2026-12-08)
+
+The kept frame alone is the screen's: a lamp, a lit platform, the sunlit
+ballast lit what was near them only while they were on the screen; as the
+eye turned away, or something came between, their light went out. Now
+the light is kept in the world too, in cells, and a ray takes its cell's
+light first: what is off the screen or hidden throws its light as well.
+
+- A hash of cells (after Binder et al. 2019, "Fast path space filtering
+  by jittered spatial hashing", and Gautron 2020, "Real-time ray-traced
+  ambient occlusion of complex scenes using spatial hashing"; written from
+  the papers): `effects/radiance_cache_common.wgsl` (the cells, finding
+  and making them) and `effects/radiance_cache.wgsl` (keeping them up).
+  - A cell's size by its distance from the eye, 1.5 to 3 % of it (12.5 cm
+    to 64 m, in steps of two); one a face (the surface's normal along an
+    axis, either way: a car's wall seen from inside and from outside, two
+    cells).
+  - The world's cells by the route's metres (the space's origin in 1024 m
+    steps and the rest, `SceneEffectView::origin`): the same cell however
+    far the eye has gone. A car's by its own metres (its box,
+    `MovingBox`, the box's id in `low.w`): the cab's and a train's running
+    by are carried with the car.
+  - 262 144 cells (29 MB, the keys and the sums 9 MB more); 8 places a key
+    may be in. None free: the one unused longest, if not for 30 frames.
+    A cell neither seen nor looked up for 1800 frames, or a world cell
+    1.5 km off, let go.
+- The frame's light goes in (`effects/radiance_keep.wgsl`, after the main
+  pass): each kept texel within the light's reach (400 m) adds its light
+  and its normal (the denoiser's guide) to its cell's sums.
+- As each frame begins (`GpuPass::light_cache`, "light kept in the
+  world"), before the rays:
+  - `cache_resolve`: a cell seen last frame takes its pixels' light and
+    normal, and learns what it gives back of the light reaching it (its
+    albedo, at most 1.5) and what it gives of its own (a lamp's glass, a
+    lit window: its emission);
+  - `cache_update`: a cell seen or looked up lately finds the light
+    reaching it by its own rays, every 4 frames in turn (a new cell at
+    once): the sun (a shadow ray), the sky or what a cosine ray meets
+    (that cell's light: the bounces add up frame by frame), the lamps (all
+    of them by the physical falloff, one picked by its share for a shadow
+    ray), averaged over 8 turns. A cell not seen this frame takes its
+    emission plus its albedo times that light: into a tunnel, under a lamp
+    turned off, it goes dark. Never seen: its material's albedo and light
+    where a ray met it ("The surface a ray meets" below), else a grey's
+    share (0.25).
+- A ray's lookup (`cache_light_at`): the face of the surface it met (its
+  triangle's normal, below), the one the frame's pixels on it go to; where
+  that is not known, the cells of up to three faces its way back can see.
+  Jittered across the face (the cells' edges blurred over the frames); a
+  cell facing the ray, seen lately first. None found: one made, facing
+  the surface's normal (else the way back), worked out from the next frame
+  on. The cells' own rays only read (the cells kept would grow from cell
+  to cell).
+- Emptied as it comes on again (what it kept may be long out of date) and
+  when the eye jumps a kilometre (another place, another route: their
+  cells by the same metres).
+- The cache's pass takes 10 storage buffers, 2 more than WebGPU's least.
+  The device asks for 16 where the adapter has them
+  (`docs/renderer-capabilities.md`); with fewer than 10 the light kept in
+  the world is off and the log says why. Its own bind group beside the
+  sky's.
+- `--effects ...,sky2,gi` (on with the light thrown back); `giscreen` the
+  screen alone, as before. `OPENRTS_CACHE_CHECK=1`: what the rays find
+  shown as colour (green a cell with its light, brighter as it is; blue
+  found with nothing yet, yellow facing away, magenta made now, red none
+  and no room).
+- `OPENRTS_TEST_CAMERA_LATER="<s> ex ey ez tx ty tz"` (automated runs with
+  `--capture-camera`): from that many seconds after loading, the camera at
+  another pose in the car's space (the light seen first, then turned from).
+
+Checked on 2026-12-08 (RTX 4070 Ti SUPER, Direct3D 12, 1280 x 720, 2 rays
+a pixel): on Kuban beside a ВЛ80с at 23:00, the camera looking at the
+platform under its lamps for 12 s, then up at the locomotive's side (the
+platform off the screen). A one-off debug view of the light thrown back
+alone (not kept: such a frame feeds itself into the kept light) showed the
+side lit with the light kept in the world and black with the screen alone;
+in the whole frame the difference is small there (the station's lamps are
+dim). By day it is small too: the rays down that met what the screen did
+not see took the sky probe's ground before, near enough to the sunlit
+ballast's. At first the
+table was too small for cells of 1.5 % (red in the check nearly
+everywhere, the rays fell back to the screen): cells of 1.5 to 3 %, twice
+the cells and the stale ones taken over. The pass 0.42 to 0.86 ms (a
+moving cab at night the most), the rays' lookups within the noise of
+"sky by rays" after reading only the fields they use (a cell is 112
+bytes); 140 tests passed, no WebGPU error.
+
+## The surface a ray meets (2026-12-08)
+
+Before, a ray that met something knew only how far it went. Two things
+were then guessed:
+
+- the face of the cell it made (the way back's largest axis), so a wall
+  met slantwise could get another face than its pixels gave theirs;
+- a cell never seen had a grey's albedo and no light of its own, so a
+  never-seen surface threw back light without its colour, and a lit
+  window off the screen lit nothing.
+
+Now the ray reads the surface it met, by its entry in the cut-outs' table
+(`effects/ray_hit.wgsl`, `ray_scene.hpp`).
+
+**The table.** An entry is 8 words: the cut-out's 4 as before, then the
+surface's 4.
+
+| Word | Holds |
+|---|---|
+| 1 | its normals' first |
+| 2 | its material's first |
+| 3 | the triangles a material has (0: one for all) |
+| 4 | 0 |
+
+Every traced geometry has an entry now, opaque ones too. A moving part's
+own BLAS took the shared opaque entry 0 before.
+
+**The normals.** One a triangle, packed octahedral in two 16-bit snorms (4
+bytes), in its BLAS's own space:
+
+- a still model's level BLAS: the rest pose, the mesh's turned by the
+  draw's inverse transpose;
+- a moving or animated part's own BLAS: the mesh's own;
+- a terrain tile: the tile's.
+
+The ray turns its triangle's normal into the world by the instance's
+world-to-object transpose (the inverse transpose of the instance's
+transform). So a car moving, a part turning, a scaled or mirrored model
+give the right normal. It faces the way the ray came from: either side of
+a triangle.
+
+**The materials.** One a draw, 16 bytes: f16 albedo and f16 light of its
+own (linear, as the main pass draws them, before the exposure). A model
+draw's is made on load (`create_draws`):
+
+- the drawn texture's mean in linear light. That is the material's base
+  colour map where it has one. Up to 256 x 256 texels are read; a cut-out's
+  texels under its cut-off are left out (`linear_mean`). Means are kept by
+  texture and cut-off;
+- times its base colour;
+- its glow: the material's emission, times its map's mean;
+- an unlit draw as the main pass has it (shaders 1, 3, 6, light material
+  -8, a night texture's model): albedo 0, its colour its own light.
+
+A night texture comes with the model's reload at dusk, so its material
+does too.
+
+A terrain tile has a material a patch, the patch's triangles in a row
+(word 3). Its albedo is `to_linear(base * micro * 2)` as `terrain.wgsl`
+draws it, taken as the means' product times 2^2.2. A patch's material is
+made once its textures are in.
+
+**Not copied.** The vertices stay in the BLAS. The shared pages and the
+models' own buffers cannot be read by a ray on both APIs alike: that would
+take a binding array of storage buffers, and wgpu 27 has none on
+Direct3D 12 (`docs/renderer-capabilities.md`). The two tables come to:
+
+- 4 bytes a triangle;
+- 16 bytes a draw (a terrain patch).
+
+They are made once, with the ray scene: room for 8M normals (32 MB) and
+256k materials (4 MB). On Kuban at the station 2.9M normals and 6 000
+materials are in use. A capture's report says how much («лучи: занято в
+таблицах …» / "rays: tables in use …"). A full table says so in the log
+once, and what comes after goes without its normals or materials.
+
+**Given back.** A model's and a tile's ranges of the tables (the cut-outs'
+UVs, the entries, the normals, the materials) are returned when it goes:
+a retired model once its frames are done, a tile as it is unloaded.
+Before, the UVs and entries were never returned, so day and night reloads
+used them up.
+
+**In the light kept in the world:**
+
+- **The lookup.** The face of the met surface's normal alone.
+- **A cell made by a ray.** It faces that normal and starts with the
+  material's albedo and own light (`albedo.w` 0.5: the material's, not
+  learned). A cell not learned yet takes them too. Once seen, it learns
+  its own from its pixels as before (from the material's, a fifth a
+  frame).
+- **Energy.** A cell not seen gives `emission + albedo * irradiance`. Its
+  irradiance comes from its rays in the main pass's units (the sun's
+  colour times the cosine, the sky's SH, the lamps' physical falloff). The
+  material's albedo is the main pass's `to_linear(texel) * base_color`, at
+  most 0.95, so nothing is counted twice.
+- **An unlit surface met with no cell light** (a lit window off the screen,
+  a FullBright sign): its own light is its light, known without seeing it
+  (`ray_surface_own_light`). This holds for the sky's rays and the cells'
+  own rays.
+
+A season's or the weather's other ground textures make the tiles'
+materials again.
+
+**Not covered.** Per-instance unlit nodes (`NodeAdjustment::unlit`, a
+car's lights switched on) keep the draw's own material. Texture detail
+within a draw is its mean.
+
+**The views.** Material views 11 to 13 (`--material-view hit-albedo`,
+`hit-emission`, `hit-normal`; the editor's «Попадание луча: …»;
+`SceneEffects::show_hits`, `effects/ray_hit_view.wgsl`) trace a ray from
+the eye through each pixel and draw what it met over the frame:
+
+- its albedo, its own light, or its normal (as `0.5 + n / 2`);
+- magenta where it is not known; black where nothing is met.
+
+They are drawn after `keep_frame`, which skips such a frame. The kept
+light and the cells take nothing of them. They are shown without the tone
+curve, the bloom or the light shafts: the values as they are (encoded for
+the screen). The map editor's preview shows them too.
+
+**The switch.** `nohit` in `--effects` does not read the surfaces: the
+cells' old guesses, a check (`effects.cache.w` bit 1).
+
+**The test.** `openrts_ray_hit_test vulkan|dx12` (ctest `openrts.ray_hit.*`)
+traces rays at a scene of known surfaces on the GPU, with the renderer's
+own WGSL:
+
+- a wall, moved;
+- a floor, turned and scaled;
+- a glowing card, turned and stretched: its normal by the inverse
+  transpose, 53 degrees off by the plain transform;
+- a mirrored card, a material a triangle;
+- the sky.
+
+It checks each normal, albedo and own light read back.
+
+Checked on 2026-12-08 (RTX 4070 Ti SUPER, Direct3D 12 and Vulkan, 1280 x
+720, 2 rays a pixel, no frame limit; six views: a station by day and by
+night, a tunnel, a train running, a cab, a works at night; two runs each,
+medians):
+
+- The views 11 to 13 alike on both APIs: the ВЛ80с green, the ballast
+  grey, the ground's normals up; one pixel in 14 400 not known. At night
+  the buildings with night textures give the light of their textures'
+  mean, as the main pass draws them unlit.
+- The frame: the light kept in the world 0.39 ms more than the screen
+  alone; the surfaces read, 0.08 ms less than not read (within the
+  noise). The cache's own pass 15 to 20 % less with them (0.22 to 0.19
+  ms at the station at night): one face looked up, not three.
+- A pole beside a ВЛ80с whose side the camera never saw: 1 % brighter and
+  a little greener with the side's material than with a grey's. By day
+  the light thrown back is a small part of the sun's and the sky's.
+- Cut-outs took no light thrown back (`blended || alpha_test` in the main
+  pass), so ballast drawn with an alpha test showed none of it; since
+  2026-12-09 the mostly opaque ones do ("Cut-outs lit as opaque").
+- 142 tests passed; no WebGPU error.
+
+## Cut-outs lit as opaque (2026-12-09)
+
+No cut-out (alpha test) took the sky seen by rays or the light thrown
+back: the main pass left both out for every `alpha_test` pipeline. The
+rays were traced for those pixels all the same (the pre-pass writes a
+cut-out's depth); only the main pass threw them away. So ballast,
+sleepers, platforms and a locomotive's cut-out parts stayed lit as in the
+open under a train or a canopy, and at night took none of the lamps' light
+thrown back.
+
+Now a cut-out takes them when its texture keeps most of its own surface:
+
+- At load, `formats::kept_inside` reads the texture's alpha inside each
+  triangle (points of the R2 sequence folded into it: 10 on a small one,
+  up to 528 on one stretched over the texture repeated, a point every 4
+  texels or so; a grid's points fell on the same texel of every repeat)
+  and takes the triangles' mean.
+- At `formats::cut_out_lit_as_solid` (0.78) or more the draw's
+  `cut_out.x` is 1 (`MaterialUniform`, 256 bytes a draw, was 240) and the
+  main pass (`lit_as_opaque()`, `model/interface.wgsl`) treats it as an
+  opaque surface. A branch for the draw, not a `select`: under it the
+  reads are left out.
+- Kuban: trees, bushes, grass and lattice masts keep 0.05 to 0.68, rails
+  0.48 to 0.74, a ВЛ80с's bogie 0.81 to 0.90, sleepers 0.96 to 0.99, the
+  ВЛ80с's other cut-out parts, buses and houses mostly 0.85 to 1.
+- Foliage stays out: a tree's crossed cards hide the sky from each other,
+  its crown went near black. So do rails: with 0.75 some rail pieces
+  passed and their heads went white in dashes under the station's lamps
+  at night, being one or two pixels wide, too thin for the rays' normals
+  worked out from depth.
+- `--effects ...,show-ao` shows the same. `OPENRTS_RAY_CUTOUT_LOG=1`
+  prints each cut-out's share ("kept inside") and whether it is lit as
+  solid.
+- Measured (Kuban, 1280×720, RTX 4070 Ti SUPER, uncapped, DLSS and TAA
+  off, three rounds each, the median; ms, before → after):
+
+  | scene | frame | main pass | sky by rays | denoiser |
+  |---|---|---|---|---|
+  | under a ВЛ80с, day, DX12 | 3.97 → 4.07 | 1.34 → 1.47 | 1.01 → 1.00 | 0.56 → 0.56 |
+  | beside it, day, DX12 | 3.86 → 4.00 | 1.50 → 1.58 | 0.78 → 0.86 | 0.58 → 0.56 |
+  | beside it, night, DX12 | 3.85 → 3.93 | 1.60 → 1.56 | 0.77 → 0.89 | 0.50 → 0.56 |
+  | forest, DX12 | 3.44 → 3.55 | 1.04 → 1.11 | 0.86 → 0.86 | 0.54 → 0.54 |
+  | forest, Vulkan | 3.26 → 3.36 | 1.10 → 1.15 | 0.75 → 0.75 | 0.43 → 0.43 |
+  | station at night, DX12 | 3.35 → 3.65 | 1.08 → 1.28 | 0.70 → 0.76 | 0.58 → 0.73 |
+  | station at night, Vulkan | 2.90 → 3.55 | 1.03 → 1.46 | 0.66 → 0.66 | 0.45 → 0.46 |
+
+  The main pass pays for the reads on the cut-outs now lit: at the station
+  365 of 853 cut-out draws, sleepers most of them, so +0.2 ms (DX12) and
+  +0.44 (Vulkan) there; the forest's foliage stays out (+0.05). The
+  pictures: under the train 0.330 → 0.320 of mean luma (the sleepers and
+  the bogies under it darker), at night 0.092 → 0.100 and the station
+  0.089 → 0.100 (the lamps' light thrown back on sleepers and
+  platforms), the forest the same.
+
 ## Next
 
 - Reflections by rays (on water, glass, wet and metal surfaces) or
-  screen-space reflections first.
+  screen-space reflections first: the cells' light for what the
+  reflections meet.
 - NVIDIA's DLSS Ray Reconstruction where there is one, in place of the
   denoiser.
-- A world-space cache of the light (what is off the screen or hidden
-  throws no light now: the kept frame is the screen's).

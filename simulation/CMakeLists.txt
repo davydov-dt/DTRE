@@ -38,6 +38,7 @@ add_library(openrts_simulation STATIC
     src/auto_driver.cpp
     src/traffic.cpp
     src/electrification.cpp
+    src/retarders.cpp
     src/train_lights.cpp
     src/tape.cpp
     src/timetable.cpp

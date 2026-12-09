@@ -9,7 +9,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
+#include <tuple>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,6 +29,10 @@
 
 namespace openrts::renderer {
 class ModelLibrary;
+}
+
+namespace openrts::editor {
+class UndoStack;
 }
 
 namespace openrts::viewer {
@@ -78,6 +84,26 @@ public:
         if (gizmo >= 0) gizmo_operation_ = gizmo;
         gizmo_space_ = world_axes ? 1 : 0;
     }
+    // The map editor's live world (docs/editor.md 3.1): its Hierarchy and
+    // Inspector are the editor's own; this one's properties (the lamps, the
+    // materials) show as its Model window, of the editor's active object
+    // (a world object's tile and UiD; none: nothing), its tree not drawn.
+    // The map editor's undo stack (none: the lamps' own undo).
+    void set_shared_undo(editor::UndoStack* undo) noexcept { shared_undo_ = undo; }
+    void set_objects_mode(const bool on, const std::optional<std::tuple<std::int32_t, std::int32_t, std::uint32_t>>& active) noexcept {
+        objects_mode_ = on;
+        if (!on) return;
+        if (!active) {
+            selection_ = {};
+            return;
+        }
+        const auto [x, z, uid] = *active;
+        if (selection_.kind != Selection::Kind::world || selection_.tile_x != x || selection_.tile_z != z || selection_.uid != uid) {
+            selection_ = {.kind = Selection::Kind::world, .tile_x = x, .tile_z = z, .uid = uid};
+            lamp_ = 0;
+        }
+    }
+    [[nodiscard]] bool objects_mode() const noexcept { return objects_mode_; }
     // The chosen object's name ("" when nothing is chosen).
     [[nodiscard]] std::string chosen_name(const InspectorWorld& world) const;
     // The editor's F: the camera to the chosen object, as a double click
@@ -177,6 +203,7 @@ private:
     bool picking_ = true;
     bool editor_ = false;       // docked in the map editor
     bool editor_picks_ = false; // its Edit tab: a click chooses
+    bool objects_mode_ = false; // the editor's live world: only the Model window
     bool editor_edit_ = false;  // its Edit tab shown
     int editor_gizmo_ = -1;     // the lamp gizmo its tool asks (1 move, 0 turn, -1 none)
     char filter_[96]{};
@@ -276,8 +303,30 @@ private:
         std::vector<formats::LightDefinition> car_lights;
         std::vector<formats::ShapeLight> shape_lamps;
         int lamp = 0, state = 0;
+        // Whose: the shape, or the car (its train and place).
+        core::VirtualPath shape;
+        std::uint64_t car_train{};
+        std::size_t car_index{};
     };
     std::vector<LampSnapshot> lamp_undo_, lamp_redo_;
+    core::VirtualPath lamp_shape_; // the lamps' shape the panel shows
+    // The map editor's undo (docs/editor.md 3.1): with a project open, the
+    // lamps' steps go on its stack (Ctrl+Z there undoes either); a step's
+    // undo or redo is asked for there and done here at the next frame, with
+    // the world (apply_lamp_requests).
+    editor::UndoStack* shared_undo_ = nullptr;
+    struct LampStep {
+        LampSnapshot before;
+        std::optional<LampSnapshot> after; // taken when it is undone
+    };
+    struct LampRequest {
+        std::shared_ptr<LampStep> step;
+        bool redo = false;
+    };
+    std::shared_ptr<std::vector<LampRequest>> lamp_requests_ = std::make_shared<std::vector<LampRequest>>();
+    void apply_lamp_requests(const InspectorWorld& world);
+    [[nodiscard]] std::optional<LampSnapshot> snapshot_like(const InspectorWorld& world, const LampSnapshot& like) const;
+    void restore_lamps(const InspectorWorld& world, const LampSnapshot& snapshot);
     bool lamp_editing_ = false; // a field still held: its change goes on in the same step
     [[nodiscard]] std::optional<LampSnapshot> lamp_snapshot(const InspectorWorld& world, const core::VirtualPath& shape) const;
     void remember_lamps(LampSnapshot before, bool continuing);

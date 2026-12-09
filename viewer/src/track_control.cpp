@@ -9,6 +9,7 @@
 #include "viewer_state.hpp"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -123,12 +124,14 @@ TrackControl::Pick TrackControl::pick(const float mouse_x, const float mouse_y, 
         if (found) return *found;
     }
     const auto picked = map_.pick(mouse, signals);
-    Pick result{.train = picked.train, .junction = picked.junction, .signal = picked.signal, .location = picked.location, .x = picked.x, .z = picked.z};
+    Pick result{.train = picked.train, .junction = picked.junction, .signal = picked.signal, .retarder = picked.retarder,
+                .retarder_point = picked.retarder_point, .location = picked.location, .x = picked.x, .z = picked.z};
     switch (picked.kind) {
     case trackmap::PickKind::train: result.kind = PickKind::train; break;
     case trackmap::PickKind::junction: result.kind = PickKind::junction; break;
     case trackmap::PickKind::signal: result.kind = PickKind::signal; break;
     case trackmap::PickKind::track: result.kind = PickKind::track; break;
+    case trackmap::PickKind::retarder: result.kind = PickKind::retarder; break;
     default: break;
     }
     return result;
@@ -763,8 +766,10 @@ void TrackControl::draw_map(TrainView& trains, const simulation::SignalSystem* s
             person(viewer_cone(eye_, forward_, game_colour), game_colour);
         }
     };
+    map_.retarders_editable = retarders_editable();
     const auto frame = map_.draw(signals, ImGui::IsPopupOpen("track_control_menu"));
     map_.overlay = nullptr;
+    if (frame.retarder) set_retarder(frame.retarder->retarder, frame.retarder->point, frame.retarder->setting, frame.retarder->done);
     // Ctrl+T: the camera to the point under the cursor (the menu's
     // "Teleport here" stays; 2026-11-21, the organiser).
     if (frame.hovered && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_T, false)) {
@@ -1315,6 +1320,29 @@ void TrackControl::draw_menu(TrainView& trains, simulation::SignalSystem* signal
             message_ = tr("placing dropped");
         }
         break;
+    case PickKind::retarder: {
+        const auto* retarders = network_->retarders();
+        const auto* r = retarders ? retarders->retarder(menu_.retarder) : nullptr;
+        const auto* p = retarders ? retarders->point(menu_.retarder, menu_.retarder_point) : nullptr;
+        if (!r || !p) break;
+        ImGui::TextDisabled(tr("Track retarder %u \"%s\", point %u: %.0f %% (%.1f kN)"), r->id, r->name.c_str(), p->index, p->setting,
+                            p->force / 1000.0f);
+        const bool editable = retarders_editable();
+        for (const float step : {0.0f, 25.0f, 50.0f, 75.0f, 100.0f}) {
+            char label[48];
+            std::snprintf(label, sizeof label, tr("Set %.0f %% (%.0f kN)"), step, (r->min_force + (r->max_force - r->min_force) * step / 100.0f) / 1000.0f);
+            if (ImGui::MenuItem(label, nullptr, p->setting == step, editable)) set_retarder(r->id, p->index, step, true);
+        }
+        if (r->count > 1 && ImGui::MenuItem(tr("Every point of it as this one"), nullptr, false, editable)) {
+            const float value = p->setting;
+            for (std::uint32_t k = 0; k < r->count; ++k) set_retarder(r->id, k, value, true);
+        }
+        if (ImGui::MenuItem(tr("Teleport here"), "Ctrl+T")) {
+            const auto track = p->placed ? network_->point(p->node, p->offset) : std::nullopt;
+            request_teleport(menu_.x, menu_.z, track ? &*track : nullptr);
+        }
+        break;
+    }
     case PickKind::none:
         ImGui::TextDisabled(tr("Nothing here"));
         if (ImGui::MenuItem(tr("Teleport here"), "Ctrl+T")) request_teleport(menu_.x, menu_.z, nullptr);
@@ -1324,6 +1352,68 @@ void TrackControl::draw_menu(TrainView& trains, simulation::SignalSystem* signal
 #else
     (void)trains;
     (void)signals;
+#endif
+}
+
+bool TrackControl::retarders_editable() const noexcept {
+    // A network game: the console's, through the server; alone: here.
+    return network_->retarders() && !read_only_ && !placement_.active && (!network_actions_.throw_junction || network_actions_.set_retarder);
+}
+
+void TrackControl::set_retarder(const std::uint32_t retarder, const std::uint32_t point, const float setting, const bool done) {
+    auto* retarders = network_->retarders();
+    if (!retarders || !retarders_editable()) return;
+    retarders->set(retarder, point, setting);
+    if (!network_actions_.set_retarder) return;
+#ifdef OPENRTS_HAS_IMGUI
+    const double now = ImGui::GetTime();
+#else
+    const double now = 0.0;
+#endif
+    if (!done && retarder_sent_at_ >= 0.0 && now - retarder_sent_at_ < 0.1) return;
+    retarder_sent_at_ = done ? -1.0 : now;
+    if (const auto* p = retarders->point(retarder, point)) network_actions_.set_retarder(retarder, point, p->setting);
+}
+
+// The track retarders' panel: what the map's marks mean, how they are set,
+// and each one's points with a slider (0 % its least force, 100 % its
+// greatest).
+void TrackControl::draw_retarder_panel() {
+#ifdef OPENRTS_HAS_IMGUI
+    auto* retarders = network_->retarders();
+    if (!retarders) return;
+    const bool editable = retarders_editable();
+    ImGui::SeparatorText(tr("Track retarders"));
+    ImGui::TextWrapped("%s", editable ? tr("The violet bars across the track: the deeper, the harder they brake. Drag one up or down on the map "
+                                           "to set it (up: harder), or right-click it.")
+                                      : tr("The violet bars across the track: the deeper, the harder they brake (the dispatcher sets them)."));
+    if (retarders->unplaced() > 0) ImGui::TextWrapped(tr("%zu points found no track: they brake nothing."), retarders->unplaced());
+    ImGui::Checkbox(tr("List with sliders"), &show_retarder_list_);
+    if (!show_retarder_list_) return;
+    ImGui::BeginDisabled(!editable);
+    for (const auto& r : retarders->retarders()) {
+        ImGui::PushID(static_cast<int>(r.id));
+        ImGui::TextWrapped(tr("%u \"%s\": %.0f..%.0f kN"), r.id, r.name.c_str(), r.min_force / 1000.0f, r.max_force / 1000.0f);
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Show it"))) {
+            const auto& first = retarders->points()[r.first];
+            const auto track = first.placed ? network_->point(first.node, first.offset) : std::nullopt;
+            map_.centre_on(track ? *track : first.at, 1.0);
+        }
+        for (std::uint32_t k = 0; k < r.count; ++k) {
+            const auto& p = retarders->points()[r.first + k];
+            float value = p.setting;
+            char label[64];
+            std::snprintf(label, sizeof label, tr("point %u: %%.0f %%%% (%.1f kN)"), k, p.force / 1000.0f);
+            ImGui::PushID(static_cast<int>(k));
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::SliderFloat("##setting", &value, 0.0f, 100.0f, label)) set_retarder(r.id, k, std::round(value), false);
+            if (ImGui::IsItemDeactivatedAfterEdit()) set_retarder(r.id, k, std::round(value), true);
+            ImGui::PopID();
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndDisabled();
 #endif
 }
 
@@ -1615,9 +1705,11 @@ void TrackControl::draw_panel(TrainView& trains, simulation::SignalSystem* signa
         box(tr("Junction numbers"), map_.layers.junction_ids);
         box(tr("Every path"), show_all_paths_);
         box(tr("Electrification"), show_electrification_);
+        if (network_->retarders()) box(tr("Track retarders"), map_.layers.retarders);
         ImGui::EndTable();
     }
     if (show_electrification_) draw_electrification_panel(trains);
+    if (network_->retarders() && map_.layers.retarders) draw_retarder_panel();
     // Messages from the trains come in English; known ones are translated.
     if (!message_.empty()) {
         ImGui::Separator();

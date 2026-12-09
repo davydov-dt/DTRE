@@ -279,6 +279,12 @@ constexpr TextPair texts[] = {
     {"electrosection %u %s: source %d", "электросекция %u %s: источник %d"},
     {"electrosection %u %s: its own source", "электросекция %u %s: свой источник"},
     {"electrosection %u %s: off", "электросекция %u %s: отключена"},
+    // The track retarders (set_retarder).
+    {"no track retarder %u", "нет замедлителя %u"},
+    {"the route has no track retarders", "на маршруте нет вагонных замедлителей"},
+    {"track retarder %u has %zu points (0..%d)", "у замедлителя %u точек: %zu (0..%d)"},
+    {"the setting is not a number", "ступень — не число"},
+    {"track retarder %u \"%s\", point %u: %.0f %% (%.1f kN)", "замедлитель %u «%s», точка %u: %.0f %% (%.1f кН)"},
     // Starting up (session.cpp, station_routes.cpp).
     {"note: ", "примечание: "},
     {"%zu signal heads", "голов светофоров: %zu"},

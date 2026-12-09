@@ -1,5 +1,6 @@
 #include "dynamic_track_shape.hpp"
 
+#include <openrts/assets/route_content.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -32,7 +33,9 @@ DynamicTrackObject find_dynamic_track(const core::Vfs& vfs, const core::VirtualP
         return result;
     }
     result.world_file = *world_file;
-    const auto tile = formats::load_world_tile(vfs, *world_file);
+    // Through the route's shared tiles: read once for every object of it.
+    const auto shared_tile = assets::RouteContent::for_world_file(vfs, *world_file)->world_tile(*world_file);
+    const auto& tile = *shared_tile;
     if (!tile.ok()) {
         result.error = tile.error;
         return result;
@@ -155,37 +158,36 @@ struct Corner {
 
 // A vertex of the piece in the piece's space (its node chain applied; MSTS
 // row vectors), its normal turned likewise.
-[[nodiscard]] Corner corner_of(const formats::ShapeModel& piece, const std::uint32_t index, const std::int32_t node) {
+[[nodiscard]] Corner corner_of(const assets::Model& piece, const std::uint32_t index, const std::int32_t node) {
     const auto& v = piece.vertices[index];
     glm::dvec3 p{v.position[0], v.position[1], v.position[2]};
     glm::dvec3 n{v.normal[0], v.normal[1], v.normal[2]};
     std::int32_t m = node;
-    for (std::size_t guard = 0; m >= 0 && static_cast<std::size_t>(m) < piece.matrices.size() && guard <= piece.matrices.size(); ++guard) {
-        const auto& r = piece.matrices[static_cast<std::size_t>(m)].values;
+    for (std::size_t guard = 0; m >= 0 && static_cast<std::size_t>(m) < piece.nodes.size() && guard <= piece.nodes.size(); ++guard) {
+        const auto& r = piece.nodes[static_cast<std::size_t>(m)].values;
         p = {p.x * r[0] + p.y * r[3] + p.z * r[6] + r[9], p.x * r[1] + p.y * r[4] + p.z * r[7] + r[10], p.x * r[2] + p.y * r[5] + p.z * r[8] + r[11]};
         n = {n.x * r[0] + n.y * r[3] + n.z * r[6], n.x * r[1] + n.y * r[4] + n.z * r[7], n.x * r[2] + n.y * r[5] + n.z * r[8]};
-        m = static_cast<std::size_t>(m) < piece.hierarchy.size() ? piece.hierarchy[static_cast<std::size_t>(m)] : -1;
+        m = static_cast<std::size_t>(m) < piece.parents.size() ? piece.parents[static_cast<std::size_t>(m)] : -1;
     }
     return {p, {v.uv[0], v.uv[1]}, n, v.colour1, v.colour2};
 }
 
 } // namespace
 
-formats::ShapeModel bend_dynamic_track(const formats::ShapeModel& piece, const std::vector<formats::DynamicTrackSection>& sections, float length,
-                                       float subdivision) {
-    formats::ShapeModel out;
-    out.textures = piece.textures;
-    out.shader_names = piece.shader_names;
-    out.filter_names = piece.filter_names;
-    out.vertex_states = piece.vertex_states;
-    out.primitive_states = piece.primitive_states;
+assets::Model bend_dynamic_track(const assets::Model& piece, const std::vector<formats::DynamicTrackSection>& sections, float length,
+                                 float subdivision) {
+    assets::Model out;
+    out.materials = piece.materials;
     out.images = piece.images;
+    out.description = piece.description;
+    out.origin.importer = "dyntrack";
+    out.origin.importer_version = 1;
     formats::ShapeMatrix node;
     node.name = "DYNTRACK";
     const float identity[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
     std::copy(std::begin(identity), std::end(identity), node.values);
-    out.matrices.push_back(node);
-    out.hierarchy.push_back(-1);
+    out.nodes.push_back(node);
+    out.parents.push_back(-1);
 
     const TrackLine line(sections);
     if (!(length > 0.5f)) length = 20.0f;
@@ -198,15 +200,15 @@ formats::ShapeModel bend_dynamic_track(const formats::ShapeModel& piece, const s
     const auto pieces = static_cast<std::size_t>(std::ceil(total / length - 1e-9));
     for (const auto& draw : piece.draws) {
         if (draw.level != 0) continue;
-        formats::ShapeDrawRange range{.first_index = static_cast<std::uint32_t>(out.indices.size()),
-                                      .primitive_state_index = draw.primitive_state_index,
-                                      .matrix_index = 0,
-                                      .level = 0};
+        assets::Draw range{.first_index = static_cast<std::uint32_t>(out.indices.size()),
+                           .material = draw.material,
+                           .node = 0,
+                           .level = 0};
         for (std::uint32_t k = 0; k + 2 < draw.index_count; k += 3) {
             const auto i0 = piece.indices[draw.first_index + k], i1 = piece.indices[draw.first_index + k + 1], i2 = piece.indices[draw.first_index + k + 2];
             if (i0 >= piece.vertices.size() || i1 >= piece.vertices.size() || i2 >= piece.vertices.size()) continue;
-            const std::vector<Corner> triangle{corner_of(piece, i0, draw.matrix_index), corner_of(piece, i1, draw.matrix_index),
-                                               corner_of(piece, i2, draw.matrix_index)};
+            const std::vector<Corner> triangle{corner_of(piece, i0, draw.node), corner_of(piece, i1, draw.node),
+                                               corner_of(piece, i2, draw.node)};
             const double low = (std::min)({triangle[0].p.z, triangle[1].p.z, triangle[2].p.z});
             const double high = (std::max)({triangle[0].p.z, triangle[1].p.z, triangle[2].p.z});
             for (std::size_t p = 0; p < pieces; ++p) {

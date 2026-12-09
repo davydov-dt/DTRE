@@ -332,6 +332,9 @@ The game can also be started directly:
 | `--time 06:30:00`, `--speed <x>` | time of day and how fast it runs |
 | `--season spring\|summer\|autumn\|winter` | season |
 | `--weather clear\|snow\|rain` | weather |
+| `--snow-eddies` | snow whirls in the wind's eddies this run (the World setting stays as it was) |
+| `--snow-volume` | the wind flows round the trains and shelters, the snow drifts along the ground, the wheels' snow is carried, this run (the eddies with it) |
+| `--wind <m/s>` | the wind near the ground this run (its direction the environment's) |
 | `--no-sound`, `--volume 0..1` | no sound, volume |
 | `--msaa 1\|2\|4\|8`, `--no-vsync`, `--no-batching` | graphics settings |
 | `--fps-limit <30..500 \| 0>` | the FPS limit for this run (0: none), not remembered |
@@ -423,7 +426,7 @@ the Train window)
 | Ctrl+Num5 / Ctrl + the key left of `1` | the tape, as in RTS: start it on the locomotive driven / stop it; the files go to `%LOCALAPPDATA%\openRTS\RTS_TAPES`, RTS's `lenta.xls` reads them; next to it openRTS's brake log `…_openrts.csv`: the valve's position, the УР, the ЭПТ, every car's pressures (`docs/tape.md`) |
 | Num5 | while the tape rolls: which locomotive it records |
 | Ctrl+F9 | the speed recorder tape (openRTS): the tapes on a paper in the manner of the 3СЛ-2М — the speed and the limit, the time, the signal, the pressures, the path and the kilometres; the one rolling as it is written |
-| F2 | the console: the game's messages (as in `openrts.log`), warnings yellow, errors red, a filter and copying |
+| F2 | the console: the game's messages (as in `openrts.log`), warnings yellow, errors red, a filter, ticks for the kinds of messages (the `perf` reports hidden at first) and copying |
 | F12 | the inspector: a tree of the map's objects and trains, the chosen one's properties, the shape's materials (FullBright as ordinary, into a mod), `docs/inspector.md` |
 | RMB + mouse | look round |
 | Mouse | click works a control, the wheel moves a handle a step (never a button or a switch), dragging moves handles and blinds |
@@ -436,6 +439,7 @@ the Train window)
 | Keys | Action |
 |---|---|
 | Esc | the openRTS panel and the DLL cab window: show / hide (hidden at the start) |
+| Tab | a network game: to the chat's line; a chat hidden by its cross shown again |
 | F5, Shift+F5, Ctrl+F5 | cars (a car a row: pipe, auxiliary, cylinder, force, brake, coupler), the whole train (with the driven car's pipe, equalising reservoir and cylinder), limits and the kilometre |
 | F4 | the driver's summary at the top right: moving or standing, speed and limit, pipe / cylinder / equalising / main reservoir, the next signal (its name, how far), the platform, the time and FPS |
 | F6 | stations ahead and (openRTS) the sidings in yellow; the "marks (%n ...)" box shows the announcer's marks such as "%3 мост" too |
@@ -552,12 +556,17 @@ to its Russian copy in the same change.
 
 ## Legal
 
+RTrainSim (RTS) is the work of V. Skvortsov; all rights to RTS belong to its
+right holder. RTS is downloaded from its author:
+<https://bobstar.online/RTS/download.php>; RTS on the forum:
+<https://www.trainsim.ru/forum/showthread.php?t=15633>. openRTS is a separate
+program written from scratch: it holds no RTS code and does not modify RTS.
 openRTS is not affiliated with the authors of RTrainSim or MSTS. Routes,
-rolling stock and other content are not part of this repository; you need
-your own RTS installation. `docs/RTSFileFormat.dat`,
-`docs/RTSFileReference.html`, `docs/export.pdf` and `docs/ext.pdf` are RTS's
-documentation and belong to its authors; openRTS's licence does not cover
-them.
+rolling stock, documentation and other RTS files are not part of this
+repository or its releases; you need your own lawfully installed copy of RTS.
+The RTS documentation openRTS's documents refer to (`RTSFileFormat.dat`,
+`RTSFileReference.html`, `export.pdf`, `ext.pdf`) comes with the game, in the
+installation's `RTS\` folder.
 
 The thunder (the `openrts-thunder` pack, `packs/thunder`) is cut from
 Freesound.org recordings: "Thunder, Very Close, No Rain, C.wav" and

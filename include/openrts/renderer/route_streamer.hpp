@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -24,6 +26,20 @@ struct StreamedInstance {
     std::uint32_t uid{};
     std::uint32_t collide_flags{}; // WorldObjectPlacement::collide_flags
     std::uint32_t static_flags{};  // WorldObjectPlacement::static_flags (its RTS draw pass)
+    // The object's own lamps (WorldObjectPlacement::lights: a scene's Light
+    // components), in its space; none for most. A lamp alone has no model
+    // (an empty source_path).
+    std::shared_ptr<const std::vector<formats::ShapeLight>> lights;
+};
+
+// A world object the editor changed (docs/editor.md, 3.1), by the tile of
+// its world file and its UiD: added or changed (`placement`), or removed
+// (none).
+struct StreamedChange {
+    std::int32_t tile_x{};
+    std::int32_t tile_z{};
+    std::uint32_t uid{};
+    std::optional<formats::WorldObjectPlacement> placement;
 };
 
 struct RouteStreamerStats {
@@ -80,6 +96,13 @@ public:
     // Grows each time visible_instances() is built again (another set of tiles).
     [[nodiscard]] std::uint64_t visible_generation() const noexcept;
     [[nodiscard]] RouteStreamerStats stats() const;
+    // The editor's changes to the loaded tiles (a tile read later reads the
+    // route's live content, RouteContent::set_live_tile). A move alone moves
+    // the instance where it stands: visible_generation() stays.
+    void apply(std::span<const StreamedChange> changes);
+    // The models built of a changed object (a forest, a transfer, a
+    // dynamic track): the caller builds them again (ModelLibrary).
+    [[nodiscard]] std::vector<core::VirtualPath> take_rebuilt_models();
     // Night, season and weather for the models it loads from now on
     // (ESD_Alternative_Texture; ModelLibrary::set_texture_variant reloads the rest).
     void set_texture_variant(const TextureVariant& variant);

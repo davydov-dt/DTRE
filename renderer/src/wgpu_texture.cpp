@@ -1,8 +1,11 @@
 #include <openrts/renderer/webgpu_texture.hpp>
+#include <openrts/renderer/webgpu_context.hpp>
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <limits>
+#include <string>
 
 namespace openrts::renderer {
 namespace {
@@ -12,6 +15,35 @@ namespace {
 }
 
 std::atomic<std::uint64_t> live_bytes{0};
+
+struct MadeTexture {
+    WGPUTexture texture = nullptr;
+    std::string error;
+    bool out_of_memory = false;
+};
+
+// The texture, or none when wgpu-native refused it (its error comes at once on
+// this thread with an invalid handle: released, so nothing is written to it
+// and no bind group or frame holds it; testers 2026-12-08, an integrated
+// card out of memory aborted the game at the next submit).
+// OPENRTS_TEST_VIDEO_MEMORY_MB=<n> (automated runs): past n MB of textures in
+// all, one is asked at a size the device refuses, as if the memory had run out.
+MadeTexture create_texture(const WGPUDevice device, WGPUTextureDescriptor descriptor, const std::uint64_t bytes) {
+    static const std::uint64_t test_limit = [] {
+        const char* value = std::getenv("OPENRTS_TEST_VIDEO_MEMORY_MB");
+        return value ? std::strtoull(value, nullptr, 10) * 1048576ull : 0ull;
+    }();
+    const bool test_full = test_limit > 0 && live_bytes.load() + bytes > test_limit;
+    if (test_full) descriptor.size.width = 1u << 20;
+    const GpuErrorCheck check;
+    WGPUTexture texture = wgpuDeviceCreateTexture(device, &descriptor);
+    if (!texture) return {.error = "wgpuDeviceCreateTexture returned null."};
+    if (!check.failed()) return {.texture = texture};
+    wgpuTextureRelease(texture);
+    if (test_full) note_video_memory_short();
+    const bool memory = check.out_of_memory() || test_full;
+    return {.error = memory ? "not enough video memory" : "wgpuDeviceCreateTexture failed", .out_of_memory = memory};
+}
 
 } // namespace
 
@@ -80,8 +112,11 @@ WgpuTextureUploadResult upload_rgba8_texture(
         .viewFormatCount = 0,
         .viewFormats = nullptr,
     };
-    WGPUTexture texture = wgpuDeviceCreateTexture(device, &descriptor);
-    if (!texture) return {.error = "wgpuDeviceCreateTexture returned null."};
+    std::uint64_t bytes = 0;
+    for (const auto* level : levels) bytes += level->size();
+    auto made = create_texture(device, descriptor, bytes);
+    if (!made.texture) return {.error = std::move(made.error), .out_of_memory = made.out_of_memory};
+    WGPUTexture texture = made.texture;
 
     const WGPUQueue queue = wgpuDeviceGetQueue(device);
     if (!queue) {
@@ -119,8 +154,6 @@ WgpuTextureUploadResult upload_rgba8_texture(
                               &size);
     }
     wgpuQueueRelease(queue);
-    std::uint64_t bytes = 0;
-    for (const auto* level : levels) bytes += level->size();
     return {.texture = WgpuTexture(texture, bytes)};
 }
 
@@ -158,8 +191,11 @@ WgpuTextureUploadResult upload_block_texture(const WGPUDevice device, const std:
         .viewFormatCount = 0,
         .viewFormats = nullptr,
     };
-    WGPUTexture texture = wgpuDeviceCreateTexture(device, &descriptor);
-    if (!texture) return {.error = "wgpuDeviceCreateTexture returned null."};
+    std::uint64_t bytes = 0;
+    for (std::size_t k = 0; k < count; ++k) bytes += levels[k].size();
+    auto made = create_texture(device, descriptor, bytes);
+    if (!made.texture) return {.error = std::move(made.error), .out_of_memory = made.out_of_memory};
+    WGPUTexture texture = made.texture;
     const WGPUQueue queue = wgpuDeviceGetQueue(device);
     if (!queue) {
         wgpuTextureRelease(texture);
@@ -180,8 +216,6 @@ WgpuTextureUploadResult upload_block_texture(const WGPUDevice device, const std:
         wgpuQueueWriteTexture(queue, &destination, levels[k].data(), levels[k].size(), &layout, &size);
     }
     wgpuQueueRelease(queue);
-    std::uint64_t bytes = 0;
-    for (std::size_t k = 0; k < count; ++k) bytes += levels[k].size();
     return {.texture = WgpuTexture(texture, bytes)};
 }
 

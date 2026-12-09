@@ -25,7 +25,7 @@ struct BrakeSettings {
     int own_klub = 1;          // own_klub: 1 openRTS's КЛУБ
     bool no_brakes_dll = true; // no_brakes_dll: not loaded where all of it is openRTS's (from the next train)
     bool klub_objects = false; // klub_objects
-    bool ek_switches = true;   // ek_switches: the ЭК's limits at switches (simulation::ek_switch_limits())
+    bool ek_switches = false;  // ek_switches: the ЭК's limits at switches (simulation::ek_switch_limits())
     bool klub_map = true;      // klub_map
     int overcharge_seconds = 100; // overcharge_removal: 0.2 kgf/cm² of overcharge off in 50-200 s (simulation::overcharge_removal_seconds())
     bool freight_auto_mode = true; // freight_auto_mode (on unless turned off, 2026-12-03): the freight cars' auto mode 265А-1 (simulation::TrainSettings::freight_auto_mode)

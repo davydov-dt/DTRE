@@ -601,6 +601,16 @@ void RealisticAir::step(std::vector<CarState>& cars, const AirInputs& inputs, co
                 }
             }
             if (!stepped) step_distributor(state, device, rate, car.ep, h, car.ep_command, auto_eligible ? &q_ad_atm : nullptr);
+            // Its own quick service as the application starts (a 292's КДР,
+            // 0.02-0.025 MPa, Крылов §31 p. 131) is its service stroke at
+            // work, no fall its accelerator answers (an emergency is a fall
+            // of 0.08 MPa and more in a second, p. 132): the chamber goes
+            // down with it. Until 2026-12-09 every 292 of a passenger train
+            // drew its КДР at once, the chamber saw 0.25 more, and a service
+            // step of 0.5 and deeper put the train into emergency from the
+            // tail (testers: a 2ТЭ10М with 19 passenger cars). The
+            // neighbours' draws still come along the pipe.
+            if (state.discharge && state.pipe < car.pipe) a.chamber = (std::max)(a.chamber - (car.pipe - state.pipe), 0.0f);
             car.pipe = state.pipe;
             car.auxiliary = state.auxiliary;
             if (auto_eligible) {

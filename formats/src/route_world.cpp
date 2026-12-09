@@ -233,6 +233,41 @@ constexpr ObjectKeyword object_keywords[] = {
 
 // Reads an object block after its opening bracket. Returns an object only when
 // both its shape file and its position are present.
+// The fields read_object takes in (the rest is kept as text).
+bool known_field(const std::string_view field) {
+    for (const auto* known : {"UiD", "FileName", "Position", "QDirection", "StaticFlags", "CollideFlags", "SignalSubObj", "SignalUnits",
+                              "Width", "Height", "TreeTexture", "Area", "ScaleRange", "Population", "TreeSize", "LevelCrParameters",
+                              "CrashProbability", "LevelCrData", "LevelCrTiming", "TrItemId", "CarFrequency", "CarAvSpeed",
+                              "Speed_Digit_Tex", "Speed_Sign_Shape", "Speed_Text_Size", "PickupType", "SpeedRange", "PickupCapacity",
+                              "TrackSections", "Elevation"})
+        if (equals_ignore_case(field, known)) return true;
+    return false;
+}
+
+// The text from `from` (spaces before it left out) to where the tokens are.
+std::string raw_text(const Tokenizer& tokens, std::size_t from) {
+    const auto text = tokens.text();
+    const auto to = tokens.position();
+    while (from < to && (text[from] == ' ' || text[from] == '\t' || text[from] == '\r' || text[from] == '\n')) ++from;
+    return std::string(text.substr(from, to - from));
+}
+
+// From an opening bracket at `at`, past its closing one (strings skipped).
+std::size_t past_block(const std::string_view text, std::size_t at) {
+    int depth = 0;
+    for (; at < text.size(); ++at) {
+        const char c = text[at];
+        if (c == '"') {
+            for (++at; at < text.size() && text[at] != '"'; ++at) {}
+        } else if (c == '(') {
+            ++depth;
+        } else if (c == ')' && --depth == 0) {
+            return at + 1;
+        }
+    }
+    return text.size();
+}
+
 [[nodiscard]] std::optional<WorldObjectPlacement> read_object(Tokenizer& tokens,
                                                               const WorldTile& tile,
                                                               const WorldObjectKind kind) {
@@ -243,6 +278,7 @@ constexpr ObjectKeyword object_keywords[] = {
     bool has_position = false;
 
     for (int depth = 1; depth > 0;) {
+        const auto before = tokens.position();
         const auto field = tokens.next();
         if (!field) break;
         if (*field == "(") {
@@ -338,6 +374,7 @@ constexpr ObjectKeyword object_keywords[] = {
         }
         read_static_field(tokens, *field, object, has_shape, has_position);
         tokens.skip_block();
+        if (!known_field(*field)) object.other_fields.push_back(raw_text(tokens, before));
     }
 
     if (!has_position) return std::nullopt;
@@ -481,9 +518,33 @@ WorldTile parse_world_tile(const std::string_view bytes, const std::string_view 
     }
 
     Tokenizer tokens(*text);
-    while (const auto key = tokens.next()) {
+    int depth = 0; // inside Tr_Worldfile: 1
+    for (;;) {
+        const auto before = tokens.position();
+        const auto key = tokens.next();
+        if (!key) break;
+        if (*key == "(") {
+            ++depth;
+            continue;
+        }
+        if (*key == ")") {
+            --depth;
+            continue;
+        }
         const auto kind = object_kind(*key);
-        if (!kind || !tokens.open_block()) continue;
+        if (!kind) {
+            // Another block of the file's: its text kept (read on as before).
+            const auto view = tokens.text();
+            auto open = tokens.position();
+            while (open < view.size() && (view[open] == ' ' || view[open] == '\t' || view[open] == '\r' || view[open] == '\n')) ++open;
+            if (depth == 1 && open < view.size() && view[open] == '(') {
+                auto from = before;
+                while (from < open && (view[from] == ' ' || view[from] == '\t' || view[from] == '\r' || view[from] == '\n')) ++from;
+                result.other_blocks.emplace_back(view.substr(from, past_block(view, open) - from));
+            }
+            continue;
+        }
+        if (!tokens.open_block()) continue;
         if (auto object = read_object(tokens, result, *kind)) result.objects.push_back(std::move(*object));
     }
     return result;

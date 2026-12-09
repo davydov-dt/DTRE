@@ -16,6 +16,7 @@
     src/consist_writer.cpp
     src/cab_description.cpp
     src/electrification.cpp
+    src/object_index.cpp
     src/signal_config.cpp
     src/signal_script.cpp
     src/train_path.cpp
@@ -23,6 +24,7 @@
     src/activity_writer.cpp
     src/route_database.cpp
     src/route_world.cpp
+    src/route_file_writer.cpp
     src/world_binary.cpp
     src/environment.cpp
     src/route_grass.cpp
@@ -35,7 +37,8 @@
     src/cassette.cpp
     src/zds_route.cpp
     src/zds_scenery.cpp
-    src/bmp_tga.cpp)
+    src/bmp_tga.cpp
+    src/jpeg_file.cpp)
 openrts_configure_target(openrts_formats)
 target_link_libraries(openrts_formats PUBLIC openrts_core)
-target_link_libraries(openrts_formats PRIVATE ZLIB::ZLIB)
+target_link_libraries(openrts_formats PRIVATE ZLIB::ZLIB openrts_stb)

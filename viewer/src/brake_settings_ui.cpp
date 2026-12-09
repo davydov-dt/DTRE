@@ -158,7 +158,7 @@ BrakeSettings load_brake_settings() {
         BrakeSettings fresh = openrts_brakes;
         fresh.klub_objects = remembered_int("klub_objects", 0) != 0;
         fresh.klub_map = remembered_int("klub_map", 1) != 0;
-        fresh.ek_switches = remembered_int("ek_switches", 1) != 0;
+        fresh.ek_switches = remembered_int("ek_switches", 0) != 0;
         remember_brake_settings(fresh);
         remember("brake_defaults", "1");
     }
@@ -177,7 +177,7 @@ BrakeSettings load_brake_settings() {
     s.no_brakes_dll = remembered_int("no_brakes_dll", 1) != 0;
     s.klub_objects = remembered_int("klub_objects", 0) != 0;
     s.klub_map = remembered_int("klub_map", 1) != 0;
-    s.ek_switches = remembered_int("ek_switches", 1) != 0;
+    s.ek_switches = remembered_int("ek_switches", 0) != 0;
     s.overcharge_seconds = std::clamp(remembered_int("overcharge_removal", 100), 50, 200);
     // On unless turned off (2026-12-03, the developer and testers: players
     // who run into trouble turn it off).
@@ -193,6 +193,14 @@ BrakeSettings load_brake_settings() {
             remember("brake_numbers", "1");
         }
         remember("brake_defaults", "2");
+    }
+    // After v0.63.0: once, the ЭК's limits at switches off for every player
+    // until its way is fixed (testers 2026-12-07: 40 km/h on Pavlovsk_RTS
+    // where the train went straight); a player may turn them on again.
+    if (remembered_int("brake_defaults", 0) < 3) {
+        s.ek_switches = false;
+        remember("ek_switches", "0");
+        remember("brake_defaults", "3");
     }
     return s;
 }

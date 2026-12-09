@@ -1,5 +1,7 @@
 // openRTS's materials of a model (PBR stage 4, docs/pbr-materials.md): the
 // layers over RTS's, their maps repacked for the GPU, MikkTSpace tangents.
+#include <openrts/assets/model_loader.hpp>
+#include <openrts/assets/texture.hpp>
 #include <openrts/renderer/model_assets.hpp>
 
 #include <algorithm>
@@ -136,7 +138,7 @@ std::vector<core::VirtualPath> named_materials(const core::Vfs& vfs, const std::
 // has an error and was never read well).
 std::optional<formats::MaterialPatch> read_texture_material(const core::Vfs& vfs, const core::VirtualPath& file,
                                                             std::vector<std::string>& messages) {
-    if (!vfs.exists(file)) return std::nullopt;
+    if (!assets::exists(vfs, file)) return std::nullopt;
     const auto text = vfs.read(file);
     if (!text) {
         messages.push_back(ui::trf("%s: cannot be read", file.str().c_str()));
@@ -172,32 +174,20 @@ struct Rgba {
 // A map's file as RGBA8: PNG or ACE.
 std::optional<Rgba> decode_map(const core::Vfs& vfs, const core::VirtualPath& file, std::string& error) {
     const auto extension = core::fold_case(file.extension());
-    if (!vfs.exists(file)) {
+    if (!assets::exists(vfs, file)) {
         error = file.str() + ": not found";
         return std::nullopt;
     }
-    if (extension == ".png") {
-        const auto bytes = vfs.read(file);
-        if (!bytes) {
-            error = file.str() + ": cannot be read";
-            return std::nullopt;
-        }
-        auto png = formats::decode_png(*bytes);
-        if (!png.ok()) {
-            error = file.str() + ": " + png.error;
-            return std::nullopt;
-        }
-        return Rgba{png.image->width, png.image->height, std::move(png.image->pixels)};
-    }
-    if (extension == ".ace") {
-        auto ace = formats::decode_ace_rgba(vfs, file);
+    // Through openRTS's textures (a built route keeps only `<file>.orc`).
+    if (extension == ".png" || extension == ".ace" || extension == ".jpg" || extension == ".jpeg" || extension == ".tga" || extension == ".bmp") {
+        auto ace = assets::load_texture_image(vfs, file);
         if (!ace.ok()) {
             error = file.str() + ": " + ace.error;
             return std::nullopt;
         }
         return Rgba{ace.image->width, ace.image->height, std::move(ace.image->pixels)};
     }
-    error = file.str() + ": a map is read from PNG or ACE (" + std::string(file.extension()) + " is not read yet)";
+    error = file.str() + ": a map is read from PNG, JPEG, TGA, BMP or ACE (" + std::string(file.extension()) + " is not read yet)";
     return std::nullopt;
 }
 
@@ -253,7 +243,7 @@ std::shared_ptr<const formats::AceDecodeResult> build_map(const core::Vfs& vfs, 
                               const std::initializer_list<formats::BlockFormat> allowed) -> std::shared_ptr<const formats::AceDecodeResult> {
         const auto file = map_path(map);
         if (!file || core::fold_case(file->extension()) != ".ace") return nullptr;
-        auto ace = formats::decode_ace_rgba(vfs, *file);
+        auto ace = assets::load_texture_image(vfs, *file);
         if (!ace.ok() || ace.image->blocks.empty()) return nullptr;
         if (allowed.size() > 0 && std::find(allowed.begin(), allowed.end(), ace.image->block_format) == allowed.end()) return nullptr;
         return std::make_shared<formats::AceDecodeResult>(std::move(ace));
@@ -387,7 +377,7 @@ std::shared_ptr<const formats::AceDecodeResult> build_map(const core::Vfs& vfs, 
 // texture coordinates with v up (1 - v), as Blender and Substance bake: the
 // bitangent then points up the image, as a normal map's green.
 struct Tangents {
-    const formats::ShapeModel* model = nullptr;
+    const assets::Model* model = nullptr;
     std::vector<std::uint32_t> faces;            // each triangle's first index in model->indices
     std::vector<std::array<float, 4>> corners;   // MikkTSpace's tangent of each corner (faces x 3)
 
@@ -422,11 +412,11 @@ void mikk_set(const SMikkTSpaceContext* context, const float tangent[], const fl
 
 } // namespace
 
-MaterialTangents make_material_tangents(formats::ShapeModel& model, const std::vector<bool>& normal_mapped) {
+MaterialTangents make_material_tangents(assets::Model& model, const std::vector<bool>& normal_mapped) {
     MaterialTangents result;
     Tangents tangents{.model = &model};
     for (const auto& draw : model.draws) {
-        if (draw.primitive_state_index >= normal_mapped.size() || !normal_mapped[draw.primitive_state_index]) continue;
+        if (draw.material >= normal_mapped.size() || !normal_mapped[draw.material]) continue;
         const auto end = std::min<std::size_t>(std::size_t{draw.first_index} + draw.index_count, model.indices.size());
         for (std::size_t first = draw.first_index; first + 3 <= end; first += 3) {
             const auto a = model.indices[first], b = model.indices[first + 1], c = model.indices[first + 2];
@@ -515,7 +505,7 @@ formats::ShapeMaterialFile find_shape_material(const core::Vfs& vfs, const core:
         }
     }
     const auto file = shape_material_path(shape);
-    if (!vfs.exists(file)) return {};
+    if (!assets::exists(vfs, file)) return {};
     const auto text = vfs.read(file);
     if (!text) return {.error = file.str() + ": cannot be read"};
     auto parsed = formats::parse_shape_material(*text, file.str());
@@ -592,8 +582,8 @@ void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, Textu
     const auto shape_file = find_shape_material(vfs, asset.source_path, &held);
     if (!shape_file.ok()) messages.push_back(shape_file.error);
     messages.insert(messages.end(), shape_file.warnings.begin(), shape_file.warnings.end());
-    const auto signatures = formats::primitive_signatures(model);
-    std::vector<std::vector<std::size_t>> entries_of(model.primitive_states.size()); // entries applying to each, in order
+    const auto signatures = assets::material_signatures(model);
+    std::vector<std::vector<std::size_t>> entries_of(model.materials.size()); // entries applying to each, in order
     if (!shape_file.empty()) {
         std::vector<std::string> selection;
         const auto chosen = formats::select_primitives(signatures, shape_file, selection);
@@ -605,10 +595,20 @@ void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, Textu
         }
     }
 
+    // The model's own (a glTF's metallic-roughness): its maps named from
+    // the model's file.
+    std::vector<formats::MaterialPatch> own(model.material_patches.size());
+    for (std::size_t p = 0; p < own.size(); ++p) {
+        own[p] = model.material_patches[p];
+        for (auto* map : {&own[p].base_color, &own[p].orm, &own[p].ao_map, &own[p].roughness_map, &own[p].metallic_map, &own[p].normal,
+                          &own[p].emissive, &own[p].height, &own[p].snow})
+            if (*map && (*map)->from.empty()) (*map)->from = asset.source_path.str();
+    }
     const bool any = std::any_of(by_image.begin(), by_image.end(), [](const auto& layers) { return !layers.empty(); })
-        || std::any_of(entries_of.begin(), entries_of.end(), [](const auto& list) { return !list.empty(); });
+        || std::any_of(entries_of.begin(), entries_of.end(), [](const auto& list) { return !list.empty(); })
+        || std::any_of(own.begin(), own.end(), [](const auto& patch) { return !patch.empty(); });
     if (any) {
-        asset.materials.resize(model.primitive_states.size());
+        asset.materials.resize(model.materials.size());
         std::map<std::string, std::int32_t> map_index;
         const auto add_map = [&](const MaterialMapKind kind, const formats::Material& m) -> std::int32_t {
             const auto key = map_key(kind, m);
@@ -640,13 +640,13 @@ void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, Textu
             map_index[key] = index;
             return index;
         };
-        for (std::size_t p = 0; p < model.primitive_states.size(); ++p) {
+        for (std::size_t p = 0; p < model.materials.size(); ++p) {
             auto& out = asset.materials[p];
             const auto& signature = signatures[p];
-            const auto& state = model.primitive_states[p];
-            if (state.texture_count > 0 && state.texture_index < model.textures.size()) {
-                const auto image = model.textures[state.texture_index].image_index;
-                if (image < by_image.size()) out.layers = by_image[image];
+            if (p < own.size() && !own[p].empty()) out.layers.emplace_back(formats::MaterialLayer::model, own[p]);
+            if (const auto* drawn = model.materials[p].drawn_texture()) {
+                const auto image = drawn->image;
+                if (image < by_image.size()) out.layers.insert(out.layers.end(), by_image[image].begin(), by_image[image].end());
             }
             for (const auto e : entries_of[p])
                 out.layers.emplace_back(held ? formats::MaterialLayer::inspector : formats::MaterialLayer::shape, shape_file.primitives[e].patch);
@@ -665,14 +665,14 @@ void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, Textu
         }
 
         // Tangents for the primitives with a normal map.
-        std::vector<bool> normal_mapped(model.primitive_states.size(), false);
+        std::vector<bool> normal_mapped(model.materials.size(), false);
         for (std::size_t p = 0; p < asset.materials.size(); ++p) normal_mapped[p] = asset.materials[p].normal >= 0;
         if (std::find(normal_mapped.begin(), normal_mapped.end(), true) != normal_mapped.end()) {
             auto made = make_material_tangents(model, normal_mapped);
             if (made.failed) {
                 messages.push_back(ui::trf("%s: the tangents could not be made; its normal maps are left off", asset.source_path.str().c_str()));
             } else {
-                asset.tangents = std::move(made.tangents);
+                model.tangents = std::move(made.tangents);
             }
             if (made.degenerate > 0) {
                 messages.push_back(ui::trf("%s: %zu triangles with a normal map but no texture area: the map is left off on them",

@@ -15,7 +15,7 @@
 
 #include <openrts/core/zip_archive.hpp>
 
-#include "directory_watcher.hpp"
+#include <openrts/core/directory_watcher.hpp>
 
 namespace openrts::core {
 namespace fs = std::filesystem;

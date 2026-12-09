@@ -115,6 +115,37 @@ else()
     target_compile_options(openrts_mikktspace PRIVATE -w)
 endif()
 
+# cgltf (MIT): the glTF 2.0 importer's reader (docs/editor.md 3.1,
+# assets/gltf_import.hpp). Header only.
+FetchContent_Declare(cgltf
+    GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
+    GIT_TAG v1.15
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR openrts-sources-only)
+FetchContent_MakeAvailable(cgltf)
+add_library(openrts_cgltf INTERFACE)
+target_include_directories(openrts_cgltf SYSTEM INTERFACE "${cgltf_SOURCE_DIR}")
+
+# stb_image (public domain / MIT): JPEG images (glTF's textures and any
+# .jpg texture); PNG, BMP and TGA keep openRTS's own readers. Header only.
+FetchContent_Declare(stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799
+    SOURCE_SUBDIR openrts-sources-only)
+FetchContent_MakeAvailable(stb)
+add_library(openrts_stb INTERFACE)
+target_include_directories(openrts_stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
+
+# xxHash (BSD 2-clause): the keys of built and cached assets (xxh3-128) and
+# the .orc containers' section checksums (xxh64), core/hash.hpp. Header only.
+FetchContent_Declare(xxhash
+    GIT_REPOSITORY https://github.com/Cyan4973/xxHash.git
+    GIT_TAG v0.8.3
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR openrts-sources-only)
+FetchContent_MakeAvailable(xxhash)
+set(OPENRTS_XXHASH_INCLUDE_DIR "${xxhash_SOURCE_DIR}")
+
 # Luau (MIT): the scripting language of openRTS's own modules (a brake
 # distributor now; train plugins later, docs/scripting.md). Its VM and
 # compiler only.
@@ -258,6 +289,7 @@ target_link_libraries(openrts_text PUBLIC openrts_core)
 add_subdirectory(script)
 add_subdirectory(formats)
 add_subdirectory(assets)
+add_subdirectory(project)
 add_subdirectory(renderer)
 add_subdirectory(platform)
 add_subdirectory(simulation)

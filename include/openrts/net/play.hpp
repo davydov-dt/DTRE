@@ -353,6 +353,18 @@ struct SoundState {
 [[nodiscard]] Bytes encode_section_source(const SectionSource& source);
 [[nodiscard]] std::optional<PieceSupply> decode_piece_supply(ByteView body);
 
+// 0x464B track_object_value (RTS: both ways; from a dispatcher, to
+// everyone): a track retarder's point set (docs/reverse/track.md, "Track
+// retarders"): the .objectindex ref's ID, the point's index, its setting in
+// percent. The snapshot carries the points set (Snapshot::other).
+struct TrackObjectValue {
+    std::uint32_t object{};
+    std::uint32_t index{};
+    float value{};
+};
+[[nodiscard]] std::optional<TrackObjectValue> decode_track_object_value(ByteView body);
+[[nodiscard]] Bytes encode_track_object_value(const TrackObjectValue& value);
+
 // 0x4649 substation_load (14 bytes), to the dispatchers: what a train drew
 // from a substation phase over a window of about 2 s (rts1.exe 0x5B6030).
 struct SubstationLoadReport {
@@ -789,8 +801,15 @@ struct OpenrtsDiscord {
     std::uint16_t places = 0;
     bool operator==(const OpenrtsDiscord&) const = default;
 };
+// Since 0.66.0, after the Discord part (its u8 0 when there is none): u8 1
+// and the build hash of the server's route (docs/editor.md, 2.4: a route
+// built from an openRTS project; 4 x u32, low word first) when it has one.
+// A player with the same route built differently is told so.
+using RouteHash = std::array<std::uint64_t, 2>;
 [[nodiscard]] Bytes encode_openrts_hello(std::uint16_t features = openrts_features, bool storm = false,
-                                         std::optional<OpenrtsDiscord> discord = std::nullopt);
+                                         std::optional<OpenrtsDiscord> discord = std::nullopt,
+                                         std::optional<RouteHash> route_hash = std::nullopt);
+[[nodiscard]] std::optional<RouteHash> openrts_hello_route_hash(ByteView body);
 [[nodiscard]] std::optional<OpenrtsDiscord> openrts_hello_discord(ByteView body);
 [[nodiscard]] std::optional<std::uint16_t> decode_openrts_hello(ByteView body);
 // The answer says the game is a thunderstorm (no byte for it: no).

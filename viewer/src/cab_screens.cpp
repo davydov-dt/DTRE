@@ -541,4 +541,94 @@ std::optional<ScreenFocus> cab_screen_focus(const ScreenPlane& plane, const glm:
     return focus;
 }
 
+std::optional<CabScreens::Picked> CabScreens::pick(const dllhost::CarOutput* state, const glm::vec3& origin,
+                                                   const glm::vec3& direction, const float reach) const {
+    std::optional<Picked> best;
+    for (const auto& screen : screens_) {
+        const auto& display = cab_->displays[screen.display];
+        // RTS skips a display without a Radius (0x417114, display +28).
+        if (display.radius <= 0.0f) continue;
+        const glm::vec3 across = screen.top_right - screen.top_left;
+        const glm::vec3 down = screen.bottom_right - screen.top_right;
+        const glm::vec3 normal = glm::cross(across, down);
+        const float facing = glm::dot(normal, direction);
+        if (std::abs(facing) < 1e-9f) continue;
+        const float t = glm::dot(normal, screen.top_left - origin) / facing;
+        if (t < 0.0f || t > reach || (best && t >= best->distance)) continue;
+        const glm::vec3 offset = origin + direction * t - screen.top_left;
+        const float across2 = glm::dot(across, across), down2 = glm::dot(down, down);
+        if (across2 <= 0.0f || down2 <= 0.0f) continue;
+        const float u = glm::dot(offset, across) / across2, v = glm::dot(offset, down) / down2;
+        std::uint32_t source_id = display.id;
+        if (display.screen.reference_screen >= 0) source_id = static_cast<std::uint32_t>(display.screen.reference_screen);
+        const dllhost::ScreenOutput* live_screen = nullptr;
+        if (state) {
+            for (const auto& s : state->screens)
+                if (s.display == source_id) live_screen = &s;
+        }
+        const auto& defs = screen.source->objects;
+        const auto n = defs.size();
+        // States and areas as build() takes them, on copies (the frames).
+        std::vector<Live> live(n);
+        std::vector<std::array<float, 4>> areas(n), activations(n);
+        std::vector<std::uint32_t> textures(n);
+        for (std::size_t k = 0; k < n; ++k) {
+            const auto& def = defs[k];
+            auto& l = live[k];
+            if (live_screen && k < live_screen->objects.size()) {
+                const auto& o = live_screen->objects[k];
+                l.state = o.state;
+                l.value = o.value;
+            } else {
+                l.state = def.initial_state;
+            }
+            const auto& o = screen.objects[k];
+            areas[k] = o.area;
+            if (live_screen && k < live_screen->objects.size()) {
+                const auto* dll = reinterpret_cast<const std::array<float, 4>*>(live_screen->objects[k].area);
+                if (*dll != o.dll_area) areas[k] = *dll;
+            }
+            std::array<float, 4> uv = o.uv;
+            textures[k] = o.texture;
+            apply_frames(def, l, areas[k], uv, textures[k]);
+            activations[k] = def.activation;
+            const auto frames = static_cast<std::int32_t>(def.frames.size());
+            if (l.state >= 0 && l.state < frames && (def.frames[static_cast<std::size_t>(l.state)].has & 2) != 0)
+                activations[k] = def.frames[static_cast<std::size_t>(l.state)].activation;
+        }
+        // 0x52AF5C: an Activation is relative to the parent's; the area as drawn (relative to the parent's area).
+        auto chained = [&](const std::vector<std::array<float, 4>>& rects, std::size_t k) {
+            Rect r{rects[k][0], rects[k][1], rects[k][2], rects[k][3]};
+            for (int depth = 0; depth < 16; ++depth) {
+                const auto parent = defs[k].parent;
+                if (parent < 0 || static_cast<std::size_t>(parent) >= n || static_cast<std::size_t>(parent) == k) break;
+                k = static_cast<std::size_t>(parent);
+                const auto& p = rects[k];
+                const float w = p[2] - p[0], h = p[3] - p[1];
+                r = {p[0] + w * r.x0, p[1] + h * r.y0, p[0] + w * r.x1, p[1] + h * r.y1};
+            }
+            return r;
+        };
+        std::optional<std::size_t> hit;
+        for (std::size_t k = 0; k < n; ++k) {
+            const auto& def = defs[k];
+            if (def.type != ScreenObjectType::frame && def.type != ScreenObjectType::link && def.type != ScreenObjectType::label &&
+                def.type != ScreenObjectType::bar)
+                continue;
+            if (live[k].state < 0 || textures[k] >= screen.objects[k].textures.size()) continue;
+            const Rect r = (def.flags & formats::screen_has_activation) != 0 ? chained(activations, k) : chained(areas, k);
+            if (u >= (std::min)(r.x0, r.x1) && u <= (std::max)(r.x0, r.x1) && v >= (std::min)(r.y0, r.y1) &&
+                v <= (std::max)(r.y0, r.y1))
+                hit = k; // the last drawn over the point wins (RTS: the stencil's count)
+        }
+        if (hit) {
+            const auto& def = defs[*hit];
+            const bool works = (def.flags & formats::cab_disabled) == 0 && def.type != ScreenObjectType::link && (def.flags & 3u) == 0 &&
+                               !def.frames.empty();
+            best = Picked{.display = source_id, .object = *hit, .id = def.id, .distance = t, .works = works};
+        }
+    }
+    return best;
+}
+
 } // namespace openrts::viewer

@@ -1,0 +1,64 @@
+#pragma once
+
+// An openRTS project (docs/editor.md, 2.3): a folder of sources built into
+// a route.
+//
+//   <folder>/
+//     project.json5   name, route id, first tile, mounts, where to build,
+//                     what it was converted from, folders for dropped files
+//     Scenes/         route.scene.json5, tiles/<x>_<z>.scene.json5
+//     Content/        what ROUTES/<id>/ holds (SHAPES, TEXTURES, ...)
+//     Terrain/ Overlays/
+//     Library/        the build's cache: build.db (may be deleted)
+
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace openrts::project {
+
+inline constexpr const char* project_file_name = "project.json5";
+
+struct Project {
+    std::filesystem::path root; // the project's folder
+    std::string name;
+    std::string id; // the route's folder name: ROUTES/<id>
+    std::int32_t start_tile_x = 0, start_tile_z = 0;
+    std::vector<std::string> mounts; // other routes it uses (ORTSAddMountRoutePath)
+    std::filesystem::path output;    // where it is built; empty: <installation>/ROUTES_OPENRTS/<id>
+    std::string converted_from;      // "ROUTES/Kuban_RTS" for a converted route
+    // Where files dropped in go, by kind: models, textures, sounds, scripts,
+    // other (relative to the project).
+    std::map<std::string, std::string> drop_folders;
+
+    [[nodiscard]] std::filesystem::path content() const { return root / "Content"; }
+    [[nodiscard]] std::filesystem::path scenes() const { return root / "Scenes"; }
+    // Its own terrain tiles' sources (assets/terrain_tile.hpp).
+    [[nodiscard]] std::filesystem::path terrain() const { return root / "Terrain"; }
+    [[nodiscard]] std::filesystem::path library() const { return root / "Library"; }
+    // Where it is built for an installation at `installation`.
+    [[nodiscard]] std::filesystem::path output_for(const std::filesystem::path& installation) const;
+};
+
+// A route id: letters, digits, '_', '-' and '.', not starting with a dot.
+[[nodiscard]] bool valid_route_id(std::string_view id);
+
+// The folder's project.json5; nullopt with `error` (with its line) when it
+// is missing or wrong.
+[[nodiscard]] std::optional<Project> load_project(const std::filesystem::path& folder, std::string& error);
+// project.json5's text for `project`.
+[[nodiscard]] std::string project_text(const Project& project);
+// Writes project.json5 (atomically); false with `error`.
+bool save_project(const Project& project, std::string& error);
+// A new project in `folder` (made when missing, it must hold no
+// project.json5): its folders and project.json5.
+[[nodiscard]] std::optional<Project> create_project(const std::filesystem::path& folder, const std::string& name, const std::string& id,
+                                                    std::string& error);
+
+// The default folder for projects: <Documents>/openRTS/Projects.
+[[nodiscard]] std::filesystem::path default_projects_folder();
+
+} // namespace openrts::project

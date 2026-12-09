@@ -280,8 +280,8 @@ void ModelLibrary::update(const std::size_t uploads) {
             auto key = asset.source_path.key();
             if (impl.models.contains(key) || impl.making_keys.contains(key)) continue;
             // Loaded under another night / season: shown now, reloaded for this one.
-            if (asset.alternative_texture != 0
-                && texture_variant_key(asset.alternative_texture, impl.variant) != asset.texture_key) {
+            if (asset.model.description.alternative_texture != 0
+                && texture_variant_key(asset.model.description.alternative_texture, impl.variant) != asset.texture_key) {
                 impl.variant_reloads.push_back(asset.source_path);
             }
             Making each{.key = key, .source = asset.source_path, .dependencies = asset.dependency_keys()};
@@ -307,8 +307,8 @@ void ModelLibrary::update(const std::size_t uploads) {
         const auto key = asset.source_path.key();
         if (impl.models.contains(key)) continue;
         // Loaded under another night / season: shown now, reloaded for this one.
-        if (asset.alternative_texture != 0
-            && texture_variant_key(asset.alternative_texture, impl.variant) != asset.texture_key) {
+        if (asset.model.description.alternative_texture != 0
+            && texture_variant_key(asset.model.description.alternative_texture, impl.variant) != asset.texture_key) {
             impl.variant_reloads.push_back(asset.source_path);
         }
         if (auto model = impl.renderer.create_model(std::move(asset))) {

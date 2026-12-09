@@ -52,6 +52,37 @@ struct LoadResult {
 [[nodiscard]] std::string save_scene(const Scene& scene, const SaveOptions& options = {});
 [[nodiscard]] LoadResult load_scene(std::string_view text, const Registry& registry);
 
+// One object as the file holds it (its id, name, parent, active, its
+// components; not its children) and its place among its parent's children
+// (`index`): the editor's undo keeps these.
+[[nodiscard]] core::json5::Value object_to_json5(const Object& object);
+// Makes the object `state` describes, or makes the one there so: its name,
+// active, parent and place (its parent missing: a root), its components
+// (those `state` has not taken off, known ones set, unknown ones kept as
+// given). Null when `state` is no object (no id).
+Object* object_from_json5(Scene& scene, const core::json5::Value& state, const Registry& registry,
+                          std::vector<std::string>* warnings = nullptr);
+
+// Objects with their subtrees (a chosen object under another chosen one
+// goes with it, once) as a list for the clipboard: { format:
+// "openrts.objects", version: 1, objects: [...] }.
+[[nodiscard]] core::json5::Value objects_to_json5(std::span<const Object* const> roots);
+[[nodiscard]] std::string save_objects(std::span<const Object* const> roots, const SaveOptions& options = {});
+// Puts such a list into `scene` under `parent` (null: roots) from `index`
+// on (past the end: last), each with a new id (the parents among them
+// following); returns the objects made, the list's roots first.
+struct PasteResult {
+    std::vector<Object*> roots;
+    std::vector<Object*> all;
+    std::string error;
+    std::vector<std::string> warnings;
+    [[nodiscard]] bool ok() const noexcept { return error.empty(); }
+};
+[[nodiscard]] PasteResult paste_objects(Scene& scene, const core::json5::Value& list, const Registry& registry, Object* parent,
+                                        std::size_t index = static_cast<std::size_t>(-1));
+[[nodiscard]] PasteResult paste_objects(Scene& scene, std::string_view text, const Registry& registry, Object* parent,
+                                        std::size_t index = static_cast<std::size_t>(-1));
+
 // The built form (reflect/binary.hpp): JSON5 → built → JSON5 gives the same text.
 [[nodiscard]] std::vector<std::uint8_t> build_scene(const Scene& scene);
 [[nodiscard]] LoadResult load_built_scene(std::span<const std::uint8_t> bytes, const Registry& registry);

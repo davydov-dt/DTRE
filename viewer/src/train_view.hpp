@@ -40,6 +40,7 @@
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/train_path.hpp>
 #include <openrts/renderer/lightning.hpp>
+#include <openrts/renderer/snow_wind.hpp>
 #include <openrts/renderer/frustum.hpp>
 #include <openrts/renderer/model_assets.hpp>
 #include <openrts/renderer/model_library.hpp>
@@ -49,6 +50,7 @@
 #include <openrts/renderer/route_streamer.hpp>
 #include <openrts/renderer/light_shafts.hpp>
 #include <openrts/renderer/scene_effects.hpp>
+#include <openrts/assets/height_field.hpp>
 #include <openrts/formats/terrain.hpp>
 #include <openrts/simulation/auto_driver.hpp>
 #include <openrts/simulation/dispatcher.hpp>
@@ -284,6 +286,10 @@ public:
     // (openRTS): `cover` the snow lying (0..1), `level` 1 little, 2 normal;
     // cars beyond `reach` metres from `eye` none (the frame rate).
     void collect_snow_dust(std::vector<ExhaustSource>& out, float cover, int level, const glm::vec3& eye) const;
+    // The same with the air round the eye (renderer::snow_wind_volume): each
+    // bogie of a running car, and the leading car's front ploughing the snow
+    // aside, as the GPU's grains take them; the nearest to `eye` first.
+    void snow_dust_emitters(std::vector<renderer::SnowDustEmitter>& out, float cover, int level, const glm::vec3& eye) const;
     // A traveller at the end of the train that leads (by the motion, else
     // the reverser), facing away from the train.
     [[nodiscard]] std::optional<simulation::TrackTraveller> ahead() const;
@@ -772,8 +778,14 @@ public:
         std::vector<CarDerail> cars;
     };
     [[nodiscard]] DerailLook derail_of(std::uint64_t id) const;
-    // A line for the player (the message strip).
-    void say(std::string text) { message_ = std::move(text); }
+    // A line for the player: on the screen a while (show_note) and in the
+    // Train panel's message strip. Until 2026-12-08 the panel's only, unseen
+    // in play (testers: Num3 on a pickup said nothing, «Пункт погрузки
+    // готов» stayed in the hidden panel).
+    void say(std::string text) {
+        show_note(text);
+        message_ = std::move(text);
+    }
     // The tape (simulation/tape.hpp, RTS 0x414B40): Ctrl+Num5 starts it on
     // the locomotive he drives and stops it; Num5 says which one it rolls
     // on. Its files go to RTS_TAPES in user_data_directory().
@@ -1014,6 +1026,8 @@ public:
     // prints its branch and the prompt shown.
     void stand_at_hand_switch();
     void report_hand_switch() const;
+    // --capture-screen-click: as a mouse click on that screen object of the driven cab.
+    void click_screen(std::uint32_t display, std::size_t object);
     // A test (--capture-passage): the engineer on foot in car `car`'s cab or
     // salon, at its passage door towards the next car, the door opened.
     void stand_at_passage(std::size_t car);
@@ -1457,7 +1471,8 @@ private:
     std::shared_ptr<const core::Vfs> vfs_;
     core::VirtualPath route_;
     formats::RoutePosition origin_;
-    mutable std::unordered_map<std::int64_t, std::unique_ptr<formats::TerrainTile>> terrain_;
+    // The ground under a point (ground_height), made on its first use.
+    mutable std::unique_ptr<assets::HeightField> ground_;
     const std::vector<renderer::StreamedInstance>* obstacles_ = nullptr;
     simulation::TrackNetwork* network_ = nullptr;
     std::string consist_;
@@ -1724,7 +1739,7 @@ private:
     // A car shape's surfaces and matrices (its doors under the mouse), read aside.
     struct CarMeshData {
         CabCollision mesh;
-        formats::ShapeModel rig; // matrices, hierarchy, animations (no vertices)
+        assets::Model rig; // matrices, hierarchy, animations (no vertices)
     };
     struct CarMesh {
         std::future<std::shared_ptr<const CarMeshData>> loading;

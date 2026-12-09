@@ -420,6 +420,7 @@ struct CarState {
     float grade{};       // Wagon::Slope
     float resistance{};  // Wagon::Resistance
     float brake_force{}; // Wagon::BrakeForce
+    float retarder_force{}; // of it the track retarders' (retarders.hpp)
     float coupler_force{}; // to the car behind, first sub-step
     float pitch{};       // rad, positive uphill towards the train front
     float radius{};      // curve radius under the car, 0 straight

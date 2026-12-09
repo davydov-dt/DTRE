@@ -88,6 +88,10 @@ constexpr const char* help_text =
     "  substation <id> on|off|voltage <V|file>  switch a substation, or set its voltage\n"
     "  section <id> source <n|own|off>  feed an electrosection from its source n (power lists them), as the route has it, or none:\n"
     "                                 at a station of two kinds of current the section's kind\n"
+    "  retarders [text]               the hump's track retarders: each one's points, setting (%) and force (kN); text: those\n"
+    "                                 whose name has it\n"
+    "  retarder <id> <point|all> <percent>  set a track retarder's point (or all its points): 0 % its least force,\n"
+    "                                 100 % its greatest (the dispatchers' consoles see it)\n"
     "  pause | resume                 stop or start the game\n"
     "  time [HH:MM[:SS]]              show or set the time of day\n"
     "  speed [1|60|600|3600]          show or set how fast the clock runs (openRTS players follow)\n"
@@ -181,6 +185,10 @@ constexpr const char* help_text_ru =
     "  substation <id> on|off|voltage <V|file>  включить или отключить подстанцию или задать её напряжение\n"
     "  section <id> source <n|own|off>  питать электросекцию от её источника n (их показывает power), как на маршруте,\n"
     "                                 или ни от какого: на станции стыкования — род тока секции\n"
+    "  retarders [text]               вагонные замедлители горки: точки каждого, ступень (%) и сила (кН); text: те,\n"
+    "                                 в названии которых он есть\n"
+    "  retarder <id> <point|all> <percent>  задать ступень точки замедлителя (или всех его точек): 0 % — наименьшая\n"
+    "                                 сила, 100 % — наибольшая (консоли ДСП видят это)\n"
     "  pause | resume                 остановить или продолжить игру\n"
     "  time [HH:MM[:SS]]              показать или задать время суток\n"
     "  speed [1|60|600|3600]          показать или задать скорость часов (игроки openRTS идут по ним)\n"
@@ -1291,6 +1299,44 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
                     source >= 0    ? trf("electrosection %u: source %d", section, source)
                     : source == -1 ? trf("electrosection %u: its own source", section)
                                    : trf("electrosection %u: off", section));
+    }
+    if (command == "retarders") {
+        const auto* retarders = route.network().retarders();
+        if (!retarders) return tr("the route has no track retarders (.objectindex)");
+        const auto filter = lower(std::string(arg(1)));
+        for (const auto& r : retarders->retarders()) {
+            if (!filter.empty() && lower(r.name).find(filter) == std::string::npos) continue;
+            out << trf("  %u %s: %.0f..%.0f kN", r.id, r.name.c_str(), static_cast<double>(r.min_force) / 1000.0,
+                       static_cast<double>(r.max_force) / 1000.0);
+            for (std::size_t k = 0; k < r.count; ++k) {
+                const auto& p = retarders->points()[r.first + k];
+                out << (p.placed ? trf("; point %zu: %.0f %% (%.1f kN)", k, static_cast<double>(p.setting), static_cast<double>(p.force) / 1000.0)
+                                 : trf("; point %zu: not on the track", k));
+            }
+            out << '\n';
+        }
+        return out.str();
+    }
+    if (command == "retarder") {
+        const auto id = number_of(arg(1));
+        const auto which = lower(std::string(arg(2)));
+        const std::string percent(arg(3));
+        constexpr const char* usage = "usage: retarder <id> <point|all> <percent>";
+        if (!id || which.empty() || percent.empty()) return usage;
+        int point = -1;
+        if (which != "all") {
+            const auto n = number_of(which);
+            if (!n) return usage;
+            point = static_cast<int>(*n);
+        }
+        char* end = nullptr;
+        const float value = std::strtof(percent.c_str(), &end);
+        if (end == percent.c_str()) return usage;
+        const double shown = std::clamp(static_cast<double>(value), 0.0, 100.0);
+        const auto retarder = static_cast<unsigned>(*id);
+        return done(server.set_retarder(*id, point, value, error),
+                    point < 0 ? trf("track retarder %u: every point %.0f %%", retarder, shown)
+                              : trf("track retarder %u, point %d: %.0f %%", retarder, point, shown));
     }
     if (command == "pause" || command == "resume") {
         server.set_paused(command == "pause");
