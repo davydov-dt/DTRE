@@ -60,6 +60,11 @@ struct AirCar {
     float ep_chamber{};
     bool ep_side = false;
     float pipe_low{}; // 483: the pipe's lowest while braking
+    // A driver's valve in I (direct_rise_mpa): s it has been held there
+    // (< 0: not in I) and the pipe at the engine as it went there. Not
+    // saved: a second or two's.
+    float direct_held = -1.0f;
+    float direct_base{};
     // The 418's channels: an application's one additional discharge, and the
     // ТЦ channel that keeps its target with the cylinder let off outside.
     bool discharge_418 = false;
@@ -96,6 +101,9 @@ struct AirInputs {
 // `bore_mm` to the atmosphere, as an open end cock lets it out (Cd 0.7):
 // m³·atm/s, the air as the volume it takes at 1 atm.
 [[nodiscard]] float orifice_flow(float pressure, float bore_mm);
+// Through an orifice of `bore_mm` from `upstream` to `downstream` (gauge,
+// atm), as orifice_flow; none the other way.
+[[nodiscard]] float orifice_between(float upstream, float downstream, float bore_mm);
 
 class RealisticAir {
 public:

@@ -207,6 +207,7 @@ struct Endpoint::Impl {
     std::string token;
     std::vector<Tool> tools;
     std::vector<Resource> resources;
+    std::vector<ResourceTemplate> templates;
     mutable std::mutex mutex;
     std::string client;
     std::atomic<std::uint64_t> requests{0};
@@ -223,6 +224,10 @@ void Endpoint::add_tool(Tool tool) {
 
 void Endpoint::add_resource(Resource resource) {
     impl_->resources.push_back(std::move(resource));
+}
+
+void Endpoint::add_resource_template(ResourceTemplate resource) {
+    impl_->templates.push_back(std::move(resource));
 }
 
 std::string Endpoint::client() const {
@@ -425,10 +430,45 @@ HttpResponse Endpoint::handle(const HttpRequest& request) {
         }
         return answer(std::move(result));
     }
+    if (method == "resources/templates/list") {
+        std::vector<json5::Value> list;
+        for (const auto& t : impl.templates) {
+            list.push_back(object_value({{"uriTemplate", string_value(t.uri_template)},
+                                         {"name", string_value(t.name)},
+                                         {"description", string_value(t.description)},
+                                         {"mimeType", string_value(t.mime_type)}}));
+        }
+        return answer(object_value({{"resourceTemplates", array_value(std::move(list))}}));
+    }
     if (method == "resources/read") {
         const auto uri = string_of(member(params, "uri"));
         const auto found = std::find_if(impl.resources.begin(), impl.resources.end(), [&](const Resource& r) { return r.uri == uri; });
-        if (found == impl.resources.end()) return failed(invalid_params, "Resource not found: " + uri);
+        if (found == impl.resources.end()) {
+            // A template's: the first whose fixed start the URI has.
+            const auto t = std::find_if(impl.templates.begin(), impl.templates.end(), [&](const ResourceTemplate& r) {
+                const auto fixed = r.uri_template.substr(0, r.uri_template.find('{'));
+                return !fixed.empty() && uri.size() > fixed.size() && uri.compare(0, fixed.size(), fixed) == 0;
+            });
+            if (t == impl.templates.end()) return failed(invalid_params, "Resource not found: " + uri);
+            const ResourceTemplate& resource = *t;
+            const auto missing = std::make_shared<bool>(false); // the job may outlive a timed-out wait
+            auto got = on_main([&resource, missing, uri](Reply reply) {
+                auto text = resource.read ? resource.read(uri) : std::nullopt;
+                *missing = !text;
+                reply(text_result(text ? std::move(*text) : std::string{}));
+            });
+            if (!got || got->content.empty()) return failed(internal_error, "The editor did not answer in time");
+            if (*missing) return failed(invalid_params, "Resource not found: " + uri);
+            auto contents = object_value({{"uri", string_value(uri)},
+                                          {"mimeType", string_value(resource.mime_type)},
+                                          {"text", *got->content.front().find("text")}});
+            auto result = object_value({{"contents", array_value({std::move(contents)})}});
+            if (modern) {
+                set_member(result, "ttlMs", number_value(0));
+                set_member(result, "cacheScope", string_value("private"));
+            }
+            return answer(std::move(result));
+        }
         const Resource& resource = *found;
         auto got = on_main([&resource](Reply reply) { reply(text_result(resource.read ? resource.read() : std::string{})); });
         if (!got || got->content.empty()) return failed(internal_error, "The editor did not answer in time");

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string_view>
 #include <system_error>
 
@@ -147,6 +148,45 @@ fs::path own_packs_directory() {
     return here / "PACKS";
 }
 
+namespace {
+
+// Routes built from openRTS projects (docs/editor.md, 2.3): each folder or
+// <id>.zip of ROUTES_OPENRTS as ROUTES/<id>, never over an installed route of
+// that name. Those whose location is in `mounted` are left. Returns how many
+// were mounted.
+std::size_t mount_built_routes(Vfs& vfs, const fs::path& root, const std::set<fs::path>& mounted) {
+    std::size_t count = 0;
+    const auto built = find_child(root, "ROUTES_OPENRTS");
+    if (!built) return count;
+    std::error_code error;
+    const auto routes = find_child(root, "ROUTES");
+    std::vector<fs::path> found;
+    for (const auto& entry : fs::directory_iterator(*built, error)) found.push_back(entry.path());
+    std::sort(found.begin(), found.end());
+    for (const auto& path : found) {
+        const bool folder = fs::is_directory(path, error);
+        auto name = path.filename();
+        if (!folder) {
+            if (path.extension() != ".zip" && path.extension() != ".ZIP") continue;
+            name = path.stem();
+            // A packed route beside its folder: the folder wins.
+            if (fs::is_directory(path.parent_path() / name, error)) continue;
+        }
+        if (routes && fs::exists(*routes / name, error)) continue;
+        if (mounted.contains(path.lexically_normal())) continue;
+        const auto spelled = (fs::path("ROUTES") / name).generic_u8string();
+        const auto point = VirtualPath::parse(std::string_view(reinterpret_cast<const char*>(spelled.data()), spelled.size()));
+        if (!point) continue;
+        const VfsMountOptions options{.layer = VfsLayer::folder, .mount_point = *point};
+        if (folder) vfs.mount_directory(path, options);
+        else vfs.mount_zip(path, options);
+        ++count;
+    }
+    return count;
+}
+
+} // namespace
+
 void mount_installation(Vfs& vfs, const fs::path& root, const InstallationConfig& config) {
     // openRTS's own packs first: the installation's packs, folders and mods
     // win over them (a mod may replace the thunder).
@@ -163,33 +203,7 @@ void mount_installation(Vfs& vfs, const fs::path& root, const InstallationConfig
         const auto point = VirtualPath::parse(std::string_view(reinterpret_cast<const char*>(spelled.data()), spelled.size()));
         vfs.mount_directory(*directory, {.layer = VfsLayer::folder, .mount_point = point.value_or(VirtualPath{})});
     }
-    // Routes built from openRTS projects (docs/editor.md, 2.3): each folder
-    // or <id>.zip of ROUTES_OPENRTS as ROUTES/<id>, never over an installed
-    // route of that name.
-    if (const auto built = find_child(root, "ROUTES_OPENRTS")) {
-        std::error_code error;
-        const auto routes = find_child(root, "ROUTES");
-        std::vector<fs::path> found;
-        for (const auto& entry : fs::directory_iterator(*built, error)) found.push_back(entry.path());
-        std::sort(found.begin(), found.end());
-        for (const auto& path : found) {
-            const bool folder = fs::is_directory(path, error);
-            auto name = path.filename();
-            if (!folder) {
-                if (path.extension() != ".zip" && path.extension() != ".ZIP") continue;
-                name = path.stem();
-                // A packed route beside its folder: the folder wins.
-                if (fs::is_directory(path.parent_path() / name, error)) continue;
-            }
-            if (routes && fs::exists(*routes / name, error)) continue;
-            const auto spelled = (fs::path("ROUTES") / name).generic_u8string();
-            const auto point = VirtualPath::parse(std::string_view(reinterpret_cast<const char*>(spelled.data()), spelled.size()));
-            if (!point) continue;
-            const VfsMountOptions options{.layer = VfsLayer::folder, .mount_point = *point};
-            if (folder) vfs.mount_directory(path, options);
-            else vfs.mount_zip(path, options);
-        }
-    }
+    mount_built_routes(vfs, root, {});
     if (const auto packs = find_child(root, "PACKS")) {
         if (const auto patch = find_child(*packs, "patch")) vfs.mount_pack_directory(*patch, VfsLayer::patch_pack);
     }
@@ -209,6 +223,14 @@ void mount_installation(Vfs& vfs, const fs::path& root, const InstallationConfig
         }
     }
     vfs.build_index();
+}
+
+std::size_t mount_new_built_routes(Vfs& vfs, const fs::path& root) {
+    std::set<fs::path> mounted;
+    for (const auto& source : vfs.sources()) mounted.insert(source.location.lexically_normal());
+    const auto count = mount_built_routes(vfs, root, mounted);
+    if (count > 0) vfs.build_index();
+    return count;
 }
 
 std::optional<fs::path> registered_installation() {

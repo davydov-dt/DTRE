@@ -317,7 +317,7 @@ int brakes_survey(const core::Vfs& vfs) {
 
 int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std::vector<std::string>& args) {
     if (args.empty()) {
-        std::fprintf(stderr, "--dll <TRAINSET folder> <eng|wag>[!] ... [--script <file>] [--seconds <s>] [--start cold|on|running] [--rails dry|wet|snow|ice|leaves] [--cars [--light-defs]] [--triggers] [--body]\n");
+        std::fprintf(stderr, "--dll <TRAINSET folder> <eng|wag>[!] ... [--script <file>] [--seconds <s>] [--every <s>] [--start cold|on|running] [--rails dry|wet|snow|ice|leaves] [--cars [--light-defs]] [--triggers] [--body]\n");
         return 2;
     }
     const std::string folder = args[0];
@@ -325,6 +325,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
     std::string script_path;
     auto rails = simulation::RailCondition::rts;
     double seconds = 30.0;
+    double every = 1.0; // s between the printed rows
     bool per_car = false;
     bool show_triggers = false; // --triggers: every SMS trigger a DLL posts
     bool show_anims = false;    // --anims: every change of a FreeAnimation the DLL leaves
@@ -398,6 +399,8 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
             screens_image = args[++i];
         } else if (args[i] == "--seconds" && i + 1 < args.size()) {
             seconds = std::atof(args[++i].c_str());
+        } else if (args[i] == "--every" && i + 1 < args.size()) {
+            every = (std::max)(std::atof(args[++i].c_str()), simulation::train_step);
         } else {
             names.push_back(args[i]);
         }
@@ -1632,7 +1635,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
         // The world clock runs with the simulation (RTS_VAR_TIME).
         world.day_time = std::fmod(world.day_time + simulation::train_step, 24.0 * 3600.0);
         if (time >= next_print - 1e-9) {
-            next_print += 1.0;
+            next_print += every;
             const auto* out = consist->output(player);
             const auto& s = train.cars()[player];
             if (out) {

@@ -1,4 +1,5 @@
 #include <openrts/formats/ace_file.hpp>
+#include <openrts/core/core.hpp>
 
 #include <algorithm>
 #include <fstream>
@@ -323,7 +324,7 @@ AceFileProbe probe_ace_file(const std::string_view bytes) {
 
 AceFileProbe probe_ace_file_path(const std::filesystem::path& file) {
     std::ifstream input(file, std::ios::binary);
-    if (!input) return {.diagnostic = "Cannot open ACE file: " + file.string()};
+    if (!input) return {.diagnostic = "Cannot open ACE file: " + core::path_text(file)};
     const std::string bytes(std::istreambuf_iterator<char>(input), {});
     return probe_ace_file(std::string_view(bytes));
 }
@@ -586,7 +587,7 @@ AceDecodeResult decode_ace_rgba(const core::Vfs& vfs, const core::VirtualPath& f
 
 AceDecodeResult decode_structured_ace_rgba_path(const std::filesystem::path& file) {
     std::ifstream input(file, std::ios::binary);
-    if (!input) return {.error = "Cannot open ACE file: " + file.string()};
+    if (!input) return {.error = "Cannot open ACE file: " + core::path_text(file)};
     const std::string bytes(std::istreambuf_iterator<char>(input), {});
     return decode_structured_ace_rgba(std::string_view(bytes));
 }

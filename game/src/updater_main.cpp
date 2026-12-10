@@ -160,7 +160,7 @@ fs::path old_list() { return work_folder() / "old_files.txt"; }
 
 int run_headless(const Options& options) {
     const auto current = current_version();
-    std::cout << "openRTS: обновление. Папка: " << options.folder.string() << "\nЭта версия: " << tag_of(current) << "\n";
+    std::cout << "openRTS: обновление. Папка: " << openrts::core::path_text(options.folder) << "\nЭта версия: " << tag_of(current) << "\n";
     update::remove_old_files(old_list());
     update::Updater updater;
     updater.check(current);

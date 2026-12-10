@@ -543,9 +543,13 @@ project, Route > Build (Ctrl+B), build everything again, pack; the status
 bar's build state; the Assets window's "Project" tab (each source's state,
 Import again, Show in Explorer); the watched project folder builds what
 changed; files dropped from Explorer go to the drop folders by kind (a .s
-with its .sd, a .gltf with its files; a taken name asks). Not yet: a route
-folder made while the game runs is mounted at the next start; `.sms`,
-`.gltf` and sound settings are carried as they are.
+with its .sd, a .gltf with its files; a taken name asks). A `.gltf` or
+`.glb` is built into a model's `.orc` (3.1). A route built for the first
+time while the launcher runs is in its list when the game or the editor
+closes (`core::mount_new_built_routes`, 2026-12-09); the editor itself
+starts again on it (2.4). Not yet: `.wav`, `.ogg` and `.sms` are carried
+as they are, the sound engine reading them; the sounds' import settings
+(loops, 3D) wait for a sound component of openRTS's own to take them.
 
 ### 2.4 `RouteContent`: the game and the server on built routes
 
@@ -613,11 +617,10 @@ built route with " (openRTS)". The server reads the manifest of its route
 and sends its build hash in the answer to `openrts_hello` (docs/net.md);
 a player whose route is another build, or not a built one, is told so in
 the chat. The editor's MCP: `build_route`, and `editor_state` tells the
-project and its last build. Not yet: the bridge from scenes (2.5 makes
-them; a built route carries its `.w`, `.trk` and TDB as they are), the
-signals' and the server's whole-route walks read the tiles themselves,
-a route built for the first time while the game runs is mounted at the
-next start.
+project and its last build. The bridge from scenes, and the signals' and
+the server's whole-route walks through `RouteContent`, came with 2.5; a
+route built while the game runs: 2.3. The TDB is carried as it is until
+stage 4.
 
 ### 2.5 The converter: RTS → an openRTS project
 
@@ -789,6 +792,8 @@ A model's lamp becomes a child object of it: its own `Transform` and a
 is moved without the object, the object carries its lamps. The converter
 (2.5) makes such children of the shapes' lamps (`.sd`, `.openrts`), the
 build writes them back as the shape's lamps where the model is MSTS's.
+Built 2026-12-09 as shared lamps, a prefab's (the user's choice): see
+`ModelLamp` under "Built".
 
 **Tests:**
 - undo and redo through `Fields`;
@@ -860,8 +865,22 @@ build writes them back as the shape's lamps where the model is MSTS's.
   colour × intensity, reach, half angle; always lit. An object with a
   `Light` (alone, or a child of a model, a lamp post's) is built into its
   placement's lamps (`WorldObjectPlacement::lights`) and lit as a shape's
-  lamps are. Not yet: the converter making children of the shapes' lamps
-  (`.sd`, `.openrts`); those stay the F12 lamp editor's.
+  lamps are.
+- **A model's lamps as children** (`scene::ModelLamp`, 2026-12-09): each
+  placed MSTS model's lamps (its `.openrts`'s, else its `.sd`'s, as the
+  game has them) are child objects of it: the lamp's place and aim as a
+  `Transform` (at its Position, +Z towards its PointsTo, `aim` the
+  distance), its other fields (colour, flags, cone radius, reach,
+  attenuation in the file's order, ...) in `ModelLamp`. Shared as a
+  prefab's (the user's choice): one changed, moved, deleted or duplicated
+  changes the model's lamps at every placement of it, and the game shows
+  them at once; one step of the undo. The editor makes them when it
+  reads a scene, never writing them into it, so converted projects have
+  them without converting again. Ctrl+S writes the changed models' lamps
+  into their `Content/<path>.s.openrts` (what else it holds kept), the
+  build taking them to the route. A lamp of a model outside the project
+  (GLOBAL, another route) is shown, not edited: the window "Model: lamps
+  and materials" edits those. A lamp cannot be copied, grouped or given another parent.
 - **Thumbnails** (`assets/thumbnail.*`, on the processor): a model's
   nearest level seen from the front right and above, twice supersampled,
   its textures on, lit; an image fitted. Made one at a time on a worker
@@ -886,6 +905,20 @@ build writes them back as the shape's lamps where the model is MSTS's.
     The status bar only says "objects: not edited here".
   - After "Convert an RTS route" and its build a window says the project
     is made and offers the same restart.
+  - **A new project's route** (testers 2026-12-09, v0.66.0: "Open the
+    project's route" closed the editor and nothing came back). There
+    were two faults:
+    - The game's menu starts the editor as `--window --route <name> ...
+      --editor`, and only `--editor ...` started it again. Now both do.
+    - A new project had no `.trk`, so its built route did not open ("No
+      .trk file"). Now "New project" writes `Scenes/route.scene.json5`
+      with a `Route` made of the project's id, name and first tile, its
+      centre the start (`project::write_route_scene`). The build makes
+      `<id>.trk` of the same when no source gives one (a project made
+      before this, or its route scene deleted), and drops it once a source
+      does.
+
+    The empty route opens, and its objects can be edited.
   - The Log sorts its lines into kinds by their first words: other
     messages, content loading, graphics, project and building, network,
     performance (`perf`). Each has a tick with its count; performance is
@@ -1352,7 +1385,11 @@ by stage 3 (when the tools edit):
   Select click at a point of the Edit picture, or nothing chosen),
   `set_tool`;
 - stage 2: finding assets, "where used", importing and importing again,
-  building the route, converting;
+  building the route, converting. Built (2026-12-09): `assets_find` (the
+  project's sources with their build state, or the game's files under a
+  folder), `asset_used_by` (a model: the objects placing it; a texture:
+  the placed `.s` naming it, read in the background), `asset_reimport`,
+  `build_route`, `route_convert`, `asset_picture`;
 - stage 3:
   - objects: the tree (by pages), reading an object, creating one from an
     asset at a point, fields, components, deleting, duplicating, the
@@ -1364,7 +1401,13 @@ by stage 3 (when the tools edit):
   track;
 - stage 5: an object onto the track, a signal's type, making pickets.
 
-**Resources:** the editor's documents, a tile's scene, the log.
+**Resources:** the editor's documents, a tile's scene, the log. Built
+(2026-12-09): `openrts://editor/state`, `openrts://editor/log`,
+`openrts://editor/docs/{editor,scene,assets}` (a release's
+`sdk/editor/*_en.md`, a build's `docs/`), and the template
+`openrts://editor/scene/{tile_x}/{tile_z}` (`resources/templates/list`;
+`…/scene/route` the route's scene): a live scene as its file has it, the
+unsaved edits in it.
 
 **Texts:** interface and log strings through `tr()`/`trf()`, in Russian
 first. The tools' descriptions for the model are in English.

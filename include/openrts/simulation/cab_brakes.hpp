@@ -189,6 +189,11 @@ struct CabBrakeAir {
     // CarState::sensor418); it lights this cab's lamp ТМ too, but for the
     // ЭПТ switched on.
     bool other_sections_418 = false;
+    // The engine has the ЭПТ (its brake systems' EP, which the train's ЭПТ
+    // needs as well): without, an ЭПТ reported switched on is none and keeps
+    // no 418 out. A locomotive DLL may report it on for an engine without
+    // it (testers 2026-12-09: a freight ВЛ10у's lamp ТМ never lit).
+    bool ep_fitted = true;
 };
 
 // What the devices keep between steps.
@@ -213,6 +218,7 @@ struct CabBrakeOutput {
     bool braking = false;   // the 395 in a braking position (V, VЭ), for the train's DLL
     bool feed = true;       // the relay may feed the pipe (not in III)
     bool direct = false;    // I: the main reservoir straight into the pipe (ValveOutput::direct)
+    float running = -1.0f;  // I: the УР II's relay would follow now (ValveOutput::running)
     // The ЭПТ: its level (>= 0 while on) and its command to the cars' ЭВР;
     // BrakeSystemsEngaged.
     float ep_value = -1.0f;

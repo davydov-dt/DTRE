@@ -1,5 +1,6 @@
 #include <map>
 #include <openrts/assets/route_content.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/server/server_route.hpp>
 
 #include <algorithm>
@@ -120,7 +121,7 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
     }
     const auto path = core::VirtualPath::parse("ROUTES/" + folder);
     if (!path || !r.vfs_.is_directory(*path)) {
-        error = trf("no route %s under %s/ROUTES", route.c_str(), root.string().c_str());
+        error = trf("no route %s under %s/ROUTES", route.c_str(), core::path_text(root).c_str());
         return nullptr;
     }
     r.route_ = *path;
@@ -182,7 +183,7 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
             std::ifstream input(saved, std::ios::binary);
             const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
             r.route_database_ = formats::parse_route_database(bytes);
-            r.notes_.push_back(trf("the route database saved by the server: %s", saved.string().c_str()));
+            r.notes_.push_back(trf("the route database saved by the server: %s", core::path_text(saved).c_str()));
         } else {
             r.route_database_ = formats::load_route_database(r.vfs_, r.route_);
         }
@@ -278,6 +279,10 @@ std::filesystem::path ServerRoute::placements_folder() const {
     return data_ / "server" / std::filesystem::path(net::from_utf8(folder_)) / "placements";
 }
 
+std::filesystem::path ServerRoute::industry_folder() const {
+    return data_ / "server" / std::filesystem::path(net::from_utf8(folder_)) / "industry";
+}
+
 bool ServerRoute::save_signal_defaults(std::string& result) {
     if (!signals_ || !signals_->dispatched()) {
         result = tr("the route's signals did not load");
@@ -349,11 +354,11 @@ bool ServerRoute::save_signal_defaults(std::string& result) {
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     if (!output) {
-        result = trf("could not write %s", path.string().c_str());
+        result = trf("could not write %s", core::path_text(path).c_str());
         return false;
     }
     result = trf("%zu signal units and %zu types shown as normal saved to %s", out.signal_units.size(), out.shown_as_normal.size(),
-                 path.string().c_str());
+                 core::path_text(path).c_str());
     return true;
 }
 

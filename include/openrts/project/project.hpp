@@ -11,6 +11,8 @@
 //     Terrain/ Overlays/
 //     Library/        the build's cache: build.db (may be deleted)
 
+#include <openrts/formats/route_world.hpp>
+
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -57,6 +59,16 @@ bool save_project(const Project& project, std::string& error);
 // project.json5): its folders and project.json5.
 [[nodiscard]] std::optional<Project> create_project(const std::filesystem::path& folder, const std::string& name, const std::string& id,
                                                     std::string& error);
+
+// The route a project describes by itself: RouteID its id, Name its name,
+// RouteStart at its first tile's centre. A new project's route scene, and
+// the build's .trk for a project with none.
+[[nodiscard]] formats::RouteDefinition project_route_definition(const Project& project);
+// Scenes/route.scene.json5 with a Route of project_route_definition (its
+// .trk <id>.trk): what the editor's "New project" makes, so that the
+// route built from it opens and its description is edited as the
+// converted routes' is. False with `error`; one already there is kept.
+bool write_route_scene(const Project& project, std::string& error);
 
 // The default folder for projects: <Documents>/openRTS/Projects.
 [[nodiscard]] std::filesystem::path default_projects_folder();

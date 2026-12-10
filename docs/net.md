@@ -787,7 +787,11 @@ A train's **head** and its **way** are two things.
   dispatcher), u16 cab car, u8 the way set (0 none, 1 head first, 2
   backing) and u8 motion (0 stands, 1 head first, 2 backing, 3 moving with
   its head unknown). Consoles before it leave it. The commands are the
-  console's `head` and `way` (docs/server.md).
+  console's `head` and `way` (docs/server.md). Since 2026-12-09 a section
+  follows for the TRAFFIC trains: u32 count, then per train u32 train, u8
+  flags (1 going, 2 couples, 4 driven by the server, 8 its own speeds),
+  f32 top speed (m/s), f32 acceleration and f32 deceleration (m/s²).
+  Readers before it stop after the heads.
 - **`openrts_console_waiting` (`0x45E6`)**, server → consoles with each
   `console_state`: the routes by signals waiting for their junctions. It is
   u32 count, then per route u32 train, text_u32 why (the server's words),

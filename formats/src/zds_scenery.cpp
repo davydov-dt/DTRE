@@ -1,4 +1,5 @@
 #include <openrts/formats/zds_scenery.hpp>
+#include <openrts/core/core.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -150,7 +151,7 @@ ZdsModel parse_zds_model(const std::string_view text) {
 ZdsModel load_zds_model(const std::filesystem::path& file) {
     bool ok = false;
     const auto bytes = read_file(file, ok);
-    if (!ok) return {.error = "cannot read " + file.string()};
+    if (!ok) return {.error = "cannot read " + core::path_text(file)};
     return parse_zds_model(bytes);
 }
 

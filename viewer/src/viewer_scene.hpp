@@ -475,6 +475,13 @@ public:
         return std::nullopt;
     }
     [[nodiscard]] virtual std::optional<std::pair<glm::vec3, glm::vec3>> editor_model_box(const EditorObjectId&) const { return std::nullopt; }
+    // A model's lamps as the game has them (the editor's model lamps,
+    // docs/editor.md 3.1): its file as found (VFS) and its lamps; and the
+    // lamps the editor gave a model, shown at once.
+    [[nodiscard]] virtual std::optional<std::pair<std::string, std::vector<formats::ShapeLight>>> editor_model_lamps(const std::string&) const {
+        return std::nullopt;
+    }
+    virtual void editor_set_model_lamps(const std::string&, const std::vector<formats::ShapeLight>&) {}
     // The start's loading, as the last update left it.
     [[nodiscard]] virtual SceneLoading loading() const { return {}; }
     // For the Discord profile, asked about once a second; none: nothing shown.

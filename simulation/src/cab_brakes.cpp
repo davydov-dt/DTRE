@@ -145,6 +145,17 @@ float needle(const float at, const float target, const float near, const float f
     return at + std::clamp(d, -rate * dt, rate * dt);
 }
 
+// II: the space over the equalising piston the reducer fills ahead of the
+// УР while the УР is short of `top` (the 394's peak), not yet held to the
+// main reservoir.
+float reducer_space(const CabBrakeNumbers& n, const float ur, const float top, const float mr) {
+    // The УР by the reducer's opening alone (running_supply: not by the
+    // main reservoir).
+    const float supply = n.running_supply > 0.0f ? (std::max)(n.running_supply, top) : mr;
+    const float k = n.running_peak * (top - ur);
+    return (std::max)(ur + (supply - ur) * k / (1.0f + k), top);
+}
+
 } // namespace
 
 CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, const CabBrakeAir& air, const CabBrakeNumbers& n,
@@ -240,13 +251,9 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
             const float top = (std::min)(charging, mr);
             const bool hole = n.running_peak > 0.0f && n.running_hole > 0.0f;
             if (ur < top && hole) {
-                // The УР by the reducer's opening alone (running_supply:
-                // not by the main reservoir); the space no higher than the
-                // main reservoir.
-                const float supply = n.running_supply > 0.0f ? (std::max)(n.running_supply, top) : mr;
-                const float k = n.running_peak * (top - ur);
-                const float space = (std::max)(ur + (supply - ur) * k / (1.0f + k), top);
-                ur = (std::min)(ur + (space - ur) / n.running_hole * dt, top);
+                // The space no higher than the main reservoir.
+                const float space = reducer_space(n, ur, top, mr);
+                ur =(std::min)(ur + (space - ur) / n.running_hole * dt, top);
                 piston_space = (std::max)((std::min)(space, mr), top);
             } else if (ur < top) {
                 ur = (std::min)(ur + (std::min)(n.running_ur_gain * (top - ur), n.running_ur_rate) * dt, top);
@@ -289,6 +296,16 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
     if (c.keep_equalising || c.unfed) piston_space = -1.0f;
     const bool connected = valve.has_value() && !c.cut_off;
     out.direct = connected && *valve == ValvePosition::charge && !c.valve334;
+    if (out.direct) {
+        // Where II's relay would take the pipe now (the space over the
+        // equalising piston as in II): I's push limit stops no lower.
+        const float top = (std::min)(charging, mr);
+        out.running = ur;
+        if (ur < top && !c.keep_equalising && !c.unfed) {
+            const bool hole = n.running_peak > 0.0f && n.running_hole > 0.0f;
+            out.running = hole ? (std::max)((std::min)(reducer_space(n, ur, top, mr), mr), top) : top;
+        }
+    }
     out.equalising_kept = ur;
     out.equalising = connected ? (std::max)(ur, piston_space) : -1.0f;
     out.emergency = (connected && emergency) || c.emergency;
@@ -393,18 +410,20 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
     // locomotive's 483 only), else the pipe falling without the ЭПТ until
     // the engine's brake answers. Neither lights it with the ЭПТ switched on
     // (RTS's, testers 2026-12-03: a ВЛ10 with the ЭПТ, its lamp out while
-    // the ЭПТ's switch is on, working again once it is off).
+    // the ЭПТ's switch is on, working again once it is off); an engine
+    // without the ЭПТ has none on (CabBrakeAir::ep_fitted).
+    const bool ep_on = c.ep_on && air.ep_fitted;
     if (c.sensor418 && air.distributor_known) {
         const bool dtc_closed = air.distributor_channel < n.sensor418_dtc;
-        if (air.sensor418_fitted && air.distributor_discharge && dtc_closed && !c.ep_on) s.sensor418 = true;
-        if (!air.sensor418_fitted || !dtc_closed || c.ep_on) s.sensor418 = false;
+        if (air.sensor418_fitted && air.distributor_discharge && dtc_closed && !ep_on) s.sensor418 = true;
+        if (!air.sensor418_fitted || !dtc_closed || ep_on) s.sensor418 = false;
         s.sensor418_time = 0.0f;
     } else if (c.sensor418 && dt > 0.0f) {
         const float falling = (s.last_pipe - air.pipe) / dt;
         // In II while the УР charges the pipe comes down from its peak with
         // the space over the piston: no break unless it falls under it.
         const bool peak_falling = piston_space > ur && air.pipe > out.equalising - 0.1f;
-        s.sensor418_time = !c.ep_on && !peak_falling && falling > n.sensor418_rate ? s.sensor418_time + dt : 0.0f;
+        s.sensor418_time = !ep_on && !peak_falling && falling > n.sensor418_rate ? s.sensor418_time + dt : 0.0f;
         if (s.sensor418_time > n.sensor418_time) s.sensor418 = true;
         if ((std::max)(air.cylinder, air.independent) > n.sensor418_cylinder) s.sensor418 = false;
     } else if (!c.sensor418) {
@@ -413,7 +432,7 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
     }
     if (dt > 0.0f && s.last_pipe >= 0.0f) s.pipe_rise += ((air.pipe - s.last_pipe) / dt - s.pipe_rise) * std::min(1.0f, dt);
     s.last_pipe = air.pipe;
-    out.lamp_pipe = s.sensor418 || (c.sensor418 && air.distributor_known && air.other_sections_418 && !c.ep_on);
+    out.lamp_pipe = s.sensor418 || (c.sensor418 && air.distributor_known && air.other_sections_418 && !ep_on);
 
     // The air sounds (docs/reverse/brakes-dll.md §10, "Its air sounds"): a
     // sound starts and stops with its condition, each a bit of the state

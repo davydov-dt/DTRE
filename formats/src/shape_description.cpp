@@ -1,4 +1,5 @@
-﻿#include <openrts/formats/shape_description.hpp>
+#include <openrts/formats/shape_description.hpp>
+#include <openrts/core/core.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -305,7 +306,7 @@ ShapeDescriptionResult parse_shape_description(std::string_view text) {
 
 ShapeDescriptionResult load_shape_description(const std::filesystem::path& file) {
     std::ifstream input(file, std::ios::binary);
-    if (!input) return {.error = "Cannot open SD file: " + file.string()};
+    if (!input) return {.error = "Cannot open SD file: " + core::path_text(file)};
     const std::string text(std::istreambuf_iterator<char>(input), {});
     std::string decode_error;
     const auto decoded = decode_file_text(text, decode_error);

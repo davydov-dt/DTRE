@@ -127,6 +127,12 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
         condition = std::atoi((flag + 1)->c_str());
         args.erase(flag, flag + 2);
     }
+    // --i-ii: from empty, the pipe at the head second by second in I held
+    // 20 s, then from empty again in II (testers 2026-12-09: II must not
+    // charge the pipe faster than I), then nothing else.
+    const auto i_ii_flag = std::find(args.begin(), args.end(), "--i-ii");
+    const bool i_ii = i_ii_flag != args.end();
+    if (i_ii) args.erase(i_ii_flag);
     // --seed <n>: the condition's seed (each car's leak and tempo).
     unsigned seed = 1;
     if (const auto flag = std::find(args.begin(), args.end(), "--seed"); flag != args.end() && flag + 1 != args.end()) {
@@ -163,9 +169,9 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
         cars.push_back({.definition = engine, .flipped = !args[k].empty() && args[k].back() == '!'});
     }
     // The wagons: one kind, or several by commas taken in turn (a mixed
-    // train as a tester's).
+    // train as a tester's); "-" none (a multiple unit of engines only).
     std::vector<const formats::WagonDefinition*> wagons;
-    for (std::size_t from = 0; from <= args.back().size();) {
+    for (std::size_t from = 0; args.back() != "-" && from <= args.back().size();) {
         const auto comma = args.back().find(',', from);
         const auto spec = args.back().substr(from, comma == std::string::npos ? std::string::npos : comma - from);
         const auto* wagon = load(spec, false);
@@ -174,7 +180,7 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
         if (comma == std::string::npos) break;
         from = comma + 1;
     }
-    for (std::size_t k = 0; k < count; ++k) cars.push_back({.definition = wagons[k % wagons.size()]});
+    for (std::size_t k = 0; k < count && !wagons.empty(); ++k) cars.push_back({.definition = wagons[k % wagons.size()]});
     double length = 0.0, mass = 0.0;
     for (const auto& car : cars) {
         length += car.definition->length;
@@ -231,6 +237,29 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
         train.set_air(k, {.pipe = 0.0f, .charging_pipe = 0.0f, .cylinder = 0.0f, .auxiliary = 0.0f, .control = 0.0f,
                           .main_reservoir = c.main_reservoir});
     }
+    if (i_ii) {
+        const auto empty = [&] {
+            for (std::size_t k = 0; k < n; ++k) {
+                const auto& c = train.cars()[k];
+                train.set_air(k, {.pipe = 0.0f, .charging_pipe = 0.0f, .cylinder = 0.0f, .auxiliary = 0.0f, .control = 0.0f,
+                                  .main_reservoir = 9.0f});
+                (void)c;
+            }
+            driver->equalising = 0.0f; // the УР empty too (a cold start)
+        };
+        for (const auto handle : {simulation::DriverHandles::BrakeHandle::charge, simulation::DriverHandles::BrakeHandle::running}) {
+            empty();
+            driver->brake = handle;
+            std::printf("from empty (MR 9), the valve in %s: head pipe / tail pipe each second\n ",
+                        handle == simulation::DriverHandles::BrakeHandle::charge ? "I" : "II");
+            for (int second = 1; second <= 20; ++second) {
+                for (int k = 0; k < static_cast<int>(1.0 / simulation::train_step + 0.5); ++k) train.step();
+                std::printf(" %.2f/%.2f", train.cars().front().pipe, train.cars().back().pipe);
+            }
+            std::printf("\n");
+        }
+        return 0;
+    }
     driver->brake = simulation::DriverHandles::BrakeHandle::running;
     run("from empty, the valve in II:");
     // Charged for 10 min more, then VI for 40 s, then II.
@@ -238,11 +267,16 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
     // VI: the emergency wave as Крылов's brake wave (below): the train's
     // length over the time to the last car's cylinder filling (0.05 atm).
     driver->brake = simulation::DriverHandles::BrakeHandle::emergency;
-    double emergency_filling = -1.0;
+    double emergency_filling = -1.0, head_one = -1.0;
+    const float head_before = train.cars().front().pipe;
     for (int k = 0; k < static_cast<int>(40.0 / simulation::train_step); ++k) {
         train.step();
         if (emergency_filling < 0.0 && train.cars().back().cylinder > 0.05f) emergency_filling = (k + 1) * simulation::train_step;
+        if (head_one < 0.0 && train.cars().front().pipe <= 1.0f) head_one = (k + 1) * simulation::train_step;
     }
+    // The 395's check (testers 2026-12-09): the head pipe 5 to 1 in VI in at
+    // most 3 s, not under a second.
+    std::printf("VI: the head pipe from %.2f to 1.0 in %.2f s\n", head_before, head_one);
     std::printf("after 40 s of VI: head pipe %.2f, tail pipe %.2f, tail aux %.2f, tail cylinder %.2f", train.cars().front().pipe,
                 train.cars().back().pipe, train.cars().back().auxiliary, train.cars().back().cylinder);
     if (emergency_filling > 0.0) std::printf("; the emergency wave %.0f m/s (the last car at %.2f s)", train.length() / emergency_filling, emergency_filling);
@@ -257,6 +291,8 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
     // m/s, a 483's 270 (table 9; 290 in emergency). Until 2026-12-04 only
     // the speed from the first wagon to the last ("along the wagons", the
     // head's delay left out, about 385 m/s with 483s), still printed.
+    // Engines alone ("-"): no wagons to time the waves by.
+    if (count == 0) return 0;
     for (int k = 0; k < static_cast<int>(600.0 / simulation::train_step); ++k) train.step();
     driver->brake = simulation::DriverHandles::BrakeHandle::service;
     std::vector<double> applied(n, -1.0), filling(n, -1.0);

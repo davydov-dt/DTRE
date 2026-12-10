@@ -1,12 +1,15 @@
 // The map editor's live world (docs/editor.md 3.1, editor/world.hpp): a
 // small project built into a route, the World over it; its steps through the
 // undo and back, an edit of several objects at once, copy and paste into
-// another tile, a light (a Light component as the object's lamp), a root
+// another tile, a light (a Light component as the object's lamp), a model's
+// lamps (shared by its placements, saved into its .openrts), a root
 // that left its tile moving into that tile's scene, the changes the game's
 // streamer gets, the scenes saved.
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -20,6 +23,7 @@
 #include <openrts/assets/world_scene.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/editor/world.hpp>
+#include <openrts/formats/shape_override.hpp>
 #include <openrts/project/build.hpp>
 #include <openrts/project/project.hpp>
 #include <openrts/scene/components.hpp>
@@ -241,6 +245,100 @@ int main() {
         check(models == 2 && lights == 1, "read back: two models and the light (" + std::to_string(models) + ", " + std::to_string(lights) + ")");
     }
     world.detach();
+
+    // A model's lamps (docs/editor.md 3.1): children made by the editor,
+    // shared by the model's placements, written into its .openrts.
+    {
+        formats::ShapeLight side{.position = {1.0f, 5.0f, 0.0f}, .points_to = {3.0f, 4.0f, 1.0f}, .colour = 0xFF20A0FFu, .name = "Side"};
+        side.attenuation = {2.0f, 0.25f, 0.5f};
+        {
+            scene::Scene scratch;
+            auto& o = scratch.create("lamp");
+            assets::set_model_lamp(o, side, 1);
+            const auto back = assets::model_lamp_light(o);
+            bool same = back.colour == side.colour && back.name == side.name && back.attenuation == side.attenuation;
+            for (int k = 0; k < 3; ++k)
+                same = same && std::abs(back.position[k] - side.position[k]) < 1e-5f && std::abs(back.points_to[k] - side.points_to[k]) < 1e-4f;
+            check(same, "a lamp as an object and back: the same lamp");
+        }
+        const std::vector<formats::ShapeLight> two{formats::ShapeLight{.position = {0.0f, 5.0f, 0.0f}, .points_to = {0.0f, 0.0f, 0.0f}, .colour = 0xFFFF0000u},
+                                                   side};
+        editor::World lit;
+        std::vector<formats::ShapeLight> shown;
+        int sunk = 0;
+        lit.set_lamps(
+            [&](const std::string& model) -> std::optional<editor::LampSource> {
+                if (model == "SHAPES/lamp.s") return editor::LampSource{.shape = "ROUTES/World_test/SHAPES/lamp.s", .lights = two};
+                if (model == "SHAPES/far.s") return editor::LampSource{.shape = "GLOBAL/SHAPES/far.s", .lights = two};
+                return std::nullopt;
+            },
+            [&](const std::string& shape, const std::vector<formats::ShapeLight>& lights) {
+                if (shape == "ROUTES/World_test/SHAPES/lamp.s") shown = lights, ++sunk;
+            });
+        check(lit.attach(*made, content, error), "attaches for the lamps");
+        const auto p = lit.create_model("SHAPES/lamp.s", {.tile_x = 0, .tile_z = 0, .position = {50.0, 0.0, 50.0}}, "P", error);
+        const auto q = lit.create_model("SHAPES/lamp.s", {.tile_x = 0, .tile_z = 0, .position = {60.0, 0.0, 50.0}}, "Q", error);
+        const auto far = lit.create_model("SHAPES/far.s", {.tile_x = 0, .tile_z = 0, .position = {70.0, 0.0, 50.0}}, "F", error);
+        check(p && q && far, "lamp models placed");
+        if (!p || !q || !far) return 1;
+        const auto lamps_of = [&](const editor::ObjectKey& key) {
+            std::vector<editor::ObjectKey> out;
+            for (const auto* child : lit.find(key)->children())
+                if (const auto* m = child->get<scene::ModelLamp>()) {
+                    if (out.size() <= m->index) out.resize(m->index + 1);
+                    out[m->index] = {key.scene, child->id()};
+                }
+            return out;
+        };
+        check(lamps_of(*p).size() == 2 && lamps_of(*q).size() == 2, "each placement shows the model's two lamps");
+        check(lit.model_lamp(lamps_of(*p)[0]) && !lit.model_lamp(*p), "a lamp is the model's, the model not");
+        check(!lit.why_fixed(lamps_of(*far)[0]).empty(), "a lamp of a model outside the project is not edited here");
+        check(lit.why_fixed(lamps_of(*p)[0]).empty(), "one of the project's model is");
+        check(!lit.set_parent(lamps_of(*p)[0], std::nullopt, 0), "a lamp keeps its model");
+        check(lit.save(error), "saved: " + error);
+
+        // One lamp recoloured: the model's at every placement, the game's,
+        // the scene left saved (the lamp is not in it).
+        const auto first = lamps_of(*p)[0];
+        lit.touch(first);
+        lit.find(first)->get<scene::ModelLamp>()->colour = {0.0f, 1.0f, 0.0f};
+        lit.changed(first.scene);
+        check(lit.commit("Recolour"), "a lamp's change is a step");
+        const auto colour_q = [&] { return lit.find(lamps_of(*q)[0])->get<scene::ModelLamp>()->colour; };
+        check(colour_q() == glm::vec3(0.0f, 1.0f, 0.0f), "the other placement's lamp too");
+        check(sunk > 0 && shown.size() == 2 && shown[0].colour == 0xFF00FF00u, "the game gets the model's lamps");
+        check(lit.unsaved().empty() && lit.unsaved_models().size() == 1, "the model unsaved, the scene not");
+        lit.undo().undo();
+        check(colour_q() == glm::vec3(1.0f, 0.0f, 0.0f) && shown[0].colour == 0xFFFF0000u, "undone everywhere");
+        lit.undo().redo();
+        check(colour_q() == glm::vec3(0.0f, 1.0f, 0.0f), "redone");
+
+        // Deleted: the model loses it; duplicated: gains one.
+        lit.destroy(std::vector{lamps_of(*q)[1]});
+        check(lamps_of(*p).size() == 1 && lamps_of(*q).size() == 1 && shown.size() == 1, "a lamp deleted: gone from every placement");
+        const auto copy = lit.duplicate(std::vector{lamps_of(*q)[0]});
+        check(copy.size() == 1 && lamps_of(*p).size() == 2 && shown.size() == 2, "a lamp duplicated: one more at every placement");
+        lit.undo().undo();
+        lit.undo().undo();
+        check(lamps_of(*p).size() == 2 && shown.size() == 2 && shown[1].name == "Side", "both undone: the lamps as they were");
+        // A model deleted with its lamp chosen: the model goes, the lamp
+        // stays the model's.
+        const auto r = lit.create_model("SHAPES/lamp.s", {.tile_x = 0, .tile_z = 0, .position = {80.0, 0.0, 50.0}}, "R", error);
+        check(r.has_value(), "a third placement");
+        if (r) lit.destroy(std::vector{*r, lamps_of(*r)[0]});
+        check(r && !lit.find(*r) && shown.size() == 2 && lamps_of(*p).size() == 2, "deleted with its lamp: the model's lamps stay");
+
+        check(lit.save(error), "saved with the lamps: " + error);
+        std::ifstream file(made->content() / "SHAPES" / "lamp.s.openrts", std::ios::binary);
+        const auto over = formats::parse_shape_override(std::string((std::istreambuf_iterator<char>(file)), {}));
+        check(over.lights && over.lights->size() == 2 && (*over.lights)[0].colour == 0xFF00FF00u && (*over.lights)[1].name == "Side",
+              "the model's .openrts in the project's Content has its lamps");
+        check(lit.unsaved_models().empty(), "nothing left unsaved");
+        std::ifstream scene_file(made->scenes() / "tiles" / "0_0.scene.json5", std::ios::binary);
+        const std::string scene_text((std::istreambuf_iterator<char>(scene_file)), {});
+        check(!scene_text.empty() && scene_text.find("ModelLamp") == std::string::npos, "the scene does not hold the lamps");
+        lit.detach();
+    }
 
     // The MCP's object tools (as an AI client calls them): one made, read,
     // undone as one step.

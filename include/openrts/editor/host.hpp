@@ -187,6 +187,12 @@ struct Bridge {
     // The picture of a VFS file (a model or an image), made in the
     // background: asked for each frame it is shown.
     std::function<Thumbnail(const std::string& path)> thumbnail;
+    // The game's files (MCP's assets_find in: game); null before a route.
+    std::function<std::shared_ptr<const core::Vfs>()> vfs;
+    // A model's lamps as the game has them, and the lamps the editor gave a
+    // model (World::set_lamps, docs/editor.md 3.1).
+    std::function<std::optional<LampSource>(const std::string& model_file)> model_lamps;
+    std::function<void(const std::string& shape, const std::vector<formats::ShapeLight>& lights)> set_model_lamps;
 };
 
 struct Options {

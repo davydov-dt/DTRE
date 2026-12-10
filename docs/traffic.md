@@ -147,8 +147,10 @@ frozen yet.
 
 ## Not yet
 
-- The server running the traffic (it will step the same `simulation`
-  code; clients only show it).
+- A scenario's traffic on the server. Since 2026-12-09 the server drives
+  a TRAFFIC train as RTS's ДСП works it (the same `simulation` code, the
+  way the junctions lie, no path; `server.md` "Traffic"); clients only
+  show it.
 - `SERIAL` starts (`ServiceTrainStartupTime`, intervals), `SpawnTrain`,
   `RemoveTrain`, `AlternatePath`, `CHECK_PLAYER_APPROACH`.
 - Timetables: stopping at platforms (`TrainSchedule`, `StopAtStation`,

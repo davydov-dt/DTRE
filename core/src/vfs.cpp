@@ -859,12 +859,16 @@ Vfs::~Vfs() {
 
 std::size_t Vfs::mount_directory(const fs::path& root, VfsMountOptions options) {
     const std::scoped_lock lock(impl_->work);
-    return impl_->add_mount(root, std::move(options), false);
+    const auto id = impl_->add_mount(root, std::move(options), false);
+    if (impl_->watching) impl_->create_watches(); // a mount made while watching is watched too
+    return id;
 }
 
 std::size_t Vfs::mount_zip(const fs::path& archive, VfsMountOptions options) {
     const std::scoped_lock lock(impl_->work);
-    return impl_->add_mount(archive, std::move(options), true);
+    const auto id = impl_->add_mount(archive, std::move(options), true);
+    if (impl_->watching) impl_->create_watches(); // a mount made while watching is watched too
+    return id;
 }
 
 void Vfs::mount_pack_directory(const fs::path& directory, const VfsLayer layer) {

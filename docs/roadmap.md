@@ -337,8 +337,8 @@ yet. Each stage ends with something that runs and is checked:
       route, start / stop, remove; signals; junctions; players: message,
       kick, admit; time, pause; the log). The text commands stay for runs
       without a window (`--run`, `--command`). **Done (2026-11-19,
-      `server.md` "The window"),** but starting and stopping a train,
-      which waits for the server driving trains (step 7).
+      `server.md` "The window"),** starting and stopping a TRAFFIC train
+      since 2026-12-09 (`server.md` "Traffic").
    4. `rts1.exe` on it, live.
    Left after that:
    - One program for players and dispatchers, the Legacy switch and its

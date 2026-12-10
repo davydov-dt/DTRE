@@ -27,6 +27,34 @@ void describe(reflect::Type<Light>& type) {
     type.choice("kind", &Light::kind, {{LightKind::cone, "cone"}, {LightKind::sphere, "sphere"}}, {.label = "Kind"});
 }
 
+void describe(reflect::Type<ModelLamp>& type) {
+    type.name("ModelLamp");
+    // Its place in the model's list, the editor's to keep.
+    type.property("index", [](const ModelLamp& m) { return m.index; }, {.label = "Index among the model's lamps"});
+    type.field("name", &ModelLamp::name, {.label = "Name"});
+    type.field("colour", &ModelLamp::colour, {.label = "Colour", .min = 0.0, .max = 1.0, .colour = true});
+    type.field("alpha", &ModelLamp::alpha, {.label = "Alpha", .min = 0.0, .max = 1.0});
+    type.field("flags", &ModelLamp::flags, {.label = "Flags"});
+    type.field("aim", &ModelLamp::aim, {.label = "Aimed at, this far", .unit = "m", .min = 0.0});
+    type.field("radius", &ModelLamp::radius, {.label = "Radius there", .unit = "m", .min = 0.0});
+    type.field("distance", &ModelLamp::distance, {.label = "Lit within", .unit = "m", .min = 0.0});
+    type.field("attenuation", &ModelLamp::attenuation, {.label = "Attenuation: start, length (shares), kind"});
+    type.field("spot_exponent", &ModelLamp::spot_exponent, {.label = "Spot exponent", .min = 0.0});
+    type.field("source_radius", &ModelLamp::source_radius, {.label = "Source radius", .unit = "m", .min = 0.0});
+    type.field("auto_when_world_lit", &ModelLamp::auto_when_world_lit, {.label = "Lit when the world is at most this lit", .min = 0.0});
+    type.field("light_fade", &ModelLamp::light_fade, {.label = "Fade", .unit = "s", .min = 0.0});
+    type.field("array_count", &ModelLamp::array_count, {.label = "Lamps in a row"});
+    type.field("array_step", &ModelLamp::array_step, {.label = "Step of the row", .unit = "m"});
+    type.field("candela", &ModelLamp::candela, {.label = "Candela", .min = 0.0});
+    type.field("lumens", &ModelLamp::lumens, {.label = "Lumens", .min = 0.0});
+    type.field("kelvin", &ModelLamp::kelvin, {.label = "Colour temperature, K", .min = 0.0});
+    type.field("shadow_priority", &ModelLamp::shadow_priority, {.label = "Shadow priority", .min = 0.0, .max = 5.0});
+}
+
+bool derived(const Object& object) {
+    return object.get<ModelLamp>() != nullptr;
+}
+
 void describe(reflect::Type<MstsLink>& type) {
     type.name("MstsLink");
     type.field("tile_x", &MstsLink::tile_x, {.label = "Tile X"});
@@ -62,6 +90,7 @@ void register_scene_components(Registry& registry) {
     registry.add<Light>();
     registry.add<MstsLink>();
     registry.add<EditorState>();
+    registry.add<ModelLamp>();
 }
 
 const reflect::TypeInfo& Unknown::type() const noexcept {

@@ -899,7 +899,8 @@ struct Launcher::State {
         remember("mp_role", net_role_keys[net_role]);
     }
 
-    void scan() {
+    // ROUTES as the VFS shows it: the folders with a .trk.
+    void list_routes() {
         routes.clear();
         route_names.clear();
         consists.clear();
@@ -938,6 +939,35 @@ struct Launcher::State {
                 route_names.push_back(shown);
             }
         }
+    }
+
+    // A project built while the game or the editor ran: its route is in the
+    // list at once (docs/editor.md, 2.3), the chosen route kept.
+    void add_built_routes() {
+        if (!vfs || core::mount_new_built_routes(*vfs, root) == 0) return;
+        const auto chosen = route >= 0 && static_cast<std::size_t>(route) < routes.size() ? routes[static_cast<std::size_t>(route)] : std::string{};
+        list_routes();
+        route = -1;
+        for (std::size_t i = 0; i < routes.size(); ++i)
+            if (!chosen.empty() && core::fold_case(routes[i]) == core::fold_case(chosen)) route = static_cast<int>(i);
+    }
+
+    void scan() {
+        routes.clear();
+        route_names.clear();
+        consists.clear();
+        paths.clear();
+        route = consist = path = -1;
+        vfs.reset();
+        status.clear();
+        if (!is_installation(root)) {
+            status = tr("There is no ROUTES folder here: give the RTS folder.");
+            return;
+        }
+        vfs = std::make_shared<core::Vfs>();
+        core::mount_installation(*vfs, root, core::load_installation_config(root));
+        vfs->build_index();
+        list_routes();
         std::set<std::string> seen;
         std::vector<core::VirtualPath> stack;
         for (const auto* name : {"TRAINS/CONSISTS_RTS", "TRAINS/CONSISTS"})
@@ -1481,6 +1511,7 @@ struct Launcher::State {
         process = nullptr;
         // Situations saved in the game are there at once.
         refresh_situations();
+        add_built_routes();
         // The game's panel may have changed it.
         fps_limit = viewer::clamp_fps_limit(remembered_int("fps_limit", 0));
         window_mode = viewer::parse_window_mode(remembered("window_mode").value_or("")).value_or(viewer::WindowMode::fullscreen);
@@ -2619,7 +2650,9 @@ void Launcher::State::draw_graphics(const float height) {
             ImGui::TextColored(ImVec4{0.95f, 0.80f, 0.45f, 1.0f}, "%s", tr("Custom (changed by hand)"));
         }
         hint(preset ? tr(viewer::graphics_preset_note(*preset))
-                    : tr("A preset sets the costly settings together: the shadows, the ambient occlusion, the lamp and cloud shadows. Anti-aliasing and the look (HDR, exposure, the lamps' strength, the sky and the water) stay as they are."));
+                    : tr("A preset sets the costly settings together: the shadows (by rays too), the ambient occlusion, the lamp and cloud shadows, how "
+                         "far the world, the grass and the relief are drawn. Anti-aliasing and the look (HDR, exposure, the lamps' strength, the sky "
+                         "and the water) stay as they are."));
         ImGui::SeparatorText(tr("Your presets (to share with other players)"));
         viewer::draw_own_graphics_presets(own_presets, g, 260.0f);
         ImGui::Spacing();
@@ -2759,7 +2792,7 @@ void Launcher::State::draw_graphics(const float height) {
                 group_row(tr("HDR output"), Load::none, Load::negligible);
                 ImGui::Checkbox("##hdr_output", &g.hdr_output);
                 ImGui::SameLine();
-                disabled_note(tr("to an HDR monitor: DirectX 12, HDR on in Windows"));
+                disabled_note(tr("to an HDR monitor: DirectX 12 or Vulkan, HDR on in Windows"));
                 if (g.hdr_output) {
                     group_row(tr("Paper white"), Load::none, Load::none);
                     viewer::slider_with_input("##hdr_paper_white", &g.hdr_paper_white, 80.0f, 600.0f, tr("%.0f nits"), "%.0f");

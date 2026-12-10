@@ -179,7 +179,11 @@ bool ProjectWork::open(const fs::path& folder, std::string& error) {
 }
 
 bool ProjectWork::create(const fs::path& folder, const std::string& name, const std::string& id, std::string& error) {
-    if (!project::create_project(folder, name, id, error)) return false;
+    const auto made = project::create_project(folder, name, id, error);
+    // Its route described from the start (testers 2026-12-09, v0.66.0: a
+    // new project's built route had no .trk, and the editor started on it
+    // closed at once).
+    if (!made || !project::write_route_scene(*made, error)) return false;
     return open(folder, error);
 }
 

@@ -4,8 +4,10 @@
 #include <fstream>
 #include <sstream>
 
+#include <openrts/assets/world_scene.hpp>
 #include <openrts/core/json5.hpp>
 #include <openrts/project/build.hpp>
+#include <openrts/scene/scene_file.hpp>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -169,6 +171,27 @@ std::optional<Project> create_project(const fs::path& folder, const std::string&
     write_file_atomically(folder / ".gitignore", "Library/\n");
     if (!save_project(p, error)) return std::nullopt;
     return p;
+}
+
+formats::RouteDefinition project_route_definition(const Project& project) {
+    formats::RouteDefinition route;
+    route.route_id = project.id;
+    route.name = project.name.empty() ? project.id : project.name;
+    route.start = formats::RoutePosition{.tile_x = project.start_tile_x, .tile_z = project.start_tile_z};
+    return route;
+}
+
+bool write_route_scene(const Project& project, std::string& error) {
+    const auto file = project.scenes() / "route.scene.json5";
+    std::error_code ec;
+    if (fs::exists(file, ec)) return true;
+    fs::create_directories(project.scenes(), ec);
+    const auto scene = assets::route_to_scene(project_route_definition(project), project.id + ".trk", {});
+    if (!write_file_atomically(file, scene::save_scene(*scene))) {
+        error = utf8(file) + ": cannot be written";
+        return false;
+    }
+    return true;
 }
 
 fs::path default_projects_folder() {

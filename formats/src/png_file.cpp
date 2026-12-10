@@ -1,4 +1,5 @@
 #include <openrts/formats/png_file.hpp>
+#include <openrts/core/core.hpp>
 
 #include <algorithm>
 #include <array>
@@ -219,7 +220,7 @@ PngDecodeResult decode_png(const std::string_view bytes) {
 
 PngDecodeResult decode_png_path(const std::filesystem::path& file) {
     std::ifstream input(file, std::ios::binary);
-    if (!input) return {.error = "cannot open " + file.string()};
+    if (!input) return {.error = "cannot open " + core::path_text(file)};
     const std::string bytes(std::istreambuf_iterator<char>(input), {});
     return decode_png(bytes);
 }

@@ -116,6 +116,13 @@ private:
     char form_name_[256]{};
     char form_notes_[6144]{}; // within RTS's 0x3C00 a package, as UTF-16
     std::string form_name_seen_, form_notes_seen_;
+    // A TRAFFIC train's speed form (km/h, m/s2), for that train.
+    std::uint32_t traffic_form_ = 0;
+    float traffic_kmh_ = 0.0f, traffic_up_ = 0.0f, traffic_down_ = 0.0f;
+    // The train panel's uncoupling: the train and the coupling picked
+    // (after car cut_at_, from 1).
+    std::uint32_t cut_train_ = 0;
+    std::uint32_t cut_at_ = 1;
     char consist_filter_[64]{};
     std::string consist_;
     std::string path_;

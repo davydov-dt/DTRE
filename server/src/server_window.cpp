@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <ctime>
 #include <iostream>
@@ -516,6 +517,10 @@ public:
             }
             if (ImGui::BeginTabItem(tr("Players"))) {
                 players_tab();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem(tr("Industry"))) {
+                industry_tab();
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem(tr("Time and weather"))) {
@@ -1306,6 +1311,140 @@ private:
         }
     }
 
+    // A train's kind changed where it stands (as RTS's console's "Cast to
+    // ..."): menu items in the map's menu, radio buttons in the panel.
+    void kind_controls(GameServer& game, const std::uint32_t id, const std::uint16_t now, const bool menu) {
+        static constexpr std::uint16_t kinds[] = {kind_static, kind_player, kind_traffic, 3};
+        static constexpr const char* names[] = {"STATIC", "PLAYER", "TRAFFIC", "LOOSE"};
+        std::string error;
+        if (!menu) ImGui::TextUnformatted(tr("Kind:"));
+        for (int k = 0; k < 4; ++k) {
+            const bool is = now == kinds[k];
+            bool picked = false;
+            if (menu) {
+                picked = ImGui::MenuItem(names[k], nullptr, is, !is);
+            } else {
+                ImGui::SameLine();
+                ImGui::BeginDisabled(is);
+                picked = ImGui::RadioButton(names[k], is);
+                ImGui::EndDisabled();
+            }
+            if (picked) report(game.set_kind(id, kinds[k], error), trf("train %u is %s now", id, names[k]), error);
+        }
+    }
+
+    // A TRAFFIC train the server drives (RTS's ДСП menu for it: "Начать
+    // движение" / "Остановить", "Изменить направление", "Задать скорость",
+    // "Разрешить прицепку"): menu items in the map's menu, buttons in the
+    // panel; what it does said in the labels.
+    void traffic_controls(GameServer& game, const std::uint32_t id, const bool menu) {
+        const auto s = game.traffic_of(id);
+        if (!s) return;
+        std::string error;
+        const std::string state = !s->driven ? std::string(tr("TRAFFIC: not driven (only nobody's and on the track)"))
+                                  : s->going ? trf("TRAFFIC: goes by the signals, the way the junctions lie; up to %.0f km/h here",
+                                                   static_cast<double>(s->target_speed) * 3.6)
+                                             : std::string(tr("TRAFFIC: stands till it is told to go"));
+        ImGui::TextWrapped("%s", state.c_str());
+        const char* go_label = s->going ? tr("Stop it") : tr("Start moving");
+        const std::string turn_label = s->rear_first ? std::string(tr("Change direction (now: its last car leading)"))
+                                                     : std::string(tr("Change direction (now: its first car leading)"));
+        const char* couple_label = tr("Couple to cars standing on its way");
+        bool go = false, turn = false, couple = false;
+        if (menu) {
+            go = ImGui::MenuItem(go_label);
+            turn = ImGui::MenuItem(turn_label.c_str());
+            couple = ImGui::MenuItem(couple_label, nullptr, s->couples);
+        } else {
+            go = ImGui::Button(go_label);
+            ImGui::SameLine();
+            turn = ImGui::Button(turn_label.c_str());
+            bool on = s->couples;
+            couple = ImGui::Checkbox(couple_label, &on);
+        }
+        if (go) report(game.traffic_go(id, !s->going, error), s->going ? trf("train %u stops", id) : trf("train %u goes", id), error);
+        if (turn) report(game.traffic_turn(id, error), trf("train %u goes the other way next", id), error);
+        if (couple)
+            report(game.traffic_couple(id, !s->couples, error),
+                   s->couples ? trf("train %u stops short of cars on its way", id) : trf("train %u couples to cars standing on its way", id), error);
+        // Its speed and rates: the form starts from those in force.
+        if (traffic_form_ != id) {
+            traffic_form_ = id;
+            traffic_kmh_ = s->top_speed * 3.6f;
+            traffic_up_ = s->acceleration;
+            traffic_down_ = s->deceleration;
+        }
+        const std::string speeds = trf("Speed: up to %.0f km/h, speeding up %.2f, slowing down %.2f m/s2%s", static_cast<double>(s->top_speed) * 3.6,
+                                       static_cast<double>(s->acceleration), static_cast<double>(s->deceleration),
+                                       s->own_speeds ? tr(" (its own)") : tr(" (set by the dispatcher)"));
+        const auto form = [&] {
+            ImGui::SetNextItemWidth(140.0f);
+            ImGui::DragFloat(tr("Top speed, km/h##traffic"), &traffic_kmh_, 0.5f, 5.0f, 300.0f, "%.0f");
+            ImGui::SetNextItemWidth(140.0f);
+            ImGui::DragFloat(tr("Speeding up, m/s2##traffic"), &traffic_up_, 0.01f, 0.05f, 3.0f, "%.2f");
+            ImGui::SetNextItemWidth(140.0f);
+            ImGui::DragFloat(tr("Slowing down, m/s2##traffic"), &traffic_down_, 0.01f, 0.05f, 3.0f, "%.2f");
+            if (ImGui::Button(tr("Set the speed")))
+                report(game.traffic_speed(id, traffic_kmh_ / 3.6f, traffic_up_, traffic_down_, error),
+                       trf("train %u: top speed %.0f km/h", id, static_cast<double>(traffic_kmh_)), error);
+            ImGui::SameLine();
+            if (ImGui::Button(tr("Its own speed"))) {
+                report(game.traffic_speed(id, 0.0f, 0.0f, 0.0f, error), trf("train %u: its own top speed", id), error);
+                traffic_form_ = 0;
+            }
+        };
+        if (menu) {
+            if (ImGui::BeginMenu(speeds.c_str())) {
+                form();
+                ImGui::EndMenu();
+            }
+        } else {
+            ImGui::TextWrapped("%s", speeds.c_str());
+            form();
+        }
+    }
+
+    // Uncoupling a train (the console's "cut"): the cars after the coupling
+    // become a train of their own. Each coupling named by its two cars: in
+    // the map's menu its items, in the panel a list and a button.
+    void cut_controls(GameServer& game, const std::uint32_t id, const bool menu) {
+        const auto cars = game.car_names(id);
+        if (cars.size() < 2) return;
+        const auto label = [&](const std::size_t i) {
+            return trf("between cars %zu and %zu: %s | %s", i, i + 1, cars[i - 1].c_str(), cars[i].c_str());
+        };
+        const char* what = tr("The cars after the coupling (to the last one) become a train of their own, of the same kind and owner; a TRAFFIC "
+                              "one stands till it is told to go.");
+        std::size_t picked = 0;
+        if (menu) {
+            if (!ImGui::BeginMenu(tr("Uncouple cars"))) return;
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
+            ImGui::TextDisabled("%s", what);
+            ImGui::PopTextWrapPos();
+            for (std::size_t i = 1; i < cars.size(); ++i)
+                if (ImGui::MenuItem(label(i).c_str())) picked = i;
+            ImGui::EndMenu();
+        } else {
+            if (cut_train_ != id || cut_at_ == 0 || cut_at_ >= cars.size()) {
+                cut_train_ = id;
+                cut_at_ = 1;
+            }
+            ImGui::TextUnformatted(tr("Uncouple cars:"));
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24.0f);
+            if (ImGui::BeginCombo("##cut_at", label(cut_at_).c_str())) {
+                for (std::size_t i = 1; i < cars.size(); ++i)
+                    if (ImGui::Selectable(label(i).c_str(), i == cut_at_)) cut_at_ = i;
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(tr("Uncouple"))) picked = cut_at_;
+            ImGui::TextWrapped("%s", what);
+        }
+        std::string error;
+        if (picked) report(game.cut(id, static_cast<std::uint32_t>(picked), error), trf("train %u uncoupled between cars %zu and %zu", id, picked, picked + 1), error);
+    }
+
     void map_menu() {
         if (!ImGui::BeginPopup("map_menu")) return;
         if (routing_.active) {
@@ -1389,10 +1528,24 @@ private:
                     ImGui::EndMenu();
                 }
             }
+            cut_controls(game, id, true);
+            // Its kind, and a TRAFFIC train's going, way, speed and coupling.
+            if (ImGui::BeginMenu(trf("Kind: %s", it->kind == kind_traffic ? "TRAFFIC" : it->kind == kind_player ? "PLAYER"
+                                                 : it->kind == kind_static                                    ? "STATIC"
+                                                                                                              : "LOOSE")
+                                     .c_str())) {
+                kind_controls(game, id, it->kind, true);
+                ImGui::EndMenu();
+            }
+            if (it->kind == kind_traffic) {
+                ImGui::Separator();
+                traffic_controls(game, id, true);
+                ImGui::Separator();
+            }
             // Who runs it (docs/car-architecture.md step 5 part 6): the server
             // (its physics and DLLs here, its player at the controls as the
             // server's helper) or its player's openRTS.
-            {
+            if (it->kind != kind_traffic) {
                 const bool by_server = game.server_runs(id);
                 if (ImGui::BeginMenu(trf("Runs it: %s", by_server ? tr("the server") : tr("its player's openRTS")).c_str())) {
                     if (ImGui::MenuItem(tr("The server (experimental)"), nullptr, by_server, by_server || it->owner.empty()))
@@ -1616,6 +1769,13 @@ private:
                     }
                 }
                 ImGui::EndCombo();
+            }
+            const auto listed = game.trains();
+            const auto picked = std::find_if(listed.begin(), listed.end(), [&](const auto& t) { return t.id == selected_train_; });
+            if (selected_train_ && picked != listed.end()) {
+                cut_controls(game, selected_train_, false);
+                kind_controls(game, selected_train_, picked->kind, false);
+                if (picked->kind == kind_traffic) traffic_controls(game, selected_train_, false);
             }
         }
         ImGui::SeparatorText(tr("A new train"));
@@ -2292,6 +2452,76 @@ private:
         ImGui::TextWrapped("%s", trf("Saved into %s (the installation is not touched).", utf8_path(s_.route().saved_database_path()).c_str()).c_str());
     }
 
+    // The industry's statistics (docs/server.md, "Industry statistics"):
+    // each player's work at the pickups and the loaded cars his trains ran,
+    // the total by cargo, where the files are, counting anew.
+    void industry_tab() {
+        auto& game = s_.game();
+        const auto& stats = game.industry();
+        ImGui::TextWrapped(tr("Counted since %s. Loaded and unloaded: by the player who worked the pickup. Moved: the loaded cars a player's "
+                              "train ran 200 m or more (each loading once). Tonne-km: the loads' tonnes times the kilometres his trains ran them."),
+                           stats.since().c_str());
+        const auto folder = std::filesystem::path(s_.route().industry_folder()).make_preferred().u8string();
+        ImGui::TextWrapped(tr("Written every 30 s while it changes, as statistics.json and statistics.csv (for a spreadsheet) in %s"),
+                           std::string(folder.begin(), folder.end()).c_str());
+        if (ImGui::Button(tr("Count anew (the old ones kept in a file)"))) {
+            const auto answer = reset_industry(game, s_.route());
+            report(!is_error_answer(answer), answer, answer);
+        }
+        const auto tonnes = [](const double kg, const std::uint32_t cars) {
+            char text[64];
+            std::snprintf(text, sizeof text, "%.1f (%u)", kg / 1000.0, cars);
+            return std::string(text);
+        };
+        const auto row = [&](const std::string& who, const IndustryRecord& r) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(who.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(tonnes(r.loaded_kg, r.cars_loaded).c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(tonnes(r.unloaded_kg, r.cars_unloaded).c_str());
+            ImGui::TableNextColumn();
+            ImGui::Text("%u", r.cars_moved);
+            ImGui::TableNextColumn();
+            ImGui::Text("%.1f", r.tonne_km);
+        };
+        const auto flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit;
+        if (stats.players().empty()) {
+            ImGui::TextWrapped("%s", tr("Nothing loaded, unloaded or run yet."));
+        } else if (ImGui::BeginTable("industry", 5, flags | ImGuiTableFlags_ScrollY, ImVec2(0.0f, 300.0f))) {
+            ImGui::TableSetupScrollFreeze(1, 1);
+            ImGui::TableSetupColumn(tr("player"));
+            ImGui::TableSetupColumn(tr("loaded, t (cars)"));
+            ImGui::TableSetupColumn(tr("unloaded, t (cars)"));
+            ImGui::TableSetupColumn(tr("loaded cars moved"));
+            ImGui::TableSetupColumn(tr("tonne-km"));
+            ImGui::TableHeadersRow();
+            for (const auto& [nick, r] : stats.players()) row(nick, r);
+            row(tr("Total"), stats.total());
+            ImGui::EndTable();
+        }
+        const auto sum = stats.total();
+        if (sum.cargo.empty()) return;
+        ImGui::SeparatorText(tr("By cargo"));
+        if (ImGui::BeginTable("industry_cargo", 3, flags)) {
+            ImGui::TableSetupColumn(tr("cargo"));
+            ImGui::TableSetupColumn(tr("loaded, t"));
+            ImGui::TableSetupColumn(tr("unloaded, t"));
+            ImGui::TableHeadersRow();
+            for (const auto& [cargo, mass] : sum.cargo) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(game.cargo_name(cargo).c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%.1f", mass.loaded_kg / 1000.0);
+                ImGui::TableNextColumn();
+                ImGui::Text("%.1f", mass.unloaded_kg / 1000.0);
+            }
+            ImGui::EndTable();
+        }
+    }
+
     void players_tab() {
         auto& game = s_.game();
         std::string error;
@@ -2655,6 +2885,12 @@ private:
     std::uint32_t form_train_ = 0;
     char form_number_[16]{};
     char form_name_[128]{};
+    // A TRAFFIC train's speed form (km/h, m/s2), for that train.
+    std::uint32_t traffic_form_ = 0;
+    float traffic_kmh_ = 0.0f, traffic_up_ = 0.0f, traffic_down_ = 0.0f;
+    // The panel's uncoupling: the train and the coupling picked (after car cut_at_, from 1).
+    std::uint32_t cut_train_ = 0;
+    std::size_t cut_at_ = 1;
     std::vector<std::string> stations_;
     int station_ = -1;
     char route_filter_[64]{};

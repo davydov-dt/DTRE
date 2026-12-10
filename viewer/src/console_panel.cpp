@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 
+#include <openrts/core/core.hpp>
 #include <openrts/formats/rolling_stock.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
@@ -276,7 +277,7 @@ void ConsolePanel::placements(NetSession& net, TrainView& trains) {
     ImGui::SameLine();
     if (ImGui::SmallButton(tr("Refresh"))) local_listed_ = false;
     ImGui::SameLine();
-    ImGui::TextDisabled("%s", folder.string().c_str());
+    ImGui::TextDisabled("%s", core::path_text(folder).c_str());
     for (const auto& name : local_) {
         ImGui::PushID(("l" + name).c_str());
         if (ImGui::SmallButton(tr("Show"))) show_local(name);
@@ -634,17 +635,101 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
                     } else {
                         ImGui::TextDisabled("%s", tr("The server tells no head and way (a server before 0.53)."));
                     }
+                    // Uncoupling (the server's "cut"): the cars after the
+                    // coupling picked become a train of their own. The
+                    // couplings named by their cars as this game draws the
+                    // train (its car list's order), by numbers when it does
+                    // not draw it with as many cars.
+                    if (chosen->cars >= 2) {
+                        const auto drawn = trains.inspected_cars(net.view_train(chosen->id));
+                        const auto car_name = [&](const std::uint32_t i) -> std::string {
+                            if (drawn.size() == chosen->cars) {
+                                const auto& car = drawn[i - 1];
+                                if (!car.name.empty()) return car.name;
+                                auto file = car.file.substr(car.file.find_last_of('/') + 1);
+                                return file.substr(0, file.rfind('.'));
+                            }
+                            return trf("car %u", i);
+                        };
+                        const auto label = [&](const std::uint32_t i) {
+                            return trf("between cars %u and %u: %s | %s", i, i + 1, car_name(i).c_str(), car_name(i + 1).c_str());
+                        };
+                        if (cut_train_ != chosen->id || cut_at_ == 0 || cut_at_ >= chosen->cars) {
+                            cut_train_ = chosen->id;
+                            cut_at_ = 1;
+                        }
+                        ImGui::TextUnformatted(tr("Uncouple cars:"));
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22.0f);
+                        if (ImGui::BeginCombo("##cut_at", label(cut_at_).c_str())) {
+                            for (std::uint32_t i = 1; i < chosen->cars; ++i)
+                                if (ImGui::Selectable(label(i).c_str(), i == cut_at_)) cut_at_ = i;
+                            ImGui::EndCombo();
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button(tr("Uncouple"))) net.send_command("cut " + id + " " + std::to_string(cut_at_));
+                        ImGui::TextWrapped("%s", tr("The cars after the coupling (to the last one) become a train of their own, of the same kind and "
+                                                    "owner; a TRAFFIC one stands till it is told to go."));
+                    }
                     // Its kind, the train left where it stands (as RTS's console).
                     {
-                        static constexpr const char* words[] = {"static", "player", "loose"};
-                        static constexpr std::uint16_t kinds[] = {0, 1, 3};
+                        static constexpr const char* words[] = {"static", "player", "traffic", "loose"};
+                        static constexpr std::uint16_t kinds[] = {0, 1, 2, 3};
                         ImGui::TextUnformatted(tr("Kind:"));
-                        for (int k = 0; k < 3; ++k) {
+                        for (int k = 0; k < 4; ++k) {
                             ImGui::SameLine();
                             const bool now = chosen->kind == kinds[k];
                             ImGui::BeginDisabled(now);
                             if (ImGui::RadioButton(kind_name(kinds[k]), now)) net.send_command("kind " + id + " " + words[k]);
                             ImGui::EndDisabled();
+                        }
+                    }
+                    // A TRAFFIC train the server drives (RTS's ДСП: "Начать
+                    // движение" / "Остановить", "Изменить направление",
+                    // "Задать скорость", "Разрешить прицепку").
+                    if (chosen->kind == 2) {
+                        if (const auto* t = net.console_traffic(chosen->id)) {
+                            const std::string traffic_state = !t->driven ? std::string(tr("TRAFFIC: not driven (only nobody's and on the track)"))
+                                                      : t->going ? std::string(tr("TRAFFIC: goes by the signals, the way the junctions lie"))
+                                                                 : std::string(tr("TRAFFIC: stands till it is told to go"));
+                            ImGui::TextWrapped("%s", traffic_state.c_str());
+                            if (ImGui::Button(t->going ? tr("Stop it") : tr("Start moving")))
+                                net.send_command("traffic " + id + (t->going ? " stop" : " go"));
+                            ImGui::SameLine();
+                            if (ImGui::Button(tr("Change direction"))) net.send_command("traffic " + id + " turn");
+                            bool couples = t->couples;
+                            if (ImGui::Checkbox(tr("Couple to cars standing on its way"), &couples))
+                                net.send_command("traffic " + id + " couple " + (couples ? "on" : "off"));
+                            ImGui::TextWrapped("%s", trf("Speed: up to %.0f km/h, speeding up %.2f, slowing down %.2f m/s2%s",
+                                                         static_cast<double>(t->top_speed) * 3.6, static_cast<double>(t->acceleration),
+                                                         static_cast<double>(t->deceleration),
+                                                         t->own_speeds ? tr(" (its own)") : tr(" (set by the dispatcher)"))
+                                                         .c_str());
+                            if (traffic_form_ != chosen->id) {
+                                traffic_form_ = chosen->id;
+                                traffic_kmh_ = t->top_speed * 3.6f;
+                                traffic_up_ = t->acceleration;
+                                traffic_down_ = t->deceleration;
+                            }
+                            ImGui::SetNextItemWidth(140.0f);
+                            ImGui::DragFloat(tr("Top speed, km/h##traffic"), &traffic_kmh_, 0.5f, 5.0f, 300.0f, "%.0f");
+                            ImGui::SetNextItemWidth(140.0f);
+                            ImGui::DragFloat(tr("Speeding up, m/s2##traffic"), &traffic_up_, 0.01f, 0.05f, 3.0f, "%.2f");
+                            ImGui::SetNextItemWidth(140.0f);
+                            ImGui::DragFloat(tr("Slowing down, m/s2##traffic"), &traffic_down_, 0.01f, 0.05f, 3.0f, "%.2f");
+                            if (ImGui::Button(tr("Set the speed"))) {
+                                char line[96];
+                                std::snprintf(line, sizeof line, " speed %.1f %.2f %.2f", static_cast<double>(traffic_kmh_), static_cast<double>(traffic_up_),
+                                              static_cast<double>(traffic_down_));
+                                net.send_command("traffic " + id + line);
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button(tr("Its own speed"))) {
+                                net.send_command("traffic " + id + " speed 0");
+                                traffic_form_ = 0;
+                            }
+                        } else {
+                            ImGui::TextDisabled("%s", tr("The server drives no TRAFFIC trains (a server before 0.67)."));
                         }
                     }
                 } else {

@@ -78,6 +78,14 @@
 (`BR_NUMCABS` кабин, рабочая — по `BR_367ID<k>` в `BR_367OPPOL`:
 docs/train.md).
 
+Имя, заданное дважды, считается по первому значению (CONFIRMED
+прогоном, 2026-12-09): у ТЭМ2 стоит `BR_FLIPCABS ( 1 )`, а ниже
+`BR_FLIPCABS ( 0 )`, и 254 Brakes.dll в состоянии 2 даёт 1 атм, его 395
+в состоянии 1 — II, нумерация с I первым (`openrts-train-check --dll`).
+Приборы кабины openRTS до этого брали последнее, и 254 ТЭМ2 работал
+наоборот. Других единиц в установке, где имя `BR_` дано дважды с разными
+значениями, нет.
+
 | Группа | Имена | Кто читает |
 |---|---|---|
 | тормоза | `BR_395ID`, `BR_254ID`, `BR_254RID`, `BR_254DID`, `BR_254DRID`, `BR_367ID`, `BR_367OPPOL`, `BR_130MODE`, `BR_224MODE`, `BR_292CUSTOM`, `BR_334ID`, `BR_418PID`, `BR_4VKID`, `BR_4VKRID`, `BR_RAZID`, `BR_RAZOBSHK`, `BR_KID`, `BR_KKID`, `BR_KPTID`, `BR_PPTID`, `BR_REDID`, `BR_OTID`, `BR_ETID`, `BR_EPT`, `BR_EPTAPL`, `BR_EPTREL`, `BR_ZARPRESS`, `BR_AUTO`, `BR_MODE`, `BR_FLIPCABS`, `BR_BUFERKVT`, `BR_SK`, `BR_SKNUM`, `BR_VOLT` | `_Run` |

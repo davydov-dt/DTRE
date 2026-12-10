@@ -16,6 +16,7 @@
 #include <openrts/net/snapshot.hpp>
 #include <openrts/net/voice.hpp>
 #include <openrts/net/wire.hpp>
+#include <openrts/server/industry_stats.hpp>
 #include <openrts/server/server_route.hpp>
 #include <openrts/server/transport.hpp>
 #include <openrts/simulation/car_registry.hpp>
@@ -199,8 +200,32 @@ public:
     void set_signal_namer(std::function<std::string(std::uint32_t)> namer);
     // Its kind changed where it stands (the organisers, 2026-11-28, as RTS's
     // console does): 0 STATIC (taken back from its driver), 1 PLAYER (its
-    // driver kept), 3 LOOSE (taken back, rolling).
+    // driver kept), 2 TRAFFIC (taken back, the server drives it), 3 LOOSE
+    // (taken back, rolling).
     bool set_kind(std::uint32_t train, std::uint16_t kind, std::string& error);
+    // A TRAFFIC train the server drives (docs/server.md, "Traffic"; RTS's
+    // ДСП menu for TRAFFIC): it goes or stands ("Начать движение" /
+    // "Остановить"); its way turned ("Изменить направление": the other way
+    // next; on the move it stands first); its top speed, m/s, and rates,
+    // m/s^2 (RTS's "Задать скорость"; 0: its engines' and openRTS's own);
+    // whether it couples to cars standing on its way ("Разрешить
+    // прицепку"). The consoles are told as RTS's server tells them (0x4505,
+    // 0x4506, 0x4509; 0x4508 to the players too).
+    bool traffic_go(std::uint32_t train, bool go, std::string& error);
+    bool traffic_turn(std::uint32_t train, std::string& error);
+    bool traffic_speed(std::uint32_t train, float top_speed, float acceleration, float deceleration, std::string& error);
+    bool traffic_couple(std::uint32_t train, bool allowed, std::string& error);
+    struct TrafficSummary {
+        bool going = false;
+        bool couples = false;
+        bool driven = false; // TRAFFIC, nobody's, on the track: driven here now
+        bool rear_first = false; // the way it goes (next, when turned on the move)
+        // In force while driven (else as set, 0 its own); none set: its own.
+        float top_speed{}, acceleration{}, deceleration{};
+        bool own_speeds = true;
+        float target_speed{}; // what it may run at now, m/s (driven)
+    };
+    [[nodiscard]] std::optional<TrafficSummary> traffic_of(std::uint32_t train) const;
     // A train's head and its way, apart (2026-11-29). `head_at_rear`: its
     // head at its last car's end (true), its first car's (false), or none
     // (as its driver's cab says: RTS's ТЧД "Голова сзади" set or not).
@@ -356,6 +381,14 @@ public:
     // front to rear (none: no such train, or not on the track).
     [[nodiscard]] std::vector<simulation::CarId> car_ids(std::uint32_t train) const;
     [[nodiscard]] const simulation::CarRegistry& car_registry() const noexcept;
+    // The industry's statistics (industry_stats.hpp, docs/server.md):
+    // what each player loaded and unloaded at the pickups and the loaded
+    // cars his trains ran.
+    [[nodiscard]] const IndustryStats& industry() const noexcept;
+    [[nodiscard]] IndustryStats& industry() noexcept;
+    // A cargo of the statistics as the players see it: a kind's name
+    // (openRTS's own in Russian), a cargo object's id as it is.
+    [[nodiscard]] std::string cargo_name(const std::string& cargo) const;
     [[nodiscard]] std::uint8_t season() const noexcept { return options_.season; }
     // Throws junction `node` (TDB node number); `lock` set or cleared when given.
     bool set_junction(std::uint32_t node, std::optional<std::uint32_t> branch, std::optional<bool> lock, std::string& error);
@@ -578,6 +611,9 @@ public:
     void set_console_place(std::function<std::string(const net::ConsolePlace&)> place) { console_place_ = std::move(place); }
 
     [[nodiscard]] std::vector<TrainSummary> trains() const;
+    // A train's cars in its list's order, each by its file's name (no
+    // folder, no extension): the window's menus name the couplings by them.
+    [[nodiscard]] std::vector<std::string> car_names(std::uint32_t train) const;
     // The game's weather while it runs (openrts_weather to the openRTS
     // players and consoles; RTS's players keep their login's). The clock of
     // a dynamic one the server's.
@@ -620,6 +656,13 @@ private:
     void send_helper(const User& user, const net::HelperNote& note);
     // The cabs of the trains the server runs, to their helpers.
     void send_own_cabs();
+    // Each TRAFFIC train nobody has, on the track, driven here (its run
+    // kinematic, a TrafficDriver, its line as the consoles set it); one no
+    // more such left standing where it is.
+    void drive_traffic();
+    // A TRAFFIC flag (0x4505, 0x4506, 0x4509: train, u8) to the consoles but
+    // `except` (a console's user id, 0 none).
+    void tell_traffic_flag(std::uint32_t train, std::uint16_t package, std::uint8_t value, std::uint32_t except);
     // The trains the server runs: their DLLs' states by car key; the cars
     // into the host (anew or regrouped) with states put back; a train's
     // state as a player's openRTS hands it over; the route's data for

@@ -965,7 +965,7 @@ std::optional<OpenrtsMotion> decode_openrts_motion(const ByteView body) {
     return m;
 }
 
-Bytes encode_console_heads(const std::vector<ConsoleHead>& heads) {
+Bytes encode_console_heads(const std::vector<ConsoleHead>& heads, const std::vector<ConsoleTraffic>& traffic) {
     WireWriter w;
     w.u32(static_cast<std::uint32_t>(heads.size()));
     for (const auto& h : heads) {
@@ -976,7 +976,47 @@ Bytes encode_console_heads(const std::vector<ConsoleHead>& heads) {
         w.u8(h.way_set);
         w.u8(h.motion);
     }
+    w.u32(static_cast<std::uint32_t>(traffic.size()));
+    for (const auto& t : traffic) {
+        w.u32(t.train);
+        w.u8(static_cast<std::uint8_t>((t.going ? 1 : 0) | (t.couples ? 2 : 0) | (t.driven ? 4 : 0) | (t.own_speeds ? 8 : 0)));
+        w.f32(t.top_speed);
+        w.f32(t.acceleration);
+        w.f32(t.deceleration);
+    }
     return w.take();
+}
+
+std::vector<ConsoleTraffic> decode_console_traffic(const ByteView body) {
+    WireReader r(body);
+    const auto heads = r.u32();
+    if (!r.ok() || heads > 65536) return {};
+    for (std::uint32_t i = 0; i < heads && r.ok(); ++i) {
+        (void)r.u32();
+        (void)r.u8();
+        (void)r.u8();
+        (void)r.u16();
+        (void)r.u8();
+        (void)r.u8();
+    }
+    std::vector<ConsoleTraffic> out;
+    const auto count = r.u32();
+    if (!r.ok() || count > 65536) return {};
+    for (std::uint32_t i = 0; i < count; ++i) {
+        ConsoleTraffic t;
+        t.train = r.u32();
+        const auto flags = r.u8();
+        t.going = (flags & 1u) != 0;
+        t.couples = (flags & 2u) != 0;
+        t.driven = (flags & 4u) != 0;
+        t.own_speeds = (flags & 8u) != 0;
+        t.top_speed = r.f32();
+        t.acceleration = r.f32();
+        t.deceleration = r.f32();
+        if (!r.ok()) return {};
+        out.push_back(t);
+    }
+    return out;
 }
 
 std::optional<std::vector<ConsoleHead>> decode_console_heads(const ByteView body) {

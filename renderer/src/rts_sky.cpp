@@ -140,6 +140,38 @@ SatelliteState evaluate_satellite(const formats::SkySatellite& satellite,
     }
     state.ambient_colour = blend_colours(satellite.ambient_colours, weights);
     state.direct_colour = blend_colours(satellite.direct_colours, weights);
+
+    // openRTS's colours. RTS's weights above leave 0..1 for most of the day
+    // when the margin is short (a sun rising near the south: rise_position
+    // 166, Pavlovsk's 13 min): past 3 margins from noon its high colour is
+    // weighted by the time since the rise over the margin (Pavlovsk at 9:00
+    // 11.6, the rise colour -10.6), the channels saturating or wrapping
+    // round: the direct colour blue in the morning, pink at 10:30, cyan
+    // after 15:00 (testers 2026-12-09). RTS hides most of it: its ambient
+    // saturates white by the same weights, and its shaders light by the
+    // larger of the two; openRTS's physically based light takes the direct
+    // colour as the sun's. Here each weight stays in 0..1: the rise colour
+    // gives way to the high one over the margin after the rise, the high
+    // one to the set one over the margin before the set.
+    double steady[3]{};
+    const double span = std::abs(static_cast<double>(margin));
+    if (span == 0.0) {
+        steady[1] = 1.0;
+    } else if (now < satellite.rise_time) {
+        steady[0] = std::clamp(1.0 - (satellite.rise_time - now) / span, 0.0, 1.0);
+    } else if (now > satellite.set_time) {
+        steady[2] = std::clamp(1.0 - (now - satellite.set_time) / span, 0.0, 1.0);
+    } else if (now - satellite.rise_time < span) {
+        steady[1] = (now - satellite.rise_time) / span;
+        steady[0] = 1.0 - steady[1];
+    } else if (satellite.set_time - now < span) {
+        steady[1] = (satellite.set_time - now) / span;
+        steady[2] = 1.0 - steady[1];
+    } else {
+        steady[1] = 1.0;
+    }
+    state.steady_ambient_colour = blend_colours(satellite.ambient_colours, steady);
+    state.steady_direct_colour = blend_colours(satellite.direct_colours, steady);
     return state;
 }
 
@@ -172,7 +204,8 @@ SkySimulation::SkySimulation(const formats::EnvironmentDefinition& environment)
 SkyState SkySimulation::update(const double time_of_day,
                                const float elapsed,
                                const std::int32_t camera_tile_z,
-                               const Season season) {
+                               const Season season,
+                               const bool steady_colours) {
     SkyState state;
     const auto& environment = *environment_;
 
@@ -187,10 +220,21 @@ SkyState SkySimulation::update(const double time_of_day,
     }
 
     // The first satellite is the sun and provides Light[0] and the sky colours.
+    // How lit the world is stays RTS's (the lamps NIGHT_AUTO switches on).
+    if (!state.satellites.empty()) {
+        const auto rts_direct = colour_from_argb(state.satellites.front().direct_colour);
+        const auto rts_ambient = colour_from_argb(state.satellites.front().ambient_colour);
+        state.world_lit = (rts_ambient.r + rts_ambient.g + rts_ambient.b + rts_direct.r + rts_direct.g + rts_direct.b) / 6.0f;
+    }
+    if (steady_colours) {
+        for (auto& satellite : state.satellites) {
+            satellite.direct_colour = satellite.steady_direct_colour;
+            satellite.ambient_colour = satellite.steady_ambient_colour;
+        }
+    }
     const auto sun = state.satellites.empty() ? SatelliteState{} : state.satellites.front();
     const auto direct = colour_from_argb(sun.direct_colour);
     auto ambient = colour_from_argb(sun.ambient_colour);
-    state.world_lit = (ambient.r + ambient.g + ambient.b + direct.r + direct.g + direct.b) / 6.0f;
     const auto ambient_floor = colour_from_argb(environment.ambient_light.value_or(default_ambient_light));
     ambient = glm::vec4{glm::max(glm::vec3{ambient}, glm::vec3{ambient_floor}), ambient.w};
 

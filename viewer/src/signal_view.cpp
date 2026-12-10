@@ -7,6 +7,7 @@
 
 #include "ui_text.hpp"
 
+#include <openrts/core/core.hpp>
 #include <openrts/formats/route_database.hpp>
 
 #include <algorithm>
@@ -263,7 +264,7 @@ std::vector<renderer::NodeAdjustment> SignalView::hidden_parts(const renderer::S
     const auto found = by_world_object.find({instance.world_tile_x, instance.world_tile_z, instance.uid});
     if (found == by_world_object.end()) return hidden;
     const auto& object = system_->objects()[found->second];
-    const auto* shape = system_->config().find_shape(object.placement.shape_file.filename().string());
+    const auto* shape = system_->config().find_shape(core::path_text(object.placement.shape_file.filename()));
     const auto* model = library.find(instance.source_path);
     const auto* rig = model ? model->rig() : nullptr;
     if (!shape || !rig) return hidden;
@@ -304,7 +305,7 @@ void SignalView::collect_lights(const std::span<const renderer::StreamedInstance
         const auto& object = system_->objects()[found->second];
         const auto* model = library.find(instance.source_path);
         const auto* rig = model ? model->rig() : nullptr;
-        const auto* shape = config.find_shape(object.placement.shape_file.filename().string());
+        const auto* shape = config.find_shape(core::path_text(object.placement.shape_file.filename()));
         for (const auto h : object.heads) {
             const auto& head = heads[h];
             if (!head.type) continue;

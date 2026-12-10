@@ -1,4 +1,5 @@
 #include <openrts/formats/route_world.hpp>
+#include <openrts/core/core.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -419,7 +420,7 @@ const char* to_string(const WorldObjectKind kind) noexcept {
 
 std::optional<std::pair<std::int32_t, std::int32_t>> parse_world_tile_name(const std::string_view name) {
     // w+XXXXXX+ZZZZZZ.w: the leading 'w' and two signed seven-character fields.
-    const auto stem = std::filesystem::path(name).stem().string();
+    const auto stem = core::path_text(std::filesystem::path(name).stem());
     if (stem.size() != 15 || (stem[0] != 'w' && stem[0] != 'W')) return std::nullopt;
     if (stem[8] != '+' && stem[8] != '-') return std::nullopt;
 
@@ -551,9 +552,10 @@ WorldTile parse_world_tile(const std::string_view bytes, const std::string_view 
 }
 
 RouteDefinition load_route_definition(const std::filesystem::path& root) {
-    const auto trk = root / (root.filename().string() + ".trk");
+    auto trk = root / root.filename();
+    trk += ".trk";
     std::ifstream input(trk, std::ios::binary);
-    if (!input) return {.root = root, .error = "Cannot open file: " + trk.string()};
+    if (!input) return {.root = root, .error = "Cannot open file: " + core::path_text(trk)};
     auto result = parse_route_definition(std::string(std::istreambuf_iterator<char>(input), {}));
     result.root = root;
     return result;
@@ -561,8 +563,8 @@ RouteDefinition load_route_definition(const std::filesystem::path& root) {
 
 WorldTile load_world_tile(const std::filesystem::path& file) {
     std::ifstream input(file, std::ios::binary);
-    if (!input) return {.error = "Cannot open file: " + file.string()};
-    return parse_world_tile(std::string(std::istreambuf_iterator<char>(input), {}), file.filename().string());
+    if (!input) return {.error = "Cannot open file: " + core::path_text(file)};
+    return parse_world_tile(std::string(std::istreambuf_iterator<char>(input), {}), core::path_text(file.filename()));
 }
 
 RouteDefinition load_route_definition(const core::Vfs& vfs, const core::VirtualPath& route) {

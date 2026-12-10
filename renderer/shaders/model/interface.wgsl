@@ -377,7 +377,8 @@ struct Draw {
     maps: vec4<f32>,       // x the occlusion map's strength, y the normal map's, z 1: an ORM map, w 1: a normal map
     height: vec4<f32>,     // x the height map's depth (m), y 1: a height map, z the map's level the surface lies at
     extent: vec4<f32>,     // x the primitive's second largest extent (m), y 1: a snow map
-    cut_out: vec4<f32>,    // x 1: a cut-out lit as an opaque surface (lit_as_opaque), y its texture's share kept
+    cut_out: vec2<f32>,    // x 1: a cut-out lit as an opaque surface (lit_as_opaque), y its texture's share kept
+    mip_cut: vec2<u32>,    // its alpha's factor in mipmap levels 1 to 8, a byte each (255 not lowered: mip_alpha)
 };
 
 struct Instance {
@@ -385,7 +386,7 @@ struct Instance {
     normal: mat4x4<f32>,
     locals: i32,
     ring: i32,
-    flags: i32, // 1 a decal (a transfer), 2 a train's
+    flags: i32, // 1 a decal (a transfer), 2 a train's, 4 the cab (pass 3: its thin cuts kept open, mip_alpha)
     portal: i32,
 };
 
@@ -422,15 +423,22 @@ override blended: bool = false;
 // An alpha test's edge by noise (ModelRenderer::set_stochastic_alpha): the
 // texel kept as often as its coverage says, the noise (interleaved gradient
 // noise) moved every frame; the temporal AA or the upscaler averages it.
-// The alpha test by noise for this pixel (set_stochastic_alpha): not for an
-// instance with flags bit 2 (a train's) when frame.temporal.x is 2.
+// Bit 1: the alpha test by noise left out for this pixel
+// (set_stochastic_alpha): an instance with flags bit 2 (a train's) when
+// frame.temporal.x is 2. Bit 2: the cab's (flags bit 4), its thin cuts kept
+// open (mip_alpha).
 fn instance_alpha_cut(flags: i32) -> u32 {
-    return select(0u, 1u, frame.temporal.x > 1.5 && (flags & 2) != 0);
+    return select(0u, 1u, frame.temporal.x > 1.5 && (flags & 2) != 0) | select(0u, 2u, (flags & 4) != 0);
 }
 
 fn stochastic_alpha(input_cut: u32) -> bool {
-    return frame.temporal.x > 0.5 && input_cut == 0u;
+    return frame.temporal.x > 0.5 && (input_cut & 1u) == 0u;
 }
+
+// Whether the drawn surface keeps its thin cuts open in its far mipmap
+// levels (the cab's: instance_alpha_cut bit 2; set by the fragment shader
+// before its alpha test).
+var<private> cuts_kept_open: bool = false;
 
 fn stochastic_keep(coverage: f32, pixel: vec2<f32>) -> bool {
     let p = pixel + vec2<f32>(5.588238 * frame.temporal.y);
@@ -438,13 +446,59 @@ fn stochastic_keep(coverage: f32, pixel: vec2<f32>) -> bool {
     return coverage > noise;
 }
 
-// Raised only near the cut-off (from 0.6 of it): a texture's background is
-// not always 0 (Kuban's borshevik.ace: 31 of 255), and raised in the far
-// mips it passed the cut-off, the plants' grey background showed past
-// 100 m, nearer at a lower resolution or a wider view (testers 2026-12-03).
-fn coverage_alpha(alpha: f32, cutoff: f32, width: f32, mip: f32) -> f32 {
+// A cut-out's alpha's factor in mipmap level `level`: as its draw has it
+// (Draw::mip_cut, formats::mip_cut_factors: lowered where thin cuts in it
+// close, a cab's key caps over their backlight), else raised a quarter a
+// level, the thin parts kept (foliage). Raised only near the cut-off (from
+// 0.6 of it, `raised`): a texture's background is not always 0 (Kuban's
+// borshevik.ace: 31 of 255), and raised in the far mips it passed the
+// cut-off, the plants' grey background showed past 100 m, nearer at a
+// lower resolution or a wider view (testers 2026-12-03).
+fn mip_factor(level: u32, raised: f32) -> f32 {
+    if (level == 0u) {
+        return 1.0;
+    }
+    let k = min(level, 8u) - 1u;
+    let byte = select(255u, (draw.mip_cut[k / 4u] >> ((k % 4u) * 8u)) & 0xFFu, cuts_kept_open);
+    if (byte == 255u) {
+        return 1.0 + f32(level) * 0.25 * raised;
+    }
+    return f32(byte) / 255.0;
+}
+
+// The mipmap level a cut-out's alpha is taken at, from the texels a pixel
+// spans (`texels_dx`, `texels_dy`): the longer way, as the far raise was
+// tuned to; where the thin cuts are kept open (cuts_kept_open, a draw with
+// factors), the level the anisotropic filtering reads (the shorter way, or
+// the longer one over 16): a key seen at a slant is read sharper than its
+// longer way, and lowered as for that its cuts opened wider than at the
+// full size.
+fn cut_mip(texels_dx: vec2<f32>, texels_dy: vec2<f32>) -> f32 {
+    let x = dot(texels_dx, texels_dx);
+    let y = dot(texels_dy, texels_dy);
+    if (cuts_kept_open && any(draw.mip_cut != vec2<u32>(0xFFFFFFFFu))) {
+        return 0.5 * log2(max(max(min(x, y), max(x, y) / 256.0), 1e-8));
+    }
+    return 0.5 * log2(max(max(x, y), 1e-8));
+}
+
+// The alpha the cut-off is taken from at mipmap level `mip` (fractional,
+// the texels' footprint): the levels' factors either side blended.
+fn mip_alpha(alpha: f32, cutoff: f32, mip: f32) -> f32 {
     let raised = smoothstep(0.6 * cutoff, cutoff, alpha);
-    let kept = alpha * (1.0 + max(mip, 0.0) * 0.25 * raised);
+    let m = max(mip, 0.0);
+    let level = u32(floor(m));
+    return alpha * mix(mip_factor(level, raised), mip_factor(level + 1u, raised), fract(m));
+}
+
+// The test at the cut-off as such (no MSAA, no temporal AA): lowered where
+// the draw's thin cuts close (mip_alpha), never raised (RTS's).
+fn mip_cut_alpha(alpha: f32, cutoff: f32, mip: f32) -> f32 {
+    return min(mip_alpha(alpha, cutoff, mip), alpha);
+}
+
+fn coverage_alpha(alpha: f32, cutoff: f32, width: f32, mip: f32) -> f32 {
+    let kept = mip_alpha(alpha, cutoff, mip);
     // The edge over at most half the cut-off either way: far off the alpha
     // changes a lot from pixel to pixel, and so wide an edge gave that
     // background a share of the coverage too.

@@ -394,6 +394,32 @@ How a surface casts the shadows by rays, `shadow_mode`:
   glass's texture or primitive;
 - `none`: no shadow by rays (the shadow maps still have it as drawn).
 
+## Cut-outs far off: the mipmap levels (2026-12-09)
+
+A texture's smaller levels average its alpha, and a thin part changes there:
+
+- A thin cut in an opaque texture closes: the ЭП20's МСУД keys and its БЛОК
+  keypad, their symbols cut out over the backlight, went dark a metre off
+  (testers, 2026-12-09).
+- A thin opaque part on a clear texture (a tree's leaves, a rail's head)
+  fades. Its alpha is raised in the far levels as before: `alpha × (1 +
+  level × 0.25)` near the cut-off.
+
+A train's cut-out that keeps more than it cuts away (a cab's key caps, a
+grille) gets, when its model is built, a factor for each level 1 to 8
+(`formats::mip_cut_factors`): the level's alpha × it passes the cut-off on as
+large a share of its texels as the full size does. The texels counted are
+every one under the model's triangles, not the whole texture: a key's symbol
+two texels wide on a panel counts as much as any. A level whose share grew by
+less than 5 % of what is cut away is left as it is.
+
+- The factors apply in the cab only (RTS pass 3). Elsewhere a train's cut-outs
+  keep the far raise.
+- Where they apply, the level is the one the anisotropic filtering reads (the
+  shorter way across a pixel's footprint): a key seen at a slant keeps its
+  cuts.
+- `OPENRTS_TEST_NO_MIP_CUT` (automated checks) turns it off.
+
 ## Not yet
 
 - `alpha_mode` for the drawing, `double_sided` (the pipelines are RTS's).

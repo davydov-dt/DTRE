@@ -199,7 +199,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     let texels = uv_in * vec2<f32>(textureDimensions(source_texture));
     let texels_dx = dpdx(texels);
     let texels_dy = dpdy(texels);
-    let alpha_mip = 0.5 * log2(max(max(dot(texels_dx, texels_dx), dot(texels_dy, texels_dy)), 1e-8));
+    cuts_kept_open = (input.alpha_cut & 2u) != 0u;
+    let alpha_mip = cut_mip(texels_dx, texels_dy);
     var coverage = texel.w;
     // RTS's alpha test (GL_GREATER 0.3) or a material's alpha_cutoff
     // (draw.extent.w), as the RTS path and the ray shadows have it.
@@ -215,7 +216,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 discard;
             }
             coverage = 1.0;
-        } else if (!(texel.w > cutoff)) {
+        } else if (!(mip_cut_alpha(texel.w, cutoff, alpha_mip) > cutoff)) {
             discard;
         }
     }

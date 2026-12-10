@@ -11,6 +11,7 @@
 #include <openrts/assets/model_loader.hpp>
 #include <openrts/assets/msts_shape_import.hpp>
 #include <openrts/assets/texture.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/formats/cab_description.hpp>
 #include <openrts/formats/shape_file.hpp>
 
@@ -279,7 +280,7 @@ namespace {
     static std::map<std::string, std::shared_ptr<const StreamedModelAsset>> pieces;
     std::string key = std::to_string(vfs.generation()) + "|" + piece.key() + "|" + (variant.night ? "n" : "d") + "|" +
                       std::to_string(static_cast<int>(variant.season)) + "|" + std::to_string(static_cast<int>(variant.weather));
-    if (const auto origin = vfs.origin(piece)) key += "|" + origin->location.string() + "|" + origin->member;
+    if (const auto origin = vfs.origin(piece)) key += "|" + core::path_text(origin->location) + "|" + origin->member;
     for (const auto& folder : texture_directories) key += "|" + folder.key();
     const std::lock_guard lock(mutex);
     if (const auto it = pieces.find(key); it != pieces.end()) return it->second;

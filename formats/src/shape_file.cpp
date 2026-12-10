@@ -1,4 +1,5 @@
 #include <openrts/formats/shape_file.hpp>
+#include <openrts/core/core.hpp>
 
 #include <fstream>
 #include <iterator>
@@ -95,7 +96,7 @@ ShapeFileProbe probe_shape_file(const std::string_view bytes) {
 
 ShapeFileProbe probe_shape_file(const std::filesystem::path& file) {
     std::ifstream input(file, std::ios::binary);
-    if (!input) return {.diagnostic = "Cannot open shape file: " + file.string()};
+    if (!input) return {.diagnostic = "Cannot open shape file: " + core::path_text(file)};
     const std::string bytes(std::istreambuf_iterator<char>(input), {});
     return probe_shape_file(std::string_view(bytes));
 }
@@ -130,14 +131,14 @@ ShapeInflateResult inflate_narrow_compressed_shape(const std::string_view bytes)
 
 ShapeInflateResult inflate_narrow_compressed_shape(const std::filesystem::path& file) {
     std::ifstream input(file, std::ios::binary);
-    if (!input) return {.error = "Cannot open shape file: " + file.string()};
+    if (!input) return {.error = "Cannot open shape file: " + core::path_text(file)};
     const std::string bytes(std::istreambuf_iterator<char>(input), {});
     return inflate_narrow_compressed_shape(std::string_view(bytes));
 }
 
 ShapeInflateResult load_binary_shape_body(const std::filesystem::path& file) {
     std::ifstream input(file, std::ios::binary);
-    if (!input) return {.error = "Cannot open shape file: " + file.string()};
+    if (!input) return {.error = "Cannot open shape file: " + core::path_text(file)};
     const std::string bytes(std::istreambuf_iterator<char>(input), {});
     return load_binary_shape_body(std::string_view(bytes));
 }

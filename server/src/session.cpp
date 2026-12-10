@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <iostream>
 
 #include <openrts/core/core.hpp>
 #include <openrts/core/user_data.hpp>
@@ -96,12 +97,16 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     game.set_console_place([&game, &route](const net::ConsolePlace& place) { return place_cars(game, route, place); });
     game.set_station_routes(&route.station_routes());
     if (settings.autosave_minutes > 0.0) keep_previous_autosave(route);
+    // The industry's statistics go on from the last run on this route.
+    if (const auto line = load_industry(game, route); !line.empty()) lines.push_back(line);
+    s.industry_saved_ = game.industry().changes();
     lines.push_back(trf("listening on port %u", static_cast<unsigned>(s.tcp_->port())));
     return session;
 }
 
 ServerSession::~ServerSession() {
     if (game_ && route_ && settings_.autosave_minutes > 0.0) (void)autosave_placement(*game_, *route_);
+    if (game_ && route_ && game_->industry().changes() != industry_saved_) (void)save_industry(*game_, *route_);
     game_.reset();
     if (tcp_) tcp_->stop();
 }
@@ -118,6 +123,12 @@ void ServerSession::step(const double now) {
     if (settings_.autosave_minutes > 0.0 && now - autosaved_at_ >= settings_.autosave_minutes * 60.0) {
         autosaved_at_ = now;
         (void)autosave_placement(*game_, *route_);
+    }
+    // The industry's statistics written at most every 30 s while they change.
+    if (game_->industry().changes() != industry_saved_ && now - industry_saved_at_ >= 30.0) {
+        industry_saved_at_ = now;
+        industry_saved_ = game_->industry().changes();
+        if (const auto problem = save_industry(*game_, *route_); !problem.empty()) std::cout << problem << std::endl;
     }
 }
 

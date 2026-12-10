@@ -111,7 +111,7 @@ int main(int argc, char* argv[]) {
             std::cout << "update failed: " << status.error << ": " << status.detail << '\n';
             return 1;
         }
-        std::cout << "installed into " << target.string() << "; old files listed in " << (work / "old_files.txt").string() << '\n';
+        std::cout << "installed into " << openrts::core::path_text(target) << "; old files listed in " << openrts::core::path_text((work / "old_files.txt")) << '\n';
         return 0;
     }
     // --print-command: what Start and Connect would run, without a window.

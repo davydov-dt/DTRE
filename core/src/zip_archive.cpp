@@ -1,4 +1,5 @@
 #include <openrts/core/zip_archive.hpp>
+#include <openrts/core/core.hpp>
 
 #include <algorithm>
 #include <array>
@@ -406,7 +407,7 @@ ZipWriter::ZipWriter(std::filesystem::path path) : path_(std::move(path)) {
     temporary_ = path_;
     temporary_ += ".tmp";
     out_.open(temporary_, std::ios::binary | std::ios::trunc);
-    if (!out_) error_ = "Cannot create " + temporary_.string();
+    if (!out_) error_ = "Cannot create " + core::path_text(temporary_);
 }
 
 ZipWriter::~ZipWriter() {
@@ -461,7 +462,7 @@ bool ZipWriter::write_entry(const std::string_view name, const std::string_view 
     out_.write(header.data(), static_cast<std::streamsize>(header.size()));
     out_.write(payload.data(), static_cast<std::streamsize>(payload.size()));
     if (!out_) {
-        error_ = "Write failed: " + temporary_.string();
+        error_ = "Write failed: " + core::path_text(temporary_);
         return false;
     }
 
@@ -547,14 +548,14 @@ bool ZipWriter::finish() {
     out_.write(end.data(), static_cast<std::streamsize>(end.size()));
     out_.close();
     if (!out_) {
-        error_ = "Write failed: " + temporary_.string();
+        error_ = "Write failed: " + core::path_text(temporary_);
         return false;
     }
 
     std::error_code rename_error;
     std::filesystem::rename(temporary_, path_, rename_error);
     if (rename_error) {
-        error_ = "Cannot replace " + path_.string() + ": " + rename_error.message();
+        error_ = "Cannot replace " + core::path_text(path_) + ": " + rename_error.message();
         return false;
     }
     finished_ = true;

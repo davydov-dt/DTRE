@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <set>
+#include <utility>
 
 namespace openrts::simulation {
 
@@ -146,6 +148,44 @@ void curves_between(const TrackNetwork& network, const RouteLeg& leg, const doub
     }
 }
 
+// The way on from `from` along the junctions as they lie, `distance` m at
+// most, as a leg (its distances from `from`); `ended`: the track ends on it
+// (an end of the track, or a trailing junction set against the way). Round
+// a loop it stops where it came back.
+RouteLeg way_ahead(const TrackNetwork& network, const TrackTraveller& from, const double distance, bool& ended) {
+    RouteLeg leg;
+    ended = false;
+    std::uint32_t node = from.node();
+    double offset = from.offset();
+    bool forward = from.forward();
+    double start = 0.0;
+    std::set<std::pair<std::uint32_t, bool>> visited;
+    while (start < distance) {
+        const auto* info = network.node(node);
+        if (!info) {
+            ended = true;
+            break;
+        }
+        if (!visited.insert({node, forward}).second) break;
+        const double room = (std::max)(forward ? info->length - offset : offset, 0.0);
+        const double length = (std::min)(room, distance - start);
+        leg.spans.push_back({.node = node, .forward = forward, .from = offset, .to = forward ? offset + length : offset - length, .start = start});
+        start += length;
+        if (start >= distance) break;
+        MoveStop stop = MoveStop::completed;
+        const auto next = next_vector_node(network, node, forward, stop);
+        if (!next) {
+            ended = true;
+            break;
+        }
+        node = next->node;
+        forward = next->forward;
+        const auto* arrived = network.node(node);
+        offset = forward ? 0.0 : (arrived ? arrived->length : 0.0);
+    }
+    return leg;
+}
+
 } // namespace
 
 TrafficOrders traffic_orders(const Train& train, Dispatcher& dispatcher, const SignalSystem* signals, const SpeedLimits& limits,
@@ -231,6 +271,83 @@ TrafficOrders traffic_orders(const Train& train, Dispatcher& dispatcher, const S
     if (!trains.empty()) {
         const double reach = 4.0 * speed * speed / (2.0 * dec) + 100.0;
         if (const auto contact = end_contact(train, progress->front_leads, trains, reach))
+            orders.targets.push_back({0.0f, contact->gap - traffic_stop_margin, true});
+    }
+    return orders;
+}
+
+TrafficOrders traffic_line_orders(const Train& train, const TrafficLine& line, const SignalSystem* signals, const SpeedLimits& limits,
+                                  const TrainCategory category, const TrafficSettings& settings, const std::span<Train* const> trains) {
+    TrafficOrders orders;
+    orders.direction = line.rear_first ? -1 : 1;
+    const auto* network = train.network();
+    if (!line.go || !network || !train.placed() || train.derailed()) {
+        orders.hold = true;
+        return orders;
+    }
+    for (const auto& car : train.cars()) {
+        if (car.chocks != 0 || car.handbrake > 0.0f) {
+            orders.hold = true;
+            return orders;
+        }
+    }
+    // Its leading end, facing the way it goes.
+    std::optional<TrackTraveller> lead;
+    if (line.rear_first) {
+        if (auto rear = train.rear_end()) {
+            rear->reverse();
+            lead = *rear;
+        }
+    } else {
+        lead = train.front_end();
+    }
+    if (!lead) {
+        orders.hold = true;
+        return orders;
+    }
+    const float efficiency = settings.efficiency;
+    const double speed = std::abs(train.speed());
+    const double dec = (std::max)(static_cast<double>(settings.braking()), 0.05);
+    const double top = (std::max)(speed, static_cast<double>(settings.max_speed));
+    const double look = (std::min)(3000.0, 4.0 * top * top / (2.0 * dec) + 300.0);
+
+    bool ended = false;
+    const auto way = way_ahead(*network, *lead, look, ended);
+    if (ended) orders.targets.push_back({0.0f, way.length() - traffic_stop_margin});
+    if (line.end) orders.targets.push_back({0.0f, *line.end - traffic_point_margin});
+    // The signals and posts are its leading end's (Train::leading_end): the
+    // end it goes with but while it is still running the other way (turned
+    // on the move: it brakes to a stand first).
+    if (train.rear_leads() == line.rear_first) {
+        if (signals && !settings.ignore_signals) {
+            const auto next = signals->ahead(train);
+            if (next.valid && next.aspect <= formats::SignalAspect::stop_and_proceed)
+                orders.targets.push_back({0.0f, next.distance - traffic_stop_margin});
+            if (next.valid && next.speed > 0.0f) orders.targets.push_back({next.speed * efficiency, next.distance});
+        }
+        if (!settings.ignore_speed_limits) {
+            const auto track = limits.evaluate(train, category, look);
+            if (track.current >= 0.0f) orders.limit = track.current * efficiency;
+            for (const auto& [limit, distance] : limits.limits_ahead(train, category, look, 4))
+                orders.targets.push_back({limit * efficiency, distance});
+        }
+    }
+    if (!settings.curve_limits.empty()) {
+        for (const auto& car : train.cars()) {
+            const float v = traffic_curve_speed(settings.curve_limits, car.radius);
+            if (v > 0.0f && (orders.limit < 0.0f || v * efficiency < orders.limit)) orders.limit = v * efficiency;
+        }
+        float last_speed = -1.0f;
+        curves_between(*network, way, 0.0, look, [&](const double distance, const double radius) {
+            const float v = traffic_curve_speed(settings.curve_limits, radius);
+            if (v <= 0.0f || v == last_speed) return;
+            last_speed = v;
+            orders.targets.push_back({v * efficiency, (std::max)(0.0, distance)});
+        });
+    }
+    if (!trains.empty()) {
+        const double reach = 4.0 * speed * speed / (2.0 * dec) + 100.0;
+        if (const auto contact = end_contact(train, !line.rear_first, trains, reach))
             orders.targets.push_back({0.0f, contact->gap - traffic_stop_margin, true});
     }
     return orders;

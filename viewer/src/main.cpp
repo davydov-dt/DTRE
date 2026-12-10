@@ -330,7 +330,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             std::cerr << trf("Debug view: %s", error.c_str()) << '\n';
             return exit_code::content_failed;
         }
-        std::cout << trf("debug view: %s", file.string().c_str()) << '\n';
+        std::cout << trf("debug view: %s", openrts::core::path_text(file).c_str()) << '\n';
         options.time_of_day = view->time_of_day;
         options.time_speed = 0.0f;
         options.season = static_cast<openrts::renderer::rts::Season>(view->season);
@@ -741,7 +741,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     if (!load_game.empty()) {
         std::ifstream save(load_game, std::ios::binary);
         if (!save) {
-            std::cerr << trf("Cannot read the saved game %s", load_game.string().c_str()) << '\n';
+            std::cerr << trf("Cannot read the saved game %s", openrts::core::path_text(load_game).c_str()) << '\n';
             return exit_code::content_failed;
         }
         std::map<std::string, std::string> header;
@@ -750,7 +750,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             const auto equals = line.find('=');
             if (equals != std::string::npos && !line.starts_with('#')) header[line.substr(0, equals)] = line.substr(equals + 1);
         }
-        if (mode == "--route" && !path.empty() && openrts::core::fold_case(fs::path(std::u8string(path.begin(), path.end())).filename().string())
+        if (mode == "--route" && !path.empty() && openrts::core::fold_case(openrts::core::path_text(fs::path(std::u8string(path.begin(), path.end())).filename()))
                                                        != openrts::core::fold_case(header["route"])) {
             std::cerr << trf("The saved game is from route %s, not %s", header["route"].c_str(), std::string(path).c_str()) << '\n';
             return exit_code::content_failed;
@@ -769,8 +769,8 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             options.storm = header["storm"] == "1";
             weather_given = true;
         }
-        std::cout << (activity_name.empty() ? trf("saved game: %s (route %s)", load_game.string().c_str(), header["route"].c_str())
-                                            : trf("saved game: %s (route %s, scenario %s)", load_game.string().c_str(), header["route"].c_str(),
+        std::cout << (activity_name.empty() ? trf("saved game: %s (route %s)", openrts::core::path_text(load_game).c_str(), header["route"].c_str())
+                                            : trf("saved game: %s (route %s, scenario %s)", openrts::core::path_text(load_game).c_str(), header["route"].c_str(),
                                                   activity_name.c_str()))
                   << std::endl;
     }
@@ -849,7 +849,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
                       << '\n';
     }
     const auto stats = vfs->stats();
-    std::cout << trf("content: %s -> %s (%zu sources, %zu files)", target->root.string().c_str(), target->path.str().c_str(), stats.sources,
+    std::cout << trf("content: %s -> %s (%zu sources, %zu files)", openrts::core::path_text(target->root).c_str(), target->path.str().c_str(), stats.sources,
                      stats.files)
               << '\n';
     // MVer = 1 in RTS's registry key (core/installation.hpp), where the
@@ -890,7 +890,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     std::string snapshot_source;
     if (connection) {
         if (!vfs->is_directory(target->path)) {
-            std::cerr << trf("The server plays route %s: it is not in %s", server_route.c_str(), target->root.string().c_str()) << std::endl;
+            std::cerr << trf("The server plays route %s: it is not in %s", server_route.c_str(), openrts::core::path_text(target->root).c_str()) << std::endl;
             report_status("no-route " + server_route);
             return exit_code::content_failed;
         }
@@ -905,16 +905,16 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             if (file.empty()) continue;
             std::ofstream(file, std::ios::binary)
                 .write(reinterpret_cast<const char*>(snapshot_bytes->data()), static_cast<std::streamsize>(snapshot_bytes->size()));
-            std::cout << trf("net: snapshot saved to %s", file.string().c_str()) << std::endl;
+            std::cout << trf("net: snapshot saved to %s", openrts::core::path_text(file).c_str()) << std::endl;
         }
     } else if (!mp_snapshot.empty()) {
         std::ifstream in(mp_snapshot, std::ios::binary);
         if (!in) {
-            std::cerr << trf("Cannot read %s", mp_snapshot.string().c_str()) << '\n';
+            std::cerr << trf("Cannot read %s", openrts::core::path_text(mp_snapshot).c_str()) << '\n';
             return exit_code::content_failed;
         }
         snapshot_bytes = openrts::net::Bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        snapshot_source = mp_snapshot.string();
+        snapshot_source = openrts::core::path_text(mp_snapshot);
     }
     if (snapshot_bytes) {
         auto read = openrts::net::read_snapshot(*snapshot_bytes);
@@ -1027,10 +1027,11 @@ void start_editor_again(const openrts::viewer::EditorRestart& again, const std::
 #ifdef _WIN32
     std::vector<std::string> args{"--editor", "--route", again.route};
     for (std::size_t i = 0; i < flags.size(); ++i) {
-        if (flags[i] == "--project" && i + 1 < flags.size()) {
+        if ((flags[i] == "--project" || flags[i] == "--route") && i + 1 < flags.size()) {
             ++i;
             continue;
         }
+        if (flags[i] == "--editor") continue; // given first
         args.emplace_back(flags[i]);
     }
     args.insert(args.end(), {"--project", again.project});
@@ -1118,7 +1119,14 @@ int main(const int argc, char* argv[]) {
         return run_window("--route", {}, {args.begin() + 1, args.end()});
     }
     if (args.size() >= 3 && args[0] == "--window") {
-        return run_window(args[1], args[2], {args.begin() + 3, args.end()});
+        // The game's menu starts the map editor this way (--window --route
+        // <name> ... --editor): its "Open the project's route" starts it
+        // again from here too. Before (testers 2026-12-09, v0.66.0) only
+        // `--editor ...` did, and from the menu the editor just closed.
+        const std::vector<std::string_view> flags(args.begin() + 3, args.end());
+        const int code = run_window(args[1], args[2], flags);
+        if (const auto again = openrts::viewer::take_editor_restart()) start_editor_again(*again, flags);
+        return code;
     }
     // `--editor [--route <name>] [flags]`: the map editor (docs/editor.md)
     // on a route, by default the one it had last, else the start menu's.

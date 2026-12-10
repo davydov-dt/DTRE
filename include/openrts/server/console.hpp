@@ -95,6 +95,18 @@ inline constexpr const char* autosave_previous_name = "autosave-previous";
 std::string autosave_placement(GameServer& server, ServerRoute& route);
 void keep_previous_autosave(ServerRoute& route);
 
+// The industry's statistics (docs/server.md, "Industry statistics"):
+// <data>/server/<route>/industry/statistics.json and .csv. Read at the
+// start (the count goes on over a restart; none: it begins now), written
+// as they change and at the stop. A reset keeps the old pair as
+// statistics-<date_time>. load_industry: a line for the log ("" none);
+// save_industry: "" or why not; reset_industry: what was done.
+[[nodiscard]] std::string load_industry(GameServer& server, ServerRoute& route);
+[[nodiscard]] std::string save_industry(const GameServer& server, ServerRoute& route);
+[[nodiscard]] std::string reset_industry(GameServer& server, ServerRoute& route);
+// The "industry" command's answer: each player's work, the total, the cargo.
+[[nodiscard]] std::string industry_text(const GameServer& server);
+
 // Splits a command line into words; "double quotes" keep spaces (consist
 // names have them).
 [[nodiscard]] std::vector<std::string> command_words(std::string_view line);

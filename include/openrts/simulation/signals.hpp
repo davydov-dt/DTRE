@@ -275,4 +275,14 @@ private:
     bool full_evaluation_ = false;
 };
 
+// Where rts_server.exe keeps a signal item it moves (0x402F80: the first
+// item facing the other way at a place a unit began before it on its node,
+// SignalSystem::unit_places): from where 0x429BB4 finds it on node
+// `node_index`, 20 m along the track; nothing when it is not found there.
+// Past the node's end it walks on as the junctions lie, on `walk_on` (the
+// same network, which a traveller needs mutable); without, nothing: the
+// geometry alone is read, safe beside a thread changing the junctions.
+[[nodiscard]] std::optional<TrackPoint> rts_moved_place(const TrackNetwork& network, std::uint32_t node_index, const formats::TrackItem& item,
+                                                       TrackNetwork* walk_on = nullptr);
+
 } // namespace openrts::simulation

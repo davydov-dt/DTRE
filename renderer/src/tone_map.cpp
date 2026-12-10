@@ -25,7 +25,7 @@ struct SettingsUniform {
     float auto_exposure = 0.0f;
     float hdr_scale = 0.0f; // paper white / 80 nits: scRGB out (0: SDR)
     float hdr_peak = 0.0f;  // the peak over the paper white
-    float pad = 0.0f;
+    float dither = 0.0f;    // the SDR output's step (one code), 0: no dither
 };
 static_assert(sizeof(SettingsUniform) == 48);
 
@@ -40,6 +40,9 @@ struct ToneMapper::Impl {
     WGPUTexture black = nullptr; // the bloom when there is none
     WGPUTextureView black_view = nullptr;
     WGPUBuffer no_exposure = nullptr; // the auto exposure's state when there is none (not valid)
+    // One code of the output: the SDR picture dithered by it (8 or 10 bits
+    // unorm, the shader writing display values); 0 another format.
+    float dither = 0.0f;
 
     ~Impl() {
         if (no_exposure) wgpuBufferRelease(no_exposure);
@@ -55,6 +58,10 @@ struct ToneMapper::Impl {
 ToneMapper::ToneMapper(const WGPUDevice device, const WGPUTextureFormat output_format) : impl_(std::make_unique<Impl>()) {
     auto& impl = *impl_;
     impl.device = device;
+    if (output_format == WGPUTextureFormat_BGRA8Unorm || output_format == WGPUTextureFormat_RGBA8Unorm)
+        impl.dither = 1.0f / 255.0f;
+    else if (output_format == WGPUTextureFormat_RGB10A2Unorm)
+        impl.dither = 1.0f / 1023.0f;
     std::array<WGPUBindGroupLayoutEntry, 6> entries{};
     entries[5].binding = 5;
     entries[5].visibility = WGPUShaderStage_Fragment;
@@ -162,7 +169,8 @@ void ToneMapper::render(const WGPUCommandEncoder encoder, const WGPUTextureView 
                                    .linear_scene = tone.linear_scene ? 1.0f : 0.0f,
                                    .auto_exposure = tone.auto_exposure && exposure ? 1.0f : 0.0f,
                                    .hdr_scale = tone.paper_white > 0.0f ? tone.paper_white / 80.0f : 0.0f,
-                                   .hdr_peak = tone.paper_white > 0.0f ? (std::max)(tone.peak / tone.paper_white, 1.0f) : 1.0f};
+                                   .hdr_peak = tone.paper_white > 0.0f ? (std::max)(tone.peak / tone.paper_white, 1.0f) : 1.0f,
+                                   .dither = tone.paper_white > 0.0f ? 0.0f : impl.dither};
     if (const auto queue = wgpuDeviceGetQueue(impl.device)) {
         wgpuQueueWriteBuffer(queue, impl.settings, 0, &settings, sizeof(settings));
         wgpuQueueRelease(queue);

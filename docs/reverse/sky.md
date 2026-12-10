@@ -41,6 +41,21 @@ For each satellite, with `t` the time of day:
 - scale `(low·(1−w) + high·w)/100`;
 - ambient and direct colours mix the rise/high/set colours by weights from the
   twilight margin; channels ≥ 256 saturate, smaller ones are truncated to a byte.
+  Between the rise and the set: within `3·m` of the culmination the high
+  colour alone, farther the high colour weighted `(t − rise)/m` (after the
+  culmination `(set − t)/m`), the rise (set) colour one less.
+
+Those weights leave 0..1 for most of the day when `m` is short (a sun rising
+near the south: Pavlovsk's spring, `rise_position` 166, `m` 789 s): at 9:00
+the high colour 11.6 times, the rise colour −10.6 times, the direct colour
+(89, 99, 255), at 10:30 (250, 10, 255), after 15:00 cyan. RTS hides most of
+it: the ambient saturates white by the same weights and its shaders light by
+the larger of the two. openRTS's physically based path lights by the direct
+colour, and showed it (testers 2026-12-09): there the colours are mixed by
+weights kept in 0..1 (`SatelliteState::steady_*`): the rise colour giving
+way to the high one over `|m|` after the rise, the high one to the set one
+over `|m|` before the set. RTS's path keeps RTS's; how lit the world is
+(NIGHT_AUTO lamps) is RTS's on both.
 
 openRTS differs in `E` (2026-11-29, testers: Uspensk had no winter day):
 `E = 90° − |latitude|` of the tile row by MSTS's projection (Goode's

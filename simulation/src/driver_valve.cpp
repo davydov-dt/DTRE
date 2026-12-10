@@ -85,6 +85,8 @@ ValveOutput step_valve_395(ValveState& state, const ValvePosition position, cons
     out.emergency = position == ValvePosition::emergency;
     out.feed = position != ValvePosition::lap;
     out.direct = position == ValvePosition::charge;
+    // II raises the УР as I does (up to the charging pressure).
+    if (out.direct) out.running = ur;
     // ЭПТ (ЭР9Т rates): EPT_APPLY_RATE 0.5, EPT_RELEASE_RATE 0.5 (II) and
     // EPT_RELEASE_RATE1 0.8 (I), at most 6 atm; none in VI (pneumatic).
     auto& target = state.ep_target;

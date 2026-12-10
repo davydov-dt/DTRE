@@ -31,21 +31,29 @@ std::vector<TrafficCouple> step_traffic(const std::span<TrainRun* const> runs, c
     std::vector<Train*> placed;
     for (auto* run : runs)
         if (run && run->train && run->train->placed()) placed.push_back(run->train.get());
+    for (auto* other : world.others)
+        if (other && other->placed() && std::find(placed.begin(), placed.end(), other) == placed.end()) placed.push_back(other);
     std::vector<TrafficCouple> couplings;
     for (std::size_t r = 0; r < runs.size(); ++r) {
         if (!runs[r] || !runs[r]->train) continue;
         auto& run = *runs[r];
         if (run.role != TrainRole::ai || !run.traffic || !run.train->placed() || run.remote) continue;
-        auto orders = traffic_orders(*run.train, world.dispatcher, world.signals, world.limits, run.speed_category(), run.traffic->settings(),
-                                     run.wait_left, placed);
-        if (run.tuning.stop_at_platforms)
+        // One with no path sets off the way it is to go: that end leads from
+        // the first metre (its signals, posts and the trains ahead).
+        if (run.line && std::abs(run.train->speed()) < 0.01 && run.train->rear_leads() != run.line->rear_first)
+            run.train->set_rear_leads(run.line->rear_first);
+        auto orders = run.line ? traffic_line_orders(*run.train, *run.line, world.signals, world.limits, run.speed_category(),
+                                                     run.traffic->settings(), placed)
+                               : traffic_orders(*run.train, world.dispatcher, world.signals, world.limits, run.speed_category(),
+                                                run.traffic->settings(), run.wait_left, placed);
+        if (run.tuning.stop_at_platforms && !run.line)
             platform_stop_orders(*run.train, world.dispatcher, (std::max)(run.tuning.platform_wait, 1.0f), run.platform_stops, orders);
         // Coupling to a train standing ahead (Track control's "couples"):
         // no stop 10 m short of it, a creep at 1 m/s over the last 15 m, the
         // couplers met (coupled after the step by the caller).
         if (run.tuning.couple && !orders.hold) {
-            const auto* progress = world.dispatcher.progress(run.train->id());
-            const bool lead = progress ? progress->front_leads : true;
+            const auto* progress = run.line ? nullptr : world.dispatcher.progress(run.train->id());
+            const bool lead = run.line ? !run.line->rear_first : progress ? progress->front_leads : true;
             if (const auto contact = end_contact(*run.train, lead, placed, 80.0); contact && std::abs(contact->other->speed()) < 0.01) {
                 const double gap = contact->gap;
                 std::erase_if(orders.targets, [&](const TrafficTarget& t) { return t.speed <= 0.0f && t.distance >= gap - 15.0 && t.distance <= gap + 1.0; });

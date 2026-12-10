@@ -6,6 +6,7 @@
 #include <openrts/assets/model_loader.hpp>
 #include "cargo_view.hpp"
 
+#include <openrts/core/core.hpp>
 #include <openrts/net/placement.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/profile.hpp>
@@ -3951,7 +3952,7 @@ std::string TrainView::save_situation(const std::string& name) const {
     std::filesystem::create_directories(situation_folder(), fs_error);
     const auto file = situation_folder() / std::filesystem::path(std::u8string(clean.begin(), clean.end())).replace_extension(".situation");
     std::ofstream output(file, std::ios::binary | std::ios::trunc);
-    if (!output) return "cannot write " + file.string();
+    if (!output) return "cannot write " + core::path_text(file);
     output << "# openRTS situation: the trains on the route as they stood\n";
     output << "version=1\nroute=" << route_.filename() << '\n';
     std::size_t saved = 0;
@@ -3976,7 +3977,7 @@ std::string TrainView::save_situation(const std::string& name) const {
         }
         ++saved;
     }
-    if (!output) return "cannot write " + file.string();
+    if (!output) return "cannot write " + core::path_text(file);
     if (saved == 0) return tr("there are no trains on the track to save");
     return {};
 }
@@ -4569,7 +4570,7 @@ std::string TrainView::save_placement(const std::string& name) const {
     const auto file = placement_folder() / std::filesystem::path(std::u8string(clean.begin(), clean.end())).replace_extension(".placement");
     std::ofstream output(file, std::ios::binary | std::ios::trunc);
     output << net::write_placement(placement);
-    if (!output) return "cannot write " + file.string();
+    if (!output) return "cannot write " + core::path_text(file);
     return trf("placement %s saved: %zu trains, %zu cars", clean.c_str(), placement.trains.size(), cars);
 }
 
@@ -4586,11 +4587,11 @@ std::string TrainView::preview_placement(const std::filesystem::path& file) {
     preview_trains_.clear();
     preview_blocked_ = false;
     std::ifstream input(file, std::ios::binary);
-    if (!input) return "cannot read " + file.string();
+    if (!input) return "cannot read " + core::path_text(file);
     const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     std::string error;
     const auto placement = net::parse_placement(text, error);
-    if (!error.empty()) return file.filename().string() + ": " + error;
+    if (!error.empty()) return core::path_text(file.filename()) + ": " + error;
     if (!net::placement_route_fits(placement.route, route_.filename())) return trf("a placement of another route (%s)", placement.route.c_str());
     const auto stem = file.stem().u8string();
     std::vector<std::string> problems;
@@ -4774,7 +4775,7 @@ void TrainView::draw_placements() {
     ImGui::BeginDisabled(selection_.empty());
     if (ImGui::Button(tr("Save the picked trains"))) message_ = save_placement(placement_name_.data());
     ImGui::EndDisabled();
-    ImGui::TextDisabled("%s", trf("the files: %s (the dispatcher's console and the server read them as they are)", placement_folder().string().c_str()).c_str());
+    ImGui::TextDisabled("%s", trf("the files: %s (the dispatcher's console and the server read them as they are)", core::path_text(placement_folder()).c_str()).c_str());
     const auto saved = placements();
     if (saved.empty()) {
         ImGui::TextDisabled("%s", tr("No placements on this route yet."));
@@ -4836,7 +4837,7 @@ void TrainView::draw_placements() {
                 if (changed) {
                     std::ofstream output(file, std::ios::binary | std::ios::trunc);
                     output << net::write_placement(placement);
-                    message_ = output ? trf("placement %s: %zu included", chosen.c_str(), placement.includes.size()) : "cannot write " + file.string();
+                    message_ = output ? trf("placement %s: %zu included", chosen.c_str(), placement.includes.size()) : "cannot write " + core::path_text(file);
                 }
             }
         }
@@ -4911,7 +4912,7 @@ void TrainView::apply_saved_game() {
 
 std::string TrainView::load_situation(const std::filesystem::path& file) {
     std::ifstream input(file, std::ios::binary);
-    if (!input) return "cannot read " + file.string();
+    if (!input) return "cannot read " + core::path_text(file);
     std::vector<PlacedTrain> saved;
     std::string line;
     while (std::getline(input, line)) {
@@ -4972,7 +4973,7 @@ std::string TrainView::load_situation(const std::filesystem::path& file) {
         }
     }
     std::erase_if(saved, [](const PlacedTrain& train) { return !train.front || train.cars.empty(); });
-    if (saved.empty()) return trf("no trains in %s", file.filename().string().c_str());
+    if (saved.empty()) return trf("no trains in %s", core::path_text(file.filename()).c_str());
     return put_back(std::move(saved), tr("situation"));
 }
 
@@ -6454,7 +6455,7 @@ std::string TrainView::save_path(const std::uint64_t id, const std::string& name
     std::filesystem::create_directories(folder, fs_error);
     const auto file = folder / std::filesystem::path(std::u8string(clean.begin(), clean.end())).replace_extension(".pat");
     std::ofstream output(file, std::ios::binary);
-    if (!output) return "cannot write " + file.string();
+    if (!output) return "cannot write " + core::path_text(file);
     const auto bytes = formats::write_train_path(path);
     output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     output.close();
@@ -11561,7 +11562,7 @@ const TrainView::SignalUnits* TrainView::signal_units() {
         signal_units_ = std::async(std::launch::async, [vfs = vfs_, route = route_, network]() {
                             auto units = std::make_shared<SignalUnits>();
                             units->database = formats::load_route_database(*vfs, route);
-                            units->item_unit = formats::rts_signal_units(network->database(), units->database);
+                            units->item_unit = simulation::signal_units_by_item(*network, units->database);
                             return std::shared_ptr<const SignalUnits>(std::move(units));
                         }).share();
     }

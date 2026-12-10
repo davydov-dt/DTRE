@@ -257,7 +257,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    std::cout << trf("openRTS server %s: loading %s from %s", core::version_text().c_str(), route_name.c_str(), root.string().c_str())
+    std::cout << trf("openRTS server %s: loading %s from %s", core::version_text().c_str(), route_name.c_str(), core::path_text(root).c_str())
               << std::endl;
     std::string error;
     std::vector<std::string> lines;

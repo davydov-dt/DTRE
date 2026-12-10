@@ -6,6 +6,7 @@
 #include <string>
 
 #include <openrts/reflect/binary.hpp>
+#include <openrts/scene/components.hpp>
 
 namespace openrts::scene {
 
@@ -118,7 +119,8 @@ json5::Value scene_to_json5(const Scene& scene) {
     objects.kind = json5::Kind::array;
     const auto ordered = scene.ordered();
     objects.items.reserve(ordered.size());
-    for (const Object* object : ordered) objects.items.push_back(object_item(*object));
+    for (const Object* object : ordered)
+        if (!derived(*object)) objects.items.push_back(object_item(*object));
     json5::Value root;
     root.kind = json5::Kind::object;
     root.members.emplace_back("format", string(format_name));
@@ -312,6 +314,7 @@ json5::Value objects_to_json5(const std::span<const Object* const> roots) {
         while (!stack.empty()) {
             const Object* object = stack.back();
             stack.pop_back();
+            if (derived(*object)) continue; // the editor makes it again
             auto item = object_item(*object);
             // The list's roots have no parent in it.
             if (object == root)

@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <map>
 #include <sstream>
+#include <openrts/core/core.hpp>
 
 namespace openrts::viewer {
 namespace {
@@ -21,7 +22,7 @@ namespace {
 std::optional<DebugView> load_debug_view(const std::filesystem::path& file, std::string& error) {
     std::ifstream input(file, std::ios::binary);
     if (!input) {
-        error = "cannot open " + file.string();
+        error = "cannot open " + core::path_text(file);
         return std::nullopt;
     }
     std::map<std::string, std::string> values;
@@ -64,7 +65,7 @@ std::optional<DebugView> load_debug_view(const std::filesystem::path& file, std:
         .cab = number("cab") != 0.0,
     };
     if (view.mode.empty() || view.content.empty()) {
-        error = file.string() + ": mode or content missing";
+        error = core::path_text(file) + ": mode or content missing";
         return std::nullopt;
     }
     return view;
@@ -75,7 +76,7 @@ bool save_debug_view(const std::filesystem::path& file, const DebugView& view, s
     std::filesystem::create_directories(file.parent_path(), ignored);
     std::ostringstream out;
     out << std::setprecision(10);
-    out << "# openRTS viewer debug view: openrts_viewer --window --view " << file.filename().string() << '\n'
+    out << "# openRTS viewer debug view: openrts_viewer --window --view " << core::path_text(file.filename()) << '\n'
         << "root = " << view.root << '\n'
         << "mode = " << view.mode << '\n'
         << "content = " << view.content << '\n'
@@ -99,7 +100,7 @@ bool save_debug_view(const std::filesystem::path& file, const DebugView& view, s
     std::ofstream output(file, std::ios::binary | std::ios::trunc);
     output << out.str();
     if (!output) {
-        error = "cannot write " + file.string();
+        error = "cannot write " + core::path_text(file);
         return false;
     }
     return true;

@@ -134,6 +134,12 @@ public:
         const auto it = console_heads_.find(train);
         return it != console_heads_.end() ? &it->second : nullptr;
     }
+    // A TRAFFIC train as the server drives it (after the heads, 2026-12-09);
+    // none from an older server.
+    [[nodiscard]] const net::ConsoleTraffic* console_traffic(const std::uint32_t train) const {
+        const auto it = console_traffic_.find(train);
+        return it != console_traffic_.end() ? &it->second : nullptr;
+    }
     // The commands sent and what the server answered, the dispatchers'
     // messages, oldest first.
     [[nodiscard]] const std::vector<std::string>& console_log() const noexcept { return console_log_; }
@@ -542,6 +548,7 @@ private:
     std::optional<std::string> placement_text_;
     std::optional<net::ConsoleState> console_state_;
     std::map<std::uint32_t, net::ConsoleHead> console_heads_;
+    std::map<std::uint32_t, net::ConsoleTraffic> console_traffic_;
     std::vector<net::ConsoleWaitingRoute> console_waiting_;
     std::vector<net::ConsoleWaitingRoute> console_releasing_;
     std::vector<net::ConsoleFreeRoute> console_free_routes_;

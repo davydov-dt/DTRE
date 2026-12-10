@@ -193,6 +193,12 @@ void register_world_components(scene::Registry& registry);
 // placement (no MstsObject, or it or a parent not active).
 [[nodiscard]] std::optional<formats::WorldObjectPlacement> placement_of(const scene::Object& object, std::int32_t tile_x,
                                                                          std::int32_t tile_z);
+// A model's lamp on its child object (scene::ModelLamp, docs/editor.md
+// 3.1): its Transform the lamp's place in the model (at its position, aimed
+// along +Z at its PointsTo) and the rest of the lamp's fields; and back.
+void set_model_lamp(scene::Object& object, const formats::ShapeLight& lamp, std::uint32_t index);
+[[nodiscard]] formats::ShapeLight model_lamp_light(const scene::Object& object);
+
 // The kinds the track database (or the road one) refers to: their objects
 // stay where they are till the editor's track stages (docs/editor.md, 3.1).
 [[nodiscard]] bool tied_to_track(formats::WorldObjectKind kind) noexcept;

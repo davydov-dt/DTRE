@@ -151,28 +151,21 @@ std::uint8_t cutoff_byte(const float cutoff) noexcept {
     return static_cast<std::uint8_t>(std::clamp(std::floor(at), 0.0f, 255.0f));
 }
 
-float kept_inside(const std::span<const float> uvs, const std::uint32_t width, const std::uint32_t height,
-                  const std::span<const std::uint8_t> rgba, const std::uint8_t cutoff) {
-    if (width == 0 || height == 0 || rgba.size() < static_cast<std::size_t>(width) * height * 4) return 1.0f;
-    const auto kept_at = [&](float u, float v) {
-        u -= std::floor(u);
-        v -= std::floor(v);
-        const auto x = (std::min)(static_cast<std::uint32_t>(u * static_cast<float>(width)), width - 1);
-        const auto y = (std::min)(static_cast<std::uint32_t>(v * static_cast<float>(height)), height - 1);
-        return alpha_passes(rgba[(static_cast<std::size_t>(y) * width + x) * 4 + 3], cutoff);
-    };
-    double sum = 0.0;
-    std::size_t triangles = 0;
+namespace {
+
+// Points spread over each of the triangles (`uvs`: 6 a triangle) by the R2
+// sequence (a square's points folded into the triangle), not a grid: a
+// grid's points fall on the same texel of every repeat of a texture
+// stretched over the triangle. 10 on a triangle a few texels long, up to 528
+// on one stretched over the texture repeated (a rail's, 0.49 to 0.80 from 10
+// points of a grid), a point every 4 texels or so along its longest side.
+// `at(u, v)` each point, the UVs wrapped as the sampler repeats them;
+// `done()` after each triangle.
+template <class At, class Done>
+void spread_points(const std::span<const float> uvs, const std::uint32_t width, const std::uint32_t height, At&& at, Done&& done) {
     for (std::size_t t = 0; t + 6 <= uvs.size(); t += 6) {
         const auto corner = uvs.subspan(t, 6);
         if (!std::all_of(corner.begin(), corner.end(), [](const float x) { return std::isfinite(x); })) continue;
-        // Points spread over the triangle by the R2 sequence (a square's
-        // points folded into the triangle), not a grid: a grid's points fall
-        // on the same texel of every repeat of a texture stretched over the
-        // triangle. 10 on a triangle a few texels long, up to 528 on one
-        // stretched over the texture repeated (a rail's, 0.49 to 0.80 from 10
-        // points of a grid), a point every 4 texels or so along its longest
-        // side.
         const float texels = (std::max)({std::abs(corner[2] - corner[0]) * static_cast<float>(width),
                                          std::abs(corner[4] - corner[0]) * static_cast<float>(width),
                                          std::abs(corner[4] - corner[2]) * static_cast<float>(width),
@@ -181,7 +174,6 @@ float kept_inside(const std::span<const float> uvs, const std::uint32_t width, c
                                          std::abs(corner[5] - corner[3]) * static_cast<float>(height)});
         const int steps = static_cast<int>(std::clamp(std::ceil(texels / 4.0f), 4.0f, 32.0f));
         const int points = steps * (steps + 1) / 2;
-        int kept = 0;
         for (int k = 0; k < points; ++k) {
             float a = 0.5f + 0.7548776662f * static_cast<float>(k);
             float b = 0.5f + 0.5698402910f * static_cast<float>(k);
@@ -191,14 +183,165 @@ float kept_inside(const std::span<const float> uvs, const std::uint32_t width, c
                 a = 1.0f - a;
                 b = 1.0f - b;
             }
-            const float u = corner[0] + a * (corner[2] - corner[0]) + b * (corner[4] - corner[0]);
-            const float v = corner[1] + a * (corner[3] - corner[1]) + b * (corner[5] - corner[1]);
-            if (kept_at(u, v)) ++kept;
+            float u = corner[0] + a * (corner[2] - corner[0]) + b * (corner[4] - corner[0]);
+            float v = corner[1] + a * (corner[3] - corner[1]) + b * (corner[5] - corner[1]);
+            u -= std::floor(u);
+            v -= std::floor(v);
+            at(u, v);
         }
-        sum += static_cast<double>(kept) / static_cast<double>(points);
-        ++triangles;
+        done();
     }
+}
+
+// The alpha at (u, v) (wrapped) of a level of w x h texels of 4 bytes: its
+// nearest texel.
+[[nodiscard]] std::uint8_t alpha_at(const std::span<const std::uint8_t> rgba, const std::uint32_t w, const std::uint32_t h, const float u,
+                                    const float v) {
+    const auto x = (std::min)(static_cast<std::uint32_t>(u * static_cast<float>(w)), w - 1);
+    const auto y = (std::min)(static_cast<std::uint32_t>(v * static_cast<float>(h)), h - 1);
+    return rgba[(static_cast<std::size_t>(y) * w + x) * 4 + 3];
+}
+
+} // namespace
+
+float kept_inside(const std::span<const float> uvs, const std::uint32_t width, const std::uint32_t height,
+                  const std::span<const std::uint8_t> rgba, const std::uint8_t cutoff) {
+    if (width == 0 || height == 0 || rgba.size() < static_cast<std::size_t>(width) * height * 4) return 1.0f;
+    double sum = 0.0;
+    std::size_t triangles = 0;
+    int kept = 0, points = 0;
+    spread_points(
+        uvs, width, height,
+        [&](const float u, const float v) {
+            if (alpha_passes(alpha_at(rgba, width, height, u, v), cutoff)) ++kept;
+            ++points;
+        },
+        [&] {
+            sum += static_cast<double>(kept) / static_cast<double>(points);
+            ++triangles;
+            kept = points = 0;
+        });
     return triangles > 0 ? static_cast<float>(sum / static_cast<double>(triangles)) : 1.0f;
+}
+
+std::array<std::uint8_t, 8> mip_cut_factors(const std::span<const float> uvs, const std::uint32_t width, const std::uint32_t height,
+                                            const std::span<const std::uint8_t> rgba,
+                                            const std::span<const std::vector<std::uint8_t>> mips, const std::uint8_t cutoff) {
+    std::array<std::uint8_t, 8> factors;
+    factors.fill(255);
+    const auto texels = static_cast<std::size_t>(width) * height;
+    if (width == 0 || height == 0 || rgba.size() < texels * 4) return factors;
+    // The levels there are, with their sizes.
+    struct Level {
+        std::span<const std::uint8_t> rgba;
+        std::uint32_t width, height;
+    };
+    std::vector<Level> levels;
+    for (std::size_t k = 0; k < mips.size() && k < factors.size(); ++k) {
+        const auto w = (std::max)(width >> (k + 1), 1u);
+        const auto h = (std::max)(height >> (k + 1), 1u);
+        if (mips[k].size() < static_cast<std::size_t>(w) * h * 4) break;
+        levels.push_back({mips[k], w, h});
+    }
+    if (levels.empty()) return factors;
+    // The texels under the triangles (their middles inside one, the UVs
+    // wrapped as the sampler repeats them; a triangle over the whole
+    // texture or more marks it all): every one, not points spread over
+    // them, a key's symbol two texels wide on a panel of large triangles
+    // (the ЭП20's БЛОК keys) counted as much as any.
+    std::vector<std::uint8_t> under(texels, 0);
+    // So many texels tested at most (sixteen times the texture's): a model
+    // of many large triangles over the same texels left as it is.
+    std::uint64_t budget = 16 * static_cast<std::uint64_t>(texels) + 65536;
+    for (std::size_t t = 0; t + 6 <= uvs.size(); t += 6) {
+        const auto c = uvs.subspan(t, 6);
+        if (!std::all_of(c.begin(), c.end(), [](const float x) { return std::isfinite(x); })) continue;
+        const double x0 = c[0] * width, y0 = c[1] * height, x1 = c[2] * width, y1 = c[3] * height, x2 = c[4] * width, y2 = c[5] * height;
+        const double low_x = std::floor((std::min)({x0, x1, x2})), high_x = std::ceil((std::max)({x0, x1, x2}));
+        const double low_y = std::floor((std::min)({y0, y1, y2})), high_y = std::ceil((std::max)({y0, y1, y2}));
+        if (high_x - low_x >= width && high_y - low_y >= height) {
+            std::fill(under.begin(), under.end(), std::uint8_t{1});
+            break;
+        }
+        const double area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+        if (area == 0.0) continue;
+        // At most one repeat each way (its texels the same after that).
+        const auto span_x = static_cast<std::int64_t>((std::min)(high_x - low_x, static_cast<double>(width)));
+        const auto span_y = static_cast<std::int64_t>((std::min)(high_y - low_y, static_cast<double>(height)));
+        const auto tests = static_cast<std::uint64_t>(span_x) * static_cast<std::uint64_t>(span_y);
+        if (tests > budget) return factors;
+        budget -= tests;
+        for (std::int64_t j = 0; j < span_y; ++j) {
+            const double py = low_y + static_cast<double>(j) + 0.5;
+            for (std::int64_t i = 0; i < span_x; ++i) {
+                const double px = low_x + static_cast<double>(i) + 0.5;
+                const double a = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) / area;
+                const double b = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) / area;
+                if (a < 0.0 || b < 0.0 || a + b > 1.0) continue;
+                const auto x = static_cast<std::uint32_t>(((static_cast<std::int64_t>(low_x) + i) % width + width) % width);
+                const auto y = static_cast<std::uint32_t>(((static_cast<std::int64_t>(low_y) + j) % height + height) % height);
+                under[static_cast<std::size_t>(y) * width + x] = 1;
+            }
+        }
+    }
+    std::uint64_t count = 0, passing = 0;
+    for (std::size_t i = 0; i < texels; ++i) {
+        if (!under[i]) continue;
+        ++count;
+        if (alpha_passes(rgba[i * 4 + 3], cutoff)) ++passing;
+    }
+    const std::uint64_t cut_away = count - passing;
+    if (count == 0 || cut_away == 0) return factors;
+    // Each level: its texels with one under a triangle (a level's texel the
+    // four of the level above), their alphas counted.
+    std::vector<std::uint8_t> above = std::move(under);
+    std::uint32_t above_w = width, above_h = height;
+    for (std::size_t k = 0; k < levels.size(); ++k) {
+        const auto& level = levels[k];
+        std::vector<std::uint8_t> here(static_cast<std::size_t>(level.width) * level.height, 0);
+        for (std::uint32_t y = 0; y < above_h; ++y) {
+            for (std::uint32_t x = 0; x < above_w; ++x) {
+                if (above[static_cast<std::size_t>(y) * above_w + x])
+                    here[static_cast<std::size_t>((std::min)(y / 2, level.height - 1)) * level.width + (std::min)(x / 2, level.width - 1)] = 1;
+            }
+        }
+        std::array<std::uint64_t, 256> alphas{};
+        std::uint64_t level_count = 0;
+        for (std::size_t i = 0; i < here.size(); ++i) {
+            if (!here[i]) continue;
+            ++alphas[level.rgba[i * 4 + 3]];
+            ++level_count;
+        }
+        above = std::move(here);
+        above_w = level.width;
+        above_h = level.height;
+        if (level_count == 0) continue;
+        // As many passing as at the full size, as a share of the level's.
+        const double wanted = static_cast<double>(passing) / static_cast<double>(count) * static_cast<double>(level_count);
+        const double cut_here = static_cast<double>(cut_away) / static_cast<double>(count) * static_cast<double>(level_count);
+        std::uint64_t now = 0;
+        for (unsigned a = cutoff + 1u; a < 256u; ++a) now += alphas[a];
+        if (static_cast<double>(now) - wanted < (std::max)(0.05 * cut_here, 0.5)) continue;
+        // The lowest alphas passing dropped until as many pass as wanted:
+        // the last alpha dropped, the one nearer that count.
+        const double drop = static_cast<double>(now) - wanted;
+        double dropped = 0.0;
+        unsigned last = cutoff;
+        for (unsigned a = cutoff + 1u; a < 256u; ++a) {
+            const double with = dropped + static_cast<double>(alphas[a]);
+            if (with >= drop) {
+                if (with - drop <= drop - dropped) last = a;
+                break;
+            }
+            dropped = with;
+            last = a;
+        }
+        if (last <= cutoff) continue;
+        // alpha x factor over the cut-off from just over `last` on.
+        const double factor = (static_cast<double>(cutoff) + 0.5) / (static_cast<double>(last) + 0.5);
+        factors[k] = static_cast<std::uint8_t>(std::clamp(std::lround(factor * 255.0), 64L, 254L));
+    }
+    return factors;
 }
 
 namespace {

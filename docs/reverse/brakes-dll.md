@@ -74,6 +74,14 @@ Up to 500 per `.eng`. Most are cab object ids, numbered per cab
 (`BR_NUMCABS` cabs, the working one by `BR_367ID<k>` in `BR_367OPPOL`:
 docs/train.md).
 
+A name given twice counts by its first value (CONFIRMED by a run,
+2026-12-09): the ТЭМ2s give `BR_FLIPCABS ( 1 )` and further down
+`BR_FLIPCABS ( 0 )`, and Brakes.dll's 254 at state 2 gives 1 atm, its 395
+at state 1 II, the numbering with I first (`openrts-train-check --dll`).
+openRTS's cab devices took the last until then, and the ТЭМ2's 254 worked
+the wrong way round. No other stock of the install gives a `BR_` name
+twice with different values.
+
 | Group | Names | Read by |
 |---|---|---|
 | brakes | `BR_395ID`, `BR_254ID`, `BR_254RID`, `BR_254DID`, `BR_254DRID`, `BR_367ID`, `BR_367OPPOL`, `BR_130MODE`, `BR_224MODE`, `BR_292CUSTOM`, `BR_334ID`, `BR_418PID`, `BR_4VKID`, `BR_4VKRID`, `BR_RAZID`, `BR_RAZOBSHK`, `BR_KID`, `BR_KKID`, `BR_KPTID`, `BR_PPTID`, `BR_REDID`, `BR_OTID`, `BR_ETID`, `BR_EPT`, `BR_EPTAPL`, `BR_EPTREL`, `BR_ZARPRESS`, `BR_AUTO`, `BR_MODE`, `BR_FLIPCABS`, `BR_BUFERKVT`, `BR_SK`, `BR_SKNUM`, `BR_VOLT` | `_Run` |

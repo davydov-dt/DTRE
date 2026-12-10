@@ -853,6 +853,13 @@ std::optional<TrackTraveller> Train::trailing_end() const {
     return trailing;
 }
 
+bool Train::rear_leads() const noexcept { return impl_->moving_backward; }
+
+void Train::set_rear_leads(const bool rear) noexcept {
+    impl_->moving_backward = rear;
+    impl_->against = 0.0;
+}
+
 std::optional<TrackTraveller> Train::leading_end() const {
     if (!impl_->moving_backward) return impl_->head;
     if (!impl_->tail) return std::nullopt;

@@ -94,8 +94,11 @@ either encoding; the GPU's time did not change beyond its run-to-run spread.
 ### HDR output (2026-11-26)
 
 To a monitor with HDR on in Windows: the launcher's "HDR output" (with
-HDR, DirectX 12; `--hdr-output`). The swap chain is RGBA16Float, which
-DirectX 12 presents as scRGB (linear Rec.709, 1 = 80 nits). The tone curve
+HDR, DirectX 12 or Vulkan; `--hdr-output`). The swap chain is RGBA16Float,
+which DirectX 12 presents as scRGB (linear Rec.709, 1 = 80 nits), and so
+does Vulkan: wgpu makes its float swap chain EXTENDED_SRGB_LINEAR (scRGB),
+the surface offering RGBA16Float only in that colour space (on Vulkan
+since 2026-12-09: v0.49.0 to v0.66.0 took it to stay SDR). The tone curve
 writes light there instead of an 8-bit picture: an ordinary white (the
 SDR picture's 1) at the **paper white** (200 nits by default), the
 highlights (the sun, lamps, the bloom) rolled off by Khronos PBR Neutral to
@@ -107,7 +110,7 @@ launcher and live in the game's tone settings (`--hdr-paper-white`,
 `--hdr-peak`). The "HDR calibration" button (by them in the game) shows
 two patterns: the peak (a square at the peak set on a field at 10 000
 nits: gone once it is the display's own) and the white (greys at the
-paper white, a bar at the peak). Not on Vulkan or OpenGL (their float swap chain stays SDR),
+paper white, a bar at the peak). Not on OpenGL (its float swap chain stays SDR),
 in VR or in a capture.
 
 ### Physically based light (2026-11-16, PBR stage 1)
@@ -1253,6 +1256,18 @@ game (LICENSE-EXCEPTIONS.md); without them the panel says why and TAA stays.
   with the sun as "Khronos by day, AgX by night" does (`tone_mode` 4), the
   night exposure as there: ACES's contrast and deep shade by day, AgX's
   holding of the dark tones at night.
+- **Dithered output (2026-12-09).** Under AgX and ACES a dark place lies
+  in the first 8-bit codes (a dark brown at 0.01: Khronos codes 26 21 16,
+  AgX 12 6 3, ACES 13 9 6; Khronos's toe follows the darkest channel, the
+  others the luminance). A display in Windows's HDR mode shows an SDR
+  picture by the piecewise sRGB curve, which lifts those codes (code 1:
+  60 times gamma 2.2's light): each a visible step there, the same place
+  plain dark on an SDR display or a phone. The tone curve's SDR output
+  (`tone_map.wgsl`, `dithered`) now adds a triangular noise of up to one
+  code either way per pixel (pcg2d, the same in each channel, fixed on the
+  screen), fading out below one code so black stays black: an 8-bit target
+  1/255, a 10-bit one 1/1023, none on the HDR output (float) or under the
+  curve none (the RTS look as drawn).
 
 ### Uncompressed textures and PBR maps compressed (BC7 / BC5, 2026-11-17)
 

@@ -2,6 +2,7 @@
 
 #include <openrts/net/datagram.hpp>
 
+#include <openrts/core/core.hpp>
 #include <openrts/net/placement.hpp>
 #include <openrts/core/profile.hpp>
 
@@ -1115,6 +1116,10 @@ void NetSession::apply(const net::ReceivedPackage& package, simulation::TrackNet
         if (auto heads = net::decode_console_heads(body)) {
             console_heads_.clear();
             for (const auto& h : *heads) console_heads_[h.train] = h;
+            // The TRAFFIC trains the server drives, after the heads (none
+            // from a server before 0.67).
+            console_traffic_.clear();
+            for (const auto& t : net::decode_console_traffic(body)) console_traffic_[t.train] = t;
         }
         return;
     case P(net::Package::console_route_reply):
@@ -2378,7 +2383,7 @@ void NetSession::send_states(TrainView& trains, const double t) {
                 trains.restore_own_state(own.train, text.str());
                 own.next_state = t + 10.0;
                 own.ours_since = t; // nothing kept over it till it is in
-                std::cout << trf("net: train %u: state %s put back by hand", id, restore_asked_->filename().string().c_str()) << std::endl;
+                std::cout << trf("net: train %u: state %s put back by hand", id, core::path_text(restore_asked_->filename()).c_str()) << std::endl;
             }
             restore_asked_.reset();
         }

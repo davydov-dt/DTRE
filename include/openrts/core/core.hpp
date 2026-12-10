@@ -1,9 +1,19 @@
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <string_view>
 
 namespace openrts::core {
+
+// A path as UTF-8 text, for logs, messages and names. path::string()
+// converts by the system's code page for programs and throws on a
+// character it lacks: a Russian save's name, a Cyrillic folder on a Windows
+// whose code page is not Cyrillic (testers 2026-12-09: F2 crashed the game).
+[[nodiscard]] inline std::string path_text(const std::filesystem::path& path) {
+    const auto text = path.u8string();
+    return {text.begin(), text.end()};
+}
 
 [[nodiscard]] std::string_view module_name() noexcept;
 // openRTS's version, CMake's project version ("0.4.2"): the update check

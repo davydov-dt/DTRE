@@ -31,6 +31,10 @@ struct InstallationConfig {
 // (the ZIPs in PACKS beside the program, own_packs_directory()), PACKS/base,
 // content folders, PACKS/patch, then the mods in load order; builds the index.
 void mount_installation(Vfs& vfs, const std::filesystem::path& root, const InstallationConfig& config);
+// The routes built into ROUTES_OPENRTS since `vfs` was mounted (a project
+// built while the launcher or the game ran): mounted as mount_installation
+// does, the index rebuilt when there were any. Returns how many.
+std::size_t mount_new_built_routes(Vfs& vfs, const std::filesystem::path& root);
 
 // The folder the running program is in.
 [[nodiscard]] std::filesystem::path program_directory();

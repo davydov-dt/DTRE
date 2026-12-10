@@ -194,6 +194,9 @@ struct KlubInputs {
         bool matched = false;
         bool has_target = false;
         float distance{}; // m
+        // The train's direction as the map knows it (its stations' routes,
+        // Ч… even, Н… odd; EkState::parity): 1 even, -1 odd, 0 not known.
+        int parity = 0;
     } ek;
 };
 
@@ -291,6 +294,9 @@ struct KlubState {
     // Tracks entered (with their sign): a new one, the same number too,
     // starts the ЭК afresh (EkState). openRTS's own.
     std::uint32_t track_entries{};
+    // How long the track's sign (ПР / НП) has not been the one of the
+    // train's direction (s): put right at klub_sign_delay. openRTS's own.
+    float sign_wrong{};
     std::uint32_t drawn_flags = klub_flag::train_mode; // `flags` where the redraw shows the request (before its overspeed check)
     bool started = false;
     // The map gives nothing for the entered track ("без ЭК" with a number
@@ -411,6 +417,11 @@ inline bool& ek_switch_limits() {
 // codes.
 inline constexpr float klub_frequency_loss_time = 6.0f;
 [[nodiscard]] inline bool klub_codes_lost(const KlubState& s) noexcept { return s.frequency_off > klub_frequency_loss_time; }
+
+// A track's sign entered against the train's direction (an even train's
+// even tracks ПР, odd ones НП; an odd train's the other way) is put right
+// after this long (the real КЛУБ-У's 5-7 s; testers 2026-12-09).
+inline constexpr float klub_sign_delay = 6.0f;
 
 struct KlubOutput {
     bool vent = false;            // the ЭПК or КОН vents the pipe (TrainPipeRate -1.2, EPTValue -1)

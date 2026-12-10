@@ -26,14 +26,15 @@ struct Draw { // as the shading paths' (MaterialUniform)
     maps: vec4<f32>,
     height: vec4<f32>,
     extent: vec4<f32>,
-    cut_out: vec4<f32>,
+    cut_out: vec2<f32>,
+    mip_cut: vec2<u32>,
 };
 struct Instance {
     transform: mat4x4<f32>,
     normal: mat4x4<f32>,
     locals: i32,
     ring: i32,
-    flags: i32,
+    flags: i32, // as model/interface.wgsl's
     portal: i32,
 };
 struct Local {

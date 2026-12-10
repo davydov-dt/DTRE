@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -115,6 +116,28 @@ void platform_stop_orders(const Train& train, const Dispatcher& dispatcher, floa
 [[nodiscard]] TrafficOrders traffic_orders(const Train& train, Dispatcher& dispatcher, const SignalSystem* signals,
                                            const SpeedLimits& limits, TrainCategory category, const TrafficSettings& settings,
                                            float& wait_left, std::span<Train* const> trains = {});
+
+// A traffic train with no path: the network game's TRAFFIC train the server
+// drives (docs/server.md, "Traffic"; RTS's ДСП: "Начать движение",
+// "Изменить направление"). It goes while `go`, its front leading or its rear
+// (`rear_first`), the way the junctions lie; `end`: where it must stand
+// besides, m ahead of its leading end (the end of the route laid for it).
+struct TrafficLine {
+    bool go = false;
+    bool rear_first = false;
+    std::optional<double> end;
+};
+// What such a train keeps to this step: it stands while not going, or held
+// by chocks or a handbrake (RTS's server braked a train with them at its
+// deceleration); else as traffic_orders, the way ahead instead of a path:
+// the end of the track or a trailing junction set against it (10 m short),
+// `end` (1 m short), a signal at danger, the signals' and speed posts'
+// speeds, the curves within its look-ahead and another train's end
+// (`trains`: the others). Its leading end must be the one it goes with
+// (Train::set_rear_leads, step_traffic does so standing).
+[[nodiscard]] TrafficOrders traffic_line_orders(const Train& train, const TrafficLine& line, const SignalSystem* signals,
+                                                const SpeedLimits& limits, TrainCategory category, const TrafficSettings& settings,
+                                                std::span<Train* const> trains = {});
 
 // Settings for a train with no scenario values (Track control's AI
 // trains): its engines' lowest MaxVelocity (else the route's limit, else

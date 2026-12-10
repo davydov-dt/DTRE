@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -73,6 +74,17 @@ struct Resource {
     std::function<std::string()> read; // on the main thread
 };
 
+// Resources by a URI template (RFC 6570 level 1: openrts://editor/scene/{x}/{z}),
+// listed by resources/templates/list. A URI starting with the template's part
+// before its first { is given to `read`; nullopt: no such resource.
+struct ResourceTemplate {
+    std::string uri_template;
+    std::string name;
+    std::string description;
+    std::string mime_type = "text/plain";
+    std::function<std::optional<std::string>(const std::string& uri)> read; // on the main thread
+};
+
 struct HttpRequest {
     std::string method; // GET, POST ...
     std::string target; // /mcp
@@ -108,6 +120,7 @@ public:
     // Before the server starts (the lists are read from its thread).
     void add_tool(Tool tool);
     void add_resource(Resource resource);
+    void add_resource_template(ResourceTemplate resource);
     void set_port(std::uint16_t port) noexcept { port_ = port; }
     void set_read_only(bool read_only) noexcept { read_only_ = read_only; }
     [[nodiscard]] bool read_only() const noexcept { return read_only_; }

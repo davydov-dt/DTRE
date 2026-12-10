@@ -3,6 +3,8 @@
 #include <openrts/assets/route_content.hpp>
 #include <openrts/assets/world_scene.hpp>
 #include <openrts/core/json5.hpp>
+#include <openrts/core/virtual_path.hpp>
+#include <openrts/formats/shape_override.hpp>
 #include <openrts/project/build.hpp>
 #include <openrts/scene/components.hpp>
 #include <openrts/scene/scene_file.hpp>
@@ -73,6 +75,54 @@ struct World::Impl {
     std::map<std::pair<std::int32_t, std::int32_t>, std::map<std::uint32_t, formats::WorldObjectPlacement>> emitted;
     std::vector<PlacementChange> changes;
     std::map<SceneKey, std::uint32_t> next_uid;
+
+    // The models' lamps (docs/editor.md 3.1), by the model's file folded.
+    struct ModelLamps {
+        std::optional<LampSource> source;        // none: the game has none for it
+        std::vector<formats::ShapeLight> lights; // as edited
+        std::vector<formats::ShapeLight> saved;  // as the files have them
+    };
+    std::map<std::string, ModelLamps> lamps;
+    std::map<std::string, std::set<ObjectKey>> lamp_parents; // the objects showing a model's lamps
+    std::function<std::optional<LampSource>(const std::string&)> lamp_source;
+    std::function<void(const std::string&, const std::vector<formats::ShapeLight>&)> lamp_sink;
+    // The open step's: each model's lamps before it, the lamps touched.
+    std::map<std::string, std::vector<formats::ShapeLight>> lamps_before;
+    std::set<ObjectKey> lamps_touched;
+    // The scenes not changed before a lamp of theirs was: a lamp is its
+    // model's, not written into them, so they stay saved if nothing else
+    // of theirs changes in the step.
+    std::set<SceneKey> lamp_clean;
+    void keep_clean() {
+        for (const auto& key : lamp_clean) {
+            const bool other = std::any_of(before.begin(), before.end(), [&](const auto& b) { return b.first.scene == key; });
+            if (const auto it = scenes.find(key); it != scenes.end() && !other) it->second.dirty = false;
+        }
+        lamp_clean.clear();
+    }
+    scene::Scene scratch;
+    scene::Object* scratch_object = nullptr;
+
+    [[nodiscard]] scene::Object& scratch_lamp() {
+        if (!scratch_object) scratch_object = &scratch.create("lamp");
+        return *scratch_object;
+    }
+    // A model's lamps (asked of the game once); null: none known.
+    ModelLamps* lamps_of(const std::string& model_file) {
+        const auto key = core::fold_case(model_file);
+        auto it = lamps.find(key);
+        if (it == lamps.end()) {
+            ModelLamps entry;
+            if (lamp_source && key.ends_with(".s")) entry.source = lamp_source(model_file);
+            if (entry.source) entry.lights = entry.saved = entry.source->lights;
+            it = lamps.emplace(key, std::move(entry)).first;
+        }
+        return it->second.source ? &it->second : nullptr;
+    }
+    // A model of the project's own route: its lamps go to its .openrts.
+    [[nodiscard]] bool editable(const ModelLamps& entry) const {
+        return project && entry.source && core::fold_case(entry.source->shape).starts_with(core::fold_case("ROUTES/" + project->id + "/"));
+    }
 
     [[nodiscard]] const scene::Registry& registry() const { return assets::world_registry(); }
 
@@ -154,6 +204,11 @@ void World::detach() {
     impl.touched.clear();
     impl.pending.clear();
     impl.next_uid.clear();
+    impl.lamps.clear();
+    impl.lamp_parents.clear();
+    impl.lamps_before.clear();
+    impl.lamps_touched.clear();
+    impl.lamp_clean.clear();
     impl.undo.clear();
     choice_.clear();
     moved_.clear();
@@ -209,6 +264,8 @@ scene::Scene* World::scene(const SceneKey& key) {
                 impl.pending.insert(key);
                 break;
             }
+    // The models' lamps as their children.
+    for (auto* object : loaded.scene->ordered()) make_lamps(key, *object);
     ++revision_;
     return loaded.scene.get();
 }
@@ -261,6 +318,14 @@ std::string World::why_fixed(const ObjectKey& key) {
     if (key.scene.route) return {};
     for (const scene::Object* up = object; up; up = up->parent())
         if (const auto* state = up->get<scene::EditorState>(); state && state->locked) return tr("locked");
+    if (scene::derived(*object)) {
+        const auto* model = object->parent() ? object->parent()->get<scene::Model>() : nullptr;
+        const auto* entry = model ? impl_->lamps_of(model->file.path) : nullptr;
+        if (!entry) return tr("a lamp of a model the game did not find");
+        if (!impl_->editable(*entry))
+            return trf("a lamp of %s, a model outside the project: its lamps are edited in the window Model: lamps and materials", entry->source->shape.c_str());
+        return {};
+    }
     for (const auto* o : object->scene().ordered()) {
         // Itself or one under it.
         bool under = false;
@@ -297,10 +362,194 @@ bool World::locked(const ObjectKey& key) {
     return false;
 }
 
+// Models' lamps (docs/editor.md 3.1)
+
+void World::set_lamps(std::function<std::optional<LampSource>(const std::string& model_file)> source,
+                      std::function<void(const std::string& shape, const std::vector<formats::ShapeLight>& lights)> sink) {
+    impl_->lamp_source = std::move(source);
+    impl_->lamp_sink = std::move(sink);
+}
+
+bool World::model_lamp(const ObjectKey& key) {
+    const auto* object = find(key);
+    return object && scene::derived(*object);
+}
+
+std::vector<std::string> World::unsaved_models() const {
+    std::vector<std::string> out;
+    for (const auto& [key, entry] : impl_->lamps)
+        if (entry.source && entry.lights != entry.saved) out.push_back(entry.source->shape);
+    return out;
+}
+
+void World::reread_lamps(const std::string& model_file) {
+    auto& impl = *impl_;
+    if (!impl.lamp_source || !impl.lamps_before.empty() || !impl.lamps_touched.empty()) return;
+    const auto key = core::fold_case(model_file);
+    const auto it = impl.lamps.find(key);
+    if (it == impl.lamps.end() || !it->second.source) return;
+    const auto now = impl.lamp_source(model_file);
+    if (!now || now->lights == it->second.lights) return;
+    it->second.lights = now->lights;
+    refresh_model_lamps(key);
+}
+
+void World::make_lamps(const SceneKey& scene_key, scene::Object& object, const std::span<const scene::Object* const> keep) {
+    auto& impl = *impl_;
+    if (scene::derived(object)) return;
+    const auto* model = object.get<scene::Model>();
+    const auto* entry = model && object.get<assets::MstsObject>() ? impl.lamps_of(model->file.path) : nullptr;
+    static const std::vector<formats::ShapeLight> none;
+    const auto& lights = entry ? entry->lights : none;
+    // Its lamps' children by index; any other (another model's, one too
+    // many) deleted.
+    std::vector<scene::Object*> have(lights.size(), nullptr);
+    std::vector<scene::Object*> extra;
+    const std::vector<scene::Object*> children(object.children().begin(), object.children().end());
+    for (auto* child : children) {
+        const auto* lamp = child->get<scene::ModelLamp>();
+        if (!lamp) continue;
+        if (lamp->index < have.size() && !have[lamp->index]) have[lamp->index] = child;
+        else extra.push_back(child);
+    }
+    for (auto* child : extra) object.scene().destroy(*child);
+    if (!extra.empty()) std::erase_if(choice_, [&](const ObjectKey& key) { return !find(key); });
+    for (std::uint32_t k = 0; k < lights.size(); ++k) {
+        auto* child = have[k];
+        if (child && std::find(keep.begin(), keep.end(), child) != keep.end()) continue;
+        const auto name = lights[k].name.empty() ? trf("Lamp %u", k + 1) : lights[k].name;
+        if (!child) child = &object.scene().create(name, &object);
+        else child->name = name;
+        assets::set_model_lamp(*child, lights[k], k);
+    }
+    if (!lights.empty()) impl.lamp_parents[core::fold_case(model->file.path)].insert({scene_key, object.id()});
+}
+
+void World::refresh_model_lamps(const std::string& model, const std::span<const scene::Object* const> keep) {
+    auto& impl = *impl_;
+    const auto it = impl.lamp_parents.find(model);
+    if (it == impl.lamp_parents.end()) return;
+    const auto parents = it->second;
+    for (const auto& key : parents) {
+        auto* object = find(key);
+        const auto* m = object ? object->get<scene::Model>() : nullptr;
+        if (!m || core::fold_case(m->file.path) != model) {
+            impl.lamp_parents[model].erase(key);
+            continue;
+        }
+        make_lamps(key.scene, *object, keep);
+    }
+    ++revision_;
+}
+
+void World::set_model_lights(const std::string& model, const std::vector<formats::ShapeLight>& lights) {
+    auto& impl = *impl_;
+    const auto it = impl.lamps.find(model);
+    if (it == impl.lamps.end() || !it->second.source) return;
+    it->second.lights = lights;
+    if (impl.lamp_sink) impl.lamp_sink(it->second.source->shape, lights);
+    refresh_model_lamps(model);
+}
+
+void World::sync_lamps() {
+    auto& impl = *impl_;
+    if (impl.lamps_touched.empty()) return;
+    std::set<std::string> changed_models;
+    std::vector<const scene::Object*> keep;
+    for (const auto& key : impl.lamps_touched) {
+        const auto* lamp = find(key);
+        const auto* m = lamp ? lamp->get<scene::ModelLamp>() : nullptr;
+        const auto* model = m && lamp->parent() ? lamp->parent()->get<scene::Model>() : nullptr;
+        auto* entry = model ? impl.lamps_of(model->file.path) : nullptr;
+        if (!entry || m->index >= entry->lights.size()) continue;
+        keep.push_back(lamp);
+        const auto now = assets::model_lamp_light(*lamp);
+        // As the lamp itself comes out through its object: one not changed
+        // stays as it was (no drift of its last bits).
+        auto& scratch = impl.scratch_lamp();
+        assets::set_model_lamp(scratch, entry->lights[m->index], m->index);
+        if (now == assets::model_lamp_light(scratch)) continue;
+        entry->lights[m->index] = now;
+        changed_models.insert(core::fold_case(model->file.path));
+    }
+    for (const auto& model : changed_models) {
+        const auto& entry = impl.lamps.at(model);
+        if (impl.lamp_sink) impl.lamp_sink(entry.source->shape, entry.lights);
+        refresh_model_lamps(model, keep);
+    }
+}
+
+void World::remove_model_lamps(const std::span<const ObjectKey> lamps) {
+    auto& impl = *impl_;
+    // Each model's lamps taken out (the highest index first), the objects
+    // chosen deleted and their brothers renumbered, then every placement's.
+    std::map<std::string, std::set<std::uint32_t>> gone;
+    std::set<scene::Object*> parents;
+    for (const auto& key : lamps) {
+        auto* lamp = find(key);
+        const auto* m = lamp ? lamp->get<scene::ModelLamp>() : nullptr;
+        const auto* model = m && lamp->parent() ? lamp->parent()->get<scene::Model>() : nullptr;
+        auto* entry = model ? impl.lamps_of(model->file.path) : nullptr;
+        if (!entry || m->index >= entry->lights.size()) continue;
+        const auto name = core::fold_case(model->file.path);
+        impl.lamps_before.try_emplace(name, entry->lights);
+        gone[name].insert(m->index);
+        parents.insert(lamp->parent());
+        lamp->scene().destroy(*lamp);
+    }
+    for (auto* parent : parents) {
+        std::vector<scene::Object*> left;
+        for (auto* child : parent->children())
+            if (child->get<scene::ModelLamp>()) left.push_back(child);
+        std::sort(left.begin(), left.end(), [](const scene::Object* a, const scene::Object* b) {
+            return a->get<scene::ModelLamp>()->index < b->get<scene::ModelLamp>()->index;
+        });
+        for (std::uint32_t k = 0; k < left.size(); ++k) left[k]->get<scene::ModelLamp>()->index = k;
+    }
+    for (const auto& [model, indices] : gone) {
+        auto& entry = impl.lamps.at(model);
+        for (auto it = indices.rbegin(); it != indices.rend(); ++it) entry.lights.erase(entry.lights.begin() + *it);
+        if (impl.lamp_sink) impl.lamp_sink(entry.source->shape, entry.lights);
+        refresh_model_lamps(model);
+    }
+    std::erase_if(choice_, [&](const ObjectKey& key) { return !find(key); });
+}
+
+std::vector<ObjectKey> World::duplicate_model_lamps(const std::span<const ObjectKey> lamps) {
+    auto& impl = *impl_;
+    std::vector<ObjectKey> made;
+    for (const auto& key : lamps) {
+        auto* lamp = find(key);
+        const auto* m = lamp ? lamp->get<scene::ModelLamp>() : nullptr;
+        auto* parent = m ? lamp->parent() : nullptr;
+        const auto* model = parent ? parent->get<scene::Model>() : nullptr;
+        auto* entry = model ? impl.lamps_of(model->file.path) : nullptr;
+        if (!entry || m->index >= entry->lights.size()) continue;
+        const auto name = core::fold_case(model->file.path);
+        impl.lamps_before.try_emplace(name, entry->lights);
+        // The copy where the lamp is, as the object shows it now.
+        entry->lights.push_back(assets::model_lamp_light(*lamp));
+        const auto index = static_cast<std::uint32_t>(entry->lights.size() - 1);
+        if (impl.lamp_sink) impl.lamp_sink(entry->source->shape, entry->lights);
+        refresh_model_lamps(name);
+        for (const auto* child : parent->children())
+            if (const auto* l = child->get<scene::ModelLamp>(); l && l->index == index) made.push_back({key.scene, child->id()});
+    }
+    return made;
+}
+
 // Steps
 
 void World::touch(const ObjectKey& key) {
     auto& impl = *impl_;
+    // A model's lamp: its model's lamps before, once a step.
+    if (const auto* object = find(key); object && scene::derived(*object)) {
+        if (const auto* model = object->parent() ? object->parent()->get<scene::Model>() : nullptr)
+            if (const auto* entry = impl.lamps_of(model->file.path)) impl.lamps_before.try_emplace(core::fold_case(model->file.path), entry->lights);
+        if (const auto it = impl.scenes.find(key.scene); it != impl.scenes.end() && !it->second.dirty) impl.lamp_clean.insert(key.scene);
+        impl.lamps_touched.insert(key);
+        return;
+    }
     if (!impl.touched.insert(key).second) return;
     impl.before.emplace_back(key, state_of(find(key)));
 }
@@ -315,6 +564,7 @@ void World::touch_tree(const ObjectKey& key) {
     while (!stack.empty()) {
         auto* o = stack.back();
         stack.pop_back();
+        if (scene::derived(*o) && o != object) continue; // made again with its parent
         touch({key.scene, o->id()});
         const auto children = o->children();
         stack.insert(stack.end(), children.rbegin(), children.rend());
@@ -336,7 +586,17 @@ bool World::stepping() const noexcept { return !impl_->before.empty(); }
 bool World::commit(const std::string& name) {
     auto& impl = *impl_;
     moved_.clear();
-    if (impl.before.empty()) return false;
+    // The models whose lamps changed: their lamps before and after.
+    sync_lamps();
+    using Lights = std::vector<formats::ShapeLight>;
+    std::vector<std::tuple<std::string, Lights, Lights>> lamp_steps;
+    for (auto& [model, before] : impl.lamps_before)
+        if (const auto it = impl.lamps.find(model); it != impl.lamps.end() && it->second.lights != before)
+            lamp_steps.emplace_back(model, std::move(before), it->second.lights);
+    impl.lamps_before.clear();
+    impl.lamps_touched.clear();
+    impl.keep_clean();
+    if (impl.before.empty() && lamp_steps.empty()) return false;
     rehome_roots();
     // A placement made in this step without its link (a light, a component
     // added): its UiD in its tile.
@@ -353,24 +613,45 @@ bool World::commit(const std::string& name) {
     bool any = false;
     std::size_t bytes = 0;
     after.reserve(before.size());
+    // The models placed or changed in it: their lamps.
+    for (const auto& [key, state] : before) {
+        const auto there = moved_.contains(key) ? moved_.at(key) : key;
+        if (auto* object = find(there)) make_lamps(there.scene, *object);
+    }
     for (const auto& [key, state] : before) {
         auto now = state_of(find(key));
         any = any || now != state;
         bytes += state.size() + now.size() + 64;
         after.emplace_back(key, std::move(now));
     }
-    if (!any) return false;
+    if (!any && lamp_steps.empty()) return false;
+    for (const auto& [model, was, now] : lamp_steps) bytes += (was.size() + now.size()) * sizeof(formats::ShapeLight) + 64;
     auto shared_before = std::make_shared<const std::vector<std::pair<ObjectKey, std::string>>>(std::move(before));
     auto shared_after = std::make_shared<const std::vector<std::pair<ObjectKey, std::string>>>(std::move(after));
+    auto shared_lamps = std::make_shared<const std::vector<std::tuple<std::string, Lights, Lights>>>(std::move(lamp_steps));
     impl.undo.push({.name = step_prefix_ + name,
-                    .undo = [this, shared_before] { apply_states(*shared_before); },
-                    .redo = [this, shared_after] { apply_states(*shared_after); },
+                    .undo =
+                        [this, shared_before, shared_lamps] {
+                            apply_states(*shared_before);
+                            for (const auto& [model, was, now] : *shared_lamps) set_model_lights(model, was);
+                        },
+                    .redo =
+                        [this, shared_after, shared_lamps] {
+                            apply_states(*shared_after);
+                            for (const auto& [model, was, now] : *shared_lamps) set_model_lights(model, now);
+                        },
                     .bytes = bytes});
     return true;
 }
 
 void World::cancel() {
     auto& impl = *impl_;
+    // The models' lamps as they were.
+    const auto lamps_before = std::move(impl.lamps_before);
+    impl.lamps_before.clear();
+    impl.lamps_touched.clear();
+    for (const auto& [model, lights] : lamps_before) set_model_lights(model, lights);
+    impl.keep_clean();
     auto before = std::move(impl.before);
     impl.before.clear();
     impl.touched.clear();
@@ -428,6 +709,9 @@ void World::apply_states(const std::vector<std::pair<ObjectKey, std::string>>& s
             changed(it->scene);
         }
     }
+    // Objects made again: their models' lamps.
+    for (const auto& [key, state] : present)
+        if (auto* object = find(key)) make_lamps(key.scene, *object);
     // The choice keeps what is there.
     std::erase_if(choice_, [&](const ObjectKey& key) { return !find(key); });
     // Whole objects back where they were: their tiles' links as they were.
@@ -524,10 +808,19 @@ void World::rehome_roots() {
 }
 
 std::vector<ObjectKey> World::duplicate(const std::span<const ObjectKey> keys) {
-    std::vector<ObjectKey> made;
+    // A model's lamps duplicated: the model gains them.
+    // (One whose model is chosen too goes with it.)
+    const auto with_model = [&](const ObjectKey& key) {
+        const auto* up = find(key)->parent();
+        return up && std::find(keys.begin(), keys.end(), ObjectKey{key.scene, up->id()}) != keys.end();
+    };
+    std::vector<ObjectKey> lamps;
+    for (const auto& key : keys)
+        if (model_lamp(key) && why_fixed(key).empty() && !with_model(key)) lamps.push_back(key);
+    std::vector<ObjectKey> made = duplicate_model_lamps(lamps);
     for (const auto& key : keys) {
         auto* object = find(key);
-        if (!object || !why_fixed(key).empty()) continue;
+        if (!object || !why_fixed(key).empty() || scene::derived(*object)) continue;
         // One whose parent is chosen too goes with it.
         bool with_parent = false;
         for (const scene::Object* up = object->parent(); up; up = up->parent())
@@ -552,9 +845,16 @@ std::vector<ObjectKey> World::duplicate(const std::span<const ObjectKey> keys) {
 }
 
 void World::destroy(const std::span<const ObjectKey> keys) {
-    std::vector<ObjectKey> gone;
-    for (const auto& key : keys)
-        if (find(key) && why_fixed(key).empty()) gone.push_back(key);
+    std::vector<ObjectKey> gone, lamps;
+    for (const auto& key : keys) {
+        if (!find(key) || !why_fixed(key).empty()) continue;
+        if (!model_lamp(key)) gone.push_back(key);
+        // A model's lamp: not with its model (the model goes, not its lamp).
+        else if (const auto* up = find(key)->parent(); !up || std::find(keys.begin(), keys.end(), ObjectKey{key.scene, up->id()}) == keys.end())
+            lamps.push_back(key);
+    }
+    // A model's lamps deleted: the model loses them.
+    remove_model_lamps(lamps);
     for (const auto& key : gone) {
         auto* object = find(key);
         if (!object) continue; // under another deleted one
@@ -573,7 +873,7 @@ std::string World::copy(const std::span<const ObjectKey> keys) {
     for (const auto& key : keys) {
         if (key.scene.route) continue;
         if (from && *from != key.scene) continue; // one scene's objects
-        if (tied(key)) continue;
+        if (tied(key) || model_lamp(key)) continue;
         if (const auto* object = find(key)) {
             objects.push_back(object);
             from = key.scene;
@@ -647,7 +947,7 @@ std::optional<ObjectKey> World::group(const std::span<const ObjectKey> keys, con
     if (!s) return std::nullopt;
     std::vector<scene::Object*> members;
     for (const auto& key : keys) {
-        if (key.scene != scene_key || !why_fixed(key).empty()) continue;
+        if (key.scene != scene_key || !why_fixed(key).empty() || model_lamp(key)) continue;
         auto* object = s->find(key.id);
         if (!object) continue;
         bool with_parent = false;
@@ -711,9 +1011,9 @@ void World::set_locked(const std::span<const ObjectKey> keys, const bool locked)
 
 bool World::set_parent(const ObjectKey& key, const std::optional<ObjectKey>& parent, const std::size_t index) {
     auto* object = find(key);
-    if (!object || (parent && parent->scene != key.scene) || !why_fixed(key).empty()) return false;
+    if (!object || (parent && parent->scene != key.scene) || !why_fixed(key).empty() || scene::derived(*object)) return false;
     auto* up = parent ? find(*parent) : nullptr;
-    if (parent && !up) return false;
+    if ((parent && !up) || (up && scene::derived(*up))) return false;
     touch(key);
     const auto pose = scene::world_pose(*object);
     if (!object->scene().set_parent(*object, up, index)) {
@@ -854,6 +1154,8 @@ void World::choose_all() {
 
 void World::flush() {
     auto& impl = *impl_;
+    // A lamp being moved: the model's at every placement, and the game's.
+    sync_lamps();
     if (!impl.content || impl.pending.empty()) return;
     const auto pending = std::move(impl.pending);
     impl.pending.clear();
@@ -918,6 +1220,25 @@ bool World::save(std::string& error) {
         }
         loaded.dirty = false;
         impl.listed.insert(key);
+    }
+    // The models' lamps changed: into their .openrts in Content (what else
+    // it holds kept), the build taking it to the route.
+    for (auto& [key, entry] : impl.lamps) {
+        if (!entry.source || entry.lights == entry.saved || !impl.editable(entry) || !impl.project) continue;
+        const auto relative = entry.source->shape.substr(("ROUTES/" + impl.project->id + "/").size()) + ".openrts";
+        const auto file = impl.project->content() / fs::path(std::u8string(relative.begin(), relative.end()));
+        formats::ShapeOverride over;
+        if (std::ifstream input(file, std::ios::binary); input)
+            over = formats::parse_shape_override(std::string((std::istreambuf_iterator<char>(input)), {}));
+        over.lights = entry.lights;
+        std::error_code ec;
+        fs::create_directories(file.parent_path(), ec);
+        if (!project::write_file_atomically(file, formats::write_shape_override(over))) {
+            error = trf("%s: cannot be written", utf8(file).c_str());
+            ok = false;
+            continue;
+        }
+        entry.saved = entry.lights;
     }
     ++revision_;
     return ok;

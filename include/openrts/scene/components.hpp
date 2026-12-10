@@ -15,7 +15,9 @@ struct Model;
 struct Light;
 struct MstsLink;
 struct EditorState;
+struct ModelLamp;
 void describe(reflect::Type<EditorState>& type);
+void describe(reflect::Type<ModelLamp>& type);
 void describe(reflect::Type<Model>& type);
 void describe(reflect::Type<Light>& type);
 void describe(reflect::Type<MstsLink>& type);
@@ -27,6 +29,39 @@ struct Model final : ComponentOf<Model> {
 };
 
 enum class LightKind : std::uint8_t { cone, sphere };
+
+// A lamp of its parent's model (docs/editor.md 3.1): the model's lamp
+// `index` (its .sd's ESD_LightSources, or its .openrts's) as a child object,
+// the Transform its place in the model (the lamp at its position, aimed
+// along its +Z, `aim` metres to its PointsTo). Shared as a prefab's: an edit
+// changes the model's lamp at every placement of the model. The editor makes
+// these from the model when it reads a scene and never writes them into one
+// (derived()); the model's lamps go to its .openrts.
+struct ModelLamp final : ComponentOf<ModelLamp> {
+    std::uint32_t index{};
+    std::string name;       // ORTSName
+    glm::vec3 colour{1.0f}; // its RGB
+    float alpha = 1.0f;     // its A
+    std::string flags;      // light_cone, light_sphere, night_auto, ...
+    float aim = 1.0f;       // m: from the lamp to its PointsTo
+    glm::vec2 radius{0.0f}; // m: the half sizes at PointsTo
+    float distance = 0.0f;  // m: lit within this far of the camera (0: always)
+    glm::vec3 attenuation{0.6f, 0.4f, 2.0f}; // as the .sd writes it: start share, length share, kind (2 linear)
+    float spot_exponent = 0.0f;
+    float source_radius = 0.0f;
+    float auto_when_world_lit = 0.0f;
+    float light_fade = 0.0f; // s
+    std::uint32_t array_count = 0;
+    glm::vec3 array_step{0.0f};
+    float candela = 0.0f;
+    float lumens = 0.0f;
+    float kelvin = 0.0f;
+    std::int32_t shadow_priority = 1;
+};
+
+// Made by the editor of something else (a model's lamp): left out of the
+// scene's file and of copies.
+[[nodiscard]] bool derived(const Object& object);
 
 // A lamp: a cone along the object's +Z or a sphere, always lit; drawn as
 // the renderer's scenery lamps (docs/inspector.md): its colour times the

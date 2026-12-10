@@ -622,7 +622,7 @@ public:
             // first offered, e.g. Vulkan on NVIDIA) would encode them again
             // and brighten everything.
             WGPUTextureFormat format = capabilities.formats[0];
-            // HDR output: the float swap chain (scRGB under DirectX 12).
+            // HDR output: the float swap chain (scRGB on DirectX 12 and Vulkan).
             if (renderer::hdr_output()) {
                 bool offered = false;
                 for (std::size_t i = 0; i < capabilities.formatCount; ++i) offered = offered || capabilities.formats[i] == WGPUTextureFormat_RGBA16Float;
@@ -3521,8 +3521,8 @@ void apply_view(const DebugView& view, const std::optional<formats::RoutePositio
     } else if (!save_debug_view(directory / "last.view", view, error) || !save_debug_view(copy, view, error)) {
         return error;
     }
-    std::cout << trf("debug view saved: %s", copy.string().c_str()) << std::endl;
-    return "saved " + copy.filename().string() + " (and last.view)";
+    std::cout << trf("debug view saved: %s", core::path_text(copy).c_str()) << std::endl;
+    return "saved " + core::path_text(copy.filename()) + " (and last.view)";
 }
 
 // Prints the adapter and the optional features GPU-driven rendering would
@@ -4251,17 +4251,19 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     if (samples != options.msaa) std::cout << trf(" (%ux asked: not offered by this device)", options.msaa);
     std::cout << trf(", anisotropy %ux", static_cast<unsigned>(renderer::max_anisotropy)) << std::endl;
     // HDR output (renderer/hdr_output.hpp): with the HDR frame, on DirectX 12
-    // (scRGB), not in VR, the menu or a capture.
+    // or Vulkan (scRGB), not in VR, the menu or a capture.
     // Not in the map editor (its panels show the picture as an image).
     renderer::hdr_output() = options.hdr_output && options.hdr && !options.menu && !capture && !options.vr && !options.editor;
     if (renderer::hdr_output()) {
-        // DirectX 12 alone presents a float swap chain as scRGB.
+        // A float swap chain is scRGB on DirectX 12 and on Vulkan (wgpu
+        // makes its RGBA16Float one EXTENDED_SRGB_LINEAR, the surface
+        // offering it only so: PresentationSurface's check); OpenGL's stays SDR.
         WGPUAdapterInfo info{};
         wgpuAdapterGetInfo(context.context.adapter(), &info);
-        const bool d3d12 = info.backendType == WGPUBackendType_D3D12;
+        const bool scrgb = info.backendType == WGPUBackendType_D3D12 || info.backendType == WGPUBackendType_Vulkan;
         wgpuAdapterInfoFreeMembers(info);
-        if (!d3d12) {
-            std::cout << tr("HDR output: DirectX 12 only (the graphics API in the launcher), SDR output") << std::endl;
+        if (!scrgb) {
+            std::cout << tr("HDR output: DirectX 12 or Vulkan only (the graphics API in the launcher), SDR output") << std::endl;
             renderer::hdr_output() = false;
         }
     }
@@ -4874,6 +4876,13 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                 },
             .model_box = [&](const editor::PickedObject& object) { return scene.editor_model_box({object.tile_x, object.tile_z, object.uid}); },
             .thumbnail = [&](const std::string& path) { return editor_thumbnails->get(path); },
+            .vfs = [&] { return scene.shared_vfs(); },
+            .model_lamps = [&](const std::string& model) -> std::optional<editor::LampSource> {
+                auto found = scene.editor_model_lamps(model);
+                if (!found) return std::nullopt;
+                return editor::LampSource{.shape = std::move(found->first), .lights = std::move(found->second)};
+            },
+            .set_model_lamps = [&](const std::string& shape, const std::vector<formats::ShapeLight>& lights) { scene.editor_set_model_lamps(shape, lights); },
         });
     }
     struct EditorGone {

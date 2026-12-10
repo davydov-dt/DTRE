@@ -218,6 +218,14 @@ constexpr TextPair texts[] = {
     {"; point %zu: not on the track", "; точка %zu: не на пути"},
     {"track retarder %u: every point %.0f %%", "замедлитель %u: все точки %.0f %%"},
     {"track retarder %u, point %d: %.0f %%", "замедлитель %u, точка %d: %.0f %%"},
+    // TRAFFIC trains (traffic).
+    {"train %u goes", "поезд %u начал движение"},
+    {"train %u stops", "поезд %u остановлен"},
+    {"train %u goes the other way next", "поезд %u дальше поедет в другую сторону"},
+    {"train %u couples to cars standing on its way", "поезд %u сцепляется с вагонами, стоящими на пути"},
+    {"train %u stops short of cars on its way", "поезд %u останавливается перед вагонами на пути"},
+    {"train %u: top speed %.0f km/h", "поезд %u: наибольшая скорость %.0f км/ч"},
+    {"train %u: its own top speed", "поезд %u: своя наибольшая скорость"},
     {"server stopped", "сервер остановлен"},
 };
 

@@ -426,15 +426,16 @@ const char* graphics_preset_name(const GraphicsPreset preset) noexcept {
 const char* graphics_preset_note(const GraphicsPreset preset) noexcept {
     switch (preset) {
     case GraphicsPreset::low:
-        return "For weak video cards (GTX 1050 / 1650 class): near shadows only, no ambient occlusion, no lamp or cloud shadows.";
+        return "For weak video cards (GTX 1050 / 1650 class): near shadows only, no ambient occlusion, no lamp, cloud or ray shadows, no "
+               "relief; the world to 1200 m, sparse grass.";
     case GraphicsPreset::medium:
-        return "Shadows to 250 m, ambient occlusion at half resolution, one lamp shadow, cloud shadows.";
+        return "Shadows to 250 m, ambient occlusion at half resolution, one lamp shadow, cloud shadows, no ray shadows; the world to 1500 m.";
     case GraphicsPreset::high:
-        return "As openRTS starts: full ambient occlusion, three lamp shadows.";
+        return "As openRTS starts: full ambient occlusion, three lamp shadows; the world to 1800 m.";
     case GraphicsPreset::ultra:
-        return "For strong video cards: shadows to 500 m in 4096 maps, four cascades, eight lamp shadows.";
+        return "For strong video cards: shadows to 500 m in 4096 maps, four cascades, eight lamp shadows; the world to 2500 m, denser grass.";
     case GraphicsPreset::watt_burning:
-        return "Everything at its most: shadows to 1000 m, the sun's shadows, the sky's light and the light thrown back (the lamps' too) by rays (cards with ray tracing). For the strongest video cards (RTX 4070 Ti and up); the watts are burnt.";
+        return "Everything at its most: shadows to 1000 m, the sun's shadows, the sky's light and the light thrown back (the lamps' too) by rays (cards with ray tracing); the world to 4000 m. For the strongest video cards (RTX 4070 Ti and up); the watts are burnt.";
     }
     return "";
 }
@@ -445,7 +446,11 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
     // MSAA stays as chosen (1, 2, 4 or 8: a choice of its own).
     e.shadows = true;
     // The sky and the light thrown back by rays only in the last; the
-    // shadows by rays as chosen below it.
+    // shadows by rays and the light shafts off in Low and Medium, as chosen
+    // in High and Ultra. Each preset sets how far the world, the grass and
+    // the relief are drawn too: after a shared preset of strong settings
+    // "Low" was shown chosen and the picture stayed heavy (testers
+    // 2026-12-09).
     e.ray_sky = 0;
     e.ray_bounce = false;
     switch (preset) {
@@ -458,6 +463,12 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
         e.lamp_shadows = 0;
         e.lamps_per_cluster = 8;
         s.cloud_shadows = false;
+        e.ray_shadows = false;
+        e.light_shafts = false;
+        e.parallax = false;
+        s.world_draw_distance = 1200.0f;
+        s.grass_density = 0.5f;
+        s.grass_reach = 30.0f;
         break;
     case GraphicsPreset::medium:
         e.shadow_distance = 250.0f;
@@ -469,6 +480,13 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
         e.lamp_shadows = 1;
         e.lamps_per_cluster = 16;
         s.cloud_shadows = true;
+        e.ray_shadows = false;
+        e.light_shafts = false;
+        e.parallax = true;
+        e.parallax_distance = 20.0f;
+        s.world_draw_distance = 1500.0f;
+        s.grass_density = 0.75f;
+        s.grass_reach = 40.0f;
         break;
     case GraphicsPreset::high:
         e.shadow_distance = 250.0f;
@@ -480,6 +498,11 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
         e.lamp_shadows = 3;
         e.lamps_per_cluster = 24;
         s.cloud_shadows = true;
+        e.parallax = true;
+        e.parallax_distance = 30.0f;
+        s.world_draw_distance = 1800.0f;
+        s.grass_density = 1.0f;
+        s.grass_reach = 45.0f;
         break;
     case GraphicsPreset::ultra:
         e.shadow_distance = 500.0f;
@@ -491,6 +514,11 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
         e.lamp_shadows = 8;
         e.lamps_per_cluster = 32;
         s.cloud_shadows = true;
+        e.parallax = true;
+        e.parallax_distance = 50.0f;
+        s.world_draw_distance = 2500.0f;
+        s.grass_density = 1.25f;
+        s.grass_reach = 70.0f;
         break;
     case GraphicsPreset::watt_burning:
         e.shadow_distance = 1000.0f;
@@ -508,6 +536,11 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
         e.ray_bounce = true;
         e.ray_bounce_strength = 1.0f;
         e.ray_bounce_world = true;
+        e.parallax = true;
+        e.parallax_distance = 80.0f;
+        s.world_draw_distance = 4000.0f;
+        s.grass_density = 2.0f;
+        s.grass_reach = 120.0f;
         break;
     }
 }

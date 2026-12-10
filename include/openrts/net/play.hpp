@@ -499,8 +499,24 @@ struct ConsoleHead {
     std::uint8_t way_set = 0;       // the dispatcher's, standing: 0 none, 1 head first, 2 backing
     std::uint8_t motion = 0;        // 0 stands, 1 head first, 2 backing, 3 moving with its head unknown
 };
-[[nodiscard]] Bytes encode_console_heads(const std::vector<ConsoleHead>& heads);
+// Since 2026-12-09, after the heads (an older console stops before it): the
+// TRAFFIC trains the server drives (docs/server.md, "Traffic"), u32 count,
+// then per train u32 train, u8 flags (1 going, 2 couples to cars standing on
+// its way, 4 driven now: nobody's, on the track, 8 its own speeds: none
+// set), f32 top speed m/s, f32 acceleration and f32 deceleration m/s^2 (in
+// force while driven, else as set, 0 its own).
+struct ConsoleTraffic {
+    std::uint32_t train{};
+    bool going = false;
+    bool couples = false;
+    bool driven = false;
+    bool own_speeds = true;
+    float top_speed{}, acceleration{}, deceleration{};
+};
+[[nodiscard]] Bytes encode_console_heads(const std::vector<ConsoleHead>& heads, const std::vector<ConsoleTraffic>& traffic = {});
 [[nodiscard]] std::optional<std::vector<ConsoleHead>> decode_console_heads(ByteView body);
+// The TRAFFIC part (empty from an older server).
+[[nodiscard]] std::vector<ConsoleTraffic> decode_console_traffic(ByteView body);
 
 
 // console_place: a consist the console puts on the track, by its cars, not

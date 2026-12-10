@@ -90,7 +90,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     let texels = uv_in * vec2<f32>(textureDimensions(source_texture));
     let texels_dx = dpdx(texels);
     let texels_dy = dpdy(texels);
-    let alpha_mip = 0.5 * log2(max(max(dot(texels_dx, texels_dx), dot(texels_dy, texels_dy)), 1e-8));
+    cuts_kept_open = (input.alpha_cut & 2u) != 0u;
+    let alpha_mip = cut_mip(texels_dx, texels_dy);
     let shader = draw.named_shader;
     // Forced to NamedShader 3 (HalfBright, a night shape at night): an alpha shader.
     let alpha_shader = shader == 3 || shader == 4 || shader == 6 || shader == 7 || draw.light_material == -11
@@ -159,7 +160,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             if (!stochastic_keep(coverage_alpha(color.w, cutoff, alpha_width, alpha_mip), input.clip.xy)) {
                 discard;
             }
-        } else if (!(color.w > cutoff)) {
+        } else if (!(mip_cut_alpha(color.w, cutoff, alpha_mip) > cutoff)) {
             discard;
         }
     }

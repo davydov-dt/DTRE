@@ -40,9 +40,11 @@ void write_atomically(const std::filesystem::path& file, const std::string& byte
     std::error_code ec;
     std::filesystem::create_directories(file.parent_path(), ec);
     static std::atomic<unsigned> counter{0};
-    std::ostringstream name;
-    name << file.filename().string() << ".tmp-" << std::hash<std::thread::id>{}(std::this_thread::get_id()) << "-" << counter++;
-    const auto temporary = file.parent_path() / name.str();
+    // The name grown as a path: a narrow name goes by the system's code page.
+    std::ostringstream suffix;
+    suffix << ".tmp-" << std::hash<std::thread::id>{}(std::this_thread::get_id()) << "-" << counter++;
+    auto temporary = file;
+    temporary += suffix.str();
     {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
         if (!out) return;

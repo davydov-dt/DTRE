@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <random>
 #include <charconv>
 #include <cstdlib>
@@ -12,6 +13,7 @@
 #include <set>
 #include <sstream>
 
+#include <openrts/core/core.hpp>
 #include <openrts/core/virtual_path.hpp>
 #include <openrts/ui/text.hpp>
 #include <openrts/formats/signal_config.hpp>
@@ -59,7 +61,10 @@ constexpr const char* help_text =
     "  place \"<consist>\" <node> <offset> <forward|back> [number]  a train (STATIC) with its front at a place of the track\n"
     "  assign <train> <nick>          give a player a train (they drive it)\n"
     "  unassign <train>               take it back (it stands, STATIC)\n"
-    "  kind <train> static|player|loose  its kind changed where it stands\n"
+    "  kind <train> static|player|traffic|loose  its kind changed where it stands (TRAFFIC: the server drives it)\n"
+    "  traffic <train> go|stop|turn  a TRAFFIC train goes or stops (the way the junctions lie, by the signals), or goes the other way next\n"
+    "  traffic <train> speed <km/h> [<up m/s2> [<down m/s2>]]  its top speed and rates (0: its own)\n"
+    "  traffic <train> couple on|off  it couples to cars standing on its way, or stops short of them\n"
     "  head <train> first|last|cab   its head at its first or last car's end, or as its driver's cab says\n"
     "  way <train> ahead|back|auto   standing: it goes head first or backs away from its head, or head first\n"
     "  remove <train>                 delete a train\n"
@@ -88,6 +93,8 @@ constexpr const char* help_text =
     "  substation <id> on|off|voltage <V|file>  switch a substation, or set its voltage\n"
     "  section <id> source <n|own|off>  feed an electrosection from its source n (power lists them), as the route has it, or none:\n"
     "                                 at a station of two kinds of current the section's kind\n"
+    "  industry [reset]               what each player loaded and unloaded at the pickups, the loaded cars his trains moved,\n"
+    "                                 their tonne-km, by cargo; reset: count anew (the old ones kept in a file)\n"
     "  retarders [text]               the hump's track retarders: each one's points, setting (%) and force (kN); text: those\n"
     "                                 whose name has it\n"
     "  retarder <id> <point|all> <percent>  set a track retarder's point (or all its points): 0 % its least force,\n"
@@ -151,7 +158,10 @@ constexpr const char* help_text_ru =
     "  place \"<consist>\" <node> <offset> <forward|back> [number]  поезд (STATIC) головой в указанном месте пути\n"
     "  assign <train> <nick>          выдать поезд игроку (поезд ведёт игрок)\n"
     "  unassign <train>               забрать поезд обратно (он стоит, STATIC)\n"
-    "  kind <train> static|player|loose  сменить тип поезда там, где он стоит\n"
+    "  kind <train> static|player|traffic|loose  сменить тип поезда там, где он стоит (TRAFFIC ведёт сервер)\n"
+    "  traffic <train> go|stop|turn  поезд TRAFFIC едет или останавливается (по стрелкам, как они лежат, по сигналам) либо следующим едет в другую сторону\n"
+    "  traffic <train> speed <км/ч> [<разгон м/с2> [<торможение м/с2>]]  его наибольшая скорость и ускорения (0: свои)\n"
+    "  traffic <train> couple on|off  прицепляется к вагонам, стоящим на пути, или останавливается перед ними\n"
     "  head <train> first|last|cab   голова поезда: у его первого или последнего вагона или по кабине машиниста\n"
     "  way <train> ahead|back|auto   стоящий поезд едет головой вперёд или назад, от головы, или головой вперёд\n"
     "  remove <train>                 удалить поезд\n"
@@ -185,6 +195,9 @@ constexpr const char* help_text_ru =
     "  substation <id> on|off|voltage <V|file>  включить или отключить подстанцию или задать её напряжение\n"
     "  section <id> source <n|own|off>  питать электросекцию от её источника n (их показывает power), как на маршруте,\n"
     "                                 или ни от какого: на станции стыкования — род тока секции\n"
+    "  industry [reset]               сколько каждый игрок погрузил и выгрузил на пунктах погрузки, сколько гружёных\n"
+    "                                 вагонов перевезли его поезда и их тонно-километры, по грузам; reset: считать\n"
+    "                                 заново (прежнее остаётся в файле)\n"
     "  retarders [text]               вагонные замедлители горки: точки каждого, ступень (%) и сила (кН); text: те,\n"
     "                                 в названии которых он есть\n"
     "  retarder <id> <point|all> <percent>  задать ступень точки замедлителя (или всех его точек): 0 % — наименьшая\n"
@@ -667,10 +680,10 @@ std::string placement_file_write(ServerRoute& route, const std::string& name, co
     {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
         out << net::write_placement(placement);
-        if (!out) return std::string(tr("error: ")) + trf("could not write %s", path.string().c_str());
+        if (!out) return std::string(tr("error: ")) + trf("could not write %s", core::path_text(path).c_str());
     }
     std::filesystem::rename(temporary, path, error);
-    if (error) return std::string(tr("error: ")) + trf("could not write %s: %s", path.string().c_str(), error.message().c_str());
+    if (error) return std::string(tr("error: ")) + trf("could not write %s: %s", core::path_text(path).c_str(), error.message().c_str());
     return {};
 }
 
@@ -710,6 +723,118 @@ std::string save_placement(GameServer& server, ServerRoute& route, const std::st
 std::string autosave_placement(GameServer& server, ServerRoute& route) {
     if (server.standing_trains().empty()) return {};
     return save_placement(server, route, autosave_name);
+}
+
+namespace {
+
+// The local time as `format` writes it (strftime).
+[[nodiscard]] std::string local_time_text(const char* format) {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    char text[64];
+    std::strftime(text, sizeof text, format, &local);
+    return text;
+}
+
+[[nodiscard]] std::string shown_path(const std::filesystem::path& path) {
+    const auto text = std::filesystem::path(path).make_preferred().u8string();
+    return std::string(text.begin(), text.end());
+}
+
+// A whole file anew: written beside it, then put in its place.
+[[nodiscard]] bool write_whole(const std::filesystem::path& path, const std::string& text) {
+    auto temporary = path;
+    temporary += ".tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        if (!out) return false;
+    }
+    std::error_code error;
+    std::filesystem::rename(temporary, path, error);
+    return !error;
+}
+
+// The statistics as `stem`.json and `stem`.csv in the route's industry folder.
+[[nodiscard]] std::string write_industry(const GameServer& server, ServerRoute& route, const std::string& stem) {
+    const auto folder = route.industry_folder();
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    const auto& stats = server.industry();
+    const auto json = folder / (stem + ".json");
+    if (!write_whole(json, stats.json())) return trf("could not write %s", shown_path(json).c_str());
+    const auto csv = folder / (stem + ".csv");
+    if (!write_whole(csv, stats.csv([&](const std::string& cargo) { return server.cargo_name(cargo); })))
+        return trf("could not write %s", shown_path(csv).c_str());
+    return {};
+}
+
+} // namespace
+
+std::string load_industry(GameServer& server, ServerRoute& route) {
+    auto& stats = server.industry();
+    const auto file = route.industry_folder() / "statistics.json";
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        stats.clear(local_time_text("%Y-%m-%d %H:%M"));
+        return {};
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string error;
+    if (!stats.read_json(text, error)) {
+        stats.clear(local_time_text("%Y-%m-%d %H:%M"));
+        return trf("industry statistics: %s: %s; counted anew", shown_path(file).c_str(), error.c_str());
+    }
+    const auto sum = stats.total();
+    return trf("industry statistics since %s go on: %zu players, %.1f t loaded, %.1f t unloaded", stats.since().c_str(),
+               stats.players().size(), sum.loaded_kg / 1000.0, sum.unloaded_kg / 1000.0);
+}
+
+std::string save_industry(const GameServer& server, ServerRoute& route) {
+    return write_industry(server, route, "statistics");
+}
+
+std::string reset_industry(GameServer& server, ServerRoute& route) {
+    auto& stats = server.industry();
+    std::string kept;
+    if (!stats.players().empty()) {
+        const auto stem = "statistics-" + local_time_text("%Y-%m-%d_%H-%M-%S");
+        if (const auto problem = write_industry(server, route, stem); !problem.empty()) return std::string(tr("error: ")) + problem;
+        kept = shown_path(route.industry_folder() / (stem + ".csv"));
+    }
+    stats.clear(local_time_text("%Y-%m-%d %H:%M"));
+    if (const auto problem = save_industry(server, route); !problem.empty()) return std::string(tr("error: ")) + problem;
+    return kept.empty() ? std::string(tr("industry statistics: counted anew"))
+                        : trf("industry statistics: counted anew; the old ones kept in %s", kept.c_str());
+}
+
+std::string industry_text(const GameServer& server) {
+    const auto& stats = server.industry();
+    std::ostringstream out;
+    out << trf("industry since %s:", stats.since().c_str()) << '\n';
+    if (stats.players().empty()) {
+        out << tr("  nothing loaded, unloaded or run yet") << '\n';
+        return out.str();
+    }
+    const auto line = [&](const std::string& who, const IndustryRecord& r) {
+        out << trf("  %s: loaded %.1f t (%u cars), unloaded %.1f t (%u cars), loaded cars moved %u, %.1f tonne-km", who.c_str(),
+                   r.loaded_kg / 1000.0, r.cars_loaded, r.unloaded_kg / 1000.0, r.cars_unloaded, r.cars_moved, r.tonne_km)
+            << '\n';
+    };
+    for (const auto& [nick, r] : stats.players()) line(nick, r);
+    const auto sum = stats.total();
+    line(tr("Total"), sum);
+    for (const auto& [cargo, mass] : sum.cargo) {
+        out << trf("  %s: loaded %.1f t, unloaded %.1f t", server.cargo_name(cargo).c_str(), mass.loaded_kg / 1000.0, mass.unloaded_kg / 1000.0)
+            << '\n';
+    }
+    return out.str();
 }
 
 void keep_previous_autosave(ServerRoute& route) {
@@ -1003,12 +1128,42 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
     if (command == "kind") {
         const auto train = number_of(arg(1));
         const auto which = lower(arg(2));
-        const std::optional<std::uint16_t> kind = which == "static" ? std::optional<std::uint16_t>{0}
-                                                : which == "player" ? std::optional<std::uint16_t>{1}
-                                                : which == "loose"  ? std::optional<std::uint16_t>{3}
-                                                                    : std::nullopt;
-        if (!train || !kind) return "usage: kind <train> static|player|loose";
+        const std::optional<std::uint16_t> kind = which == "static"    ? std::optional<std::uint16_t>{0}
+                                                : which == "player"  ? std::optional<std::uint16_t>{1}
+                                                : which == "traffic" ? std::optional<std::uint16_t>{2}
+                                                : which == "loose"   ? std::optional<std::uint16_t>{3}
+                                                                     : std::nullopt;
+        if (!train || !kind) return "usage: kind <train> static|player|traffic|loose";
         return done(server.set_kind(*train, *kind, error), trf("train %u is %s now", static_cast<unsigned>(*train), std::string(arg(2)).c_str()));
+    }
+    // A TRAFFIC train the server drives (RTS's ДСП menu for it).
+    if (command == "traffic") {
+        const auto train = number_of(arg(1));
+        const auto what = lower(arg(2));
+        const auto n = static_cast<unsigned>(train.value_or(0));
+        if (train && what == "go") return done(server.traffic_go(n, true, error), trf("train %u goes", n));
+        if (train && what == "stop") return done(server.traffic_go(n, false, error), trf("train %u stops", n));
+        if (train && what == "turn") return done(server.traffic_turn(n, error), trf("train %u goes the other way next", n));
+        if (train && what == "couple" && (lower(arg(3)) == "on" || lower(arg(3)) == "off")) {
+            const bool on = lower(arg(3)) == "on";
+            return done(server.traffic_couple(n, on, error),
+                        on ? trf("train %u couples to cars standing on its way", n) : trf("train %u stops short of cars on its way", n));
+        }
+        if (train && what == "speed" && words.size() >= 4) {
+            const auto value = [&](const std::size_t i) -> std::optional<float> {
+                if (words.size() <= i) return 0.0f;
+                const std::string text(arg(i));
+                char* end = nullptr;
+                const float v = std::strtof(text.c_str(), &end);
+                if (end == text.c_str() || *end != 0) return std::nullopt;
+                return v;
+            };
+            const auto kmh = value(3), up = value(4), down = value(5);
+            if (kmh && up && down)
+                return done(server.traffic_speed(n, *kmh / 3.6f, *up, *down, error),
+                            *kmh > 0.0f ? trf("train %u: top speed %.0f km/h", n, static_cast<double>(*kmh)) : trf("train %u: its own top speed", n));
+        }
+        return "usage: traffic <train> go|stop|turn | speed <km/h> [<up m/s2> [<down m/s2>]] | couple on|off";
     }
     // A train's head and its way, apart (2026-11-29; RTS's ТЧД "Голова сзади").
     if (command == "head") {
@@ -1299,6 +1454,10 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
                     source >= 0    ? trf("electrosection %u: source %d", section, source)
                     : source == -1 ? trf("electrosection %u: its own source", section)
                                    : trf("electrosection %u: off", section));
+    }
+    if (command == "industry") {
+        if (lower(std::string(arg(1))) == "reset") return reset_industry(server, route);
+        return industry_text(server);
     }
     if (command == "retarders") {
         const auto* retarders = route.network().retarders();

@@ -11,7 +11,7 @@ struct Settings {
     auto_exposure: f32, // 1: the exposure times the auto exposure's factor
     hdr_scale: f32,  // HDR output: the paper white over 80 nits (scRGB out); 0: SDR
     hdr_peak: f32,   // the display's peak over the paper white
-    pad2: f32,
+    dither: f32,     // the SDR output's step (one code of an 8 or 10 bit target); 0: no dither
 };
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> settings: Settings;
@@ -190,6 +190,28 @@ fn hdr_curved(stored: vec3<f32>, bloom: vec3<f32>) -> vec3<f32> {
     return day;
 }
 
+// The picture dithered to the output's codes: a triangular noise of up to
+// one code either way per pixel (the same in each channel, no colour
+// noise), so a slow gradient in the shade is no staircase of codes. AgX and
+// ACES put a dark place into the first 8-bit codes, and a display in
+// Windows's HDR mode lifts them (an SDR picture by the piecewise sRGB curve,
+// not gamma 2.2): each code a visible step. Its share fades out below one
+// code: black stays black.
+fn dithered(display: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    // pcg2d (Jarzynski, Olano 2020): two independent uniforms per pixel.
+    var v = vec2<u32>(pixel) * 1664525u + 1013904223u;
+    v.x = v.x + v.y * 1664525u;
+    v.y = v.y + v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    v.x = v.x + v.y * 1664525u;
+    v.y = v.y + v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    let u = vec2<f32>(v >> vec2<u32>(8u)) * (1.0 / 16777216.0);
+    let step = settings.dither;
+    let noise = (u.x + u.y - 1.0) * step;
+    return display + noise * clamp(display / step, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let encoded = textureLoad(scene, vec2<i32>(position.xy), 0).rgb;
@@ -215,6 +237,10 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         // Saturation around the pixel's own luma, as a display adjusts it.
         let luma = dot(display, vec3<f32>(0.2126, 0.7152, 0.0722));
         display = clamp(vec3<f32>(luma) + (display - vec3<f32>(luma)) * settings.saturation, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    // Not the curve none: the RTS look as drawn.
+    if (settings.dither > 0.0 && settings.curve != 0u) {
+        display = dithered(display, position.xy);
     }
     return vec4<f32>(display, 1.0);
 }

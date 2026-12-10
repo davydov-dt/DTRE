@@ -20,6 +20,7 @@
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/png_file.hpp>
+#include <openrts/formats/route_world.hpp>
 #include <openrts/formats/shape_description.hpp>
 #include <openrts/project/build.hpp>
 #include <openrts/project/project.hpp>
@@ -148,6 +149,40 @@ void build_checks(const fs::path& work) {
     fs::remove_all(p.library());
     r = project::build_project(p, options);
     check(r.ok() && r.built == 4, "without Library everything is built again");
+}
+
+// A project's route described by itself (testers 2026-12-09, v0.66.0: a
+// new project's built route had no .trk, and the editor started on it
+// closed at once): the build makes <id>.trk when no source gives one and
+// drops it once one does; the route scene a new project gets in the editor
+// gives the same file.
+void own_route_checks(const fs::path& work) {
+    std::string error;
+    auto p = *project::create_project(work / "own-trk", "Своя", "Own_route", error);
+    p.start_tile_x = -6085;
+    p.start_tile_z = 14945;
+    const auto out = work / "out" / "Own_route";
+    project::BuildOptions options{.output = out, .jobs = 2, .version = "test"};
+    auto r = project::build_project(p, options);
+    auto made = formats::parse_route_definition(read(out / "Own_route.trk"));
+    check(r.ok() && made.ok() && made.route_id == "Own_route" && made.name == "Своя" && made.start && made.start->tile_x == -6085 &&
+              made.start->tile_z == 14945,
+          "a project without a .trk: the build makes its own (" + r.error + made.error + ")");
+    auto manifest = project::read_manifest(read(out / "route.orc"), error);
+    check(manifest && manifest->description == read(out / "Own_route.trk"), "and the manifest describes the route by it");
+    // A source's .trk of another name: the project's own goes.
+    write(p.content() / "Other.trk", "SIMISA@@@@@@@@@@JINX0r1t______\nTr_RouteFile ( RouteID ( Other ) )\n");
+    r = project::build_project(p, options);
+    check(r.ok() && !fs::exists(out / "Own_route.trk") && fs::exists(out / "Other.trk"), "a source's .trk: the project's own is dropped");
+    // The editor's new project: its route scene makes <id>.trk, kept by later builds.
+    fs::remove(p.content() / "Other.trk");
+    check(project::write_route_scene(p, error) && fs::exists(p.scenes() / "route.scene.json5"), "a route scene is written: " + error);
+    r = project::build_project(p, options);
+    made = formats::parse_route_definition(read(out / "Own_route.trk"));
+    check(r.ok() && r.built == 1 && made.ok() && made.route_id == "Own_route" && made.start && made.start->tile_x == -6085,
+          "the route scene's .trk (" + std::to_string(r.built) + " built)");
+    r = project::build_project(p, options);
+    check(r.ok() && r.built == 0 && fs::exists(out / "Own_route.trk"), "and a build with nothing changed keeps it");
 }
 
 // Terrain/ (3.2): a tile's description built with its images, an image
@@ -281,6 +316,15 @@ void mount_checks(const fs::path& work) {
     check(!vfs.exists(*core::VirtualPath::parse("ROUTES/Installed/route.orc")), "never over an installed route");
     const auto packed = vfs.read(*core::VirtualPath::parse("ROUTES/Packed/x.txt"));
     check(packed && *packed == "packed", "a packed route is mounted as well");
+    // A project built while the game or the launcher runs: mounted then,
+    // once, the watched index seeing it.
+    check(core::mount_new_built_routes(vfs, root) == 0, "nothing new: nothing mounted");
+    write(root / "ROUTES_OPENRTS" / "Later" / "route.orc", "later");
+    check(core::mount_new_built_routes(vfs, root) == 1, "a route built later is mounted");
+    const auto later = vfs.read(*core::VirtualPath::parse("ROUTES/Later/route.orc"));
+    check(later && *later == "later", "the route built later shows as ROUTES/<id>");
+    check(vfs.exists(*core::VirtualPath::parse("ROUTES/Built/route.orc")), "the routes there before stay");
+    check(core::mount_new_built_routes(vfs, root) == 0, "a route is mounted once");
 }
 
 // A real shape with lights built and loaded back as the game loads it.
@@ -320,6 +364,7 @@ int main(const int argc, char* argv[]) {
     fs::create_directories(work);
     project_file_checks(work);
     build_checks(work);
+    own_route_checks(work);
     terrain_checks(work);
     atomic_checks(work);
     import_settings_checks();

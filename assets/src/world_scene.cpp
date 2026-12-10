@@ -6,6 +6,8 @@
 #include <cstring>
 #include <sstream>
 
+#include <glm/geometric.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <glm/trigonometric.hpp>
 
 namespace openrts::assets {
@@ -358,6 +360,83 @@ formats::ShapeLight shape_light(const scene::Light& light, const std::string& na
     lamp.colour = 0xFF000000u | byte(light.colour.r) << 16 | byte(light.colour.g) << 8 | byte(light.colour.b);
     lamp.flags = cone ? "light_cone running" : "light_sphere running";
     lamp.name = name;
+    return lamp;
+}
+
+namespace {
+
+// The turn taking +Z to `d` (a unit vector), the shortest.
+glm::quat aim_rotation(const glm::vec3& d) {
+    const float c = d.z;
+    if (c > 0.999999f) return glm::identity<glm::quat>();
+    if (c < -0.999999f) return glm::quat(0.0f, 1.0f, 0.0f, 0.0f); // half a turn about X
+    const glm::vec3 axis = glm::cross(glm::vec3{0.0f, 0.0f, 1.0f}, d);
+    const float s = std::sqrt((1.0f + c) * 2.0f);
+    return glm::normalize(glm::quat(s * 0.5f, axis.x / s, axis.y / s, axis.z / s));
+}
+
+} // namespace
+
+void set_model_lamp(scene::Object& object, const formats::ShapeLight& lamp, const std::uint32_t index) {
+    const glm::vec3 position{lamp.position[0], lamp.position[1], lamp.position[2]};
+    const glm::vec3 to{lamp.points_to[0], lamp.points_to[1], lamp.points_to[2]};
+    const float aim = glm::length(to - position);
+    auto& t = object.transform();
+    t.position = glm::dvec3(position);
+    t.rotation = aim > 1e-6f ? aim_rotation((to - position) / aim) : glm::identity<glm::quat>();
+    t.scale = glm::vec3{1.0f};
+    auto* m = object.get<scene::ModelLamp>();
+    if (!m) m = &object.add<scene::ModelLamp>();
+    m->index = index;
+    m->name = lamp.name;
+    const auto channel = [&](const int shift) { return static_cast<float>((lamp.colour >> shift) & 0xFFu) / 255.0f; };
+    m->colour = {channel(16), channel(8), channel(0)};
+    m->alpha = channel(24);
+    m->flags = lamp.flags;
+    m->aim = aim;
+    m->radius = {lamp.radius[0], lamp.radius[1]};
+    m->distance = lamp.distance;
+    m->attenuation = {lamp.attenuation[1], lamp.attenuation[2], lamp.attenuation[0]}; // the file's order
+    m->spot_exponent = lamp.spot_exponent;
+    m->source_radius = lamp.source_radius;
+    m->auto_when_world_lit = lamp.auto_when_world_lit;
+    m->light_fade = lamp.light_fade;
+    m->array_count = lamp.array_count;
+    m->array_step = {lamp.array_step[0], lamp.array_step[1], lamp.array_step[2]};
+    m->candela = lamp.candela;
+    m->lumens = lamp.lumens;
+    m->kelvin = lamp.kelvin;
+    m->shadow_priority = lamp.shadow_priority;
+}
+
+formats::ShapeLight model_lamp_light(const scene::Object& object) {
+    formats::ShapeLight lamp;
+    const auto* m = object.get<scene::ModelLamp>();
+    if (!m) return lamp;
+    const auto& t = object.transform();
+    const glm::vec3 position(t.position);
+    const glm::vec3 to = position + glm::normalize(t.rotation * glm::vec3{0.0f, 0.0f, 1.0f}) * (std::max)(m->aim, 0.0f);
+    lamp.position = {position.x, position.y, position.z};
+    // To 0.01 mm: the turn's float bits left out.
+    const auto mm = [](const float v) { return static_cast<float>(std::round(static_cast<double>(v) * 1e5) / 1e5); };
+    lamp.points_to = {mm(to.x), mm(to.y), mm(to.z)};
+    const auto byte = [](const float v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+    lamp.colour = byte(m->alpha) << 24 | byte(m->colour.r) << 16 | byte(m->colour.g) << 8 | byte(m->colour.b);
+    lamp.name = m->name;
+    lamp.flags = m->flags;
+    lamp.radius = {m->radius.x, m->radius.y};
+    lamp.distance = m->distance;
+    lamp.attenuation = {m->attenuation.z, m->attenuation.x, m->attenuation.y};
+    lamp.spot_exponent = m->spot_exponent;
+    lamp.source_radius = m->source_radius;
+    lamp.auto_when_world_lit = m->auto_when_world_lit;
+    lamp.light_fade = m->light_fade;
+    lamp.array_count = m->array_count;
+    lamp.array_step = {m->array_step.x, m->array_step.y, m->array_step.z};
+    lamp.candela = m->candela;
+    lamp.lumens = m->lumens;
+    lamp.kelvin = m->kelvin;
+    lamp.shadow_priority = m->shadow_priority;
     return lamp;
 }
 

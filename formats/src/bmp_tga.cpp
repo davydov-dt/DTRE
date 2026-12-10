@@ -1,4 +1,5 @@
 #include <openrts/formats/bmp_tga.hpp>
+#include <openrts/core/core.hpp>
 
 #include <algorithm>
 #include <array>
@@ -207,9 +208,9 @@ PngDecodeResult decode_tga(const std::string_view b) {
 
 PngDecodeResult decode_image_path(const std::filesystem::path& file) {
     std::ifstream in(file, std::ios::binary);
-    if (!in) return failed("cannot read " + file.string());
+    if (!in) return failed("cannot read " + core::path_text(file));
     const std::string bytes(std::istreambuf_iterator<char>(in), {});
-    auto extension = file.extension().string();
+    auto extension = core::path_text(file.extension());
     std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (extension == ".bmp") return decode_bmp(bytes);
     if (extension == ".tga") return decode_tga(bytes);

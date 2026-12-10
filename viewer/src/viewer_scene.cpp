@@ -4,6 +4,7 @@
 #include <openrts/assets/route_content.hpp>
 #include <openrts/assets/model_loader.hpp>
 #include <openrts/assets/texture.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/core/profile.hpp>
 #include "rts_config.hpp"
 
@@ -44,6 +45,8 @@
 #include <openrts/renderer/occlusion_probe.hpp>
 #include <openrts/renderer/frustum.hpp>
 #include <openrts/renderer/rts_material.hpp>
+#include <openrts/assets/content_resolver.hpp>
+#include <openrts/formats/shape_description.hpp>
 #include <openrts/renderer/model_assets.hpp>
 #include <openrts/renderer/model_library.hpp>
 #include <openrts/renderer/route_space.hpp>
@@ -1035,7 +1038,7 @@ public:
                 && (!activity_ || train_->activity_started())) {
                 start_game_loaded_ = true;
                 if (const auto error = load_game(content_.load_game()); !error.empty())
-                    std::cout << trf("saved game: %s: %s", content_.load_game().string().c_str(), error.c_str()) << std::endl;
+                    std::cout << trf("saved game: %s: %s", core::path_text(content_.load_game()).c_str(), error.c_str()) << std::endl;
             }
             if (activity_) {
                 // The start's events once the trains stand and the loading
@@ -1111,7 +1114,9 @@ public:
             terrain_->update_water(clock.elapsed, camera.eye());
         }
         if (sky_simulation_) {
-            sky_state_ = sky_simulation_->update(clock.time_of_day_exact, clock.elapsed, camera_position.tile_z, clock.season);
+            // The physically based path lights by the sun's steady colours
+            // (rts_sky.cpp: RTS's leap about with the time of day).
+            sky_state_ = sky_simulation_->update(clock.time_of_day_exact, clock.elapsed, camera_position.tile_z, clock.season, experimental_);
         }
         // A thunderstorm: the game's (or the server's) with the rain.
         storm_ = clock.weather == renderer::rts::Weather::rain && (clock.storm || (net_ && net_->server_storm()));
@@ -2189,7 +2194,7 @@ public:
         std::ofstream output(file, std::ios::binary | std::ios::trunc);
         output << out.str();
         if (!output) return tr("the save could not be written");
-        std::cout << trf("saved game: %s", file.string().c_str()) << std::endl;
+        std::cout << trf("saved game: %s", core::path_text(file).c_str()) << std::endl;
         return {};
     }
     [[nodiscard]] std::string load_game(const std::filesystem::path& file, const bool none_allowed = false) override {
@@ -2262,7 +2267,7 @@ public:
                                   .season = std::atoi(header["season"].c_str()),
                                   .weather = std::atoi(header["weather"].c_str()),
                                   .storm = header["storm"] == "1"};
-        std::cout << trf("saved game: %s put back (%zu junctions thrown)", file.string().c_str(), thrown) << std::endl;
+        std::cout << trf("saved game: %s put back (%zu junctions thrown)", core::path_text(file).c_str(), thrown) << std::endl;
         return {};
     }
     [[nodiscard]] std::optional<SavedClock> take_saved_clock() override { return std::exchange(saved_clock_, std::nullopt); }
@@ -3009,6 +3014,37 @@ private:
                            static_cast<float>(point->y - origin_.y),
                            static_cast<float>((point->tile_z - origin_.tile_z) * tile_size + point->z - origin_.z)};
         return std::pair{at, point->heading};
+    }
+
+    [[nodiscard]] std::optional<std::pair<std::string, std::vector<formats::ShapeLight>>> editor_model_lamps(const std::string& model) const override {
+        const auto vfs = content_.vfs();
+        if (!vfs) return std::nullopt;
+        const assets::ContentResolver resolver(vfs);
+        const auto resolved = resolver.resolve(assets::AssetKind::shape, model, {.route_name = std::string(route_.filename())});
+        if (!resolved.found()) return std::nullopt;
+        const auto& shape = *resolved.resolved_path;
+        // As the game has them: a model drawn, else its .openrts's (or
+        // the inspector's held ones), else its .sd's.
+        if (library_)
+            if (const auto* drawn = library_->find(shape)) return std::pair{shape.str(), drawn->lights()};
+        std::vector<formats::ShapeLight> lights;
+        if (const auto description = formats::load_shape_description(*vfs, shape.with_extension(".sd")); description.ok())
+            lights = description.value->lights;
+        if (const auto own = renderer::find_shape_override(*vfs, shape); own.lights) lights = *own.lights;
+        return std::pair{shape.str(), std::move(lights)};
+    }
+
+    void editor_set_model_lamps(const std::string& shape, const std::vector<formats::ShapeLight>& lights) override {
+        const auto path = core::VirtualPath::parse(shape);
+        const auto vfs = content_.vfs();
+        if (!path || !vfs) return;
+        // Held for this run over the file's (the models read later take
+        // them), and the drawn model's at once.
+        auto over = renderer::find_shape_override(*vfs, *path);
+        over.lights = lights;
+        renderer::hold_shape_override(*path, over);
+        if (library_)
+            if (auto* drawn = library_->find(*path)) drawn->set_lights(lights);
     }
 
     [[nodiscard]] std::optional<std::pair<glm::vec3, glm::vec3>> editor_model_box(const EditorObjectId& id) const override {

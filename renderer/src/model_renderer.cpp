@@ -111,7 +111,11 @@ struct MaterialUniform {
     // surface does (the sky seen by rays, the light thrown back; its texture
     // keeps formats::cut_out_lit_as_solid of its triangles or more), 0 not
     // (foliage); y the share kept (formats::kept_inside). 1, 1 for the rest.
-    float cut_out[4];
+    float cut_out[2];
+    // Its alpha's factor in mipmap levels 1 to 8 (formats::mip_cut_factors),
+    // a byte each from the lowest: 255 not lowered (the far raise,
+    // model/interface.wgsl mip_alpha).
+    std::uint32_t mip_cut[2];
 };
 // The model's draws one after another in a storage buffer (WGSL array<Draw>,
 // stride 256): a binding serves every draw of the model with its texture.
@@ -1117,6 +1121,9 @@ struct RenderModel::Impl {
         // light as an opaque surface (MaterialUniform::cut_out).
         float kept_inside = 1.0f;
         bool lit_as_solid = true;
+        // A cut-out's alpha's factors in its far mipmap levels
+        // (formats::mip_cut_factors; MaterialUniform::mip_cut).
+        std::array<std::uint8_t, 8> mip_cut = {255, 255, 255, 255, 255, 255, 255, 255};
         // A cut-out's own (the ray scene reads its texture's alpha): its
         // triangles' UVs (u, v of each corner) and its texture's mask layer.
         std::vector<float> ray_uvs;
@@ -1621,7 +1628,11 @@ struct ModelRenderer::Impl {
             // w: a cut-out's alpha a texel passes over (the drawing's and the
             // depth passes': RTS's 0.3, a blended one's 0.9, a material's).
             .extent = {draw.extent, draw.snow_view ? 1.0f : 0.0f, draw.label ? 1.0f : 0.0f, draw.alpha_cutoff},
-            .cut_out = {draw.lit_as_solid ? 1.0f : 0.0f, draw.kept_inside, 0.0f, 0.0f},
+            .cut_out = {draw.lit_as_solid ? 1.0f : 0.0f, draw.kept_inside},
+            .mip_cut = {static_cast<std::uint32_t>(draw.mip_cut[0]) | (static_cast<std::uint32_t>(draw.mip_cut[1]) << 8)
+                            | (static_cast<std::uint32_t>(draw.mip_cut[2]) << 16) | (static_cast<std::uint32_t>(draw.mip_cut[3]) << 24),
+                        static_cast<std::uint32_t>(draw.mip_cut[4]) | (static_cast<std::uint32_t>(draw.mip_cut[5]) << 8)
+                            | (static_cast<std::uint32_t>(draw.mip_cut[6]) << 16) | (static_cast<std::uint32_t>(draw.mip_cut[7]) << 24)},
         };
     }
 
@@ -2216,6 +2227,10 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
     BoundsAccumulator bounds;
     PickMeshBuilder pick;
     std::vector<WGPUTextureView> views; // per kept draw
+    // Mipmap levels built for a cut-out's image without them (not from an
+    // ACE), by its index: formats::mip_cut_factors; for a TRAINS/ shape's.
+    std::unordered_map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> built_mips;
+    const bool train_shape = asset.source_path.key().rfind("trains/", 0) == 0;
     for (const auto& range : model.draws) {
         if (range.material >= model.materials.size()) continue;
         const auto& state = model.materials[range.material];
@@ -2345,6 +2360,24 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
             if (cut_out) {
                 draw.kept_inside = formats::kept_inside(cut_uvs, image.width, image.height, image.pixels, draw.ray_cutoff);
                 draw.lit_as_solid = draw.kept_inside >= formats::cut_out_lit_as_solid;
+                // Thin cuts in a train's mostly opaque one (more kept than
+                // cut away: a cab's key caps over their backlight, a key's
+                // cap with its symbol keeping 0.70 to 0.81) kept open in the
+                // far levels, drawn so in the cab (pass 3: Instance flag 4,
+                // model/interface.wgsl mip_alpha); elsewhere thin opaque
+                // parts (foliage, rails' heads) keep the far raise. An image
+                // not from an ACE has its levels built here, once a model.
+                // OPENRTS_TEST_NO_MIP_CUT (automated checks): none, as before.
+                static const bool no_mip_cut = std::getenv("OPENRTS_TEST_NO_MIP_CUT") != nullptr;
+                if (train_shape && draw.kept_inside >= 0.5f && draw.kept_inside < 1.0f && !no_mip_cut) {
+                    const std::vector<std::vector<std::uint8_t>>* levels = &image.mips;
+                    if (levels->empty()) {
+                        auto& built = built_mips[draw.image];
+                        if (built.empty()) built = formats::build_rgba_mipmaps(image.width, image.height, image.pixels);
+                        levels = &built;
+                    }
+                    draw.mip_cut = formats::mip_cut_factors(cut_uvs, image.width, image.height, image.pixels, *levels, draw.ray_cutoff);
+                }
             }
 #ifdef OPENRTS_HAS_RAY_QUERY
             // A cut-out (not all opaque): the rays read its alpha.
@@ -3619,7 +3652,7 @@ void ModelRenderer::prepare() {
                 .normal = glm::mat4{glm::inverseTranspose(glm::mat3{submitted.transform})},
                 .locals = static_cast<std::int32_t>(submitted.matrices),
                 .ring = static_cast<std::int32_t>(rings.ring_for(centre, bounds.radius * scale)),
-                .flags = (submitted.transfer ? 1 : 0) | (submitted.train ? 2 : 0),
+                .flags = (submitted.transfer ? 1 : 0) | (submitted.train ? 2 : 0) | (submitted.last_pass ? 4 : 0),
                 .portal = submitted.portal,
             };
             impl_->instance_spheres[k] = glm::vec4{centre, bounds.radius * scale};

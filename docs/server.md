@@ -9,7 +9,8 @@ original `rts1.exe` and openRTS clients log in to it as they log in to
 
 Not yet:
 - the openRTS protocol (Legacy off) and its settings for everyone;
-- trains the server drives itself (TRAFFIC, step 7);
+- a scenario's traffic on the server (its paths and timetables, step 7):
+  a TRAFFIC train goes the way the junctions lie ("Traffic");
 - `rts_server_DSP.exe` consoles: they would get the player's login reply,
   not the `0x4501`.. they expect (not read yet).
 
@@ -153,9 +154,8 @@ The log also goes to the console behind the window. The log, the answers
 to the commands and requests and the routes' reasons are in the
 interface's language, Russian by default (2026-12-03; `tr`/`trf`, the
 server's texts in `ui/src/text_server.cpp` and `ui/src/text_console.cpp`,
-the library `openrts_text` without ImGui). Not in the window yet:
-starting and stopping a train on its own (the server drives no train
-before step 7, TRAFFIC).
+the library `openrts_text` without ImGui). A TRAFFIC train is started
+and stopped from its menu ("Traffic").
 
 ## The dispatcher's console
 
@@ -171,6 +171,10 @@ before step 7, TRAFFIC).
 | `unassign <train>` | taken back: it stands as STATIC |
 | `head <train> first\|last\|cab` | its head at its first or last car's end, or as its driver's cab says (RTS's ТЧД "Голова сзади"; the window's train menu "Head") |
 | `way <train> ahead\|back\|auto` | standing: it goes head first next, or backs away from its head, or head first; moving, its way is what it does (the train menu "Way") |
+| `kind <train> static\|player\|traffic\|loose` | its kind changed where it stands; TRAFFIC: the server drives it ("Traffic") |
+| `traffic <train> go\|stop\|turn` | a TRAFFIC train goes or stops, or goes the other way next |
+| `traffic <train> speed <km/h> [<up> [<down>]]` | its top speed and its rates up and down, m/s² (0: its own) |
+| `traffic <train> couple on\|off` | it couples to the cars standing on its way, or stops short of them |
 | `remove <train>` | deleted (`0x4602` 1); its owner is told first |
 | `weather [clear\|snow\|rain\|storm\|dynamic [seed]]` | the weather while the game runs, to openRTS players and consoles (`0x45FA`, docs/weather.md); also the window's top bar ("Динамическая погода", "Другая": another seed) |
 | `number <train> <number>` | its train number (`0x4605` to everyone, as `rts_server.exe` sends it when the console changes it: RTS numbers its cars by it); not one another train has |
@@ -465,8 +469,8 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     Холодный by default (2026-11-21, the organiser); the same on the map's
     "Put a consist here", and in the server window's "Новый поезд" and its
     map. `0x45F3` carries the name, kind and state after the cars (an older
-    console's place has none: STATIC, cold). A TRAFFIC train stands: the
-    server drives none yet;
+    console's place has none: STATIC, cold). A TRAFFIC train is driven by
+    the server ("Traffic");
   - a train's menu on the map (the console's and the server window's):
     "Номер и название", changed in place;
   - Track control in the console: the camera does not follow the trains
@@ -889,6 +893,94 @@ on a client: its trains feel them, the dispatchers set them.
   (after the trains, as `rts_server.exe`). The log has a line for each
   point once its drag settles.
 
+## Traffic (2026-12-09)
+
+A TRAFFIC train is driven by the server itself with the same `simulation`
+code as Track control's traffic in the viewer (`traffic.md`), worked as
+RTS's ДСП works a traffic train:
+
+- **Which:** a train of kind TRAFFIC that nobody drives, on the track.
+  Made TRAFFIC (the console's `kind`, the window's "Kind", the dispatcher's
+  console in the game, a placement, `0x45F3`), a player's train is taken
+  back first and one the server ran as a player's stops being run so.
+  Given another kind or to a player, it stands where it is, at once.
+- **Its way:** one body without a path: the way the junctions lie when it
+  gets to them, head first or rear first (its head as `head` has it).
+  "Change direction" makes it go the other way next; told on the move, it
+  brakes to a stand first. It stands till it is told to go; a train put
+  down "На ходу" goes at once.
+- **Where it stops:** by the signals (a signal at danger, the signals'
+  speeds), the route's speed limits and posts, the curves; 10 m short of
+  the track's end and of a train standing ahead; at the end of a route by
+  signals set for it (its own, or a free route it is bound to, "Routes");
+  when told to stop. It holds while its chocks are on or a handbrake is
+  applied.
+- **Its speed:** its top speed and its rates up and down (`0x4508` from
+  RTS's ДСП, `traffic speed`, the window's form); 0 is its own: its cars'
+  as for Track control's traffic, under the route's limit. The players get
+  the speed (`0x4508`) as RTS's server sends it.
+- **Coupling** (`0x4509`, `traffic couple on`): it creeps up to the cars
+  standing on its way (nobody's, not a player's nor the server's) and takes
+  them in, going on with them; off, it stops 10 m short.
+- **The players see it:** its place (`0x4603`) every 0.5 s while it moves
+  (1.5 s standing), and openRTS players its motion (`0x45EE`) as for the
+  trains the server runs.
+- **Worked from:** RTS's ДСП (`0x4505` go / stop, `0x4506` the way,
+  `0x4508` the speed, `0x4509` coupling, as `rts_server.exe` takes them;
+  each goes to the other consoles), the console's `traffic`, the server
+  window (the train menu on the map and the "Trains" tab: "Start moving" /
+  "Stop it", "Change direction", "Couple to cars standing on its way", the
+  speed), openRTS's dispatcher's console in the game (its train panel; the
+  state comes in `0x45E7`).
+- **Uncoupling, from the menus too** (2026-12-09; any train, TRAFFIC
+  among them): "Uncouple cars" in the train menu on the server window's
+  map lists the couplings by their cars ("between cars 2 and 3: VL10k |
+  gondola"). The "Trains" tab and the train panel of openRTS's
+  dispatcher's console in the game have a list of them and an
+  "Uncouple" button. Each does the console's `cut`: the cars after the
+  coupling become a train of their own, of the same kind and owner, and a
+  TRAFFIC one stands till it is told to go. The window names the cars by
+  their files (`GameServer::car_names`). The console in the game names
+  them as it draws the train, and by numbers when it draws it with other
+  cars.
+- **Not yet:** a scenario's traffic on the server (its paths, platform
+  stops, timetables; step 7); a TRAFFIC train drives no DLLs (a body moved
+  by the server, as Track control's traffic).
+
+## Industry statistics (2026-12-09)
+
+For an event that works the industry, the server counts what each player
+did with the cargo (`include/openrts/server/industry_stats.hpp`):
+
+- **Loaded and unloaded** (tonnes and cars, by cargo): from the cars' loads
+  a player's openRTS sends as it works a pickup (`0x461C`, openRTS's body,
+  `cargo.md`). What grew on a car he loaded, what shrank he unloaded; an
+  empty car he began to fill is a car loaded, one he emptied a car
+  unloaded. The pickups have no stock (RTS's are endless), so "loaded" is
+  what went into the cars.
+- **Moved:** the loaded cars a player's train ran 200 m or more, each
+  loading once (a car loaded again counts again), and the loads'
+  **tonne-kilometres** and the loaded cars' kilometres. The run is the
+  train's speed as its openRTS last told it (stale after 3 s: none) over
+  the server's time; it is the train's driver's: its owner whose openRTS
+  runs it, for a train the server runs the helper at its controls (else
+  its first owner). A shunter pushing loaded cars gets them too.
+- A car is known by its id in the server's world (`car_registry.hpp`), so
+  couplings and cuts do not lose it; a car put back loaded (a placement)
+  is learnt from the loads the server keeps when it first runs.
+- **Seen:** the window's tab "Индустрия" (each player, the total, by
+  cargo; "Считать заново"), the console's `industry` (`industry reset`
+  counts anew).
+- **Kept:** `<data>/server/<route>/industry/statistics.json` (plain JSON:
+  since when, each player's record) and `statistics.csv` (UTF-8 with its
+  mark, `;` between the fields and decimal commas, as a Russian Excel or
+  Google Sheets takes it: a row a player, the total, then a row a cargo),
+  written every 30 s while they change and at the stop. A new start on the
+  route goes on from the JSON; counting anew keeps the old pair as
+  `statistics-<YYYY-MM-DD_HH-MM-SS>`.
+- Only openRTS's players count (RTS's own `0x461C` body says nothing the
+  server reads). The players do not see it in the game yet.
+
 ## Voice records (2026-12-06)
 
 With "Record the voice" in the start form (`--record-voice`; `record_voice` in
@@ -949,6 +1041,7 @@ voice ("Voice between players and dispatchers" off) nothing is recorded.
 | `server/src/game_server.cpp` | users, login, snapshot, the relays, junctions, signals, trains, couplings, the dispatcher's actions; no sockets |
 | `server/src/tcp_server.cpp` | TCP: an accepting thread, a reader and a sender per connection; RTS's limits (a login of 64 bytes, packages of `0x3C00`) |
 | `server/src/console.cpp` | the commands |
+| `server/src/industry_stats.cpp` | the industry's statistics: loading, unloading, the loaded cars' runs; JSON and CSV |
 | `server/src/session.cpp` | a running server: the route loaded, the port open, the game, console lines; the program and the window run one |
 | `server/src/server_window.cpp` | the window: the start form and the console on the map (built when ImGui, GLFW and WebGPU are; `wgpu_native.dll` is loaded only when the window opens) |
 | `trackmap/src/track_map.cpp` | the route's map, shared with the viewer's Track control: track, junctions, signals, places, stations, trains, lines and marks of its owner, picking, tooltips |
@@ -957,6 +1050,18 @@ voice ("Voice between players and dispatchers" off) nothing is recorded.
 
 ## Checked
 
+- `tests/industry_stats_test.cpp`: loading in steps, a moved car at 200 m
+  once a loading, tonne-km, an empty car and a driverless run counted for
+  no one, a car first seen loaded, JSON back and forth, the CSV; and in
+  `tests/server_test.cpp` through the server: Alice's `0x461C` loads 60 t,
+  Bob's positions at 10 m/s for 30 s make 300 m and 18 tonne-km, a
+  standing train none, Bob's unloading, the `industry` command.
+- `tests/server_test.cpp` `traffic()`: a TRAFFIC train stands till RTS's
+  `0x4505`, sends its place every 0.5 s and its motion while it moves,
+  stops 10 m short of the track's end over the junction as it lies,
+  turned goes back to the other end, takes `0x4508` (no faster, the
+  players told), stops 10 m short of a standing train, couples to it
+  with `0x4509`, stops when told on the move, is not driven once STATIC.
 - `tests/server_test.cpp`:
   - on a synthetic track: the refusals, the reply, the snapshot, the
     relays, junctions and locks, a coupling and a cut with the live

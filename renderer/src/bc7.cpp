@@ -12,6 +12,7 @@
 #include <system_error>
 #include <thread>
 
+#include <openrts/core/core.hpp>
 #include <openrts/formats/ace_file.hpp>
 #include <openrts/formats/block_compression.hpp>
 
@@ -247,7 +248,7 @@ namespace {
 
 // One of the cache's own files (not anything else put in the folder).
 [[nodiscard]] bool cache_file(const std::filesystem::path& file) {
-    const auto extension = file.extension().string();
+    const auto extension = core::path_text(file.extension());
     if (extension == ".bc7" || extension == ".r7" || extension == ".n5" || extension == ".h4") return true;
     return extension.rfind(".part", 0) == 0;
 }

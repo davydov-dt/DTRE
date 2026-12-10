@@ -142,6 +142,8 @@ public:
     [[nodiscard]] std::filesystem::path saved_database_path() const;
     // The server's placements of this route: <data>/server/<route>/placements.
     [[nodiscard]] std::filesystem::path placements_folder() const;
+    // The industry's statistics of this route: <data>/server/<route>/industry.
+    [[nodiscard]] std::filesystem::path industry_folder() const;
     // rts_server.exe's "Сохранить всё" for the signals (0x448914): the route
     // database with every signal unit's defaults (UnitFlags bits 2 and 4,
     // DefaultAspect, the name and the other flags as they were) and the

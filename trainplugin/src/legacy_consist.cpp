@@ -637,6 +637,7 @@ public:
             demands.emergency = (connected && valve_out.emergency) || controls_.combined == 2 || vent;
             demands.pipe_feed = valve_out.feed;
             demands.pipe_direct = connected && valve_out.direct;
+            demands.pipe_running = demands.pipe_direct ? valve_out.running : -1.0f;
             return;
         }
         // The DLL's valve: its УР, through the cab's cocks as openRTS's valve
@@ -750,6 +751,7 @@ private:
             .distributor_channel = inputs.distributor_channel,
             .distributor_discharge = inputs.distributor_discharge,
             .other_sections_418 = inputs.other_sections_418,
+            .ep_fitted = !inputs.definition || (inputs.definition->brakes.system & 2u) != 0,
         };
         const auto numbers = air_->book_numbers ? simulation::CabBrakeNumbers::openrts() : simulation::CabBrakeNumbers::brakes_dll();
         const auto r = simulation::step_cab_brakes(brakes_state_, controls, air, numbers, static_cast<float>(dt));
@@ -777,6 +779,7 @@ private:
         demands.emergency = r.emergency || vent;
         demands.pipe_feed = r.feed;
         demands.pipe_direct = r.direct;
+        demands.pipe_running = r.running;
         demands.ep_value = r.ep_value;
         demands.ep_command = r.ep_command;
         demands.systems = static_cast<std::uint16_t>((demands.systems & 4u) | r.systems);
@@ -877,6 +880,16 @@ bool compressor_sound_file(std::string_view file) {
         const std::string_view word(name.data() + i, end - i);
         for (const std::string_view stem : {"mk", "komp", "comp"}) {
             if (word.size() < stem.size() || word.substr(0, stem.size()) != stem) continue;
+            const auto rest = word.substr(stem.size());
+            if (std::all_of(rest.begin(), rest.end(), [](const char ch) { return std::isdigit(static_cast<unsigned char>(ch)) != 0; }))
+                return true;
+        }
+        // Or the compressor's make with its number: КТ-6, КТ-7, ПК-3,5
+        // (x-vl10-kt6.wav, r_pk35.wav; testers 2026-12-09: the ВЛ10У's
+        // main reservoir charged as soon as the pantograph rose, its
+        // compressors off, until they had once been on).
+        for (const std::string_view stem : {"kt", "pk"}) {
+            if (word.size() <= stem.size() || word.substr(0, stem.size()) != stem) continue;
             const auto rest = word.substr(stem.size());
             if (std::all_of(rest.begin(), rest.end(), [](const char ch) { return std::isdigit(static_cast<unsigned char>(ch)) != 0; }))
                 return true;
@@ -2636,8 +2649,13 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
         // openRTS's map in the leading cab: the entered track's target.
         std::u16string target_name = signal_name;
         if (world.electronic_map && i == leading) {
+            // A track entered (the same number too): the map starts afresh
+            // for it, keeping what a number entered on the way needs (the
+            // route the train is on, rule 14; the track left, rule 13; the
+            // direction), as the tests drive it. It was wiped: rule 14 never
+            // came in the game (testers 2026-12-09).
             if (car.state.track_entries != car.ek_entries) {
-                car.ek = {};
+                car.ek.number = ~0u;
                 car.ek_entries = car.state.track_entries;
             }
             const auto target = world.electronic_map(car.state.track & 0x7Fu, car.ek);
@@ -2677,7 +2695,8 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
                 for (const auto& [d, v] : target.turns)
                     if (v == speed && std::abs(d - static_cast<double>(distance)) < 0.5) in.next_limit_switch = true;
             }
-            in.ek = {.given = true, .matched = target.matched, .has_target = target.has_target, .distance = static_cast<float>(target.distance)};
+            in.ek = {.given = true, .matched = target.matched, .has_target = target.has_target, .distance = static_cast<float>(target.distance),
+                     .parity = car.ek.parity};
             if (target.matched && target.has_target && world.route_database && target.unit >= 0
                 && static_cast<std::size_t>(target.unit) < world.route_database->signal_units.size())
                 target_name = u16(world.route_database->signal_units[static_cast<std::size_t>(target.unit)].name);

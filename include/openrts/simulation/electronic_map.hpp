@@ -90,9 +90,22 @@ struct MapSignal {
 // 2026-11-26: a distance shown to an М signal). Left out of the map.
 [[nodiscard]] bool shunting_signal_name(std::string_view name);
 
+// The route database's unit of each TDB signal item (-1 none), whose name
+// the КЛУБ, the ALSN and the map show: as RTS hangs them on the items
+// (formats::rts_signal_units: the item's own place), and then a unit no
+// item stands at taken by the item rts_server.exe moves 20 m (a signal
+// facing the other way at a place shared with one before it on its node,
+// rts_moved_place) when it stands at that moved place, as the dispatcher's
+// console writes such a signal's unit (testers 2026-12-09, Novokuznetsk:
+// back-to-back block signals named "1+УКСПС" .. "4+УКСПС" 20 m off, none
+// in the КЛУБ's line).
+// Read alone (a node's geometry): a moved place past its node's end is
+// not looked for.
+[[nodiscard]] std::vector<std::int32_t> signal_units_by_item(const TrackNetwork& network, const formats::RouteDatabase& database);
+
 // The map's train signals: the placed NORMAL heads of `signals`, one a
 // signal object, but those the route database names as shunting signals
-// (`item_unit`: its signal unit by TDB item, formats::rts_signal_units).
+// (`item_unit`: its signal unit by TDB item, signal_units_by_item).
 [[nodiscard]] std::vector<MapSignal> map_signals(const SignalSystem& signals, std::span<const std::int32_t> item_unit,
                                                  const formats::RouteDatabase& database);
 
@@ -146,6 +159,16 @@ struct EkState {
     double along{};
     int parity = 0;
     std::optional<std::uint32_t> exit_until;
+    // Past the entered track's own signal, short of the next one (rule
+    // 13): that next signal and the number, kept when another number is
+    // entered; the number entered again, the ЭК up to that signal once
+    // more (testers 2026-12-09, Рзд. Ейский: 3, then 1 or 2 before 8, then
+    // 3 again was "без ЭК"). Gone once that signal is passed.
+    struct LeftExit {
+        std::uint32_t object{};
+        std::uint32_t number{};
+    };
+    std::optional<LeftExit> left_exit;
 };
 
 struct EkTarget {
@@ -340,7 +363,9 @@ private:
     // Line track `number` abreast of the front (within line_reach): its
     // next train signal the way the front runs (`along_main`'s `line_way`:
     // facing as most of its node's signals do, either way on a node where
-    // as many face each way).
+    // as many face each way, and an entry facing the train; past the line
+    // (a station) facing the train; its back to the train only a block
+    // signal, no station track's or entry).
     [[nodiscard]] Found line_abreast(const TrackNetwork& network, std::uint32_t node, double offset, bool forward,
                                      std::uint32_t number) const;
     // The first train signal along MainRoute from (node, offset, forward)

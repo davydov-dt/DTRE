@@ -31,6 +31,10 @@ struct SatelliteState {
     float scale = 0.0f;              // quad half size is 100 * scale (sun: * 1.5)
     std::uint32_t direct_colour = 0; // 0xAARRGGBB
     std::uint32_t ambient_colour = 0;
+    // openRTS's: the same three colours mixed by weights kept in 0..1
+    // (rts_sky.cpp, evaluate_satellite).
+    std::uint32_t steady_direct_colour = 0;
+    std::uint32_t steady_ambient_colour = 0;
 };
 
 struct SkyLayerState {
@@ -65,8 +69,14 @@ public:
     // `time_of_day` in seconds (with their fraction: RTS steps whole seconds,
     // and the sun and its shadows moved in jumps once a second), `elapsed`
     // frame time in seconds, `camera_tile_z` the camera's MSTS tile Z (RTS
-    // derives the sun's culmination from it).
-    [[nodiscard]] SkyState update(double time_of_day, float elapsed, std::int32_t camera_tile_z, Season season);
+    // derives the sun's culmination from it). `steady_colours`: the
+    // satellites' steady colours light the world (openRTS's physically
+    // based path), else RTS's own.
+    [[nodiscard]] SkyState update(double time_of_day,
+                                  float elapsed,
+                                  std::int32_t camera_tile_z,
+                                  Season season,
+                                  bool steady_colours = false);
 
 private:
     const formats::EnvironmentDefinition* environment_;

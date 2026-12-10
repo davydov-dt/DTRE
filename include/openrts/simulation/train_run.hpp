@@ -64,6 +64,9 @@ struct TrainRun {
     std::optional<TrafficSettings> traffic_settings;
     TrafficTuning tuning; // Track control's own (not a scenario's)
     TrafficPlatformStops platform_stops;
+    // A traffic train with no path (the server's TRAFFIC, TrafficLine): it
+    // goes the way the junctions lie, not by the dispatcher's path.
+    std::optional<TrafficLine> line;
     // A scenario's traffic train: removed at its path's end (not NO_REMOVE)
     // or at its remove time, and then only away from the player unless
     // FORCE_REMOVAL; WaitHere's time left (infinity: for good).
@@ -89,6 +92,10 @@ struct TrainWorld {
     Dispatcher& dispatcher;
     const SignalSystem* signals = nullptr;
     const SpeedLimits& limits;
+    // Trains on the track not in the step (the network game's players'
+    // trains on the server, moved by their clients): traffic stops behind
+    // them as behind the others.
+    std::span<Train* const> others = {};
 };
 
 // The step's parts, each 0.05 s after the meetings (couplings), in this

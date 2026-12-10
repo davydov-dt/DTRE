@@ -446,7 +446,8 @@ std::string number(const double value, const bool single) {
     // A zero keeps its sign (a rotation's conjugate has -0 parts: read
     // back, the same bits).
     if (value == 0.0 && std::signbit(value)) return "-0";
-    if (value == std::floor(value) && std::abs(value) < 1e15) return std::to_string(static_cast<long long>(value));
+    // Whole numbers to 2^53 (scene ids) as they are, never 3.38708672087754e+15.
+    if (value == std::floor(value) && std::abs(value) <= 9007199254740992.0) return std::to_string(static_cast<long long>(value));
     char buffer[32];
     for (int precision = 1; precision <= 17; ++precision) {
         std::snprintf(buffer, sizeof(buffer), "%.*g", precision, value);

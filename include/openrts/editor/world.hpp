@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -76,6 +77,13 @@ struct RoutePose {
 
 enum class ChooseMode : std::uint8_t { replace, add, toggle };
 
+// A model's lamps as the game has them (docs/editor.md 3.1): its file as the
+// game found it (VFS) and its lamps (its .openrts's, else its .sd's).
+struct LampSource {
+    std::string shape;
+    std::vector<formats::ShapeLight> lights;
+};
+
 class World {
 public:
     World();
@@ -113,6 +121,23 @@ public:
     [[nodiscard]] bool tied(const ObjectKey& key);
     [[nodiscard]] bool hidden(const ObjectKey& key);
     [[nodiscard]] bool locked(const ObjectKey& key);
+
+    // The models' lamps (docs/editor.md 3.1): each placed MSTS model's lamps
+    // are child objects of it (ModelLamp), made when its scene is read,
+    // never written into it. Shared as a prefab's: one changed changes the
+    // model's lamp at every placement; deleted, duplicated: the model loses
+    // it, gains one. `source` asked once a model; `sink` given a model's lamps
+    // when they change (the game shows them at once); save() writes them into
+    // the model's .openrts in the project's Content.
+    void set_lamps(std::function<std::optional<LampSource>(const std::string& model_file)> source,
+                   std::function<void(const std::string& shape, const std::vector<formats::ShapeLight>& lights)> sink);
+    // A lamp of its parent's model (made by the editor).
+    [[nodiscard]] bool model_lamp(const ObjectKey& key);
+    // The models whose lamps changed and are not saved (their files).
+    [[nodiscard]] std::vector<std::string> unsaved_models() const;
+    // A model's lamps asked of the game again (the Model window changed
+    // them): its children as they say. Not while a step is open.
+    void reread_lamps(const std::string& model_file);
 
     // The undo's steps (World's and others').
     [[nodiscard]] UndoStack& undo() noexcept;
@@ -193,6 +218,15 @@ private:
     std::string step_prefix_;
 
     void apply_states(const std::vector<std::pair<ObjectKey, std::string>>& states);
+    // An object's model's lamps as its children: made, refreshed (`keep`
+    // left as they are), those no longer the model's deleted.
+    void make_lamps(const SceneKey& scene, scene::Object& object, std::span<const scene::Object* const> keep = {});
+    void refresh_model_lamps(const std::string& model, std::span<const scene::Object* const> keep = {});
+    // The lamps changed in the open step into their models (and the game).
+    void sync_lamps();
+    void set_model_lights(const std::string& model, const std::vector<formats::ShapeLight>& lights);
+    void remove_model_lamps(std::span<const ObjectKey> lamps);
+    std::vector<ObjectKey> duplicate_model_lamps(std::span<const ObjectKey> lamps);
     void rehome_roots();
     std::uint32_t new_uid(const SceneKey& tile);
     void fix_links(const SceneKey& scene, std::span<scene::Object* const> objects);

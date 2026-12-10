@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <map>
 
+#include <openrts/core/core.hpp>
 #include <openrts/simulation/track_traveller.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
@@ -956,7 +957,7 @@ void TrackControl::draw_menu(TrainView& trains, simulation::SignalSystem* signal
             ImGui::InputText(tr("name"), path_name_, sizeof path_name_);
             if (ImGui::Button(tr("Save"))) {
                 const auto error = trains.save_path(id, path_name_);
-                message_ = error.empty() ? trf("saved to %s", trains.user_path_folder().string().c_str()) : error;
+                message_ = error.empty() ? trf("saved to %s", core::path_text(trains.user_path_folder()).c_str()) : error;
                 ImGui::CloseCurrentPopup();
             }
             ImGui::EndMenu();
@@ -1437,7 +1438,7 @@ void TrackControl::draw_signal_window(simulation::SignalSystem* signals) {
         hud::push_window_font();
         ImGui::PushTextWrapPos(ui::wrap_pos_here());
         const auto& p = object.placement.position;
-        ImGui::TextWrapped(tr("Object %u, UiD %u, shape %s"), index, object.placement.uid, object.placement.shape_file.string().c_str());
+        ImGui::TextWrapped(tr("Object %u, UiD %u, shape %s"), index, object.placement.uid, core::path_text(object.placement.shape_file).c_str());
         ImGui::Text(tr("Tile %d %d, x %.1f, z %.1f"), p.tile_x, p.tile_z, p.x, p.z);
         if (ImGui::Button(tr("Teleport to the signal"))) {
             const simulation::TrackPoint at{.tile_x = p.tile_x, .tile_z = p.tile_z, .x = p.x, .y = p.y, .z = p.z};

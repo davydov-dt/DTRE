@@ -30,6 +30,7 @@
 #include <openrts/simulation/train_run.hpp>
 #include <openrts/simulation/train_lights.hpp>
 #include <openrts/trainplugin/legacy_driver.hpp>
+#include <openrts/formats/cargo.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/cab_description.hpp>
 #include <openrts/simulation/electronic_map.hpp>
@@ -71,6 +72,7 @@ bool same_request(const GameServer::RouteRequest& a, const GameServer::RouteRequ
 }
 constexpr std::uint16_t kind_static = 0;
 constexpr std::uint16_t kind_player = 1;
+constexpr std::uint16_t kind_traffic = 2;
 constexpr std::uint16_t kind_loose = 3;
 // A train's sound, look and lights reach players within this of it
 // (rts_server.exe audience 4, 0x442E10).
@@ -367,11 +369,29 @@ struct GameServer::Train {
     // else the way it last moved.
     [[nodiscard]] bool rear_first() const {
         if (moving()) return record.pos->speed < 0.0f;
+        return next_rear_first();
+    }
+    // The way it goes next, as standing: what a TRAFFIC train the server
+    // drives goes (turned on the move, it stands first).
+    [[nodiscard]] bool next_rear_first() const {
         const auto head = head_at_rear();
         if (head) return *head != backing_set.value_or(false);
         if (backing_set) return *backing_set;
         return last_sign < 0;
     }
+    // A TRAFFIC train the server drives (docs/server.md, "Traffic"): the
+    // console's flags as RTS's server keeps them (+79): bit 1 going ("Начать
+    // движение" / "Остановить", 0x4505), bit 2 its way turned ("Изменить
+    // направление", 0x4506), bit 6 coupling allowed ("Разрешить прицепку",
+    // 0x4509). Driven here while TRAFFIC, nobody's and on the track: its run
+    // kinematic, a TrafficDriver, run.line.
+    std::uint8_t traffic_flags = 0;
+    // Its top speed (m/s) and rates (m/s^2) as the consoles set them
+    // ("Задать скорость", 0x4508); 0: its own (default_traffic_settings).
+    float traffic_top{}, traffic_acceleration{}, traffic_deceleration{};
+    [[nodiscard]] bool traffic_going() const { return (traffic_flags & 0x02u) != 0; }
+    [[nodiscard]] bool traffic_couples() const { return (traffic_flags & 0x40u) != 0; }
+    [[nodiscard]] bool traffic_driven() const { return run.line.has_value(); }
     // Moving: 1 head first, 2 backing, 3 its head unknown; 0 standing.
     [[nodiscard]] std::uint8_t motion() const {
         if (!moving()) return 0;
@@ -421,6 +441,35 @@ struct GameServer::Impl {
     double run_clock = 0.0; // s of the game stepped
     double late_noted = -100.0;
     double run_due = 0.0;   // s not yet stepped
+    // The world the trains it runs read, made with the first: the route's
+    // own limit (its .trk SpeedLimit, as a player's openRTS has it; without
+    // it the limits ahead were 0, and the DLLs' КЛУБ and САУТ stood at 43 and
+    // 0, 2026-11-30, Kuban) and the dispatcher step_world wants.
+    void make_run_world() {
+        if (!limits) {
+            float route_limit = 0.0f;
+            if (vfs) {
+                const auto definition = formats::load_route_definition(*vfs, route);
+                if (definition.ok()) route_limit = definition.speed_limit;
+            }
+            limits = std::make_unique<simulation::SpeedLimits>(network, route_limit);
+        }
+        if (!dispatcher) dispatcher = std::make_unique<simulation::Dispatcher>(network);
+    }
+    // How far the end of the route laid for train `id` (its own, or one
+    // without a train it took) is ahead of its leading end, when it goes the
+    // route's way (`rear_first`); nothing without one.
+    [[nodiscard]] std::optional<double> route_end_ahead(const std::uint32_t id, const GameServer::Train& t, const bool rear_first) const {
+        if (!t.run.train || !t.run.train->placed()) return std::nullopt;
+        for (const auto& [rid, held] : routes) {
+            if (rid != id && !(is_free_route(rid) && held.bound == id)) continue;
+            if (held.rear_first != rear_first) continue;
+            const auto lead = rear_first ? t.run.train->rear_end() : t.run.train->front_end();
+            if (!lead) return std::nullopt;
+            if (const auto at = held.leg.locate(lead->node(), lead->offset())) return (std::max)(0.0, held.leg.length() - *at);
+        }
+        return std::nullopt;
+    }
     // The line (set_electrification): what the dispatcher set, by substation
     // (off, V; <= 0 the file's) and electrosection id (its source), and the
     // trains' loads by substation << 32 | phase, by user: W, when told.
@@ -431,6 +480,10 @@ struct GameServer::Impl {
     // setting (%), and when each changed (its log line once it settles).
     std::map<std::pair<std::uint32_t, std::uint32_t>, float> retarder_told;
     std::map<std::pair<std::uint32_t, std::uint32_t>, double> retarder_changed;
+    // The industry's statistics, and the cargo kinds that name the codes
+    // of the cars' loads (RTS's, then openRTS's own from the content).
+    IndustryStats industry;
+    formats::CargoKinds cargo_kinds;
     struct LoadTold {
         float power{};
         double at{};
@@ -1276,6 +1329,83 @@ struct GameServer::Impl {
         const auto it = trains.find(id);
         return it == trains.end() ? nullptr : &it->second;
     }
+
+    // A car's loads for the industry's statistics: by its cargo object
+    // (a crane's), else by its kind's id.
+    [[nodiscard]] std::vector<IndustryStats::Load> industry_loads(const net::OpenrtsCarCargo& cargo) const {
+        std::vector<IndustryStats::Load> out;
+        for (const auto& load : cargo.loads) {
+            std::string id = load.object;
+            if (id.empty()) {
+                const auto* kind = cargo_kinds.find(load.cargo);
+                id = kind ? kind->id : "cargo " + std::to_string(load.cargo);
+            }
+            out.push_back({.cargo = std::move(id), .mass_kg = static_cast<double>(load.mass)});
+        }
+        return out;
+    }
+    // The loads the server keeps for car `car` (its index) of train `t`
+    // (the last 0x461C of it; none: empty).
+    [[nodiscard]] std::vector<IndustryStats::Load> kept_loads(const Train& t, const std::uint32_t tid, const std::uint32_t car) const {
+        for (const auto& body : t.record.cargo) {
+            net::WireReader k(body);
+            if (k.u32() != tid || k.u32() != car) continue;
+            if (const auto decoded = net::decode_openrts_car_cargo(body)) return industry_loads(*decoded);
+        }
+        return {};
+    }
+    // Who drives train `id` for the statistics: its owner whose openRTS
+    // runs it; for one the server runs, the helper at its controls, else
+    // its first owner; "" nobody.
+    [[nodiscard]] std::string driver_of(const std::uint32_t id, const Train& t) const {
+        const auto nick = [&](const std::uint32_t user) {
+            const auto it = users.find(user);
+            return it == users.end() || it->second.console ? std::string{} : utf8(it->second.nick);
+        };
+        if (!t.by_server) return nick(t.owner);
+        for (const auto& [uid, u] : users) {
+            if (u.helping == id && u.watch_car != 0xFFFFFFFFu && !u.console) return utf8(u.nick);
+        }
+        for (const auto& o : t.owners) {
+            if (auto name = nick(o.user); !name.empty()) return name;
+        }
+        return {};
+    }
+    // The loaded cars' runs this tick (`dt` real seconds; the trains the
+    // server runs step `pace` times faster): each moving train's speed,
+    // as its owner's openRTS last told it (stale after 3 s: no run).
+    void count_runs(const double dt, const double pace) {
+        std::vector<std::uint32_t> ids;
+        for (const auto& [id, t] : trains) {
+            if (!t.run.train || !t.run.train->placed()) continue;
+            double speed = 0.0;
+            double seconds = dt;
+            if (t.by_server) {
+                speed = t.run.train->speed();
+                seconds = dt * pace;
+            } else if (t.motion_at >= 0.0 && now - t.motion_at < 1.0) {
+                speed = t.motion_speed;
+            } else if (t.record.pos && t.placed_at >= 0.0 && now - t.placed_at < 3.0) {
+                speed = t.record.pos->speed;
+            }
+            if (std::abs(speed) < 0.01) continue;
+            const auto who = driver_of(id, t);
+            if (who.empty()) continue;
+            const auto car_list = t.run.train->car_ids();
+            ids.clear();
+            for (std::size_t k = 0; k < car_list.size(); ++k) {
+                const auto car = car_list[k].value;
+                if (car == 0) continue;
+                // A car the statistics have not seen: its loads as the server keeps them.
+                if (!industry.knows(car)) {
+                    const auto kept = kept_loads(t, id, static_cast<std::uint32_t>(k));
+                    industry.know_loads(car, kept);
+                }
+                ids.push_back(car);
+            }
+            industry.ran(ids, std::abs(speed) * seconds, who);
+        }
+    }
     [[nodiscard]] std::uint32_t free_train_id() const {
         std::uint32_t id = 1;
         while (trains.contains(id)) ++id;
@@ -1959,6 +2089,39 @@ void GameServer::received(const ConnectionId connection, const std::uint16_t id,
         if (!set_names(train, std::move(name), std::move(notes), result)) impl.note(utf8(user->nick) + ": " + result);
         return;
     }
+    // RTS's console's menu for a TRAFFIC train (train, u8: the flag's new
+    // state): "Начать движение" / "Остановить" (0x4505), "Изменить
+    // направление" (0x4506), "Разрешить прицепку" (0x4509); and "Задать
+    // скорость" (0x4508: train, f32 speed, top speed, acceleration,
+    // deceleration; the first is not a target, rts_server.exe's capture).
+    if (user->console && (id == P(Package::train_go) || id == P(Package::train_reverse) || id == P(Package::train_allow_coupling))) {
+        net::WireReader r(body);
+        const auto train = r.u32();
+        const auto value = r.u8();
+        if (!r.ok()) return;
+        std::string error;
+        bool done = true;
+        if (id == P(Package::train_go)) done = traffic_go(train, value != 0, error);
+        if (id == P(Package::train_allow_coupling)) done = traffic_couple(train, value != 0, error);
+        if (id == P(Package::train_reverse)) {
+            const auto* t = impl.train(train);
+            if (t && ((t->traffic_flags & 0x04u) != 0) != (value != 0)) done = traffic_turn(train, error);
+        }
+        if (!done) impl.note(utf8(user->nick) + ": " + error);
+        return;
+    }
+    if (user->console && id == P(Package::train_speed)) {
+        net::WireReader r(body);
+        const auto train = r.u32();
+        (void)r.f32();
+        const auto top = r.f32();
+        const auto acceleration = r.f32();
+        const auto deceleration = r.f32();
+        if (!r.ok()) return;
+        std::string error;
+        if (!traffic_speed(train, top, acceleration, deceleration, error)) impl.note(utf8(user->nick) + ": " + error);
+        return;
+    }
     // A console's hand on the line (RTS's console's own packages).
     if (user->console && id == P(Package::substation)) {
         if (const auto s = net::decode_substation(body)) {
@@ -2163,6 +2326,16 @@ void GameServer::received(const ConnectionId connection, const std::uint16_t id,
         const auto tid = r.u32();
         const auto car = r.u32();
         if (auto* t = impl.train(tid); t && r.ok()) {
+            // The industry's statistics: what this player's openRTS loaded or
+            // unloaded (its loads against the car's last; openRTS's body only).
+            if (const auto now = net::decode_openrts_car_cargo(body); now && t->run.train && !user->console) {
+                const auto ids = t->run.train->car_ids();
+                if (car < ids.size() && ids[car].value != 0) {
+                    const auto before = impl.kept_loads(*t, tid, car);
+                    const auto loads = impl.industry_loads(*now);
+                    impl.industry.set_loads(ids[car].value, loads, utf8(user->nick), before);
+                }
+            }
             std::erase_if(t->record.cargo, [&](const net::Bytes& b) {
                 net::WireReader k(b);
                 return k.u32() == tid && k.u32() == car;
@@ -2738,6 +2911,8 @@ void GameServer::tick(const double now) {
     impl.recorder.tick(now);
     // The trains the server runs itself, at the game's pace.
     if (!paused_) step_own_trains(dt * speed_);
+    // The industry's statistics: the loaded cars' runs.
+    if (!paused_ && dt > 0.0) impl.count_runs(dt, speed_);
     // The dynamic weather's clock runs with the game's (not while paused),
     // told again every 30 s so the players' cycles stay with it.
     if (weather_.dynamic && !paused_) weather_.clock += dt * speed_;
@@ -2813,7 +2988,17 @@ void GameServer::tick(const double now) {
                                  .way_set = static_cast<std::uint8_t>(t.backing_set ? (*t.backing_set ? 2 : 1) : 0),
                                  .motion = t.motion()});
             }
-            const auto head_bytes = framed(P(Package::openrts_console_heads), net::encode_console_heads(heads));
+            // The TRAFFIC trains, how the server drives them (after the
+            // heads: consoles before 0.67 stop before it).
+            std::vector<net::ConsoleTraffic> traffic;
+            for (const auto& [tid, t] : impl.trains) {
+                if (t.record.kind != kind_traffic) continue;
+                const auto s = traffic_of(tid);
+                if (!s) continue;
+                traffic.push_back({.train = tid, .going = s->going, .couples = s->couples, .driven = s->driven, .own_speeds = s->own_speeds,
+                                   .top_speed = s->top_speed, .acceleration = s->acceleration, .deceleration = s->deceleration});
+            }
+            const auto head_bytes = framed(P(Package::openrts_console_heads), net::encode_console_heads(heads, traffic));
             // The routes by signals that wait, with their way (an empty list
             // clears them).
             std::vector<net::ConsoleWaitingRoute> waiting;
@@ -3167,6 +3352,8 @@ void GameServer::set_content(const core::Vfs* vfs, core::VirtualPath route, cons
     impl_->route = std::move(route);
     impl_->route_database = database;
     impl_->route_hash.reset();
+    // openRTS's own cargo kinds (their codes from 1000 as the players' openRTS numbers them).
+    impl_->cargo_kinds = vfs ? formats::load_cargo_kinds(*vfs) : formats::CargoKinds{};
     if (vfs) {
         std::string error;
         if (const auto manifest = assets::read_route_manifest(*vfs, impl_->route, &error)) {
@@ -3284,7 +3471,7 @@ void GameServer::make_route_data() {
     if (impl.route_data_made) return;
     impl.route_data_made = true;
     if (!impl.route_database) return;
-    impl.item_unit = formats::rts_signal_units(impl.network.database(), *impl.route_database);
+    impl.item_unit = simulation::signal_units_by_item(impl.network, *impl.route_database);
     if (!impl.signals) return;
     auto signals = simulation::map_signals(*impl.signals, impl.item_unit, *impl.route_database);
     // The station routes as the session laid them (the same database).
@@ -3337,14 +3524,7 @@ bool GameServer::run_by_server(const std::uint32_t id, const bool server, std::s
         error = tr("its DLLs could not be run here (the server's log says why)");
         return false;
     }
-    // The route's own limit (its .trk SpeedLimit), as a player's openRTS
-    // has it (TrainView): without it the limits ahead were 0, and the
-    // DLLs' КЛУБ and САУТ stood at 43 and 0 (2026-11-30, Kuban).
-    if (!impl.limits) {
-        const auto definition = formats::load_route_definition(*impl.vfs, impl.route);
-        impl.limits = std::make_unique<simulation::SpeedLimits>(impl.network, definition.ok() ? definition.speed_limit : 0.0f);
-    }
-    if (!impl.dispatcher) impl.dispatcher = std::make_unique<simulation::Dispatcher>(impl.network);
+    impl.make_run_world();
     if (!impl.electro && !impl.own_line) impl.own_line = simulation::Electrification::load(*impl.vfs, impl.route, impl.network);
     make_route_data();
     t->run.role = simulation::TrainRole::driven;
@@ -3382,18 +3562,28 @@ bool GameServer::server_hand(const std::uint32_t id, const std::uint32_t control
 
 void GameServer::step_own_trains(const double dt) {
     auto& impl = *impl_;
+    drive_traffic();
     std::vector<Train*> own;
     for (auto& [_, t] : impl.trains)
         if (t.by_server && t.run.train && t.run.train->placed()) own.push_back(&t);
+    // The TRAFFIC trains it drives (drive_traffic): one body each, its
+    // controller's step, as a scenario's traffic (docs/traffic.md).
+    std::vector<Train*> traffic;
+    for (auto& [_, t] : impl.trains)
+        if (t.traffic_driven()) traffic.push_back(&t);
     // The trains nobody runs (no player's, not the server's: standing,
     // left) meet the server's in its step, passive (they do not move here);
     // a player's train meets them on his computer, which sends the coupling.
+    // The players' trains are only looked at: its traffic stops behind them.
     std::vector<Train*> passive;
+    std::vector<simulation::Train*> players;
     for (auto& [_, t] : impl.trains) {
-        t.run.remote = !t.by_server;
-        if (!t.by_server && t.owner == 0 && t.run.train && t.run.train->placed()) passive.push_back(&t);
+        t.run.remote = !t.by_server && !t.traffic_driven();
+        if (!t.run.remote || !t.run.train || !t.run.train->placed()) continue;
+        if (t.owner == 0) passive.push_back(&t);
+        else players.push_back(t.run.train.get());
     }
-    if (own.empty()) {
+    if (own.empty() && traffic.empty()) {
         impl.run_due = 0.0;
         return;
     }
@@ -3511,6 +3701,7 @@ void GameServer::step_own_trains(const double dt) {
             const std::uint8_t end_a = result.absorbed_ahead ? 1 : 0;
             const std::uint8_t end_b = result.absorbed_turned ? end_a : static_cast<std::uint8_t>(1 - end_a);
             std::erase(own, b);
+            std::erase(traffic, b);
             std::erase(passive, b);
             // Its DLLs' states by car key, for the survivor's host.
             DllStates states;
@@ -3519,20 +3710,51 @@ void GameServer::step_own_trains(const double dt) {
             if (!couple_trains(a_id, b_id, end_a, end_b, 0, true)) return true;
             impl.note(trf("trains %u and %u coupled (the server runs %u): %zu cars", static_cast<unsigned>(a_id), static_cast<unsigned>(b_id),
                           static_cast<unsigned>(a_id), a->record.cars.size()));
-            (void)regroup_dlls(*a, states, false);
+            if (a->by_server) (void)regroup_dlls(*a, states, false);
             return true;
         };
+        // The trains in the step's order (its runs).
+        const auto stepped = [&] {
+            std::vector<Train*> out(own);
+            out.insert(out.end(), traffic.begin(), traffic.end());
+            out.insert(out.end(), passive.begin(), passive.end());
+            return out;
+        };
         hooks.event = [&](const std::size_t r, const simulation::TrainEvent& event) {
-            if (event.kind == simulation::TrainEventKind::derailment && r < own.size())
-                impl.note(trf("train %u derailed (car %u)", static_cast<unsigned>(own[r]->record.id), static_cast<unsigned>(event.car + 1)));
+            if (event.kind != simulation::TrainEventKind::derailment) return;
+            if (const auto list = stepped(); r < list.size())
+                impl.note(trf("train %u derailed (car %u)", static_cast<unsigned>(list[r]->record.id), static_cast<unsigned>(event.car + 1)));
+        };
+        // A TRAFFIC train that may couple ("Разрешить прицепку") up against
+        // cars standing on its way: they are its now, as RTS's server
+        // couples (0x460F to everyone).
+        hooks.traffic_couple = [&](const std::size_t r, const bool front) {
+            const auto list = stepped();
+            if (r >= list.size()) return;
+            Train* a = list[r];
+            std::vector<simulation::Train*> others;
+            for (auto* t : list)
+                if (t != a && t->run.train && t->run.train->placed()) others.push_back(t->run.train.get());
+            const auto contact = simulation::end_contact(*a->run.train, front, others, 2.0);
+            if (!contact) return;
+            Train* b = nullptr;
+            for (auto* t : list)
+                if (t->run.train.get() == contact->other) b = t;
+            if (!b || b->by_server) return;
+            const auto a_id = a->record.id, b_id = b->record.id;
+            std::erase(own, b);
+            std::erase(traffic, b);
+            std::erase(passive, b);
+            if (couple_trains(a_id, b_id, front ? 1 : 0, contact->other_front ? 1 : 0, 0, false))
+                impl.note(trf("train %u (TRAFFIC) coupled to train %u: %zu cars", static_cast<unsigned>(a_id), static_cast<unsigned>(b_id),
+                              a->record.cars.size()));
         };
         const auto runs = [&] {
             std::vector<simulation::TrainRun*> out;
-            for (auto* t : own) out.push_back(&t->run);
-            for (auto* t : passive) out.push_back(&t->run);
+            for (auto* t : stepped()) out.push_back(&t->run);
             return out;
         };
-        simulation::step_world(runs, {.dispatcher = *impl.dispatcher, .signals = impl.signals, .limits = *impl.limits}, hooks);
+        simulation::step_world(runs, {.dispatcher = *impl.dispatcher, .signals = impl.signals, .limits = *impl.limits, .others = players}, hooks);
     }
     // OPENRTS_SERVER_RUN_TRACE: once a second, how each runs (its speed, the
     // forces, the air, the line, its DLL's handles).
@@ -3564,8 +3786,11 @@ void GameServer::step_own_trains(const double dt) {
     }
     // Their places to everyone, as an owner's openRTS sends them: the
     // motion 10 times a second while moving (and once standing), the RTS
-    // position every 1.5 s.
-    for (auto* t : own) {
+    // position every 1.5 s; a TRAFFIC train's every 0.5 s, as RTS's server
+    // sends the ones it drives.
+    std::vector<Train*> placed_here(own);
+    placed_here.insert(placed_here.end(), traffic.begin(), traffic.end());
+    for (auto* t : placed_here) {
         const auto pos = net::position_of(*t->run.train);
         if (!pos) continue;
         const bool moving = std::abs(t->run.train->speed()) > 0.01;
@@ -3605,7 +3830,7 @@ void GameServer::step_own_trains(const double dt) {
                 if (other.playing && other.connection && other.openrts) transport_.send(other.connection, bytes);
         }
         if (impl.now >= t->next_pos || (was_moving && !moving)) {
-            t->next_pos = impl.now + 1.5;
+            t->next_pos = impl.now + (t->traffic_driven() && moving ? 0.5 : 1.5);
             const auto bytes = pos_package(t->record);
             for (auto& [uid, user] : impl.users)
                 if (user.playing && user.connection) transport_.send(user.connection, bytes);
@@ -3899,6 +4124,8 @@ std::optional<std::uint32_t> GameServer::add_train(NewTrain made, std::string& e
     t.record.subtype = made.subtype;
     t.record.top_speed = made.top_speed;
     t.record.state = made.state;
+    // A TRAFFIC train put down "На ходу" goes at once (drive_traffic).
+    if (made.kind == kind_traffic && made.state == 2) t.traffic_flags |= 0x02u;
     t.record.cars = std::move(made.records);
     t.record.value_84 = 1.0f; // acceleration and deceleration (PROBABLE), as the console's default
     t.record.value_88 = 2.0f;
@@ -4074,6 +4301,198 @@ bool GameServer::set_way(const std::uint32_t train, const std::optional<bool> ba
     return true;
 }
 
+// ---- TRAFFIC trains the server drives (docs/server.md, "Traffic") ----------------------
+
+namespace {
+
+// Its speeds: as the consoles set them, else its own (its engines' lowest
+// MaxVelocity, openRTS's rates; default_traffic_settings).
+simulation::TrafficSettings traffic_settings_of(const simulation::Train& train, const float route_limit, const float top, const float acceleration,
+                                                const float deceleration) {
+    auto settings = simulation::default_traffic_settings(train, route_limit);
+    if (top > 0.0f) settings.max_speed = top;
+    if (acceleration > 0.0f) settings.acceleration = acceleration;
+    if (deceleration > 0.0f) settings.deceleration = deceleration;
+    return settings;
+}
+
+} // namespace
+
+void GameServer::drive_traffic() {
+    auto& impl = *impl_;
+    for (auto& [id, t] : impl.trains) {
+        const bool wanted = t.record.kind == kind_traffic && t.owner == 0 && !t.by_server && t.run.train && t.run.train->placed();
+        if (!wanted) {
+            if (!t.traffic_driven()) continue;
+            // Another kind, a player's, the server's to run, or off the
+            // track: it stands where it is, one body no more.
+            t.run.line.reset();
+            t.run.traffic.reset();
+            t.run.role = simulation::TrainRole::standing;
+            if (t.run.train) {
+                t.run.train->set_kinematic(false);
+                const bool was_moving = std::abs(t.run.train->speed()) > 0.01;
+                t.run.train->add_velocity(-static_cast<float>(t.run.train->speed()));
+                if (was_moving && t.run.train->placed()) {
+                    if (const auto pos = net::position_of(*t.run.train)) t.record.pos = *pos;
+                    t.record.stands = true;
+                    t.stood_at = impl.now;
+                    const auto bytes = pos_package(t.record);
+                    for (auto& [_, user] : impl.users)
+                        if (user.playing && user.connection) transport_.send(user.connection, bytes);
+                }
+            }
+            impl.note(trf("train %u: not driven by the server any more", static_cast<unsigned>(id)));
+            continue;
+        }
+        if (!t.traffic_driven()) {
+            impl.make_run_world();
+            t.run.train->set_asleep(false);
+            t.run.train->set_kinematic(true);
+            t.run.role = simulation::TrainRole::ai;
+            t.run.traffic = std::make_unique<simulation::TrafficDriver>(traffic_settings_of(
+                *t.run.train, impl.limits->route_limit(), t.traffic_top, t.traffic_acceleration, t.traffic_deceleration));
+            t.run.line.emplace();
+            impl.note(trf("train %u (TRAFFIC): driven by the server, %s", static_cast<unsigned>(id),
+                          t.traffic_going() ? tr("going") : tr("standing till it is told to go")));
+        }
+        auto& line = *t.run.line;
+        line.go = t.traffic_going();
+        line.rear_first = t.next_rear_first();
+        line.end = impl.route_end_ahead(id, t, line.rear_first);
+        t.run.tuning.couple = t.traffic_couples();
+    }
+}
+
+void GameServer::tell_traffic_flag(const std::uint32_t train, const std::uint16_t package_id, const std::uint8_t value, const std::uint32_t except) {
+    auto& impl = *impl_;
+    const auto bytes = package(package_id, [&](net::WireWriter& w) {
+        w.u32(train);
+        w.u8(value);
+    });
+    for (auto& [uid, user] : impl.users)
+        if (uid != except && user.console && user.connection) transport_.send(user.connection, bytes);
+}
+
+bool GameServer::traffic_go(const std::uint32_t train, const bool go, std::string& error) {
+    auto& impl = *impl_;
+    auto* t = impl.train(train);
+    if (!t) {
+        error = trf("no train %u", static_cast<unsigned>(train));
+        return false;
+    }
+    if (t->record.kind != kind_traffic) {
+        error = trf("train %u is not TRAFFIC", static_cast<unsigned>(train));
+        return false;
+    }
+    if (go) t->traffic_flags |= 0x02u;
+    else t->traffic_flags &= static_cast<std::uint8_t>(~0x02u);
+    tell_traffic_flag(train, P(Package::train_go), go ? 1 : 0, 0);
+    impl.note(go ? trf("train %u (TRAFFIC): goes", static_cast<unsigned>(train)) : trf("train %u (TRAFFIC): stops", static_cast<unsigned>(train)));
+    return true;
+}
+
+bool GameServer::traffic_turn(const std::uint32_t train, std::string& error) {
+    auto& impl = *impl_;
+    auto* t = impl.train(train);
+    if (!t) {
+        error = trf("no train %u", static_cast<unsigned>(train));
+        return false;
+    }
+    if (t->record.kind != kind_traffic) {
+        error = trf("train %u is not TRAFFIC", static_cast<unsigned>(train));
+        return false;
+    }
+    // The other way next: its way set so (with its head known, away from
+    // it or towards it).
+    const bool rear = !t->next_rear_first();
+    const auto head = t->head_at_rear();
+    t->backing_set = head ? rear != *head : rear;
+    t->traffic_flags ^= 0x04u;
+    tell_traffic_flag(train, P(Package::train_reverse), static_cast<std::uint8_t>((t->traffic_flags & 0x04u) ? 1 : 0), 0);
+    impl.note(rear ? trf("train %u (TRAFFIC): goes rear first now", static_cast<unsigned>(train))
+                   : trf("train %u (TRAFFIC): goes front first now", static_cast<unsigned>(train)));
+    return true;
+}
+
+bool GameServer::traffic_speed(const std::uint32_t train, const float top_speed, const float acceleration, const float deceleration,
+                               std::string& error) {
+    auto& impl = *impl_;
+    auto* t = impl.train(train);
+    if (!t) {
+        error = trf("no train %u", static_cast<unsigned>(train));
+        return false;
+    }
+    if (!(top_speed >= 0.0f) || !(acceleration >= 0.0f) || !(deceleration >= 0.0f) || top_speed > 150.0f || acceleration > 5.0f || deceleration > 5.0f) {
+        error = tr("the speed is 0..540 km/h, the rates 0..5 m/s2 (0: its own)");
+        return false;
+    }
+    t->traffic_top = top_speed;
+    t->traffic_acceleration = acceleration;
+    t->traffic_deceleration = deceleration;
+    if (top_speed > 0.0f) t->record.top_speed = top_speed;
+    if (acceleration > 0.0f) t->record.value_84 = acceleration;
+    if (deceleration > 0.0f) t->record.value_88 = deceleration;
+    if (t->run.traffic && t->run.train) {
+        impl.make_run_world();
+        t->run.traffic->settings() = traffic_settings_of(*t->run.train, impl.limits->route_limit(), top_speed, acceleration, deceleration);
+    }
+    // To the players and the consoles, as RTS's server sends the console's.
+    const auto bytes = package(P(Package::train_speed), [&](net::WireWriter& w) {
+        w.u32(train);
+        w.f32(0.0f);
+        w.f32(t->record.top_speed);
+        w.f32(t->record.value_84);
+        w.f32(t->record.value_88);
+    });
+    for (auto& [_, user] : impl.users)
+        if ((user.playing || user.console) && user.connection) transport_.send(user.connection, bytes);
+    impl.note(top_speed > 0.0f ? trf("train %u: top speed %.0f km/h, speeding up %.2f, slowing down %.2f m/s2 (0: its own)",
+                                     static_cast<unsigned>(train), top_speed * 3.6, acceleration, deceleration)
+                               : trf("train %u: its own top speed, speeding up %.2f, slowing down %.2f m/s2 (0: its own)",
+                                     static_cast<unsigned>(train), acceleration, deceleration));
+    return true;
+}
+
+bool GameServer::traffic_couple(const std::uint32_t train, const bool allowed, std::string& error) {
+    auto& impl = *impl_;
+    auto* t = impl.train(train);
+    if (!t) {
+        error = trf("no train %u", static_cast<unsigned>(train));
+        return false;
+    }
+    if (t->record.kind != kind_traffic) {
+        error = trf("train %u is not TRAFFIC", static_cast<unsigned>(train));
+        return false;
+    }
+    if (allowed) t->traffic_flags |= 0x40u;
+    else t->traffic_flags &= static_cast<std::uint8_t>(~0x40u);
+    tell_traffic_flag(train, P(Package::train_allow_coupling), allowed ? 1 : 0, 0);
+    impl.note(allowed ? trf("train %u (TRAFFIC): couples to cars standing on its way", static_cast<unsigned>(train))
+                      : trf("train %u (TRAFFIC): stops short of cars on its way", static_cast<unsigned>(train)));
+    return true;
+}
+
+std::optional<GameServer::TrafficSummary> GameServer::traffic_of(const std::uint32_t train) const {
+    const auto& impl = *impl_;
+    const auto* t = impl.train(train);
+    if (!t) return std::nullopt;
+    TrafficSummary s{.going = t->traffic_going(), .couples = t->traffic_couples(), .driven = t->traffic_driven(), .rear_first = t->next_rear_first()};
+    if (t->run.traffic) {
+        const auto& settings = t->run.traffic->settings();
+        s.top_speed = settings.max_speed;
+        s.acceleration = settings.acceleration;
+        s.deceleration = settings.deceleration;
+        s.target_speed = t->run.traffic->target_speed();
+    } else {
+        s.top_speed = t->traffic_top;
+        s.acceleration = t->traffic_acceleration;
+        s.deceleration = t->traffic_deceleration;
+    }
+    s.own_speeds = t->traffic_top <= 0.0f && t->traffic_acceleration <= 0.0f && t->traffic_deceleration <= 0.0f;
+    return s;
+}
+
 std::vector<GameServer::WaitingSummary> GameServer::waiting_routes() const {
     std::vector<WaitingSummary> out;
     for (const auto& [train, w] : impl_->waiting_routes)
@@ -4120,12 +4539,21 @@ bool GameServer::set_kind(const std::uint32_t train, const std::uint16_t kind, s
         error = trf("no train %u", static_cast<unsigned>(train));
         return false;
     }
-    if (kind != kind_static && kind != kind_player && kind != kind_loose) {
-        error = tr("the kind is STATIC, PLAYER or LOOSE");
+    if (kind != kind_static && kind != kind_player && kind != kind_traffic && kind != kind_loose) {
+        error = tr("the kind is STATIC, PLAYER, TRAFFIC or LOOSE");
         return false;
     }
+    // A TRAFFIC train made another kind, or one made TRAFFIC, stands till
+    // it is told to go (RTS's "Начать движение").
+    if (kind != t->record.kind && t->traffic_going()) {
+        t->traffic_flags &= static_cast<std::uint8_t>(~0x02u);
+        tell_traffic_flag(train, P(Package::train_go), 0, 0);
+    }
     if (kind == kind_static) return unassign(train, error);
-    if (kind == kind_loose && t->owner && !unassign(train, error)) return false;
+    if ((kind == kind_loose || kind == kind_traffic) && t->owner && !unassign(train, error)) return false;
+    // The server's run of it (its DLLs, its physics) ends: TRAFFIC is one
+    // body the server drives (drive_traffic).
+    if (kind == kind_traffic && t->by_server && !run_by_server(train, false, error, false)) return false;
     t->record.kind = kind;
     if (kind == kind_loose) t->record.stands = false;
     if (t->owner) {
@@ -4136,7 +4564,7 @@ bool GameServer::set_kind(const std::uint32_t train, const std::uint16_t kind, s
     for (auto& [_, user] : impl.users) {
         if (user.playing && user.connection) transport_.send(user.connection, info);
     }
-    impl.note(trf("train %u is %s now", static_cast<unsigned>(train), kind == kind_player ? "PLAYER" : "LOOSE"));
+    impl.note(trf("train %u is %s now", static_cast<unsigned>(train), kind == kind_player ? "PLAYER" : kind == kind_traffic ? "TRAFFIC" : "LOOSE"));
     return true;
 }
 
@@ -4148,6 +4576,17 @@ std::vector<simulation::CarId> GameServer::car_ids(const std::uint32_t train) co
 
 const simulation::CarRegistry& GameServer::car_registry() const noexcept {
     return impl_->cars;
+}
+
+const IndustryStats& GameServer::industry() const noexcept { return impl_->industry; }
+
+IndustryStats& GameServer::industry() noexcept { return impl_->industry; }
+
+std::string GameServer::cargo_name(const std::string& cargo) const {
+    const auto* kind = impl_->cargo_kinds.find(std::string_view(cargo));
+    if (!kind) return cargo;
+    if (kind->own) return ui::ui_language() == ui::UiLanguage::russian && !kind->russian_name.empty() ? kind->russian_name : kind->name;
+    return tr(kind->name.c_str());
 }
 
 bool GameServer::remove_train(const std::uint32_t train, std::string& error) {
@@ -5581,6 +6020,20 @@ std::vector<StandingTrain> GameServer::standing_trains() const {
     return out;
 }
 
+std::vector<std::string> GameServer::car_names(const std::uint32_t train) const {
+    std::vector<std::string> out;
+    const auto* t = impl_->train(train);
+    if (!t) return out;
+    out.reserve(t->record.cars.size());
+    for (const auto& car : t->record.cars) {
+        auto name = utf8(car.file);
+        if (const auto slash = name.find_last_of("\\/"); slash != std::string::npos) name.erase(0, slash + 1);
+        if (const auto dot = name.rfind('.'); dot != std::string::npos && dot > 0) name.erase(dot);
+        out.push_back(std::move(name));
+    }
+    return out;
+}
+
 std::vector<TrainSummary> GameServer::trains() const {
     std::vector<TrainSummary> out;
     for (const auto& [id, t] : impl_->trains) {
@@ -5949,7 +6402,6 @@ void GameServer::set_station_routes(const StationRoutes* routes) noexcept {
 namespace {
 
 constexpr double stretch_reach = 50000.0; // m: as far as rts_server.exe looks (0x40D1D8, 0x436510)
-constexpr std::uint16_t kind_traffic = 2;
 
 } // namespace
 

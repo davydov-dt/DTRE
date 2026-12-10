@@ -640,7 +640,8 @@ bool enter_new_train(LegacyConsist& consist, std::size_t car, simulation::Train&
 // Whether a sound file (a stream's loop in a car's .sms) is a compressor's:
 // *kompr*, *compr*, *компр* anywhere, or a word of its name MK, komp or
 // comp with a number or none (MK.wav, mdd_CHS2_x-MK.wav, chs2t_komp.wav,
-// tsrsound_chs4-komp2.wav). LegacyConsist::CompressorCodes come from them.
+// tsrsound_chs4-komp2.wav), or the make KT or PK with its number
+// (x-vl10-kt6.wav, r_pk35.wav). LegacyConsist::CompressorCodes come from them.
 [[nodiscard]] bool compressor_sound_file(std::string_view file);
 
 // A controller for car `car` of `outputs` (LegacyConsist::controller makes

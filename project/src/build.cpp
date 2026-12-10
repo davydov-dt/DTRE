@@ -760,6 +760,12 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
         if (slash == std::string::npos && m.description.empty() && ends_with(lower(source), ".trk"))
             if (const auto text = read_file(content / from_utf8(source))) m.description = *text;
     }
+    // The .trk of the project's own (below) from a build before, no
+    // source's output now: gone (made again below if still wanted), so it
+    // never stands in for one a source gives.
+    const std::string own_trk = lower(project.id + ".trk");
+    if (std::none_of(kept_outputs.begin(), kept_outputs.end(), [&](const std::string& o) { return lower(o) == own_trk; }))
+        fs::remove(report.output / from_utf8(project.id + ".trk"), ec);
     // A converted route's .trk is made of its route scene.
     if (m.description.empty())
         for (const auto& entry : fs::directory_iterator(report.output, ec))
@@ -768,6 +774,17 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
                     m.description = *text;
                     break;
                 }
+    // None at all (a project made new before 2026-12-09, or its route
+    // scene deleted): the project's own, so that the route opens. Before
+    // (testers 2026-12-09, v0.66.0) the editor started on such a route
+    // closed at once: "No .trk file".
+    if (m.description.empty()) {
+        const auto bytes = formats::utf16_file_bytes(formats::route_file_text(project_route_definition(project), {}));
+        if (write_file_atomically(report.output / from_utf8(project.id + ".trk"), bytes))
+            m.description = bytes;
+        else
+            report.error = project.id + ".trk: cannot be written";
+    }
     std::sort(m.tiles.begin(), m.tiles.end());
     m.tiles.erase(std::unique(m.tiles.begin(), m.tiles.end()), m.tiles.end());
     if (!write_file_atomically(report.output / "route.orc", manifest_bytes(m))) report.error = utf8(report.output / "route.orc") + ": cannot be written";

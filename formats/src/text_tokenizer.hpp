@@ -14,6 +14,8 @@
 #include <string>
 #include <string_view>
 
+#include <openrts/core/core.hpp>
+
 namespace openrts::formats::detail {
 
 [[nodiscard]] inline bool is_space(const char character) {
@@ -199,7 +201,7 @@ private:
 [[nodiscard]] inline std::optional<std::string> read_text(const std::filesystem::path& file, std::string& error) {
     std::ifstream input(file, std::ios::binary);
     if (!input) {
-        error = "Cannot open file: " + file.string();
+        error = "Cannot open file: " + core::path_text(file);
         return std::nullopt;
     }
     const std::string bytes(std::istreambuf_iterator<char>(input), {});

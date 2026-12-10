@@ -170,6 +170,25 @@ struct ShadowCaster {
 // of 4 bytes. 1 without a triangle or a texture.
 [[nodiscard]] float kept_inside(std::span<const float> uvs, std::uint32_t width, std::uint32_t height,
                                 std::span<const std::uint8_t> rgba, std::uint8_t cutoff);
+// A cut-out's alpha lowered in its far mipmap levels (1 to 8) so that as
+// much of its own surface stays cut away as at the full size: thin cuts in
+// an opaque texture (the symbols and frames cut out of a cab's key caps over
+// their backlight, two or three texels wide) average to an alpha over the
+// cut-off a level or two down, and the caps closed over the light, lit only
+// in bits (the ЭП20's МСУД and БЛОК keys, testers 2026-12-09). Every texel
+// under the triangles counted (sixteen times the texture's at most, else
+// none lowered), a level's texels over those; a
+// level whose texels passing grew by less than 5 % of those cut away at the
+// full size is left as it is (the filtering's noise). The renderer asks it
+// for trains' mostly opaque cut-outs (more kept than cut away) and lowers
+// them in the cab only: thin opaque parts on a clear texture (foliage,
+// rails' heads) grow in the far levels too, and keep their far raise
+// (model/interface.wgsl). `mips`: levels 1.. (level k max(1, width >> k) x
+// max(1, height >> k) texels of 4 bytes, AceRgbaImage::mips). Each
+// level's factor as a byte (factor x 255, 64 at least), 255: not lowered.
+[[nodiscard]] std::array<std::uint8_t, 8> mip_cut_factors(std::span<const float> uvs, std::uint32_t width, std::uint32_t height,
+                                                          std::span<const std::uint8_t> rgba,
+                                                          std::span<const std::vector<std::uint8_t>> mips, std::uint8_t cutoff);
 // A cut-out keeping at least this much (kept_inside) takes the scene's
 // light as an opaque surface does: the sky seen by rays and the light
 // thrown back. Kuban (2026-12-09): trees, bushes, grass and lattice masts

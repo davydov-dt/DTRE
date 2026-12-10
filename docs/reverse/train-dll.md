@@ -1466,7 +1466,11 @@ per train (skipped when train byte `+5` bit 0 is set).
   - Each unit is hung (`+124`) on every TDB signal item still without
     one, on the same tile within 0.2 m in x, y and z. Named or not.
   - `ALSN` gets the first head's; `Cabin::Signal` the next signal's.
-- **openRTS:** `formats::rts_signal_units`, sent to the host once per
+- **openRTS:** `formats::rts_signal_units`, then a unit no item stands at
+  given to the head facing the other way at a shared place, at the place
+  the RTS server moves it to (`simulation::signal_units_by_item`,
+  2026-12-09: the dispatcher's console writes such a head's unit there),
+  sent to the host once per
   unit. On Kuban the signals ahead at the start all have one.
 
 ## 20. A locomotive in a saved game (2026-11-18)

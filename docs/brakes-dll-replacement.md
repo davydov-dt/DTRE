@@ -599,7 +599,12 @@ of the ДТЦ would keep it lit. An overcharge going (a slow fall) and a
 release do not set it off, nor the ЭПТ braking the train by wire with the
 pipe standing (the 483 starts nothing). With the ЭПТ switched on the lamp
 stays out, as in RTS (2026-12-03, the testers on a ВЛ10 with the ЭПТ: out
-while its switch is on, working again once it is off). Where Brakes.dll's
+while its switch is on, working again once it is off). Only an engine
+with the ЭПТ has it switched on: its brake systems' EP, as the train's ЭПТ
+needs too (`CabBrakeAir::ep_fitted`). A locomotive DLL may report the ЭПТ
+on for an engine without it, and the 418 stayed out on it for good
+(testers 2026-12-09: a freight ВЛ10у, neither a service application nor
+an emergency lit the lamp ТМ, since 2026-12-04). Where Brakes.dll's
 brakes work, its own 418 stays.
 
 A locomotive's section with an `.rtseng` (the ВЛ80с, ВЛ80т, ВЛ80к, the
@@ -738,6 +743,14 @@ Brakes.dll's way above.
   redraws. Each entry, the
   same number too, starts the ЭК afresh (`KlubState::track_entries`): left
   off its way ("без ЭК"), the number entered again takes the map again.
+  The sign by the train's direction (testers 2026-12-09): an even train's
+  even tracks are ПР and odd ones НП, an odd train's the other way;
+  entered against it, the КЛУБ puts it right after 6 s
+  (`klub_sign_delay`; the real КЛУБ-У's 5-7 s). The direction is the
+  map's: at each station with the routes' table by the route the train
+  runs (Ч… even, Н… odd), so it changes where the line's numbering does
+  (Бахметьево-1 → Бахметьево-2); none known yet, the sign as entered.
+  The ЭК does not take the sign yet.
 - **The next object line** (2026-11-21, the testers: checking the ЭК they
   could not see which signal it took): the Train window's "КЛУБ:
   platforms, crossings and limits in the next object line", off by
@@ -888,6 +901,60 @@ Brakes.dll's way above.
     leaves onto the line track of that number. At Игнатово an even train
     on 2 with 1 entered: ЧД, ЧМ1, Ч1А, then line 1's 2-1 (was: the real
     Ч over the crossover onto 1, ЧМ1, Ч1А, then 2-2 back on 2).
+  - **Abreast where two routes join** (testers 2026-12-09): the train
+    on another track than the entered one, the route out of the
+    entered track starting a little ahead of the front abreast, the
+    chain stays on the route before till the front is abreast of that
+    start. It was lost there in the game's small steps (the tests' 5 m
+    stepped over it): "без ЭК" at the track's own signal abreast
+    instead of up to the next one. Chernyshevsk's Казарка, an even
+    train on 2 with 3 entered: Ч3, then 8, "без ЭК" past 8. The run
+    onto the line past the routes ends at a train signal of the map
+    passed, not a shunting one.
+  - **The track left entered again** (rule 13, testers 2026-12-09):
+    past the entered track's own signal, short of the next one,
+    another number entered and then that track's again: the ЭК up to
+    that next signal once more (was "без ЭК" past the routes' end).
+    Рзд. Ейский, out of 3: 3, then 1, then 3 short of 8: 8. A track
+    entered in the КЛУБ no longer wipes the map's state: it starts
+    afresh keeping the route the train is on and its direction, so a
+    number entered on the way (rule 14) is planned in the game as in
+    the tests.
+  - **A signal's name** in the КЛУБ line as the route names it ("8",
+    "8-I", "2II", "НД"): nothing added (testers 2026-12-09: a block
+    signal of a double-track line without its line track in the route
+    is shown without it).
+  - **A line's long node with a station track's end on it** (testers
+    2026-12-09, Novokuznetsk, v0.66.0: approaching Зеньково on line 2 with
+    1 entered the ЭК showed Ч, not ЧД). The line tracks take their number
+    from the stations' main tracks outwards, but stopped at any node a
+    station's track lay on, so a stretch whose line is one long node each
+    way with the next station's track at its end (б/п 343 км - Зеньково)
+    had no number, and the rule for another line track's number (its
+    signals abreast, then its entry ЧД) never came. Such a node is now the
+    line's when the line runs on it for 50 m from the side it is entered
+    or left by; its track part stays the station's, and the points abreast
+    are looked for off the tracks only. Two heads at one place on that
+    line (back to back): the one facing the train.
+  - **Back-to-back signals' names** (testers 2026-12-09, Novokuznetsk:
+    block signals named "1+УКСПС" .. "4+УКСПС" not in the КЛУБ line):
+    each of two heads at one place facing opposite ways has its own unit
+    in the route database, the one facing the other way written 20 m
+    along the track, where the dispatcher's console keeps it
+    (`docs/reverse/dispatcher.md`). The names were taken only by the
+    item's own place, so both heads took the first unit there: a named
+    head lost its name to its partner's empty one, or a wrong-track head
+    showed its partner's. Now a unit no head stands at goes to that
+    moved head (`simulation::signal_units_by_item`): on Novokuznetsk all
+    63 such units are on a head, the line's own direction named, the
+    wrong-track heads as the route has them (none). The КЛУБ, the ALSN's
+    names and the map take them; the server too.
+  - **A block post's through routes** (from the line on to the line, no
+    track at either end; testers 2026-12-09): the one along its track of
+    the entered number first, then as out onto the line. Novokuznetsk's
+    б/п 343 км, an even train with 1 entered: ЧД, then Ч1 along 1 (was:
+    Ч2, the route along 2 taken, the one along 1 ending at a wrong
+    track's signal).
   - The way's signals are the chain's, its limits the switches its routes
     take off the straight (43 km/h, as above), then 1.5 km on along
     MainRoute; with 1 or 2 entered no switch limits at all (testers
@@ -907,7 +974,12 @@ Brakes.dll's way above.
   Игнатово: an even train along 2 with 1 entered (from ЧД along 1 out
   onto line track 1, no switch limits) and with 2;
   Chernyshevsk_RTS's Дачная: 4-7 entered on 5 400 m short of Ч5, the run
-  along 5 with 6, and with 5 then 7),
+  along 5 with 6, and with 5 then 7; Казарка: on 2 with 3 entered in 5 m
+  and 0.25 m steps, the signals passed as the game gives them; Рзд.
+  Ейский: out of 3 with 3, then 1 and 3 again on the routes out and
+  past them; Novokuznetsk's б/п 343 км: an even train along 1 with 1
+  entered and along 2 with 2, on to Зеньково along 2 with 1 (ЧД), the
+  …УКСПС units on their heads),
   `tests/klub_test.cpp` (`test_electronic_map`).
 
 ## Open

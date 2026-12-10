@@ -1005,6 +1005,24 @@ void step_klub(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOu
     }
     // The map's answer for the track entered (the last step's number).
     s.ek_off = in.ek.given && !in.ek.matched;
+    // The track's sign by the train's direction (testers 2026-12-09):
+    // entered against it, put right after klub_sign_delay; the direction
+    // the map's (none known: as entered). The ЭК does not take it yet.
+    {
+        const std::uint32_t number = s.track & 0x7Fu;
+        const bool entering = (s.flags & (f::track_entry | f::right_entry)) != 0;
+        bool wrong = false;
+        bool right = false;
+        if (in.powered && number != 0 && in.ek.parity != 0 && !entering) {
+            right = (number % 2 == 0) == (in.ek.parity > 0);
+            wrong = ((s.track & 0x80u) != 0) != right;
+        }
+        s.sign_wrong = wrong ? s.sign_wrong + in.dt : 0.0f;
+        if (wrong && s.sign_wrong >= klub_sign_delay) {
+            s.track = number | (right ? 0x80u : 0u);
+            s.sign_wrong = 0.0f;
+        }
+    }
     // The ALSN's frequency (openRTS's, testers 2026-12-03): the route's in
     // the ЭК mode, else the F key's (the route's at the start).
     const auto route_hz = static_cast<std::uint32_t>(std::lround(in.alsn_frequency));

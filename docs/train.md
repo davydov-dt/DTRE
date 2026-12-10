@@ -768,7 +768,10 @@ built, against the proposal below:
   reaches: 290 m/s to a 483, 190 m/s to a 292 or a 305 (Крылов, table 9
   and §31; 280 m/s for every car until 2026-12-04); the flow model alone
   would carry it faster than sound. Since 2026-11-13 a 292's accelerator
-  vents its pipe for 3 s after the car goes into emergency and only then
+  vents its pipe for 3 s (through an 11 mm orifice since 2026-12-09;
+  before, 60 1/s × the car's pipe volume × its pressure, scores of times
+  as much: VI emptied a passenger train's pipe in a second; narrower than
+  11 mm the check from the tail stopped short of the head) after the car goes into emergency and only then
   carries the front on; the car stays in emergency (its distributor full
   on) until its pipe is above 3.5 atm and rising. Before, the accelerators
   vented until then and the front was sent again from every car still in
@@ -1019,13 +1022,23 @@ built, against the proposal below:
   (400 l/(s·atm), 250 l·atm/s feed, 80 vent; 20 / 50 / 20 until
   2026-11-13, the feed 150 until 2026-12-04: with the pipe's turbulent
   friction it holds the leading section at 2.8 with the trailing one's end
-  cock open), fed from the main reservoir; VI vents at 50 l/(s·atm). The
+  cock open), fed from the main reservoir. VI vents through an orifice
+  of 12 mm (113 mm², the flow by the absolute pressure as an open end
+  cock's, below); until 2026-12-09 50 l/(s·atm), and with the 292s'
+  accelerators an ЭД4М's pipe fell from 4.6 to 0.15 in a second
+  (testers: 5 to 1 in at most 3 s, the 395's check). Now 5 to 1 at the
+  head in 1.6 s on an 8-car ЭД4М, 1.8 s with a ЧС7 and 12 coaches; a
+  60-wagon freight train (483s) after 40 s of VI 1.0 atm at the head and
+  1.6 at the tail (was 0.1 and 0.9), its cylinders full all the same. The
   keyboard controller drops RTS's forced overcharge in II and its
   stabiliser removes an overcharge at 0.12 atm/min. In I the main
   reservoir also feeds the pipe straight through the wide channel, past
-  the relay (130 l/(s·atm), at most 130 l·atm/s, till the two stand equal;
-  80 / 80 until 2026-11-26, 160 / 160 until 2026-12-04), and the relay
-  lets nothing out: the pipe at the engine runs ahead of the УР, the
+  the relay: an orifice of 200 mm² (16 mm), the flow by the two absolute
+  pressures (testers' note 2026-12-09; 130 l/(s·atm), at most 130
+  l·atm/s until then, 80 / 80 until 2026-11-26, 160 / 160 until
+  2026-12-04), till the two stand equal; the relay opens after the space
+  over the equalising piston, at the main reservoir's pressure in I
+  (after the УР until 2026-12-09), and lets nothing out: the pipe at the engine runs ahead of the УР, the
   faster the shorter the train (testers 2026-11-19: on the ЭП1 and the
   ЭД4М it rose with the УР; v0.28.1's 600 / 500 made it leap to the main
   reservoir even with 60 cars). Until 2026-12-06, after 2 s of I: 7 cars'
@@ -1041,9 +1054,18 @@ built, against the proposal below:
   (`direct_rise_mpa` in `realistic_air.cpp`). Held past 2 s, once the
   wave is back from the tail (2L / 343 m/s), the limit rises at 2 atm/s:
   a long hold releases a long train as before. Measured from 5.0 atm
-  (`tests/train_test.cpp`): 2 wagons (60 m, main reservoir 8.7) +2.7 atm
-  in 1 s and up to the main reservoir in 2 s; 10 wagons (220 m, 8.7)
-  +1.1 / +1.7; 60 wagons (1220 m, 7.7) +0.8 at 1 s and at 2 s.
+  (`tests/train_test.cpp`): 2 wagons (60 m, main reservoir 8.7) up to
+  the main reservoir in 1 s (+2.7 in 1 s until 2026-12-09); 10 wagons
+  (220 m, 8.7) +1.2 / +1.7; 60 wagons (1220 m, 7.7) +0.85 at 1 s and at
+  2 s. The table is for a charged pipe (2026-12-09, testers: from empty I
+  charged slower than II, whose relay goes by the 394's peak at once):
+  from a nearly empty pipe the share is the two's absolute ratio over the
+  table's (0.90 / 0.63 MPa) where that is more (the air goes in choked,
+  the light air at the head spreads slower), and the limit never holds
+  the pipe under where II's relay would take it now (the valve tells its
+  II УР in I: the space over the piston as in II). An 8-car ЭД4М from
+  0 with openRTS's cab brakes: the head to 5 atm in 0.45 s in I, 1.7 s in
+  II; the tail in 2.65 and 3.4 s (I was up to 0.3 atm under II before).
   Every valve: the keyboard's, openRTS's valve for a DLL and openRTS's cab
   brakes.
 - **Main reservoir:** the real volume (`AirBrakesMainResVolume` in litres
@@ -1326,7 +1348,12 @@ The other two choices take the air after the valve from the model:
   2026-12-04 (testers: the compressor charged without its switch or
   converter on) the .eng's governor runs no car whose DLL runs its own:
   one whose sound scripts start a compressor's loop by discrete codes
-  (12 / 13, the ЭП1's 101 / 102) charges only while its DLL's code says so,
+  (12 / 13, the ЭП1's 101 / 102; a loop is a compressor's by its file's
+  name: kompr, compr, компр in it, or a word MK, komp, comp, and since
+  2026-12-09 the make KT or PK with its number, the ВЛ10's
+  x-vl10-kt6.wav: until then its main reservoir charged by the .eng's
+  governor as soon as the pantograph rose, its compressors off, till they
+  had once run, testers) charges only while its DLL's code says so,
   its off code the trigger that leaves the loop (ReleaseLoopRelease) or
   halts the stream (HaltPlayback in TriggerActions: the ЭП2К's 111; until
   2026-12-07 not known, its compressor ran on from the 110 its DLL posts

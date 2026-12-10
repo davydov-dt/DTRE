@@ -76,6 +76,10 @@ struct ValveOutput {
     // channel, past the relay (the realistic air): the pipe runs ahead of
     // the УР, the faster the shorter the train.
     bool direct = false;
+    // I: the УР the relay would follow in II now. The realistic air's limit
+    // on I's push (the testers' table) stops no lower than where II would
+    // take the pipe: I never charges it slower than II. < 0: not I.
+    float running = -1.0f;
     float ep_value = -1.0f; // the ЭПТ demand, < 0 none
     // With the realistic air the valves' command (the cars' ЭВР fill, hold
     // or let out at their own rates); else target (ep_value).

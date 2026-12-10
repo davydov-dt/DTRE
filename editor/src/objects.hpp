@@ -15,11 +15,13 @@
 
 #include <glm/glm.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace openrts::project {
@@ -83,6 +85,10 @@ private:
     struct Gesture;
     ObjectsFrame frame_;
     World world_;
+    bool lamps_wired_ = false;
+    // asset_used_by on a texture: the models read in the background.
+    std::atomic<bool> texture_search_{false};
+    std::thread texture_worker_;
     std::string why_;                  // why it is not active
     const void* tried_content_ = nullptr; // attach tried with this route
     std::string tried_project_;

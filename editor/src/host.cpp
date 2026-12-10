@@ -5,8 +5,10 @@
 #include "project_work.hpp"
 
 #include <openrts/assets/route_content.hpp>
+#include <openrts/core/installation.hpp>
 #include <openrts/core/json5.hpp>
 #include <openrts/mcp/http_server.hpp>
+#include <openrts/scene/scene_file.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -20,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <sstream>
 
@@ -30,6 +33,28 @@ using ui::tr;
 using ui::trf;
 
 namespace {
+
+// An editor's document for MCP (openrts://editor/docs/<name>): the release's
+// sdk/editor/<name>_en.md, else docs/<name>.md of the repository the program
+// was built in (a folder above it).
+std::string editor_document(const std::string& name) {
+    namespace fs = std::filesystem;
+    const auto read = [](const fs::path& file) -> std::optional<std::string> {
+        std::ifstream input(file, std::ios::binary);
+        if (!input) return std::nullopt;
+        std::ostringstream text;
+        text << input.rdbuf();
+        return text.str();
+    };
+    const auto here = core::program_directory();
+    if (auto text = read(here / "sdk" / "editor" / (name + "_en.md"))) return *text;
+    for (auto folder = here; !folder.empty(); folder = folder.parent_path()) {
+        if (auto text = read(folder / "docs" / (name + ".md"))) return *text;
+        if (folder == folder.parent_path()) break;
+    }
+    return "docs/" + name + ".md was not found beside the program.";
+}
+
 
 constexpr const char* edit_window = "###editor_edit";
 constexpr const char* play_window = "###editor_play";
@@ -363,6 +388,87 @@ struct Host::Impl {
                 },
         });
         endpoint->add_tool({
+            .name = "assets_find",
+            .title = "Find files",
+            .description = "Files by name (docs/editor.md, 2.3). in: project (the default with a project open): the project's "
+                           "Content sources, each with its state (built, carried, failed with its message, changed since the "
+                           "last build, not built); game: the game's files (VFS) under folder (default: the shown route's "
+                           "folder), as ROUTES/... paths for asset_picture and asset_used_by. text: a part of the path "
+                           "(case-insensitive; none: every file). A page at a time (offset, limit up to 500), sorted by path.",
+            .input_schema = object_schema({{"text", typed_schema("string", "A part of the file's path (case-insensitive).")},
+                                           {"in", enum_schema({"project", "game"}, "Where to look.")},
+                                           {"folder", typed_schema("string", "game: the VFS folder to look under; project: a folder of Content.")},
+                                           {"offset", typed_schema("integer", "The first file (0 default).")},
+                                           {"limit", typed_schema("integer", "How many (1..500, default 100).")}}),
+            .call = [this](const json5::Value& args, const mcp::Reply& reply) { reply(find_files(args)); },
+        });
+        endpoint->add_tool({
+            .name = "asset_reimport",
+            .title = "Import files again",
+            .description = "Builds these project sources again even when they have not changed (the Assets window's Import "
+                           "again). sources: Content-relative paths, as assets_find in: project gives them. In the background; "
+                           "editor_state's project.last_build tells the result once project.building is false.",
+            .input_schema = object_schema({{"sources", typed_schema("array", "The sources: Content-relative paths.")}}, {"sources"}),
+            .changes = true,
+            .call =
+                [this](const json5::Value& args, const mcp::Reply& reply) {
+                    if (!project.project()) return reply(mcp::text_result("no project is open", true));
+                    if (project.building()) return reply(mcp::text_result("a build runs already", true));
+                    std::vector<std::string> sources;
+                    if (const auto* list = args.find("sources"); list && list->is_array())
+                        for (const auto& item : list->items)
+                            if (item.is_string() && !item.string.empty()) sources.push_back(item.string);
+                    if (sources.empty()) return reply(mcp::text_result("sources: the Content-relative paths to import again", true));
+                    const auto content = project.project()->content();
+                    for (const auto& source : sources) {
+                        std::error_code error;
+                        if (!std::filesystem::is_regular_file(content / std::filesystem::path(std::u8string(source.begin(), source.end())), error))
+                            return reply(mcp::text_result("no such source in Content: " + source, true));
+                    }
+                    const auto count = sources.size();
+                    project.build(std::move(sources), true);
+                    reply(mcp::text_result("the build of " + std::to_string(count) + " file(s) started"));
+                },
+        });
+        endpoint->add_tool({
+            .name = "route_convert",
+            .title = "Convert an RTS route",
+            .description = "Makes an openRTS project of an installed RTS route (File > Convert an RTS route..., docs/editor.md "
+                           "2.5): in the background, then the project is opened and built. route: the route's folder in ROUTES; "
+                           "id: the built route's folder name (default <route>_openrts); folder: where the project's folder "
+                           "<id> is made (default the projects folder); with_mods: the route as the game shows it. "
+                           "editor_state's project tells when it is open; open_project_route then shows it.",
+            .input_schema = object_schema({{"route", typed_schema("string", "The RTS route's folder in ROUTES.")},
+                                           {"id", typed_schema("string", "The built route's id (letters, digits, _ -).")},
+                                           {"folder", typed_schema("string", "The folder the project is made in.")},
+                                           {"with_mods", typed_schema("boolean", "Convert the route as the game shows it, its mods on.")}},
+                                          {"route"}),
+            .changes = true,
+            .call =
+                [this](const json5::Value& args, const mcp::Reply& reply) {
+                    if (project.building() || project.converting()) return reply(mcp::text_result("a build or a conversion runs already", true));
+                    const auto text_of = [&](const char* name) {
+                        const auto* v = args.find(name);
+                        return v && v->is_string() ? v->string : std::string{};
+                    };
+                    const auto route = text_of("route");
+                    const auto routes = project.installed_routes();
+                    const auto found = std::find_if(routes.begin(), routes.end(), [&](const std::string& r) { return core::fold_case(r) == core::fold_case(route); });
+                    if (found == routes.end()) return reply(mcp::text_result("no such route in ROUTES: " + route, true));
+                    auto id = text_of("id");
+                    if (id.empty()) id = *found + "_openrts";
+                    if (!project::valid_route_id(id)) return reply(mcp::text_result("not a valid route id (a folder name: letters, digits, _ -): " + id, true));
+                    auto base = text_of("folder");
+                    const auto folder = (base.empty() ? project::default_projects_folder() : std::filesystem::path(std::u8string(base.begin(), base.end())))
+                                        / std::filesystem::path(std::u8string(id.begin(), id.end()));
+                    std::error_code error;
+                    if (std::filesystem::exists(folder, error)) return reply(mcp::text_result("the folder is there already: " + utf8_path(folder), true));
+                    const auto* mods = args.find("with_mods");
+                    project.convert(*found, folder, id, mods && mods->is_boolean() && mods->boolean);
+                    reply(mcp::text_result("the conversion started: " + utf8_path(folder)));
+                },
+        });
+        endpoint->add_tool({
             .name = "log_tail",
             .title = "Game log",
             .description = "The last lines of the game's log (what its console shows), oldest first.",
@@ -624,6 +730,50 @@ struct Host::Impl {
             .mime_type = "text/plain",
             .read = [this] { return bridge.log_tail ? bridge.log_tail(200, 0, {}) : std::string{}; },
         });
+        // The editor's documents (English, for the model): beside the program
+        // in a release (sdk/editor), the repository's docs in a build of it.
+        for (const auto& [name, title] : {std::pair<std::string, std::string>{"editor", "The map editor's plan and what is built"},
+                                          {"scene", "Scenes: objects and components, their files"},
+                                          {"assets", "Assets: importing, building, hot reload"}}) {
+            endpoint->add_resource({
+                .uri = "openrts://editor/docs/" + name,
+                .name = title,
+                .description = "docs/" + name + ".md of openRTS.",
+                .mime_type = "text/markdown",
+                .read = [name] { return editor_document(name); },
+            });
+        }
+        endpoint->add_resource_template({
+            .uri_template = "openrts://editor/scene/{tile_x}/{tile_z}",
+            .name = "A scene of the live world",
+            .description = "A tile's scene as its file has it (JSON5), the edits not yet saved in it; "
+                           "openrts://editor/scene/route is the route's scene. objects_tree lists the scenes.",
+            .mime_type = "application/json5",
+            .read = [this](const std::string& uri) -> std::optional<std::string> {
+                auto& world = objects.world();
+                if (!world.active()) return std::nullopt;
+                const auto rest = uri.substr(std::string_view("openrts://editor/scene/").size());
+                SceneKey key{.route = true};
+                if (rest != "route") {
+                    const auto slash = rest.find('/');
+                    if (slash == std::string::npos) return std::nullopt;
+                    try {
+                        std::size_t used_x = 0, used_z = 0;
+                        const auto x = std::stoi(rest.substr(0, slash), &used_x);
+                        const auto z = std::stoi(rest.substr(slash + 1), &used_z);
+                        if (used_x != slash || used_z != rest.size() - slash - 1) return std::nullopt;
+                        key = SceneKey::tile(x, z);
+                    } catch (const std::exception&) {
+                        return std::nullopt;
+                    }
+                }
+                const auto scenes = world.scenes();
+                if (std::find(scenes.begin(), scenes.end(), key) == scenes.end()) return std::nullopt;
+                const auto* s = world.scene(key);
+                if (!s) return std::nullopt;
+                return scene::save_scene(*s);
+            },
+        });
     }
 
     void apply_mcp() {
@@ -640,6 +790,85 @@ struct Host::Impl {
         }
         endpoint->set_port(server.port());
         std::cout << trf("MCP: the editor's server waits on http://127.0.0.1:%u/mcp", static_cast<unsigned>(server.port())) << std::endl;
+    }
+
+    // assets_find: the project's sources or the game's files by name.
+    [[nodiscard]] mcp::ToolResult find_files(const json5::Value& args) const {
+        namespace fs = std::filesystem;
+        const auto text_of = [&](const char* name) {
+            const auto* v = args.find(name);
+            return v && v->is_string() ? v->string : std::string{};
+        };
+        const auto wanted = core::fold_case(text_of("text"));
+        auto where = text_of("in");
+        if (where.empty()) where = project.project() ? "project" : "game";
+        auto folder = text_of("folder");
+        const auto offset = static_cast<std::size_t>(std::clamp(number_of(args.find("offset"), 0.0), 0.0, 1e9));
+        const auto limit = static_cast<std::size_t>(std::clamp(number_of(args.find("limit"), 100.0), 1.0, 500.0));
+        // Every match by path, then the page.
+        std::vector<std::pair<std::string, json5::Value>> found;
+        if (where == "project") {
+            if (!project.project()) return mcp::text_result("no project is open", true);
+            const auto content = project.project()->content();
+            auto start = content;
+            if (!folder.empty()) start /= fs::path(std::u8string(folder.begin(), folder.end()));
+            std::error_code error;
+            for (auto it = fs::recursive_directory_iterator(start, error); !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
+                if (!it->is_regular_file(error)) continue;
+                const auto spelled = it->path().lexically_relative(content).generic_u8string();
+                std::string relative(spelled.begin(), spelled.end());
+                const auto folded = core::fold_case(relative);
+                if (relative.find(".tmp-") != std::string::npos || folded.ends_with(".import.json5")) continue;
+                if (!wanted.empty() && folded.find(wanted) == std::string::npos) continue;
+                const auto view = project.source(relative);
+                using State = project::SourceState::State;
+                const char* state = !view.known                       ? "not built"
+                                  : view.stale                        ? "changed"
+                                  : view.state == State::failed       ? "failed"
+                                  : view.state == State::carried      ? "carried"
+                                                                      : "built";
+                std::vector<std::pair<std::string, json5::Value>> m{{"source", mcp::string_value(relative)}, {"state", mcp::string_value(state)}};
+                if (!view.message.empty()) m.emplace_back("message", mcp::string_value(view.message));
+                found.emplace_back(relative, mcp::object_value(std::move(m)));
+            }
+        } else if (where == "game") {
+            const auto vfs = bridge.vfs ? bridge.vfs() : nullptr;
+            if (!vfs) return mcp::text_result("the game has no files yet", true);
+            if (folder.empty()) {
+                if (!frame.route_content) return mcp::text_result("no route is shown: give folder", true);
+                folder = frame.route_content->route().str();
+            }
+            const auto root = core::VirtualPath::parse(folder);
+            if (!root) return mcp::text_result("not a path: " + folder, true);
+            std::vector<core::VirtualPath> stack{*root};
+            constexpr std::size_t most = 200000;
+            std::size_t seen = 0;
+            while (!stack.empty() && seen < most) {
+                const auto here = stack.back();
+                stack.pop_back();
+                for (const auto& entry : vfs->list(here)) {
+                    if (entry.directory) {
+                        stack.push_back(entry.path);
+                        continue;
+                    }
+                    ++seen;
+                    auto path = entry.path.str();
+                    if (!wanted.empty() && core::fold_case(path).find(wanted) == std::string::npos) continue;
+                    found.emplace_back(path, mcp::object_value({{"path", mcp::string_value(path)}, {"size", number(static_cast<double>(entry.size))}}));
+                }
+            }
+        } else {
+            return mcp::text_result("in: project or game", true);
+        }
+        std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return core::fold_case(a.first) < core::fold_case(b.first); });
+        std::vector<json5::Value> page;
+        for (std::size_t i = offset; i < found.size() && page.size() < limit; ++i) page.push_back(std::move(found[i].second));
+        const auto result = mcp::object_value({
+            {"in", mcp::string_value(where)},
+            {"matched", number(static_cast<double>(found.size()))},
+            {"files", mcp::array_value(std::move(page))},
+        });
+        return mcp::text_result(json5::write(result, {.strict = true}));
     }
 
     [[nodiscard]] std::string state_json() const {
@@ -685,6 +914,7 @@ struct Host::Impl {
                 {"status", mcp::string_value(objects.status())},
                 {"chosen", number(static_cast<double>(world.choice().size()))},
                 {"unsaved_scenes", number(static_cast<double>(world.unsaved().size()))},
+                {"unsaved_models", number(static_cast<double>(world.unsaved_models().size()))},
                 {"undo_next", mcp::string_value(world.undo().undo_name())},
             }));
         }
@@ -748,7 +978,7 @@ struct Host::Impl {
                 const std::string redo_label = undo.can_redo() ? trf("Redo: %s", undo.redo_name().c_str()) : std::string(tr("Redo"));
                 if (ImGui::MenuItem(undo_label.c_str(), "Ctrl+Z", false, undo.can_undo() && !world.stepping())) undo.undo();
                 if (ImGui::MenuItem(redo_label.c_str(), "Ctrl+Y", false, undo.can_redo() && !world.stepping())) undo.redo();
-                const auto unsaved = world.unsaved().size();
+                const auto unsaved = world.unsaved().size() + world.unsaved_models().size();
                 if (ImGui::MenuItem(unsaved ? trf("Save the scenes (%zu changed)", unsaved).c_str() : tr("Save the scenes"), "Ctrl+S", false, unsaved > 0)) {
                     std::string error;
                     objects.save(error);
@@ -1563,7 +1793,7 @@ bool Host::objects_have_mouse() const noexcept {
 }
 
 bool Host::unsaved_objects() const {
-    return !impl_->objects.world().unsaved().empty();
+    return !impl_->objects.world().unsaved().empty() || !impl_->objects.world().unsaved_models().empty();
 }
 
 UndoStack* Host::shared_undo() noexcept {

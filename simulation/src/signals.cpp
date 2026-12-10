@@ -4,6 +4,7 @@
 #include <cmath>
 #include <set>
 
+#include <openrts/core/core.hpp>
 #include <openrts/simulation/track_traveller.hpp>
 #include <openrts/simulation/train.hpp>
 
@@ -140,7 +141,7 @@ SignalSystem::SignalSystem(TrackNetwork& network, std::shared_ptr<const formats:
         if (placement.kind != formats::WorldObjectKind::signal) continue;
         const auto object_index = static_cast<std::uint32_t>(objects_.size());
         SignalObject object{.placement = placement};
-        const auto* shape = config_->find_shape(placement.shape_file.filename().string());
+        const auto* shape = config_->find_shape(core::path_text(placement.shape_file.filename()));
         std::uint32_t features = 0;
         if (shape) {
             for (const auto& sub : shape->sub_objects) {
@@ -1497,28 +1498,39 @@ std::vector<TrackPoint> SignalSystem::unit_places(const std::uint32_t unit) cons
     const auto& item = db.items[first];
     const TrackPoint at{.tile_x = item.tile_x, .tile_z = item.tile_z, .x = item.x, .y = item.y, .z = item.z};
     if (!d.moved.contains(first)) return {at};
+    const auto node_index = unit < d.unit_node.size() ? d.unit_node[unit] : 0u;
+    if (const auto moved = rts_moved_place(*impl.network, node_index, item, impl.network)) return {*moved};
+    return {};
+}
+
+std::optional<TrackPoint> rts_moved_place(const TrackNetwork& network, const std::uint32_t node_index, const formats::TrackItem& item,
+                                          TrackNetwork* const walk_on) {
+    if (!item.has_position) return std::nullopt;
+    const TrackPoint at{.tile_x = item.tile_x, .tile_z = item.tile_z, .x = item.x, .y = item.y, .z = item.z};
     // 0x402F80 moves it from where 0x429BB4 finds it on its node: the
     // first point, walking each section from its start in steps of 5 m
     // (a section whose start is farther than its length + 0.1 m skipped),
     // within 2.6 m of it; then 20 m along the track, the way against the
     // node for direction 0, along it for 1 (as the route databases have it).
-    const auto node_index = unit < d.unit_node.size() ? d.unit_node[unit] : 0u;
-    const auto* node = impl.network->node(node_index);
-    if (!node) return {};
+    const auto* node = network.node(node_index);
+    if (!node) return std::nullopt;
     std::optional<double> found;
     for (const auto& section : node->sections) {
-        const auto start = impl.network->point(node_index, section.start);
+        const auto start = network.point(node_index, section.start);
         if (!start || distance(*start, at) > section.length + 0.1) continue;
         for (double along = 0.0; along < section.length && !found; along += 5.0) {
-            const auto p = impl.network->point(node_index, section.start + along);
+            const auto p = network.point(node_index, section.start + along);
             if (p && distance(*p, at) < 2.6) found = section.start + along;
         }
         if (found) break;
     }
-    if (!found) return {};
-    TrackTraveller walk(*impl.network, node_index, *found, item.signal_direction != 0);
-    if (!walk.move(20.0).ok()) return {};
-    return {walk.pose()};
+    if (!found) return std::nullopt;
+    const double to = *found + (item.signal_direction != 0 ? 20.0 : -20.0);
+    if (to >= 0.0 && to <= node->length) return network.point(node_index, to);
+    if (!walk_on) return std::nullopt;
+    TrackTraveller walk(*walk_on, node_index, *found, item.signal_direction != 0);
+    if (!walk.move(20.0).ok()) return std::nullopt;
+    return walk.pose();
 }
 
 const std::vector<std::uint32_t>& SignalSystem::unit_items(const std::uint32_t unit) const {
