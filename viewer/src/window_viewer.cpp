@@ -4897,19 +4897,30 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             // one. It waits for this iteration because a surface has one
             // acquire and one present a frame; a second acquire of the same
             // surface in one iteration panics in wgpu-native.
-            if (const auto texture = surface.acquire()) {
-                const auto view = wgpuTextureCreateView(texture, nullptr);
-                auto hold_encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
-                frame_generator->copy(hold_encoder, view);
-                const auto hold_commands = wgpuCommandEncoderFinish(hold_encoder, nullptr);
-                const auto queue = wgpuDeviceGetQueue(device);
-                wgpuQueueSubmit(queue, 1, &hold_commands);
-                wgpuQueueRelease(queue);
-                surface.present();
-                wgpuCommandBufferRelease(hold_commands);
-                wgpuCommandEncoderRelease(hold_encoder);
-                wgpuTextureViewRelease(view);
-                wgpuTextureRelease(texture);
+            //
+            // The size comes first: a window resized since the made frame
+            // leaves the surface out of date, and acquiring that would be
+            // the panic's "surface image is already acquired" at the next,
+            // main, acquire. Minimised, there is nothing to show.
+            int pending_width = 0, pending_height = 0;
+            glfwGetFramebufferSize(window.get(), &pending_width, &pending_height);
+            if (pending_width > 0 && pending_height > 0) surface.resize(static_cast<std::uint32_t>(pending_width),
+                                                                        static_cast<std::uint32_t>(pending_height));
+            if (pending_width > 0 && pending_height > 0) {
+                if (const auto texture = surface.acquire()) {
+                    const auto view = wgpuTextureCreateView(texture, nullptr);
+                    auto hold_encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
+                    frame_generator->copy(hold_encoder, view);
+                    const auto hold_commands = wgpuCommandEncoderFinish(hold_encoder, nullptr);
+                    const auto queue = wgpuDeviceGetQueue(device);
+                    wgpuQueueSubmit(queue, 1, &hold_commands);
+                    wgpuQueueRelease(queue);
+                    surface.present();
+                    wgpuCommandBufferRelease(hold_commands);
+                    wgpuCommandEncoderRelease(hold_encoder);
+                    wgpuTextureViewRelease(view);
+                    wgpuTextureRelease(texture);
+                }
             }
             frame_generator->finish_frame();
             fg_real_pending = false;
