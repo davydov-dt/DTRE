@@ -124,6 +124,10 @@ constexpr TextPair texts[] = {
      "команды кадра недействительны (см. ошибку WebGPU выше): кадр пропущен"},
     {"video memory short (%s): the textures at most %u texels a side in this run",
      "не хватает видеопамяти (%s): текстуры в этом запуске не больше %u текселей по стороне"},
+    {"video memory short: %u of %u MB used, the models' textures only %u MB of it: their size left as it is "
+     "(less anti-aliasing, a lower shadows' quality or no ray shadows free more)",
+     "не хватает видеопамяти: занято %u из %u МБ, а текстуры моделей из них всего %u МБ: их размер не снижаем "
+     "(больше освободят меньшее сглаживание, качество теней пониже или выключенные тени лучами)"},
     {"a texture or buffer not made", "не создалась текстура или буфер"},
     {"its budget nearly used", "её бюджет почти исчерпан"},
     {"texture '%s': %s", "текстура '%s': %s"},

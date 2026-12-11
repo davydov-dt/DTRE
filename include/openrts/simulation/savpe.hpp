@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -68,5 +69,67 @@ struct SavpeVoiceLine {
 // stops within `tolerance` km of one of its points); the line's index, or
 // -1 when none fits at least two stops.
 int match_savpe_voices(std::vector<SavpeStop>& stops, const std::vector<SavpeVoiceLine>& lines, float tolerance = 0.3f);
+
+// Stage 2: the device (docs/savpe.md). It goes by the train's place on its
+// route all along (the testers' choice for a simulator: no path sensor, no
+// "Пуск" clearing it): the stops are the route's, the place is the train's
+// leading end in metres along the route; off the route, by its coordinate
+// (the old САВПЭ's way: it runs on by the picket).
+struct SavpeAnnouncement {
+    enum class Kind : std::uint8_t {
+        welcome,   // at the first stop: "добро пожаловать, поезд следует до" the last, "со всеми остановками"
+        departure, // standing ~15 s at a stop (or past it): "следующая" B, "двери закрываются"
+        arrival,   // ~200 m before a platform's far end: its name, "следующая" B, or "конечная"
+    };
+    Kind kind = Kind::arrival;
+    std::size_t stop{};             // the stop named: the next one leaving, the one reached arriving, the last welcoming
+    std::vector<std::string> files; // in order; empty: a name has no voice (nothing said)
+};
+
+class SavpeDevice {
+public:
+    // When it speaks (docs/savpe.md, stage 2).
+    static constexpr double arrival_before = 200.0;  // m before the platform's far end
+    static constexpr float departure_after = 15.0f;  // s standing at a stop
+    static constexpr float welcome_after = 3.0f;     // s standing at the first stop
+    static constexpr float standing_speed = 0.3f;    // m/s
+    static constexpr double passed_beyond = 50.0;    // m past the far end: gone by without stopping
+
+    SavpeDevice() = default;
+    // The route's stops (savpe_stops, voiced by match_savpe_voices), each at
+    // its far end's metres along the route (`along`, as the stops); the
+    // line whose common phrases it takes (its made-of-parts ones), or none.
+    SavpeDevice(std::vector<SavpeStop> stops, std::vector<double> along, const SavpeVoiceLine* line);
+
+    // One step: the leading end's metres along the route (none: off it, see
+    // along_by_km), its speed. What it says now, in order.
+    std::vector<SavpeAnnouncement> update(std::optional<double> along, float speed, float dt);
+
+    // Off the route: metres along from the train's coordinate (km) by the
+    // stops' own (between the two around it, or on from the nearest pair).
+    [[nodiscard]] std::optional<double> along_by_km(float km) const;
+
+    [[nodiscard]] const std::vector<SavpeStop>& stops() const noexcept { return stops_; }
+    [[nodiscard]] const std::vector<double>& along() const noexcept { return along_; }
+    // The stop it announces next (the one ahead not yet reached); none past the last.
+    [[nodiscard]] std::optional<std::size_t> next_stop() const noexcept;
+    // The files of each announcement, for a stop (empty when a name has no voice).
+    [[nodiscard]] std::vector<std::string> welcome_files() const;
+    [[nodiscard]] std::vector<std::string> departure_files(std::size_t next) const;
+    [[nodiscard]] std::vector<std::string> arrival_files(std::size_t stop) const;
+
+private:
+    std::vector<SavpeStop> stops_;
+    std::vector<double> along_;
+    std::string next_, doors_, welcome_, all_stops_, terminus_; // the line's common phrases
+    bool parts_ = false;
+    std::vector<std::uint8_t> arrived_;  // arrival said
+    std::vector<std::uint8_t> departed_; // the departure towards it said
+    std::optional<double> place_;        // the last place known
+    std::optional<std::size_t> standing_at_;
+    float standing_ = 0.0f;
+    bool welcomed_ = false;
+    bool moved_ = false; // gone on from a stop: no more welcome
+};
 
 } // namespace openrts::simulation

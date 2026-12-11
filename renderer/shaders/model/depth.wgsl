@@ -7,6 +7,10 @@
 // the doorway, not its end wall); the shadow passes draw every instance whole.
 // The map editor's pick (fs_pick*, docs/editor.md 3.1): the instance's index
 // + 1 into an R32Uint target, the cut-outs cut as here.
+// The camera's pass with the reflections by rays (vs_surfaces, fs_surfaces*;
+// effects/ray_reflect): each pixel's surface too, into an RGBA16Float
+// target: its normal in the world (octahedral, xy), its roughness (z) and
+// how much it reflects (w; 0: none traced).
 struct DepthFrame {
     view_projection: mat4x4<f32>, // from `reference`: clip = this x (world - reference)
     portals: array<mat4x4<f32>, 2>, // the camera's pass: as Frame.portals
@@ -44,6 +48,9 @@ struct Local {
 @group(0) @binding(0) var source_texture: texture_2d<f32>;
 @group(0) @binding(1) var source_sampler: sampler;
 @group(0) @binding(2) var<storage, read> draws: array<Draw>;
+// openRTS's material's ORM map (the surfaces' roughness and metallic,
+// fs_surfaces*; read where draw.maps.z says it has one).
+@group(0) @binding(3) var orm_texture: texture_2d<f32>;
 @group(1) @binding(0) var<uniform> depth_frame: DepthFrame;
 @group(1) @binding(1) var<storage, read> instances: array<Instance>;
 @group(1) @binding(2) var<storage, read> instance_ids: array<vec2<u32>>;
@@ -58,6 +65,9 @@ struct DepthOut {
     // opaque only: a blended body is there, its glass not).
     @location(3) @interpolate(flat) cut: f32,
     @location(4) @interpolate(flat) pick: u32, // the instance's index + 1
+    // vs_surfaces: the normal in the world; the draw (draws[]).
+    @location(5) normal: vec3<f32>,
+    @location(6) @interpolate(flat) draw_slot: u32,
 };
 
 fn through_portal(p: mat4x4<f32>, world: vec3<f32>) -> bool {
@@ -114,6 +124,31 @@ fn portal_keeps(code: i32, world: vec3<f32>) -> bool {
 
 @vertex
 fn vs_depth(@location(0) position: vec3<f32>, @location(2) uv: vec2<f32>, @builtin(instance_index) index: u32) -> DepthOut {
+    return depth_out(position, uv, index);
+}
+
+// The camera's pass with the surfaces (fs_surfaces*): the normal too, as
+// the main pass's placement() turns it.
+@vertex
+fn vs_surfaces(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>,
+               @builtin(instance_index) index: u32) -> DepthOut {
+    var out = depth_out(position, uv, index);
+    let entry = instance_ids[index];
+    let instance = instances[entry.x];
+    let draw = draws[entry.y];
+    var local_normal = draw.local_normal;
+    if (instance.locals >= 0 && draw.matrix_index >= 0) {
+        local_normal = locals[u32(instance.locals + draw.matrix_index)].normal;
+    }
+    out.normal = (instance.normal * local_normal * vec4<f32>(normal, 0.0)).xyz;
+    // Circumference lights as if facing up (model/experimental.wgsl).
+    if (draw.light_material == -9) {
+        out.normal = vec3<f32>(0.0, 1.0, 0.0);
+    }
+    return out;
+}
+
+fn depth_out(position: vec3<f32>, uv: vec2<f32>, index: u32) -> DepthOut {
     let entry = instance_ids[index];
     let instance = instances[entry.x];
     let draw = draws[entry.y];
@@ -122,6 +157,8 @@ fn vs_depth(@location(0) position: vec3<f32>, @location(2) uv: vec2<f32>, @built
         local = locals[u32(instance.locals + draw.matrix_index)].matrix;
     }
     var out: DepthOut;
+    out.normal = vec3<f32>(0.0);
+    out.draw_slot = entry.y;
     var transform = instance.transform;
     transform[3] = vec4<f32>(transform[3].xyz - depth_frame.reference.xyz, transform[3].w);
     let from_reference = transform * local * vec4<f32>(position, 1.0);
@@ -160,6 +197,70 @@ fn fs_cutout_portal(input: DepthOut) {
 @fragment
 fn fs_pick(input: DepthOut) -> @location(0) u32 {
     return input.pick;
+}
+
+// A normal packed octahedrally (two values -1..1).
+fn surface_pack_normal(n: vec3<f32>) -> vec2<f32> {
+    let m = n / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);
+    if (m.z >= 0.0) { return m.xy; }
+    return (vec2<f32>(1.0) - abs(m.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), m.xy >= vec2<f32>(0.0));
+}
+
+// The surface for the reflections by rays: the normal, the roughness and how
+// much it reflects as the main pass takes them from the draw (its maps'
+// detail left out). None traced on an unlit draw (FullBright, the unlit
+// shaders, a night texture), on foliage (a cut-out lit as a cut-out, the
+// main pass's lit_as_opaque) or past the drawing's cut-off for glass (the
+// pre-pass keeps a blended body's nearly opaque texels: as the body).
+// `orm`: the ORM map's texel (each entry reads it first: in uniform control).
+fn surface_of(input: DepthOut, cut_out: bool, orm: vec3<f32>) -> vec4<f32> {
+    let draw = draws[input.draw_slot];
+    let unlit = draw.named_shader == 1 || draw.named_shader == 3 || draw.named_shader == 6 || draw.light_material == -8
+        || draw.light_material == -16;
+    let foliage = cut_out && draw.cut_out.x <= 0.5 && input.cut < 0.85;
+    let length2 = dot(input.normal, input.normal);
+    if (unlit || foliage || length2 < 1e-12) { return vec4<f32>(0.0); }
+    let n = input.normal * inverseSqrt(length2);
+    // The roughness and metallic times the ORM map's (as the main pass's).
+    let mapped = draw.maps.z > 0.5;
+    let roughness = draw.surface.x * select(1.0, orm.y, mapped);
+    let metallic = draw.surface.y * select(1.0, orm.z, mapped);
+    // A metal reflects all; a dielectric its specular share.
+    let reflects = mix(clamp(draw.surface.w, 0.0, 1.0), 1.0, clamp(metallic, 0.0, 1.0));
+    return vec4<f32>(surface_pack_normal(n), clamp(roughness, 0.0, 1.0), reflects);
+}
+
+@fragment
+fn fs_surfaces(input: DepthOut) -> @location(0) vec4<f32> {
+    let orm = textureSample(orm_texture, source_sampler, input.uv).xyz;
+    return surface_of(input, false, orm);
+}
+
+@fragment
+fn fs_surfaces_cutout(input: DepthOut) -> @location(0) vec4<f32> {
+    let orm = textureSample(orm_texture, source_sampler, input.uv).xyz;
+    if (!(textureSample(source_texture, source_sampler, input.uv).a > input.cut)) {
+        discard;
+    }
+    return surface_of(input, true, orm);
+}
+
+@fragment
+fn fs_surfaces_portal(input: DepthOut) -> @location(0) vec4<f32> {
+    let orm = textureSample(orm_texture, source_sampler, input.uv).xyz;
+    if (!portal_keeps(input.portal, input.world)) {
+        discard;
+    }
+    return surface_of(input, false, orm);
+}
+
+@fragment
+fn fs_surfaces_cutout_portal(input: DepthOut) -> @location(0) vec4<f32> {
+    let orm = textureSample(orm_texture, source_sampler, input.uv).xyz;
+    if (!portal_keeps(input.portal, input.world) || !(textureSample(source_texture, source_sampler, input.uv).a > input.cut)) {
+        discard;
+    }
+    return surface_of(input, true, orm);
 }
 
 @fragment

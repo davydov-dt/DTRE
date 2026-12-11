@@ -970,6 +970,9 @@ void Engineer::update(CabView& cab, const EngineerControls& controls, const glm:
             cab.toggle_window(choice.index);
             break;
         case Target::door:
+            // Its DLL keeps it shut (CanBeOpened taken away): RTS opens it
+            // no more by hand; an open one still closes.
+            if (cab.door_locked(choice.index) && !cab.door_open(choice.index)) break;
             if (controls.action_ctrl
                 && (to_car_outside(sd.doors[choice.index]) || (is_exterior(sd.doors[choice.index]) && door_way(choice.index)))) {
                 // RTS 0x4121BC -> 0x431270: Ctrl+Enter opens the door and
@@ -1072,6 +1075,10 @@ void Engineer::update(CabView& cab, const EngineerControls& controls, const glm:
     case Target::door: {
         const auto c = choose(cab, car);
         const auto& door = cab.description().doors[c.index];
+        if (cab.door_locked(c.index) && !cab.door_open(c.index)) {
+            prompt_ = tr("Locked: the door does not open now");
+            break;
+        }
         prompt_ = to_car_outside(door) || (is_exterior(door) && door_way(c.index))
                       ? (cab.door_open(c.index) ? tr("Enter: close the door, Ctrl+Enter: go out")
                                                 : tr("Enter: open the door, Ctrl+Enter: go out"))

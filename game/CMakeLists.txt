@@ -15,6 +15,9 @@ if(TARGET openrts_viewer_core)
     openrts_configure_target(openrts_game)
     openrts_add_icon(openrts_game)
     openrts_embed_dllhost(openrts_game)
+    # openrts-dllhost64.exe beside the game for the trains' 64-bit DLLs; the
+    # 32-bit one is embedded above and lands there too (same build).
+    openrts_copy_dllhost(openrts_game)
     target_link_libraries(openrts_game PRIVATE openrts_viewer_core winmm)
     if(WIN32)
         # WIC decodes the menu's pictures; ShellExecute opens its links;
@@ -23,8 +26,7 @@ if(TARGET openrts_viewer_core)
     endif()
     openrts_copy_wgpu_runtime(openrts_game)
     openrts_copy_streamline(openrts_game)
-    # The 32-bit host is embedded (openrts_embed_dllhost): no separate file.
-    # The menu's faces and pictures beside the program, so a build folder
+    # The 32-bit host is embedded (openrts_embed_dllhost): no separate file.    # The menu's faces and pictures beside the program, so a build folder
     # starts as is.
     add_custom_command(TARGET openrts_game POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory

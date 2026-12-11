@@ -285,7 +285,8 @@ index with the image. `openrts-shape export` writes each part's steadiest
    what the light thrown back's rays take of a material, its albedo, own
    light or normal where a ray from the eye meets it:
    `hit-albedo|hit-emission|hit-normal`, docs/ray-tracing.md "The surface
-   a ray meets"; for one run). Files are watched: saving a material or a map redraws the
+   a ray meets"; what a glossy surface reflects by rays: `reflections`,
+   docs/ray-tracing.md "Reflections by rays"; for one run). Files are watched: saving a material or a map redraws the
    model. The inspector (F12, "PBR material (openRTS)") shows a part's
    material, where each field came from (RTS, texture, texture variant,
    shape, inspector) and what was wrong with the files.

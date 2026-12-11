@@ -635,7 +635,7 @@ void LegacyCab::draw_window(const std::function<void()>& extra) {
         const auto path = trainplugin::utf16_to_utf8(m.path);
         const auto slash = path.find_last_of("/\\");
         ImGui::TextDisabled("%s: %s, TS_VERSION %u", path.substr(slash == std::string::npos ? 0 : slash + 1).c_str(),
-                            m.status == 0 ? tr("loaded") : m.status > 0 ? tr("not loaded (openRTS's devices)") : tr("refused"), m.version[1]);
+                            m.status == 0 ? tr("loaded") : m.status > 0 ? tr("not loaded") : tr("refused"), m.version[1]);
     }
     // On foot they are on whatever is chosen (the box shows it, greyed).
     bool keys_on = keyboard();

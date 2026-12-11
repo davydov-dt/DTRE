@@ -50,6 +50,18 @@ enum class BrakeDistributor : std::uint8_t {
 // Its name as written: "483", "292", "305-000", "305-001", "" for inferred.
 [[nodiscard]] const char* brake_distributor_name(BrakeDistributor distributor) noexcept;
 
+// The draft gear (поглощающий аппарат) behind a car's automatic coupler
+// under openRTS's couplers (simulation/draft_gear.hpp, docs/train.md
+// "Couplers"): file, the RTS spring of the file's Coupling blocks; sh1tm,
+// the СА-3's Ш-1-ТМ. ORTSDraftGear ( name ) in the file or its companion,
+// else the stock rules (freight cars and locomotives: Ш-1-ТМ).
+enum class DraftGear : std::uint8_t { file, sh1tm };
+// "Ш-1-ТМ" / "SH-1-TM" / "sh1tm" in any case, "none" / "file": the file's;
+// anything else: nothing.
+[[nodiscard]] std::optional<DraftGear> draft_gear_from(std::string_view name);
+// Its name as written: "Ш-1-ТМ", "none".
+[[nodiscard]] const char* draft_gear_name(DraftGear gear) noexcept;
+
 // ---- consists ---------------------------------------------------------------
 
 // FreightAnim of a consist entry (RTS "FreightAnim description"): a cargo or
@@ -421,6 +433,7 @@ struct WagonDefinition {
     // PassengerCapacity: who boards at a stop (RTS 0x44247C: 200 for a
     // Carriage without it, 0 for anything else; negative read as 0).
     float passenger_capacity{};
+    DraftGear draft_gear = DraftGear::file; // under openRTS's couplers
     float derail_rail_height{};
     float derail_rail_force = 240000.0f;
     float derail_buffer_force{};
@@ -479,6 +492,7 @@ struct WagonOverrides {
     std::optional<BrakeDistributor> distributor;
     std::optional<float> compressor_on, compressor_off; // atm
     std::optional<float> compressor_capacity;           // m³ of free air a minute
+    std::optional<DraftGear> draft_gear;
 };
 // The car as parsed, its folder, its file (with the extension), an .eng.
 using WagonRules = std::function<WagonOverrides(const struct WagonDefinition& car, std::string_view folder, std::string_view file,

@@ -16,6 +16,11 @@
 // texel's light also into the light kept in the world (effects.cache.x,
 // effects/radiance_cache_common), its cell's face by it.
 @group(0) @binding(5) var guide: texture_2d<f32>;
+// With the reflections by rays (effects.reflect.x): the frame at its own
+// size too, each pixel's light (capped higher: a reflection shows a bulb's
+// glow) and its distance (a, as `kept`'s), for the next frame's
+// reflections (effects/ray_reflect's reflect_source).
+@group(0) @binding(6) var reflect_source: texture_storage_2d<rgba16float, write>;
 
 // The world point (the effects' space) of pixel `p` and its depth `d`.
 fn kept_world(p: vec2<i32>, d: f32, size: vec2<f32>) -> vec3<f32> {
@@ -33,6 +38,26 @@ fn radiance_keep(@builtin(global_invocation_id) id: vec3<u32>) {
     if (out.x >= half_size.x || out.y >= half_size.y) { return; }
     let dims = vec2<i32>(textureDimensions(scene_depth));
     let size = vec2<f32>(dims);
+    if (effects.reflect.x > 0.5) {
+        for (var k = 0; k < 4; k = k + 1) {
+            let q = out * 2 + vec2<i32>(k % 2, k / 2);
+            if (any(q >= dims)) { continue; }
+            let dq = textureLoad(scene_depth, q, 0);
+            if (dq == 0.0 || dq == 1.0) {
+                textureStore(reflect_source, q, vec4<f32>(0.0));
+                continue;
+            }
+            let far_q = distance(kept_world(q, dq, size), effects.eye.xyz);
+            let mq = textureLoad(moving_depth, q, 0);
+            var train_q = false;
+            if (mq != 0.0 && mq != 1.0) {
+                train_q = abs(distance(kept_world(q, mq, size), effects.eye.xyz) - far_q) <= 0.005 * far_q + 0.01;
+            }
+            let c = max(textureLoad(frame_colour, q, 0).rgb, vec3<f32>(0.0));
+            let peak = max(c.x, max(c.y, c.z));
+            textureStore(reflect_source, q, vec4<f32>(c * min(1.0, 256.0 / max(peak, 1e-6)), select(far_q, -far_q, train_q)));
+        }
+    }
     let first = min(out * 2, dims - 1);
     let d = textureLoad(scene_depth, first, 0);
     // The sky: nothing a ray meets (none that far).

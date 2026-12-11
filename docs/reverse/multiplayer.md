@@ -339,7 +339,10 @@ its own train and the parts cut off from it. Per car:
 - Which group of its `.sms` it plays is decided when the car loads
   (`0x4F0BC8`): an engine neither cold nor AI plays as the player's own
   (group 7, else the first), a cold one and a wagon group 0 only
-  (`../sound.md`, "Groups by owner"; static, PROBABLE).
+  (`../sound.md`, "Groups by owner"; static, PROBABLE). Testers hear
+  another player's cars in RTS (2026-12-10), so the object is probably
+  made again elsewhere; that is not traced. openRTS plays them as another
+  train's.
 
 **Slots on the receiving side** (`0x4C3DE0`):
 - 1, the cab sound (`car+444+16`): for `0x463A` only, and only on a kind-4

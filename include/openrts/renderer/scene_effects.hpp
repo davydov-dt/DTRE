@@ -63,6 +63,13 @@ struct SceneEffectSettings {
     // their normals and materials; 2026-12-08), else the cells' own
     // guesses (a grey, the way back). A check: `nohit` in --effects.
     bool ray_hit_surfaces = true;
+    // Reflections by rays (effects/ray_reflect, 2026-12-10): what a glossy
+    // surface reflects traced from each of its pixels, on the screen first
+    // (screen-space reflections), then through the scene where the screen
+    // has it not, in place of the sky's probe alone. With the light thrown
+    // back (its kept frame and cells light what the reflections meet) and
+    // the sky's light (PBR stage 2).
+    bool ray_reflections = false;
     // Their denoiser's filter (effects/ray_sky_denoise, SVGF's edge-aware
     // à-trous after the frames averaged); off: the frames' average alone.
     bool ray_sky_denoise = true;

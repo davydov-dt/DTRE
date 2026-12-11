@@ -26,6 +26,7 @@
 #include <thread>
 #include <vector>
 
+#include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/core/virtual_path.hpp>
@@ -426,7 +427,9 @@ int conflicts(const Options& options) {
 
 } // namespace
 
-int main(const int argc, char* argv[]) {
+int main(int argc, char* argv[]) {
+    openrts::core::Utf8CommandLine command_line(argc, argv);
+    openrts::core::utf8_console();
     if (argc < 2) {
         print_usage();
         return usage_error;

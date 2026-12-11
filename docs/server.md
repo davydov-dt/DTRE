@@ -294,10 +294,32 @@ openRTS itself is the console (the user's choice, 2026-11-09):
   the ones under its rear, and the routes to and from its track waited 3
   minutes, testers): the ones ahead of its leading end within
   `stop_reach`, 10 m + its speed × 5 s (the driver's reaction) + its
-  braking way at 0.4 m/s²; none while it stands (below 0.5 m/s). The ones
-  it has passed are not held: those under it stay occupied by its cars. A
-  way without junctions (onto a single-track stretch) stays kept against
-  oncoming routes unless the train can stop short of a signal of it ahead.
+  braking way at 0.4 m/s²; none while it stands (below 0.5 m/s). And
+  (2026-12-10, testers: a train past the home signal of Ильичевск-1, its
+  route laid anew through another track, a junction thrown just ahead of
+  it) the ones between its leading end and the next train signal on its
+  way, whatever its speed and however far: its own section, which it runs
+  over whatever any signal shows, held till it passes them as an ЭЦ holds
+  them (or the 3 minutes are up). No signal left on the way, `stop_reach`
+  alone. The ones it has passed are not held: those under it stay
+  occupied by its cars. A way without junctions (onto a single-track
+  stretch) stays kept against oncoming routes unless the train can stop
+  short of a signal of it ahead.
+
+  By ЭЦ's rules (2026-12-10, testers; it replaces the above where a train
+  signal stands ahead of the train on the way): a cancelled route is cut
+  at its train signals. A train is "at" a signal when any of its cars is
+  in the block section just before it (its approach; just that one
+  section, whatever its length: the testers' choice for the simulator).
+  The routes it is in or at (from its leading end through the route from
+  the first signal ahead of it, to the next one) keep their junctions 3
+  minutes (1 a shunting route), whatever its speed, standing or not,
+  freed only behind its rear; the rest of the way keeps them 4 s (an ЭЦ
+  releases a route with its approach free in 3-5 s). A route without a
+  train likewise: a train at its start signal (going back from it to the
+  signal before it), the route from it to the next signal 3 minutes, the
+  rest 4 s; no train there, free at once. The console says "free in 4 s"
+  for those.
   Meanwhile:
   - the junctions behind the train's rear are freed one by one, as a
     route's are; those ahead once it can stop short of them (it slowed or
@@ -313,7 +335,19 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     route's next segment, the Legacy console's route by length) keeps the
     junctions the new one does not run over the same way;
   - a route the train approaches cannot have a junction thrown under it
-    by a new one at all: "cancel the route" first.
+    by a new one at all: "cancel the route" first. Within its section
+    (above) neither: cancelled, those stay held too;
+  - a new route for a train asked from the map (the console's "set the
+    train route") first looks for a way over the junctions held ahead of
+    it as they stand, the dispatcher's chosen branches kept; only when
+    none leads there, the shortest way, which is refused if it wants one
+    of them thrown (2026-12-10: the shortest way went through the other
+    track of the station). Nor may it throw any junction of the train's
+    route still set that the train has not passed, near or far, the
+    train approaching or not: "cancel it first" (testers, by ЭЦ's rules:
+    a junction in a set train or shunting route is not thrown, a train
+    on it or not, till the route is cancelled; the cancel then holds
+    what approach locking holds).
   
   Without a train placed on the server's track, or far from its route, a
   cancel frees everything at once as before. The delay runs while the game
@@ -387,6 +421,41 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     number at the start of what is still held; `route free` lists them.
     Over the wire: `openrts_console_free_routes` `0x45E1` and the start in
     `console_route`'s flag 16 (`docs/net.md`).
+- **The approach bell (2026-12-10, testers):** the console rings a bell
+  of half a second as a train takes one of the two block sections right
+  before a station: first the one ending at the signal in front of the
+  home signal (the last automatic block signal), then the one ending at
+  the home signal itself, whatever the home signal shows. A line in the
+  console's log says which train, which home signal and which station.
+  - The home signals are the units the route database marks with
+    `UnitFlags` bit 0: on every installed route they are exactly the
+    stations' Н, Ч, НД, ЧД, НК... (Kuban 56, Novokuznetsk 147); the
+    signal in front of one must be automatic block (bit 4), so a stretch
+    without block signals rings once, at the home signal.
+  - The server sees it on its signals' step (`GameServer::ring_approaches`):
+    a train's leading end passed a signal when the first NORMAL signal
+    ahead of it is the one that was second. The same train at the same
+    section rings once in 2 minutes (a train standing at a signal, its
+    place jittering across it).
+  - The bell is made by the console (`viewer/src/console_bell.cpp`, an
+    electric bell's hammer some 22 times a second); a mod's
+    `SOUND/OPENRTS/CONSOLE/approach_bell.wav` replaces it. The console's
+    "Log and commands" has it on or off (off by default since 2026-12-11,
+    remembered; the notices below stay on).
+    Over the wire: `openrts_console_approach` `0x45DC` (`docs/net.md`).
+  - For every station (the default) or only for the stations ticked there
+    (the route database's, "Tick all", "Untick all"; remembered): a
+    dispatcher with half the map rang all the time (testers 2026-12-10).
+    The log's line comes for every station whatever is ticked: what
+    happens at the other end of the dispatcher's stretch stays seen.
+  - Notices (testers 2026-12-10, with the bell or without it): a small
+    one in the bottom right corner for each bell ("No. 2001: before the
+    signal in front of home signal Краснодар-2, Ч"), 4 at most, each 15 s
+    or till its cross. A click on one centres the map on the home signal
+    and opens it (`TrackControl::show_signal`); the camera stays, the
+    map's Ctrl+T takes it there. On or off by their own checkbox (on by
+    default, remembered), for the same stations as the bell. The package
+    carries the home signal's TDB item for it.
 - **The same on the console's map (2026-11-27):** a train's menu, "Set a
   route" (or "Edit the route" for a route it holds), the same route mode
   on the console's map: the request goes to the server, which answers with
@@ -925,6 +994,10 @@ RTS's ДСП works a traffic train:
 - **The players see it:** its place (`0x4603`) every 0.5 s while it moves
   (1.5 s standing), and openRTS players its motion (`0x45EE`) as for the
   trains the server runs.
+- **They hear it** as a traffic train (2026-12-10, testers). Its engines
+  go by the seeming throttle, which each client works out from the
+  acceleration in those positions. Before, only its wheels were heard
+  (`net.md`, "Remote sound").
 - **Worked from:** RTS's ДСП (`0x4505` go / stop, `0x4506` the way,
   `0x4508` the speed, `0x4509` coupling, as `rts_server.exe` takes them;
   each goes to the other consoles), the console's `traffic`, the server

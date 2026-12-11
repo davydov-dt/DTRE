@@ -1054,6 +1054,7 @@ struct PanelState {
     bool smooth_train_textures = false;
     int compress_textures = 2; // renderer/bc7.hpp: 0 not, 1 in memory, 2 kept on disk
     int texture_size = 0;      // renderer::texture_size_limit: 0 as the files, 1 1024, 2 512, 3 256
+    bool texture_size_lowered = false; // by the video memory short in this run (not remembered)
     bool screen_supersampling = true;    // the cab screens supersampled (renderer::cab_screens_supersampled)
     int taa_view = 0;                    // the temporal AA's preview (TemporalAAFrame::view), not kept
     int taa_scale = 0;                   // TAAU: the scene drawn at taau_scales[] of the window's size, upscaled by the TAA
@@ -1803,6 +1804,7 @@ private:
                                              : panel.texture_size == 1 ? "(2048 ones at 1024: a quarter of their memory, near objects a little softer)"
                                              : panel.texture_size == 2 ? "(at 512: a quarter of 1024's; cabs and near cars blurred)"
                                                                        : "(at 256: the least memory; everything near blurred)"));
+                if (panel.texture_size_lowered) disabled_note(tr("(lowered in this run: the video memory was short)"));
                 // The disk cache: counted every 2 s while shown, cleared on the button.
                 static renderer::TextureCacheSize cache_size;
                 static double counted_at = -100.0;
@@ -1994,9 +1996,10 @@ private:
                                                     tr("the light alone (grey base colour)"),
                                                     tr("rays meet: albedo (magenta: not known)"),
                                                     tr("rays meet: own light (magenta: not known)"),
-                                                    tr("rays meet: normal (magenta: not known)")};
+                                                    tr("rays meet: normal (magenta: not known)"),
+                                                    tr("reflections by rays (dark purple: none traced)")};
                     ImGui::SetNextItemWidth(200.0f);
-                    ImGui::Combo(tr("Show the material (a check)"), &panel.effects.material_view, material_views, 14);
+                    ImGui::Combo(tr("Show the material (a check)"), &panel.effects.material_view, material_views, 15);
                     ImGui::Unindent();
                 }
                 if (!panel.hdr) {
@@ -2149,6 +2152,8 @@ private:
                             remember("sky_bounce_strength", std::to_string(panel.effects.ray_bounce_strength));
                         if (ImGui::Checkbox(tr("Light from what is off the screen or hidden (kept in the world)"), &panel.effects.ray_bounce_world))
                             remember("sky_bounce_world", panel.effects.ray_bounce_world ? "1" : "0");
+                        if (ImGui::Checkbox(tr("Reflections by rays: on the screen, then through the scene (PBR)"), &panel.effects.ray_reflections))
+                            remember("sky_reflect", panel.effects.ray_reflections ? "1" : "0");
                     }
                     ImGui::Unindent();
                 }
@@ -4629,7 +4634,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     if (options.lamps_daylight) panel.effects.lamps_in_daylight = std::clamp(*options.lamps_daylight, 0.0f, 1.0f);
     if (options.ground_bounce) panel.effects.ground_bounce = std::clamp(*options.ground_bounce, 0.0f, 0.5f);
     if (options.auto_exposure) panel.auto_exposure.on = *options.auto_exposure;
-    if (options.material_view) panel.effects.material_view = std::clamp(*options.material_view, 0, 13);
+    if (options.material_view) panel.effects.material_view = std::clamp(*options.material_view, 0, 14);
     if (options.auto_exposure_strength) panel.auto_exposure.strength = std::clamp(*options.auto_exposure_strength, 0.0f, 1.0f);
     if (options.sky_light_strength) panel.effects.sky_light_strength = std::clamp(*options.sky_light_strength, 0.0f, 2.0f);
     if (options.sky_reflections) panel.effects.sky_reflection_strength = std::clamp(*options.sky_reflections, 0.0f, 2.0f);
@@ -4688,6 +4693,8 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         // giscreen: the light thrown back from the last frame's screen alone
         // (without the light kept in the world).
         panel.effects.ray_bounce_world = !has("giscreen");
+        // reflect: the reflections by rays (with gi: they read its light).
+        panel.effects.ray_reflections = has("reflect");
         // nohit: the surfaces the rays meet not read (their normals,
         // materials: effects/ray_hit), a check.
         panel.effects.ray_hit_surfaces = !has("nohit");
@@ -6795,19 +6802,35 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         // memory): the models' textures a size down for this run (the
         // panel's choice not remembered), every 10 s at most, to 256 texels
         // (testers 2026-12-08: an Intel HD 620 with 8 GB crashed loading a
-        // cab's textures).
+        // cab's textures). The budget nearly used steps only while the
+        // models' textures are a quarter of what is used at least: a 4 GB
+        // laptop card had 2.7 GB of the frame's targets, the effects and the
+        // models', each step took its textures down to 256 for nothing, the
+        // cars blurred and the memory as short (testers 2026-12-10).
         {
             static double stepped_at = -1.0e9;
+            static bool told_not_textures = false;
             const auto& memory = panel.video_memory;
             const bool ran_out = renderer::video_memory_ran_out();
             const bool nearly = memory.known && memory.budget > 0 && memory.usage > memory.budget / 100 * 95;
             if ((ran_out || nearly) && panel.texture_size < 3 && now - stepped_at >= 10.0) {
-                stepped_at = now;
-                ++panel.texture_size;
-                constexpr unsigned sides[] = {0, 1024, 512, 256};
-                std::cout << trf("video memory short (%s): the textures at most %u texels a side in this run", ran_out ? tr("a texture or buffer not made") : tr("its budget nearly used"),
-                                 sides[panel.texture_size])
-                          << std::endl;
+                const auto textures = renderer.stats().texture_bytes; // walks the cache under its lock
+                stepped_at = now; // looked at again in 10 s, stepped or not
+                if (ran_out || textures >= memory.usage / 4) {
+                    ++panel.texture_size;
+                    panel.texture_size_lowered = true;
+                    constexpr unsigned sides[] = {0, 1024, 512, 256};
+                    std::cout << trf("video memory short (%s): the textures at most %u texels a side in this run",
+                                     ran_out ? tr("a texture or buffer not made") : tr("its budget nearly used"), sides[panel.texture_size])
+                              << std::endl;
+                } else if (!told_not_textures) {
+                    told_not_textures = true;
+                    std::cout << trf("video memory short: %u of %u MB used, the models' textures only %u MB of it: their size left as it is "
+                                     "(less anti-aliasing, a lower shadows' quality or no ray shadows free more)",
+                                     static_cast<unsigned>(memory.usage / 1048576), static_cast<unsigned>(memory.budget / 1048576),
+                                     static_cast<unsigned>(textures / 1048576))
+                              << std::endl;
+                }
             }
         }
         if (!capture && !options.menu && now >= perf_at) {
@@ -6816,7 +6839,9 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                 std::cout << "perf memory: " << memory.usage / 1048576 << " of " << memory.budget / 1048576 << " MB budget (card "
                           << memory.total / 1048576 << " MB), shared " << memory.shared_usage / 1048576 << " MB"
                           << (memory.over_budget() ? " OVER BUDGET" : "") << "; textures " << renderer.stats().texture_bytes / 1048576
-                          << " MB, uncompressed " << renderer.stats().rgba8_texture_bytes / 1048576 << " MB; meshes kept to choose by "
+                          << " MB, uncompressed " << renderer.stats().rgba8_texture_bytes / 1048576 << " MB, all textures "
+                          << renderer::uploaded_texture_bytes() / 1048576 << " MB; model geometry " << renderer.stats().geometry_bytes / 1048576
+                          << " MB, terrain buffers " << renderer::terrain_tile_buffer_bytes() / 1048576 << " MB; meshes kept to choose by "
                           << renderer.stats().pick_mesh_bytes / 1048576 << " MB" << std::endl;
             }
             const auto& times = panel.stats.stage_ms();

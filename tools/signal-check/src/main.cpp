@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <openrts/assets/route_content.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/ace_file.hpp>
@@ -43,7 +44,7 @@ using namespace openrts;
 
 // RTS writes UTF-16 LE without a BOM; ASCII is all the assembly contains.
 std::string read_utf16_ascii(const std::string& path) {
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(core::utf8_path(path), std::ios::binary);
     std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     std::size_t start = (bytes.size() >= 2 && static_cast<unsigned char>(bytes[0]) == 0xFF && static_cast<unsigned char>(bytes[1]) == 0xFE) ? 2 : 0;
     std::string text;
@@ -233,11 +234,13 @@ int run_route(const core::Vfs& vfs, const core::VirtualPath& route, const format
 } // namespace
 
 int main(int argc, char** argv) {
+    core::Utf8CommandLine command_line(argc, argv);
+    core::utf8_console();
     if (argc < 2) {
         std::fprintf(stderr, "usage: openrts-signal-check <installation root> [route...] [--asm <file>] [--dump <file>]\n");
         return 2;
     }
-    const std::string root = argv[1];
+    const std::filesystem::path root = core::utf8_path(argv[1]);
     std::vector<std::string> routes;
     std::string asm_reference;
     std::string dump;
@@ -715,7 +718,7 @@ int main(int argc, char** argv) {
                     objects, heads, unknown_shape, missing_item, not_signal_item, unknown_type);
         if (errors) ++failures;
         if (!dump.empty()) {
-            std::ofstream(dump, std::ios::binary) << scripts.assembly();
+            std::ofstream(core::utf8_path(dump), std::ios::binary) << scripts.assembly();
             std::printf("  assembly written to %s\n", dump.c_str());
         }
         if (!asm_reference.empty()) failures += compare_assembly(scripts.assembly(), asm_reference);

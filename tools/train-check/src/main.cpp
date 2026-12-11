@@ -264,6 +264,11 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
     run("from empty, the valve in II:");
     // Charged for 10 min more, then VI for 40 s, then II.
     for (int k = 0; k < static_cast<int>(600.0 / simulation::train_step); ++k) train.step();
+    // The steady pipe in II (testers 2026-12-10: head to tail on 300 axles
+    // about 0.10-0.15 at condition 6, 0.35-0.40 at 1).
+    std::printf("steady in II: the УР %.3f, head pipe %.3f, middle %.3f, tail %.3f; head - tail %.3f\n", driver->equalising,
+                train.cars().front().pipe, train.cars()[n / 2].pipe, train.cars().back().pipe,
+                train.cars().front().pipe - train.cars().back().pipe);
     // VI: the emergency wave as Крылов's brake wave (below): the train's
     // length over the time to the last car's cylinder filling (0.05 atm).
     driver->brake = simulation::DriverHandles::BrakeHandle::emergency;
@@ -388,13 +393,21 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
         const float head = train.cars().front().pipe, tail = train.cars().back().pipe, mr = train.cars().front().main_reservoir;
         driver->brake = handle;
         float highest = 0.0f;
+        double first_braked = -1.0; // s, a wagon's cylinder over 0.4 by itself
+        std::size_t braked = 0;
         for (int k = 0; k < static_cast<int>(60.0 / simulation::train_step); ++k) {
             train.step();
-            for (std::size_t c = first; c <= last; ++c) highest = (std::max)(highest, train.cars()[c].cylinder);
+            for (std::size_t c = first; c <= last; ++c) {
+                highest = (std::max)(highest, train.cars()[c].cylinder);
+                if (first_braked < 0.0 && train.cars()[c].cylinder > 0.4f) first_braked = (k + 1) * simulation::train_step;
+            }
         }
-        std::printf("a minute in %s: head pipe %.2f -> %.2f, tail pipe %.2f -> %.2f, the wagons' cylinders up to %.2f, MR %.2f -> %.2f\n",
+        for (std::size_t c = first; c <= last; ++c) braked += train.cars()[c].cylinder > 0.4f ? 1 : 0;
+        std::printf("a minute in %s: head pipe %.2f -> %.2f, tail pipe %.2f -> %.2f, the wagons' cylinders up to %.2f, MR %.2f -> %.2f",
                     handle == simulation::DriverHandles::BrakeHandle::lap ? "III" : "IV", head, train.cars().front().pipe, tail,
                     train.cars().back().pipe, highest, mr, train.cars().front().main_reservoir);
+        if (first_braked >= 0.0) std::printf("; the first wagon braked (> 0.4) at %.0f s, %zu at the end", first_braked, braked);
+        std::printf("\n");
     }
     // The pipe's continuity (Т07, the testers' note 2026-12-04; Инструкция
     // 808-2022 ПКБ ЦВ, приложение К): charged, the valve in II, the last
@@ -556,6 +569,45 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
                 for (std::size_t c = 0; c < n; ++c) std::printf(" %zu:%.2f/%.2f", c + 1, lowest[c], most_lag[c]);
                 std::printf("\n");
             }
+        }
+        // The train's tightness by the main reservoirs (testers 2026-12-10,
+        // the density check): charged in II, the compressors stopped (here
+        // from their cut-out, the governor keeping them off down to its
+        // cut-in), the reservoirs' fall by 0.5 timed after the first 0.4.
+        // The sections' reservoirs are one (the feed pipe); their volume as
+        // the simulation reads the files (over 100: litres, else ft³).
+        driver->brake = simulation::DriverHandles::BrakeHandle::running;
+        for (int k = 0; k < static_cast<int>(600.0 / simulation::train_step); ++k) train.step();
+        double reservoirs = 0.0; // m³
+        for (std::size_t c = 0; c < first; ++c) {
+            const auto& engine = train.cars()[c].definition->engine;
+            if (!engine) continue;
+            const float v = engine->main_reservoir_volume;
+            reservoirs += v <= 0.0f ? 1.0 : v > 100.0f ? v * 0.001 : v * 0.0283;
+        }
+        const auto range = simulation::compressor_range(train.cars().front().definition->engine ? &*train.cars().front().definition->engine : nullptr);
+        double waited = 0.0;
+        while (train.cars().front().main_reservoir < range.off - 0.01f && waited < 900.0) {
+            train.step();
+            waited += simulation::train_step;
+        }
+        const float top = train.cars().front().main_reservoir;
+        double since = 0.0, from = -1.0, to = -1.0;
+        while (since < 1200.0 && to < 0.0 && train.cars().front().main_reservoir >= range.on) {
+            train.step();
+            since += simulation::train_step;
+            const float mr = train.cars().front().main_reservoir;
+            if (from < 0.0 && mr <= top - 0.4f) from = since;
+            if (from >= 0.0 && mr <= top - 0.9f) to = since;
+        }
+        if (to > 0.0) {
+            const double seconds = to - from;
+            std::printf("density (II, the compressors off from %.2f): the main reservoirs (%.0f l) 0.5 down in %.0f s after the first 0.4; "
+                        "the leaks %.0f l/min of free air; head pipe %.2f, tail %.2f\n",
+                        top, reservoirs * 1000.0, seconds, 0.5 * reservoirs * 1000.0 / seconds * 60.0, train.cars().front().pipe,
+                        train.cars().back().pipe);
+        } else {
+            std::printf("density: no 0.9 fall between the compressor's cut-out %.2f and cut-in %.2f\n", range.off, range.on);
         }
         // The valve held in I (testers 2026-12-05: a passenger train's
         // pipe at the head rose to about 5.8 and stood there): charged in

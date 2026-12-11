@@ -15,10 +15,12 @@ add_library(openrts_viewer_core STATIC
     src/particle_effects.cpp
     src/thunder_view.cpp
     src/weather_cycle.cpp
+    src/savpe_voice.cpp
     src/train_view.cpp
     src/shell_open.cpp
     src/train_extra_sounds.cpp
     src/pantograph_arcs.cpp
+    src/console_bell.cpp
     src/speed_post_view.cpp
     src/signal_view.cpp
     src/cargo_system.cpp

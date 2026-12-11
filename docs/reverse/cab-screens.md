@@ -33,14 +33,19 @@ rts1.exe; findings from the decompiled code, on a copy of the database.
   openRTS (2026-12-02) makes up the n the same way (it made only those
   given, and a DLL setting all n wrote past them: the 3ЭС4К's MPSU hung
   on its event window). Beyond RTS: where every object has a `SubID`, all
-  different, ascending, within n, with gaps, each takes its SubID's place.
+  different, ascending, with gaps, the last one n - 1 (objects taken out,
+  n and the numbers kept), each takes its SubID's place.
   Their authors number them as their DLLs address them: the 3ЭС4К's
   MPSU has its ЭПТ's objects (SubID 366 .. 377) taken out, the rest not
   renumbered, and in the file's order its fault window's black background
   (SubID 378) came where the DLL shows the ЭПТ's current, a black screen.
   Of the 380 screens with SubIDs in the installation, 376 have them as
   their positions (as RTS); the 3ЭС4К's MPSU and the ЭД9М's УПУ screen
-  have gaps.
+  have gaps. The УПУ's stop short of its n (50 declared, 34 given, numbered
+  0-26 and 30-36) and its DLL counts them in the file's order, as RTS: so
+  its numbers are not places, and since 2026-12-10 only the MPSU (383, 371,
+  the last 382) is placed by its SubIDs (2026-12-02 .. 2026-12-10 the
+  УПУ's controller squares stood three places on, testers).
 - **CONFIRMED** `0x519B8C` (sub-object): `Type` FRAME 0, ARROW 1, LINK 2,
   LABEL 3, BAR 4, GRID 5, SECTOR 6; `ParentSub` (+196, stored + 1); `Hint`;
   `Area` / `UV` / `Activation` (x0 y0 x1 y1, 0..1) set flags 0x20 / 0x80 /

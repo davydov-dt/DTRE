@@ -78,6 +78,10 @@ constexpr TextPair texts[] = {
     {"locomotive DLLs: no rts1.exe or bass.dll by %s: a DLL that needs bass.dll will not load (put bass.dll beside openRTS)",
      "DLL локомотивов: рядом с %s нет ни rts1.exe, ни bass.dll — DLL, которым нужна bass.dll, не загрузятся (положите bass.dll рядом с openRTS)"},
     {"legacy: car %zu: its compressor's sound codes, on%s, off%s", "DLL локомотивов: вагон %zu: звуковые коды компрессора, включение:%s, выключение:%s"},
+    {"%s: no 64-bit build of %s; the car runs without its DLL", "%s: нет 64-битной сборки %s — вагон идёт без своей DLL"},
+    {"%s: no 32-bit build of %s; the car runs without its DLL", "%s: нет 32-битной сборки %s — вагон идёт без своей DLL"},
+    {"The consist's DLLs run in their 64-bit builds.", "DLL состава работают в 64-битных сборках."},
+    {"%s: %s has no 64-bit build and is not loaded", "%s: у %s нет 64-битной сборки, она не загружается"},
     {"native plugin %s: not found %s", "нативный плагин %s: не найден %s"},
     {"native plugin: %s on car %zu", "нативный плагин: %s на вагоне %zu"},
     // Walking.

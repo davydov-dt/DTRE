@@ -127,6 +127,27 @@ fn pbr_sky_reflection(s: PbrSurface, occlusion: f32, least: vec3<f32>) -> PbrSky
     return out;
 }
 
+// The reflection by rays (effects_reflection's `traced`: the light met, its
+// share; the sky's probe the rest, the way the surface reflects most, at
+// least `least`), as pbr_sky_reflection takes the probe's: times the split
+// sum's scale and bias and the specular factor, less what the material's
+// own occlusion map hides of it (the rays met the rest).
+fn pbr_traced_reflection(s: PbrSurface, traced: vec4<f32>, occlusion: f32, least: vec3<f32>) -> vec3<f32> {
+    if (s.specular <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let roughness = sqrt(s.alpha);
+    let mirror = reflect(-s.v, s.n);
+    let towards = (1.0 - s.alpha) * (sqrt(1.0 - s.alpha) + s.alpha);
+    let direction = normalize(mix(s.n, mirror, towards));
+    let sky = max(effects_sky_radiance(direction, roughness), least);
+    let radiance = traced.rgb * effects.sky_tune.y + sky * (1.0 - clamp(traced.a, 0.0, 1.0));
+    let ab = effects_split_sum(s.n_dot_v, roughness);
+    let taken = s.specular * (s.f0 * ab.x + vec3<f32>(ab.y));
+    let hidden = clamp(pow(s.n_dot_v + occlusion, exp2(-16.0 * roughness - 1.0)) - 1.0 + occlusion, 0.0, 1.0);
+    return radiance * taken * hidden;
+}
+
 // The way to a further light from a world point, in world space. In the
 // light's space (its `translation`, world -> light: the inverse of the lamp's
 // placement, rigid or uniformly scaled) the light is at the origin, or, an

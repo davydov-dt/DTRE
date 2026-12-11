@@ -1385,6 +1385,10 @@ void CabView::adjustments(const dllhost::CarOutput* state, std::vector<renderer:
     if (state)
         for (std::size_t k = 0; k < windows_locked_.size() && k < state->cab_windows_operable.size(); ++k)
             windows_locked_[k] = state->cab_windows_operable[k] ? 0 : 1;
+    doors_locked_.assign(doors_.size(), 0);
+    if (state)
+        for (std::size_t k = 0; k < doors_locked_.size() && k < state->cab_doors_operable.size(); ++k)
+            doors_locked_[k] = state->cab_doors_operable[k] ? 0 : 1;
     // The DLL's FreeAnimations (the wipers): running as its flag says.
     free_anim_running_.assign(free_anims_.size(), 0);
     for (std::size_t k = 0; k < free_anims_.size(); ++k) {

@@ -1184,6 +1184,11 @@ std::vector<SignalPosition> SignalSystem::positions(const Train& train, const bo
     return out;
 }
 
+std::vector<SignalPosition> SignalSystem::positions_ahead(const Train& train) const {
+    const auto it = impl_->trains.find(train.id());
+    return it == impl_->trains.end() ? std::vector<SignalPosition>{} : positions(train, it->second.lead_is_front);
+}
+
 std::vector<SignalPass> SignalSystem::take_passes() {
     return std::exchange(impl_->passes, {});
 }

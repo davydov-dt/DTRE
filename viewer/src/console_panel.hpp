@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +26,9 @@ void put_chocks(net::ConsolePlace& place, std::uint8_t chocks);
 }
 
 #ifdef OPENRTS_HAS_IMGUI
+namespace openrts::simulation {
+class SignalSystem;
+}
 namespace openrts::viewer {
 
 class NetSession;
@@ -39,6 +43,19 @@ class TrainView;
 class ConsolePanel {
 public:
     void draw(NetSession& net, TrainView& trains, TrackControl* map, const core::Vfs& vfs);
+    // A train took an approach section (0x45DC): a notice kept for
+    // notices() and true when the bell rings for it. Each on or off by the
+    // log's checkboxes ("console_approach_bell" off by default, the user
+    // 2026-12-11; "console_approach_notices" on; testers 2026-12-10: the notices also with
+    // the bell off), for every station or for those picked
+    // ("console_approach_stations": "*" every one, else the names joined by
+    // '|'; testers 2026-12-10: a dispatcher with half the map rang all the
+    // time).
+    bool approach(const net::ConsoleApproach& approach);
+    // The notices: small ones in the game's bottom right corner, 4 at most,
+    // each 15 s; a click on one centres the map on its home signal (the
+    // camera stays: the map's Ctrl+T takes it there), its cross shuts it.
+    void notices(TrackControl* map, const simulation::SignalSystem* signals);
 
 private:
     // "Станционные маршруты" (the server window's, rts_server.exe's
@@ -68,6 +85,24 @@ private:
     // The dispatching tab's train list by the trains' numbers, else in the
     // server's order (as they were put on); remembered ("console_sort_by_number").
     std::optional<bool> sort_by_number_;
+    std::optional<bool> approach_bell_;
+    std::optional<bool> approach_notices_;
+    bool approach_bell();
+    [[nodiscard]] bool station_picked(const std::string& station) const;
+    struct Notice {
+        std::string text;
+        std::uint32_t item{};
+        double shown_at = -1.0; // ImGui time, -1 not drawn yet
+        std::uint64_t id{};
+    };
+    std::vector<Notice> notices_;
+    std::uint64_t next_notice_ = 1;
+    void bell_settings(const TrainView& trains, const core::Vfs& vfs);
+    void save_bell_stations();
+    std::optional<bool> bell_picked_only_;     // only the stations picked
+    std::set<std::string> bell_stations_;      // those
+    std::vector<std::string> route_stations_;  // the route database's, read once
+    bool route_stations_read_ = false;
     std::uint32_t selected_user_ = 0;
     char signal_[64]{};
     char free_from_[64]{}; // a route without a train: its start signal

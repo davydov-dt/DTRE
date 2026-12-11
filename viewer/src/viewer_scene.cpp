@@ -79,6 +79,7 @@
 #include "tape_view.hpp"
 #include "net_session.hpp"
 #include "chat_window.hpp"
+#include "console_bell.hpp"
 #include "console_panel.hpp"
 #include "activity_view.hpp"
 #include "train_view.hpp"
@@ -2613,6 +2614,22 @@ public:
             chat_.frame(*net_, audio_, origin_);
         }
         if (net_ && net_->console() && train_) console_panel_.draw(*net_, *train_, track_control_.get(), *content_.vfs());
+        // The approach bell (0x45DC): once a frame however many came. The
+        // content's SOUND/OPENRTS/CONSOLE/approach_bell.wav (a mod's) when
+        // there, else console_bell.cpp's.
+        if (net_ && net_->console()) {
+            bool ring = false;
+            for (const auto& a : net_->take_approaches()) ring = console_panel_.approach(a) || ring;
+            if (ring && audio_) {
+                if (!approach_bell_) {
+                    const auto path = core::VirtualPath::parse("SOUND/OPENRTS/CONSOLE/approach_bell.wav");
+                    if (path && assets::exists(*content_.vfs(), *path)) approach_bell_ = audio::SoundBank(content_.vfs()).get(*path);
+                    if (!approach_bell_) approach_bell_ = make_approach_bell();
+                }
+                (void)audio_->play(approach_bell_, audio::VoicePlayback::once, audio::VoiceSpace::flat);
+            }
+            console_panel_.notices(track_control_.get(), signals_ ? signals_->system() : nullptr);
+        }
         if (net_ && !net_->console() && train_) {
             if (draw_players_section(*net_, *train_, camera.eye(), origin_, player_names_)) {
                 remember("player_names", player_names_ ? "1" : "0");
@@ -3904,6 +3921,7 @@ private:
     std::unique_ptr<SmokeView> smoke_;
     std::unique_ptr<SmokeView> snow_dust_; // the snow from under the wheels
     std::unique_ptr<audio::SoundBank> weather_bank_;
+    mutable std::shared_ptr<const audio::AudioClip> approach_bell_; // the console's (make_approach_bell)
     WeatherSound weather_out_; // rain_ex / snow_ex
     WeatherSound weather_in_;  // rain_in / snow_in (openRTS)
     // The world's extras the viewer panel turns on and off (remembered).

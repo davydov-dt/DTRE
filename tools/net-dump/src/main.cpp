@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <openrts/assets/route_content.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/route_world.hpp>
@@ -247,12 +248,14 @@ int check_route(const net::Snapshot& s, const std::filesystem::path& root, const
 
 } // namespace
 
-int main(const int argc, char** argv) {
+int main(int argc, char** argv) {
+    core::Utf8CommandLine command_line(argc, argv);
+    core::utf8_console();
     if (argc < 2) {
         std::fprintf(stderr, "usage: openrts-net-dump <snapshot> [--packages] [--heads] [--root <game folder> --route <name>]\n");
         return 2;
     }
-    const std::filesystem::path file = argv[1];
+    const std::filesystem::path file = core::utf8_path(argv[1]);
     bool packages = false;
     bool heads = false;
     std::filesystem::path root;
@@ -264,7 +267,7 @@ int main(const int argc, char** argv) {
         } else if (arg == "--heads") {
             heads = true;
         } else if (arg == "--root" && i + 1 < argc) {
-            root = argv[++i];
+            root = core::utf8_path(argv[++i]);
         } else if (arg == "--route" && i + 1 < argc) {
             route = argv[++i];
         } else {
@@ -274,11 +277,11 @@ int main(const int argc, char** argv) {
     }
     std::ifstream in(file, std::ios::binary);
     if (!in) {
-        std::fprintf(stderr, "cannot read %s\n", file.string().c_str());
+        std::fprintf(stderr, "cannot read %s\n", core::path_text(file).c_str());
         return 2;
     }
     const net::Bytes bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    std::printf("%s: %zu bytes\n", file.string().c_str(), bytes.size());
+    std::printf("%s: %zu bytes\n", core::path_text(file).c_str(), bytes.size());
     if (packages) print_packages(bytes, 0, 0);
     const auto read = net::read_snapshot(bytes);
     for (const auto& problem : read.problems) std::printf("problem: %s\n", problem.c_str());

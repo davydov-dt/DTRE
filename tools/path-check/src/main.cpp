@@ -24,6 +24,7 @@
 #include <vector>
 
 #include <openrts/assets/route_content.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/sound.hpp>
@@ -87,11 +88,13 @@ std::string load_train(const core::Vfs& vfs, const std::string& consist_name, Ru
 } // namespace
 
 int main(int argc, char** argv) {
+    core::Utf8CommandLine command_line(argc, argv);
+    core::utf8_console();
     if (argc < 4) {
         std::fprintf(stderr, "usage: openrts-path-check <installation root> <route> <consist> [path...] [--seconds N] [--together] [--following M]\n");
         return 2;
     }
-    const std::filesystem::path root = argv[1];
+    const std::filesystem::path root = core::utf8_path(argv[1]);
     const std::string route_name = argv[2];
     const std::string consist = argv[3];
     std::vector<std::string> wanted;

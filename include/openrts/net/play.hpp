@@ -703,6 +703,26 @@ struct ConsoleSegmentWait {
 [[nodiscard]] Bytes encode_console_segment_waits(const std::vector<ConsoleSegmentWait>& waits);
 [[nodiscard]] std::optional<std::vector<ConsoleSegmentWait>> decode_console_segment_waits(ByteView body);
 
+// 0x45DC openrts_console_approach, server -> consoles (2026-12-10): a
+// train's leading end passed a signal into one of the two block sections
+// before a station's home signal (its unit's UnitFlags bit 0 in the route
+// database), whatever that signal shows: the dispatcher's approach bell.
+// u32 train, u32 its number, u8 section (1 the one ending at the home
+// signal, 2 the one before, ending at the signal in front of it),
+// text_u32 the home signal's name, text_u32 its station (either may be
+// empty), u32 the TDB item of its first head (where the console's map
+// goes from its notice). Consoles before it leave the package.
+struct ConsoleApproach {
+    std::uint32_t train{};
+    std::uint32_t number{};
+    std::uint8_t section{};
+    std::u16string signal;
+    std::u16string station;
+    std::uint32_t item{};
+};
+[[nodiscard]] Bytes encode_console_approach(const ConsoleApproach& approach);
+[[nodiscard]] std::optional<ConsoleApproach> decode_console_approach(ByteView body);
+
 // 0x462D player_pos as the server relays it in play: the sender's id in
 // front, the 40 bytes after its first field, its name after (rts_server.exe
 // and openRTS's server alike). Who is where, for the players' list and

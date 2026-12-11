@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace openrts::core {
 
@@ -14,6 +15,39 @@ namespace openrts::core {
     const auto text = path.u8string();
     return {text.begin(), text.end()};
 }
+
+// UTF-8 text as a path, path_text's reverse: path(std::string) converts
+// by the code page for programs, which garbles Cyrillic.
+[[nodiscard]] inline std::filesystem::path utf8_path(const std::string_view text) {
+    return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
+
+// The program's command line as UTF-8. Windows hands main() the code page
+// for programs, which loses names such as "Куосс-Яурэ" (a players' route,
+// 2026-12-11: openrts-track-check found "No .tdb in ROUTES/?????-????");
+// elsewhere argv as it is.
+[[nodiscard]] std::vector<std::string> utf8_arguments(int argc, char** argv);
+// utf8_arguments in place of main()'s argc and argv, for a program that
+// reads them as they are: `core::Utf8CommandLine command_line(argc, argv);`
+// first in main(). They point into it while it lives.
+class Utf8CommandLine {
+public:
+    Utf8CommandLine(int& argc, char**& argv) : text_(utf8_arguments(argc, argv)) {
+        for (auto& argument : text_) pointers_.push_back(argument.data());
+        pointers_.push_back(nullptr);
+        argc = static_cast<int>(text_.size());
+        argv = pointers_.data();
+    }
+    Utf8CommandLine(const Utf8CommandLine&) = delete;
+    Utf8CommandLine& operator=(const Utf8CommandLine&) = delete;
+
+private:
+    std::vector<std::string> text_;
+    std::vector<char*> pointers_;
+};
+// The console's output in UTF-8 on Windows, so the names a program prints
+// read as they are (output redirected to a file is UTF-8 either way).
+void utf8_console();
 
 [[nodiscard]] std::string_view module_name() noexcept;
 // openRTS's version, CMake's project version ("0.4.2"): the update check

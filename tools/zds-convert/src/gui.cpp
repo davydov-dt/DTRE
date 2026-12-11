@@ -136,10 +136,35 @@ void radio_line(const char* label, const bool first) {
 enum class Destination { mod, routes };
 constexpr int custom_place = -1;
 
+// Why ZDSimulator was not found, as the window says it.
+[[nodiscard]] std::string problem_text(const SteamProblem& problem) {
+    std::string looked;
+    for (const auto& library : problem.libraries) {
+        if (!looked.empty()) looked += "; ";
+        looked += utf8(library);
+    }
+    switch (problem.kind) {
+    case SteamProblem::Kind::no_steam:
+        return tr("Steam is not installed on this computer.");
+    case SteamProblem::Kind::not_installed:
+        return trf("Steam has no ZDSimulator in its libraries on this computer (looked in: %s). A copy not from Steam (from the "
+                   "ZDSimulator site, say) the converter does not read: it needs the Steam one. If the game is installed in Steam, "
+                   "check that its library is shown in Steam's settings (Storage).",
+                   looked.c_str());
+    case SteamProblem::Kind::not_fully_installed:
+        return trf("ZDSimulator is not fully installed in Steam (StateFlags %s): let Steam finish downloading or updating it.",
+                   problem.detail.c_str());
+    case SteamProblem::Kind::folder_missing:
+        return trf("Steam lists ZDSimulator in %s, but the game's folder is not there: verify its files in Steam.", problem.detail.c_str());
+    }
+    return {};
+}
+
 struct State {
     // ZDSimulator from Steam and its routes.
     std::optional<SteamInstall> install;
-    std::string install_problem;
+    std::string install_problem;     // in English, for the log
+    std::string install_problem_shown; // in the player's language, for the window
     std::vector<RouteSource> routes;
     int route = -1;
     RouteInfo info;
@@ -185,15 +210,18 @@ struct State {
         // file system refuses) leaves the window without ZDS, with the why,
         // not a crash (testers 2026-12-02: 0xE06D7363 before the first line).
         try {
-            install = find_zds(why);
+            SteamProblem problem;
+            install = find_zds(why, &problem);
             if (!install) {
                 install_problem = why;
+                install_problem_shown = problem_text(problem);
             } else {
                 std::cout << "zds: ZDSimulator in " << utf8(install->game) << ", reading its routes" << std::endl;
                 routes = zds_routes(*install);
             }
         } catch (const std::exception& e) {
             install_problem = std::string("could not read it: ") + e.what();
+            install_problem_shown = trf("Steam's files could not be read: %s", e.what());
             install.reset();
             routes.clear();
         }
@@ -395,7 +423,7 @@ void State::draw_routes(const float height) {
     if (viewer::large_font()) ImGui::PopFont();
     if (!install) {
         warning(tr("ZDSimulator from Steam is not found. The converter reads only routes Steam installed for this account."));
-        hint(install_problem.c_str());
+        hint(install_problem_shown.c_str());
         ImGui::EndChild();
         return;
     }

@@ -1,4 +1,4 @@
-﻿#ifdef OPENRTS_HAS_WGPU
+#ifdef OPENRTS_HAS_WGPU
 #include "train_view.hpp"
 #include "cargo_system.hpp"
 
@@ -287,6 +287,7 @@ struct TrainView::Car {
     core::VirtualPath script_path;
     std::unique_ptr<audio::SoundInstance> sound;
     std::optional<formats::SoundOwner> sound_owner; // what `sound` was built for (none: no group for it)
+    bool sound_traffic = false;                      // built for the server's TRAFFIC train (a remote one)
     std::uint32_t uid{};    // UiD of its consist entry
     std::uint32_t number{}; // RTS car number (car +16): train << 18 | record << 10 | UiD, stays with the car
     // The cab sound (RTSCabinSound) of the engine the player drives.
@@ -336,6 +337,12 @@ struct TrainView::Unit : simulation::TrainRun {
     // driven car, that car's УР and the couplers' forces for F5 (the air
     // and the cars' forces go into its cars' states).
     std::optional<ShownCars> shown;
+    // A remote TRAFFIC train the server drives (no owner sends its sound):
+    // heard as a traffic train here, its engines by the seeming throttle
+    // worked out from its acceleration (set_remote_traffic).
+    bool remote_traffic = false;
+    float remote_throttle = 0.1f;
+    bool remote_pulling = false;
 
     // Both interpolation ends at the train's present state.
     void settle() {
@@ -1094,6 +1101,15 @@ std::string TrainView::make_unit_from(std::string name, const std::vector<format
     for (std::size_t i = 0; i < entries.size() && i < unit.cars.size(); ++i)
         if (entries[i].place_drag != 0) unit.train->set_car_flags(i, simulation::Train::CarFlags::chocks, entries[i].place_drag, true);
     unit.train->set_coupler_substeps(static_cast<std::uint32_t>(substeps_));
+    unit.train->set_coupler_model(own_couplers_ == 1 ? simulation::CouplerModel::openrts : simulation::CouplerModel::rts);
+    if (!realistic_air_loaded_) {
+        // As last chosen (2026-11-17, testers: it had to be set again every
+        // run); in a network game too (each player's own train runs on his
+        // computer; testers 2026-11-21: the preset was lost on every login
+        // and set again in the cab, which charged the pipe over a cab change).
+        realistic_air_loaded_ = true;
+        realistic_air_ = remembered("realistic_air").value_or("1") == "1";
+    }
     if (!distributor_stability_loaded_) {
         distributor_stability_loaded_ = true;
         distributor_stability_ = remembered("distributor_stability").value_or("0") == "1";
@@ -1222,6 +1238,10 @@ std::string TrainView::place_on_path(const formats::TrainPath& path) {
     }
     auto error = place(front.node(), front.offset(), front.forward());
     if (!error.empty()) return error;
+    placed_path_ = path.file;
+    placed_route_.reset();
+    placed_train_ = units_.front().train->id();
+    savpe_.reset(); // a new route (its clip, if any, plays to its end)
     message_ = path.name.empty() ? trf("on path %s", path.file.c_str()) : trf("on path %s (%s)", path.file.c_str(), path.name.c_str());
     return {};
 }
@@ -1425,8 +1445,17 @@ void TrainView::fit_shapes(renderer::ModelLibrary& library) {
                 std::size_t start = end;
                 while (start > 0 && name[start - 1] >= '0' && name[start - 1] <= '9') --start;
                 const int number = start < end ? std::atoi(name.substr(start, end - start).c_str()) : 1;
-                const auto n = static_cast<std::uint8_t>(
-                    number >= 1 && number <= static_cast<int>(simulation::pantograph_count) ? number : 1);
+                const bool named = start < end && number >= 1 && number <= static_cast<int>(simulation::pantograph_count);
+                const auto n = static_cast<std::uint8_t>(named ? number : 1);
+                // ExcludePantograph (an engine's): RTS leaves a part whose
+                // name has an excluded number out of the pantographs here,
+                // by the name before the numbering by place, DLL or none
+                // (0x4F0BC8); it never moves. The ВЛ80С's booster (both
+                // excluded) kept its pantograph down in RTS, in openRTS it
+                // rose with the rear one (testers 2026-12-10).
+                if (named && car.definition && car.definition->engine &&
+                    (car.definition->engine->exclude_pantographs & (1u << (number - 1))) != 0)
+                    continue;
                 car.pantograph_nodes.emplace_back(static_cast<std::int32_t>(m), n);
                 if (name.find("bottom") != std::string::npos || car.pantograph_z[n - 1] == 0.0f) {
                     car.pantograph_z[n - 1] = rig.nodes[m].values[11];
@@ -1975,7 +2004,12 @@ void TrainView::load_brake_choices() {
             static_cast<float>(std::clamp(std::atoi(remembered("overcharge_removal").value_or("100").c_str()), 50, 200));
         no_brakes_dll_ = remembered("no_brakes_dll").value_or("1") == "1";
         freight_auto_mode_ = remembered("freight_auto_mode").value_or("1") == "1";
+        dll_64_ = remembered("dll_64").value_or("0") == "1";
+        own_savpe_ = std::clamp(std::atoi(remembered("own_savpe").value_or("0").c_str()), 0, 1);
+        own_couplers_ = std::clamp(std::atoi(remembered("own_couplers").value_or("0").c_str()), 0, 1);
     }
+    trainplugin::LegacyConsist::set_prefer_64bit_dlls(dll_64_);
+    trainplugin::LegacyConsist::set_own_savpe(own_savpe_ == 1);
     trainplugin::LegacyConsist::set_without_brakes_dll(no_brakes_dll_ && realistic_air_ && dll_air_ != 0 && own_klub_ == 1 && own_brakes_ == 1);
 }
 
@@ -3576,6 +3610,8 @@ void TrainView::collect_exhausts(std::vector<ExhaustSource>& out) const {
                 load = static_cast<float>(driver_->throttle) / static_cast<float>(driver_->notches);
             } else if (unit.traffic) {
                 load = unit.traffic->throttle(); // RTS: traffic diesels by its seeming throttle
+            } else if (unit.remote_traffic) {
+                load = unit.remote_throttle; // the server's TRAFFIC train, worked out here
             }
             const auto& state = states[i];
             const glm::vec3 along = glm::normalize(glm::vec3{body->transform[2]});
@@ -3815,6 +3851,13 @@ void TrainView::apply_brake_settings(const BrakeSettings& s) {
     simulation::ek_switch_limits() = s.ek_switches;
     simulation::overcharge_removal_seconds() = static_cast<float>(s.overcharge_seconds);
     freight_auto_mode_ = s.freight_auto_mode;
+    dll_64_ = s.dll_64;
+    own_savpe_ = s.own_savpe;
+    trainplugin::LegacyConsist::set_own_savpe(own_savpe_ == 1);
+    own_couplers_ = s.own_couplers;
+    for (auto& unit : units_)
+        if (unit.train) unit.train->set_coupler_model(own_couplers_ == 1 ? simulation::CouplerModel::openrts : simulation::CouplerModel::rts);
+    trainplugin::LegacyConsist::set_prefer_64bit_dlls(dll_64_);
     own_brakes_loaded_ = true;
     if (legacy_) legacy_->set_air(static_cast<trainplugin::DllAir>(dll_air_));
     for (auto& unit : units_) {
@@ -3848,6 +3891,17 @@ BrakeSettingsStatus TrainView::brake_settings_status() {
         }
         out.condition = trf("this train: the pipe leaks %.2f atm/min, the distributors' pace %.0f-%.0f %%",
                             leak / static_cast<float>(train.cars().size()), slow * 100.0f, fast * 100.0f);
+    }
+    // openRTS's couplers: the СА-3 pairs' play the same condition gave.
+    if (brake_condition_ != 0 && train.cars().size() > 1 && train.settings().coupler_model == simulation::CouplerModel::openrts &&
+        train.draft_gears_everywhere()) {
+        float least = 1.0f, most = 0.0f;
+        for (std::size_t i = 0; i + 1 < train.cars().size(); ++i) {
+            least = (std::min)(least, train.cars()[i].coupler_slack);
+            most = (std::max)(most, train.cars()[i].coupler_slack);
+        }
+        const auto play = trf("the couplers' play %.0f-%.0f mm", least * 1000.0f, most * 1000.0f);
+        out.condition = out.condition.empty() ? play : out.condition + "; " + play;
     }
     if (realistic_air_) out.pressing = trf("this train: %.0f tf per 100 tf of weight", train.brake_pressing());
     if (klub_map_) {
@@ -5262,6 +5316,15 @@ void TrainView::set_remote_sound(const std::uint64_t id, const std::size_t car, 
     for (auto& unit : units_) {
         if (unit.train->id() != id || !unit.remote || car >= unit.cars.size()) continue;
         sounds_of(unit.cars[car]).vars = vars;
+    }
+}
+
+void TrainView::set_remote_traffic(const std::uint64_t id, const bool traffic, const float throttle, const bool pulling) {
+    for (auto& unit : units_) {
+        if (unit.train->id() != id || !unit.remote) continue;
+        unit.remote_traffic = traffic;
+        unit.remote_throttle = throttle;
+        unit.remote_pulling = pulling;
     }
 }
 
@@ -8516,6 +8579,7 @@ void TrainView::update(const SceneInput& given_input, ViewerCamera& camera, cons
     update_lights(elapsed, input.light_eye.value_or(camera.eye()));
     update_listener(camera);
     post_cab_sounds();
+    update_savpe(elapsed, sound);
     if (sound) {
         update_sound(elapsed, camera, *sound);
     } else {
@@ -13036,6 +13100,12 @@ void TrainView::update_lights(const float elapsed, const glm::vec3& eye) {
                 glow.sprite.uv = {1.0f, 0.0f, 0.0f, 1.0f};
                 if (!light.texture.empty()) {
                     if (auto path = core::VirtualPath::parse("TRAINS/TRAINSET/" + light.texture)) glow.texture = *path;
+                } else if (auto path = core::VirtualPath::parse("GLOBAL/TEXTURES/liteglow.ace")) {
+                    // No LightTexture: RTS's (and MSTS's) default glow, a
+                    // bright point with soft rays, not the built-in disc: a
+                    // lamp of radius 1 m by a bogie (the ChS7's, 2ES6's
+                    // bogie lights) was drawn a solid disc over the wheels.
+                    glow.texture = *path;
                 }
                 light_glows_.push_back(std::move(glow));
                 continue;
@@ -13387,12 +13457,12 @@ void TrainView::update_pantographs(const float elapsed) {
             const auto* engine = car.definition->engine ? &*car.definition->engine : nullptr;
             const auto* out = dll_car(u, i) ? dll_output(u, i) : nullptr;
             const bool plugin = u == 0 && native_ && i == native_car_;
-            // A DLL's pantographs are as it raises them: RTS applies
-            // ExcludePantograph only without one (0x424488, below;
-            // reverse/train-dll.md 16). Applied to the DLL's too (v0.33.4),
-            // the ВЛ80Т's and ВЛ80С's sections raised none: each one's
-            // pantograph, numbered by where it stands, is the number its
-            // .rtseng excludes (testers 2026-11-21).
+            // A DLL's pantographs are as it raises them. ExcludePantograph
+            // is no mask on them, with a DLL or without: RTS leaves the
+            // excluded parts out when it loads the shape (fit_shapes,
+            // 0x4F0BC8; reverse/train-dll.md 16). As a mask on the numbers
+            // by place (v0.33.4) the ВЛ80Т's and ВЛ80С's sections raised
+            // none (testers 2026-11-21).
             if (unit.remote) {
                 pantos.wanted = pantos.sent;
             } else if (out) {
@@ -13427,12 +13497,12 @@ void TrainView::update_pantographs(const float elapsed) {
                 std::uint8_t raised = main;
                 // RaiseSecondPantoWhenSpeedBelow, LowerPantoOnStop (an AI
                 // train standing at a stop: its waiting point; PROBABLE),
-                // AlwaysUsePanto, ExcludePantograph.
+                // AlwaysUsePanto (0x424488; ExcludePantograph is the shape's,
+                // above).
                 if (engine->raise_second_panto_below > 0.0f && speed < engine->raise_second_panto_below) raised |= second;
                 if (unit.role == Role::ai && engine->lower_panto_on_stop && speed < 0.1 && unit.wait_left > 0.0f)
                     raised = static_cast<std::uint8_t>(raised & ~engine->lower_panto_on_stop);
                 raised |= engine->always_use_panto;
-                raised = static_cast<std::uint8_t>(raised & ~engine->exclude_pantographs);
                 pantos.wanted = raised;
             } else {
                 pantos.wanted = 0;
@@ -13592,11 +13662,23 @@ void TrainView::update_sound(const float elapsed, const ViewerCamera& camera, au
         // when it loads them (0x4F0BC8, train kind 2 + 0x10000): an engine
         // neither cold nor AI as the player's own (group 7, else the first),
         // a cold one and a wagon their file's own (group 0 only).
+        // openRTS (testers 2026-12-10: in RTS they are heard): a wagon as
+        // another train's (group 5 or 0), not RTS's kind 0 (group 0 only),
+        // which left the cars whose script has group 5 alone (260 on
+        // mdd_zvukvag's vnesh.sms) silent. A TRAFFIC train the server drives
+        // as a traffic train here: as a player's, its engines' group 7
+        // waited for an owner's variables nobody sent (only the wheels were
+        // heard). Decided when the sound is made, and again when the train
+        // becomes or stops being the server's TRAFFIC.
         auto owner = unit_owner;
         if (unit.remote) {
             const bool engine = car.definition && car.definition->engine;
-            owner = car.sound_owner.value_or(engine && !car.cold ? formats::SoundOwner::player_train
-                                                                 : formats::SoundOwner::car);
+            if (unit.remote_traffic)
+                owner = formats::SoundOwner::train;
+            else if (car.sound_owner && !car.sound_traffic)
+                owner = *car.sound_owner;
+            else
+                owner = !engine ? formats::SoundOwner::train : car.cold ? formats::SoundOwner::car : formats::SoundOwner::player_train;
         }
         if (!car.script_tried && !car.definition->sound.empty()) {
             car.script_tried = true;
@@ -13624,7 +13706,11 @@ void TrainView::update_sound(const float elapsed, const ViewerCamera& camera, au
             if (car.sound) car.sound->stop(sound);
             car.sound.reset();
             car.sound_owner = owner;
-            if (const auto* group = car.script->select_group(owner)) {
+            car.sound_traffic = unit.remote && unit.remote_traffic;
+            // Other trains, and his own while he is not in it, are heard by
+            // the external camera: the groups it activates.
+            const bool outside = u != 0 || unit_owner != formats::SoundOwner::player_train;
+            if (const auto* group = car.script->select_group(owner, outside)) {
                 auto lookup = [this, path = car.script_path](const std::string& name) -> std::shared_ptr<const audio::AudioClip> {
                     const auto file = audio::find_sound_file(*vfs_, path, name);
                     return file ? bank_->get(*file) : nullptr;
@@ -13671,17 +13757,20 @@ void TrainView::update_sound(const float elapsed, const ViewerCamera& camera, au
         inputs[formats::SoundVariable::radius] = state.radius == 0.0f ? 1.0e7f : std::abs(state.radius);
         // The car's sounds' variables (take_sound_variables): its DLL's
         // (SMSObject Var1..Var8), or another client's train's as its owner
-        // sends them (set_remote_sound).
-        if (const auto& vars = sounds_of(car).vars) {
+        // sends them (set_remote_sound; a player's train made the server's
+        // TRAFFIC goes by its throttle, not its owner's last).
+        if (const auto& vars = sounds_of(car).vars; vars && !unit.remote_traffic) {
             for (int k = 0; k < 8; ++k)
                 inputs.variables[static_cast<std::size_t>(formats::SoundVariable::variable1) + static_cast<std::size_t>(k)] =
                     (*vars)[static_cast<std::size_t>(k)];
-        } else if (car.definition->engine && unit.traffic) {
+        } else if (car.definition->engine && (unit.traffic || unit.remote_traffic)) {
             // A traffic engine (RTS 0x424488): the seeming throttle from its
-            // acceleration, as a pull while it accelerates.
-            const float throttle = unit.traffic->throttle();
+            // acceleration, as a pull while it accelerates; the server's
+            // TRAFFIC train's worked out here (set_remote_traffic).
+            const float throttle = unit.traffic ? unit.traffic->throttle() : unit.remote_throttle;
+            const bool pulling = unit.traffic ? unit.traffic->acceleration() > 0.0f : unit.remote_pulling;
             inputs[formats::SoundVariable::variable1] = throttle;
-            inputs[formats::SoundVariable::variable2] = unit.traffic->acceleration() > 0.0f ? throttle : 0.0f;
+            inputs[formats::SoundVariable::variable2] = pulling ? throttle : 0.0f;
             inputs[formats::SoundVariable::variable3] = 0.0f;
         } else if (car.definition->engine && driver_ && u == 0) {
             // MSTS meaning of the engine variables (a DLL sets them in RTS).
@@ -13979,8 +14068,72 @@ void TrainView::update_extra_sounds(const float elapsed, const ViewerCamera& cam
     extra_sounds_->update(elapsed, trains, camera.eye(), outside_gain_, squeal, sound);
 }
 
+void TrainView::update_savpe(const float elapsed, audio::AudioEngine* sound) {
+    const auto off = [&] {
+        if (!savpe_) return;
+        if (sound) savpe_->stop(*sound);
+        savpe_.reset();
+    };
+    if (own_savpe_ != 1 || units_.empty() || units_.front().role != Role::driven || !network_ || !vfs_ || !dispatcher_ ||
+        (legacy_ && !legacy_->savpe_stubbed()))
+        return off();
+    auto& unit = units_.front();
+    // The car with the installed САВПЭ (Usavp.dll and its script): its
+    // voice is the device's.
+    std::optional<core::VirtualPath> script;
+    for (const auto& car : unit.cars) {
+        if (!car.definition || !car.definition->engine) continue;
+        for (const auto& library : car.definition->engine->aux_libraries) {
+            if (library.sound.empty() || !trainplugin::LegacyConsist::is_savpe_module(library.module)) continue;
+            if (const auto folder = core::VirtualPath::parse("TRAINS/TRAINSET/" + car.folder))
+                if (const auto path = folder->resolve(library.sound)) script = *path;
+            break;
+        }
+        if (script) break;
+    }
+    const auto id = unit.train->id();
+    const auto* route = dispatcher_->route(id);
+    // Put on a path, the train has it as its route for the САВПЭ alone.
+    if (!route && id == placed_train_ && !placed_path_.empty()) {
+        if (!placed_route_) {
+            placed_route_ = std::make_unique<simulation::TrainRoute>();
+            if (const auto* path = find_path(placed_path_)) {
+                std::string error;
+                if (auto plan = simulation::plan_from_path(*network_, *path, &error)) *placed_route_ = simulation::build_route(*network_, *plan);
+            }
+        }
+        if (placed_route_->ok()) route = placed_route_.get();
+    }
+    if (!script || !route) return off();
+    const SavpeVoice::Setup setup{.train = id, .route = route, .script = *script};
+    if (!savpe_ || !savpe_->fits(setup)) {
+        off();
+        savpe_ = std::make_unique<SavpeVoice>();
+        std::string log;
+        savpe_->make(setup, *network_, *vfs_, log);
+        if (!log.empty()) std::cout << log << '\n';
+    }
+    std::optional<double> along;
+    if (route == placed_route_.get()) along = savpe_->locate(*unit.train);
+    else if (const auto* progress = dispatcher_->progress(id); progress && progress->on_route) along = savpe_->along(progress->leg, progress->head);
+    // The coordinate of its leading end (the КЛУБ's, from the DLLs' feed).
+    float km = -1.0f;
+    if (legacy_ && legacy_->driver()) {
+        const auto& milepost = legacy_->driver()->route_feed().milepost();
+        if (milepost.known) {
+            const auto* progress = dispatcher_->progress(id);
+            const bool front = !progress || progress->front_leads;
+            km = simulation::car_milepost(milepost, front ? unit.train->length() : 0.0);
+        }
+    }
+    if (sound && !bank_) bank_ = std::make_unique<audio::SoundBank>(vfs_);
+    savpe_->update(along, km, static_cast<float>(unit.train->speed()), elapsed, sound, bank_.get(), *vfs_);
+}
+
 void TrainView::stop_sound(audio::AudioEngine& sound) {
     if (extra_sounds_) extra_sounds_->stop(sound);
+    if (savpe_) savpe_->stop(sound);
+    savpe_.reset();
     for (const auto& [id, voice] : arc_voices_) sound.stop(voice);
     arc_voices_.clear();
     for (auto& unit : units_) {

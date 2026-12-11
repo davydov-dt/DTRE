@@ -558,6 +558,7 @@ struct TerrainRenderer::Impl {
     WGPUBindGroupLayout depth_layout = nullptr;
     WGPURenderPipeline shadow_pipeline = nullptr;
     WGPURenderPipeline camera_depth_pipeline = nullptr;
+    WGPURenderPipeline surfaces_pipeline = nullptr; // DepthPassKind::camera_surfaces
     WGPURenderPipeline pick_pipeline = nullptr; // the map editor's (DepthPassKind::pick)
     WGPUBuffer depth_buffer = nullptr;
     std::uint64_t depth_capacity = 0; // tiles a slot holds
@@ -646,6 +647,7 @@ struct TerrainRenderer::Impl {
         if (depth_buffer) wgpuBufferRelease(depth_buffer);
         if (shadow_pipeline) wgpuRenderPipelineRelease(shadow_pipeline);
         if (camera_depth_pipeline) wgpuRenderPipelineRelease(camera_depth_pipeline);
+        if (surfaces_pipeline) wgpuRenderPipelineRelease(surfaces_pipeline);
         if (pick_pipeline) wgpuRenderPipelineRelease(pick_pipeline);
         if (depth_layout) wgpuBindGroupLayoutRelease(depth_layout);
         if (effects_layout) wgpuBindGroupLayoutRelease(effects_layout);
@@ -1072,7 +1074,7 @@ namespace {
 }
 
 [[nodiscard]] WGPURenderPipeline create_depth_pipeline(const WGPUDevice device, const WGPUPipelineLayout layout, const WGPUShaderModule shader,
-                                                       const bool shadow, const bool pick = false) {
+                                                       const bool shadow, const bool pick = false, const bool surfaces = false) {
     const WGPUVertexAttribute attribute{.format = WGPUVertexFormat_Float32x3, .offset = offsetof(TerrainVertex, position), .shaderLocation = 0};
     const WGPUVertexBufferLayout vertex_layout{
         .stepMode = WGPUVertexStepMode_Vertex,
@@ -1098,16 +1100,18 @@ namespace {
         .depthBiasSlopeScale = shadow ? 2.0f : 0.0f,
         .depthBiasClamp = 0.0f,
     };
-    // The map editor's pick: the ground's id (pick_terrain).
-    const WGPUColorTargetState id_target{.format = pick_format, .writeMask = WGPUColorWriteMask_All};
-    const WGPUFragmentState id_fragment{.module = shader, .entryPoint = wgsl_name("fs_pick"), .targetCount = 1, .targets = &id_target};
+    // The map editor's pick: the ground's id (pick_terrain); the camera's
+    // pass with the surfaces (DepthPassKind::camera_surfaces): none traced.
+    const WGPUColorTargetState id_target{.format = pick ? pick_format : surfaces_format, .writeMask = WGPUColorWriteMask_All};
+    const WGPUFragmentState id_fragment{
+        .module = shader, .entryPoint = wgsl_name(pick ? "fs_pick" : "fs_surfaces"), .targetCount = 1, .targets = &id_target};
     const WGPURenderPipelineDescriptor descriptor{
         .layout = layout,
         .vertex = {.module = shader, .entryPoint = wgsl_name("vs_depth"), .bufferCount = 1, .buffers = &vertex_layout},
         .primitive = {.topology = WGPUPrimitiveTopology_TriangleList},
         .depthStencil = &depth,
         .multisample = {.count = 1, .mask = ~0u, .alphaToCoverageEnabled = false},
-        .fragment = pick ? &id_fragment : nullptr,
+        .fragment = pick || surfaces ? &id_fragment : nullptr,
     };
     return wgpuDeviceCreateRenderPipeline(device, &descriptor);
 }
@@ -1523,6 +1527,7 @@ TerrainRenderer::TerrainRenderer(const WGPUDevice device,
         const auto depth_shader = wgpuDeviceCreateShaderModule(device, &depth_descriptor);
         impl_->shadow_pipeline = create_depth_pipeline(device, depth_pipeline_layout, depth_shader, true);
         impl_->camera_depth_pipeline = create_depth_pipeline(device, depth_pipeline_layout, depth_shader, false);
+        impl_->surfaces_pipeline = create_depth_pipeline(device, depth_pipeline_layout, depth_shader, false, false, true);
         impl_->pick_pipeline = create_depth_pipeline(device, depth_pipeline_layout, depth_shader, false, true);
         wgpuShaderModuleRelease(depth_shader);
         wgpuPipelineLayoutRelease(depth_pipeline_layout);
@@ -1667,9 +1672,10 @@ void TerrainRenderer::render_depth(const WGPURenderPassEncoder pass, const std::
     const auto queue = wgpuDeviceGetQueue(impl.device);
     wgpuQueueWriteBuffer(queue, impl.depth_buffer, base, uniforms.data(), uniforms.size());
     if (queue) wgpuQueueRelease(queue);
-    wgpuRenderPassEncoderSetPipeline(pass, kind == DepthPassKind::pick     ? impl.pick_pipeline
-                                           : kind != DepthPassKind::camera ? impl.shadow_pipeline
-                                                                           : impl.camera_depth_pipeline);
+    wgpuRenderPassEncoderSetPipeline(pass, kind == DepthPassKind::pick              ? impl.pick_pipeline
+                                           : kind == DepthPassKind::camera_surfaces ? impl.surfaces_pipeline
+                                           : kind != DepthPassKind::camera          ? impl.shadow_pipeline
+                                                                                    : impl.camera_depth_pipeline);
     const auto frustum = Frustum::from_view_projection(view_projection);
     index = 0;
     for (auto& [key, tile] : impl.tiles) {

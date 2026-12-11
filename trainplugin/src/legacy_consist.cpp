@@ -266,6 +266,48 @@ std::optional<std::filesystem::path> find_module(const core::Vfs& vfs, const std
     return std::nullopt;
 }
 
+constexpr std::uint16_t machine_x86 = 0x014C;
+constexpr std::uint16_t machine_x64 = 0x8664;
+
+// The machine a PE file is built for (its COFF header), 0 when it is none.
+std::uint16_t pe_machine(const std::filesystem::path& path) {
+    std::FILE* f = nullptr;
+#ifdef _WIN32
+    if (_wfopen_s(&f, path.c_str(), L"rb") != 0) f = nullptr;
+#else
+    f = std::fopen(path.c_str(), "rb");
+#endif
+    if (!f) return 0;
+    std::uint8_t dos[64]{};
+    std::uint16_t machine = 0;
+    if (std::fread(dos, 1, sizeof(dos), f) == sizeof(dos) && dos[0] == 'M' && dos[1] == 'Z') {
+        const long pe = static_cast<long>(dos[60] | dos[61] << 8 | dos[62] << 16 | static_cast<std::uint32_t>(dos[63]) << 24);
+        std::uint8_t head[6]{};
+        if (std::fseek(f, pe, SEEK_SET) == 0 && std::fread(head, 1, sizeof(head), f) == sizeof(head) && head[0] == 'P' &&
+            head[1] == 'E' && head[2] == 0 && head[3] == 0)
+            machine = static_cast<std::uint16_t>(head[4] | head[5] << 8);
+    }
+    std::fclose(f);
+    return machine;
+}
+
+// The 64-bit build of a DLL an .eng names: the module itself when it is
+// one, else name_64.dll looked up the same way (how such builds are shipped
+// beside the 32-bit ones).
+std::optional<std::filesystem::path> find_module64(const core::Vfs& vfs, const std::filesystem::path& cache_root,
+                                                   const core::VirtualPath& file, const std::string& module) {
+    if (const auto own = find_module(vfs, cache_root, file, module); own && pe_machine(*own) == machine_x64) return own;
+    const auto dot = module.find_last_of('.');
+    const auto slash = module.find_last_of("/\\");
+    const bool has_extension = dot != std::string::npos && (slash == std::string::npos || dot > slash);
+    const std::string name = has_extension ? module.substr(0, dot) + "_64" + module.substr(dot) : module + "_64";
+    if (const auto build = find_module(vfs, cache_root, file, name); build && pe_machine(*build) == machine_x64) return build;
+    return std::nullopt;
+}
+
+std::atomic<bool> prefer_64bit_dlls_choice{false};
+std::atomic<bool> own_savpe_choice{false};
+
 using formats::shape_description;
 
 // The Shortcut frames of a cab's animation nodes as positions of the
@@ -1147,7 +1189,11 @@ BuiltCar build_spec(const core::Vfs& vfs, const std::filesystem::path& cache_roo
         spec.num_axles = e.num_axles;
         spec.parameters = parameters(e.parameters);
         if (!e.library_module.empty() && spec.kind != car_wagon) {
-            if (const auto path = find_module(vfs, cache_root, car.file, e.library_module)) {
+            // A 64-bit build alone (name_64.dll) runs too, on the 64-bit host
+            // (fit_car).
+            auto path = find_module(vfs, cache_root, car.file, e.library_module);
+            if (!path) path = find_module64(vfs, cache_root, car.file, e.library_module);
+            if (path) {
                 spec.module = path->u16string();
                 out.dll = true;
             } else {
@@ -1174,7 +1220,11 @@ BuiltCar build_spec(const core::Vfs& vfs, const std::filesystem::path& cache_roo
                 aux.stub = true;
                 out.stubbed = true;
             }
-            if (const auto path = find_module(vfs, cache_root, car.file, a.module)) {
+            // openRTS's САВПЭ speaks in its place (TrainView's SavpeVoice).
+            if (own_savpe_choice.load() && LegacyConsist::is_savpe_module(a.module)) aux.stub = true;
+            auto path = find_module(vfs, cache_root, car.file, a.module);
+            if (!path) path = find_module64(vfs, cache_root, car.file, a.module);
+            if (path) {
                 aux.module = path->u16string();
                 out.aux_index.push_back(static_cast<std::int16_t>(spec.aux.size()));
                 spec.aux.push_back(std::move(aux));
@@ -1238,10 +1288,22 @@ BuiltCar build_spec(const core::Vfs& vfs, const std::filesystem::path& cache_roo
                         for (const auto& door : cab.doors) {
                             c.door_names.push_back(u16(door.name));
                             c.door_groups.push_back(door.global_id);
+                            c.door_can_open.push_back(door.can_be_opened ? 1 : 0);
                         }
                         for (const auto& window : cab.windows) {
                             c.window_names.push_back(u16(window.name));
                             c.window_can_open.push_back(window.can_open ? 1 : 0);
+                            dllhost::WindowSpec spec{.radius = window.radius, .anim_time = window.anim_time,
+                                                     .sound_closed = window.sound_closed, .sound_open = window.sound_open,
+                                                     .parent = static_cast<std::int16_t>(window.parent),
+                                                     .opened = static_cast<std::uint8_t>(window.opened ? 1 : 0)};
+                            for (std::size_t a = 0; a < 3; ++a) {
+                                spec.position[a] = window.position[a];
+                                spec.head_out[a] = window.head_out[a];
+                            }
+                            spec.sms_triggers[0] = window.sms_triggers[0];
+                            spec.sms_triggers[1] = window.sms_triggers[1];
+                            c.window_specs.push_back(spec);
                         }
                         c.signal_lights = static_cast<std::uint32_t>(cab.signalization.lights.size());
                         c.signal_aspects = static_cast<std::uint32_t>(cab.signalization.aspects.size());
@@ -1311,6 +1373,54 @@ BuiltCar build_spec(const core::Vfs& vfs, const std::filesystem::path& cache_roo
     return out;
 }
 
+// A car's DLLs for the host of `bits64`: on the 64-bit one the 64-bit
+// builds (find_module64) in place of the 32-bit ones; an aux library with
+// none not loaded (stubbed, told in `notes`), Brakes.dll only where all of
+// it is openRTS's. On the 32-bit one 32-bit DLLs only. False, `why` set,
+// when a DLL the car cannot go without has no build for that host.
+bool fit_car(const core::Vfs& vfs, const std::filesystem::path& cache_root, const LegacyCar& car, BuiltCar& built,
+             const bool bits64, std::string& why, std::string* notes = nullptr) {
+    if (!built.dll || !car.definition || !car.definition->engine) return true;
+    const auto& e = *car.definition->engine;
+    const auto wanted = bits64 ? machine_x64 : machine_x86;
+    const auto fits = [&](const std::u16string& path) { return pe_machine(std::filesystem::path(path)) == wanted; };
+    if (!fits(built.spec.module)) {
+        const auto other = bits64 ? find_module64(vfs, cache_root, car.file, e.library_module) : std::nullopt;
+        if (!other) {
+            why = e.library_module;
+            return false;
+        }
+        built.spec.module = other->u16string();
+    }
+    for (std::size_t k = 0; k < e.aux_libraries.size() && k < built.aux_index.size(); ++k) {
+        if (built.aux_index[k] < 0) continue;
+        auto& aux = built.spec.aux[static_cast<std::size_t>(built.aux_index[k])];
+        if (aux.stub || fits(aux.module)) continue;
+        if (bits64) {
+            if (const auto other = find_module64(vfs, cache_root, car.file, e.aux_libraries[k].module)) {
+                aux.module = other->u16string();
+                continue;
+            }
+            if (!is_brakes_module(e.aux_libraries[k].module)) {
+                aux.stub = true;
+                if (notes)
+                    *notes += ui::trf("%s: %s has no 64-bit build and is not loaded", car.definition->name.c_str(),
+                                      e.aux_libraries[k].module.c_str()) +
+                              "\n";
+                continue;
+            }
+            if (brakes_dll_all_ours(e)) {
+                aux.stub = true;
+                built.stubbed = true;
+                continue;
+            }
+        }
+        why = e.aux_libraries[k].module;
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 std::unique_ptr<LegacyConsist> LegacyConsist::create(const core::Vfs& vfs, const std::filesystem::path& cache_root,
@@ -1321,6 +1431,7 @@ std::unique_ptr<LegacyConsist> LegacyConsist::create(const core::Vfs& vfs, const
     std::unique_ptr<LegacyConsist> consist(new LegacyConsist());
     const bool without_brakes_dll_next = without_brakes_dll_choice.load();
     consist->without_brakes_dll_ = without_brakes_dll_next;
+    consist->savpe_stubbed_ = own_savpe_choice.load();
     SetupRequest setup;
     setup.rts_root = rts_root.u16string();
     setup.train_type = 1;
@@ -1330,8 +1441,37 @@ std::unique_ptr<LegacyConsist> LegacyConsist::create(const core::Vfs& vfs, const
     consist->cabs_.resize(cars.size());
     consist->dll_.assign(cars.size(), false);
     consist->aux_index_.resize(cars.size());
+    std::vector<BuiltCar> builts;
+    builts.reserve(cars.size());
+    for (std::size_t i = 0; i < cars.size(); ++i)
+        builts.push_back(build_spec(vfs, cache_root, cars[i], route, tables, problems, without_brakes_dll_next));
+    // One host for the consist: the 64-bit one when every DLL car has 64-bit
+    // builds and the player prefers them or some car has nothing else.
+    bool all32 = true, all64 = true;
     for (std::size_t i = 0; i < cars.size(); ++i) {
-        auto built = build_spec(vfs, cache_root, cars[i], route, tables, problems, without_brakes_dll_next);
+        std::string unused;
+        auto as32 = builts[i];
+        auto as64 = builts[i];
+        all32 = fit_car(vfs, cache_root, cars[i], as32, false, unused) && all32;
+        all64 = fit_car(vfs, cache_root, cars[i], as64, true, unused) && all64;
+    }
+    const bool bits64 = all64 && (prefer_64bit_dlls_choice.load() || !all32);
+    consist->bits64_ = bits64;
+    for (std::size_t i = 0; i < cars.size(); ++i) {
+        auto& built = builts[i];
+        std::string why;
+        if (!fit_car(vfs, cache_root, cars[i], built, bits64, why, &problems)) {
+            const char* name = cars[i].definition->name.c_str();
+            problems += (bits64 ? ui::trf("%s: no 64-bit build of %s; the car runs without its DLL", name, why.c_str())
+                                : ui::trf("%s: no 32-bit build of %s; the car runs without its DLL", name, why.c_str())) +
+                        "\n";
+            built.dll = false;
+            built.spec.module.clear();
+        }
+        if (built.stubbed && bits64 && !without_brakes_dll_next) consist->forced_stub_.insert(cars[i].key);
+    }
+    for (std::size_t i = 0; i < cars.size(); ++i) {
+        auto& built = builts[i];
         if (cars[i].key) consist->compressor_codes_[cars[i].key] = built.compressor;
         if (!built.compressor.on.empty()) {
             std::string on, off;
@@ -1355,7 +1495,7 @@ std::unique_ptr<LegacyConsist> LegacyConsist::create(const core::Vfs& vfs, const
         return nullptr;
     }
     std::string why;
-    consist->host_ = LegacyHost::start(&why, host_executable);
+    consist->host_ = LegacyHost::start(&why, host_executable.empty() ? LegacyHost::default_executable(bits64) : host_executable);
     if (!consist->host_) {
         if (error) *error = why;
         return nullptr;
@@ -1365,6 +1505,7 @@ std::unique_ptr<LegacyConsist> LegacyConsist::create(const core::Vfs& vfs, const
         return nullptr;
     }
     consist->messages_ = problems + consist->host_->take_messages();
+    if (bits64) consist->messages_ += std::string(ui::tr("The consist's DLLs run in their 64-bit builds.")) + "\n";
     consist->cars_ = std::move(cars);
     consist->refresh_stubbed();
     return consist;
@@ -1781,6 +1922,18 @@ bool LegacyConsist::reconsist(const core::Vfs& vfs, std::vector<std::vector<Lega
             parked_.erase(p);
         } else {
             auto built = build_spec(vfs, cache_root_, cars[i], route_ ? &*route_ : nullptr, tables, problems, without_brakes_dll_);
+            // The host is the consist's: a car joining runs its DLL on it or
+            // goes without.
+            std::string why;
+            if (!fit_car(vfs, cache_root_, cars[i], built, bits64_, why, &problems)) {
+                const char* name = cars[i].definition->name.c_str();
+                problems += (bits64_ ? ui::trf("%s: no 64-bit build of %s; the car runs without its DLL", name, why.c_str())
+                                     : ui::trf("%s: no 32-bit build of %s; the car runs without its DLL", name, why.c_str())) +
+                            "\n";
+                built.dll = false;
+                built.spec.module.clear();
+            }
+            if (built.stubbed && bits64_ && !without_brakes_dll_) forced_stub_.insert(cars[i].key);
             if (cars[i].key) compressor_codes_[cars[i].key] = built.compressor;
             entry.spec = std::move(built.spec);
             cabs[i] = std::move(built.cab);
@@ -3370,14 +3523,29 @@ std::string brakes_dll_kept_reason(const formats::EngineDefinition& e) {
 
 void LegacyConsist::set_without_brakes_dll(const bool on) noexcept { without_brakes_dll_choice = on; }
 
+void LegacyConsist::set_prefer_64bit_dlls(const bool on) noexcept { prefer_64bit_dlls_choice = on; }
+void LegacyConsist::set_own_savpe(const bool on) noexcept { own_savpe_choice = on; }
+bool LegacyConsist::own_savpe() noexcept { return own_savpe_choice.load(); }
+bool LegacyConsist::is_savpe_module(const std::string& module) {
+    const auto m = core::fold_case(module);
+    for (const char* name : {"usavp.dll", "usavp_64.dll"}) {
+        const std::string n = name;
+        if (m == n || (m.size() > n.size() && m.ends_with(n) && (m[m.size() - n.size() - 1] == '/' || m[m.size() - n.size() - 1] == '\\')))
+            return true;
+    }
+    return false;
+}
+
 void LegacyConsist::refresh_stubbed() {
     stubbed_.assign(cars_.size(), 0);
     stubbed_count_ = 0;
-    if (!without_brakes_dll_) return;
+    if (!without_brakes_dll_ && forced_stub_.empty()) return;
     for (std::size_t i = 0; i < cars_.size(); ++i) {
         const auto* d = cars_[i].definition;
         if (!d || !d->engine || d->engine->default_brakes || aux_library(i, "BRAKES") < 0 || !brakes_dll_all_ours(*d->engine))
             continue;
+        // On the 64-bit host a car whose Brakes.dll has no 64-bit build.
+        if (!without_brakes_dll_ && !forced_stub_.contains(cars_[i].key)) continue;
         stubbed_[i] = 1;
         ++stubbed_count_;
     }

@@ -189,4 +189,152 @@ int match_savpe_voices(std::vector<SavpeStop>& stops, const std::vector<SavpeVoi
     return chosen;
 }
 
+SavpeDevice::SavpeDevice(std::vector<SavpeStop> stops, std::vector<double> along, const SavpeVoiceLine* line)
+    : stops_(std::move(stops)), along_(std::move(along)) {
+    along_.resize(stops_.size(), 0.0);
+    arrived_.assign(stops_.size(), 0);
+    departed_.assign(stops_.size(), 0);
+    if (line) {
+        parts_ = line->made_of_parts();
+        next_ = line->next;
+        doors_ = line->doors;
+        welcome_ = line->welcome;
+        all_stops_ = line->all_stops;
+        terminus_ = line->terminus;
+    }
+}
+
+std::optional<std::size_t> SavpeDevice::next_stop() const noexcept {
+    for (std::size_t i = 0; i < stops_.size(); ++i)
+        if (!arrived_[i]) return i;
+    return std::nullopt;
+}
+
+std::vector<std::string> SavpeDevice::welcome_files() const {
+    if (stops_.empty() || welcome_.empty()) return {};
+    if (!parts_) return {welcome_};
+    const auto& last = stops_.back().voice;
+    if (last.empty()) return {};
+    std::vector<std::string> out{welcome_, last};
+    if (!all_stops_.empty()) out.push_back(all_stops_);
+    return out;
+}
+
+std::vector<std::string> SavpeDevice::departure_files(const std::size_t next) const {
+    if (next >= stops_.size()) return {};
+    const auto& stop = stops_[next];
+    if (!parts_) return stop.approach;
+    if (stop.voice.empty() || next_.empty()) return {};
+    std::vector<std::string> out{next_, stop.voice};
+    if (!doors_.empty()) out.push_back(doors_);
+    return out;
+}
+
+std::vector<std::string> SavpeDevice::arrival_files(const std::size_t i) const {
+    if (i >= stops_.size()) return {};
+    const auto& stop = stops_[i];
+    if (!parts_) return stop.arrival;
+    if (stop.voice.empty()) return {};
+    std::vector<std::string> out{stop.voice};
+    if (i + 1 == stops_.size()) {
+        if (!terminus_.empty()) out.push_back(terminus_);
+    } else if (!stops_[i + 1].voice.empty() && !next_.empty()) {
+        out.push_back(next_);
+        out.push_back(stops_[i + 1].voice);
+    }
+    return out;
+}
+
+std::optional<double> SavpeDevice::along_by_km(const float km) const {
+    std::vector<std::size_t> known;
+    for (std::size_t i = 0; i < stops_.size(); ++i)
+        if (stops_[i].km >= 0.0f) known.push_back(i);
+    if (known.size() < 2) return std::nullopt;
+    // The pair around it, else the nearest end's pair.
+    std::size_t a = known[0], b = known[1];
+    bool found = false;
+    for (std::size_t k = 0; k + 1 < known.size(); ++k) {
+        const float x = stops_[known[k]].km, y = stops_[known[k + 1]].km;
+        if ((km - x) * (km - y) <= 0.0f) {
+            a = known[k];
+            b = known[k + 1];
+            found = true;
+            break;
+        }
+    }
+    if (!found && std::abs(km - stops_[known.back()].km) < std::abs(km - stops_[known.front()].km)) {
+        a = known[known.size() - 2];
+        b = known.back();
+    }
+    const float span = stops_[b].km - stops_[a].km;
+    if (std::abs(span) < 1.0e-4f) return along_[a];
+    return along_[a] + static_cast<double>((km - stops_[a].km) / span) * (along_[b] - along_[a]);
+}
+
+std::vector<SavpeAnnouncement> SavpeDevice::update(const std::optional<double> along, const float speed, const float dt) {
+    std::vector<SavpeAnnouncement> out;
+    if (!along || stops_.empty()) return out;
+    const double at = *along;
+    const std::size_t n = stops_.size();
+    const auto say = [&](const SavpeAnnouncement::Kind kind, const std::size_t stop, std::vector<std::string> files) {
+        out.push_back({.kind = kind, .stop = stop, .files = std::move(files)});
+    };
+    // The first place: what lies behind is done, silently (nobody heard it
+    // board); the stop it stands at is reached, its departure still to come.
+    if (!place_) {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (along_[i] - arrival_before <= at) arrived_[i] = 1;
+            if (i == 0 || along_[i - 1] + passed_beyond < at) departed_[i] = 1;
+        }
+    }
+    place_ = at;
+    const auto zone = [&](const std::size_t i) {
+        const double length = (std::max)(stops_[i].length, 50.0);
+        return at >= along_[i] - length - 20.0 && at <= along_[i] + passed_beyond;
+    };
+    const float v = std::abs(speed);
+    // Arriving: some 200 m before the platform's far end, moving.
+    for (std::size_t i = 0; i < n; ++i) {
+        if (arrived_[i] || at < along_[i] - arrival_before) continue;
+        arrived_[i] = 1;
+        if (at <= along_[i] + passed_beyond && v > standing_speed) {
+            say(SavpeAnnouncement::Kind::arrival, i, arrival_files(i));
+            moved_ = true;
+        }
+    }
+    // Standing at a stop: the welcome at the first one (the train's start),
+    // the next stop some 15 s on.
+    std::optional<std::size_t> here;
+    if (v < standing_speed)
+        for (std::size_t i = 0; i < n; ++i)
+            if (zone(i)) here = i;
+    if (here && here == standing_at_) {
+        standing_ += dt;
+    } else {
+        standing_at_ = here;
+        standing_ = here ? dt : 0.0f;
+    }
+    if (standing_at_) {
+        const auto i = *standing_at_;
+        arrived_[i] = 1;
+        if (!welcomed_ && !moved_ && i + 1 < n && standing_ >= welcome_after) {
+            welcomed_ = true;
+            say(SavpeAnnouncement::Kind::welcome, n - 1, welcome_files());
+        }
+        if (i + 1 < n && !departed_[i + 1] && standing_ >= departure_after) {
+            departed_[i + 1] = 1;
+            say(SavpeAnnouncement::Kind::departure, i + 1, departure_files(i + 1));
+        }
+    }
+    // Gone by a stop without standing there: the next one is announced past it.
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        if (departed_[i + 1] || at <= along_[i] + passed_beyond) continue;
+        arrived_[i] = 1;
+        departed_[i + 1] = 1;
+        moved_ = true;
+        say(SavpeAnnouncement::Kind::departure, i + 1, departure_files(i + 1));
+    }
+    return out;
+}
+
 } // namespace openrts::simulation

@@ -1,7 +1,7 @@
 #pragma once
 
-// The game side of openrts-dllhost32.exe: starts the 32-bit host process for
-// one consist and exchanges messages with it over shared memory
+// The game side of openrts-dllhost32.exe (openrts-dllhost64.exe for 64-bit
+// builds of the DLLs): starts the host process for one consist and exchanges messages with it over shared memory
 // (include/openrts/dllhost/protocol.hpp, docs/train-dll.md). Windows only;
 // elsewhere start() fails.
 
@@ -22,7 +22,9 @@ public:
     // when it cannot run.
     [[nodiscard]] static std::unique_ptr<LegacyHost> start(std::string* error,
                                                            const std::filesystem::path& executable = {});
-    [[nodiscard]] static std::filesystem::path default_executable();
+    // openrts-dllhost32.exe next to the running program, or with `bits64`
+    // openrts-dllhost64.exe.
+    [[nodiscard]] static std::filesystem::path default_executable(bool bits64 = false);
     ~LegacyHost();
     LegacyHost(const LegacyHost&) = delete;
     LegacyHost& operator=(const LegacyHost&) = delete;
@@ -59,6 +61,7 @@ private:
     std::uint32_t sequence_ = 0;
     std::uint32_t step_timeout_ = 3000;
     bool alive_ = false;
+    std::string name_ = "openrts-dllhost32"; // the executable's name, for messages
     std::string error_;
     std::string messages_;
 };

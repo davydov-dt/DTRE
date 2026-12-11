@@ -485,16 +485,40 @@ openRTS (x64)                                    openrts-dllhost32.exe (x86, sta
   is the machine's, so without an administrator's rights the log says so
   and the launcher's Settings have a button that sets it with the rights
   Windows asks for.
+- **64-bit DLLs** (2026-12-10): `openrts-dllhost64.exe` is the same host
+  built for x64 (`dllhost/` is built twice: the 32-bit build as before, the
+  64-bit one as the `openrts_dllhost64` external project). `ts_abi.hpp`
+  describes both layouts: the same structs with `#pragma pack(4)`, pointers
+  8 bytes, so a field after a pointer sits further on (Engine's
+  `external_power_source` is a pointer: the fields after it 4 bytes
+  further, `sizeof(Engine)` 248; a platform's two names and a siding's name
+  in the track items too). The layouts are checked by `static_assert` for
+  each build and by the DLL's own `DLLVersion` sizes (`--probe`: "layout:
+  matches the host"). A car's 64-bit build is the module itself when it is
+  an x64 DLL, else `name_64.dll` beside `name.dll`. A consist runs on one
+  host: the 64-bit one when every DLL car has 64-bit builds and either a
+  car has no 32-bit one or the setting "Locomotive DLLs: 64-bit builds"
+  (the Brakes section of the launcher's settings and of the Train window, from the next train) is on; else the 32-bit one. A
+  car whose DLL has no build for the consist's host runs without its DLL,
+  and the log says so; an auxiliary library without a 64-bit build is not
+  loaded (`Brakes.dll` only where all of it is openRTS's, else the car runs
+  without its DLL). A car coupled on later is fitted to the consist's host
+  the same way. Not on the 64-bit host yet: the DLL screens (`ActScreen`,
+  its place in the x64 layout is not known).
 - **Tools**: `openrts-dllhost32 --probe <folder>` (versions and layouts of
   every DLL, calls only `DLLVersion` and `InitRTSLibrary`);
   `openrts-train-check <root> --dll <folder> <eng>... | consist <name>
   [--script f] [--seconds s] [--cars]` (runs the DLLs on a test track and
-  checks a script); `openrts-train-check <root> --cab <folder> <eng>` (how
-  the `.sd` binds to the cab shape).
+  checks a script; `--trace <file>`: every step, what each car's DLLs
+  left — the engine's outputs, the sounds, the libraries' exchange word,
+  the cab's switches, displays, windows and lights, the messages — so two
+  builds of one DLL, the second put over the first with `--mount`, can be
+  set against each other step by step); `openrts-train-check <root> --cab
+  <folder> <eng>` (how the `.sd` binds to the cab shape).
 - **Tests**: `openrts.dllhost` (the fake DLL `dllhost/test/fake_loco.cpp`,
   no content needed: Init, master / slave, CanSwitch, Switched, sounds,
   messages, the flip, parameters by name: any case, the first match, none,
-  each car its own, kept, after a coupling, with the check on),
+  each car its own, kept, after a coupling, with the check on; `openrts.dllhost64`: the same on the 64-bit host),
   `openrts.plugin_parity` (the same logic as a legacy
   DLL and as a native plugin), and with `-DOPENRTS_TEST_ROOT=<RTS>`:
   `openrts.content.dll_probe`, `openrts.content.dll_vl10k`

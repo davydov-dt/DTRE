@@ -244,8 +244,16 @@ class TaskPool;
 // pick: the map editor's (docs/editor.md 3.1): as the camera's, every
 // instance whole (no portals), its index + 1 into an R32Uint target
 // (pick_format), the terrain pick_terrain.
-enum class DepthPassKind { shadow, camera, sun_shadow, pick };
+// camera_surfaces: the camera's with the reflections by rays: each pixel's
+// surface too (its normal, roughness and how much it reflects) into a
+// surfaces_format target (model/depth.wgsl's fs_surfaces*).
+enum class DepthPassKind { shadow, camera, sun_shadow, pick, camera_surfaces };
 inline constexpr WGPUTextureFormat pick_format = WGPUTextureFormat_R32Uint;
+inline constexpr WGPUTextureFormat surfaces_format = WGPUTextureFormat_RGBA16Float;
+// The camera's pre-pass, with or without the surfaces.
+[[nodiscard]] constexpr bool camera_pass(const DepthPassKind kind) noexcept {
+    return kind == DepthPassKind::camera || kind == DepthPassKind::camera_surfaces;
+}
 inline constexpr std::uint32_t pick_terrain = 0xFFFFFFFFu;
 // Which casters a depth pass draws: all, those that stay where they are (the
 // world's objects, the terrain), or those that move (ModelRenderer::set_moving:

@@ -295,6 +295,7 @@ void SmokeView::update(const float elapsed, const std::vector<ExhaustSource>& so
         emitter.nozzle_size = (std::max)(source.nozzle, 0.01f);
         emitter.brightness = source.brightness;
         emitter.life = source.life;
+        emitter.drift_time = (std::max)(source.drift_time, 0.01f);
         if (!emitter.textured && !source.texture.empty()) emitter.texture = texture(source.texture);
         emitter.textured = true;
         const float rate = source.rate;
@@ -359,12 +360,18 @@ void SmokeView::update(const float elapsed, const std::vector<ExhaustSource>& so
             float dt = elapsed;
             if (!particle.started) {
                 particle.started = true;
-                particle.position = emitter.nozzle;
                 particle.size = 1.0f; // 0x50D3B4: a new puff (size below 1) starts at 1
                 const float push = emitter.nozzle_size * 1.4f * particle.growth * particle.rate;
                 particle.push = emitter.direction * push;
                 particle.drift = emitter.velocity;
-                if (particle.head_start > 0.0f) dt = particle.head_start;
+                // Sent `head_start` ago, from where the nozzle was then; the
+                // frame's last one just now, not moved yet (0x50D3B4 moves
+                // it from the next frame). Until 2026-12-10 every new puff
+                // went a whole frame with the car from the nozzle where it
+                // is now: the smoke came out ahead of the stack, the
+                // further the faster (testers).
+                dt = (std::max)(particle.head_start, 0.0f);
+                particle.position = emitter.nozzle - emitter.velocity * dt;
             }
             particle.size += particle.growth * dt;
             particle.age += dt;
@@ -385,7 +392,14 @@ void SmokeView::update(const float elapsed, const std::vector<ExhaustSource>& so
                 p = emitter.particles.erase(p);
                 continue;
             }
-            particle.drift *= 1.0f - 0.08f * dt;
+            // The car's speed the puff left with goes in the still air: the
+            // smoke's in some 0.3 s (ExhaustSource::drift_time), so a
+            // running engine's smoke lies back from its stack. 0x50D3B4
+            // takes it off at 8 % a second: the puffs kept the train's
+            // speed for seconds and the smoke rose straight up over a
+            // running engine (testers 2026-12-10, its drain pipe's most of
+            // all). The snow off the wheels keeps that (12.5 s).
+            particle.drift *= std::exp(-dt / emitter.drift_time);
             particle.lift = (1.0f - particle.alpha) * (1.0f - particle.mass * lift_factor);
             glm::vec3 step = particle.push * dt + particle.drift * dt + glm::vec3{0.0f, particle.lift * dt, 0.0f};
             for (const auto& layer : wind_) {

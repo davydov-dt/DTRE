@@ -103,7 +103,11 @@ writes light there instead of an 8-bit picture: an ordinary white (the
 SDR picture's 1) at the **paper white** (200 nits by default), the
 highlights (the sun, lamps, the bloom) rolled off by Khronos PBR Neutral to
 the **monitor's peak** (1000 nits by default) rather than cut at the white;
-AgX and the night as the SDR picture at the paper white. The panels are
+AgX and the night as the SDR picture at the paper white. ACES (and the
+day of "ACES by day, AgX by night") has its own since 2026-12-10: Hill's
+fit as in SDR up to 0.6, above it a shoulder from there to the peak
+(`aces_hdr`); until then the HDR output drew Khronos in its place, the
+two pictures alike to the code (testers 2026-12-10). The panels are
 drawn into an 8-bit texture of their own and laid over at the paper white
 (`renderer/hdr_output.hpp`, `UiCompositor`). Both brightnesses in the
 launcher and live in the game's tone settings (`--hdr-paper-white`,

@@ -94,6 +94,7 @@ mod's folder, a pack) sees every car as it loads (`formats::load_wagon`,
 | `distributor` | `"483"`, `"292"`, `"305-000"`, `"305-001"` |
 | `compressor_on`, `compressor_off` | the governor's cut-in and cut-out, atm |
 | `compressor_capacity` | the compressor's delivery under the realistic air, m³ of free air a minute (a КТ-6's 5.3 when none; the multiple units' 0.37) |
+| `draft_gear` | the draft gear under openRTS's couplers (docs/train.md "Couplers"): `"Ш-1-ТМ"`, or `"none"` / nil for the file's coupling; freight cars and locomotives get the Ш-1-ТМ, the multiple units none |
 
 The script defines `car(c)`; `c` holds the car as read so far: `folder`,
 `file` (with its `.eng` / `.wag`), `name` (the file's Name), `engine` (an
@@ -112,8 +113,14 @@ both.
 beside the program, from `packs/stock`) has `multiple_units.luau`: the cars
 whose folder or file names a multiple unit's series (ЭД2Т, ЭД4М, ЭД9, ЭР1,
 ЭР2, ЭР9, ЭТ2 as ED2T, ED4M, ...) get the governor 6.5–8.0 atm and, with
-the ЭПТ, the ЭВР 305-001 (`docs/train.md`). A mod replaces it by the same
-path, or adds its own script beside it.
+the ЭПТ, the ЭВР 305-001 (`docs/train.md`), and `freight_locomotives.luau`: the locomotives whose
+names give a freight or shunting series (ВЛ10, ВЛ11, ВЛ60К, ВЛ80, ВЛ82,
+ВЛ85, ЭС4К, ЭС5К, ЭС6, 2ТЭ10, 2ТЭ116, М62, ТЭМ, ЧМЭ, ...; not the 2ТЭ10УТ)
+get the 483 (testers 2026-11-20), and with it the 418; `draft_gears.luau`
+gives every freight car, locomotive and tender the Ш-1-ТМ draft gear for
+openRTS's couplers (testers 2026-12-10), which `multiple_units.luau` takes
+off the multiple units' cars. A mod replaces
+any of them by the same path, or adds its own script beside them.
 
 ## The stand
 

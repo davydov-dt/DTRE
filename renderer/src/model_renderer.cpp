@@ -469,15 +469,18 @@ constexpr std::uint64_t depth_frame_size = sizeof(glm::mat4) * (1 + max_portals)
 
 [[nodiscard]] WGPURenderPipeline create_depth_pipeline(const WGPUDevice device, const WGPUPipelineLayout layout, const WGPUShaderModule shader,
                                                        const bool shadow, const bool cutout, const bool cull, const bool portal = false,
-                                                       const bool pick = false) {
-    const std::array<WGPUVertexAttribute, 2> attributes{{
+                                                       const bool pick = false, const bool surfaces = false) {
+    // The surfaces' (the camera's pass with the reflections by rays): the
+    // normal too (vs_surfaces).
+    const std::array<WGPUVertexAttribute, 3> attributes{{
         {.format = WGPUVertexFormat_Float32x3, .offset = offsetof(GpuVertex, position), .shaderLocation = 0},
         {.format = WGPUVertexFormat_Float32x2, .offset = offsetof(GpuVertex, uv), .shaderLocation = 2},
+        {.format = WGPUVertexFormat_Float32x3, .offset = offsetof(GpuVertex, normal), .shaderLocation = 1},
     }};
     const WGPUVertexBufferLayout vertex_layout{
         .stepMode = WGPUVertexStepMode_Vertex,
         .arrayStride = sizeof(GpuVertex),
-        .attributeCount = attributes.size(),
+        .attributeCount = surfaces ? 3u : 2u,
         .attributes = attributes.data(),
     };
     constexpr WGPUStencilFaceState keep{
@@ -500,20 +503,24 @@ constexpr std::uint64_t depth_frame_size = sizeof(glm::mat4) * (1 + max_portals)
         .depthBiasSlopeScale = shadow ? 2.0f : 0.0f,
         .depthBiasClamp = 0.0f,
     };
-    const char* entry = pick ? (cutout ? "fs_pick_cutout" : "fs_pick") : portal ? (cutout ? "fs_cutout_portal" : "fs_portal") : "fs_cutout";
-    // The pick's id target (DepthPassKind::pick).
-    const WGPUColorTargetState id_target{.format = pick_format, .writeMask = WGPUColorWriteMask_All};
+    const char* entry = pick       ? (cutout ? "fs_pick_cutout" : "fs_pick")
+                        : surfaces ? (portal ? (cutout ? "fs_surfaces_cutout_portal" : "fs_surfaces_portal") : cutout ? "fs_surfaces_cutout" : "fs_surfaces")
+                        : portal   ? (cutout ? "fs_cutout_portal" : "fs_portal")
+                                   : "fs_cutout";
+    // The pick's id target (DepthPassKind::pick); the surfaces' (camera_surfaces).
+    const WGPUColorTargetState id_target{.format = pick ? pick_format : surfaces_format, .writeMask = WGPUColorWriteMask_All};
+    const bool coloured = pick || surfaces;
     const WGPUFragmentState fragment{
-        .module = shader, .entryPoint = wgsl_name(entry), .targetCount = pick ? 1u : 0u, .targets = pick ? &id_target : nullptr};
+        .module = shader, .entryPoint = wgsl_name(entry), .targetCount = coloured ? 1u : 0u, .targets = coloured ? &id_target : nullptr};
     const WGPURenderPipelineDescriptor descriptor{
         .layout = layout,
-        .vertex = {.module = shader, .entryPoint = wgsl_name("vs_depth"), .bufferCount = 1, .buffers = &vertex_layout},
+        .vertex = {.module = shader, .entryPoint = wgsl_name(surfaces ? "vs_surfaces" : "vs_depth"), .bufferCount = 1, .buffers = &vertex_layout},
         .primitive = {.topology = WGPUPrimitiveTopology_TriangleList,
                       .frontFace = WGPUFrontFace_CW,
                       .cullMode = cull ? WGPUCullMode_Back : WGPUCullMode_None},
         .depthStencil = &depth,
         .multisample = {.count = 1, .mask = ~0u, .alphaToCoverageEnabled = false},
-        .fragment = cutout || portal || pick ? &fragment : nullptr,
+        .fragment = cutout || portal || coloured ? &fragment : nullptr,
     };
     return wgpuDeviceCreateRenderPipeline(device, &descriptor);
 }
@@ -1528,11 +1535,14 @@ struct ModelRenderer::Impl {
     // Shadow opaque, shadow cut-out; camera opaque, cut-out (culled), then
     // two-sided; then the camera's four again for instances seen through a
     // portal (set_portal); then the editor's pick's four (DepthPassKind::pick).
-    std::array<WGPURenderPipeline, 14> depth_pipelines{};
-    [[nodiscard]] WGPURenderPipeline depth_pipeline(const bool shadow, const bool cutout, const bool portal = false, const bool pick = false) const {
+    // 0, 1 the shadows'; 2-9 the camera's; 10-13 the pick's; 14-21 the
+    // camera's with the surfaces (DepthPassKind::camera_surfaces).
+    std::array<WGPURenderPipeline, 22> depth_pipelines{};
+    [[nodiscard]] WGPURenderPipeline depth_pipeline(const bool shadow, const bool cutout, const bool portal = false, const bool pick = false,
+                                                    const bool surfaces = false) const {
         if (shadow) return depth_pipelines[cutout ? 1 : 0];
         if (pick) return depth_pipelines[10 + (cutout ? 1 : 0) + (face_culling ? 0 : 2)];
-        return depth_pipelines[2 + (cutout ? 1 : 0) + (face_culling ? 0 : 2) + (portal ? 4 : 0)];
+        return depth_pipelines[(surfaces ? 14 : 2) + (cutout ? 1 : 0) + (face_culling ? 0 : 2) + (portal ? 4 : 0)];
     }
 
     // Group 2 of the experimental path: the viewer's SceneEffects, or a
@@ -2657,6 +2667,9 @@ ModelRenderer::ModelRenderer(const WGPUDevice device, const WGPUTextureFormat ta
         p[11] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, true, false, true);
         p[12] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, false, false, false, true);
         p[13] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, false, false, true);
+        for (std::size_t k = 0; k < 8; ++k) {
+            p[14 + k] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, (k & 1) != 0, (k & 2) == 0, (k & 4) != 0, false, true);
+        }
         wgpuShaderModuleRelease(shader);
         wgpuPipelineLayoutRelease(depth_pipeline_layout);
     }
@@ -4156,7 +4169,8 @@ void ModelRenderer::render_depth(const WGPURenderPassEncoder pass, const std::ui
     if (!impl_->uploaded || impl_->depth_batches.empty() || !impl_->depth_binding) return;
     auto& impl = *impl_;
     const bool pick = kind == DepthPassKind::pick;
-    const bool shadow = kind != DepthPassKind::camera && !pick;
+    const bool shadow = !camera_pass(kind) && !pick;
+    const bool surfaces = kind == DepthPassKind::camera_surfaces;
     // The untraced cascades (shadows by rays): what the rays do not see
     // alone. The sun's other cascades take everything (the light shafts
     // and the glass read them; until 2026-11-30 they left out the moving
@@ -4305,7 +4319,7 @@ void ModelRenderer::render_depth(const WGPURenderPassEncoder pass, const std::ui
     };
     for (std::size_t i = 0; i < runs.size(); ++i) {
         const auto& batch = *runs[i].batch;
-        const auto pipeline = impl.depth_pipeline(shadow, batch.alpha_test, runs[i].portal, pick);
+        const auto pipeline = impl.depth_pipeline(shadow, batch.alpha_test, runs[i].portal, pick, surfaces);
         if (!pipeline) {
             flush();
             continue;

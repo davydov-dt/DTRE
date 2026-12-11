@@ -647,8 +647,9 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
         } else if (flags[i] == "--material-view" && has_value) {
             const std::string view(flags[++i]);
             const char* names[] = {"none",     "base",       "roughness",  "metallic",     "normal",      "ao",        "emissive",
-                                   "rays-sun", "rays-lamps", "rays-pick",  "lighting",     "hit-albedo",  "hit-emission", "hit-normal"};
-            for (int k = 0; k < 14; ++k) {
+                                   "rays-sun", "rays-lamps", "rays-pick",  "lighting",     "hit-albedo",  "hit-emission", "hit-normal",
+                                   "reflections"};
+            for (int k = 0; k < 15; ++k) {
                 if (view == names[k]) options.material_view = k;
             }
         } else if (flags[i] == "--auto-exposure" && has_value) {

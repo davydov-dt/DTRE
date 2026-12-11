@@ -304,7 +304,14 @@ car's exterior sound with the owner's triggers and variables
 (`TrainView::remote_sound_trigger` / `set_remote_sound`). Its cars get the
 group `rts1.exe` gives another player's train in a network game
 (`docs/sound.md`, "Groups by owner"): the ED9M's head cars have only group
-7 and were silent before. A client that loads a train asks its owner for
+7 and were silent before. Its wagons play as another train's (group 5 or
+0), and every car takes the groups the external camera activates. Before
+2026-12-10 they took RTS's kind 0 (group 0 only), and the cars whose script
+has group 5 alone were silent (testers). A TRAFFIC train the server
+drives has no owner to send its sound: it is heard as a traffic train,
+its engines by the seeming throttle worked out here from its acceleration
+(`NetSession::move_trains`, `TrainView::set_remote_traffic`; the speeds a
+console set come in `0x4508`). A client that loads a train asks its owner for
 the whole sound too: `sound_state` (`0x463A`, a `0x463B` per stream) gives
 each stream's current trigger, and a loop that already runs (fans, a
 compressor) starts on it (`audio::SoundInstance::restore`; an inactive sound
@@ -828,6 +835,15 @@ A train's **head** and its **way** are two things.
   it, 3 something is in its way), text_u32 why (the server's words, the
   seconds left in them). An empty list: none waits; consoles before it
   leave the package.
+- **`openrts_console_approach` (`0x45DC`, 2026-12-10)**, server →
+  consoles: a train took one of the two block sections before a station's
+  home signal, the dispatcher's approach bell (`docs/server.md`, "The
+  approach bell"). u32 train, u32 its number, u8 section (1 the one ending
+  at the home signal, 2 the one before it, ending at the signal in front of
+  the home signal), text_u32 the home signal's name, text_u32 its station
+  (either may be empty), u32 the TDB item of its first head (where the
+  console's map goes from its notice). Consoles before it leave the
+  package.
 
 ## Chat and voice (openRTS's own, 2026-12-06)
 
@@ -906,7 +922,10 @@ camera against the speaker's place: that place lags a moving train by up
 to a quarter of a second and the way here, metres at speed, and with
 2 / distance from 2 m (as it was until 2026-12-07) the helper in the same
 cab was all but unheard. The others' voices have a volume of their own
-(0..200 %), within the game's sound volume.
+(0..200 %), within the game's sound volume; since 2026-12-10 its 100 % is
+twice what it was (the old 100 % is 50 %, 200 % four times it): in a loud
+cab the dispatcher went unheard (testers). An old setting ("voice_volume")
+is taken over as it sounded, as "radio_volume".
 
 The radio is simplex, as a train radio: while the player holds the
 radio's key, the talks heard by radio go silent (decoded on, so each goes

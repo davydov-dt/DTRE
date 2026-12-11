@@ -75,7 +75,14 @@ void ChatWindow::load_settings() {
     voice_on_ = remembered("voice_on").value_or("1") == "1";
     mic_name_ = remembered("voice_microphone").value_or("");
     mic_gain_ = number_or(remembered("voice_microphone_gain"), 100, 0, 300);
-    voice_volume_ = number_or(remembered("voice_volume"), 100, 0, 200);
+    // The others' voices: 100 % twice the loudness the old 100 % had (testers
+    // 2026-12-09: the dispatcher unheard in a loud cab), up to 200 % (4 x).
+    // The old setting ("voice_volume", 1 x at 100 %) kept as it sounded.
+    if (const auto set = remembered("radio_volume")) {
+        voice_volume_ = number_or(set, 100, 0, 200);
+    } else if (const auto old = remembered("voice_volume")) {
+        voice_volume_ = number_or(old, 100, 0, 200) / 2;
+    }
     talk_key_ = number_or(remembered("voice_talk_key"), 0, 0, 2);
     aloud_key_ = number_or(remembered("voice_aloud_key"), 0, 0, 2);
     radio_ = remembered("voice_radio").value_or("1") == "1";
@@ -162,7 +169,7 @@ void ChatWindow::hear_myself(audio::AudioEngine* sound, const float* fresh, cons
         sound->push_stream(self_stream_, samples, audio::voice_frame);
     }
     self_samples_.erase(self_samples_.begin(), self_samples_.begin() + static_cast<std::ptrdiff_t>(used));
-    sound->set_stream_volume(self_stream_, (level ? level->gain : 1.0f) * static_cast<float>(voice_volume_) / 100.0f);
+    sound->set_stream_volume(self_stream_, (level ? level->gain : 1.0f) * voice_gain());
 }
 
 std::vector<std::string> ChatWindow::talkers(const double now) const {
@@ -295,7 +302,7 @@ void ChatWindow::hear(NetSession& net, audio::AudioEngine* sound, const double n
     for (auto it = talks_.begin(); it != talks_.end();) {
         auto& t = it->second;
         const float direct = t.place ? net::direct_voice_gain(t.distance) : 1.0f;
-        sound->set_stream_volume(t.stream, t.gain * direct * static_cast<float>(voice_volume_) / 100.0f);
+        sound->set_stream_volume(t.stream, t.gain * direct * voice_gain());
         std::optional<glm::vec3> at;
         if (t.place && origin_) {
             constexpr double tile = 2048.0;
@@ -679,7 +686,7 @@ void ChatWindow::draw_settings(const double now) {
 
     ImGui::TextUnformatted(tr("The others' voices"));
     ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::SliderInt("##voice_volume", &voice_volume_, 0, 200, "%d%%")) remember("voice_volume", std::to_string(voice_volume_));
+    if (ImGui::SliderInt("##voice_volume", &voice_volume_, 0, 200, "%d%%")) remember("radio_volume", std::to_string(voice_volume_));
 
     ui::wrapped_text(tr("The radio's key (held)"));
     ImGui::SetNextItemWidth(-1.0f);

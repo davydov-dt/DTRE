@@ -29,6 +29,9 @@ struct BrakeSettings {
     bool klub_map = true;      // klub_map
     int overcharge_seconds = 100; // overcharge_removal: 0.2 kgf/cm² of overcharge off in 50-200 s (simulation::overcharge_removal_seconds())
     bool freight_auto_mode = true; // freight_auto_mode (on unless turned off, 2026-12-03): the freight cars' auto mode 265А-1 (simulation::TrainSettings::freight_auto_mode)
+    bool dll_64 = false;
+    int own_savpe = 0;
+    int own_couplers = 0;      // own_couplers: 1 openRTS's (draft gears), 0 RTS's springs         // own_savpe: 1 openRTS's САВПЭ (Usavp.dll not loaded)           // dll_64: the locomotive DLLs' 64-bit builds where a consist has them all (LegacyConsist::set_prefer_64bit_dlls)
     bool operator==(const BrakeSettings&) const = default;
 };
 

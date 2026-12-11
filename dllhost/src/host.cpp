@@ -323,7 +323,7 @@ Module* Host::stub_module(const std::wstring& path) {
     module->path = name;
     Module* m = module.get();
     modules_.push_back(std::move(module));
-    log(L"DLL " + path + L": not loaded, openRTS's devices in its place");
+    log(L"DLL " + path + L": not loaded (a stub: openRTS's devices or nothing in its place)");
     return m;
 }
 
@@ -932,6 +932,9 @@ void Host::build_car(CarMirror& car) {
             d.parent = w;
             if (k < cab.door_names.size()) d.name = const_cast<wchar_t*>(keep(strings_, cab.door_names[k]));
             if (k < cab.door_groups.size()) d.global_id = cab.door_groups[k];
+            // CanBeOpened is flag 4 (RTS's cab loader; without the key the
+            // door opens): DLLs take it away and give it back.
+            if (k >= cab.door_can_open.size() || cab.door_can_open[k] != 0) d.flags |= 4u;
         }
         car.cab_windows.resize(cab.window_names.size());
         for (std::size_t k = 0; k < car.cab_windows.size(); ++k) {
@@ -940,6 +943,28 @@ void Host::build_car(CarMirror& car) {
             window.type = static_cast<abi::u8>(abi::ot_window);
             window.name = const_cast<wchar_t*>(keep(strings_, cab.window_names[k]));
             window.can_be_opened = k < cab.window_can_open.size() && cab.window_can_open[k] != 0;
+            // The rest as RTS's cab loader fills it (X turned as RTS has it):
+            // DLLs step through Cabin::Windows by RTS's size and read its
+            // fields; left 0, the 2TE10L's driver's armrest never went up
+            // (testers 2026-12-10).
+            window.parent_obj = -1;
+            if (k < cab.window_specs.size()) {
+                const auto& spec = cab.window_specs[k];
+                window.pos[0] = -spec.position[0];
+                window.pos[1] = spec.position[1];
+                window.pos[2] = spec.position[2];
+                window.pos[3] = spec.radius;
+                window.parent_obj = spec.parent;
+                window.head_out_pos[0] = -spec.head_out[0];
+                window.head_out_pos[1] = spec.head_out[1];
+                window.head_out_pos[2] = spec.head_out[2];
+                window.anim_time = spec.anim_time;
+                window.soundproof[0] = spec.sound_closed;
+                window.soundproof[1] = spec.sound_open;
+                window.sms_trigger[0] = static_cast<short>(spec.sms_triggers[0]);
+                window.sms_trigger[1] = static_cast<short>(spec.sms_triggers[1]);
+                window.state = window.set_state = spec.opened ? 1u : 0u;
+            }
         }
         car.cab_anims.resize(cab.animations.size());
         // As RTS fills them from the .sd (the ЭП20's mirrors go to a key
@@ -2304,9 +2329,14 @@ void Host::build_screens(CarMirror& car, const CabSpec& cab) {
             }
         }
         // RTS keeps the ActScreen pointer in the display's Granularity slot.
+        // A 64-bit build's pointer does not fit the slot; where those builds
+        // find their screen is not known yet (no 64-bit DLL with screens
+        // seen), so the slot keeps its value there.
+#if defined(_M_IX86)
         abi::ActScreen* pointer = &m.screen;
         static_assert(sizeof(pointer) == sizeof(float));
         std::memcpy(&car.displays[m.display].granularity, &pointer, sizeof(pointer));
+#endif
     }
 }
 
@@ -2367,6 +2397,8 @@ void Host::collect_car(CarMirror& car, CarOutput& out) {
     for (std::size_t k = 0; k < car.doors.size(); ++k) out.doors[k] = {car.doors[k].state, car.doors[k].set_state};
     out.cab_windows_operable.resize(car.cab_windows.size());
     for (std::size_t k = 0; k < car.cab_windows.size(); ++k) out.cab_windows_operable[k] = car.cab_windows[k].can_be_opened ? 1 : 0;
+    out.cab_doors_operable.resize(car.cab_doors.size());
+    for (std::size_t k = 0; k < car.cab_doors.size(); ++k) out.cab_doors_operable[k] = (car.cab_doors[k].flags & 4u) != 0 ? 1 : 0;
     const auto anim_state = [&](const abi::FreeAnimation& a, const wchar_t* where) {
         const dllhost::AnimState s{a.flags, a.animate_to, a.speed, a.speed_q, a.max_speed};
         trace_once(std::wstring(L"anim ") + where + L" " + (a.name ? a.name : L"?") + L" " + std::to_wstring(s.flags) + L" "
@@ -3001,7 +3033,10 @@ abi::RTSSignalData* Host::unit(const std::int32_t id) const {
 // RTS 0x482680: TrackItem (44 bytes) and its kind's fields after it.
 void Host::add_item(const TrackItemSpec& s) {
     if (items_.contains(s.id)) return;
-    static constexpr std::uint32_t sizes[] = {44, 128, 64, 76, 76, 52, 52, 56, 48};
+    // The 32-bit sizes; a 64-bit build's names (PlatformItem's two,
+    // SidingItem's one) are 8 bytes, the fields after them further on.
+    constexpr std::uint32_t wide = sizeof(void*) - 4;
+    static constexpr std::uint32_t sizes[] = {44, 128, 64, 76 + 2 * wide, 76 + wide, 52, 52, 56, 48};
     const std::uint32_t bytes = s.type < 9 ? sizes[s.type] : 44;
     auto block = std::make_unique<std::uint32_t[]>(bytes / 4);
     std::memset(block.get(), 0, bytes);
@@ -3038,9 +3073,9 @@ void Host::add_item(const TrackItemSpec& s) {
         u32(0, s.flags);
         u32(4, s.link);
         text(8, s.name);
-        text(12, s.station);
-        u32(16, s.min_wait);
-        u32(20, s.passengers);
+        text(8 + sizeof(void*), s.station);
+        u32(8 + 2 * sizeof(void*), s.min_wait);
+        u32(12 + 2 * sizeof(void*), s.passengers);
         break;
     case 4: // SidingItem: flags, conj, SidingName
         u32(0, s.flags);

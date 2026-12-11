@@ -131,7 +131,7 @@ jobs:
         run: |
           $out = "openRTS-windows-x64"
           New-Item -ItemType Directory -Force "$out/tools" | Out-Null
-          Copy-Item build/game/Release/openrts_game.exe, build/game/Release/openrts-updater.exe, build/viewer/Release/openrts_viewer.exe, build/viewer/Release/wgpu_native.dll, build/viewer/Release/dxcompiler.dll, build/viewer/Release/dxil.dll, build/viewer/Release/openrts-dllhost32.exe, build/server/Release/openrts-server.exe $out
+          Copy-Item build/game/Release/openrts_game.exe, build/game/Release/openrts-updater.exe, build/viewer/Release/openrts_viewer.exe, build/viewer/Release/wgpu_native.dll, build/viewer/Release/dxcompiler.dll, build/viewer/Release/dxil.dll, build/viewer/Release/openrts-dllhost32.exe, build/viewer/Release/openrts-dllhost64.exe, build/server/Release/openrts-server.exe $out
           # VR (the OpenXR loader) and DLSS (Streamline's DLLs), beside the game.
           Copy-Item build/viewer/Release/openxr_loader.dll, build/viewer/Release/sl.interposer.dll, build/viewer/Release/sl.common.dll, build/viewer/Release/sl.dlss.dll, build/viewer/Release/nvngx_dlss.dll $out
           Get-ChildItem build/tools -Recurse -Filter *.exe | Where-Object { $_.DirectoryName -like '*\Release' -and $_.Name -ne 'openrts-zds-convert.exe' } |

@@ -53,6 +53,17 @@ constexpr double tile = 2048.0;
 TrackControl::TrackControl(simulation::TrackNetwork& network, const formats::RoutePosition origin)
     : network_(&network), origin_(origin), map_(network, origin) {}
 
+bool TrackControl::show_signal(const simulation::SignalSystem& signals, const std::uint32_t item) {
+    for (const auto& head : signals.heads()) {
+        if (head.track_item != item || !head.placed) continue;
+        const simulation::TrackTraveller at(*network_, head.node, head.offset, head.forward);
+        map_.centre_on(at.pose(), 1.0);
+        open_ = true;
+        return true;
+    }
+    return false;
+}
+
 void TrackControl::show_train(TrainView& trains, const std::uint64_t train) {
     const auto* t = trains.train_by_id(train);
     const auto front = t && t->placed() ? t->front_end() : std::nullopt;

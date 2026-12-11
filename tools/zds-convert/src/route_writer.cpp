@@ -748,6 +748,81 @@ WrittenRoute write_route(const formats::ZdsRoute& route, const Layout& layout, c
             }
         }
     }
+    // The kilometre posts (the КЛУБ's, САУТ's and recorder's coordinate,
+    // simulation/milepost.hpp: a speed post with flag 0x80 and no limit,
+    // its number the km), from the .trk's pickets (below). No sign in the
+    // world.
+    {
+        const auto post = [&](const std::size_t t, const double along, const double km) {
+            const auto at = item_place(t, along);
+            if (!at) return;
+            const double angle = normal_angle((t == 0 ? 0.5 : 1.5) * pi - at->point.heading);
+            const auto where = place(at->point.at, options);
+            const auto id = static_cast<std::uint32_t>(item_list.size());
+            item_list.push_back({at->node, at->offset});
+            items_text += "\t\tSpeedPostItem (\r\n" + format("\t\t\tTrItemId ( %u )\r\n", id) +
+                          format("\t\t\tTrItemSData ( %.4f 00000006 )\r\n", at->offset) +
+                          format("\t\t\tTrItemPData ( %.4f %.4f %d %d )\r\n", where.x, where.z, where.tile_x, where.tile_z) + r_data(at->point) +
+                          format("\t\t\tSpeedpostTrItemData ( 128 %.4f %.7g )\r\n", km, angle) + "\t\t)\r\n";
+            ++result.kilometre_posts;
+        };
+        // A track's stretches of one picket (ZDS cuts a 100 m picket into
+        // shorter elements on curves and turnouts, each with the picket's
+        // number): where two meet, the coordinate is the higher one's
+        // number (a picket runs from its number up). Between two such
+        // points that run on with the distance, a post at each whole km;
+        // where the numbers jump (a line's numbering starts anew) and at a
+        // stretch's start, a post with the coordinate there, a km's fraction.
+        for (std::size_t t = 0; t < 2; ++t) {
+            const auto& elements = route.tracks[t];
+            const auto n = (std::min)(elements.size(), lines[t].size());
+            // No pickets in the .trk (all 0): no posts, the coordinate unknown.
+            if (std::all_of(elements.begin(), elements.begin() + static_cast<std::ptrdiff_t>(n), [](const auto& e) { return e.ordinate == 0; }))
+                continue;
+            const auto& starts = element_start[t];
+            const auto own = [&](const std::size_t e) { return !(t == 1 && e < shared.size() && shared[e]); };
+            // The pickets' runs: [first, end) elements of one number.
+            struct Run {
+                std::size_t first{}, end{};
+                double number{};
+            };
+            std::vector<Run> pickets;
+            for (std::size_t e = 0; e < n; ++e) {
+                if (!own(e)) continue;
+                const auto number = static_cast<double>(elements[e].ordinate);
+                if (!pickets.empty() && pickets.back().end == e && pickets.back().number == number) pickets.back().end = e + 1;
+                else pickets.push_back({e, e + 1, number});
+            }
+            const auto length = [&](const Run& r) { return starts[r.end] - starts[r.first]; };
+            for (std::size_t i = 0; i < pickets.size(); ++i) {
+                const auto& run = pickets[i];
+                const bool joined = i > 0 && pickets[i - 1].end == run.first;
+                const bool on = joined && std::abs(run.number - pickets[i - 1].number) <= 1.5 * (length(pickets[i - 1]) + length(run)) / 2.0 + 50.0;
+                if (!on) {
+                    // A stretch's start or a jump: the way its numbers run
+                    // from the next run's, the coordinate at its start.
+                    const bool next_on = i + 1 < pickets.size() && pickets[i + 1].first == run.end;
+                    const bool rising = !next_on || pickets[i + 1].number > run.number;
+                    post(t, starts[run.first], (rising ? run.number : run.number + length(run)) / 1000.0);
+                    continue;
+                }
+                // From the last run's meeting point on to this one's.
+                const auto& last = pickets[i - 1];
+                const double here = starts[run.first];
+                const double coordinate = (std::max)(run.number, last.number);
+                const bool rising = run.number > last.number;
+                const double back = here - length(last);
+                const double before = rising ? last.number : last.number + length(last);
+                for (double km = std::ceil((std::min)(before, coordinate) / 1000.0); km * 1000.0 <= (std::max)(before, coordinate); ++km) {
+                    const double meter = km * 1000.0;
+                    if (meter == before) continue;
+                    const double share = coordinate == before ? 1.0 : (meter - before) / (coordinate - before);
+                    post(t, back + (here - back) * share, km);
+                }
+            }
+        }
+        if (result.kilometre_posts > 0) result.notes.push_back(std::to_string(result.kilometre_posts) + " kilometre posts (the КЛУБ's coordinate)");
+    }
     // The stations: a platform on each main track, 250 m about the
     // station's element (start_kilometers*.dat gives a point, not the
     // platform's ends: PROBABLE), a pair of items on its node.

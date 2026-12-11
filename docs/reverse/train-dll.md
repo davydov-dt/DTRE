@@ -1302,7 +1302,12 @@ per train (skipped when train byte `+5` bit 0 is set).
   otherwise; `LowerPantoOnStop`'s bits go down while the train's `+5` bit
   8 is set (PROBABLY standing at a stop); `AlwaysUsePanto`'s go up;
   `LocoFlags` bits 0x400 / 0x800 put the first / second down (PROBABLY
-  damaged).
+  damaged). `ExcludePantograph` is not used here.
+- **CONFIRMED** `ExcludePantograph` works on the shape (`0x4F0BC8`): a
+  `PANTOGRAPH{TOP,MIDDLE,BOTTOM}<n>[A|B]` part of an engine (car `+12` =
+  1) whose `n` (by its name) is excluded gets no pantograph number and
+  never moves; the rest are numbered by where they stand (1 and 2: `z < 0`
+  is 1). So it holds with a DLL as well.
 - **CONFIRMED** sand: adhesion is `Adheasion`'s second value; while
   `Engine::Sanding` it is times the third (`+208`), `SandLeft` (`+408`)
   runs down and stops the sanding at 0; after it stops the effect lasts

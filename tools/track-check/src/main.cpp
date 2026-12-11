@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <openrts/assets/route_content.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/route_world.hpp>
@@ -583,12 +584,14 @@ void check_route(const core::Vfs& vfs, const std::string& name) {
 
 } // namespace
 
-int main(const int argc, char* argv[]) {
+int main(int argc, char* argv[]) {
+    core::Utf8CommandLine command_line(argc, argv);
+    core::utf8_console();
     if (argc < 2) {
         std::cout << "usage: openrts-track-check <installation root> [route...]\n";
         return 64;
     }
-    const fs::path root = argv[1];
+    const fs::path root = core::utf8_path(argv[1]);
     core::Vfs vfs;
     core::mount_installation(vfs, root, core::load_installation_config(root));
 

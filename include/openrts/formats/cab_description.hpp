@@ -292,6 +292,7 @@ struct CabWindow {
     float sound_closed = 0.0f, sound_open = 0.0f;
     // SMSTriggers ( open shut ), as a door's (RTS +0x60 / +0x62).
     std::array<std::uint16_t, 2> sms_triggers{};
+    std::int32_t parent = -1; // ParentObject (RTS's default -1)
 };
 
 // ESD_Extended_Animation AnimationNode ( Name ( "x" ) Shortcut ( n f1 .. fn )

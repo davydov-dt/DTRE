@@ -104,9 +104,17 @@ void route_folders(const fs::path& root, const int depth, std::vector<fs::path>&
 
 } // namespace
 
-std::optional<SteamInstall> find_zds(std::string& why) {
+std::optional<SteamInstall> find_zds(std::string& why, SteamProblem* problem) {
     std::error_code ec;
     bool steam_found = false;
+    SteamProblem found_problem;
+    const auto fail = [&](const SteamProblem::Kind kind, std::string detail, std::string text) {
+        found_problem.kind = kind;
+        found_problem.detail = std::move(detail);
+        if (problem) *problem = std::move(found_problem);
+        why = std::move(text);
+        return std::nullopt;
+    };
     for (const auto& steam : steam_folders()) {
         const auto libraries_file = steam / "steamapps" / "libraryfolders.vdf";
         if (!fs::exists(libraries_file, ec)) continue;
@@ -117,6 +125,11 @@ std::optional<SteamInstall> find_zds(std::string& why) {
             if (strings[i] == "path") libraries.push_back(utf8_path(strings[i + 1]));
         }
         for (const auto& library : libraries) {
+            // Each library once (Steam's own folder is its first library too).
+            const bool seen = std::any_of(found_problem.libraries.begin(), found_problem.libraries.end(),
+                                          [&](const fs::path& p) { return fs::equivalent(p, library, ec) || p == library; });
+            if (seen) continue;
+            found_problem.libraries.push_back(library);
             const auto manifest = library / "steamapps" / ("appmanifest_" + std::string(zds_app_id) + ".acf");
             if (!fs::exists(manifest, ec)) continue;
             const auto values = vdf_strings(read_file(manifest));
@@ -132,19 +145,25 @@ std::optional<SteamInstall> find_zds(std::string& why) {
                 if (values[i] == "dlcappid") install.dlc.push_back(values[i + 1]);
             }
             if (!(state & 4)) {
-                why = "ZDSimulator is not fully installed in Steam (StateFlags " + std::to_string(state) + ")";
-                return std::nullopt;
+                return fail(SteamProblem::Kind::not_fully_installed, std::to_string(state),
+                            "ZDSimulator is not fully installed in Steam (StateFlags " + std::to_string(state) + ")");
             }
             if (!fs::exists(install.game, ec)) {
-                why = "Steam lists ZDSimulator in " + library.string() + ", but its folder is not there";
-                return std::nullopt;
+                const auto folder = std::string(reinterpret_cast<const char*>(library.u8string().c_str()));
+                return fail(SteamProblem::Kind::folder_missing, folder, "Steam lists ZDSimulator in " + folder + ", but its folder is not there");
             }
             return install;
         }
     }
-    why = steam_found ? "ZDSimulator is not installed from Steam on this computer (no appmanifest_3381120.acf in any library)"
-                      : "Steam is not installed on this computer";
-    return std::nullopt;
+    if (!steam_found) return fail(SteamProblem::Kind::no_steam, {}, "Steam is not installed on this computer");
+    std::string looked;
+    for (const auto& library : found_problem.libraries) {
+        if (!looked.empty()) looked += ", ";
+        looked += reinterpret_cast<const char*>(library.u8string().c_str());
+    }
+    return fail(SteamProblem::Kind::not_installed, {},
+                "ZDSimulator is not installed from Steam on this computer (no appmanifest_" + std::string(zds_app_id) +
+                    ".acf in the Steam libraries " + looked + ")");
 }
 
 std::vector<RouteSource> zds_routes(const SteamInstall& install) {

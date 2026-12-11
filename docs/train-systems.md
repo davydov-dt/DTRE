@@ -64,10 +64,14 @@ is turned or the train runs reversed (RTS compares bit 0 with bit 0x80, so
 both together give 2 too); the second goes up below
 `RaiseSecondPantoWhenSpeedBelow`; `LowerPantoOnStop` lowers its mask at a
 stop (PROBABLE: openRTS takes a traffic train's waiting point);
-`AlwaysUsePanto` raises its mask; `ExcludePantograph` (repeated, 1..8)
-never. The driven train without a DLL raises the rear one by the
-direction of travel (an openRTS choice) and applies the same masks; `P`
-lowers and raises them. A cold engine keeps them down.
+`AlwaysUsePanto` raises its mask. `ExcludePantograph` (repeated, 1..8)
+is no mask: when the shape loads, RTS leaves out the parts whose names
+carry an excluded number (`PANTOGRAPHBOTTOM2A` with 2 excluded), before it
+numbers the rest by where they stand; those never move, with a DLL or
+without (`0x4F0BC8`; the ВЛ80С's booster with 1 and 2 excluded keeps its
+pantograph down). The driven train without a DLL raises the rear one by
+the direction of travel (an openRTS choice) and applies the same masks;
+`P` lowers and raises them. A cold engine keeps them down.
 
 - `PantographRaiseTime` (the wagon's, default 3 s) is how long one takes.
 - Sounds as the MSTS scripts expect: 45 / 46 the first up / down, 66 / 67

@@ -374,7 +374,32 @@ void collect_groups(const TextNode& node, std::vector<const TextNode*>& out) {
 
 } // namespace
 
-const SoundGroup* SoundScript::select_group(const SoundOwner owner) const {
+const SoundGroup* SoundScript::select_group(const SoundOwner owner, const bool outside) const {
+    if (outside && owner != SoundOwner::world && owner != SoundOwner::environment) {
+        // openRTS: another train is heard only by its outside groups (RTS
+        // 0x44AB7C); a group for the passenger view alone left it silent
+        // where its next one is heard outside: plazkart.sms (the UZ
+        // passenger cars) has 5 (PassengerCam), 3, 0 (ExternalCam), and
+        // another train's took 5 (testers 2026-12-10).
+        const auto heard = [](const SoundGroup& group) {
+            const auto& a = group.activation;
+            return a.external_camera || (!a.cab_camera && !a.passenger_camera);
+        };
+        const auto allowed = [owner](const SoundGroup& group, const bool any) {
+            switch (owner) {
+            case SoundOwner::player_train: return any || group.level == 7;
+            case SoundOwner::train: return group.level == 5 || group.level == 0;
+            case SoundOwner::car: return group.level == 0;
+            default: return false;
+            }
+        };
+        // Group 7 first for the player's train, then any (RTS's two passes).
+        for (const bool any : {false, true}) {
+            for (const auto& group : groups)
+                if (allowed(group, any) && heard(group)) return &group;
+            if (owner != SoundOwner::player_train) break;
+        }
+    }
     switch (owner) {
     case SoundOwner::world:
     case SoundOwner::environment:

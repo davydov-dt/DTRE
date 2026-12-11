@@ -107,21 +107,22 @@ void TrafficDriver::step(const double dt_, Train& train, const TrafficOrders& or
     acceleration_ = a;
     allowed_ = allowed;
 
-    // The seeming throttle for the engines (RTS: from the acceleration, less
-    // at speed).
-    float throttle = acc > 0.0f ? a / acc : 0.0f;
-    if (v < 0.0f || throttle <= 0.1f) {
-        throttle = 0.1f;
-    } else {
-        const float top = (std::max)(s.max_speed, 0.1f);
-        if (v >= top * 0.2f)
-            throttle *= 0.5f - v / (top * 2.25f) + 0.044f;
-        else
-            throttle *= 1.0f - 2.5f * v / top;
-        throttle = std::clamp(throttle, 0.1f, 1.0f);
-    }
-    throttle_ = throttle;
+    throttle_ = traffic_throttle(a, v, s);
     train.set_drive_acceleration(a * direction);
+}
+
+// The seeming throttle for the engines (RTS: from the acceleration, less at
+// speed).
+float traffic_throttle(const float acceleration, const float speed, const TrafficSettings& settings) {
+    const float acc = settings.acceleration;
+    float throttle = acc > 0.0f ? acceleration / acc : 0.0f;
+    if (speed < 0.0f || throttle <= 0.1f) return 0.1f;
+    const float top = (std::max)(settings.max_speed, 0.1f);
+    if (speed >= top * 0.2f)
+        throttle *= 0.5f - speed / (top * 2.25f) + 0.044f;
+    else
+        throttle *= 1.0f - 2.5f * speed / top;
+    return std::clamp(throttle, 0.1f, 1.0f);
 }
 
 namespace {

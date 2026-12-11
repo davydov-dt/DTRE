@@ -653,6 +653,7 @@ WagonDefinition parse_wagon(const std::string_view bytes) {
     wagon.passenger_capacity = wagon.kind == WagonKind::passenger ? 200.0f : 0.0f;
     if (auto capacity = values(t, "passengercapacity"); capacity.found())
         wagon.passenger_capacity = (std::max)(static_cast<float>(capacity.atof()), 0.0f);
+    if (const auto gear = draft_gear_from(values(t, "ortsdraftgear").token())) wagon.draft_gear = *gear;
 
     if (const auto front = rts_find(t, "coupling")) {
         read_coupling(t, *front, wagon.mass, nullptr, wagon.couplings[0]);
@@ -816,7 +817,8 @@ WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, 
     // The distributor the file itself names (before openRTS's companion).
     const auto file_distributor = brake_distributor_from(values(*main, "ortsbrakedistributor").token());
     // openRTS's own companion (a mod's), over RTS's: its values come first.
-    bool own_distributor = false, own_compressor = false, own_capacity = false;
+    bool own_distributor = false, own_compressor = false, own_capacity = false, own_gear = false;
+    const bool file_gear = draft_gear_from(values(*main, "ortsdraftgear").token()).has_value();
     if (const auto own = wagon_override_path(folder, name, engine); vfs.exists(own)) {
         if (const auto own_bytes = vfs.read(own, &error)) {
             if (auto own_text = detail::rts_text(*own_bytes, error)) {
@@ -825,6 +827,7 @@ WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, 
                 own_compressor = own_text->find("airbrakesmainmaxairpressure") != std::string::npos ||
                                  own_text->find("airbrakescompressorrestartpressure") != std::string::npos;
                 own_capacity = own_text->find("ortscompressorcapacity") != std::string::npos;
+                own_gear = own_text->find("ortsdraftgear") != std::string::npos;
                 detail::rts_merge(*main, *own_text, {"wagon", "engine", "engextended"});
             }
         }
@@ -858,6 +861,7 @@ WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, 
             if (given.compressor_on) wagon.engine->compressor_restart = *given.compressor_on;
         }
         if (wagon.engine && !own_capacity && given.compressor_capacity) wagon.engine->compressor_capacity = *given.compressor_capacity;
+        if (!file_gear && !own_gear && given.draft_gear) wagon.draft_gear = *given.draft_gear;
     }
     // openRTS: a distributor script, next to the file.
     if (auto& brakes = wagon.brakes; !brakes.distributor_script.empty()) {
@@ -908,6 +912,22 @@ const char* brake_distributor_name(const BrakeDistributor distributor) noexcept 
     case BrakeDistributor::evr305: return "305-000";
     case BrakeDistributor::evr305_001: return "305-001";
     default: return "";
+    }
+}
+
+std::optional<DraftGear> draft_gear_from(const std::string_view name) {
+    auto s = core::fold_case(std::string(name));
+    std::erase_if(s, [](const char c) { return c == '-' || c == ' ' || c == '_'; });
+    if (s == "none" || s == "file") return DraftGear::file;
+    // Ш-1-ТМ in Cyrillic (UTF-8, either case) or in Latin.
+    if (s == "sh1tm" || s == "ш1тм" || s == "Ш1ТМ" || s == "Ш1тм") return DraftGear::sh1tm;
+    return std::nullopt;
+}
+
+const char* draft_gear_name(const DraftGear gear) noexcept {
+    switch (gear) {
+    case DraftGear::sh1tm: return "Ш-1-ТМ";
+    default: return "none";
     }
 }
 

@@ -228,7 +228,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     let unlit = shader == 1 || shader == 3 || shader == 6 || material == -8 || material == -16;
     // Debug view 10 (the editor's "lighting only"): a mid grey for every
     // base colour, the light alone seen.
-    let base = select(to_linear(texel.xyz) * draw.base_color.xyz, vec3<f32>(0.18), effects.views.x > 9.5);
+    let base = select(to_linear(texel.xyz) * draw.base_color.xyz, vec3<f32>(0.18), effects.views.x > 9.5 && effects.views.x < 13.5);
     var colour = base;
     if (effects.views.x > 0.5 && effects.views.x < 1.5) {
         // Debug view: the base colour (the texture times the factor).
@@ -298,6 +298,22 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         let pbr = frame.shading.w > 0.5;
         let surface = pbr_surface(base, n, view, material_surface);
         let reflects = material_surface.w > 0.0;
+        if (effects.views.x > 13.5) {
+            // Debug view 14: what a surface reflects by rays (the light they
+            // met, the sky's probe the way it reflects most for the rest), as
+            // light (the tone curve on it); dark purple where none was traced
+            // (too rough, the reflections off); glass not drawn (none traced
+            // from it: what is behind shows).
+            if (blended) {
+                return vec4<f32>(0.0);
+            }
+            let traced = effects_reflection(input.clip);
+            if (traced.a < 0.0 || !reflects) {
+                return vec4<f32>(0.02, 0.0, 0.02, coverage);
+            }
+            let sky = effects_sky_radiance(reflect(-view, n), sqrt(surface.alpha));
+            return vec4<f32>(traced.rgb * effects.sky_tune.y + sky * (1.0 - clamp(traced.a, 0.0, 1.0)), coverage);
+        }
         // The sky's own light (PBR stage 2, effects.sky_light.x: SkyLight):
         // the sky and the ground under it from the sky's probe, Lambert by
         // its SH9 (the ground's bounce in it), the reflection by the split
@@ -478,6 +494,18 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             if (sky_light && reflects) {
                 sky = pbr_sky_reflection(surface, reflection_occlusion, night_light);
                 sky.light = sky.light * openness * select(1.0, effects.sky_tune.z, in_room);
+                // The reflection by rays (effects/ray_reflect), where it was
+                // traced from this surface (not glass: the pre-pass's pixel
+                // is what lies behind it): what it met in place of the sky's
+                // probe there, neither the tunnel's openness nor the room's
+                // share (the rays met the walls and the windows themselves).
+                if (!blended) {
+                    let traced = effects_reflection(input.clip);
+                    if (traced.a >= 0.0) {
+                        sky.light = mix(sky.light, pbr_traced_reflection(surface, traced, material_ao, night_light),
+                                        effects_reflection_share(material_surface.x));
+                    }
+                }
             }
             colour = surface.diffuse * (ambient + bounce) * (vec3<f32>(1.0) - sky.taken) + sky.light
                 + pbr_lit(surface, to_sun, diffuse, reflects) + lamps_out;

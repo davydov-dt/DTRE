@@ -6,6 +6,7 @@
 #include <openrts/net/datagram.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cctype>
 #include <random>
@@ -113,6 +114,9 @@ constexpr double waiting_route_limit = 600.0;
 // deceleration; none while it stands.
 constexpr double release_train = 180.0;
 constexpr double release_shunting = 60.0;
+// A route cancelled with no train at its signal: its junctions held this
+// long still (ЭЦ: 3-5 s, testers 2026-12-10).
+constexpr double release_quick = 4.0;
 constexpr double stop_margin = 10.0;   // m
 constexpr double stop_reaction = 5.0;  // s
 constexpr double stop_braking = 0.4;   // m/s²
@@ -438,6 +442,23 @@ struct GameServer::Impl {
     std::vector<std::int32_t> item_unit;
     std::unique_ptr<simulation::ElectronicMap> electronic_map;
     bool route_data_made = false;
+    // The approach bell (ring_approaches): each signal object's kind from
+    // its units in the route database (1 a home signal: UnitFlags bit 0, as
+    // the installed routes mark their Н, Ч, НД, ЧД...; 2 automatic block:
+    // bit 4), made at the first step; each train's first two NORMAL objects
+    // ahead of its leading end at the last step (none: UINT32_MAX).
+    std::vector<std::uint8_t> object_kind;
+    bool object_kind_made = false;
+    struct ApproachSeen {
+        std::array<std::uint32_t, 2> ahead{};
+        // The last bell: its home signal's object, its section, when; a
+        // train standing at a signal, its place jittering across it, rings
+        // the same once in 2 minutes.
+        std::uint32_t home = 0xFFFFFFFFu;
+        std::uint8_t section = 0;
+        double rung_at = -1e9;
+    };
+    std::map<std::uint32_t, ApproachSeen> approach_seen;
     double run_clock = 0.0; // s of the game stepped
     double late_noted = -100.0;
     double run_due = 0.0;   // s not yet stepped
@@ -573,6 +594,135 @@ struct GameServer::Impl {
         const auto end = route.rear_first ? t->run.train->rear_end() : t->run.train->front_end();
         if (!end) return std::nullopt;
         return route.leg.locate(end->node(), end->offset(), 0.5);
+    }
+    // The first train signal (a NORMAL head facing the train) on a route's
+    // way past `from` (m along it), nothing when none is.
+    [[nodiscard]] std::optional<double> next_signal_along(const HeldRoute& route, const double from) const {
+        if (!signals) return std::nullopt;
+        std::optional<double> best;
+        for (const auto& head : signals->heads()) {
+            if (!head.placed || !head.type || head.type->function != formats::SignalFunction::normal) continue;
+            std::size_t span = 0;
+            const auto at = route.leg.locate(head.node, head.offset, 0, &span);
+            if (!at || span >= route.leg.spans.size() || route.leg.spans[span].forward != head.forward || *at <= from + 0.5) continue;
+            if (!best || *at < *best) best = at;
+        }
+        return best;
+    }
+    // Where the train's own section on its route ends: the junctions
+    // between its leading end and the next train signal on the way are
+    // the ones it runs over whatever any signal shows (an ЭЦ holds them
+    // till the train has passed them; testers 2026-12-10, Ильичевск-1: the
+    // train past the home signal, its route laid anew through another
+    // track, a junction thrown just ahead of it). Nothing when no signal
+    // is left on the way (stop_reach alone then) or the train is not on it.
+    [[nodiscard]] std::optional<double> section_end(const std::uint32_t tid, const HeldRoute& route) const {
+        const auto head = train_along(tid, route);
+        if (!head) return std::nullopt;
+        return next_signal_along(route, *head);
+    }
+    // Whether a route's junction at `at` along its way is held against
+    // being thrown: the train could not stop short of it (can_reach), or it
+    // is in the train's own section (section_end).
+    [[nodiscard]] bool held_ahead(const std::uint32_t tid, const HeldRoute& route, const double at) const {
+        if (can_reach(tid, route, at)) return true;
+        const auto head = train_along(tid, route);
+        if (!head || at <= *head) return false;
+        const auto end = section_end(tid, route);
+        return end && at < *end;
+    }
+    // Whether a junction of a train's set route at `at` along its way is
+    // still ahead of the train (not passed; all of them when the train is
+    // not on the way yet).
+    [[nodiscard]] bool not_passed(const std::uint32_t tid, const HeldRoute& route, const double at) const {
+        const auto head = train_along(tid, route);
+        return !head || at > *head;
+    }
+    // A signal's approach (ЭЦ; a train in it is "at the signal": the route
+    // from it, cancelled, held 3 minutes, 1 a shunting one): the block
+    // section just before it (testers 2026-12-10: "in the simulator, just
+    // before the signal"; no longer one where that section is shorter than
+    // a braking way). Where along a way the routes a train at the signal
+    // `first` (m along it) is in or at end: the next train signal past it,
+    // the way's end past it when none is left.
+    [[nodiscard]] double approached_end_from(const HeldRoute& route, const double first) const {
+        return next_signal_along(route, first).value_or(route.leg.length() + 1.0);
+    }
+    // The same for a train on the way at `from` (m along it): at the first
+    // train signal ahead of it; nothing when none stands ahead (stop_reach
+    // alone then).
+    [[nodiscard]] std::optional<double> approached_end(const HeldRoute& route, const double from) const {
+        const auto first = next_signal_along(route, from);
+        if (!first) return std::nullopt;
+        return approached_end_from(route, *first);
+    }
+    // A train at a route's start signal (ЭЦ, testers 2026-12-10): any of
+    // its cars in the signal's approach, the block section just before it
+    // (going back from it along the junctions as they stand to the train
+    // signal before it), whatever its speed. Whether its rear is the end
+    // nearer the signal.
+    struct Approach {
+        std::uint32_t train{};
+        bool rear_leads = false;
+    };
+    [[nodiscard]] std::optional<Approach> train_at_start(const HeldRoute& route) const {
+        if (route.leg.spans.empty() || !signals) return std::nullopt;
+        struct Seen {
+            std::uint32_t id{};
+            std::vector<Covered> cars;
+            const simulation::Train* sim{};
+        };
+        std::vector<Seen> seen;
+        for (const auto& [id, t] : trains) {
+            if (t.run.train && t.run.train->placed()) seen.push_back({id, extent(*t.run.train), t.run.train.get()});
+        }
+        if (seen.empty()) return std::nullopt;
+        const auto& first = route.leg.spans.front();
+        simulation::TrackTraveller walk(network, first.node, first.from, !first.forward);
+        constexpr double step = 2.0;
+        constexpr double farthest = 10000.0;
+        for (double done = 0.0; done <= farthest;) {
+            for (const auto& s : seen) {
+                const bool here = std::any_of(s.cars.begin(), s.cars.end(), [&](const Covered& c) {
+                    return c.node == walk.node() && walk.offset() >= c.low - 0.5 && walk.offset() <= c.high + 0.5;
+                });
+                if (!here) continue;
+                const auto front = s.sim->front_end(), rear = s.sim->rear_end();
+                const auto gap = [&](const auto& end) {
+                    return end && end->node() == walk.node() ? std::abs(end->offset() - walk.offset()) : 1e9;
+                };
+                return Approach{s.id, gap(rear) < gap(front)};
+            }
+            const auto moved = walk.move(step, simulation::JunctionMode::probe);
+            if (moved.moved <= 0.0) break;
+            done += moved.moved;
+            if (!moved.ok()) break;
+            // A train signal facing the route's way passed going back: the
+            // approach ends there.
+            for (const auto& head : signals->heads()) {
+                if (!head.placed || !head.type || head.type->function != formats::SignalFunction::normal) continue;
+                if (head.node != walk.node() || head.forward == walk.forward() || std::abs(head.offset - walk.offset()) > step * 0.5 + 0.01) continue;
+                if (done >= 1.0) return std::nullopt;
+            }
+        }
+        return std::nullopt;
+    }
+    // A new way for a train that would throw a junction its set route holds
+    // and it has not passed: refused, the route to be cancelled first (ЭЦ:
+    // a junction in a set route, train or shunting, is not thrown, train or
+    // not, till the route is cancelled or released; testers 2026-12-10).
+    [[nodiscard]] std::optional<std::string> own_route_thrown(const std::uint32_t tid, const simulation::RouteLeg& leg) const {
+        const auto own = routes.find(tid);
+        if (own == routes.end()) return std::nullopt;
+        for (const auto& j : leg.junctions) {
+            const auto* state = network.junction(j.junction);
+            if (!state || state->selected == j.branch) continue;
+            for (const auto& [node, at] : own->second.junctions) {
+                if (node == j.junction && not_passed(tid, own->second, at))
+                    return trf("junction %u is on train %s's route: cancel it first", j.junction, train_label(tid).c_str());
+            }
+        }
+        return std::nullopt;
     }
     // A unit given up (its route closes it, or the train ahead passed it):
     // another train's route runs through it, that train short of it, so it
@@ -903,6 +1053,15 @@ struct GameServer::Impl {
         bool before_start = false;
         double next_check = 0.0;
         bool told = false; // said in the log (tell_new_releasing)
+        // The train's own section's end on the way as it was given up
+        // (section_end): the junctions before it stay held till the train
+        // has passed them or the time is up, whatever its speed.
+        double section_end = 0.0;
+        // By ЭЦ's rule (testers 2026-12-10): held its whole time whatever
+        // the train's speed, freed only behind its rear; `quick`, no train
+        // at its signals (release_quick).
+        bool firm = false;
+        bool quick = false;
     };
     std::vector<Releasing> releasing;
     // The route given up holding junction `node` against train `train`
@@ -944,6 +1103,31 @@ struct GameServer::Impl {
         if (!head) return nullptr;
         const double reach = stop_reach(t->run.train->speed());
         Releasing r{.train = tid, .route = old, .left = old.shunting ? release_shunting : release_train, .had_junctions = !old.junctions.empty()};
+        r.section_end = section_end(tid, old).value_or(*head);
+        const auto is_kept = [&](const auto& j) {
+            return kept && std::any_of(kept->junctions.begin(), kept->junctions.end(), [&](const auto& k) { return k.first == j.first; });
+        };
+        // A signal ahead on the way (ЭЦ, testers 2026-12-10): the route
+        // the train is in and the ones from the signals it is at held their
+        // whole time (firm), the rest of the way release_quick.
+        if (r.had_junctions) {
+            if (const auto limit = approached_end(old, *head)) {
+                r.route.opened.clear();
+                r.route.shunt_units.clear();
+                r.route.sim_train = 0;
+                r.firm = true;
+                auto quick = r;
+                quick.quick = true;
+                quick.told = true;
+                quick.left = release_quick;
+                std::erase_if(r.route.junctions, [&](const auto& j) { return j.second <= *head || j.second >= *limit || is_kept(j); });
+                std::erase_if(quick.route.junctions, [&](const auto& j) { return j.second <= *head || j.second < *limit || is_kept(j); });
+                if (!quick.route.junctions.empty()) releasing.push_back(std::move(quick));
+                if (r.route.junctions.empty()) return nullptr;
+                releasing.push_back(std::move(r));
+                return &releasing.back();
+            }
+        }
         for (const auto unit : old.opened) {
             if (const auto at = unit_along(unit, old); at && *at >= *head) r.stops.push_back(*at);
         }
@@ -954,7 +1138,7 @@ struct GameServer::Impl {
         r.route.shunt_units.clear();
         r.route.sim_train = 0;
         std::erase_if(r.route.junctions, [&](const auto& j) {
-            if (j.second <= *head || j.second - *head > reach) return true;
+            if (j.second <= *head || (j.second - *head > reach && j.second >= r.section_end)) return true;
             return kept && std::any_of(kept->junctions.begin(), kept->junctions.end(), [&](const auto& k) { return k.first == j.first; });
         });
         if (r.had_junctions) {
@@ -1080,10 +1264,6 @@ struct GameServer::Impl {
     // section): the first met going back from its start signal along the
     // junctions as they stand, if it could not stop short of the signal
     // (stop_reach); whether its rear is the end nearer the signal.
-    struct Approach {
-        std::uint32_t train{};
-        bool rear_leads = false;
-    };
     [[nodiscard]] std::optional<Approach> approaching_free(const HeldRoute& route) const {
         if (route.leg.spans.empty()) return std::nullopt;
         struct Seen {
@@ -1228,7 +1408,7 @@ struct GameServer::Impl {
                 if (const auto own = routes.find(train); own != routes.end()) {
                     const auto& held = own->second.junctions;
                     const bool reached = std::any_of(held.begin(), held.end(), [&](const auto& h) {
-                        return h.first == j.junction && can_reach(train, own->second, h.second);
+                        return h.first == j.junction && held_ahead(train, own->second, h.second);
                     });
                     if (reached)
                         return trf("junction %u is on the route train %s approaches: cancel the route (its junctions stay held a while)",
@@ -3245,14 +3425,24 @@ void GameServer::tick(const double now) {
         const auto* t = impl.train(it->train);
         it->left -= dt;
         bool done = !t || it->left <= 0.0;
-        if (!done && t->run.train && t->run.train->placed()) {
+        if (!done && it->firm) {
+            // Held their whole time; freed behind the train's rear only.
+            if (t->run.train && t->run.train->placed()) {
+                const auto trailing = it->route.rear_first ? t->run.train->front_end() : t->run.train->rear_end();
+                const auto tail = trailing ? it->route.leg.locate(trailing->node(), trailing->offset()) : std::nullopt;
+                if (tail) std::erase_if(it->route.junctions, [&](const auto& j) { return j.second + 30.0 < *tail; });
+            }
+            done = it->route.junctions.empty();
+        } else if (!done && t->run.train && t->run.train->placed()) {
             auto& route = it->route;
             const double reach = stop_reach(t->run.train->speed());
             const auto trailing = route.rear_first ? t->run.train->front_end() : t->run.train->rear_end();
             const auto tail = trailing ? route.leg.locate(trailing->node(), trailing->offset()) : std::nullopt;
             if (tail) std::erase_if(route.junctions, [&](const auto& j) { return j.second + 30.0 < *tail; });
             if (const auto head = impl.train_along(it->train, route)) {
-                std::erase_if(route.junctions, [&](const auto& j) { return j.second > *head && j.second - *head > reach; });
+                std::erase_if(route.junctions, [&](const auto& j) {
+                    return j.second > *head && j.second - *head > reach && j.second >= it->section_end;
+                });
                 if (!it->had_junctions) {
                     for (const auto at : it->stops) done = done || (at >= *head && at - *head > reach);
                 }
@@ -3341,6 +3531,7 @@ void GameServer::tick(const double now) {
                 to_playing(head_package({.item = heads[h].track_item, .semaphore = 0, .state = s.state, .draw_state = s.draw_state,
                                          .value_92 = 0.0f, .mode = s.mode, .speed = s.speed}));
             }
+            ring_approaches();
         }
     }
 }
@@ -3558,6 +3749,106 @@ bool GameServer::server_hand(const std::uint32_t id, const std::uint32_t control
     for (auto& line : t->dlls->take_log()) impl.note(trf("train %u DLLs: %s", static_cast<unsigned>(id), line.c_str()));
     if (!done) error = trf("the DLL refused switch %d to %d", static_cast<int>(control), static_cast<int>(state));
     return done;
+}
+
+// The approach bell (testers 2026-12-09/10: "a bell of 0.5 s for the
+// dispatcher at the console, as the train takes the two block sections
+// right before the station, first at the signal in front of the home
+// signal, then at the home signal, whatever the home signal shows"). A
+// train's leading end passing a signal shows in its chain: its first
+// NORMAL object ahead is now the one that was second. The section it took
+// ends at that object: at a home signal (1), or at an automatic block
+// signal with a home signal next (2).
+void GameServer::ring_approaches() {
+    auto& impl = *impl_;
+    if (!impl.signals || !impl.route_database) return;
+    const auto& objects = impl.signals->objects();
+    const auto& heads = impl.signals->heads();
+    if (!impl.object_kind_made) {
+        impl.object_kind_made = true;
+        if (impl.item_unit.empty()) impl.item_unit = simulation::signal_units_by_item(impl.network, *impl.route_database);
+        const auto& units = impl.route_database->signal_units;
+        impl.object_kind.assign(objects.size(), 0);
+        std::size_t homes = 0;
+        for (std::size_t o = 0; o < objects.size(); ++o) {
+            for (const auto h : objects[o].heads) {
+                const auto item = heads[h].track_item;
+                if (item >= impl.item_unit.size()) continue;
+                const auto u = impl.item_unit[item];
+                if (u < 0 || static_cast<std::size_t>(u) >= units.size()) continue;
+                const auto flags = units[static_cast<std::size_t>(u)].flags;
+                if (flags & 1u) impl.object_kind[o] |= 1u;
+                if (flags & 4u) impl.object_kind[o] |= 2u;
+            }
+            if (impl.object_kind[o] & 1u) ++homes;
+        }
+        impl.note(trf("approach bell: %zu home signals in the route database", homes));
+    }
+    const auto kind = [&](const std::uint32_t o) -> std::uint8_t { return o < impl.object_kind.size() ? impl.object_kind[o] : 0; };
+    constexpr std::uint32_t none = 0xFFFFFFFFu;
+    std::set<std::uint32_t> alive;
+    for (const auto& [id, t] : impl.trains) {
+        if (!t.run.train || !t.run.train->placed()) continue;
+        alive.insert(id);
+        std::array<std::uint32_t, 2> ahead{none, none};
+        std::size_t found = 0;
+        for (const auto& p : impl.signals->positions_ahead(*t.run.train)) {
+            if (!(p.flags & 1u)) continue;
+            ahead[found++] = p.object;
+            if (found == ahead.size()) break;
+        }
+        auto [it, fresh] = impl.approach_seen.try_emplace(id);
+        auto& seen = it->second;
+        const auto before = seen.ahead;
+        seen.ahead = ahead;
+        if (fresh || ahead[0] == none || ahead[0] == before[0] || ahead[0] != before[1]) continue;
+        std::uint8_t section = 0;
+        std::uint32_t home = none;
+        if (kind(ahead[0]) & 1u) {
+            section = 1;
+            home = ahead[0];
+        } else if (ahead[1] != none && (kind(ahead[1]) & 1u) && (kind(ahead[0]) & 2u)) {
+            section = 2;
+            home = ahead[1];
+        }
+        if (section == 0) continue;
+        if (seen.home == home && seen.section == section && impl.now - seen.rung_at < 120.0) continue;
+        seen.home = home;
+        seen.section = section;
+        seen.rung_at = impl.now;
+        // The home signal's name and its station: the route point first
+        // met beyond it (the station's track).
+        std::string signal, station;
+        std::uint32_t item = 0;
+        if (home < objects.size() && !objects[home].heads.empty()) item = heads[objects[home].heads.front()].track_item;
+        if (home < objects.size()) {
+            for (const auto h : objects[home].heads) {
+                const auto& head = heads[h];
+                if (signal.empty() && impl.signal_namer) signal = impl.signal_namer(head.track_item);
+                if (station.empty() && head.placed && impl.station_routes) {
+                    const simulation::TrackLocation at{.node = head.node, .offset = head.offset, .forward = head.forward};
+                    if (const auto point = impl.station_routes->point_beyond(impl.network, at, 5000.0, std::nullopt)) {
+                        if (const auto* data = impl.station_routes->points()[*point].data) station = data->station;
+                    }
+                }
+            }
+        }
+        const auto label = impl.train_label(id);
+        const auto where = station.empty() ? signal : station + ", " + signal;
+        impl.note(section == 1 ? trf("train %s took the block section before home signal %s", label.c_str(), where.c_str())
+                               : trf("train %s took the block section before the signal in front of home signal %s", label.c_str(), where.c_str()));
+        const auto bytes = framed(P(Package::openrts_console_approach),
+                                  net::encode_console_approach({.train = id,
+                                                                .number = t.number,
+                                                                .section = section,
+                                                                .signal = net::from_utf8(signal),
+                                                                .station = net::from_utf8(station),
+                                                                .item = item}));
+        for (const auto& [_, user] : impl.users) {
+            if (user.console && user.playing && user.connection) transport_.send(user.connection, bytes);
+        }
+    }
+    std::erase_if(impl.approach_seen, [&](const auto& entry) { return !alive.contains(entry.first); });
 }
 
 void GameServer::step_own_trains(const double dt) {
@@ -4504,7 +4795,7 @@ std::vector<GameServer::ReleasingSummary> GameServer::releasing_routes() const {
     std::vector<ReleasingSummary> out;
     for (const auto& r : impl_->releasing) {
         if (!impl_->train(r.train)) continue;
-        ReleasingSummary s{.train = r.train, .leg = r.route.leg, .to = r.route.leg.length(), .left = (std::max)(0.0, r.left), .shunting = r.route.shunting};
+        ReleasingSummary s{.train = r.train, .leg = r.route.leg, .to = r.route.leg.length(), .left = (std::max)(0.0, r.left), .shunting = r.route.shunting, .quick = r.quick};
         for (const auto& [junction, _] : r.route.junctions) s.junctions.push_back(junction);
         // From the train's rear on the way (its start before it is on it).
         if (const auto* t = impl_->train(r.train); t && t->run.train && t->run.train->placed()) {
@@ -5573,15 +5864,38 @@ GameServer::RoutePreview GameServer::preview_route(const std::uint32_t train, co
         if (!end) return std::nullopt;
         return simulation::TrackLocation{end->node(), end->offset(), rear ? !end->forward() : end->forward()};
     };
+    // The junctions the train's own route (or one it gave up) holds ahead of
+    // it as they stand (not passed, the routes given up): a new way runs
+    // over them so where it can (testers 2026-12-10, Ильичевск-1: the
+    // shortest way went through another track, a junction just ahead of the
+    // train thrown). The dispatcher's chosen branches first.
+    std::map<std::uint32_t, std::uint32_t> held;
+    if (!free) {
+        const auto keep = [&](const std::uint32_t node) {
+            if (const auto* state = impl.network.junction(node)) held.emplace(node, state->selected);
+        };
+        if (const auto own = impl.routes.find(train); own != impl.routes.end()) {
+            for (const auto& [node, at] : own->second.junctions)
+                if (impl.not_passed(train, own->second, at)) keep(node);
+        }
+        for (const auto& r : impl.releasing) {
+            if (r.train != train) continue;
+            for (const auto& [node, _] : r.route.junctions) keep(node);
+        }
+        for (const auto& [node, branch] : request.branches) held[node] = branch;
+    }
     // The way from there, with the other trains' tracks avoided or not and
-    // the chosen branches or not.
-    const auto attempt = [&](const bool rear, const bool keep_avoid, const bool keep_branches) -> std::optional<simulation::TrainRoute> {
+    // the chosen branches or not (and the held ones or not).
+    const auto attempt = [&](const bool rear, const bool keep_avoid, const bool keep_branches,
+                             const bool keep_held = false) -> std::optional<simulation::TrainRoute> {
         const auto from = start(rear);
         if (!from) return std::nullopt;
         simulation::PathPlan plan;
         plan.name = "route";
         plan.start = *from;
-        const std::map<std::uint32_t, std::uint32_t> branches = keep_branches ? request.branches : std::map<std::uint32_t, std::uint32_t>{};
+        const std::map<std::uint32_t, std::uint32_t> branches = keep_held       ? held
+                                                                : keep_branches ? request.branches
+                                                                                : std::map<std::uint32_t, std::uint32_t>{};
         const std::set<std::uint32_t> away = keep_avoid ? avoid : std::set<std::uint32_t>{};
         for (const auto& v : request.via)
             plan.points.push_back({.kind = simulation::PlanPointKind::via, .node = v.node, .offset = v.offset, .branches = branches, .avoid = away});
@@ -5592,7 +5906,8 @@ GameServer::RoutePreview GameServer::preview_route(const std::uint32_t train, co
     const auto found = [](const std::optional<simulation::TrainRoute>& route) {
         return route && route->ok() && route->legs.size() == 1 && route->legs[0].length() > 0.5;
     };
-    const auto built = attempt(request.rear_first, true, true);
+    auto built = held.size() > request.branches.size() ? attempt(request.rear_first, true, true, true) : std::nullopt;
+    if (!found(built)) built = attempt(request.rear_first, true, true);
     if (!found(built)) {
         // Why not, as plainly as it can be told (TME's console tries a second,
         // looser way for it; 2026-12-03: "no free way" said nothing of what
@@ -5639,6 +5954,7 @@ GameServer::RoutePreview GameServer::preview_route(const std::uint32_t train, co
     // A way that setting it would refuse now: said with it.
     bool busy = false;
     if (const auto why = impl.leg_blocked(train, out.leg, busy)) out.warning = trf("cannot be set now: %s", why->c_str());
+    else if (const auto own = free ? std::nullopt : impl.own_route_thrown(train, out.leg)) out.warning = trf("cannot be set now: %s", own->c_str());
     return out;
 }
 
@@ -5670,6 +5986,10 @@ bool GameServer::set_requested_route(const std::uint32_t train, const RouteReque
     // between the look and the click and the shortest way went elsewhere).
     if (shown && !same_way(*shown, preview.leg)) {
         result = tr("the way changed since it was shown: look at it again and confirm");
+        return false;
+    }
+    if (const auto why = impl_->own_route_thrown(train, preview.leg)) {
+        result = *why;
         return false;
     }
     // The old route freed first (an edit), kept if the new one cannot be set.
@@ -5843,19 +6163,35 @@ bool GameServer::cancel_free_route(const std::uint32_t number, std::string& resu
     // going back from its start signal), unable to stop short of it: its
     // junctions held a while.
     Impl::Releasing* held = nullptr;
+    bool quick_held = false; // junctions held the few seconds of a cancel only
     if (route.bound != 0) {
         held = impl.release_route(route.bound, route, nullptr);
-    } else if (const auto approach = impl.approaching_free(route)) {
+    } else if (const auto approach = impl.train_at_start(route); approach && !route.junctions.empty()) {
+        // A train at its start signal (ЭЦ, testers 2026-12-10): the route
+        // from it, and the ones after whose approach reaches back to it,
+        // held their whole time; the rest release_quick.
         Impl::Releasing r{.train = approach->train, .route = route, .left = route.shunting ? release_shunting : release_train};
         r.route.rear_first = approach->rear_leads;
         r.route.opened.clear();
         r.route.shunt_units.clear();
         r.route.sim_train = 0;
-        r.had_junctions = !r.route.junctions.empty();
-        r.before_start = true;
-        r.next_check = impl.now + 1.0;
-        impl.releasing.push_back(std::move(r));
-        held = &impl.releasing.back();
+        r.had_junctions = true;
+        r.firm = true;
+        const double limit = impl.approached_end_from(route, 0.0);
+        auto quick = r;
+        quick.quick = true;
+        quick.told = true;
+        quick.left = release_quick;
+        std::erase_if(r.route.junctions, [&](const auto& j) { return j.second >= limit; });
+        std::erase_if(quick.route.junctions, [&](const auto& j) { return j.second < limit; });
+        if (!quick.route.junctions.empty()) {
+            impl.releasing.push_back(std::move(quick));
+            quick_held = true;
+        }
+        if (!r.route.junctions.empty()) {
+            impl.releasing.push_back(std::move(r));
+            held = &impl.releasing.back();
+        }
     }
     if (held) held->told = true; // said here
     const auto label = route.label;
@@ -5864,7 +6200,8 @@ bool GameServer::cancel_free_route(const std::uint32_t number, std::string& resu
     impl.routes.erase(it);
     result = held ? trf("route %s (no train) cancelled, its signals closed; train %s approaches: junctions %s held %.0f s more", label.c_str(),
                         impl.train_label(held->train).c_str(), Impl::junction_list(held->route).c_str(), held->left)
-                  : trf("route %s (no train) cancelled: its junctions free", label.c_str());
+                  : quick_held ? trf("route %s (no train) cancelled: its junctions free in %.0f s", label.c_str(), release_quick)
+                               : trf("route %s (no train) cancelled: its junctions free", label.c_str());
     impl.note(result);
     return true;
 }

@@ -184,7 +184,8 @@ function(openrts_add_icon target)
 endfunction()
 
 # openrts-dllhost32.exe: legacy RTS locomotive DLLs are 32-bit, so they run
-# in a separate Win32 process (docs/train-dll.md). Built as an external
+# in a separate Win32 process (docs/train-dll.md); openrts-dllhost64.exe
+# runs 64-bit builds of them. Built as an external
 # project for the Win32 platform and copied next to the programs that use it.
 # With a Visual Studio generator it is the same one; with another (Ninja, as
 # CI builds for its compiler cache) the newest Visual Studio's, or
@@ -226,11 +227,25 @@ if(openrts_dllhost_generator)
         BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG>
         INSTALL_COMMAND ""
         BUILD_ALWAYS TRUE)
+    # openrts-dllhost64.exe: the same host for 64-bit builds of those DLLs
+    # (name_64.dll), with the same generator for the x64 platform.
+    set(OPENRTS_DLLHOST64_DIR "${CMAKE_BINARY_DIR}/bin64")
+    ExternalProject_Add(openrts_dllhost64
+        SOURCE_DIR "${PROJECT_SOURCE_DIR}/dllhost"
+        BINARY_DIR "${CMAKE_BINARY_DIR}/dllhost64"
+        CMAKE_GENERATOR "${openrts_dllhost_generator}"
+        CMAKE_GENERATOR_PLATFORM x64
+        CMAKE_ARGS "-DOPENRTS_DLLHOST_OUTPUT=${OPENRTS_DLLHOST64_DIR}" "-DOPENRTS_SOURCE_ROOT=${PROJECT_SOURCE_DIR}"
+        BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG>
+        INSTALL_COMMAND ""
+        BUILD_ALWAYS TRUE)
     function(openrts_copy_dllhost target)
-        add_dependencies(${target} openrts_dllhost32)
+        add_dependencies(${target} openrts_dllhost32 openrts_dllhost64)
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${OPENRTS_DLLHOST_DIR}/$<CONFIG>/openrts-dllhost32.exe" "$<TARGET_FILE_DIR:${target}>")
+                "${OPENRTS_DLLHOST_DIR}/$<CONFIG>/openrts-dllhost32.exe" "$<TARGET_FILE_DIR:${target}>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${OPENRTS_DLLHOST64_DIR}/$<CONFIG>/openrts-dllhost64.exe" "$<TARGET_FILE_DIR:${target}>")
     endfunction()
 else()
     function(openrts_copy_dllhost target)

@@ -172,7 +172,11 @@ struct SoundScript {
 
     [[nodiscard]] bool ok() const noexcept { return error.empty(); }
     // The group RTS uses for an owner, or nullptr (the object is silent).
-    [[nodiscard]] const SoundGroup* select_group(SoundOwner owner) const;
+    // `outside`: the object is only ever heard from outside (another train,
+    // heard by the external camera's groups): of the groups the owner may
+    // use, in the same order, the first the external camera activates (one
+    // listing no camera plays for any); none such, the plain choice.
+    [[nodiscard]] const SoundGroup* select_group(SoundOwner owner, bool outside = false) const;
 };
 
 // Where a File of a script is looked up, in order: next to the script, then

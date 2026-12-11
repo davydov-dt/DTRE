@@ -64,6 +64,16 @@
 // A script line `klub openrts` / `klub brakes` switches it on the way
 // (with --air own or bpm).
 //
+// --trace <file>: every step, for every car with a DLL, a tab-separated row
+// of what its DLLs left: the engine's outputs (force, brake force, power,
+// dynamic brake, throttle, reverse, sanding, pantograph, main switch, power
+// consumed, diesel, rpm), LocoFlags and the raised pantographs, the SMS
+// triggers (exterior, cab, each library's), each library's exchange word
+// (var + 32), and what changed of the cab's switches, displays, windows,
+// lights and the messages. Two runs of one script with two builds of a DLL
+// (the second through --mount) set against each other row by row show where
+// they part.
+//
 // Exit code 0: every expectation held; 1: one failed; 2: could not run.
 
 #include <algorithm>
@@ -339,6 +349,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
     std::string screens_image;  // --screens-image <dir>: the cab screens as RTS lays them out, at the end (PPM)
     std::string record_path;    // --record <file>: the golden run (above)
     std::string record_library = "BRAKES";
+    std::string trace_path;     // --trace <file>: every DLL car's outputs every step (above)
     int start_state = -1; // --start cold|on|running
     // --air rts|dll|own: the realistic air with the DLL's valve (its УР), or
     // openRTS's 395 over Brakes.dll (docs/train.md); rts: as RTS.
@@ -365,6 +376,9 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
             // none: Brakes.dll not loaded where every part of it is openRTS's
             // (docs/brakes-dll-replacement.md "The rest", 7).
             trainplugin::LegacyConsist::set_without_brakes_dll(args[++i] == "none");
+        } else if (args[i] == "--dll64") {
+            // The DLLs' 64-bit builds (name_64.dll) on openrts-dllhost64.
+            trainplugin::LegacyConsist::set_prefer_64bit_dlls(true);
         } else if (args[i] == "--klub" && i + 1 < args.size()) {
             klub_shadow = args[i + 1] == "shadow";
             klub_own = args[++i] == "openrts";
@@ -395,6 +409,8 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
             record_path = args[++i];
         } else if (args[i] == "--record-library" && i + 1 < args.size()) {
             record_library = args[++i];
+        } else if (args[i] == "--trace" && i + 1 < args.size()) {
+            trace_path = args[++i];
         } else if (args[i] == "--screens-image" && i + 1 < args.size()) {
             screens_image = args[++i];
         } else if (args[i] == "--seconds" && i + 1 < args.size()) {
@@ -478,7 +494,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
     }
     for (const auto& m : consist->modules())
         std::printf("module %s: %s, TS_VERSION %u\n", trainplugin::utf16_to_utf8(m.path).c_str(),
-                    m.status == 0 ? "loaded" : m.status > 0 ? "not loaded (openRTS's devices)" : "REFUSED", m.version[1]);
+                    m.status == 0 ? "loaded" : m.status > 0 ? "not loaded" : "REFUSED", m.version[1]);
 
     simulation::Train train(setups);
     train.set_rails(rails);
@@ -1114,6 +1130,26 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
         std::fprintf(record, "t\tcar\tkmh\tpipe\tcyl\tind\taux\tmr\tur\te_ind\te_pipe_rate\te_aux_rate\te_mr_rate\te_ept\te_systems\te_alsn\t"
                              "e_flags\tsnd_lib\tsnd_ext\tsnd_cab\tswitches\tdisplays\taspect\tscreens\tvar\n");
     }
+    // --trace: the file and what it last wrote of each car's cab.
+    std::FILE* trace = nullptr;
+    struct TraceSeen {
+        std::vector<std::uint32_t> switches, windows, lights, cab_lights;
+        std::vector<std::pair<std::uint32_t, float>> displays;
+    };
+    std::vector<TraceSeen> trace_seen;
+    if (!trace_path.empty()) {
+#ifdef _WIN32
+        if (fopen_s(&trace, trace_path.c_str(), "w") != 0) trace = nullptr;
+#else
+        trace = std::fopen(trace_path.c_str(), "w");
+#endif
+        if (!trace) {
+            std::fprintf(stderr, "cannot write %s\n", trace_path.c_str());
+            return 2;
+        }
+        std::fprintf(trace, "t\tcar\tkmh\tforce\tbrake\tpower\tdyn\tthrottle\treverse\tsanding\tpanto\tbv\tconsuming\tdiesel\trpm\t"
+                            "loco_flags\tpanto_raised\tsnd_ext\tsnd_cab\tsnd_lib\texchange\tswitches\tdisplays\twindows\tlights\tmessages\n");
+    }
     int failures = 0;
     double time = 0.0;
     double next_print = 0.0;
@@ -1620,6 +1656,67 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
                 std::fprintf(record, "\n");
             }
         }
+        if (trace) {
+            trace_seen.resize(legacy.size());
+            for (std::size_t i = 0; i < legacy.size(); ++i) {
+                const auto* out = consist->has_dll(i) ? consist->output(i) : nullptr;
+                if (!out) continue;
+                const auto& e = out->engine;
+                const auto codes = [](const std::vector<std::uint16_t>& list) {
+                    std::string text;
+                    for (const auto c : list) text += (text.empty() ? "" : " ") + std::to_string(c);
+                    return text.empty() ? std::string("-") : text;
+                };
+                // A list's entries that changed since the last row: k=value.
+                const auto changed = [](const auto& now, std::vector<std::uint32_t>& seen, const char* prefix, std::string& text) {
+                    seen.resize(now.size(), ~0u);
+                    for (std::size_t k = 0; k < now.size(); ++k) {
+                        const auto v = static_cast<std::uint32_t>(now[k]);
+                        if (v == seen[k]) continue;
+                        seen[k] = v;
+                        text += (text.empty() ? "" : " ") + std::string(prefix) + std::to_string(k) + "=" + std::to_string(v);
+                    }
+                };
+                auto& seen = trace_seen[i];
+                std::string libs, exchange, switches, displays, windows, lights, messages;
+                for (const auto& a : out->aux_sound) libs += (libs.empty() ? "" : "|") + codes(a.triggers);
+                for (const auto& x : out->aux_exchange) {
+                    char word[24];
+                    std::snprintf(word, sizeof word, "%s%08X", exchange.empty() ? "" : " ", x.after);
+                    exchange += word;
+                }
+                std::vector<std::uint32_t> switch_states;
+                for (const auto& s : out->switches) switch_states.push_back(s.state);
+                changed(switch_states, seen.switches, "", switches);
+                seen.displays.resize(out->displays.size(), {~0u, -1e9f});
+                for (std::size_t k = 0; k < out->displays.size(); ++k) {
+                    const auto& d = out->displays[k];
+                    if (d.state == seen.displays[k].first && std::abs(d.value - seen.displays[k].second) <= 0.0005f) continue;
+                    seen.displays[k] = {d.state, d.value};
+                    char text[48];
+                    std::snprintf(text, sizeof text, "%s%zu=%u/%.4g", displays.empty() ? "" : " ", k, d.state, d.value);
+                    displays += text;
+                }
+                changed(out->cab_windows_operable, seen.windows, "", windows);
+                changed(out->light_flags, seen.lights, "e", lights);
+                changed(out->internal_lights, seen.cab_lights, "i", lights);
+                for (const auto& m : out->messages) {
+                    std::string text = m.text.empty() ? std::to_string(m.action) + ":" + std::to_string(m.id)
+                                                      : trainplugin::utf16_to_utf8(m.text);
+                    for (auto& ch : text)
+                        if (ch == '\t' || ch == '\n' || ch == ';') ch = ' ';
+                    messages += (messages.empty() ? "" : ";") + text;
+                }
+                const auto dash = [](const std::string& text) { return text.empty() ? "-" : text.c_str(); };
+                std::fprintf(trace, "%.2f\t%zu\t%.3f\t%.6g\t%.6g\t%.6g\t%.6g\t%u\t%d\t%u\t%u\t%u\t%.6g\t%u\t%.6g\t%08X\t%u\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+                             time, i, train.speed() * 3.6, e.force, e.brake_force, e.power, e.dynamic_brake_percent, e.throttle, e.reverse,
+                             static_cast<unsigned>(e.sanding), static_cast<unsigned>(e.panto), static_cast<unsigned>(e.main_switch),
+                             e.power_consuming, static_cast<unsigned>(e.diesel_on), e.rpm, out->loco_flags,
+                             static_cast<unsigned>(out->panto_raised), codes(out->sound_ext).c_str(), codes(out->sound_cab).c_str(),
+                             libs.empty() ? "-" : libs.c_str(), dash(exchange), dash(switches), dash(displays), dash(windows), dash(lights),
+                             dash(messages));
+            }
+        }
         if (show_body) {
             body_most.resize(train.cars().size());
             for (std::size_t i = 0; i < train.cars().size(); ++i) {
@@ -1782,6 +1879,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
     }
     if (!screens_image.empty()) write_screen_images(vfs, legacy[player], consist->cab(player), consist->output(player), screens_image);
     if (record) std::fclose(record);
+    if (trace) std::fclose(trace);
     if (klub_shadow) {
         std::printf("КЛУБ shadow: %zu steps\n", shadow_steps);
         for (const auto& [name, d] : shadow_diffs)

@@ -145,4 +145,10 @@ struct TrafficLine {
 // dispatcher for none).
 [[nodiscard]] TrafficSettings default_traffic_settings(const Train& train, float route_limit);
 
+// The seeming throttle 0.1 (idle) .. 1 RTS works out for a traffic train's
+// engines (0x424488) from its acceleration and speed along its way, m/s^2
+// and m/s, by its settings' MaxAcc and top speed (TrafficDriver::throttle;
+// a client works out the server's TRAFFIC train's the same way).
+[[nodiscard]] float traffic_throttle(float acceleration, float speed, const TrafficSettings& settings);
+
 } // namespace openrts::simulation

@@ -86,6 +86,7 @@ constexpr TextPair texts[] = {
     {"no route No. %u without a train", "маршрута без поезда №%u нет"},
     {"route %s (no train) cancelled, its signals closed; train %s approaches: junctions %s held %.0f s more", "маршрут %s (без поезда) отменён, светофоры закрыты; поезд %s на подходе: стрелки %s замкнуты ещё %.0f с"},
     {"route %s (no train) cancelled: its junctions free", "маршрут %s (без поезда) отменён: стрелки свободны"},
+    {"route %s (no train) cancelled: its junctions free in %.0f s", "маршрут %s (без поезда) отменён: стрелки освободятся через %.0f с"},
     {"train %s stands on the way, %.0f m ahead", "на пути стоит поезд %s, в %.0f м впереди"},
     {"train %s stands on the track it ends on: a shunting order, or a reception by the invitation signal",
      "на пути, где кончается маршрут, стоит поезд %s: маневровый порядок или приём по пригласительному"},

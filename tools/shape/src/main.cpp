@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/json5.hpp>
 #include <openrts/core/vfs.hpp>
@@ -368,7 +369,9 @@ int export_shape(const fs::path& file, fs::path out_folder) {
 } // namespace
 
 int main(int argc, char** argv) {
-    std::vector<std::string> args(argv + 1, argv + argc);
+    core::utf8_console();
+    auto args = core::utf8_arguments(argc, argv);
+    if (!args.empty()) args.erase(args.begin());
     if (args.empty() || args[0] == "--help" || args[0] == "-h") {
         usage();
         return args.empty() ? 1 : 0;

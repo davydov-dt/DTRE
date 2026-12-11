@@ -44,4 +44,7 @@ struct Effects {
     cache: vec4<u32>,                    // the light kept in the world (effects/radiance_cache_common): x 1 on, y this frame's number, z its cells less one (a power of two), w bit 0 a check (OPENRTS_CACHE_CHECK), bit 1 the surfaces rays meet not read (effects/ray_hit)
     cache_origin: vec4<f32>,             // xyz: the effects' space's origin in the route (m) less cache_grid's steps (0..1024); w: what a cell not seen yet gives back of its light
     cache_grid: vec4<i32>,               // xyz: that origin in steps of 1024 m
+    world_clip: mat4x4<f32>,             // this frame's world -> clip (the reflections' way on the screen, effects/ray_reflect)
+    reflect: vec4<f32>,                  // the reflections by rays: x 1 traced this frame, y the roughness traced up to, z their reach (m), w 1 the last frame's kept (effects/ray_reflect_keep)
+    reflect_frames: vec4<f32>,           // x the frames averaged at most on a rough surface, y the frame's noise (a number), z the frames on a mirror, w 1 the last frame drawn kept at its size (reflect_source)
 };

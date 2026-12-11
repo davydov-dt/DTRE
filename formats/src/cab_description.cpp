@@ -344,10 +344,16 @@ CabScreen read_screen(const TextNode& node) {
         // ЭПТ's current; before, the host made only the 371 and the DLL wrote
         // past them, its screen stuck on the event window (testers
         // 2026-11-25). So an openRTS step beyond RTS: where every object
-        // has a SubID, all different, ascending, within the n, with gaps,
+        // has a SubID, all different, ascending, with gaps, the last the
+        // n's last (the objects taken out, the n and the numbers kept),
         // each takes its SubID's place (the authors number them as their
         // DLLs do). Where they are its position (376 of the 380 screens with
-        // them), as RTS.
+        // them), as RTS; where the numbers stop short of the n, too: the
+        // ЭД9М's УПУ declares 50, gives 34 numbered 0-26 and 30-36, and its
+        // DLL counts them in the file's order (by their SubIDs, 2026-12-02
+        // till 2026-12-10, its controller's squares stood three places on,
+        // testers). Of the screens installed, only the 3ЭС4К's MPSU (383,
+        // 371, the last 382) is placed by its SubIDs.
         if (declared <= 4096) {
             bool by_id = !s.objects.empty();
             std::int32_t last = -1;
@@ -355,7 +361,7 @@ CabScreen read_screen(const TextNode& node) {
                 if (o.sub_id <= last || o.sub_id >= static_cast<std::int32_t>(declared)) by_id = false;
                 last = o.sub_id;
             }
-            if (by_id && last + 1 > static_cast<std::int32_t>(s.objects.size())) {
+            if (by_id && last + 1 == static_cast<std::int32_t>(declared) && last + 1 > static_cast<std::int32_t>(s.objects.size())) {
                 std::vector<ScreenObject> placed(declared);
                 for (auto& o : s.objects) placed[static_cast<std::size_t>(o.sub_id)] = std::move(o);
                 s.objects = std::move(placed);
@@ -846,6 +852,7 @@ CabDescription parse_cab_description(std::string_view bytes) {
                 w.position = vec3(node.child("position"));
                 w.radius = number(node.child("radius"), 0, 0.0f);
                 w.anim_time = number(node.child("animtime"), 0, 1.0f);
+                if (const auto* parent = node.child("parentobject")) w.parent = static_cast<std::int32_t>(number(parent, 0, -1.0f));
                 if (const auto* proof = node.child("soundproof")) {
                     w.sound_closed = number(proof, 0);
                     w.sound_open = number(proof, 1);

@@ -18,7 +18,8 @@ set_source_files_properties(src/core.cpp PROPERTIES COMPILE_DEFINITIONS
     "OPENRTS_VERSION=\"${PROJECT_VERSION}\";OPENRTS_BUILD_LABEL=\"${OPENRTS_BUILD_LABEL}\"")
 target_link_libraries(openrts_core PUBLIC openrts_profile PRIVATE ZLIB::ZLIB ${OPENRTS_ZSTD_TARGET})
 if(WIN32)
-    target_link_libraries(openrts_core PRIVATE bcrypt)
+    # CommandLineToArgvW (core::utf8_arguments).
+    target_link_libraries(openrts_core PRIVATE bcrypt shell32)
 endif()
 if(OPENRTS_ZSTD_INCLUDE_DIR)
     target_include_directories(openrts_core SYSTEM PRIVATE "${OPENRTS_ZSTD_INCLUDE_DIR}")

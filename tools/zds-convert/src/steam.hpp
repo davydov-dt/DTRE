@@ -31,9 +31,21 @@ struct RouteSource {
     std::string workshop_item; // empty: the game's own (base game or DLC)
 };
 
+// Why ZDSimulator was not found, for the window to say in the player's
+// language, with the Steam libraries looked in (testers 2026-12-10: a
+// bought ZDSimulator not found, the English why alone did not tell whether
+// it was a copy from outside Steam or a library not looked in).
+struct SteamProblem {
+    enum class Kind { no_steam, not_installed, not_fully_installed, folder_missing };
+    Kind kind = Kind::no_steam;
+    std::string detail;                            // StateFlags, or the library Steam lists the game in
+    std::vector<std::filesystem::path> libraries;  // the Steam libraries looked in
+};
+
 // Steam's folder (the registry, else the usual places), its libraries and
-// ZDSimulator's manifest in one of them; why not, when not found.
-[[nodiscard]] std::optional<SteamInstall> find_zds(std::string& why);
+// ZDSimulator's manifest in one of them; why not, when not found (in
+// English, for the log), and the same as a SteamProblem when asked.
+[[nodiscard]] std::optional<SteamInstall> find_zds(std::string& why, SteamProblem* problem = nullptr);
 
 // The routes in the game's folder and in its Workshop items.
 [[nodiscard]] std::vector<RouteSource> zds_routes(const SteamInstall& install);

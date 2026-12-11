@@ -104,6 +104,7 @@ formats::WagonOverrides StockRules::apply(const formats::WagonDefinition& car, c
     float on = car.engine ? car.engine->compressor_restart : 0.0f;
     float off = car.engine ? car.engine->main_reservoir_max : 0.0f;
     float capacity = car.engine ? car.engine->compressor_capacity : 0.0f;
+    auto gear = car.draft_gear;
     const bool ep = (car.brakes.equipment & 4) || (car.brakes.system & 2);
     for (auto& s : impl_->scripts) {
         if (s.broken) continue;
@@ -136,6 +137,7 @@ formats::WagonOverrides StockRules::apply(const formats::WagonDefinition& car, c
         if (on > 0.0f) number("compressor_on", on);
         if (off > 0.0f) number("compressor_off", off);
         if (capacity > 0.0f) number("compressor_capacity", capacity);
+        if (gear != formats::DraftGear::file) text("draft_gear", formats::draft_gear_name(gear));
         lua_pushvalue(t, -1);
         const int table = lua_ref(t, -1);
         lua_pop(t, 1);
@@ -174,8 +176,23 @@ formats::WagonOverrides StockRules::apply(const formats::WagonDefinition& car, c
         read("compressor_on", on, out.compressor_on);
         read("compressor_off", off, out.compressor_off);
         read("compressor_capacity", capacity, out.compressor_capacity);
+        // The draft gear: a name, or nil / "none" for the file's coupling.
+        lua_getfield(t, -1, "draft_gear");
+        if (lua_isstring(t, -1)) {
+            const std::string value = lua_tostring(t, -1);
+            if (const auto named = formats::draft_gear_from(value)) {
+                gear = *named;
+            } else if (impl_->messages.find(value) == std::string::npos) {
+                impl_->messages += "stock rules: " + s.name + ": draft_gear \"" + value + "\" is not Ш-1-ТМ or none\n";
+            }
+        } else if (lua_isnil(t, -1)) {
+            gear = formats::DraftGear::file;
+        }
+        lua_pop(t, 1);
         lua_pop(t, 1);
     }
+    // What the last script left (one may take back what one before gave).
+    if (gear != car.draft_gear) out.draft_gear = gear;
     return out;
 }
 

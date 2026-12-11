@@ -7,6 +7,7 @@
 
 #include <openrts/core/core.hpp>
 #include <openrts/formats/rolling_stock.hpp>
+#include <openrts/formats/route_database.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
 
@@ -847,6 +848,7 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
             if (ImGui::CollapsingHeader(tr("Signals"))) signals(net, trains);
             // What the server answered, and any command.
             if (ImGui::CollapsingHeader(tr("Log and commands"), ImGuiTreeNodeFlags_DefaultOpen)) {
+                bell_settings(trains, vfs);
                 const auto& log = net.console_log();
                 if (ImGui::BeginChild("##log", ImVec2(ui::visible_width(), 140.0f), ImGuiChildFlags_Borders)) {
                     ImGui::PushTextWrapPos(ui::wrap_pos_here());
@@ -877,6 +879,160 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
 // The placement generator (testers 2026-11-29), as the server window's:
 // the server's `generate` command from the rules; what it put comes in the
 // log ("Сервер" tab), saved then as any placement.
+bool ConsolePanel::approach_bell() {
+    if (!approach_bell_) approach_bell_ = remembered("console_approach_bell").value_or("0") == "1";
+    if (!bell_picked_only_) {
+        const auto kept = remembered("console_approach_stations").value_or("*");
+        bell_picked_only_ = kept != "*";
+        if (*bell_picked_only_) {
+            std::size_t from = 0;
+            while (from <= kept.size()) {
+                const auto end = (std::min)(kept.find('|', from), kept.size());
+                if (end > from) bell_stations_.insert(kept.substr(from, end - from));
+                from = end + 1;
+            }
+        }
+    }
+    return *approach_bell_;
+}
+
+bool ConsolePanel::station_picked(const std::string& station) const {
+    return !bell_picked_only_ || !*bell_picked_only_ || bell_stations_.contains(station);
+}
+
+bool ConsolePanel::approach(const net::ConsoleApproach& a) {
+    const bool bell = approach_bell();
+    if (!approach_notices_) approach_notices_ = remembered("console_approach_notices").value_or("1") == "1";
+    if (!station_picked(net::to_utf8(a.station))) return false;
+    if (*approach_notices_) {
+        const auto signal = net::to_utf8(a.signal);
+        const auto station = net::to_utf8(a.station);
+        const auto where = station.empty() ? signal : station + ", " + signal;
+        auto text = a.section == 1 ? trf("No. %u: before home signal %s", static_cast<unsigned>(a.number), where.c_str())
+                                   : trf("No. %u: before the signal in front of home signal %s", static_cast<unsigned>(a.number), where.c_str());
+        notices_.push_back({.text = std::move(text), .item = a.item, .id = next_notice_++});
+        if (notices_.size() > 4) notices_.erase(notices_.begin());
+    }
+    return bell;
+}
+
+void ConsolePanel::notices(TrackControl* map, const simulation::SignalSystem* signals) {
+    if (notices_.empty()) return;
+    const double now = ImGui::GetTime();
+    std::erase_if(notices_, [&](const Notice& n) { return n.shown_at >= 0.0 && now - n.shown_at > 15.0; });
+    if (notices_.empty()) return;
+    const auto view = ui::game_view();
+    const float width = (std::min)(380.0f, view.size.x * 0.4f);
+    // The bottom right corner (at the top they hid the map's cross).
+    ImGui::SetNextWindowPos(ImVec2(view.pos.x + view.size.x - 12.0f, view.pos.y + view.size.y - 40.0f), ImGuiCond_Always, ImVec2(1.0f, 1.0f));
+    ImGui::SetNextWindowSize(ImVec2(width, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.0f);
+    const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                       ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize;
+    if (ImGui::Begin("###approach_notices", nullptr, flags)) {
+        std::optional<std::uint64_t> shut;
+        for (auto& n : notices_) {
+            if (n.shown_at < 0.0) n.shown_at = now;
+            ImGui::PushID(static_cast<int>(n.id));
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(40, 46, 60, 235));
+            // Its height from its text wrapped (no child auto-size: it lagged a
+            // frame and cut the last line off).
+            const auto& style = ImGui::GetStyle();
+            const float cross = ImGui::GetFrameHeight();
+            const float wrap = (std::max)(40.0f, width - style.WindowPadding.x * 4.0f - cross - style.ItemSpacing.x);
+            const float height = ImGui::CalcTextSize(n.text.c_str(), nullptr, false, wrap).y + style.ItemSpacing.y + ImGui::GetTextLineHeight() +
+                                 style.WindowPadding.y * 2.0f;
+            if (ImGui::BeginChild("##notice", ImVec2(0.0f, height), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar)) {
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap);
+                ImGui::TextUnformatted(n.text.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::TextDisabled("%s", tr("Click: the map to the signal"));
+                // The cross at the top right; a click anywhere else: the map.
+                ImGui::SetCursorPos(ImVec2(ImGui::GetWindowWidth() - style.WindowPadding.x - cross, style.WindowPadding.y));
+                if (ImGui::SmallButton("x")) shut = n.id;
+                const bool on_cross = ImGui::IsItemHovered();
+                if (!on_cross && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && map && signals)
+                    (void)map->show_signal(*signals, n.item);
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleColor();
+            ImGui::PopID();
+        }
+        if (shut) std::erase_if(notices_, [&](const Notice& n) { return n.id == *shut; });
+    }
+    ImGui::End();
+}
+
+void ConsolePanel::save_bell_stations() {
+    if (!*bell_picked_only_) {
+        remember("console_approach_stations", "*");
+        return;
+    }
+    std::string joined;
+    for (const auto& s : bell_stations_) joined += (joined.empty() ? "" : "|") + s;
+    remember("console_approach_stations", joined);
+}
+
+// The bell on or off, for every station or for those ticked (the route
+// database's stations, read once).
+void ConsolePanel::bell_settings(const TrainView& trains, const core::Vfs& vfs) {
+    (void)approach_bell();
+    if (!approach_notices_) approach_notices_ = remembered("console_approach_notices").value_or("1") == "1";
+    if (ui::wrapped_checkbox(tr("A bell as a train takes an approach section of a station (the two block sections before its home signal)"),
+                             &*approach_bell_))
+        remember("console_approach_bell", *approach_bell_ ? "1" : "0");
+    if (ui::wrapped_checkbox(tr("Notices of it in the corner (a click: the map to the home signal)"), &*approach_notices_))
+        remember("console_approach_notices", *approach_notices_ ? "1" : "0");
+    if (!*approach_bell_ && !*approach_notices_) return;
+    ImGui::Indent();
+    if (ImGui::RadioButton(tr("For every station"), !*bell_picked_only_)) {
+        bell_picked_only_ = false;
+        save_bell_stations();
+    }
+    if (ImGui::RadioButton(tr("Only for the stations ticked"), *bell_picked_only_)) {
+        bell_picked_only_ = true;
+        save_bell_stations();
+    }
+    if (*bell_picked_only_) {
+        if (!route_stations_read_) {
+            route_stations_read_ = true;
+            const auto database = formats::load_route_database(vfs, trains.route());
+            std::set<std::string> names;
+            for (const auto& point : database.points)
+                if (!point.station.empty()) names.insert(point.station);
+            route_stations_.assign(names.begin(), names.end());
+        }
+        if (route_stations_.empty()) {
+            ImGui::TextUnformatted(tr("The route database has no stations"));
+        } else {
+            std::size_t ticked = 0;
+            for (const auto& s : route_stations_) ticked += bell_stations_.contains(s) ? 1 : 0;
+            ImGui::TextUnformatted(trf("%zu of %zu stations ticked", ticked, route_stations_.size()).c_str());
+            if (ImGui::SmallButton(tr("Tick all"))) {
+                bell_stations_.insert(route_stations_.begin(), route_stations_.end());
+                save_bell_stations();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("Untick all"))) {
+                bell_stations_.clear();
+                save_bell_stations();
+            }
+            if (ImGui::BeginChild("##bell_stations", ImVec2(ui::visible_width(), 120.0f), ImGuiChildFlags_Borders)) {
+                for (const auto& s : route_stations_) {
+                    bool on = bell_stations_.contains(s);
+                    if (ui::wrapped_checkbox(s.c_str(), &on)) {
+                        if (on) bell_stations_.insert(s);
+                        else bell_stations_.erase(s);
+                        save_bell_stations();
+                    }
+                }
+            }
+            ImGui::EndChild();
+        }
+    }
+    ImGui::Unindent();
+}
+
 void ConsolePanel::generator(NetSession& net) {
     ImGui::SetNextItemWidth(120.0f);
     ImGui::InputInt(tr("trains##generate"), &generate_count_);

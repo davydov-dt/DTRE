@@ -11,6 +11,7 @@
 
 #include <openrts/assets/assets.hpp>
 #include <openrts/assets/content_resolver.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/core/virtual_path.hpp>
 #include <openrts/formats/ace_file.hpp>
 #include <openrts/formats/shape_binary.hpp>
@@ -147,7 +148,9 @@ void print_ace_probe(const openrts::formats::AceFileProbe& probe) {
 
 } // namespace
 
-int main(const int argc, char* argv[]) {
+int main(int argc, char* argv[]) {
+    openrts::core::Utf8CommandLine command_line(argc, argv);
+    openrts::core::utf8_console();
     std::optional<std::filesystem::path> root;
     std::optional<std::filesystem::path> asset;
     std::optional<std::filesystem::path> sd;
@@ -164,10 +167,10 @@ int main(const int argc, char* argv[]) {
 
         const std::string_view option = argv[index];
         const std::string_view value = argv[index + 1];
-        if (option == "--root") root = value;
-        else if (option == "--asset") asset = value;
-        else if (option == "--sd") sd = value;
-        else if (option == "--world") world = value;
+        if (option == "--root") root = openrts::core::utf8_path(value);
+        else if (option == "--asset") asset = openrts::core::utf8_path(value);
+        else if (option == "--sd") sd = openrts::core::utf8_path(value);
+        else if (option == "--world") world = openrts::core::utf8_path(value);
         else if (option == "--lights") lights = value;
         else if (option == "--kind") kind = parse_kind(value);
         else if (option == "--route") context.route_name = value;

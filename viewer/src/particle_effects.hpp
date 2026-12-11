@@ -130,6 +130,7 @@ struct ExhaustSource {
     std::uint32_t colour = 0xCF656577u; // ARGB
     float brightness = 1.0f;   // over the light (snow: whiter than smoke)
     float life = 0.0f;         // seconds a puff lives, fading (0: RTS's smoke)
+    float drift_time = 0.3f;   // s: a puff's share of the car's speed to 1/e (the still air)
     core::VirtualPath texture; // none: the round glow
 };
 
@@ -172,6 +173,7 @@ private:
         float nozzle_size = 0.1f;
         float brightness = 1.0f;
         float life = 0.0f;
+        float drift_time = 0.3f;
         std::uint32_t texture = 0;
         bool textured = false;
         bool seen = false;

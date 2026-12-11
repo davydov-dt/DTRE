@@ -2881,6 +2881,10 @@ void Launcher::State::draw_graphics(const float height) {
                       e.ray_bounce && e.ray_bounce_world ? Load::medium : Load::none);
             ImGui::Checkbox("##sky_bounce_world", &e.ray_bounce_world);
             row_note(tr("The light of what the rays meet is kept in cells of the world: a lamp, a lit platform, the sunlit ballast go on lighting what is near them when they are off the screen or behind something, and what was never seen is lit by its cell's own rays. Off: only what the last frame showed throws light."));
+            group_row(tr("Reflections by rays: on the screen, then through the scene (PBR)"), Load::negligible,
+                      e.ray_bounce && e.ray_reflections ? Load::high : Load::none);
+            ImGui::Checkbox("##sky_reflect", &e.ray_reflections);
+            row_note(tr("A glossy surface (a car's paint, a polished desk, a wet-looking floor) reflects what is round it, not the sky alone: a ray from each of its pixels goes first along the screen (what the frame shows), then through the scene where the screen has it not (off the screen, behind something). Only with the experimental shading path's PBR and the light thrown back; glass and water keep the sky's reflection."));
             ImGui::EndDisabled();
             ImGui::EndDisabled();
             ImGui::EndTable();

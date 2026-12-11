@@ -1102,6 +1102,30 @@ std::optional<std::vector<ConsoleSegmentWait>> decode_console_segment_waits(cons
     return out;
 }
 
+Bytes encode_console_approach(const ConsoleApproach& approach) {
+    WireWriter w;
+    w.u32(approach.train);
+    w.u32(approach.number);
+    w.u8(approach.section);
+    w.text_u32(approach.signal);
+    w.text_u32(approach.station);
+    w.u32(approach.item);
+    return w.take();
+}
+
+std::optional<ConsoleApproach> decode_console_approach(const ByteView body) {
+    WireReader r(body);
+    ConsoleApproach out;
+    out.train = r.u32();
+    out.number = r.u32();
+    out.section = r.u8();
+    out.signal = r.text_u32();
+    out.station = r.text_u32();
+    out.item = r.u32();
+    if (!r.ok() || out.section < 1 || out.section > 2) return std::nullopt;
+    return out;
+}
+
 std::optional<std::vector<ConsoleFreeRoute>> decode_console_free_routes(const ByteView body) {
     WireReader r(body);
     const auto count = r.u32();

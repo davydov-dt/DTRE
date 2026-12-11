@@ -460,6 +460,10 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             let shown = clamp(effects_ray_debug(u32(effects.views.x + 0.5) - 7u, input.clip), vec3<f32>(0.0), vec3<f32>(1.0));
             return vec4<f32>(select(shown, pow(shown, vec3<f32>(2.2)), frame.shading.z > 0.5), texel.w);
         }
+        // Debug view 14 (the reflections by rays): the ground traces none.
+        if (effects.views.x > 13.5) {
+            return vec4<f32>(0.02, 0.0, 0.02, texel.w);
+        }
         // Debug view 10 (the editor's "lighting only"): a mid grey ground.
         if (effects.views.x > 9.5) {
             return shade_experimental(input, vec4<f32>(vec3<f32>(0.46), texel.w), bent, orm);

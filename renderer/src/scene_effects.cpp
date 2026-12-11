@@ -125,6 +125,14 @@ struct EffectsUniform {
     std::uint32_t cache[4]{};
     glm::vec4 cache_origin{0.0f};
     std::int32_t cache_grid[4]{};
+    // The reflections by rays (effects/ray_reflect): this frame's world ->
+    // clip (their way on the screen); x 1 traced, y the roughness traced
+    // up to, z their reach (m), w 1 the last frame's kept; the frames
+    // averaged at most on a rough surface (x) and a mirror (z), the frame's
+    // noise (y), w 1 the last frame drawn kept at its size.
+    glm::mat4 world_clip{1.0f};
+    glm::vec4 reflect{0.0f};
+    glm::vec4 reflect_frames{0.0f};
 };
 static_assert(sizeof(EffectsUniform) % 16 == 0);
 
@@ -531,13 +539,59 @@ struct SceneEffects::Impl {
     bool sky_this_frame = false;
     mutable std::uint32_t sky_turn = 0; // sky_kept_frames[sky_turn] written this frame
     mutable bool sky_kept = false; // the other holds the last frame's (set as it is recorded)
-    void ensure_sky(const bool wanted) {
+    // The reflections by rays (effects/ray_reflect, 2026-12-10): the
+    // pre-pass's surfaces (DepthPassKind::camera_surfaces), the rays' own
+    // (reflect_raw), their frames averaged (reflect_kept, by turns as the
+    // sky's), the filter's (reflect_filtered, reflect_fresh), the last pass
+    // into ao_sky's layer 2 (ao_reflect, read by the main pass); the frame
+    // drawn kept at its size for the next (reflect_source, keep_frame).
+    WGPUBindGroupLayout reflect_layout = nullptr;
+    WGPUComputePipeline reflect_pipeline = nullptr;
+    WGPUBindGroup reflect_group = nullptr;
+    WGPUBindGroupLayout reflect_keep_layout = nullptr;
+    WGPUComputePipeline reflect_keep = nullptr;
+    std::array<WGPUBindGroup, 2> reflect_keep_groups{};
+    WGPUBindGroupLayout reflect_denoise_layout = nullptr;
+    std::array<WGPUComputePipeline, 3> reflect_denoise{};
+    std::array<WGPUBindGroup, 2> reflect_denoise_first{}; // reflect_kept[turn] -> reflect_filtered
+    WGPUBindGroup reflect_denoise_there = nullptr;        // reflect_filtered -> reflect_fresh
+    WGPUBindGroup reflect_denoise_last = nullptr;         // reflect_fresh -> ao_reflect
+    Texture surfaces;
+    Texture reflect_raw;
+    std::array<Texture, 2> reflect_kept;
+    Texture reflect_filtered;
+    Texture reflect_fresh;
+    Texture reflect_source;
+    Texture reflect_source_stand_in; // 1 x 1 (keep_frame's binding without them)
+    WGPUTextureView ao_reflect = nullptr;
+    bool reflect_wanted = false;
+    bool reflect_this_frame = false;
+    mutable std::uint32_t reflect_turn = 0;
+    mutable bool reflect_kept_valid = false; // the other of reflect_kept holds the last frame's
+    bool source_kept = false;                // keep_frame wrote reflect_source this frame
+    void release_reflect() {
+        for (auto* texture : {&surfaces, &reflect_raw, &reflect_kept[0], &reflect_kept[1], &reflect_filtered, &reflect_fresh, &reflect_source})
+            texture->release();
+        if (ao_reflect) wgpuTextureViewRelease(ao_reflect);
+        ao_reflect = nullptr;
+        reflect_kept_valid = false;
+        source_kept = false;
+    }
+    [[nodiscard]] bool reflect_ready() const noexcept {
+        return reflect_group && reflect_keep_groups[0] && reflect_keep_groups[1] && reflect_denoise_first[0] && reflect_denoise_first[1]
+               && reflect_denoise_there && reflect_denoise_last && reflect_pipeline && reflect_keep
+               && std::all_of(reflect_denoise.begin(), reflect_denoise.end(), [](auto p) { return p != nullptr; });
+    }
+    void ensure_sky(const bool wanted, const bool reflections) {
         const bool make = wanted && ao_is_real && ao.texture;
-        const bool fits = ao_sky.texture && ao_sky.width == ao.width && ao_sky.height == ao.height;
+        const bool reflect = make && reflections && reflect_pipeline;
+        const std::uint32_t layers = reflect ? 3u : 2u;
+        const bool fits = ao_sky.texture && ao_sky.width == ao.width && ao_sky.height == ao.height && ao_sky.layers == layers;
         if (make == static_cast<bool>(ao_sky.texture) && (!make || fits)) return;
         for (auto* texture : {&sky_raw, &thrown_up, &thrown_down, &sky_guide, &sky_fresh, &sky_filtered, &sky_kept_frames[0], &sky_kept_frames[1], &ao_sky,
                               &kept_light})
             texture->release();
+        release_reflect();
         sky_kept = false;
         if (make) {
             const auto usage = WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding;
@@ -549,7 +603,25 @@ struct SceneEffects::Impl {
             sky_filtered = make_texture(device, ray_light_format, usage, ao.width, ao.height, 2, WGPUTextureViewDimension_2DArray);
             for (auto& kept : sky_kept_frames)
                 kept = make_texture(device, ray_light_format, usage, ao.width, ao.height, 2, WGPUTextureViewDimension_2DArray);
-            ao_sky = make_texture(device, ray_light_format, usage, ao.width, ao.height, 2, WGPUTextureViewDimension_2DArray);
+            ao_sky = make_texture(device, ray_light_format, usage, ao.width, ao.height, layers, WGPUTextureViewDimension_2DArray);
+            if (reflect && ao_sky.texture) {
+                surfaces = make_texture(device, surfaces_format, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding, ao.width,
+                                        ao.height, 1, WGPUTextureViewDimension_2D);
+                reflect_raw = make_texture(device, ray_light_format, usage, ao.width, ao.height, 1, WGPUTextureViewDimension_2D);
+                for (auto& kept : reflect_kept)
+                    kept = make_texture(device, ray_light_format, usage, ao.width, ao.height, 2, WGPUTextureViewDimension_2DArray);
+                reflect_filtered = make_texture(device, ray_light_format, usage, ao.width, ao.height, 2, WGPUTextureViewDimension_2DArray);
+                reflect_fresh = make_texture(device, ray_light_format, usage, ao.width, ao.height, 2, WGPUTextureViewDimension_2DArray);
+                reflect_source = make_texture(device, ray_light_format, usage, ao.width, ao.height, 1, WGPUTextureViewDimension_2D);
+                const WGPUTextureViewDescriptor layer{.format = ray_light_format,
+                                                      .dimension = WGPUTextureViewDimension_2DArray,
+                                                      .baseMipLevel = 0,
+                                                      .mipLevelCount = 1,
+                                                      .baseArrayLayer = 2,
+                                                      .arrayLayerCount = 1,
+                                                      .aspect = WGPUTextureAspect_All};
+                ao_reflect = wgpuTextureCreateView(ao_sky.texture, &layer);
+            }
             // The frame's light kept (keep_frame), at half the size: made here,
             // as the frame begins. Made by keep_frame, after the main pass, it
             // took the groups away from the camera's passes still being
@@ -914,15 +986,20 @@ struct SceneEffects::Impl {
         lamp_shadow.release();
         if (ao_array) wgpuTextureViewRelease(ao_array);
         for (auto* texture : {&sky_raw, &thrown_up, &thrown_down, &sky_guide, &sky_fresh, &sky_filtered, &sky_kept_frames[0], &sky_kept_frames[1],
-                              &ao_sky, &kept_light, &kept_stand_in})
+                              &ao_sky, &kept_light, &kept_stand_in, &reflect_source_stand_in})
             texture->release();
-        for (const auto pipeline : {sky_pipeline, sky_blur, sky_keep, keep_pipeline, cache_resolve, cache_update}) {
+        release_reflect();
+        for (const auto pipeline : {sky_pipeline, sky_blur, sky_keep, keep_pipeline, cache_resolve, cache_update, reflect_pipeline, reflect_keep}) {
             if (pipeline) wgpuComputePipelineRelease(pipeline);
         }
         for (const auto pipeline : sky_denoise) {
             if (pipeline) wgpuComputePipelineRelease(pipeline);
         }
-        for (const auto layout : {sky_layout, sky_blur_layout, sky_keep_layout, sky_denoise_layout, keep_layout, cache_layout, hits_layout}) {
+        for (const auto pipeline : reflect_denoise) {
+            if (pipeline) wgpuComputePipelineRelease(pipeline);
+        }
+        for (const auto layout : {sky_layout, sky_blur_layout, sky_keep_layout, sky_denoise_layout, keep_layout, cache_layout, hits_layout,
+                                  reflect_layout, reflect_keep_layout, reflect_denoise_layout}) {
             if (layout) wgpuBindGroupLayoutRelease(layout);
         }
         if (hits_pipeline) wgpuRenderPipelineRelease(hits_pipeline);
@@ -954,7 +1031,9 @@ struct SceneEffects::Impl {
     void release_groups() {
         for (auto* group : {&main_group, &gtao_group, &blur_group, &cluster_group, &prefilter_group, &ray_group, &ray_blur_group, &sky_group,
                             &sky_blur_group, &sky_keep_groups[0], &sky_keep_groups[1], &sky_denoise_first[0], &sky_denoise_first[1],
-                            &sky_denoise_there, &sky_denoise_back, &sky_denoise_last, &cache_group}) {
+                            &sky_denoise_there, &sky_denoise_back, &sky_denoise_last, &cache_group, &reflect_group, &reflect_keep_groups[0],
+                            &reflect_keep_groups[1], &reflect_denoise_first[0], &reflect_denoise_first[1], &reflect_denoise_there,
+                            &reflect_denoise_last}) {
             if (*group) wgpuBindGroupRelease(*group);
             *group = nullptr;
         }
@@ -1219,6 +1298,50 @@ struct SceneEffects::Impl {
                 sky_denoise_there = denoise_group(sky_filtered.view, sky_fresh.view);
                 sky_denoise_back = denoise_group(sky_fresh.view, sky_filtered.view);
                 sky_denoise_last = denoise_group(sky_fresh.view, ao_sky.view);
+                // The reflections by rays: the sky's rays' scene, cut-outs,
+                // cells and surfaces met (0-2, 7-10, 12-14, 17, 18), their
+                // own written (3), the pre-pass's surfaces (4), the last
+                // frame drawn (5).
+                if (reflect_layout && reflect_keep_layout && reflect_denoise_layout && surfaces.view && reflect_raw.view && reflect_kept[0].view
+                    && reflect_kept[1].view && reflect_filtered.view && reflect_fresh.view && reflect_source.view && ao_reflect) {
+                    std::array<WGPUBindGroupEntry, 15> reflect_entries{};
+                    std::size_t at = 0;
+                    for (const std::size_t k : {0u, 1u, 2u, 7u, 8u, 9u, 10u, 12u, 13u, 14u, 15u, 16u}) reflect_entries[at++] = entries[k];
+                    reflect_entries[at++] = {.binding = 3, .textureView = reflect_raw.view};
+                    reflect_entries[at++] = {.binding = 4, .textureView = surfaces.view};
+                    reflect_entries[at++] = {.binding = 5, .textureView = reflect_source.view};
+                    const WGPUBindGroupDescriptor reflect_descriptor{.layout = reflect_layout, .entryCount = at, .entries = reflect_entries.data()};
+                    reflect_group = wgpuDeviceCreateBindGroup(device, &reflect_descriptor);
+                    for (std::size_t turn = 0; turn < 2; ++turn) {
+                        std::array<WGPUBindGroupEntry, 8> keep_entries{};
+                        keep_entries[0] = {.binding = 0, .buffer = uniform, .size = sizeof(EffectsUniform)};
+                        keep_entries[1] = {.binding = 1, .textureView = depth.view};
+                        keep_entries[2] = {.binding = 2, .textureView = reflect_raw.view};
+                        keep_entries[3] = {.binding = 3, .textureView = reflect_kept[1 - turn].view};
+                        keep_entries[4] = {.binding = 4, .textureView = reflect_kept[turn].view};
+                        keep_entries[5] = {.binding = 5, .textureView = moving_depth.view ? moving_depth.view : depth.view};
+                        keep_entries[6] = {.binding = 6, .buffer = moving_boxes, .size = MovingCars::buffer_size};
+                        keep_entries[7] = {.binding = 7, .textureView = surfaces.view};
+                        const WGPUBindGroupDescriptor keep_descriptor{.layout = reflect_keep_layout, .entryCount = keep_entries.size(),
+                                                                      .entries = keep_entries.data()};
+                        reflect_keep_groups[turn] = wgpuDeviceCreateBindGroup(device, &keep_descriptor);
+                    }
+                    const auto reflect_filter = [&](const WGPUTextureView from, const WGPUTextureView to) {
+                        std::array<WGPUBindGroupEntry, 5> filter_entries{};
+                        filter_entries[0] = {.binding = 0, .buffer = uniform, .size = sizeof(EffectsUniform)};
+                        filter_entries[1] = {.binding = 1, .textureView = depth.view};
+                        filter_entries[2] = {.binding = 2, .textureView = from};
+                        filter_entries[3] = {.binding = 3, .textureView = to};
+                        filter_entries[4] = {.binding = 4, .textureView = surfaces.view};
+                        const WGPUBindGroupDescriptor filter_descriptor{.layout = reflect_denoise_layout, .entryCount = filter_entries.size(),
+                                                                       .entries = filter_entries.data()};
+                        return wgpuDeviceCreateBindGroup(device, &filter_descriptor);
+                    };
+                    for (std::size_t turn = 0; turn < 2; ++turn)
+                        reflect_denoise_first[turn] = reflect_filter(reflect_kept[turn].view, reflect_filtered.view);
+                    reflect_denoise_there = reflect_filter(reflect_filtered.view, reflect_fresh.view);
+                    reflect_denoise_last = reflect_filter(reflect_fresh.view, ao_reflect);
+                }
             }
         }
 #endif
@@ -1719,7 +1842,8 @@ SceneEffects::SceneEffects(const WGPUDevice device) : impl_(std::make_unique<Imp
             // the trains' own depth (4: which texels a train's).
             // The surface's normals (5) and the light kept in the world
             // (12-14, as the sky's rays): each texel into its cell.
-            std::array<WGPUBindGroupLayoutEntry, 9> keep_entries{};
+            // The frame at its own size for the reflections by rays (6).
+            std::array<WGPUBindGroupLayoutEntry, 10> keep_entries{};
             keep_entries[0] = entries[0];
             keep_entries[1] = entries[1];
             keep_entries[2].binding = 2;
@@ -1733,11 +1857,67 @@ SceneEffects::SceneEffects(const WGPUDevice device) : impl_(std::make_unique<Imp
             keep_entries[5] = keep_entries[2];
             keep_entries[5].binding = 5;
             for (std::size_t k = 0; k < 3; ++k) keep_entries[6 + k] = sky_entries[12 + k];
+            keep_entries[9] = keep_entries[3];
+            keep_entries[9].binding = 6;
             const WGPUBindGroupLayoutDescriptor keep_descriptor{.entryCount = keep_entries.size(), .entries = keep_entries.data()};
             impl.keep_layout = wgpuDeviceCreateBindGroupLayout(device, &keep_descriptor);
             impl.keep_pipeline =
                 make_compute(device, impl.keep_layout, header + cache_code + detail::shader_code("effects/radiance_keep"), "radiance_keep");
             impl.kept_stand_in = make_texture(device, ray_light_format, WGPUTextureUsage_TextureBinding, 1, 1, 1, WGPUTextureViewDimension_2D);
+            impl.reflect_source_stand_in =
+                make_texture(device, ray_light_format, WGPUTextureUsage_StorageBinding, 1, 1, 1, WGPUTextureViewDimension_2D);
+            // The reflections by rays (effects/ray_reflect): the sky's rays'
+            // scene, cut-outs, cells and surfaces met (0-2, 7-10, 12-14, 17,
+            // 18), their own written (3), the pre-pass's surfaces (4), the
+            // last frame drawn at its size (5).
+            {
+                std::array<WGPUBindGroupLayoutEntry, 15> reflect_entries{};
+                std::size_t at = 0;
+                for (const std::size_t k : {0u, 1u, 2u, 7u, 8u, 9u, 10u, 12u, 13u, 14u, 15u, 16u}) reflect_entries[at++] = sky_entries[k];
+                reflect_entries[at] = sky_entries[3];
+                reflect_entries[at++].binding = 3;
+                for (const std::uint32_t k : {4u, 5u}) {
+                    auto& entry = reflect_entries[at++];
+                    entry.binding = k;
+                    entry.visibility = WGPUShaderStage_Compute;
+                    entry.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+                    entry.texture.viewDimension = WGPUTextureViewDimension_2D;
+                }
+                const WGPUBindGroupLayoutDescriptor reflect_descriptor{.entryCount = at, .entries = reflect_entries.data()};
+                impl.reflect_layout = wgpuDeviceCreateBindGroupLayout(device, &reflect_descriptor);
+                impl.reflect_pipeline = make_compute(device, impl.reflect_layout,
+                                                     header + detail::shader_code("effects/ray_common") + cache_code + hit_code +
+                                                         detail::shader_code("effects/ray_reflect"),
+                                                     "ray_reflect");
+                // Over the frames: as the sky's, the rays' own read (2: one
+                // layer), the surfaces (7).
+                std::array<WGPUBindGroupLayoutEntry, 8> reflect_keep_entries{};
+                for (std::size_t k = 0; k < 7; ++k) reflect_keep_entries[k] = sky_keep_entries[k];
+                reflect_keep_entries[2].texture.viewDimension = WGPUTextureViewDimension_2D;
+                reflect_keep_entries[7] = reflect_entries[at - 2];
+                reflect_keep_entries[7].binding = 7;
+                const WGPUBindGroupLayoutDescriptor reflect_keep_descriptor{.entryCount = reflect_keep_entries.size(),
+                                                                            .entries = reflect_keep_entries.data()};
+                impl.reflect_keep_layout = wgpuDeviceCreateBindGroupLayout(device, &reflect_keep_descriptor);
+                impl.reflect_keep =
+                    make_compute(device, impl.reflect_keep_layout, header + detail::shader_code("effects/ray_reflect_keep"), "ray_reflect_keep");
+                // The filter: as the sky's, the surfaces (4) for its normals.
+                std::array<WGPUBindGroupLayoutEntry, 5> reflect_denoise_entries{};
+                for (std::size_t k = 0; k < 5; ++k) reflect_denoise_entries[k] = denoise_entries[k];
+                const WGPUBindGroupLayoutDescriptor reflect_denoise_descriptor{.entryCount = reflect_denoise_entries.size(),
+                                                                               .entries = reflect_denoise_entries.data()};
+                impl.reflect_denoise_layout = wgpuDeviceCreateBindGroupLayout(device, &reflect_denoise_descriptor);
+                const auto reflect_denoise_code = header + detail::shader_code("effects/ray_reflect_denoise");
+                for (std::size_t k = 0; k < impl.reflect_denoise.size(); ++k) {
+                    const std::vector<WGPUConstantEntry> constants{
+                        {.key = name("spacing"), .value = static_cast<double>(1u << k)},
+                        {.key = name("first"), .value = k == 0 ? 1.0 : 0.0},
+                        {.key = name("last"), .value = k + 1 == impl.reflect_denoise.size() ? 1.0 : 0.0},
+                    };
+                    impl.reflect_denoise[k] =
+                        make_compute(device, impl.reflect_denoise_layout, reflect_denoise_code, "ray_reflect_denoise", constants);
+                }
+            }
         }
         // The blur's: the raw mask read, the mask written.
         entries[2] = {};
@@ -1948,7 +2128,9 @@ void SceneEffects::begin_frame(const SceneEffectView& view, const ModelLighting&
     ray_scene_wanted() = rays || sky_rays;
     impl.ensure_ao(active && (s.ambient_occlusion || s.bloom || s.light_shafts || s.temporal_aa || rays || sky_rays), (std::max)(view.width, 1u),
                    (std::max)(view.height, 1u), s.occlusion_low);
-    impl.ensure_sky(sky_rays);
+    // The reflections by rays with the light thrown back (its frame kept and
+    // cells light what they meet).
+    impl.ensure_sky(sky_rays, sky_rays && s.ray_reflections && s.ray_bounce);
     impl.ensure_groups();
 
     const auto inverse_view = glm::inverse(view.view);
@@ -2088,7 +2270,7 @@ void SceneEffects::begin_frame(const SceneEffectView& view, const ModelLighting&
     frame.sky_tune = glm::vec4{std::clamp(s.sky_light_strength, 0.0f, 2.0f), std::clamp(s.sky_reflection_strength, 0.0f, 2.0f),
                                std::clamp(s.sky_reflection_indoors, 0.0f, 1.0f), 0.0f};
     impl.hits_shown = active && s.material_view >= 11 && s.material_view <= 13 && impl.hits_pipeline != nullptr;
-    frame.views = glm::vec4{static_cast<float>(std::clamp(s.material_view, 0, 13)), s.parallax ? std::clamp(s.parallax_distance, 0.0f, 200.0f) : 0.0f,
+    frame.views = glm::vec4{static_cast<float>(std::clamp(s.material_view, 0, 14)), s.parallax ? std::clamp(s.parallax_distance, 0.0f, 200.0f) : 0.0f,
                             static_cast<float>(std::clamp(s.parallax_steps, 8, 64)), 0.0f};
     impl.rays_this_frame = ray_shadows_wanted() && impl.camera_depth_wanted && impl.ray_mask.view;
     const auto turn_index = ++impl.frames_begun;
@@ -2138,6 +2320,19 @@ void SceneEffects::begin_frame(const SceneEffectView& view, const ModelLighting&
     frame.previous_eye = glm::vec4{impl.last_eye, 0.0f};
     frame.previous_riding = view.riding && impl.last_riding ? *impl.last_riding * glm::inverse(*view.riding) : glm::mat4{1.0f};
     frame.light = glm::vec4{bounce ? 1.0f : 0.0f, 0.0f, std::clamp(s.ray_bounce_strength, 0.0f, 2.0f), 0.0f};
+    // The reflections by rays (effects/ray_reflect): surfaces up to 0.65
+    // rough (RTS's LoShine 0.5, HiShine 0.35; the default 1.0 none), their
+    // rays out to 250 m; the last frame's averaged where it was traced, the
+    // last frame drawn where keep_frame kept it at its size. Over the frames
+    // a rough surface's 24, a mirror's 4 (its reflection moves over it).
+    impl.reflect_this_frame = impl.bounce_wanted && s.ray_reflections && impl.reflect_ready() && impl.surfaces.view;
+    const bool reflect_history = impl.reflect_this_frame && impl.reflect_kept_valid;
+    if (!impl.reflect_this_frame) impl.reflect_kept_valid = false;
+    const bool reflect_source = impl.reflect_this_frame && impl.source_kept;
+    impl.source_kept = false;
+    frame.world_clip = view.projection * view.view;
+    frame.reflect = glm::vec4{impl.reflect_this_frame ? 1.0f : 0.0f, 0.65f, 250.0f, reflect_history ? 1.0f : 0.0f};
+    frame.reflect_frames = glm::vec4{24.0f, static_cast<float>(turn_index % 65536u), 4.0f, reflect_source ? 1.0f : 0.0f};
     // The light kept in the world: its cells by the route's metres (the
     // space's origin in 1024 m steps and the rest, so the shaders' floats
     // stay small however far the route goes).
@@ -2707,10 +2902,24 @@ void SceneEffects::Impl::record_camera(const WGPUCommandEncoder encoder, const D
             .stencilReadOnly = true,
         };
         const auto timestamps = render_pass_timestamps(GpuPass::depth_prepass);
-        const WGPURenderPassDescriptor descriptor{.depthStencilAttachment = &depth_attachment,
+        // With the reflections by rays: each pixel's surface too (its normal,
+        // roughness, how much it reflects; model/depth.wgsl's fs_surfaces).
+        const bool with_surfaces = reflect_this_frame && surfaces.view && surfaces.width == depth.width && surfaces.height == depth.height;
+        const WGPURenderPassColorAttachment surfaces_attachment{
+            .view = surfaces.view,
+            .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
+            .loadOp = WGPULoadOp_Clear,
+            .storeOp = WGPUStoreOp_Store,
+            .clearValue = {0.0, 0.0, 0.0, 0.0},
+        };
+        const WGPURenderPassDescriptor descriptor{.colorAttachmentCount = with_surfaces ? 1u : 0u,
+                                                  .colorAttachments = with_surfaces ? &surfaces_attachment : nullptr,
+                                                  .depthStencilAttachment = &depth_attachment,
                                                   .timestampWrites = timestamps ? &*timestamps : nullptr};
         const auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
-        if (draw) draw(pass, max_cascades, view.projection * view.view, DepthPassKind::camera, DepthCasters::all);
+        if (draw)
+            draw(pass, max_cascades, view.projection * view.view, with_surfaces ? DepthPassKind::camera_surfaces : DepthPassKind::camera,
+                 DepthCasters::all);
         wgpuRenderPassEncoderEnd(pass);
         wgpuRenderPassEncoderRelease(pass);
         // The moving models alone (the trains), for the temporal AA's motion.
@@ -2841,6 +3050,31 @@ void SceneEffects::Impl::record_camera(const WGPUCommandEncoder encoder, const D
         wgpuComputePassEncoderRelease(filter);
         sky_turn = 1 - sky_turn;
         sky_kept = true;
+        // The reflections by rays (effects/ray_reflect): after the sky's (the
+        // cells they read kept up above), traced, averaged over the frames,
+        // filtered into ao_sky's layer 2; one pass, its time theirs.
+        if (reflect_this_frame && reflect_ready()) {
+            const auto reflect_writes = compute_pass_timestamps(GpuPass::ray_reflect);
+            const WGPUComputePassDescriptor reflect_descriptor{.timestampWrites = reflect_writes ? &*reflect_writes : nullptr};
+            const auto reflect = wgpuCommandEncoderBeginComputePass(encoder, &reflect_descriptor);
+            const auto groups_x = (ao_sky.width + 7) / 8, groups_y = (ao_sky.height + 7) / 8;
+            wgpuComputePassEncoderSetPipeline(reflect, reflect_pipeline);
+            wgpuComputePassEncoderSetBindGroup(reflect, 0, reflect_group, 0, nullptr);
+            wgpuComputePassEncoderDispatchWorkgroups(reflect, groups_x, groups_y, 1);
+            wgpuComputePassEncoderSetPipeline(reflect, reflect_keep);
+            wgpuComputePassEncoderSetBindGroup(reflect, 0, reflect_keep_groups[reflect_turn], 0, nullptr);
+            wgpuComputePassEncoderDispatchWorkgroups(reflect, groups_x, groups_y, 1);
+            const std::array<WGPUBindGroup, 3> filter_groups{reflect_denoise_first[reflect_turn], reflect_denoise_there, reflect_denoise_last};
+            for (std::size_t k = 0; k < filter_groups.size(); ++k) {
+                wgpuComputePassEncoderSetPipeline(reflect, reflect_denoise[k]);
+                wgpuComputePassEncoderSetBindGroup(reflect, 0, filter_groups[k], 0, nullptr);
+                wgpuComputePassEncoderDispatchWorkgroups(reflect, groups_x, groups_y, 1);
+            }
+            wgpuComputePassEncoderEnd(reflect);
+            wgpuComputePassEncoderRelease(reflect);
+            reflect_turn = 1 - reflect_turn;
+            reflect_kept_valid = true;
+        }
     }
 }
 
@@ -2904,7 +3138,13 @@ void SceneEffects::keep_frame(const WGPUCommandEncoder encoder, const WGPUTextur
     // still be recorded on another thread (record_parallel).
     if (!impl.kept_light.view || impl.kept_light.width != width || impl.kept_light.height != height) return;
     if (!impl.sky_guide.view || !impl.cache_words || !impl.cache_cells) return;
-    std::array<WGPUBindGroupEntry, 9> entries{};
+    // The frame at its own size for the next frame's reflections by rays
+    // (effects.reflect.x: written only with them).
+    const bool source = impl.reflect_this_frame && impl.reflect_source.view && impl.reflect_source.width == impl.depth.width
+                        && impl.reflect_source.height == impl.depth.height;
+    if (!source && !impl.reflect_source_stand_in.view) return;
+    std::array<WGPUBindGroupEntry, 10> entries{};
+    entries[9] = {.binding = 6, .textureView = source ? impl.reflect_source.view : impl.reflect_source_stand_in.view};
     entries[0] = {.binding = 0, .buffer = impl.uniform, .size = sizeof(EffectsUniform)};
     entries[1] = {.binding = 1, .textureView = impl.depth.view};
     entries[2] = {.binding = 2, .textureView = hdr};
@@ -2928,6 +3168,7 @@ void SceneEffects::keep_frame(const WGPUCommandEncoder encoder, const WGPUTextur
     wgpuComputePassEncoderRelease(compute);
     wgpuBindGroupRelease(group);
     impl.frame_kept = true;
+    impl.source_kept = source;
 }
 
 void SceneEffects::record(const WGPUCommandEncoder encoder, const DepthDraw& draw) {

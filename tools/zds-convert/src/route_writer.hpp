@@ -118,6 +118,7 @@ struct WrittenRoute {
     // theirs), speed posts, platforms (a pair of items each).
     std::size_t signals{}, signals_at_models{}, speed_posts{}, platforms{};
     std::size_t closed_signals{}; // the scenery's signal models lit closed
+    std::size_t kilometre_posts{}; // the КЛУБ's coordinate: posts by the .trk's pickets, no sign
     // The electrification written: substations (an electrosection each),
     // track nodes with a wire, the kinds of current.
     std::size_t substations{}, electrified_nodes{};

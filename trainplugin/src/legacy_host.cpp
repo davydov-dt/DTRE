@@ -145,14 +145,17 @@ std::filesystem::path embedded_dllhost() {
     return file;
 }
 
-std::filesystem::path LegacyHost::default_executable() {
+std::filesystem::path LegacyHost::default_executable(const bool bits64) {
     wchar_t buffer[MAX_PATH * 2];
     const DWORD n = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
     std::filesystem::path self(std::wstring(buffer, n));
-    const auto beside = self.parent_path() / L"openrts-dllhost32.exe";
+    const auto beside = self.parent_path() / (bits64 ? L"openrts-dllhost64.exe" : L"openrts-dllhost32.exe");
     std::error_code ec;
     if (std::filesystem::is_regular_file(beside, ec)) return beside;
-    if (const auto embedded = embedded_dllhost(); !embedded.empty()) return embedded;
+    // The 32-bit host is embedded; the 64-bit one ships beside the program.
+    if (!bits64) {
+        if (const auto embedded = embedded_dllhost(); !embedded.empty()) return embedded;
+    }
     return beside;
 }
 
@@ -199,14 +202,17 @@ std::unique_ptr<LegacyHost> LegacyHost::start(std::string* error, const std::fil
         return nullptr;
     };
     const auto exe = executable.empty() ? default_executable() : executable;
+    const auto stem = exe.stem().u8string();
+    const std::string name_text(stem.begin(), stem.end());
     host_log("start: " + exe.string());
     std::error_code ec;
-    if (!std::filesystem::exists(exe, ec)) return fail("openrts-dllhost32.exe not found: " + exe.string());
+    if (!std::filesystem::exists(exe, ec)) return fail(name_text + ".exe not found: " + exe.string());
 
     static std::atomic<unsigned> counter{0};
     const std::wstring name = L"Local\\openrts-dllhost-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
                               std::to_wstring(counter++);
     std::unique_ptr<LegacyHost> host(new LegacyHost());
+    host->name_ = name_text;
     host->mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, shared_size, name.c_str());
     if (!host->mapping_) return fail("CreateFileMapping failed");
     host->view_ = static_cast<std::uint8_t*>(MapViewOfFile(host->mapping_, FILE_MAP_ALL_ACCESS, 0, 0, shared_size));
@@ -223,7 +229,7 @@ std::unique_ptr<LegacyHost> LegacyHost::start(std::string* error, const std::fil
     // their absolute paths; the host starts in the game's directory.
     if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si,
                         &pi)) {
-        return fail("cannot start openrts-dllhost32.exe (error " + std::to_string(GetLastError()) + ")");
+        return fail("cannot start " + name_text + ".exe (error " + std::to_string(GetLastError()) + ")");
     }
     CloseHandle(pi.hThread);
     host->process_ = pi.hProcess;
@@ -247,7 +253,7 @@ std::unique_ptr<LegacyHost> LegacyHost::start(std::string* error, const std::fil
     if (version != protocol_version || input_size != sizeof(CarInput) || output_size != sizeof(EngineOutput) ||
         switch_size != sizeof(SwitchState) || display_size != sizeof(DisplayState) ||
         signal_size != sizeof(SignalInput) || limit_size != sizeof(SpeedLimitInput)) {
-        host->kill("protocol layout differs between the game and openrts-dllhost32.exe (rebuild both)");
+        host->kill("protocol layout differs between the game and " + name_text + ".exe (rebuild both)");
         return fail(host->error_);
     }
     host_log("hello: protocol " + std::to_string(version) + ", layout ok");
@@ -301,11 +307,11 @@ bool LegacyHost::call(Command command, Write&& write, Read&& read, std::uint32_t
         DWORD code = 0;
         GetExitCodeProcess(process_, &code);
         alive_ = false;
-        error_ = command == Command::shutdown ? std::string{} : "openrts-dllhost32 ended (exit code " + std::to_string(code) + ")";
+        error_ = command == Command::shutdown ? std::string{} : name_ + " ended (exit code " + std::to_string(code) + ")";
         return command == Command::shutdown;
     }
     if (r != WAIT_OBJECT_0) {
-        kill("openrts-dllhost32 did not answer in " + std::to_string(timeout_ms) + " ms (a DLL hung?)");
+        kill(name_ + " did not answer in " + std::to_string(timeout_ms) + " ms (a DLL hung?)");
         return false;
     }
     std::size_t n = 0;
@@ -326,7 +332,7 @@ bool LegacyHost::call(Command command, Write&& write, Read&& read, std::uint32_t
 
 #else
 
-std::filesystem::path LegacyHost::default_executable() { return {}; }
+std::filesystem::path LegacyHost::default_executable(bool) { return {}; }
 std::filesystem::path legacy_program_folder(const std::filesystem::path& installation_root) { return installation_root; }
 std::unique_ptr<LegacyHost> LegacyHost::start(std::string* error, const std::filesystem::path&) {
     if (error) *error = "legacy RTS DLLs need Windows";

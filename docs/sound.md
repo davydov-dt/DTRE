@@ -287,8 +287,18 @@ out): an engine neither cold nor AI (`LocoFlags & 0x88` = 0) gets kind 5,
 like the player's own; any other engine that is not cold kind 7; a cold
 engine and a wagon keep their script as loaded, kind 0. So another
 player's ED9M sounds its horn and whistle, which only its head cars'
-group 7 has. openRTS does the same for remote trains, deciding when the
-car's sound is made.
+group 7 has. openRTS does the same for remote engines, deciding when the
+car's sound is made. Its wagons play as another train's (kind 7, group 5
+or 0), not kind 0 (2026-12-10, testers: in RTS another player's cars are
+heard). Kind 0 left the cars whose script has group 5 alone silent: 260
+cars on `mdd_zvukvag/SOUND1/vnesh.sms`, the UZ "4 capitals" passenger cars
+among them. RTS may make the object again elsewhere; that is not traced.
+A TRAFFIC train the server drives (`server.md`, "Traffic") is heard as a
+traffic train: every car as kind 7, its engines' `Variable1` /
+`Variable2` from the seeming throttle (`traffic.md`) that the client works
+out from its acceleration in the server's positions and the speeds a
+console set (`0x4508`). As another player's, its engines' group 7 waited
+for variables no owner sends: only its wheels were heard.
 
 ### Activation
 
@@ -387,6 +397,15 @@ car's sound is made.
   RTS chooses for kinds 5 and 7. A car whose script has no such group is
   silent, e.g. the ED4M head cars on a train that is not the player's. A
   train that changes role gets its sounds rebuilt.
+- **Heard from outside (openRTS, 2026-12-10):** a train that is not the
+  player's, and his own while he is not in it, is heard by the external
+  camera only. Of the groups its kind may use, in the same order, it takes
+  the first that camera activates; a group listing no camera counts. Only
+  when there is none does it fall back to RTS's choice
+  (`SoundScript::select_group`, `outside`). `plazkart.sms` (UZ passenger
+  cars) has group 5 for the passenger view only, then 3 and 0 outside:
+  another train's cars took 5 and were silent from outside; now they take
+  0.
 - **Clips are loaded before anything plays:** every car's script, group and
   clips first, then the updates. Before, the first car of a kind decoded its
   files while the cars before it already played; the same loops then ran a

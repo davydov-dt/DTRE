@@ -136,6 +136,13 @@ void __cdecl Run(ElectricEngine* eng, ElectricLocomotive* loco, unsigned state, 
     // velocity it sees is already in its own direction.
     eng->force = 1000.0f * static_cast<float>(eng->throttle_position) * static_cast<float>(eng->reverse);
     eng->brake_force = loco->velocity; // echo for the test
+    // At 61 m/s: the cab doors' CanBeOpened (flag 4) turned round.
+    if (loco->velocity >= 60.5f && loco->velocity <= 61.5f) {
+        if (auto* cab = static_cast<Cabin*>(g_loco_object(g_dll, loco, ot_cabin, 0, 0))) {
+            if (auto* door = static_cast<ActDoor*>(g_cab_object(g_dll, cab, ot_door, 0, -1))) door->flags &= ~4u;
+            if (auto* door = static_cast<ActDoor*>(g_cab_object(g_dll, cab, ot_door, 1, -1))) door->flags |= 4u;
+        }
+    }
     // The tape: a velocity of 77 / 78 / 79 m/s asks RTSSetIntegerG(7, 1 / 0 /
     // 2 | 4); Wheelslip: its answer x 100 + RTSGetInteger 7 x 10 + LocoFlags 0x10000.
     if (g_set_integer && loco->velocity >= 76.5f && loco->velocity <= 79.5f) {
@@ -163,7 +170,7 @@ void __cdecl Run(ElectricEngine* eng, ElectricLocomotive* loco, unsigned state, 
         if (g_track_items && g_track_items(g_dll, loco, 1, 5000.0f, items, count) > 0) {
             for (unsigned i = 0; i < count; ++i) {
                 if (!items[i].obj || items[i].obj->type != 3) continue;
-                const auto* station = *reinterpret_cast<const wchar_t* const*>(reinterpret_cast<const u8*>(items[i].obj) + 56);
+                const auto* station = *reinterpret_cast<const wchar_t* const*>(reinterpret_cast<const u8*>(items[i].obj) + 52 + sizeof(void*));
                 eng->power_consuming = station ? static_cast<float>(lstrlenW(station)) : -1.0f;
                 break;
             }

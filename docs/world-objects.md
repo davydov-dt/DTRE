@@ -282,7 +282,15 @@ openRTS: `viewer/src/particle_effects.cpp` (`PrecipitationView`).
   car's own speed that fades 8 % a second, rising as they thin, blown by the
   wind layers; each grows by its magnitude a second; its alpha goes from 0.7
   down as it outgrows its magnitude, and it is gone below 0.01. PROBABLE: the
-  rise's third input taken as 0.1.
+  rise's third input taken as 0.1. A frame's last puff is not moved in the
+  frame it is sent; one sent part of a frame earlier moves for that part.
+- openRTS (2026-12-10, testers): a puff starts where the nozzle was when it
+  left (until then every new puff went a whole frame with the car from
+  where the nozzle is now, and the smoke came out ahead of the stack, the
+  further the faster), and the car's speed goes in the still air in some
+  0.3 s, not 8 % a second (`ExhaustSource::drift_time`): a running engine's
+  smoke lies back from its stack instead of standing straight up over it.
+  The snow off the wheels keeps RTS's fade.
 - **Drawn (`0x50E4F8`):** a camera-facing quad, half its size the puff's size x
   the nozzle width, coloured by the exhaust's colour and lit as facing up.
 

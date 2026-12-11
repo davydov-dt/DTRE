@@ -23,7 +23,7 @@
 namespace openrts::dllhost {
 
 inline constexpr std::uint32_t protocol_magic = 0x484C444Fu; // "ODLH"
-inline constexpr std::uint32_t protocol_version = 22;
+inline constexpr std::uint32_t protocol_version = 24;
 inline constexpr std::uint32_t shared_size = 8u << 20;
 inline constexpr std::uint32_t payload_offset = 4096;
 inline constexpr std::uint32_t payload_capacity = shared_size - payload_offset;
@@ -245,6 +245,21 @@ struct LampSpec {
     float spot_exponent{};
 };
 
+// An InteriorWindow as RTS fills it from the .sd (its cab loader): DLLs
+// read more of it than its state (2026-12-10: the 2TE10L's armrest went up
+// only with them filled, testers).
+struct WindowSpec {
+    float position[3]{};   // Position as in the file
+    float radius{};
+    float head_out[3]{};   // HeadOutPosition as in the file
+    float anim_time = 1.0f;
+    float sound_closed{}, sound_open{};
+    std::uint16_t sms_triggers[2]{};
+    std::int16_t parent = -1; // ParentObject
+    std::uint8_t opened{};    // Opened
+    std::uint8_t pad{};
+};
+
 struct AnimSpec {
     std::uint32_t key_frames{};
     float time{};
@@ -271,8 +286,10 @@ struct CabSpec {
     std::vector<std::uint32_t> tex_change_groups;     // TexChange GlobalID, by change
     std::vector<std::u16string> door_names;           // InteriorDoor Name, by door
     std::vector<std::uint32_t> door_groups;           // InteriorDoor GlobalID, by door
+    std::vector<std::uint8_t> door_can_open;          // InteriorDoor CanBeOpened, by door
     std::vector<std::u16string> window_names;         // InteriorWindow Name, by window
     std::vector<std::uint8_t> window_can_open;        // InteriorWindow CanBeOpened, by window
+    std::vector<WindowSpec> window_specs;             // InteriorWindow's, by window
 };
 
 // An exterior light as the host fills its LightObj (Lights in the .eng).
@@ -684,6 +701,10 @@ struct CarOutput {
     // The cab's InteriorWindows' CanBeOpened as its DLL leaves it (the
     // ВЛ82М's takes it away while an armrest is up), by window.
     std::vector<std::uint8_t> cab_windows_operable;
+    // The cab's InteriorDoors' CanBeOpened (ActDoor flag 4) as its DLL
+    // leaves it (the ВЛ85's takes it from the high-voltage chamber's
+    // shutters while their interlock is on), by door.
+    std::vector<std::uint8_t> cab_doors_operable;
 };
 
 // A car's air as the DLLs left it in its Wagon (enter only: Init writes
@@ -821,7 +842,8 @@ inline void write(Writer& w, const CabSpec& c) {
     write_pod_list(w, c.internal_light_groups);
     write_pod_list(w, c.internal_light_specs);
     write_pod_list(w, c.tex_change_images); write_pod_list(w, c.tex_change_groups);
-    write_list(w, c.door_names); write_pod_list(w, c.door_groups); write_list(w, c.window_names); write_pod_list(w, c.window_can_open);
+    write_list(w, c.door_names); write_pod_list(w, c.door_groups); write_pod_list(w, c.door_can_open); write_list(w, c.window_names); write_pod_list(w, c.window_can_open);
+    write_pod_list(w, c.window_specs);
 }
 inline void read(Reader& r, CabSpec& c) {
     c.present = r.get<std::uint8_t>() != 0;
@@ -834,7 +856,8 @@ inline void read(Reader& r, CabSpec& c) {
     read_pod_list(r, c.internal_light_groups, 4096);
     read_pod_list(r, c.internal_light_specs, 4096);
     read_pod_list(r, c.tex_change_images, 4096); read_pod_list(r, c.tex_change_groups, 4096);
-    read_list(r, c.door_names); read_pod_list(r, c.door_groups, 4096); read_list(r, c.window_names); read_pod_list(r, c.window_can_open, 256);
+    read_list(r, c.door_names); read_pod_list(r, c.door_groups, 4096); read_pod_list(r, c.door_can_open, 4096); read_list(r, c.window_names); read_pod_list(r, c.window_can_open, 256);
+    read_pod_list(r, c.window_specs, 256);
 }
 
 inline void write(Writer& w, const CarSpec& c) {
@@ -988,6 +1011,7 @@ inline void write(Writer& w, const CarOutput& c) {
     write_pod_list(w, c.anims);
     write_pod_list(w, c.cab_anims);
     write_pod_list(w, c.cab_windows_operable);
+    write_pod_list(w, c.cab_doors_operable);
 }
 inline void read(Reader& r, CarOutput& c) {
     c.has_engine = r.get<std::uint8_t>() != 0; c.engine = r.get<EngineOutput>();
@@ -1006,6 +1030,7 @@ inline void read(Reader& r, CarOutput& c) {
     read_pod_list(r, c.anims, 256);
     read_pod_list(r, c.cab_anims, 256);
     read_pod_list(r, c.cab_windows_operable, 256);
+    read_pod_list(r, c.cab_doors_operable, 4096);
 }
 
 inline void write(Writer& w, const StepReply& s) {

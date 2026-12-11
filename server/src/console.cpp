@@ -962,13 +962,17 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
 // error instead of ending the server for every player: commands come from
 // remote consoles too (review of 2026-11-29).
 std::string route_cancelled_text(const GameServer& server, const std::uint32_t train) {
-    for (const auto& r : server.releasing_routes()) {
-        if (r.train != train) continue;
+    const auto routes = server.releasing_routes();
+    for (const auto& r : routes) {
+        if (r.train != train || r.quick) continue;
         std::string junctions;
         for (const auto j : r.junctions) junctions += (junctions.empty() ? "" : ", ") + std::to_string(j);
         if (junctions.empty()) junctions = "-";
         return trf("train %u's route cancelled, its signals closed; the train approaches: junctions %s held %.0f s more",
                    static_cast<unsigned>(train), junctions.c_str(), r.left);
+    }
+    for (const auto& r : routes) {
+        if (r.train == train && r.quick) return trf("train %u's route cancelled: its junctions free in %.0f s", static_cast<unsigned>(train), r.left);
     }
     return trf("train %u's route freed", static_cast<unsigned>(train));
 }

@@ -272,6 +272,26 @@ fn effects_bounce(frag: vec4<f32>) -> vec3<f32> {
     return textureLoad(ao_texture, p, 1, 0).rgb;
 }
 
+// The reflection by rays at a fragment (effects/ray_reflect, its denoiser's,
+// in ao_texture's layer 2): rgb the light met, a the share of the
+// reflection it stands for (the sky's probe the rest); a < 0 none traced
+// there (none at all without them).
+fn effects_reflection(frag: vec4<f32>) -> vec4<f32> {
+    if (effects.reflect.x < 0.5) { return vec4<f32>(0.0, 0.0, 0.0, -1.0); }
+    let size = vec2<i32>(textureDimensions(ao_texture));
+    let p = clamp(vec2<i32>(frag.xy), vec2<i32>(0), size - vec2<i32>(1));
+    return textureLoad(ao_texture, p, 2, 0);
+}
+
+// How much of a surface of `roughness` takes the reflection by rays: all of
+// it up to a little under the roughness traced, none past it (the sky's
+// probe alone there), so a rougher patch of a material does not end in a
+// line.
+fn effects_reflection_share(roughness: f32) -> f32 {
+    let most = effects.reflect.y;
+    return 1.0 - smoothstep(most - 0.15, most, roughness);
+}
+
 // What hides the sky's light at a fragment: the occlusion, and the sky it
 // does not see by rays, the darker of the two.
 fn effects_sky_occlusion(frag: vec4<f32>) -> f32 {

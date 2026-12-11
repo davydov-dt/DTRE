@@ -12,7 +12,7 @@ gathered; it does not know the train's coordinate.
 
 1. **The data** (done 2026-11-28): the stops on the train's route and their
    voices (below).
-2. The device, by the train's place on its route all along (testers
+2. **The device** (done 2026-12-10, below), by the train's place on its route all along (testers
    2026-11-28: no odometer, no "Пуск" clearing it, in a simulator): "Платформа
    А, следующая Б" some 200 m before the platform's end, "Следующая Б, двери
    закрываются" some 15 s after stopping, the welcome, "со всеми
@@ -65,3 +65,47 @@ and each path's stops with their voices. Novokuznetsk "Прокопьевск п
 
 Tests: `openrts.savpe` (a script of both kinds, the matching),
 `openrts.content.savpe_novokuznetsk`.
+
+## Stage 2: the device and its voice
+
+`simulation::SavpeDevice` (`simulation/savpe.hpp`) works on metres along
+the train's route (each stop's far end from `savpe_stops`):
+
+- at the start it marks done what lies behind the train;
+- standing (below 0.3 m/s) in a stop's zone (from the far end less the
+  platform's length, at least 50 m, and 20 m more, to 50 m beyond it): at
+  the first stop the welcome after 3 s ("добро пожаловать" + the last
+  stop + "со всеми остановками"), at any stop "следующая Б, двери
+  закрываются" after 15 s;
+- moving, within 200 m before a stop's far end: "А, следующая Б", or "А,
+  конечная" at the last one;
+- a stop passed by more than 50 m without standing: "следующая" for the
+  one after it.
+
+A line of whole phrases says the stop's own files as they are. A stop
+without a voice says nothing (the screen of stage 3 will still show it).
+
+Off the route (the train put elsewhere) the place is taken from its
+coordinate, as the installed САВПЭ goes on by the picket: the КЛУБ's
+milepost of the leading end against the stops' pickets
+(`SavpeDevice::along_by_km`).
+
+In the game (`viewer/src/savpe_voice.*`, TrainView): the Train window's
+setting "САВПЭ: openRTS / installed (Usavp.dll)" (remembered as
+`own_savpe`, installed by default until the screen of stage 3 is there).
+With openRTS's the next train's `Usavp.dll` (an AuxLibrary, not the
+locomotives' `Usavpl.dll`) is not loaded, and the driven train's route
+gives the stops: the dispatcher's (an activity, a timetable, Track
+control's path), else the path the player was put on. The voice files are
+the installed `Usavp.sms`'s (the AuxLibrarySound of the car with
+`Usavp.dll`), relative to its folder; an announcement's files play one
+after another in the cab. The log has each one:
+`САВПЭ (о.п. 343 км): savpe_tch33_z_sib/belovo_nkz/сл343км.wav`.
+
+Checked on Novokuznetsk, ЭД9М-0032 on "Прокопьевск п.3(приг)": 6 stops, 5
+voiced from line 33; standing at the start, "следующая о.п. 343 км" after
+15 s.
+
+Tests: `openrts.savpe` (`device_checks`: welcome and departure at the
+start, arrival, departure, the terminus, a stop passed without standing, a
+stop without a voice, the way by km).

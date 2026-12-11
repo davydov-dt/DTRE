@@ -276,7 +276,10 @@ in metres), off by default. "Denoise the rays (SVGF)" (`sky_denoise`, 0 or
 (`sky_bounce`, 0 or 1, with the sky's light by rays only;
 `sky_bounce_strength` 0..2, 1 by default), off by default. "Light from
 what is off the screen or hidden (kept in the world)" (`sky_bounce_world`,
-0 or 1, with the light thrown back only), on by default.
+0 or 1, with the light thrown back only), on by default. "Reflections by
+rays: on the screen, then through the scene (PBR)" (`sky_reflect`, 0 or 1,
+with the light thrown back only; `--effects ...,gi,reflect`), off by
+default, on in the Watt-burning preset.
 `OPENRTS_RAY_SHADOWS=0`: off for one run (a check beside the maps).
 
 Checked on 2026-11-27 (RTX 4070 Ti SUPER, Direct3D 12, 1280 x 720): on
@@ -792,10 +795,81 @@ Now a cut-out takes them when its texture keeps most of its own surface:
   0.089 → 0.100 (the lamps' light thrown back on sleepers and
   platforms), the forest the same.
 
+## Reflections by rays (2026-12-10)
+
+Until now a glossy surface reflected the sky's probe alone (PBR stage 2):
+a car's paint, a polished desk, a shiny floor reflected the sky even under
+a roof, beside a wall or in a cab. Now, with "Reflections by rays", each of
+its pixels traces what it reflects: on the screen first (screen-space
+reflections), then through the scene where the screen has it not. The
+experimental shading path's PBR with the sky's light only, and the light
+thrown back (its kept frame and cells light what the reflections meet).
+
+- **The surfaces.** The camera's depth pre-pass writes each pixel's
+  surface too (`DepthPassKind::camera_surfaces`, a colour target
+  `surfaces_format`, RGBA16F; `fs_surfaces*` in `model/depth.wgsl`): the
+  vertex normal packed octahedrally, the roughness and how much it
+  reflects (its specular factor, all of it for a metal; both times the
+  ORM map's where the material has one). Unlit draws, foliage (cut-outs
+  not lit as solid) and the ground (`terrain/depth.wgsl`: specular 0)
+  write 0: none traced. The pre-pass's other uses (the moving models'
+  depth, the shadows, the pick) keep their pipelines.
+- **The ray** (`effects/ray_reflect`): one a pixel a frame, from surfaces
+  up to 0.65 rough (RTS's LoShine 0.5 and HiShine 0.35; the default 1.0
+  none) within 250 m of the eye. Its way: the mirror's on a near-mirror,
+  else a visible normal of GGX at the surface's roughness (Heitz 2018,
+  "Sampling the GGX Distribution of Visible Normals", written from the
+  paper; the lobe's furthest fifth left out), white noise anew each frame.
+- **On the screen first.** Along its line on the screen through this
+  frame's pre-pass depth (perspective-correct: 1/w along the line), up to
+  48 steps of about 3 pixels from a jittered start; where it passes behind
+  a surface by less than that surface is thick (1.5 % of its distance, at
+  least 10 cm, and the step's own depth) five steps of a binary search
+  find the pixel. Further behind (hidden, not on the screen), off the
+  screen or too short: not met. A surface met takes the light the last
+  frame had at its point (`reflect_source`: keep_frame's frame at its own
+  size, with each pixel's distance, a train's negative), else its cell's.
+- **Then through the scene.** Not met on the screen or no light known
+  there, the ray goes through the scene (`ray_meets`, the nearest thing,
+  up to 250 m): what it meets takes the last frame's light where that
+  frame saw it, else its cell's (made with the surface met:
+  `ray_surface`), else its own light (a lit window), else its albedo in
+  the horizon's light (a frame or two, till its cell has some). Nothing
+  met: the sky, the probe's the way the surface reflects most, less what
+  glass on the way takes.
+- **Over the frames** (`effects/ray_reflect_keep`): a pixel takes what it
+  had where the last frame saw its point (a train's where its car took
+  it), held within this frame's spread round it (the anti-lag, as the
+  sky's), up to 24 frames on a rough surface and 4 on a mirror: a mirror's
+  reflection moves over it as the eye moves, its point keeps it only so
+  long.
+- **The filter** (`effects/ray_reflect_denoise`): three passes of SVGF's
+  edge-aware à-trous wavelet, 1, 2 and 4 pixels apart, by the plane, the
+  normal, the roughness and the light; none on a mirror (sharp), all on a
+  surface from 0.3 rough. The last pass writes ao_texture's third layer.
+- **The main pass** (`model/experimental.wgsl`, `pbr_traced_reflection`):
+  the reflection met times the split sum's scale and bias and the
+  specular factor, the sky's probe for the share the rays did not meet,
+  the material's own occlusion map; neither the tunnel's openness nor the
+  room's share (the rays met the walls and the windows themselves). It
+  replaces the probe's reflection on surfaces up to 0.5 rough, fading out
+  to 0.65. Glass and water (blended: not in the pre-pass) keep the
+  probe's.
+- **A view of it**: material view 14 "reflections by rays (dark purple:
+  none traced)" (`--material-view reflections`): what a surface reflects,
+  as light, the tone curve on it.
+- Measured (Kuban beside a ВЛ80с, noon, 1280×720, RTX 4070 Ti SUPER,
+  Direct3D 12, DLSS and TAA off): 0.09–0.10 ms (few of Kuban's surfaces
+  are glossy: most models have RTS's default material, roughness 1.0); as
+  a check with every surface at 0.45 rough, 0.65 ms; every surface a
+  mirror, 0.31 ms (most rays met on the screen). The forced check showed
+  the locomotive's reflection on the ballast beside it, the catenary's on
+  its roof, its side reflecting the ground instead of the sky's horizon;
+  no WebGPU error.
+
 ## Next
 
-- Reflections by rays (on water, glass, wet and metal surfaces) or
-  screen-space reflections first: the cells' light for what the
-  reflections meet.
+- Reflections on glass and water (blended, not in the pre-pass: their
+  own surfaces' pass) and normal maps in the reflections' surfaces.
 - NVIDIA's DLSS Ray Reconstruction where there is one, in place of the
   denoiser.

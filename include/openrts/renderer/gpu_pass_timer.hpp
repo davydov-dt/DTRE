@@ -51,6 +51,7 @@ enum class GpuPass : std::uint8_t {
     snow_eddies,      // the flakes moved by the wind's eddies (WeatherParticleRenderer::update)
     snow_cover,       // the snow's shelters drawn from above and opened (snow_wind.hpp)
     wind_volume,      // the air round the eye solved (snow_wind.hpp)
+    ray_reflect,      // the reflections by rays: traced, averaged over the frames, filtered (effects/ray_reflect)
     count
 };
 inline constexpr std::size_t gpu_pass_count = static_cast<std::size_t>(GpuPass::count);

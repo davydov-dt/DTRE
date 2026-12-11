@@ -227,6 +227,60 @@ The RTS solver:
 - dissipative forces as static friction;
 - fixed 0.05 s sub-steps.
 
+**openRTS: the СА-3 with the Ш-1-ТМ draft gear** (2026-12-10, testers: RTS's
+couplers are "rubber", a freight train springs as if on buffers, and after
+the locomotive's brake is released the tail pushes the head on). The Train
+window's "Couplers: openRTS (СА-3, Ш-1-ТМ) / standard (RTS)", standard by
+default (remembered as `own_couplers`; `TrainSettings::coupler_model`).
+- Which cars: `WagonDefinition::draft_gear`, `ORTSDraftGear ( Ш-1-ТМ )` in the
+  file or its companion, else the stock rules: `draft_gears.luau` gives it
+  to every freight car, locomotive and tender, `multiple_units.luau` takes
+  it off the multiple units' cars. A train whose every joint has the gear at
+  both ends runs openRTS's solver; any other train (passenger cars, multiple
+  units, a mixed train) keeps RTS's, as before.
+- The model (`simulation/draft_gear.hpp`): the pair's free play between
+  the heads' pulling faces (10 mm for heads of nominal size, up to 25 mm
+  worn: Golovanov, Ladygin, "Автосцепка", 1956, measured across the faces)
+  and then the two gears in series, each with half
+  the travel at the same force. A gear is compressed whether the train
+  pulls or pushes. Its force lies between the loading and the return curve
+  of Sergeev's cycle (RUT (MIIT), table 2.1: A 0/0, B 0/0.2 MN,
+  C 40 mm/0.8 MN, D 70 mm/2.0 MN; E 70 mm/0.4 MN, F 60 mm/0.148 MN, G 0/0).
+- Stuck wedges are a state, not a stiffness (ГОСТ 32913-2014, 3.26: the
+  gear held compressed by static friction). While they hold, what still
+  gives is the cars' frames along their length; past the 70 mm stroke the
+  metal stops and the same frames take the load (not the gear's F(x)
+  carried on). One frame's stiffness for both, counted once: E·A/L of a
+  four-axle gondola's centre sill, 287.1 MN/m a car (two Z-sections No. 31
+  and an I-beam No. 19, 199.85 cm², 13.92 m), 143.6 MN/m the pair in
+  series (`car_frame_stiffness`; a dump car 33-678's is 487, Ripol-Saragosi
+  et al., PGUPS 2026; one value for every car until the cars' types give
+  their own). So the preload holds 0.2 MN within 0.7 mm a gear, turning
+  back drops the force to the return curve within about 6 mm, and the
+  loop takes 50 kJ a full cycle (54.8 by the points).
+- Each joint's play by the train's condition (2026-12-10, testers; the
+  same setting as the brakes', «Condition: brakes, couplers»,
+  `CarState::coupler_slack`): 10-15 mm at 10, 20-25 at 1, even between,
+  each joint a draw of its own from the train's seed (a stream apart from
+  the brakes'); 10 mm when "off" and until set. A save keeps it. A 40-car
+  train pulled, braked and released (`test_draft_gears`): at 1 0.3 m
+  longer stretched than at 10, the peak coupler force within 1 %, still no
+  spring back. The wedge's, yoke's and follower's play not modelled (no
+  figures found); the breaking limit still the files' Break.
+- Testers' calibration answers 2026-12-10 (gap, stuck gear, stop); before
+  them the play was 20 mm, the stuck wedges 500 MN/m and the stop
+  200 MN/m a gear.
+- Osipov's loading curve (IrGUPS 2018, Ш-1-ТМ T0: 2.5 MN at 70 mm) is kept
+  as the second calibration (`sh1tm_osipov_loading`), not averaged with
+  Sergeev's and not used: no return curve is published for it.
+- The solver: 20 sub-steps of 2.5 ms a step, forces and static friction as
+  RTS's, no velocity equalisation; the joint's force (its peak in the step)
+  is the coupler force. Breaking as before, by the files' Break.
+- Tests: `test_draft_gears` in `tests/train_test.cpp`: the cycle's work
+  (62 kJ in, the loop about 50), the stop, and a 40-car train pulled, braked
+  by its locomotive alone and released: RTS's springs push the head on by
+  0.31 m/s, the gears by nothing.
+
 ### Brakes
 
 As `docs/reverse/brakes.md`:
@@ -376,6 +430,25 @@ built, against the proposal below:
   large ones: with R alone the pipe passed any flow, and an open end cock
   emptied the whole train with the locomotive's pipe in a tenth of a
   second ("Emergency" below).
+  The joints (2026-12-10, testers' note on the steady drop in II): the
+  hoses, end cocks, tees and dust catchers of each joint as one more
+  resistance, `R_j / (1 + |q| / q0)`, with `R_j = 1.0 · (1 + 12 · leak²)`
+  s/m³ (the two cars' pipe leak in atm/min, the same wear draw: worn hoses
+  narrow, dust catchers fill; about 1.6 at condition 6 and 3.3 at 1) and
+  `q0 = 0.0025` m³·atm/s. It tells at the small flows of the leaks and
+  gives way at a charge's or a brake's (at most `R_j · q0`, about 0.004
+  atm a joint at condition 6). Fitted to the testers' practice for 300
+  axles in II, head to tail 0.10–0.15 at condition 6 and 0.31–0.35 at 1
+  (0.35–0.40 at first; the testers chose the lower at 1, a long train
+  braking by itself in III at 1–3 all the same, "Brakes' condition"
+  below): 75 tank cars behind a ВЛ10 (`--charge`, which prints the steady
+  pipe since; four draws) give 0.116–0.135 and 0.310–0.354, and 0.04 at
+  10 (with the pipe's friction alone 0.013, 0.025 and 0.003); 100 cars
+  0.18–0.20 at 6 (the testers: right for 400 axles). The tail charges the
+  slower and its reservoirs only to its pipe, so its cylinder at full
+  service is lower (those 75 tank cars: 3.56–3.60 at condition 6,
+  3.11–3.26 at 1, 3.78 before) and fills later (90 % in about 46 s at 6,
+  27 s before).
   The brake wave is Крылов's (§10, p. 23): the brake pipe's length over the
   time from the handle put to braking to the air starting into the last
   car's cylinder (0.05 atm in it). Until 2026-12-04 `--charge` gave the
@@ -383,20 +456,24 @@ built, against the proposal below:
   delay left out; still printed), which made the freight train's 296 m/s
   look like 383 and the passenger train's release wave 55 m/s like 183.
 
-  | | 2026-11-17 | 2026-12-04 | Крылов |
-  |---|---|---|---|
-  | ВЛ80С + 100 loaded gondolas (1407 m): full service, 90 % of the cylinder at the first / last car | 18.6 / 46.8 s | 19.1 / 44.9 s | 18 / 48 s to 0.35 MPa (table 9) |
-  | its brake wave | 299 m/s | 276 m/s | 270 m/s (table 9; 290–300 in the literature) |
-  | II after full service: the last car released (< 0.4) | 41 s (the first 32 s) | 42 s | 60 s to 0.04 MPa |
-  | its release wave | 123 m/s | 116 m/s | — |
-  | its pipe charged from empty in II, 4.5 at the tail | 516 s | 653 s | — |
-  | a step of 0.3 (V 1.6 s) | the whole train, 0.68–0.75 | the whole train, 0.74 | — |
-  | its emergency wave (VI) | 356 m/s | 352 m/s | 290 m/s (table 9) |
-  | ЧС7 + 15 coaches (416 m): brake wave, full service | 252 m/s | 149 m/s | 120 m/s (§31) |
-  | its release wave in II | 61 m/s | 55 m/s | 50–70 (teaching material) |
-  | its emergency wave (VI) | 438 m/s | 347 m/s | 190 m/s (§31) |
+  | | 2026-11-17 | 2026-12-04 | 2026-12-10 | Крылов |
+  |---|---|---|---|---|
+  | ВЛ80С + 100 loaded gondolas (1407 m): full service, 90 % of the cylinder at the first / last car | 18.6 / 46.8 s | 19.1 / 44.9 s | 19.6 / 55.4 s | 18 / 48 s to 0.35 MPa (table 9) |
+  | its brake wave | 299 m/s | 276 m/s | 263 m/s | 270 m/s (table 9; 290–300 in the literature) |
+  | II after full service: the last car released (< 0.4) | 41 s (the first 32 s) | 42 s | 42.4 s | 60 s to 0.04 MPa |
+  | its release wave | 123 m/s | 116 m/s | 93 m/s | — |
+  | its pipe charged from empty in II, 4.5 at the tail | 516 s | 653 s | 752 s | — |
+  | a step of 0.3 (V 1.6 s) | the whole train, 0.68–0.75 | the whole train, 0.74 | the whole train, 0.51–0.72 | — |
+  | its emergency wave (VI) | 356 m/s | 352 m/s | 343 m/s | 290 m/s (table 9) |
+  | ЧС7 + 15 coaches (416 m): brake wave, full service | 252 m/s | 149 m/s | 136 m/s | 120 m/s (§31) |
+  | its release wave in II | 61 m/s | 55 m/s | 51 m/s | 50–70 (teaching material) |
+  | its emergency wave (VI) | 438 m/s | 347 m/s | 320 m/s | 190 m/s (§31) |
 
-  Both columns measured on 2026-12-04 with the waves as Крылов's (the
+  The 2026-12-10 column with the joints, the cars without wear (no
+  condition set); the same day without them: 22.9 / 47.0 s, 266 m/s,
+  42.5 s, 114 m/s, 675 s, 0.73–0.74, 348 m/s; the ЧС7's 136, 53 and 333
+  m/s (its change from 2026-12-04 came with other fixes).
+  The first two columns measured on 2026-12-04 with the waves as Крылов's (the
   2ЭС6 + 100 gondolas of 2026-11-17, then 18.6 / 48.2 s, 41 s, 524 s, is
   not in the installation at hand). On 2026-11-01, before the pipe's
   inertia, full service gave 19.1 / 55.8 s, the last car did not release
@@ -669,25 +746,38 @@ built, against the proposal below:
     43 t, the trailer's 39.5 t) slid and wore flats, its 64 t motor cars
     not, and the whole train stopped at 2.8 m/s² (testers: "будто якорь
     скинул").
-  - **Brake condition** (the Train window, 2026-11-18, testers' proposal;
+  - **Brake condition** (the Train window, «Condition: brakes, couplers»
+    since 2026-12-10, 2026-11-18, testers' proposal;
     `Train::set_brake_condition`, remembered as `brake_condition`; the
-    realistic air only): 10 as from the works, 6 in service (the realistic
-    preset's), 1 due for an overhaul, "off" every car as its files give it
+    brakes' wear with the realistic air only, the couplers' play with
+    openRTS's couplers, "Couplers" above): 10 as from the works, 6 in
+    service (the realistic preset's), 1 due for an overhaul, "off" every car as its files give it
     (the RTS preset's). Each car's wear (`CarState::wear`, `BrakeWear`) is
     drawn from the train's own seed and the condition: the train's wear w =
     (10 - condition) / 9, each car's within ±(0.06 + 0.24 w) of it, each
     figure of a car a draw of its own about the car's (a leaky pipe beside
-    a good distributor). From a car's wear x:
-    - its pipe leaks 0.01 + 3 x⁴ atm/min by itself at 5 atm (with the
-      pressure), over the file's `TrainPipeLeakRate` (0.01 + 0.5 x² until
-      2026-12-06: testers, a train of 240 axles at 4 had 0.05 atm head to
-      tail, the rules allow 0.3 up to 300 axles). The leaks are fed through
-      the whole pipe, so the tail stands lower: 60 cars in II, 0.003 atm at
-      10, 0.14 at 4, 0.68 at 1 (`train_test`); a minute in III, the tail's
-      pipe falls 0.24 at 6, and a car brakes by itself (cylinder over 0.4)
-      after 6 s at 4, 1 s at 1, never in 3 min at 6;
-    - an engine's main reservoir 0.01 + 0.25 x² atm/min at 9 atm;
-    - its cylinder 0.005 + 0.4 x² atm/min at 3.8 atm. A 483 keeps it
+    a good distributor). Every leak is linear in a car's wear x (testers
+    2026-12-10: the scale even from 10 to 1, 6 the anchor; each leak's mean
+    over the cars at 6 as with the 3 x⁴, 0.25 x² and 0.4 x² before, so 1
+    leaks about twice what 6 does, not fifteen times):
+    - its pipe leaks 0.01 + 0.448 x atm/min by itself at 5 atm (with the
+      pressure), over the file's `TrainPipeLeakRate`. The leaks are fed
+      through the whole pipe, so the tail stands lower: 60 cars in II,
+      0.03 atm at 10, 0.18 at 4, 0.29 at 1 (`train_test`; 0.004, 0.03 and
+      0.04 before the joints' resistance of 2026-12-10, "Pipe" above); a
+      minute in III, the tail's pipe falls 0.02 at 10, 0.21 at 6, 0.40 at
+      1, and a car brakes by itself (cylinder over 0.4) after 15 s at 1
+      (73 s before the joints: in III the head's pipe also falls as the
+      pipe evens out), never in 3 min at 4 and 6. The tail's drop in II is
+      the leaks' flow through the pipe's resistance, and with the valve in
+      III the same flow empties the pipe: 0.2 at the tail of 75 cars by the
+      leaks alone wants a flow that drops the pipe by more than 1 atm a
+      minute in III, faster than a 483 follows (0.3), so the scale keeps
+      III workable and the joints give the drop instead (with 3 x⁴,
+      2026-12-06 till 2026-12-10: 0.14 at 4, 0.68 at 1, and the cars braked
+      by themselves in III after 6 s at 4; 0.01 + 0.5 x² before);
+    - an engine's main reservoir 0.01 + 0.1225 x atm/min at 9 atm;
+    - its cylinder 0.005 + 0.196 x atm/min at 3.8 atm. A 483 keeps it
       filled from its ЗР and the ЗР from the pipe, so a braked train's pipe
       leaks more; a 292 does not (its piston stays in lap, the cylinder
       falls); a 305 on its side does (its relay); an engine's independent
@@ -700,11 +790,42 @@ built, against the proposal below:
     At 10 the cars still differ a little (pace within about 3 %, the pipe
     0.01 atm/min). A save keeps every car's wear and the train's seed; the
     setting changed, every train draws again from its own seed. Checked
-    (`openrts-train-check --charge 60` ВЛ80к, loaded gondolas, `--condition`):
-    a minute in III the pipe falls 0.03 atm at 10, 0.14 at 6 (the rules
-    allow 0.2), 0.6 at 1, where the cars brake by themselves (up to 0.9
-    atm; the leaks and the pressing before 2026-12-06); after a service step and a minute in III the cylinders stand at
-    0.77, 0.90 and 1.5; the brake pressing 41, 38 and 34 tf per 100 tf.
+    (`openrts-train-check --charge 60` ВЛ80к, loaded gondolas, `--condition`,
+    2026-12-10): a minute in III the pipe falls 0.03 atm at 10, 0.21 at 6,
+    0.42 at 1, no car braking by itself within it; after a service step and
+    a minute in III the cylinders stand at 0.77, 1.1 and 1.5; the brake
+    pressing 53, 49 and 45 tf per 100 tf. 75 cars: the tail's pipe in II
+    0.01 atm under the head's at 10 and 6, 0.02 at 4, 0.03 at 1. With the
+    joints (the same day, 75 tank cars behind a ВЛ10, four draws): 0.04 at
+    10, 0.12-0.14 at 6, 0.19-0.23 at 4, 0.23-0.28 at 3, 0.28-0.33 at 2,
+    0.31-0.35 at 1. A minute in III: the head's pipe falls 0.67-0.74 at 1,
+    0.63-0.71 at 2, 0.45-0.65 at 3, 0.38-0.56 at 4, 0.26-0.31 at 6
+    (0.41-0.55, 0.38-0.42, 0.34-0.38, 0.29-0.33 and 0.20-0.23 before), the
+    tail's 0.15-0.39. In III the head's pipe also falls as the drop evens
+    out along the train, at first faster than a 483's stability (0.3
+    atm/min, the testers: right), so the head's distributors apply and
+    their quick service carries it on: the whole train brakes by itself at
+    1 and 2 (the first wagon after 10-25 s), at 3 on three draws of four,
+    at 4 on one, never at 6 and 10; no car did at any condition before.
+    The testers took that for the drop (0.35-0.40 at 1 first, then
+    0.31-0.35; 0.27-0.30 would have kept III at 3, 0.25 at 2). 100 cars
+    (400 axles; gondolas a little more, their pipe 14 % longer a car):
+    0.06 at 10, 0.18-0.20 at 6 (the testers: 0.226 is right), 0.29-0.33
+    at 4, 0.36-0.41 at 3, 0.43-0.48 at 2, 0.47-0.52 at 1; III brakes the
+    whole train at 1-3 and on three draws of four at 4, never at 6; the
+    tail's pipe at 4.5 from empty in about 810 s at 6, not within 30 min at
+    1; at full service the last car's cylinder 3.19-3.26 at 6, 2.39-2.56 at
+    1 (3.48 at 10). A passenger train (ЧС7 and 15 coaches, 292s): 0.04-0.06
+    head to tail in II at 1, a minute in III 0.38-0.49 at 1 down to
+    0.19-0.25 at 6, no car braking by itself.
+    The density check (`--charge` since 2026-12-10: II, the compressors
+    off from their cut-out, the main reservoirs' fall by 0.5 timed after
+    the first 0.4; the ВЛ10's two sections 1585 l, four draws): 75 tank
+    cars 82-103 s at 1 (460-580 l/min of free air), 89-117 at 2, 91-123
+    at 3, 106-142 at 4, 139-190 at 6 (250-340 l/min), 550 and more at 10; 75 gondolas 89-99 s at 1 and 154-182 at 6 (two draws);
+    100 tank cars 69-84 s at 1, 120-151 at 6, about 400 and more at 10.
+    The joints barely change it: the leaks are the same, only the tail's
+    pipe, and so its leak, a little lower.
   - **Brake pressing** (the Train window, remembered as `brake_pressing`,
     50 .. 150 %, `TrainSettings::brake_force_factor`; the realistic air):
     every car's shoe force as a factor over 1.3 times the files'

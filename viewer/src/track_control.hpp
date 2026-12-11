@@ -166,6 +166,9 @@ public:
     [[nodiscard]] bool read_only() const noexcept { return read_only_; }
     // Selects a train and centres the map on it.
     void show_train(TrainView& trains, std::uint64_t train);
+    // Opens the map centred on a signal (its head's TDB item); the camera
+    // stays (the console's approach notices, 2026-12-10). False: not found.
+    bool show_signal(const simulation::SignalSystem& signals, std::uint32_t item);
 
 private:
     enum class PickKind : std::uint8_t { none, train, junction, signal, track, start_point, plan_point, placement, retarder };

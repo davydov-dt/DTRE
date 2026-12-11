@@ -157,6 +157,8 @@ public:
     // openRTS's КЛУБ on car `car` of the driven train (null: none working there).
     [[nodiscard]] const simulation::KlubState* klub_state(const std::size_t car) const { return driver_ ? driver_->consist().klub_state(car) : nullptr; }
     [[nodiscard]] std::size_t without_brakes_dll() const { return driver_ ? driver_->consist().without_brakes_dll() : 0; }
+    // Made with openRTS's САВПЭ: the cars' Usavp.dll not loaded.
+    [[nodiscard]] bool savpe_stubbed() const { return driver_ && driver_->consist().savpe_stubbed(); }
     [[nodiscard]] std::size_t take_restored() { return driver_ ? driver_->consist().take_restored() : 0; }
     bool reconsist(const core::Vfs& vfs, const std::vector<std::vector<LegacyCarRef>>& trains,
                    const std::vector<simulation::Train*>& sims);

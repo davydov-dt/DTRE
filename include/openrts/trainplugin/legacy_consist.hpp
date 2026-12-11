@@ -469,6 +469,19 @@ public:
     // from now on; those keep openRTS's КЛУБ and brakes whatever is chosen
     // after (Brakes.dll is not there to go back to).
     static void set_without_brakes_dll(bool on) noexcept;
+    // From the next consist: 64-bit builds of the DLLs (name_64.dll) on
+    // openrts-dllhost64 where every DLL car has them; without them, or off,
+    // the 32-bit DLLs (a car with a 64-bit build alone still runs it).
+    static void set_prefer_64bit_dlls(bool on) noexcept;
+    // From the next consist: openRTS's САВПЭ in place of the installed one
+    // (docs/savpe.md): the САВПЭ's Usavp.dll (AuxLibrary) not loaded.
+    static void set_own_savpe(bool on) noexcept;
+    [[nodiscard]] static bool own_savpe() noexcept;
+    // The module is the installed САВПЭ's (Usavp.dll; not the locomotives' Usavpl.dll).
+    [[nodiscard]] static bool is_savpe_module(const std::string& module);
+    // Made with openRTS's САВПЭ: its cars' Usavp.dll not loaded.
+    [[nodiscard]] bool savpe_stubbed() const noexcept { return savpe_stubbed_; }
+    [[nodiscard]] bool bits64() const noexcept { return bits64_; }
     [[nodiscard]] std::size_t without_brakes_dll() const noexcept { return stubbed_count_; }
     [[nodiscard]] bool own_brakes() const noexcept { return air_->own_brakes; }
     // openRTS's КЛУБ-У in place of Brakes.dll's (simulation/klub.hpp;
@@ -515,6 +528,11 @@ private:
     std::vector<std::uint8_t> stubbed_;
     std::size_t stubbed_count_ = 0;
     bool without_brakes_dll_ = false; // as it was when the consist was made
+    bool savpe_stubbed_ = false;      // its Usavp.dll not loaded (set_own_savpe when it was made)
+    // The consist's DLLs run on openrts-dllhost64 (their 64-bit builds).
+    bool bits64_ = false;
+    // Cars whose Brakes.dll is not loaded for want of a 64-bit build (by key).
+    std::unordered_set<std::uint32_t> forced_stub_;
     struct StubCar {
         float distance = 0.0f;           // the distance, for the train's DLL
         std::uint32_t braking = 0;       // a braking position, for the train's DLL

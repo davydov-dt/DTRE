@@ -198,6 +198,8 @@ public:
     // What came since the last take (the chat's lines, the talks' frames).
     [[nodiscard]] std::vector<net::ChatMessage> take_chat() { return std::exchange(chat_in_, {}); }
     [[nodiscard]] std::vector<net::VoiceFrame> take_voice() { return std::exchange(voice_in_, {}); }
+    // The approach bells come since the last take (a console's, 0x45DC).
+    [[nodiscard]] std::vector<net::ConsoleApproach> take_approaches() { return std::exchange(approaches_, {}); }
 
     // --- Players and helpers (docs/net.md, "Players and helpers").
     // The server is openRTS's: it answered openrts_hello (helpers need it).
@@ -301,6 +303,10 @@ private:
             double interval = 0.1; // between the sender's packages, smoothed (0.05 by UDP)
         } fast;
         double fast_heard = -1e9; // when the last one came
+        // A TRAFFIC train's top speed and rate up as the consoles set them
+        // (0x4508; 0: its own, default_traffic_settings): its engines'
+        // seeming throttle for their sound (move_trains).
+        float traffic_top = 0.0f, traffic_acceleration = 0.0f;
     };
 
     void apply(const net::ReceivedPackage& package, simulation::TrackNetwork& network, simulation::SignalSystem* signals,
@@ -490,6 +496,7 @@ private:
     bool voice_server_ = false;
     bool voice_recorded_ = false;
     std::vector<net::ChatMessage> chat_in_;
+    std::vector<net::ConsoleApproach> approaches_;
     std::vector<net::VoiceFrame> voice_in_;
     std::map<std::string, std::uint8_t> grants_;
     bool grants_loaded_ = false;

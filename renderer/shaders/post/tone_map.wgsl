@@ -167,9 +167,36 @@ fn khronos_neutral_hdr(c_in: vec3<f32>, top_out: f32) -> vec3<f32> {
     return mix(c, vec3<f32>(new_peak), g);
 }
 
+// ACES as above with its ceiling at `top` (the paper white 1): Hill's fit
+// as it is up to 0.6 (in the RRT's space, before the output matrix), above
+// it a shoulder with the same slope there rising to `top`. At a peak of 1
+// it stays within 4 % of the SDR curve; up to the peak the highlights keep
+// growing where the SDR fit had them all near the paper white.
+fn aces_hdr(c: vec3<f32>, top: f32) -> vec3<f32> {
+    let input = mat3x3<f32>(vec3<f32>(0.59719, 0.07600, 0.02840),
+                            vec3<f32>(0.35458, 0.90834, 0.13383),
+                            vec3<f32>(0.04823, 0.01566, 0.83777));
+    let output = mat3x3<f32>(vec3<f32>(1.60475, -0.10208, -0.00327),
+                             vec3<f32>(-0.53108, 1.10813, -0.07276),
+                             vec3<f32>(-0.07367, -0.00605, 1.07602));
+    let v = input * c;
+    let a = v * (v + 0.0245786) - 0.000090537;
+    let b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    let fit = a / b;
+    // Where the fit reaches 0.6 (v 0.94364) and its slope there.
+    let start = 0.6;
+    let start_v = 0.94364;
+    let slope = 0.35344;
+    let room = max(top, 1.0) - start;
+    let shoulder = start + room * (1.0 - exp(-slope * (v - vec3<f32>(start_v)) / room));
+    let curved = select(fit, shoulder, v > vec3<f32>(start_v));
+    return max(output * curved, vec3<f32>(0.0));
+}
+
 // The HDR output's picture: display-linear, 1 the paper white, up to
-// hdr_peak. Khronos (the day of every curve but AgX) rolls off to the peak;
-// AgX (and the night) as the SDR picture, its white at the paper white.
+// hdr_peak. Khronos and ACES (the day of their curves) roll off to the
+// peak; AgX (and the night) as the SDR picture, its white at the paper
+// white.
 fn hdr_curved(stored: vec3<f32>, bloom: vec3<f32>) -> vec3<f32> {
     let linear_frame = settings.linear_scene > 0.5;
     if (settings.curve == 0u) {
@@ -182,7 +209,13 @@ fn hdr_curved(stored: vec3<f32>, bloom: vec3<f32>) -> vec3<f32> {
     if (settings.curve == 2u) {
         return pow(agx(linear), vec3<f32>(2.2));
     }
-    let day = khronos_neutral_hdr(linear, settings.hdr_peak);
+    var day = vec3<f32>(0.0);
+    if (settings.curve == 3u || settings.curve == 5u) {
+        // x 1.3 as in the SDR picture (ACES's mid grey level with Khronos).
+        day = aces_hdr(linear * 1.3, settings.hdr_peak);
+    } else {
+        day = khronos_neutral_hdr(linear, settings.hdr_peak);
+    }
     if ((settings.curve == 4u || settings.curve == 5u) && settings.night > 0.0) {
         let night = pow(agx(scene_linear * settings.night_exposure * adapted), vec3<f32>(2.2));
         return mix(day, night, settings.night);

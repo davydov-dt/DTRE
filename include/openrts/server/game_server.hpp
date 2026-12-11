@@ -265,6 +265,7 @@ public:
         double from{}, to{};
         double left{}; // s
         bool shunting = false;
+        bool quick = false; // no train at its signals: the few seconds of a cancel (ЭЦ)
     };
     [[nodiscard]] std::vector<ReleasingSummary> releasing_routes() const;
     bool remove_train(std::uint32_t train, std::string& error);
@@ -660,6 +661,10 @@ private:
     // kinematic, a TrafficDriver, its line as the consoles set it); one no
     // more such left standing where it is.
     void drive_traffic();
+    // The dispatcher's approach bell (0x45DC): each train whose leading end
+    // passed a signal into one of the two block sections before a station's
+    // home signal, to the consoles (on the signals' step).
+    void ring_approaches();
     // A TRAFFIC flag (0x4505, 0x4506, 0x4509: train, u8) to the consoles but
     // `except` (a console's user id, 0 none).
     void tell_traffic_flag(std::uint32_t train, std::uint16_t package, std::uint8_t value, std::uint32_t except);

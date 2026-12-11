@@ -168,6 +168,8 @@ public:
     // its rear end, nearest first. The rear one is known only for the
     // player's train (both ends run) or when the train leads with its rear.
     [[nodiscard]] std::vector<SignalPosition> positions(const Train& train, bool front) const;
+    // Those ahead of its leading end (as its last step found it).
+    [[nodiscard]] std::vector<SignalPosition> positions_ahead(const Train& train) const;
     // Passes since the last call.
     [[nodiscard]] std::vector<SignalPass> take_passes();
     [[nodiscard]] const SignalStats& stats() const noexcept { return stats_; }

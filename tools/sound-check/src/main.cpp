@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <openrts/audio/sound_bank.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/sound.hpp>
@@ -33,11 +34,13 @@ void walk(const core::Vfs& vfs, const core::VirtualPath& directory,
 } // namespace
 
 int main(int argc, char** argv) {
+    core::Utf8CommandLine command_line(argc, argv);
+    core::utf8_console();
     if (argc < 2) {
         std::fprintf(stderr, "usage: openrts-sound-check <installation root>\n");
         return 2;
     }
-    const std::filesystem::path root = argv[1];
+    const std::filesystem::path root = core::utf8_path(argv[1]);
     core::Vfs vfs;
     core::mount_installation(vfs, root, core::load_installation_config(root));
 

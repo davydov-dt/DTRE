@@ -26,6 +26,7 @@
 #include <openrts/net/play.hpp>
 #include <openrts/simulation/signals.hpp>
 #include <openrts/simulation/track_network.hpp>
+#include <openrts/simulation/traffic.hpp>
 #include <openrts/simulation/train.hpp>
 
 #include "train_view.hpp"
@@ -715,6 +716,22 @@ void NetSession::apply(const net::ReceivedPackage& package, simulation::TrackNet
             if (it != remotes_.end()) position(it->second, update->pos, network, trains, now);
         }
         return;
+    case P(net::Package::train_speed): {
+        // A TRAFFIC train's speeds as a console set them (the server sends
+        // them on, as RTS's): its engines' throttle here goes by them.
+        net::WireReader r(body);
+        const auto train = r.u32();
+        (void)r.f32();
+        const auto top = r.f32();
+        const auto acceleration = r.f32();
+        (void)r.f32();
+        if (!r.ok()) return;
+        if (const auto it = remotes_.find(train); it != remotes_.end()) {
+            it->second.traffic_top = top;
+            it->second.traffic_acceleration = acceleration;
+        }
+        return;
+    }
     case P(net::Package::openrts_udp_offer):
         // The server's positions by UDP (experimental): hello with its token.
         if (const auto offer = net::decode_openrts_udp_offer(body); offer && connection_) {
@@ -1105,6 +1122,19 @@ void NetSession::apply(const net::ReceivedPackage& package, simulation::TrackNet
         return;
     case P(net::Package::openrts_console_free_routes):
         if (auto free = net::decode_console_free_routes(body)) console_free_routes_ = std::move(*free);
+        return;
+    case P(net::Package::openrts_console_approach):
+        // The approach bell: a line in the log, the bell (take_approaches).
+        if (auto a = net::decode_console_approach(body); a && console_) {
+            const auto signal = net::to_utf8(a->signal);
+            const auto station = net::to_utf8(a->station);
+            const auto where = station.empty() ? signal : station + ", " + signal;
+            console_log_.push_back(a->section == 1 ? trf("Train No. %u took the block section before home signal %s",
+                                                         static_cast<unsigned>(a->number), where.c_str())
+                                                   : trf("Train No. %u took the block section before the signal in front of home signal %s",
+                                                         static_cast<unsigned>(a->number), where.c_str()));
+            approaches_.push_back(std::move(*a));
+        }
         return;
     case P(net::Package::openrts_console_segment_waits):
         if (auto waits = net::decode_console_segment_waits(body)) {
@@ -3038,6 +3068,27 @@ void NetSession::move_trains(simulation::TrackNetwork& network, TrainView& train
         const float speed = remote.motion.speed_at(now);
         const double found = train->speed();
         if (std::abs(train->speed() - speed) > 1e-3) train->add_velocity(speed - static_cast<float>(train->speed()));
+        // A TRAFFIC train the server drives: nobody sends its sound, so its
+        // engines go by the seeming throttle worked out here from its
+        // acceleration, as RTS's clients do for its AI trains (0x424488,
+        // from 0x4604's). Until 2026-12-10 only its wheels were heard
+        // (testers).
+        {
+            const bool traffic = remote.record.kind == 2;
+            float throttle = 0.1f;
+            bool pulling = false;
+            if (traffic && remote.record.pos) {
+                auto settings = simulation::default_traffic_settings(*train, 0.0f);
+                if (remote.traffic_top > 0.0f) settings.max_speed = remote.traffic_top;
+                if (remote.traffic_acceleration > 0.0f) settings.acceleration = remote.traffic_acceleration;
+                // Along the way it runs (its speed's sign, towards its front).
+                const float a = remote.record.pos->acceleration;
+                const float along = std::abs(speed) < 0.01f ? std::abs(a) : (speed > 0.0f ? a : -a);
+                throttle = simulation::traffic_throttle(along, std::abs(speed), settings);
+                pulling = along > 0.0f;
+            }
+            trains.set_remote_traffic(remote.train, traffic, throttle, pulling);
+        }
         // OPENRTS_NET_TRACE=1 (automated runs): each frame, how the train
         // moved since the last and how far behind it is drawn.
         if (static const bool trace = std::getenv("OPENRTS_NET_TRACE") != nullptr; trace) {

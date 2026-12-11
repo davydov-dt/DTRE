@@ -47,6 +47,30 @@ constexpr float pipe_resistance = 0.006f;  // atm·s/m³ per metre of pipe (0.02
 // head over seconds. With R alone (0.025) the pipe passed any flow, and an
 // open end emptied the whole train with the locomotive's pipe.
 constexpr float pipe_turbulence = 4.0f;    // atm²·s²/m⁶ per metre of pipe
+// The joints between the cars (testers' note 2026-12-10 on the steady drop
+// in II): the hoses, the end cocks, the tees to the distributors and their
+// dust catchers, as a resistance R / (1 + |q| / q0) of each joint: R at
+// the small flows of the leaks, it gives way at a charge's or a brake's
+// (R·q0 at most, about 0.004 atm a joint at condition 6). It grows with
+// the cars' wear as the square of their pipes' leak (the same draw: worn
+// hoses' inner layers part and narrow them, dust catchers fill), by
+// 1 + joint_wear·leak²: about 1.6 at condition 6, 3.3 at 1. Fitted to the
+// testers' practice for 300 axles in II (75 tank cars behind a ВЛ10,
+// openrts-train-check --charge, four draws): head to tail 0.10-0.15 at
+// condition 6 (0.116-0.135), 0.31-0.35 at 1 (0.310-0.354), 0.04 at 10;
+// 0.013, 0.025 and 0.003 with the pipe's friction alone; 100 cars 0.18-0.22
+// at 6, 0.47-0.56 at 1. The tail charges the slower and its reservoirs to
+// its pipe (the testers: a slower tail is fine): at condition 6 from empty
+// the tail's pipe at 4.5 in about 510 s (429 before); the last car's
+// cylinder at 90 % of a full service in about 46 s (27; Крылов, table 9:
+// 48 s with 100 cars), at 3.56-3.60 (3.78; at condition 1 3.11-3.26). In
+// III the head's pipe also falls as the drop evens out, at first faster
+// than a 483's stability: a long train brakes by itself in III at 1-3
+// (the testers chose 0.31-0.35 at 1 over III working there; 0.35-0.40
+// first).
+constexpr float joint_resistance = 1.0f;   // s/m³ (atm per m³·atm/s)
+constexpr float joint_wear = 12.0f;        // per (atm/min)² of the pipe's leak (BrakeWear::pipe_leak)
+constexpr float joint_flow = 0.0025f;      // m³·atm/s
 constexpr float max_substep = 1.0f / 600.0f; // s
 // The emergency front, m/s, by the distributor of the car it reaches: a
 // train of 483s 290, of 292s 190 (Крылов, table 9 and §31; the length over
@@ -384,6 +408,12 @@ void RealisticAir::step(std::vector<CarState>& cars, const AirInputs& inputs, co
     if (link_flow_.size() + 1 != n) link_flow_.assign(n > 0 ? n - 1 : 0, 0.0f);
     std::vector<float> flow(n);
     std::vector<float> fed(n, 0.0f); // atm the valves fed into each car's pipe this step
+    // Each joint's resistance at small flows, by the two cars' wear.
+    std::vector<float> joint(n > 0 ? n - 1 : 0);
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        const float a = cars[i].wear.pipe_leak, b = cars[i + 1].wear.pipe_leak;
+        joint[i] = joint_resistance * (1.0f + joint_wear * 0.5f * (a * a + b * b));
+    }
     for (int s = 0; s < steps; ++s) {
         std::fill(flow.begin(), flow.end(), 0.0f);
         // The pipe between joined neighbours: the flow follows the pressure
@@ -397,7 +427,8 @@ void RealisticAir::step(std::vector<CarState>& cars, const AirInputs& inputs, co
             const float length = 0.5f * (car_length(cars[i]) + car_length(cars[i + 1]));
             const float inertia = length / (sound_speed * sound_speed * pipe_area);
             const float absolute = 0.5f * (cars[i].pipe + cars[i + 1].pipe) + 1.0f;
-            const float resistance = pipe_resistance * length + pipe_turbulence * length * std::abs(q) / absolute;
+            const float resistance = pipe_resistance * length + pipe_turbulence * length * std::abs(q) / absolute +
+                                     joint[i] / (1.0f + std::abs(q) / joint_flow);
             q = (q + h * (cars[i].pipe - cars[i + 1].pipe) / inertia) / (1.0f + h * resistance / inertia);
             flow[i] -= q * h;
             flow[i + 1] += q * h;
