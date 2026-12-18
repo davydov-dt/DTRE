@@ -322,7 +322,7 @@ on by default).
 ## openRTS's rain and snow (2026-11-22)
 
 RTS draws a few thousand flat sprites of its environment's texture. openRTS
-(the World tab: "Rain and snow: openRTS's", on by default; off: RTS's
+(the World tab: "Rain and snow: DTRE's", on by default; off: RTS's
 sprites) draws its own (`renderer::WeatherParticleRenderer`):
 
 - **Made on the GPU.** 60 000 rain drops or 40 000 flakes at RTS's density

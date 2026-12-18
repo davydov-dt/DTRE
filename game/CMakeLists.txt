@@ -5,6 +5,7 @@ if(TARGET openrts_viewer_core)
         src/main.cpp
         src/launcher.cpp
         src/account.cpp
+        src/mp_schedule.cpp
         src/shell.cpp
         src/consist_editor.cpp
         src/scenario_editor.cpp

@@ -2518,7 +2518,7 @@ public:
         if (ImGui::Checkbox(tr("Raindrops on the cab's glass"), &effects_.rain_glass))
             remember("world_rain_glass", effects_.rain_glass ? "1" : "0");
         ImGui::SameLine();
-        if (ImGui::Checkbox(tr("Rain and snow: openRTS's"), &renderer::own_precipitation()))
+        if (ImGui::Checkbox(tr("Rain and snow: DTRE's"), &renderer::own_precipitation()))
             remember("world_own_precipitation", renderer::own_precipitation() ? "1" : "0");
         ImGui::SameLine();
         if (ImGui::Checkbox(tr("Fog in rain and snow"), &effects_.fog)) remember("world_precipitation_fog", effects_.fog ? "1" : "0");

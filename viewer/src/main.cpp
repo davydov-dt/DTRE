@@ -1,4 +1,4 @@
-﻿#include <algorithm>
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +17,7 @@
 #include <openrts/renderer/renderer.hpp>
 
 #include "log_console.hpp"
+#include "net_join.hpp"
 #include "exit_codes.hpp"
 #include "frame_limiter.hpp"
 #include "ui_text.hpp"
@@ -144,163 +145,9 @@ struct ContentTarget {
 // `--window-mode windowed|borderless|fullscreen`, `--shader-dir <folder>`
 // (the renderer's WGSL read from there, docs/shaders.md),
 // `--season spring|summer|autumn|winter` and `--weather clear|snow|rain|storm`.
-// A step of joining a server for the start menu (game/src/launcher.cpp reads
-// openrts.log): one line "status: <word> [detail]".
-void report_status(const std::string_view what) { std::cout << "status: " << what << std::endl; }
-
-// Logs in to an RTS server as a player (docs/net.md, "Observer"). The reply
-// names the route, its season and weather. Nothing on failure, said on the
-// console and in a status line.
-std::optional<openrts::net::LoginReply> login_server(openrts::net::RtsConnection& connection, const std::string& address,
-                                                     const std::string& nick, const bool console) {
-    namespace net = openrts::net;
-    report_status("connecting " + address);
-    const auto login = connection.connect(address, net::from_utf8(nick), 10000, console);
-    if (!login.ok()) {
-        std::cerr << trf("Server %s: %s", address.c_str(), login.error.c_str());
-        std::string why = "unreachable";
-        switch (login.refused) {
-        case 0: break;
-        case 0x4701: std::cerr << tr(" (the nickname is in use)"); why = "refused nick"; break;
-        case 0x4702:
-            std::cerr << (console ? tr(" (a dispatcher from another computer: the server has no dispatcher password, or not this nick)")
-                                  : tr(" (the server takes no new players)"));
-            why = console ? "refused console" : "refused full";
-            break;
-        case 0x4707: std::cerr << tr(" (a wrong dispatcher password)"); why = "refused password"; break;
-        case 0x4705: std::cerr << tr(" (not protocol 101)"); why = "refused version"; break;
-        default: {
-            std::cerr << trf(" (code 0x%x)", static_cast<unsigned>(login.refused));
-            char code[16];
-            std::snprintf(code, sizeof code, "0x%04X", static_cast<unsigned>(login.refused));
-            why = std::string("refused ") + code;
-            break;
-        }
-        }
-        // The line ends before the status line (one file for both).
-        std::cerr << std::endl;
-        report_status(why);
-        return std::nullopt;
-    }
-    const auto& reply = *login.reply;
-    std::cout << trf("net: logged in to %s as %s; route %s; season %d, weather %d; %s", address.c_str(), nick.c_str(),
-                     net::to_utf8(reply.route).c_str(), int(reply.season), int(reply.weather), net::to_utf8(reply.description).c_str())
-              << std::endl;
-    return reply;
-}
-
-// After the login: the wait for a train the dispatcher assigns (the server
-// sends the world only then: 0x44ECAC), then the startup snapshot. Packages
-// after its end go to `early`. Nothing on failure, said on the console and
-// in a status line.
-std::optional<openrts::net::Bytes> wait_for_world(openrts::net::RtsConnection& connection, const std::string& address,
-                                                  const std::string& nick, const std::string& route,
-                                                  std::vector<openrts::net::ReceivedPackage>& early, const bool console) {
-    namespace net = openrts::net;
-    bool asked = false;
-    // As RTS: an openRTS player waits for the dispatcher's train unless the
-    // command line asked otherwise (--mp-no-train); our menu does not pass it.
-    const bool without_train = false;
-    if (console) {
-        // The dispatcher's console needs no train: the world at once.
-        std::cout << tr("net: the dispatcher's console; asking for the world") << std::endl;
-        report_status("loading");
-        connection.send(net::id(net::Package::snapshot), {});
-        asked = true;
-    } else {
-        std::cout << trf("net: waiting for a train: assign one to %s on the dispatcher console", nick.c_str()) << std::endl;
-        report_status("waiting " + route);
-        // An openRTS server answers it and lets an openRTS player in without
-        // a train (docs/net.md, "Players and helpers"); rts_server.exe leaves it.
-        connection.send(net::id(net::Package::openrts_hello), net::encode_openrts_hello(net::openrts_player_features));
-    }
-
-    bool collecting = false;
-    bool done = false;
-    net::WireWriter world;
-    const auto started = std::chrono::steady_clock::now();
-    while (!done) {
-        for (auto& package : connection.receive()) {
-            if (done) {
-                early.push_back(std::move(package));
-                continue;
-            }
-            if (package.id == net::id(net::Package::server_down)) {
-                std::cerr << trf("Server %s closed the connection", address.c_str()) << std::endl;
-                report_status("closed");
-                return std::nullopt;
-            }
-            // The chat's lines while waiting (its history, the dispatcher's
-            // word) go on to the game's chat; the voice waits for the world.
-            if (package.id == net::id(net::Package::openrts_chat)) {
-                if (early.size() < 200) early.push_back(std::move(package));
-                continue;
-            }
-            if (package.id == net::id(net::Package::openrts_voice)) continue;
-            // An openRTS server lets an openRTS player in without a train;
-            // only when asked (--mp-no-train): as RTS, the player waits for
-            // the dispatcher's train (testers 2026-11-21).
-            if (!asked && without_train && package.id == net::id(net::Package::openrts_hello)) {
-                std::cout << tr("net: an openRTS server: into the world without a train (the dispatcher may give one, a player may take you as his helper)")
-                          << std::endl;
-                report_status("loading");
-                connection.send(net::id(net::Package::snapshot), {});
-                asked = true;
-                continue;
-            }
-            if (!asked) {
-                const auto assign = package.id == net::id(net::Package::train_assign)
-                                        ? net::decode_train_assign(package.body)
-                                        : std::nullopt;
-                if (assign && assign->assign.mine) {
-                    std::cout << trf("net: train %u assigned; asking for the world", assign->train) << std::endl;
-                    report_status("loading");
-                    connection.send(net::id(net::Package::snapshot), {});
-                    asked = true;
-                }
-                // A train the server runs given to us (docs/car-architecture.md
-                // step 5 part 6): at its controls as the server's helper; the
-                // note goes on to the session with the world.
-                // An owner of a train (docs/train-owners.md): its world too,
-                // at its controls or waiting for its openRTS.
-                if (package.id == net::id(net::Package::helper)) {
-                    if (const auto note = net::decode_helper_note(package.body);
-                        note && note->kind == net::HelperKind::helping &&
-                        (note->value == static_cast<std::uint8_t>(net::HelperState::helping) ||
-                         note->value == static_cast<std::uint8_t>(net::HelperState::owner) ||
-                         note->value == static_cast<std::uint8_t>(net::HelperState::owner_away))) {
-                        std::cout << (note->value == static_cast<std::uint8_t>(net::HelperState::helping)
-                                          ? trf("net: train %u given to us, run by the server; asking for the world", note->train)
-                                          : trf("net: train %u is ours with others; asking for the world", note->train))
-                                  << std::endl;
-                        report_status("loading");
-                        connection.send(net::id(net::Package::snapshot), {});
-                        asked = true;
-                        early.push_back(std::move(package));
-                    }
-                }
-                continue;
-            }
-            if (package.id == net::id(net::Package::snapshot_again)) {
-                std::cerr << trf("Server %s will not send the world (0x4703)", address.c_str()) << std::endl;
-                report_status("no-world");
-                return std::nullopt;
-            }
-            if (package.id == net::id(net::Package::login) && package.body.empty()) collecting = true;
-            if (!collecting) continue;
-            world.frame(package.id, package.body);
-            if (package.id == net::id(net::Package::snapshot)) done = true;
-        }
-        if (done) break;
-        if (std::chrono::steady_clock::now() - started > std::chrono::minutes(30)) {
-            std::cerr << trf("Server %s: no train assigned in 30 minutes", address.c_str()) << std::endl;
-            report_status("timeout");
-            return std::nullopt;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    return world.take();
-}
+using openrts::viewer::login_server;
+using openrts::viewer::report_status;
+using openrts::viewer::wait_for_world;
 
 int run_window(std::string_view mode, std::string_view path, const std::vector<std::string_view>& flags) {
     openrts::viewer::apply_settings_defaults();

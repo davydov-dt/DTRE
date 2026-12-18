@@ -1,4 +1,5 @@
 ﻿#include "launcher.hpp"
+#include "mp_schedule.hpp"
 #include "update.hpp"
 
 #include <algorithm>
@@ -591,7 +592,7 @@ void page_heading(ImDrawList* draw, const Rect content, const char* name, const 
 struct Launcher::State {
     // The new shell's pages: the mockup's home, the solo setup (the old Single
     // player tab), settings, the account place, and a "soon" card's page.
-    enum class Page { home, solo, settings, account, soon, editor };
+    enum class Page { home, solo, settings, account, soon, multiplayer, editor };
     Page page = Page::home;
     bool embedded_settings = false;
     bool embedded_back = false;
@@ -607,6 +608,12 @@ struct Launcher::State {
     std::array<char, 128> account_password{};
     std::string account_token;
     std::string account_name;
+    // The multiplayer page's event: one request at a time, refreshed while
+    // the page is open (and on its Refresh button).
+    std::future<mp::Result> mp_future;
+    mp::Result mp_result;
+    std::chrono::steady_clock::time_point mp_fetched{};
+    bool mp_fetched_once = false;
     std::string account_email_text;
     std::string account_role;
     std::string account_position;
@@ -700,6 +707,7 @@ struct Launcher::State {
     std::string net_reason;             // the failed status's word
     std::string net_detail;             // the route while waiting; the failure's detail
     std::string net_address, net_nick;  // what the game was started with
+    std::string net_error;              // why the last join failed, on the multiplayer page
     std::uint64_t log_read = 0;         // bytes of openrts.log read
     std::string log_line;               // its unfinished last line
     std::chrono::steady_clock::time_point next_log_check{};
@@ -834,7 +842,7 @@ struct Launcher::State {
                 if (*value == tab_keys[i]) tab = static_cast<Tab>(i);
             if (*value == "controls") tab = Tab::info;
         }
-        set_text(address, remembered("mp_address").value_or("127.0.0.1"));
+        set_text(address, remembered("mp_address").value_or("mp.dark-team.ru"));
         set_text(nick, remembered("mp_nick").value_or(""));
         servers = split_list(remembered("mp_servers").value_or(""));
         if (const auto value = remembered("mp_spawn")) {
@@ -1142,6 +1150,37 @@ struct Launcher::State {
         session_note.clear();
     }
 
+    [[nodiscard]] SessionRequest make_network_session() const {
+        SessionRequest request;
+        request.root = root;
+        request.network = true;
+        request.address = address_text();
+        request.nick = nick_text();
+        request.console = net_role == net_role_dispatcher;
+        request.start_view = !request.console && net_spawn == net_spawn_cab ? 1 : 0;
+        request.sound = sound;
+        request.volume = volume;
+        request.title = request.address;
+        return request;
+    }
+
+    // Joining a server stays in this process, as the single player does: the
+    // shell connects and builds the route snapshot on its worker.
+    void begin_network_session() {
+        if (pending_session || running() || !network_ready() || account_token.empty()) return;
+        pending_session = make_network_session();
+        network_game = true;
+        cancelled = false;
+        net_address = pending_session->address;
+        net_nick = pending_session->nick;
+        net_step = NetStep::connecting;
+        net_reason.clear();
+        net_detail.clear();
+        net_error.clear();
+        save_settings();
+        status = net_message();
+    }
+
     [[nodiscard]] std::string address_text() const { return trimmed(address.data()); }
     [[nodiscard]] std::string nick_text() const { return trimmed(nick.data()); }
     [[nodiscard]] bool nick_fits() const {
@@ -1332,6 +1371,11 @@ struct Launcher::State {
 
     void launch(const Tab which, const bool editor = false) {
         if (running() || (editor ? route < 0 : !ready_for(which))) return;
+        if (which == Tab::network && !editor && account_token.empty()) {
+            status = tr("Войдите в аккаунт dark-team.ru: мультиплеер без него недоступен.");
+            page = Page::account;
+            return;
+        }
         const auto command = command_line(which, editor);
         if (command.empty()) {
             status = tr("openrts_viewer.exe is not found next to the menu.");
@@ -1536,6 +1580,7 @@ struct Launcher::State {
     void draw_home();
     void draw_solo();
     void draw_settings_page();
+    void draw_multiplayer();
     void draw_account();
     void draw_ban();
     void draw_soon();
@@ -1682,8 +1727,10 @@ void Launcher::State::draw_home() {
         open_editor();
     }
     const auto row2_top = content.min.y + row1 + gap;
-    (void)draw_card(draw, "card3", {{content.min.x, row2_top}, {content.min.x + third, content.max.y}}, "03", "Мультиплеер",
-                    "Общий маршрут. Настоящее РП", load("station.png"), pixels_of("station.png"), false, true, false, card_hover[2], scale);
+    if (draw_card(draw, "card3", {{content.min.x, row2_top}, {content.min.x + third, content.max.y}}, "03", "Мультиплеер",
+                  "Общий маршрут. Настоящее РП", load("station.png"), pixels_of("station.png"), false, false, true, card_hover[2], scale)) {
+        page = Page::multiplayer;
+    }
     (void)draw_card(draw, "card4", {{content.min.x + third + gap, row2_top}, {content.min.x + third + gap + fourth, content.max.y}}, "04",
                     "Депо", "Обучение управлению", load("emu.png"), pixels_of("emu.png"), false, true, false, card_hover[3], scale);
 
@@ -1993,6 +2040,387 @@ void Launcher::State::draw_soon() {
     const auto sub = std::string("Следите за новостями в Discord и Telegram.");
     const auto sub_size = label_size(ui::small_font(), 13.0f * scale, sub);
     label(draw, ui::small_font(), 13.0f * scale, {box.centre().x - sub_size.x * 0.5f, box.min.y + 142.0f * scale}, dim, sub);
+}
+
+// The multiplayer page: the site's next event on the left, the one server
+// every game joins on the right (mp.dark-team.ru, its port 800).
+void Launcher::State::draw_multiplayer() {
+    auto* draw = ImGui::GetWindowDrawList();
+    const auto display = ImGui::GetIO().DisplaySize;
+    const auto scale = menu_scale();
+    const auto margin = 72.0f * scale;
+    const auto background = fs::path(image_dir) / "station.png";
+    auto* cache = images.get();
+    picture(draw, cache ? cache->load(background) : nullptr, cache ? cache->size(background) : std::pair{0, 0}, {{0, 0}, display},
+            0.0f);
+    draw->AddRectFilled({0, 0}, display, rgb(10, 12, 16, 242));
+
+    const auto [clock, date] = header_clock();
+    const Rect header{{margin, 26.0f * scale}, {display.x - margin, 94.0f * scale}};
+    bool back = false, account_clicked = false;
+    page_heading(draw, header, "Мультиплеер", "Расписание событий и общий сервер mp.dark-team.ru", scale, clock, date, account_name,
+                 account_hover, back, account_clicked);
+    if (back) page = Page::home;
+    if (account_clicked) page = Page::account;
+
+    // One request at a time; the answer is refreshed every minute and from
+    // the page's own button.
+    const auto now = std::chrono::steady_clock::now();
+    if (mp_future.valid() && mp_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        mp_result = mp_future.get();
+        mp_fetched = now;
+        mp_fetched_once = true;
+    }
+    const bool busy = mp_future.valid();
+    if (!busy && (!mp_fetched_once || now - mp_fetched > std::chrono::seconds(60))) {
+        const std::string token = account_token;
+        mp_future = std::async(std::launch::async, [token] { return mp::fetch_current(token); });
+    }
+
+    const auto top = 128.0f * scale;
+    const auto bottom = display.y - 64.0f * scale;
+    const auto gap = 22.0f * scale;
+    const auto pad = 26.0f * scale;
+    const auto right_width = 400.0f * scale;
+    const auto content_width = display.x - margin * 2.0f;
+    const auto left_width = content_width - gap - right_width;
+    const auto available = bottom - top;
+    const auto h1 = (std::min)(470.0f * scale, available * 0.42f);
+    const auto h2 = 230.0f * scale;
+    const auto h3 = 96.0f * scale;
+    const auto total = h1 + h2 + h3 + 2.0f * gap;
+    const auto row1 = top + (std::max)(0.0f, (available - total) * 0.5f);
+    const auto row2 = row1 + h1 + gap;
+    const auto row3 = row2 + h2 + gap;
+
+    const Rect event_box{{margin, row1}, {margin + left_width, row1 + h1}};
+    const Rect outfits_box{{margin, row2}, {margin + left_width, row2 + h2}};
+    const Rect server_box{{margin + left_width + gap, row1}, {display.x - margin, row1 + h1}};
+    const Rect how_box{{margin + left_width + gap, row2}, {display.x - margin, row2 + h2}};
+    const Rect cta_box{{margin, row3}, {display.x - margin, row3 + h3}};
+
+    // The menu's card look: a dark plate with a hairline and rounded corners.
+    const auto card = [&](const Rect& box) {
+        draw->AddRectFilled(box.min, box.max, card_fill, 22.0f * scale);
+        draw->AddRect(box.min, box.max, card_line, 22.0f * scale, 0, 1.0f);
+    };
+    card(event_box);
+    card(outfits_box);
+    card(server_box);
+    card(how_box);
+    card(cta_box);
+
+    const auto caption = [&](const Rect& box, const char* text, const float y) {
+        if (auto* small = ui::small_font()) ImGui::PushFont(small);
+        ImGui::SetCursorScreenPos({box.min.x + pad, y});
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0.55f, 0.57f, 0.62f, 1.0f});
+        ImGui::TextUnformatted(text);
+        ImGui::PopStyleColor();
+        if (ui::small_font()) ImGui::PopFont();
+    };
+
+    // A filled button, or a quiet hairline one, in the menu's own colours.
+    const auto plate = [&](const char* id, const Rect& box, const char* text, const bool enabled, const bool quiet) {
+        ImGui::SetCursorScreenPos(box.min);
+        ImGui::BeginDisabled(!enabled);
+        const bool pressed = ImGui::InvisibleButton(id, {box.width(), box.height()});
+        const bool hot = enabled && ImGui::IsItemHovered();
+        ImGui::EndDisabled();
+        draw->AddRectFilled(box.min, box.max,
+                            quiet ? (hot ? rgb(255, 255, 255, 26) : rgb(255, 255, 255, 12))
+                                  : (enabled ? (hot ? rgb(255, 255, 255) : rgb(247, 248, 250)) : rgb(38, 41, 48)),
+                            12.0f * scale);
+        if (quiet) draw->AddRect(box.min, box.max, hot ? card_line_hover : card_line, 12.0f * scale, 0, 1.0f);
+        const auto colour = quiet ? (hot ? white : grey) : (enabled ? rgb(19, 21, 25) : dim);
+        const auto size = label_size(ui::button_font(), 15.0f * scale, text);
+        label(draw, ui::button_font(), 15.0f * scale, {box.centre().x - size.x * 0.5f, box.centre().y - size.y * 0.5f}, colour,
+              text);
+        return pressed && enabled;
+    };
+
+    const auto quiet_width = [&](const char* text) { return label_size(ui::button_font(), 15.0f * scale, text).x + 30.0f * scale; };
+
+    // The event: what and when, in the size the menu gives its headings.
+    caption(event_box, "БЛИЖАЙШИЙ МУЛЬТИПЛЕЕР", event_box.min.y + 18.0f * scale);
+    float y = event_box.min.y + 46.0f * scale;
+    const auto x = event_box.min.x + pad;
+    ImGui::PushTextWrapPos(event_box.max.x - pad);
+    if (!mp_fetched_once && busy) {
+        ImGui::SetCursorScreenPos({x, y});
+        hint("Запрашиваю расписание с dark-team.ru...");
+    } else if (!mp_result.ok && !mp_result.no_event) {
+        ImGui::SetCursorScreenPos({x, y});
+        warning(("Сайт не ответил: " + mp_result.error + ".").c_str());
+        const Rect again{{x, y + 34.0f * scale}, {x + quiet_width("Повторить"), y + 72.0f * scale}};
+        if (plate("##mp_again", again, "Повторить", true, true)) {
+            mp_fetched_once = false;
+            mp_fetched = {};
+        }
+    } else if (mp_result.no_event) {
+        ImGui::SetCursorScreenPos({x, y});
+        hint("Сейчас событие не назначено. Загляните позже: расписание появится здесь.");
+    } else {
+        const auto& event = mp_result.event;
+        const auto shrink = [](std::string text) {
+            if (const auto at = text.find('T'); at != std::string::npos) text[at] = ' ';
+            if (text.size() > 3 && text.compare(text.size() - 3, 3, ":00") == 0) text.resize(text.size() - 3);
+            return text;
+        };
+        if (auto* heading = ui::heading_font()) ImGui::PushFont(heading);
+        ImGui::SetCursorScreenPos({x, y});
+        ImGui::TextWrapped("%s", shrink(event.date).c_str());
+        y = ImGui::GetItemRectMax().y + 4.0f * scale;
+        ImGui::SetCursorScreenPos({x, y});
+        ImGui::TextWrapped("%s", event.route.empty() ? "-" : event.route.c_str());
+        y = ImGui::GetItemRectMax().y + 14.0f * scale;
+        if (ui::heading_font()) ImGui::PopFont();
+
+        const float label_width = std::clamp(left_width * 0.26f, 130.0f, 210.0f);
+        ImGui::SetCursorScreenPos({x, y});
+        if (begin_form("##mp_form", label_width)) {
+            if (!event.type.empty()) {
+                form_row("Тип");
+                ImGui::TextUnformatted(event.type.c_str());
+            }
+            if (!event.power.empty()) {
+                form_row("Тяга");
+                ImGui::TextUnformatted(event.power.c_str());
+            }
+            if (!event.outfits_open.empty() || !event.outfits_close.empty()) {
+                form_row("Наряды");
+                ImGui::TextUnformatted((shrink(event.outfits_open) + " - " + shrink(event.outfits_close)).c_str());
+            }
+            ImGui::EndTable();
+        }
+        y = ImGui::GetItemRectMax().y + 8.0f * scale;
+
+        std::string extras;
+        const auto add_extra = [&extras](const bool on, const char* name) {
+            if (!on) return;
+            if (!extras.empty()) extras += ", ";
+            extras += name;
+        };
+        add_extra(event.extra_freight, "грузовые");
+        add_extra(event.extra_maneuver, "маневровые");
+        add_extra(event.extra_postal, "почтовые");
+        add_extra(event.extra_maintenance, "техническое обслуживание");
+        if (!extras.empty()) {
+            ImGui::SetCursorScreenPos({x, y});
+            hint(("Дополнительно: " + extras + ".").c_str());
+            y = ImGui::GetItemRectMax().y + 2.0f * scale;
+        }
+        if (event.allow_multi_outfit) {
+            ImGui::SetCursorScreenPos({x, y});
+            hint("Можно взять несколько нарядов.");
+        }
+
+        float link_x = x;
+        const auto link = [&](const char* name, const std::string& url) {
+            if (url.empty()) return;
+            const Rect box{{link_x, event_box.max.y - 46.0f * scale}, {link_x + quiet_width(name), event_box.max.y - 14.0f * scale}};
+            if (plate(name, box, name, true, true)) open_link(url.c_str());
+            link_x = box.max.x + 10.0f * scale;
+        };
+        link("Расписание", event.schedule_link);
+        link("Профиль", event.profile_link);
+        link("САВПЭ", event.savpe_link);
+        link("ПС", event.ps_link);
+    }
+    ImGui::PopTextWrapPos();
+
+    // The outfits: the range the site opened, as the numbers a driver picks.
+    caption(outfits_box, "НАРЯДЫ", outfits_box.min.y + 18.0f * scale);
+    y = outfits_box.min.y + 48.0f * scale;
+    ImGui::PushTextWrapPos(outfits_box.max.x - pad);
+    if (mp_result.ok && !mp_result.no_event && mp_fetched_once) {
+        const auto& event = mp_result.event;
+        const auto shrink = [](std::string text) {
+            if (const auto at = text.find('T'); at != std::string::npos) text[at] = ' ';
+            if (text.size() > 3 && text.compare(text.size() - 3, 3, ":00") == 0) text.resize(text.size() - 3);
+            return text;
+        };
+        const auto to_int = [&shrink](const std::string& text) {
+            try {
+                return std::stoi(shrink(text));
+            } catch (...) {
+                return -1;
+            }
+        };
+        const int first = to_int(event.outfits_open);
+        const int last = to_int(event.outfits_close);
+        if (first > 0 && last >= first && last - first < 48) {
+            if (auto* heading = ui::heading_font()) ImGui::PushFont(heading);
+            ImGui::SetCursorScreenPos({x, y});
+            ImGui::TextUnformatted(("Наряды " + std::to_string(first) + " - " + std::to_string(last)).c_str());
+            y = ImGui::GetItemRectMax().y + 12.0f * scale;
+            if (ui::heading_font()) ImGui::PopFont();
+            const auto taken = [&event](const int number) {
+                const auto text = std::to_string(number);
+                return std::find(event.taken_outfits.begin(), event.taken_outfits.end(), text) != event.taken_outfits.end();
+            };
+            const float chip = 46.0f * scale;
+            const float chip_gap = 8.0f * scale;
+            float chip_x = x;
+            for (int number = first; number <= last; ++number) {
+                if (chip_x + chip > outfits_box.max.x - pad) {
+                    chip_x = x;
+                    y += chip + chip_gap;
+                }
+                const Rect box{{chip_x, y}, {chip_x + chip, y + chip}};
+                const bool used = taken(number);
+                draw->AddRectFilled(box.min, box.max, used ? rgb(64, 46, 46) : rgb(255, 255, 255, 10), 10.0f * scale);
+                draw->AddRect(box.min, box.max, used ? rgb(150, 92, 92) : card_line, 10.0f * scale, 0, 1.0f);
+                const auto text = std::to_string(number);
+                const auto size = label_size(ui::button_font(), 14.0f * scale, text);
+                label(draw, ui::button_font(), 14.0f * scale,
+                      {box.centre().x - size.x * 0.5f, box.centre().y - size.y * 0.5f}, used ? rgb(200, 150, 150) : grey, text);
+                chip_x += chip + chip_gap;
+            }
+            y += chip + 14.0f * scale;
+            ImGui::SetCursorScreenPos({x, y});
+            if (event.taken_outfits.empty()) {
+                hint("Все наряды свободны: заявку подают на сайте dark-team.ru.");
+            } else {
+                hint(("Занято: " + std::to_string(event.taken_outfits.size()) + ". Заявку подают на сайте dark-team.ru.").c_str());
+            }
+        } else if (!event.taken_outfits.empty()) {
+            ImGui::SetCursorScreenPos({x, y});
+            ImGui::TextUnformatted(("Занято: " + std::to_string(event.taken_outfits.size())).c_str());
+            y = ImGui::GetItemRectMax().y + 6.0f * scale;
+            std::size_t shown = 0;
+            for (const auto& outfit : event.taken_outfits) {
+                if (shown++ == 5 || y + 22.0f * scale > outfits_box.max.y - 24.0f * scale) {
+                    ImGui::SetCursorScreenPos({x, y});
+                    ImGui::TextDisabled("...");
+                    break;
+                }
+                ImGui::SetCursorScreenPos({x, y});
+                ImGui::BulletText("%s", outfit.c_str());
+                y = ImGui::GetItemRectMax().y + 2.0f * scale;
+            }
+        } else {
+            ImGui::SetCursorScreenPos({x, y});
+            hint("Наряды свободны: заявку подают на сайте dark-team.ru.");
+        }
+    } else {
+        ImGui::SetCursorScreenPos({x, y});
+        hint("Наряды появятся вместе с расписанием.");
+    }
+    ImGui::PopTextWrapPos();
+
+    // The server: the one address, the nick and the way in.
+    caption(server_box, "СЕРВЕР", server_box.min.y + 18.0f * scale);
+    y = server_box.min.y + 48.0f * scale;
+    const auto sx = server_box.min.x + pad;
+    const auto server_width = right_width - pad * 2.0f;
+    if (auto* heading = ui::heading_font()) ImGui::PushFont(heading);
+    ImGui::SetCursorScreenPos({sx, y});
+    ImGui::TextUnformatted("mp.dark-team.ru");
+    y = ImGui::GetItemRectMax().y + 6.0f * scale;
+    if (ui::heading_font()) ImGui::PopFont();
+    ImGui::SetCursorScreenPos({sx, y});
+    ImGui::PushTextWrapPos(sx + server_width);
+    hint("Порт 800 подставляется сам. Маршрут, время и погоду задаёт сервер.");
+    ImGui::PopTextWrapPos();
+    y = ImGui::GetItemRectMax().y + 18.0f * scale;
+
+    // The nick comes from the account: the site and RTS both know the player
+    // by it, so there is nothing to type here; RTS takes 15 characters.
+    if (!account_name.empty()) {
+        std::string name = account_name;
+        std::size_t chars = 0, at = 0;
+        while (at < name.size() && chars < 15) {
+            const unsigned char c = static_cast<unsigned char>(name[at]);
+            at += c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : 4;
+            ++chars;
+        }
+        name.resize((std::min)(at, name.size()));
+        set_text(nick, name);
+    }
+    caption(server_box, "НИКНЕЙМ", y);
+    y += 24.0f * scale;
+    const Rect nick_box{{sx, y}, {sx + server_width, y + 40.0f * scale}};
+    draw->AddRectFilled(nick_box.min, nick_box.max, rgb(255, 255, 255, 15), 10.0f * scale);
+    draw->AddRect(nick_box.min, nick_box.max, card_line, 10.0f * scale);
+    const auto shown_nick = nick_text().empty() ? std::string("—") : nick_text();
+    label(draw, ui::body_font(), 15.0f * scale, {nick_box.min.x + 12.0f * scale, nick_box.centre().y - 8.0f * scale},
+          shown_nick == "—" ? dim : white, shown_nick);
+    y = nick_box.max.y + 6.0f * scale;
+
+    y += 6.0f * scale;
+    const bool can_join = vfs != nullptr && nick_fits() && !running() && !pending_session && !account_token.empty();
+    const Rect join{{sx, y}, {sx + server_width, y + 48.0f * scale}};
+    if (plate("##mp_join", join, "Подключиться", can_join, false)) {
+        set_text(address, "mp.dark-team.ru");
+        begin_network_session();
+    }
+    y = join.max.y + 10.0f * scale;
+    if (!vfs) {
+        ImGui::SetCursorScreenPos({sx, y});
+        ImGui::PushTextWrapPos(sx + server_width);
+        warning("Сначала укажите папку сборки в настройках.");
+        ImGui::PopTextWrapPos();
+        y = ImGui::GetItemRectMax().y + 8.0f * scale;
+    } else if (running()) {
+        ImGui::SetCursorScreenPos({sx, y});
+        ImGui::PushTextWrapPos(sx + server_width);
+        hint("Игра уже запущена: подключение из второго окна недоступно.");
+        ImGui::PopTextWrapPos();
+        y = ImGui::GetItemRectMax().y + 8.0f * scale;
+    } else if (account_token.empty()) {
+        ImGui::SetCursorScreenPos({sx, y});
+        ImGui::PushTextWrapPos(sx + server_width);
+        warning("Для подключения войдите в аккаунт dark-team.ru.");
+        ImGui::PopTextWrapPos();
+        y = ImGui::GetItemRectMax().y + 8.0f * scale;
+        const Rect login{{sx, y}, {sx + quiet_width("Войти в аккаунт"), y + 34.0f * scale}};
+        if (plate("##mp_login", login, "Войти в аккаунт", true, true)) page = Page::account;
+        y = login.max.y + 8.0f * scale;
+    }
+
+    const float refresh_y = y;
+    const Rect refresh{{sx, refresh_y}, {sx + quiet_width("Обновить расписание"), refresh_y + 34.0f * scale}};
+    if (plate("##mp_refresh", refresh, "Обновить расписание", !busy, true)) {
+        mp_fetched_once = false;
+        mp_fetched = {};
+    }
+    if (mp_fetched_once) {
+        const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - mp_fetched).count();
+        if (auto* small = ui::small_font()) ImGui::PushFont(small);
+        ImGui::SetCursorScreenPos({sx, refresh.max.y + 6.0f * scale});
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0.44f, 0.46f, 0.50f, 1.0f});
+        ImGui::Text("Обновлено %lld с назад.", static_cast<long long>(age));
+        ImGui::PopStyleColor();
+        if (ui::small_font()) ImGui::PopFont();
+    }
+    if (!net_error.empty()) {
+        ImGui::SetCursorScreenPos({sx, refresh.max.y + 28.0f * scale});
+        ImGui::PushTextWrapPos(sx + server_width);
+        warning(net_error.c_str());
+        ImGui::PopTextWrapPos();
+    }
+
+    // How to get onto the server, in the menu's quiet list.
+    caption(how_box, "ПЕРЕД ПОЕЗДКОЙ", how_box.min.y + 18.0f * scale);
+    y = how_box.min.y + 48.0f * scale;
+    for (const char* line : {"Подайте заявку на dark-team.ru/multiplayer: наряд закрепят за вашим никнеймом.",
+                             "Никнейм ставится из аккаунта dark-team.ru (до 15 знаков).",
+                             "Вход в аккаунт обязателен: без него сервер не пустит.",
+                             "Маршрут, время и погоду выдаёт сервер при подключении."}) {
+        ImGui::SetCursorScreenPos({how_box.min.x + pad, y});
+        ImGui::PushTextWrapPos(how_box.max.x - pad);
+        ImGui::TextWrapped("• %s", line);
+        ImGui::PopTextWrapPos();
+        y = ImGui::GetItemRectMax().y + 6.0f * scale;
+    }
+    // The call to action under the cards: the application lives on the site.
+    if (h3 > 40.0f * scale) {
+        ImGui::SetCursorScreenPos({cta_box.min.x + pad, cta_box.centre().y - 10.0f * scale});
+        ImGui::TextUnformatted("Заявка подаётся на сайте dark-team.ru, подключение — с этой страницы.");
+        const Rect apply{{cta_box.max.x - pad - 250.0f * scale, cta_box.centre().y - 23.0f * scale},
+                         {cta_box.max.x - pad, cta_box.centre().y + 23.0f * scale}};
+        if (plate("##mp_apply", apply, "Подать заявку на сайте", true, false)) open_link("https://dark-team.ru/multiplayer");
+    }
 }
 
 // The tabs. Their items close at once; the chosen tab is drawn below them.
@@ -2990,6 +3418,87 @@ void Launcher::State::draw_graphics(const float height) {
 
         ImGui::SeparatorText(tr("World"));
         if (begin_group("##world", label_width)) {
+            // The effects the game's World tab has as well: the viewer reads
+            // them from these keys when a game starts.
+            {
+                bool precipitation = remembered("world_precipitation").value_or("1") != "0";
+                group_row(tr("Rain and snow (with the snow lying on the models)"), Load::negligible, Load::medium);
+                if (ImGui::Checkbox("##world_precipitation", &precipitation))
+                    remember("world_precipitation", precipitation ? "1" : "0");
+                row_note(tr("Off: no rain or snow at all, and nothing settles on the trains, the buildings and the ground."));
+            }
+            {
+                bool traffic = remembered("world_traffic").value_or("1") != "0";
+                group_row(tr("Cars on the roads"), Load::negligible, Load::negligible);
+                if (ImGui::Checkbox("##world_traffic", &traffic)) remember("world_traffic", traffic ? "1" : "0");
+            }
+            {
+                bool smoke = remembered("world_smoke").value_or("1") != "0";
+                group_row(tr("Diesel smoke"), Load::none, Load::negligible);
+                if (ImGui::Checkbox("##world_smoke", &smoke)) remember("world_smoke", smoke ? "1" : "0");
+            }
+            {
+                int dust = std::clamp(remembered_int("world_snow_dust", 2), 0, 2);
+                const char* levels[] = {tr("off##snow_dust"), tr("little##snow_dust"), tr("normal##snow_dust")};
+                group_row(tr("Snow thrown up from under the wheels"), Load::none, Load::negligible);
+                ImGui::SetNextItemWidth(200.0f);
+                if (ImGui::Combo("##world_snow_dust", &dust, levels, 3)) remember("world_snow_dust", std::to_string(dust));
+            }            {
+                bool rain_glass = remembered("world_rain_glass").value_or("1") != "0";
+                group_row(tr("Raindrops on the cab's glass"), Load::none, Load::negligible);
+                if (ImGui::Checkbox("##world_rain_glass", &rain_glass))
+                    remember("world_rain_glass", rain_glass ? "1" : "0");
+            }
+            {
+                bool own = remembered("world_own_precipitation").value_or("1") != "0";
+                group_row(tr("Rain and snow: DTRE's"), Load::none, Load::negligible);
+                if (ImGui::Checkbox("##world_own_precipitation", &own))
+                    remember("world_own_precipitation", own ? "1" : "0");
+                row_note(tr("Off: RTS's sprites; on: DTRE's own rain streaks and snowflakes, carried by the wind."));
+                ImGui::BeginDisabled(!own);
+                group_row(tr("Rain and snow reach"), Load::none, Load::none);
+                float reach = std::clamp(static_cast<float>(std::atof(remembered("world_precipitation_reach").value_or("30").c_str())), 18.0f, 60.0f);
+                if (viewer::slider_with_input("##world_precipitation_reach", &reach, 18.0f, 60.0f, tr("%.0f m"), "%.0f"))
+                    remember("world_precipitation_reach", std::to_string(reach));
+                ImGui::EndDisabled();
+            }
+            {
+                int strength = std::clamp(remembered_int("world_precipitation_strength", 0), 0, 5);
+                const char* strengths[] = {tr("as the weather"), tr("drizzle"), tr("rain##strength"), tr("downpour"), tr("my own##strength"), tr("blizzard")};
+                group_row(tr("Rain and snow strength"), Load::none, Load::none);
+                ImGui::SetNextItemWidth(200.0f);
+                if (ImGui::Combo("##world_precipitation_strength", &strength, strengths, 6))
+                    remember("world_precipitation_strength", std::to_string(strength));
+                if (strength == 4) {
+                    group_row(tr("Its strength"), Load::none, Load::none);
+                    float custom = std::clamp(static_cast<float>(std::atof(remembered("world_precipitation_custom").value_or("1").c_str())), 0.1f, 3.0f);
+                    if (viewer::slider_with_input("##world_precipitation_custom", &custom, 0.1f, 3.0f, "%.2f", "%.2f"))
+                        remember("world_precipitation_custom", std::to_string(custom));
+                }
+            }
+            {
+                bool eddies = remembered("world_snow_eddies").value_or("0") == "1";
+                group_row(tr("Snow whirls in the wind's eddies (each flake on its own path)"), Load::none, Load::negligible);
+                if (ImGui::Checkbox("##world_snow_eddies", &eddies))
+                    remember("world_snow_eddies", eddies ? "1" : "0");
+                ImGui::BeginDisabled(!eddies);
+                group_row(tr("The wind flows round the trains and shelters"), Load::none, Load::medium);
+                bool volume = remembered("world_snow_volume").value_or("0") == "1";
+                if (ImGui::Checkbox("##world_snow_volume", &volume)) remember("world_snow_volume", volume ? "1" : "0");
+                ImGui::EndDisabled();
+            }
+            {
+                bool fog = remembered("world_precipitation_fog").value_or("1") != "0";
+                group_row(tr("Fog in rain and snow"), Load::none, Load::negligible);
+                if (ImGui::Checkbox("##world_precipitation_fog", &fog))
+                    remember("world_precipitation_fog", fog ? "1" : "0");
+                ImGui::BeginDisabled(!fog);
+                group_row(tr("How far one sees in rain and snow"), Load::none, Load::none);
+                float reach = std::clamp(static_cast<float>(std::atof(remembered("world_precipitation_fog_reach").value_or("1").c_str())), 0.5f, 4.0f);
+                if (viewer::slider_with_input("##world_precipitation_fog_reach", &reach, 0.5f, 4.0f, "x%.1f", "%.1f"))
+                    remember("world_precipitation_fog_reach", std::to_string(reach));
+                ImGui::EndDisabled();
+            }
             group_row(tr("Keep trees off tracks and roads (not as in RTS)"), Load::negligible, Load::none);
             ImGui::Checkbox("##forest_clearance", &g.forest_clearance);
             ImGui::BeginDisabled(!g.forest_clearance);
@@ -3176,7 +3685,12 @@ std::optional<SessionRequest> Launcher::take_session_request() {
 }
 
 void Launcher::session_finished(const std::string& note) {
-    state_->page = state_->editor_session ? State::Page::editor : State::Page::home;
+    const bool networked = state_->network_game;
+    state_->network_game = false;
+    state_->net_step = NetStep::none;
+    state_->page = state_->editor_session ? State::Page::editor
+                    : networked                 ? State::Page::multiplayer
+                                                : State::Page::home;
     if (state_->editor_session) {
         state_->editor_page = State::EditorPage::scenario;
         state_->scenario.open();
@@ -3191,13 +3705,19 @@ void Launcher::session_finished(const std::string& note) {
 }
 
 void Launcher::session_failed(const std::string& error) {
-    state_->page = state_->editor_session ? State::Page::editor : State::Page::solo;
+    const bool networked = state_->network_game;
+    state_->network_game = false;
+    state_->net_step = NetStep::none;
+    state_->page = state_->editor_session ? State::Page::editor
+                    : networked                 ? State::Page::multiplayer
+                                                : State::Page::solo;
     if (state_->editor_session) {
         state_->editor_page = State::EditorPage::scenario;
         state_->scenario.open();
     }
     state_->editor_session = false;
     state_->status = error;
+    if (networked) state_->net_error = error;
 }
 
 void Launcher::show_home() {
@@ -3231,8 +3751,9 @@ void Launcher::show_tab(const std::string_view key) {
         state_->page = State::Page::settings;
         state_->settings_section = 1;
     } else if (key == "network") {
-        state_->page = State::Page::soon;
-        state_->soon_kind = 0;
+        state_->page = State::Page::multiplayer;
+    } else if (key == "multiplayer") {
+        state_->page = State::Page::multiplayer;
     } else if (key == "info") {
         state_->page = State::Page::settings;
         state_->settings_section = 2;
@@ -3331,6 +3852,7 @@ void Launcher::draw_overlay(const viewer::ViewerCamera&) const {
     case State::Page::settings: s.draw_settings_page(); break;
     case State::Page::account: s.draw_account(); break;
     case State::Page::soon: s.draw_soon(); break;
+    case State::Page::multiplayer: s.draw_multiplayer(); break;
     case State::Page::editor: {
         if (s.editor_page == State::EditorPage::consist) {
             s.editor.draw();

@@ -6,7 +6,10 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <fstream>
 #include <future>
+#include <iostream>
+#include <optional>
 #include <random>
 #include <string>
 #include <utility>
@@ -17,6 +20,9 @@
 #include <openrts/core/vfs.hpp>
 #include <openrts/core/virtual_path.hpp>
 #include <openrts/formats/activity.hpp>
+#include <openrts/net/connection.hpp>
+#include <openrts/net/play.hpp>
+#include <openrts/net/snapshot.hpp>
 #include <openrts/ui/fonts.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -28,6 +34,8 @@
 #include "hud_style.hpp"
 #include "menu/ui_image.hpp"
 #include "menu/ui_sound.hpp"
+#include "net_join.hpp"
+#include "ui_text.hpp"
 #include "viewer_state.hpp"
 
 namespace openrts::game {
@@ -112,7 +120,8 @@ struct BuildResult {
 
 // The scene's CPU part on a worker: the VFS over the installation, the
 // scenario (if one is chosen) and the route scene itself. No GPU, no window.
-BuildResult build_session(const SessionRequest& request, std::atomic<int>& stage, std::atomic<float>& progress) {
+BuildResult build_session(const SessionRequest& request, std::atomic<int>& stage, std::atomic<float>& progress,
+                          const std::atomic<bool>& cancel) {
     try {
         stage = 0;
         progress = 0.03f;
@@ -126,11 +135,66 @@ BuildResult build_session(const SessionRequest& request, std::atomic<int>& stage
         vfs->build_index();
         progress = 0.13f;
 
-        const auto route = core::VirtualPath::parse("ROUTES/" + request.route);
+        std::optional<core::VirtualPath> route;
+        std::shared_ptr<net::RtsConnection> connection;
+        std::vector<net::ReceivedPackage> early;
+        std::shared_ptr<const net::Snapshot> snapshot;
+        if (request.network) {
+            connection = std::make_shared<net::RtsConnection>();
+            std::string error;
+            const auto reply = viewer::login_server(*connection, request.address, request.nick, request.console, &error);
+            if (!reply) return {nullptr, error.empty() ? std::string(viewer::tr("The server did not answer.")) : error};
+            progress = 0.25f;
+            const auto server_route = net::to_utf8(reply->route);
+            const auto bytes = viewer::wait_for_world(*connection, request.address, request.nick, server_route, early,
+                                                       request.console, &error, &cancel);
+            if (!bytes) {
+                connection->close();
+                return {nullptr, error.empty() ? std::string(viewer::tr("The server did not send the world.")) : error};
+            }
+            progress = 0.45f;
+            if (const auto folder = viewer::user_data_directory(); !folder.empty()) {
+                std::ofstream file(folder / "last_server_snapshot.bin", std::ios::binary);
+                if (file)
+                    file.write(reinterpret_cast<const char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+            }
+            auto read = net::read_snapshot(*bytes);
+            for (const auto& problem : read.problems) std::cout << viewer::trf("snapshot: %s", problem.c_str()) << '\n';
+            snapshot = std::make_shared<const net::Snapshot>(std::move(read.snapshot));
+            if (const auto folder = core::VirtualPath::parse("ROUTES")) {
+                bool found = false;
+                for (const auto& entry : vfs->list(*folder)) {
+                    if (entry.directory && entry.path.key() == server_route) {
+                        route = entry.path;
+                        found = true;
+                    }
+                }
+                for (const auto& entry : vfs->list(*folder)) {
+                    if (found) break;
+                    if (!entry.directory) continue;
+                    try {
+                        const auto definition = formats::load_route_definition(*vfs, entry.path);
+                        if (!definition.route_id.empty() && core::fold_case(definition.route_id) == core::fold_case(server_route)) {
+                            route = entry.path;
+                            found = true;
+                        }
+                    } catch (const std::exception&) {
+                    }
+                }
+                if (!found || !vfs->is_directory(*route))
+                    return {nullptr, viewer::trf("The server plays route %s, and it is not in the RTS folder.", server_route.c_str())};
+            }
+            stage = 1;
+            progress = 0.55f;
+        } else {
+            route = core::VirtualPath::parse("ROUTES/" + request.route);
+        }
         if (!route) return {nullptr, "Не найден маршрут " + request.route};
         if (!vfs->is_directory(*route)) return {nullptr, "Маршрут " + request.route + " отсутствует в папке игры"};
-        stage = 1;
-        progress = 0.2f;
+        if (!request.network) {
+            stage = 1;
+            progress = 0.2f;
+        }
 
         std::shared_ptr<const formats::Activity> activity;
         core::VirtualPath activity_folder;
@@ -156,6 +220,10 @@ BuildResult build_session(const SessionRequest& request, std::atomic<int>& stage
         content.activity_folder = activity_folder;
         content.load_game = request.save;
         content.activity_name = request.activity;
+        content.snapshot = snapshot;
+        content.connection = connection;
+        content.early = std::move(early);
+        content.console = request.console;
 
         auto loaded = viewer::load_route_scene(std::move(content), *route);
         if (!loaded.error.empty()) return {nullptr, loaded.error};
@@ -259,6 +327,7 @@ struct GameShell::State {
     std::unique_ptr<viewer::ViewerScene> session;
     SessionRequest request;
     std::future<BuildResult> build;
+    std::shared_ptr<std::atomic<bool>> build_cancel;
     bool building = false;
     bool session_attached = false;
     float build_started = 0.0f;
@@ -361,7 +430,11 @@ struct GameShell::State {
         const auto captured = next;
         auto* stage = &build_stage;
         auto* progress = &build_progress;
-        build = std::async(std::launch::async, [captured, stage, progress] { return build_session(captured, *stage, *progress); });
+        build_cancel = std::make_shared<std::atomic<bool>>(false);
+        const auto cancelled = build_cancel;
+        build = std::async(std::launch::async, [captured, stage, progress, cancelled] {
+            return build_session(captured, *stage, *progress, *cancelled);
+        });
     }
 
     void end_session(const std::string& note) {
@@ -398,6 +471,8 @@ GameShell::GameShell(fs::path exe_dir) : state_(std::make_unique<State>(std::mov
 }
 
 GameShell::~GameShell() {
+    // A network join waiting for a train stops as the window closes.
+    if (state_->build_cancel) state_->build_cancel->store(true);
     if (state_->build.valid()) {
         try {
             state_->build.wait();
@@ -631,6 +706,9 @@ void GameShell::draw_overlay(const viewer::ViewerCamera& camera) const {
     }
 
     if (s.building) {
+        // A network join waiting for a train can be given up with Esc; the
+        // menu then says the connection was cancelled.
+        if (s.request.network && s.build_cancel && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) s.build_cancel->store(true);
         draw_loading_overlay();
         return;
     }

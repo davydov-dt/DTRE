@@ -8,10 +8,10 @@
 // - Settings: the RTS folder, language, keys, sound, the log;
 // - Graphics: presets, then every graphics setting of the game's panel in
 //   groups, each with its load on the processor and the video card.
-// All kept in viewer_state.ini. "Start" / "Connect" runs the game
-// (openrts_viewer) as a process of its own; the menu waits for it and comes
-// back. A network game's steps (connecting, waiting for a train, loading)
-// are read from its "status:" lines in openrts.log and shown here.
+// All kept in viewer_state.ini. "Start" / "Connect" hands the choice to the
+// shell (SessionRequest): it builds the scene on a worker and attaches it to
+// the menu's one window.
+// What is asked to start: the single player's route, train and world, or joining a server.
 
 #include <filesystem>
 #include <memory>
@@ -30,13 +30,19 @@ struct WindowOptions;
 namespace openrts::game {
 
 // What the menu asks the shell to start: the single player's route, train and
-// world. The shell builds the scene on a worker and attaches it to the one
-// window; the menu stays attached underneath.
+// world, or joining a server. The shell builds the scene on a worker and
+// attaches it to the one window; the menu stays attached underneath.
 struct SessionRequest {
     std::filesystem::path root;
     // Extra content folders over the installation, highest priority last (the
     // scenario editor's playtest: its edited .act shadows the route's own).
     std::vector<std::filesystem::path> mounts;
+    // Network game: the server's address, the player's nick and whether the
+    // dispatcher's console is joined; the route and the world are the server's.
+    bool network = false;
+    std::string address;
+    std::string nick;
+    bool console = false;
     std::string route;
     std::string consist;
     std::string path;
@@ -60,7 +66,7 @@ struct SessionRequest {
 
 class Launcher final : public viewer::ViewerScene {
 public:
-    // `exe_dir`: where openrts_game.exe is (the game is looked for next to it).
+    // `exe_dir`: where openrts_game.exe is (the menu assets are looked for next to it).
     explicit Launcher(std::filesystem::path exe_dir);
     ~Launcher() override;
 

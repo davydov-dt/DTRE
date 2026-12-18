@@ -54,6 +54,7 @@ add_library(openrts_viewer_core STATIC
     src/window_mode.cpp
     src/discord_status.cpp
     src/window_viewer.cpp
+    src/net_join.cpp
     src/log_console.cpp)
 openrts_configure_target(openrts_viewer_core)
 target_include_directories(openrts_viewer_core PUBLIC src)
