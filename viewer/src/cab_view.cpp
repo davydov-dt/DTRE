@@ -72,25 +72,33 @@ CabCollision CabCollision::build(const assets::Model& model) {
     out.upper_ = glm::vec3{-1e9f};
     for (const auto& draw : model.draws) {
         if (draw.level != 0) continue;
-        for (std::uint32_t i = 0; i + 2 < draw.index_count; i += 3) {
+        if (draw.first_index >= model.indices.size()) continue;
+        const auto available = model.indices.size() - draw.first_index;
+        const auto count = static_cast<std::uint32_t>((std::min)(static_cast<std::size_t>(draw.index_count), available));
+        const auto node = draw.node >= 0 && static_cast<std::size_t>(draw.node) < model.nodes.size() ? draw.node : -1;
+        for (std::uint32_t i = 0; i + 2 < count; i += 3) {
             Triangle t;
             glm::vec3* corners[3] = {&t.a, &t.b, &t.c};
             bool valid = true;
             for (int k = 0; k < 3; ++k) {
-                const auto index = draw.first_index + i + static_cast<std::uint32_t>(k);
+                const auto index = static_cast<std::size_t>(draw.first_index) + i + static_cast<std::uint32_t>(k);
                 if (index >= model.indices.size() || model.indices[index] >= model.vertices.size()) {
                     valid = false;
                     break;
                 }
                 const auto& v = model.vertices[model.indices[index]];
-                *corners[k] = to_shape(model, draw.node, {v.position[0], v.position[1], v.position[2]});
+                *corners[k] = to_shape(model, node, {v.position[0], v.position[1], v.position[2]});
+                if (!std::isfinite(corners[k]->x) || !std::isfinite(corners[k]->y) || !std::isfinite(corners[k]->z)) {
+                    valid = false;
+                    break;
+                }
             }
             if (!valid) continue;
             const auto n = glm::cross(t.b - t.a, t.c - t.a);
             const float length = glm::length(n);
-            if (length < 1e-8f) continue;
+            if (!std::isfinite(length) || length < 1e-8f) continue;
             t.normal_y = n.y / length;
-            t.node = draw.node;
+            t.node = node;
             for (const auto* p : corners) {
                 lo = glm::min(lo, glm::vec2{p->x, p->z});
                 hi = glm::max(hi, glm::vec2{p->x, p->z});
@@ -102,27 +110,6 @@ CabCollision CabCollision::build(const assets::Model& model) {
     }
     if (out.triangles_.empty()) return out;
     out.origin_ = lo;
-    out.columns_ = std::max(1, static_cast<int>(std::ceil((hi.x - lo.x) / cell)) + 1);
-    out.rows_ = std::max(1, static_cast<int>(std::ceil((hi.y - lo.y) / cell)) + 1);
-    const auto cells = static_cast<std::size_t>(out.columns_) * static_cast<std::size_t>(out.rows_);
-    std::vector<std::uint32_t> counts(cells + 1, 0);
-    auto range = [&](const Triangle& t, auto&& each) {
-        const float x0 = std::min({t.a.x, t.b.x, t.c.x}), x1 = std::max({t.a.x, t.b.x, t.c.x});
-        const float z0 = std::min({t.a.z, t.b.z, t.c.z}), z1 = std::max({t.a.z, t.b.z, t.c.z});
-        const int c0 = std::clamp(static_cast<int>((x0 - out.origin_.x) / cell), 0, out.columns_ - 1);
-        const int c1 = std::clamp(static_cast<int>((x1 - out.origin_.x) / cell), 0, out.columns_ - 1);
-        const int r0 = std::clamp(static_cast<int>((z0 - out.origin_.y) / cell), 0, out.rows_ - 1);
-        const int r1 = std::clamp(static_cast<int>((z1 - out.origin_.y) / cell), 0, out.rows_ - 1);
-        for (int r = r0; r <= r1; ++r)
-            for (int c = c0; c <= c1; ++c) each(static_cast<std::size_t>(r) * static_cast<std::size_t>(out.columns_) + static_cast<std::size_t>(c));
-    };
-    for (const auto& t : out.triangles_) range(t, [&](std::size_t i) { ++counts[i + 1]; });
-    for (std::size_t i = 1; i < counts.size(); ++i) counts[i] += counts[i - 1];
-    out.start_ = counts;
-    out.items_.resize(counts.back());
-    for (std::uint32_t index = 0; index < out.triangles_.size(); ++index)
-        range(out.triangles_[index], [&](std::size_t i) { out.items_[counts[i]++] = index; });
-    out.seen_.assign(out.triangles_.size(), 0);
     std::int32_t last = -1;
     for (const auto& t : out.triangles_) last = (std::max)(last, t.node);
     out.node_start_.assign(static_cast<std::size_t>(last + 2), 0);
@@ -137,6 +124,57 @@ CabCollision CabCollision::build(const assets::Model& model) {
             if (n >= 0) out.node_items_[at[static_cast<std::size_t>(n)]++] = index;
         }
     }
+    const double span_x = static_cast<double>(hi.x) - static_cast<double>(lo.x);
+    const double span_z = static_cast<double>(hi.y) - static_cast<double>(lo.y);
+    if (!std::isfinite(span_x) || !std::isfinite(span_z)) return out; // no grid: every visit walks the triangles
+    // The grid is bounded: a broken shape whose vertices are thousands of
+    // kilometres apart must not ask for a grid of billions of cells.
+    constexpr int max_side = 1024;
+    constexpr std::uint64_t max_entries = 4u * 1024u * 1024u;
+    const double side = (std::max)(span_x, span_z);
+    const double needed = side > 0.0 ? side / static_cast<double>(max_side - 1) : 0.0;
+    out.cell_ = static_cast<float>((std::max)(static_cast<double>(cell), needed));
+    if (!(out.cell_ > 0.0f) || !std::isfinite(out.cell_)) out.cell_ = cell;
+    const auto count_cells = [&](const double span) {
+        const auto n = static_cast<double>(std::ceil(span / out.cell_)) + 1.0;
+        return std::clamp(static_cast<int>((std::min)(n, static_cast<double>(max_side))), 1, max_side);
+    };
+    out.columns_ = count_cells(span_x);
+    out.rows_ = count_cells(span_z);
+    const auto cell_x = [&](const float x) {
+        return std::clamp(static_cast<int>((x - out.origin_.x) / out.cell_), 0, out.columns_ - 1);
+    };
+    const auto cell_z = [&](const float z) {
+        return std::clamp(static_cast<int>((z - out.origin_.y) / out.cell_), 0, out.rows_ - 1);
+    };
+    const auto range = [&](const Triangle& t, auto&& each) {
+        const float x0 = std::min({t.a.x, t.b.x, t.c.x}), x1 = std::max({t.a.x, t.b.x, t.c.x});
+        const float z0 = std::min({t.a.z, t.b.z, t.c.z}), z1 = std::max({t.a.z, t.b.z, t.c.z});
+        const int c0 = cell_x(x0), c1 = cell_x(x1), r0 = cell_z(z0), r1 = cell_z(z1);
+        for (int r = r0; r <= r1; ++r)
+            for (int c = c0; c <= c1; ++c) each(static_cast<std::size_t>(r) * static_cast<std::size_t>(out.columns_) + static_cast<std::size_t>(c));
+    };
+    std::uint64_t entries = 0;
+    for (const auto& t : out.triangles_) {
+        const float x0 = std::min({t.a.x, t.b.x, t.c.x}), x1 = std::max({t.a.x, t.b.x, t.c.x});
+        const float z0 = std::min({t.a.z, t.b.z, t.c.z}), z1 = std::max({t.a.z, t.b.z, t.c.z});
+        entries += static_cast<std::uint64_t>(cell_x(x1) - cell_x(x0) + 1) *
+                   static_cast<std::uint64_t>(cell_z(z1) - cell_z(z0) + 1);
+        if (entries > max_entries) {
+            // Too many triangles span a large part of the shape: no grid.
+            out.columns_ = out.rows_ = 0;
+            return out;
+        }
+    }
+    const auto cells = static_cast<std::size_t>(out.columns_) * static_cast<std::size_t>(out.rows_);
+    std::vector<std::uint32_t> counts(cells + 1, 0);
+    for (const auto& t : out.triangles_) range(t, [&](const std::size_t i) { ++counts[i + 1]; });
+    for (std::size_t i = 1; i < counts.size(); ++i) counts[i] += counts[i - 1];
+    out.start_ = counts;
+    out.items_.resize(entries);
+    for (std::uint32_t index = 0; index < out.triangles_.size(); ++index)
+        range(out.triangles_[index], [&](const std::size_t i) { out.items_[counts[i]++] = index; });
+    out.seen_.assign(out.triangles_.size(), 0);
     return out;
 }
 
@@ -191,19 +229,27 @@ std::optional<CabCollision::Hit> CabCollision::ray(const glm::vec3& origin, cons
 }
 
 std::shared_ptr<CabCollision> CabCollision::load(const core::Vfs& vfs, const core::VirtualPath& shape) {
-    const auto model = assets::load_msts_shape(vfs, shape).model;
-    if (!model.ok()) return nullptr;
-    return std::make_shared<CabCollision>(build(model));
+    try {
+        const auto model = assets::load_msts_shape(vfs, shape).model;
+        if (!model.ok()) return nullptr;
+        return std::make_shared<CabCollision>(build(model));
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 template <class F> void CabCollision::visit(float x0, float z0, float x1, float z1, F&& f) const {
     if (triangles_.empty()) return;
+    if (columns_ <= 0 || rows_ <= 0 || start_.size() != static_cast<std::size_t>(columns_) * static_cast<std::size_t>(rows_) + 1) {
+        for (const auto& t : triangles_) f(t);
+        return;
+    }
     if (x0 > x1) std::swap(x0, x1);
     if (z0 > z1) std::swap(z0, z1);
-    const int c0 = static_cast<int>(std::floor((x0 - origin_.x) / cell));
-    const int c1 = static_cast<int>(std::floor((x1 - origin_.x) / cell));
-    const int r0 = static_cast<int>(std::floor((z0 - origin_.y) / cell));
-    const int r1 = static_cast<int>(std::floor((z1 - origin_.y) / cell));
+    const int c0 = static_cast<int>(std::floor((x0 - origin_.x) / cell_));
+    const int c1 = static_cast<int>(std::floor((x1 - origin_.x) / cell_));
+    const int r0 = static_cast<int>(std::floor((z0 - origin_.y) / cell_));
+    const int r1 = static_cast<int>(std::floor((z1 - origin_.y) / cell_));
     if (c1 < 0 || r1 < 0 || c0 >= columns_ || r0 >= rows_) return;
     if (++stamp_ == 0) {
         std::fill(seen_.begin(), seen_.end(), 0u);
@@ -224,6 +270,10 @@ template <class F> void CabCollision::visit(float x0, float z0, float x1, float 
 
 template <class F> void CabCollision::visit_segment(const glm::vec3& a, const glm::vec3& b, F&& f) const {
     if (triangles_.empty()) return;
+    if (columns_ <= 0 || rows_ <= 0 || start_.size() != static_cast<std::size_t>(columns_) * static_cast<std::size_t>(rows_) + 1) {
+        for (const auto& t : triangles_) f(t);
+        return;
+    }
     if (++stamp_ == 0) {
         std::fill(seen_.begin(), seen_.end(), 0u);
         stamp_ = 1;
@@ -240,8 +290,8 @@ template <class F> void CabCollision::visit_segment(const glm::vec3& a, const gl
     };
     // Cell by cell along the segment's x-z trace (Amanatides & Woo); where
     // it crosses a corner, both cells beside it too.
-    const float ax = (a.x - origin_.x) / cell, az = (a.z - origin_.y) / cell;
-    const float bx = (b.x - origin_.x) / cell, bz = (b.z - origin_.y) / cell;
+    const float ax = (a.x - origin_.x) / cell_, az = (a.z - origin_.y) / cell_;
+    const float bx = (b.x - origin_.x) / cell_, bz = (b.z - origin_.y) / cell_;
     int c = static_cast<int>(std::floor(ax)), r = static_cast<int>(std::floor(az));
     const int end_c = static_cast<int>(std::floor(bx)), end_r = static_cast<int>(std::floor(bz));
     const float dx = bx - ax, dz = bz - az;
@@ -379,23 +429,27 @@ std::unique_ptr<CabView> CabView::create(const core::Vfs& vfs, const formats::Wa
     // The cab shape's surfaces and nodes for the engineer on foot, read
     // aside (the renderer keeps no vertices on the CPU).
     view->loading_ = std::async(std::launch::async, [&vfs, path = *shape]() -> std::shared_ptr<Geometry> {
-        const auto model = assets::load_msts_shape(vfs, path).model;
-        if (!model.ok()) return nullptr;
-        auto g = std::make_shared<Geometry>();
-        g->collision = CabCollision::build(model);
-        g->rig = std::make_shared<const assets::Model>(model);
-        g->hierarchy = model.parents;
-        g->origins.resize(model.nodes.size());
-        g->last_frames.resize(model.nodes.size());
-        g->first_frames.resize(model.nodes.size());
-        if (!model.animations.empty() && model.animations.front().frame_rate > 0) g->frame_rate = model.animations.front().frame_rate;
-        for (std::size_t i = 0; i < model.nodes.size(); ++i) {
-            g->origins[i] = to_shape(model, static_cast<std::int32_t>(i), glm::vec3{0.0f});
-            g->nodes.emplace(lower(model.nodes[i].name), static_cast<std::int32_t>(i));
-            g->last_frames[i] = assets::last_key_frame(model, 0, i);
-            g->first_frames[i] = assets::first_key_frame(model, 0, i);
+        try {
+            const auto model = assets::load_msts_shape(vfs, path).model;
+            if (!model.ok()) return nullptr;
+            auto g = std::make_shared<Geometry>();
+            g->collision = CabCollision::build(model);
+            g->rig = std::make_shared<const assets::Model>(model);
+            g->hierarchy = model.parents;
+            g->origins.resize(model.nodes.size());
+            g->last_frames.resize(model.nodes.size());
+            g->first_frames.resize(model.nodes.size());
+            if (!model.animations.empty() && model.animations.front().frame_rate > 0) g->frame_rate = model.animations.front().frame_rate;
+            for (std::size_t i = 0; i < model.nodes.size(); ++i) {
+                g->origins[i] = to_shape(model, static_cast<std::int32_t>(i), glm::vec3{0.0f});
+                g->nodes.emplace(lower(model.nodes[i].name), static_cast<std::int32_t>(i));
+                g->last_frames[i] = assets::last_key_frame(model, 0, i);
+                g->first_frames[i] = assets::first_key_frame(model, 0, i);
+            }
+            return g;
+        } catch (...) {
+            return nullptr;
         }
-        return g;
     });
     return view;
 }

@@ -9708,25 +9708,41 @@ const TrainView::CarMeshData* TrainView::car_mesh(const core::VirtualPath& shape
     auto it = car_meshes_.find(key);
     if (it == car_meshes_.end()) {
         CarMesh entry;
-        entry.loading = std::async(std::launch::async, [vfs = vfs_, shape]() -> std::shared_ptr<const CarMeshData> {
-            auto model = assets::load_msts_shape(*vfs, shape).model;
-            if (!model.ok()) return nullptr;
-            auto data = std::make_shared<CarMeshData>();
-            data->mesh = CabCollision::build(model);
-            model.vertices.clear();
-            model.vertices.shrink_to_fit();
-            model.indices.clear();
-            model.indices.shrink_to_fit();
-            data->rig = std::move(model);
-            return data;
-        });
+        try {
+            entry.loading = std::async(std::launch::async, [vfs = vfs_, shape]() -> std::shared_ptr<const CarMeshData> {
+                try {
+                    auto model = assets::load_msts_shape(*vfs, shape).model;
+                    if (!model.ok()) return nullptr;
+                    auto data = std::make_shared<CarMeshData>();
+                    data->mesh = CabCollision::build(model);
+                    model.vertices.clear();
+                    model.vertices.shrink_to_fit();
+                    model.indices.clear();
+                    model.indices.shrink_to_fit();
+                    data->rig = std::move(model);
+                    return data;
+                } catch (const std::exception& error) {
+                    std::cout << "car mesh " << shape.str() << ": " << error.what() << std::endl;
+                    return nullptr;
+                } catch (...) {
+                    std::cout << "car mesh " << shape.str() << ": unknown error" << std::endl;
+                    return nullptr;
+                }
+            });
+        } catch (...) {
+            entry.loading = {};
+        }
         car_meshes_.emplace(key, std::move(entry));
         return nullptr;
     }
     auto& entry = it->second;
     if (entry.loading.valid()) {
         if (entry.loading.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
-        entry.data = entry.loading.get();
+        try {
+            entry.data = entry.loading.get();
+        } catch (...) {
+            entry.data.reset();
+        }
     }
     return entry.data && !entry.data->mesh.empty() ? entry.data.get() : nullptr;
 }

@@ -94,6 +94,7 @@ private:
     std::vector<std::uint32_t> node_start_, node_items_;
     glm::vec3 lower_{}, upper_{};
     glm::vec2 origin_{};
+    float cell_ = 0.25f;
     int columns_ = 0, rows_ = 0;
     std::vector<std::uint32_t> start_; // cell -> its first entry in items_ (columns_ * rows_ + 1)
     std::vector<std::uint32_t> items_;
