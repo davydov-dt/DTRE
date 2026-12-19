@@ -1063,7 +1063,7 @@ struct PanelState {
     // 0 off; 1..4 FSR 1 (spatial); 5..8 FSR 2 (temporal);
     // 9..12 FSR 3 (temporal upscaling, its frame generation too).
     int fsr_mode = 0;
-    bool fsr_frame_generation = true; // FSR 3: a generated frame between rendered ones
+    bool fsr_frame_generation = false; // FSR 3: a generated frame between rendered ones
     float cab_near_plane = 0.0f;         // m, seated in a cab (experiment); 0: as anywhere else
     bool cloud_cover_weather = true; // its clouds' cover by the weather, else cloud_cover
     float cloud_cover = 42.0f;       // %
@@ -3071,7 +3071,12 @@ void pad_frame(GLFWwindow* window, Gamepad& pad, CameraInput& input, const doubl
 ViewerScene* close_target = nullptr;
 
 void on_window_close(GLFWwindow* window) {
-    if (close_target && close_target->request_close()) return;
+    if (close_target && close_target->request_close()) {
+        // GLFW marks the window to close before calling this: hand it back
+        // until the scene confirms (the game asks and wants_close() says so).
+        glfwSetWindowShouldClose(window, GLFW_FALSE);
+        return;
+    }
     glfwSetWindowShouldClose(window, GLFW_TRUE);
 }
 
