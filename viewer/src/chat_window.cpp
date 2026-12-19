@@ -15,6 +15,7 @@
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
 
+#include "hud_style.hpp"
 #include "net_session.hpp"
 #include "ui_text.hpp"
 #include "viewer_state.hpp"
@@ -56,6 +57,8 @@ std::u16string trimmed(std::u16string text) {
     if (first == std::u16string::npos) return {};
     return text.substr(first, text.find_last_not_of(u' ') - first + 1);
 }
+
+[[nodiscard]] ImVec4 hud_rgb(const ImU32 colour) { return ImGui::ColorConvertU32ToFloat4(colour); }
 
 } // namespace
 
@@ -477,7 +480,7 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
         ImGui::SetNextWindowPos(view.offset(12.0f, view.size.y - 12.0f), ImGuiCond_FirstUseEver, ImVec2(0.0f, 1.0f));
         ImGui::SetNextWindowSize(ImVec2(460.0f, 260.0f), ImGuiCond_FirstUseEver);
         if (focus_input_) ImGui::SetNextWindowCollapsed(false);
-        ImGui::SetNextWindowBgAlpha(0.8f);
+        hud::push_window_style(14.0f, 12.0f, true);
         const std::string title = std::string(tr("Chat and radio (the cross hides it, Tab shows it)")) + "###chat_radio";
         bool shown = true;
         open = ImGui::Begin(title.c_str(), &shown, ImGuiWindowFlags_NoFocusOnAppearing);
@@ -490,6 +493,7 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
         }
     }
     if (open) {
+        hud::push_window_font();
         // The radio's state, in words.
         const bool can_talk = voice_on_ && sound && net.voice_server();
         if (!net.chat_server()) {
@@ -501,15 +505,15 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
         } else if (!voice_on_) {
             ui::wrapped_hint(tr("Voice: off here (\"Voice settings\")."));
         } else if (!mic_error_.empty()) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.55f, 0.4f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::red_colour));
             ui::wrapped_text(trf("Microphone: %s", tr(mic_error_.c_str())).c_str());
             ImGui::PopStyleColor();
         } else if (talking_ && talking_aloud_) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.3f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::label_colour));
             ui::wrapped_text(tr("TALKING ALOUD: heard within 50 m, not on the radio"));
             ImGui::PopStyleColor();
         } else if (talking_) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.3f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::red_colour));
             ui::wrapped_text(tr("ON THE AIR"));
             ImGui::PopStyleColor();
             if (!speaking.empty()) ui::wrapped_hint(tr("While you talk on the radio, the radio is not heard (as on a train radio); those next to you are."));
@@ -521,11 +525,11 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
                                  .c_str());
         }
         if (net.voice_server() && net.voice_recorded()) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.7f, 0.35f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::red_colour));
             ui::wrapped_text(tr("The server records the voice."));
             ImGui::PopStyleColor();
         }
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 1.0f, 0.55f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::text_colour));
         for (const auto& line : speaking) ui::wrapped_text(line.c_str());
         ImGui::PopStyleColor();
 
@@ -535,20 +539,20 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
         for (const auto& line : lines_) {
             const auto& m = line.message;
             std::string text;
-            ImVec4 colour(1.0f, 1.0f, 1.0f, 1.0f);
+            ImVec4 colour = hud_rgb(hud::text_colour);
             const auto from = net::to_utf8(m.from);
             const auto who = m.dispatcher ? trf("%s (dispatcher)", from.c_str()) : from;
             switch (m.kind) {
             case net::ChatKind::server:
-                colour = ImVec4(0.55f, 0.8f, 1.0f, 1.0f);
+                colour = hud_rgb(hud::dim_colour);
                 text = trf("%s %s: %s", line.time.c_str(), tr("Server"), net::to_utf8(m.text).c_str());
                 break;
             case net::ChatKind::personal:
-                colour = ImVec4(0.9f, 0.65f, 1.0f, 1.0f);
+                colour = hud_rgb(hud::label_colour);
                 text = trf("%s %s to %s: %s", line.time.c_str(), who.c_str(), net::to_utf8(m.to).c_str(), net::to_utf8(m.text).c_str());
                 break;
             default:
-                if (m.dispatcher) colour = ImVec4(1.0f, 0.9f, 0.5f, 1.0f);
+                if (m.dispatcher) colour = hud_rgb(hud::text_colour);
                 text = trf("%s %s: %s", line.time.c_str(), who.c_str(), net::to_utf8(m.text).c_str());
                 break;
             }
@@ -588,11 +592,15 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
         ImGui::EndDisabled();
         ui::same_line_for(tr("Voice settings"));
         if (ImGui::Button(tr("Voice settings"))) settings_open_ = !settings_open_;
+        hud::pop_window_font();
     } else {
         button_held_ = false;
         aloud_button_held_ = false;
     }
-    if (!hidden_) ImGui::End();
+    if (!hidden_) {
+        ImGui::End();
+        hud::pop_window_style();
+    }
 
     // Folded: the lines of the last 15 s over it, and who is talking; hidden:
     // the same where it was, with how to show it (that alone for 10 s after
@@ -607,22 +615,25 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
         if (!recent.empty() || !speaking.empty() || just_hidden) {
             ImGui::SetNextWindowPos(at, ImGuiCond_Always, ImVec2(0.0f, 1.0f));
             ImGui::SetNextWindowSizeConstraints(ImVec2(200.0f, 0.0f), ImVec2(view.size.x * 0.4f, view.size.y * 0.4f));
-            ImGui::SetNextWindowBgAlpha(0.55f);
+            hud::push_window_style(12.0f, 10.0f, true);
             if (ImGui::Begin("##chat_recent", nullptr,
                              ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                                  ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs)) {
+                hud::push_window_font();
                 ImGui::PushTextWrapPos(view.size.x * 0.4f - 16.0f);
                 for (const auto* line : recent) {
                     const auto from = line->message.kind == net::ChatKind::server ? std::string(tr("Server")) : net::to_utf8(line->message.from);
                     ImGui::TextWrapped("%s", trf("%s: %s", from.c_str(), net::to_utf8(line->message.text).c_str()).c_str());
                 }
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 1.0f, 0.55f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::text_colour));
                 for (const auto& line : speaking) ImGui::TextWrapped("%s", line.c_str());
                 ImGui::PopStyleColor();
                 if (hidden_) ImGui::TextDisabled("%s", tr("Tab: the chat"));
                 ImGui::PopTextWrapPos();
+                hud::pop_window_font();
             }
             ImGui::End();
+            hud::pop_window_style();
         }
     }
     if (settings_open_) draw_settings(now);
@@ -632,11 +643,15 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
         ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_Appearing);
         const std::string title = std::string(tr("Message from the server")) + "###server_message";
         bool shown = true;
+        hud::push_window_style(16.0f, 14.0f, true);
         if (ImGui::Begin(title.c_str(), &shown, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoFocusOnAppearing)) {
+            hud::push_window_font();
             ui::wrapped_text(server_message_.c_str());
             if (ImGui::Button((std::string(tr("OK")) + "##server_message").c_str())) shown = false;
+            hud::pop_window_font();
         }
         ImGui::End();
+        hud::pop_window_style();
         if (!shown) server_message_.clear();
     }
 }
@@ -645,10 +660,13 @@ void ChatWindow::draw_settings(const double now) {
     (void)now;
     ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_FirstUseEver);
     const std::string title = std::string(tr("Voice settings")) + "###voice_settings";
+    hud::push_window_style(16.0f, 14.0f, true);
     if (!ImGui::Begin(title.c_str(), &settings_open_, ImGuiWindowFlags_NoFocusOnAppearing)) {
         ImGui::End();
+        hud::pop_window_style();
         return;
     }
+    hud::push_window_font();
     if (ui::wrapped_checkbox(tr("Voice: hear and talk"), &voice_on_)) remember("voice_on", voice_on_ ? "1" : "0");
 
     if (!mics_listed_) {
@@ -697,7 +715,7 @@ void ChatWindow::draw_settings(const double now) {
     const char* aloud_keys[] = {tr("Right Ctrl"), "Backspace", tr("The mouse's forward side button")};
     if (ImGui::Combo("##voice_aloud_key", &aloud_key_, aloud_keys, 3)) remember("voice_aloud_key", std::to_string(aloud_key_));
     if (aloud_key() == talk_key_) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.55f, 0.4f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::red_colour));
         ui::wrapped_text(tr("Both on one key: it talks on the radio, aloud is not used."));
         ImGui::PopStyleColor();
     }
@@ -718,7 +736,9 @@ void ChatWindow::draw_settings(const double now) {
     ui::wrapped_hint(tr("Players hear each other within 10 km: full near, a fifth at 10 km, with more hiss farther off. The dispatcher is heard "
                         "everywhere at 70 percent and hears so. At most 5 talks at once. The microphone opens at the first talk; nothing is sent "
                         "but while a key is held."));
+    hud::pop_window_font();
     ImGui::End();
+    hud::pop_window_style();
 }
 
 } // namespace openrts::viewer
