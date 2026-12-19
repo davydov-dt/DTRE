@@ -1507,16 +1507,9 @@ struct Launcher::State {
             save_account(account_token, AccountUser{account_name, account_email_text, account_role, account_position});
         } else {
             account_error = result.error;
-            // A refused or expired token is gone; a network failure keeps the
-            // last known account so the game stays playable offline.
-            if (result.status == 401 || result.status == 403) {
-                account_token.clear();
-                account_name.clear();
-                account_email_text.clear();
-                account_role.clear();
-                account_position.clear();
-                clear_account();
-            }
+            // The login kept on this computer stays until the player logs out:
+            // a network failure or an expired token must not sign out on the
+            // next start. The explicit "log out" button clears it.
         }
     }
 
