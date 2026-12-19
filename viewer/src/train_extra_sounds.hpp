@@ -55,6 +55,7 @@ struct ExtraSoundTrain {
     float speed{};               // m/s, without its sign
     float deceleration{};        // m/s², slowing positive
     bool inside = false;         // the listener is in this train (in a cab or salon)
+    audio::SoundCategory category = audio::SoundCategory::other_trains; // in the mixer
 };
 
 // One car's squeal level (0..1) at its speed and brake cylinder pressure.

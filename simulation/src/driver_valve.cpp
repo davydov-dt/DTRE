@@ -79,6 +79,10 @@ ValveOutput step_valve_395(ValveState& state, const ValvePosition position, cons
         rate = emergency_rate;
         break;
     }
+    // The УР's own leaks (the brakes' condition), where nothing makes them
+    // up: III, IV, VЭ, V, VI (testers 2026-12-11).
+    if (in.realistic && in.equalising_leak > 0.0f && position != ValvePosition::charge && position != ValvePosition::running)
+        ur = (std::max)(ur - in.equalising_leak / 60.0f * (ur / 5.0f) * dt, 0.0f);
     ValveOutput out;
     out.pipe_rate = rate;
     out.equalising = ur;

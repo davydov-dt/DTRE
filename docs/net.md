@@ -3,6 +3,8 @@
 Stage 1 of the multiplayer plan (`roadmap.md`, "6. Multiplayer"): the RTS
 protocol without a network. The packages are catalogued in
 `reverse/multiplayer-protocol.md`; this is what openRTS does with them.
+Who decides each piece of shared state, its weak points and the plan to
+give the server the last word: `net-authority.md`.
 
 ## The libraries
 
@@ -117,10 +119,13 @@ seats the player at the desk when the dispatcher assigns the train;
 without it the camera follows the train from above.
 
 - **The route is the server's.** The login reply names it by its `.trk`'s
-  RouteID in lower case, as `rts_server.exe` does: the folder of that name
-  (its own spelling taken from the installation), else the folder whose
-  RouteID it is (since 2026-11-23: a route folder "Suojarvi V2" has the
-  RouteID `suojarvi`, and was not found), with its
+  RouteID in lower case, as `rts_server.exe` does: a route a mod gives
+  (docs/vfs.md, "A route as a mod") of that folder or RouteID first (since
+  2026-12-11: a new version of a map in another folder with the old one's
+  RouteID lost to the old one's folder of that name), else the folder of
+  that name (its own spelling taken from the installation), else the
+  folder whose RouteID it is (since 2026-11-23: a route folder "Suojarvi
+  V2" has the RouteID `suojarvi`, and was not found), with its
   season and weather. `--route` is not needed; one that names another
   route is overridden, `--season` / `--weather` win over the server's. A
   route the installation does not have stops the game before the wait.
@@ -273,7 +278,12 @@ others see them:
   raised pantographs, "running") at most every 250 ms when it changed. A
   client that loads the train asks with `state_request` 2; the answer is
   the lit lights (every light starts off there; `rts1.exe` sends all of
-  them, 275 a car on an ED9M) and every car's `car_state`.
+  them, 275 a car on an ED9M) and every car's `car_state`. The server asks
+  the owner at most once in 2 s a train (2026-12-12) and sends his answer
+  to all who asked within 15 s; one more asked meanwhile, it asks him once
+  more 2 s on. After a coupling or a cut every player asked at once, and
+  as many whole answers of a long train ran its owner over the flood
+  limit: he was thrown out at the coupling.
 - **Its sound:** every discrete trigger of the exterior `.sms`
   (`sound_trigger`, slot 3), except the group's
   `NonDistributableTriggers`; Var1..Var8 and the distance travelled
@@ -404,13 +414,21 @@ and start when the engineer stepped out (testers).
   mass times 3 m/s²). The pusher's openRTS sends it 10 times a second
   (`0x45DD openrts_push`: u32 the pushed train, u32 the uid of its end car
   pushed at, f32 the force in N over that time); the server sends it on to
-  the train's owner, or puts it on a train it runs itself (its own trains
-  do not meet players' trains in its step yet: those meet them on the
-  player's computer). The owner's simulation
+  the train's owner, or puts it on a train it runs itself. The trains the
+  server runs (its own, TRAFFIC) meet players' trains in its step too
+  (2026-12-14; until then they ran through them on the server): held at
+  one as at a wall, the force they put in sent to its owner the same way,
+  10 times a second; a coupling with it is the player's to ask. The
+  owner's simulation
   puts that force on the end car for 0.3 s (`Train::set_push`; an asleep
   standing train wakes), so his train moves off by its own brakes and
   mass, and the pusher follows it at its buffers. An older openRTS on
-  either side: as before. Against another's shown train only the speed
+  either side: as before. The server passes a push on only from a train
+  of the pusher's (his own or co-owned) with an end within 100 m of the
+  pushed end by its copies (2026-12-12; refused once in the journal): a
+  pusher whose game drew the other train where it was not pushed it from
+  afar on and on, and it flew off at its owner's at kilometres a second,
+  through the trains on the line. Against another's shown train only the speed
   closing in is an impact: its place already a few tenths of a metre
   into ours (a late package) is none. The server's place of a train and
   its owner's next one, a few hundredths of a second apart on two
@@ -632,6 +650,18 @@ three `f32` its place and three its size. All the car's loads, replacing
 what it had; at most twice a second per car while one pours. A body that
 is not openRTS's (RTS's own) is left alone. A train placed later (another
 player's not yet on the screen) gets the bodies kept with its record.
+
+## Car menu items (openRTS's own `0x45FE`)
+
+A car menu item done on any train (a chock, the handbrake, a valve, a
+hose, a cock, a cable) goes as `0x45FE openrts_car_action` (`u32` train,
+`u32` car, `u8` coupling, `u8` front, `u32` item) and is carried out on
+every openRTS computer and console. A bogie's chocks and handbrake (items
+1-4 and 5-6) the server also keeps in the train's record (the car flags
+`0x100` / `0x200`, its handbrake) and in its run when it runs the train,
+so one who joins later, comes back or gets the train from a placement
+sees them as they are (2026-12-12: chocks its owner had taken away stood
+on another player's screen, and the console could not tell).
 
 ## Fast positions (openRTS's own, 2026-11-26)
 
@@ -888,7 +918,42 @@ The server decides who hears a talk and how loud, the listener mixes:
   nothing (the user's figures, 2026-12-06: no open standard for the
   locomotive-to-locomotive reach of the train radio was found);
 - a dispatcher is heard everywhere at 0.7 and hears everyone so (one
-  dispatcher for now: the user's 60..80 %);
+  dispatcher for now: the user's 60..80 %), within his radio zone when he
+  has one;
+- **a dispatcher's radio zone (2026-12-12, testers: several dispatchers of
+  their own stations, and the organiser's server on a computer without a
+  graphics card):** circles on the route's map, set by the dispatcher
+  himself at his console: Track control, a right click anywhere on the
+  map, "Зона радиосвязи" ("Radio zone"): "Добавить круг N км вокруг этой
+  точки" (the radius set above it, 5 km at first), "Убрать круг…" the
+  point is in, "Очистить зону: весь маршрут". A circle put is changed on
+  the map: a right click inside it, "Редактировать круг" ("Edit the
+  circle"), and only then (the circle orange) it is dragged by any point
+  inside to move, by its edge for its radius (in 50 m; a click, the cursor
+  not 3 px off, changes nothing); the zone goes to the server as the button
+  is let go. Enter, Escape, a click outside it or "Закончить
+  редактирование круга" ends the editing. A player outside every circle neither
+  hears him nor is heard by him; no circles: the whole route, as before;
+  two dispatchers reach each other everywhere, but a console plays the other
+  dispatchers' talks only with "Слышать других диспетчеров" in its voice
+  settings (off at first, 2026-12-12, the organiser: dispatchers of their
+  own stations talked over each other; the console drops the frames whose
+  speaker is a dispatcher, `viewer_state.ini`'s `voice_hear_dispatchers`).
+  A player's chat line from inside the console's circles (by his last
+  `player_pos`, as the server's zone takes him) is shown "[в вашем круге]"
+  on a green ground (2026-12-12, the organiser); no circles: none marked.
+  With circles the console's chat window also lists the players in the
+  game now inside them ("В вашем круге (N): …": connected, not a console,
+  by their last place).
+  The console sends it to the
+  server (`0x45DB` `openrts_radio_zone`: u8 the count, at most 16, and per
+  circle i16 tile x, i16 tile z, f32 x, f32 z, f32 the radius in m, kept
+  within 100 m..100 km) and keeps it for the route (`viewer_state.ini`'s
+  `console_radio_zone`), sending it again when it comes; the server tells
+  every console every dispatcher's (`0x45DA` `openrts_radio_zones`: u16
+  the count, per dispatcher text_u16 his nick and his zone as above), the
+  map draws his own green and the others' grey with their nicks. A zone
+  goes with its console's connection;
 - at most 5 talks a listener at once (`voice_channels`): a new one beyond
   them is not sent him; one that ended or went quiet for 0.5 s frees its
   place; at most 60 frames a second a speaker;
@@ -921,11 +986,14 @@ down to 30 % at 50 m, `net::direct_voice_gain`), not by the listener's own
 camera against the speaker's place: that place lags a moving train by up
 to a quarter of a second and the way here, metres at speed, and with
 2 / distance from 2 m (as it was until 2026-12-07) the helper in the same
-cab was all but unheard. The others' voices have a volume of their own
-(0..200 %), within the game's sound volume; since 2026-12-10 its 100 % is
+cab was all but unheard. The others' voices have volumes of their own
+(0..200 %), within the game's sound volume; since 2026-12-10 their 100 % is
 twice what it was (the old 100 % is 50 %, 200 % four times it): in a loud
-cab the dispatcher went unheard (testers). An old setting ("voice_volume")
-is taken over as it sounded, as "radio_volume".
+cab the dispatcher went unheard (testers). Since 2026-12-12 they are three
+of the sound mixer's categories (`sound.md`, "The mixer"): the radio's,
+the dispatcher's and one heard directly (aloud, or within 15 m). The old
+one ("radio_volume", before it "voice_volume") is taken over by all three
+as it sounded.
 
 The radio is simplex, as a train radio: while the player holds the
 radio's key, the talks heard by radio go silent (decoded on, so each goes
@@ -942,7 +1010,12 @@ default; Backspace or the right Ctrl) or "On the radio (hold)", or to
 talk aloud the aloud key (the right Ctrl by default; Backspace or the
 side button) or "Aloud (hold)" (not on a dispatcher's console); both
 held, the radio; from one to the other while talking ends the talk and
-starts another. The voice settings' "Hear myself through the radio (a
+starts another. With another window in front or the game minimised the
+keys are read as Windows has them (`platform::held_anywhere`; testers
+2026-12-12: minimised, the radio heard but sent nothing): "The keys work
+with another window in front" in the voice settings, on at first
+(`voice_keys_background`). Who is talking stands in a row of its own
+above the lines, two lines high whoever talks (it moved the lines). The voice settings' "Hear myself through the radio (a
 check)" plays the microphone back at once, without the server, while the
 settings are open: through Opus and the radio at a signal chosen (0..100 %,
 "as from (1 - signal) * 10 km"), as loud as the server would give it
@@ -976,7 +1049,333 @@ Kuban_RTS: Alice aloud and Carol on the radio where Bob stood: Bob heard
 both directly, the dispatcher Carol alone by radio, the records' table
 said "aloud" and "by radio".
 
+### The radio call (2026-12-13, testers)
+
+A call on the train radio is an action of its own, not a tone at every
+press of the radio's key (testers: with a beep at each press the air would
+be all beeps). It is the first piece of a fuller train radio (closed
+channels with the station dispatcher, the shunting radio within a station,
+channels switched, the caller on the dispatcher's console, a radio
+window); its message carries the channel and an addressee for that.
+
+- **The key and the button.** Delete (Insert, or none and the button
+  alone: "The radio call's key" in the voice settings,
+  `viewer_state.ini`'s `voice_call_key`), pressed, not held, and only with
+  the game in front (Delete and Insert are every program's keys, unlike
+  the talk's, not read in the background) and not while a line is
+  written; the chat window's "Radio call (Delete)" beside "On the radio"
+  and "Aloud". Its label says what stops it: "Radio call: again in 3 s",
+  "Radio call: this server has none (protocol 1)".
+- **The message** is protocol v2's `radio_call` (20,
+  `net::v2::RadioCall`): the client sends it bare; the server fills in the
+  caller (his user id, nick, a dispatcher or not, the train in his
+  `player_pos`, its number and name) and sends it to those who would hear
+  his voice by radio now, by the voice's rules (`GameServer::how_heard`,
+  shared with the voice: a dispatcher within his radio zone, two players
+  by the distance between their places up to 10 km, dispatchers to each
+  other everywhere; a v2 connection of a player in the game or a console),
+  each with how he hears it (gain, signal, distance), and back to the
+  caller with `echo` and how many it reached. Not by the server's voice
+  setting: a call is no voice. One call in 4 s a caller
+  (`net::v2::radio_call_interval`), the rest dropped without an answer; the
+  client offers the next one a second later still. A call with `to` goes
+  to that nick alone (nobody's client sends one yet); a channel other than
+  the train radio's (0) is dropped. The server's journal: "radio call:
+  Alice from train 3 (No. 2104), heard by 2". A server of protocol 1 has no
+  call: there is no message to carry it (the button says so); an older
+  openRTS server of protocol 2 drops it unread (after 3 s the chat says the
+  server did not answer).
+- **Heard.** The caller hears his own tone at once; a listener hears it as
+  loud as the server says he hears the caller (from half of the call's
+  volume at the reach to all of it near), in the voice's mixer category
+  (the dispatcher's, else the radio's), one tone at a time (a new call
+  cuts the one sounding); "Calling: Alice, train 2104 (Ласточка)",
+  "Calling: dispatcher D" or "Calling: Alice" (on foot) stands first in the
+  row of who talks for 12 s and comes as an amber line in the chat (folded
+  or hidden, the window shows it in its corner with the last lines). The
+  caller's chat says "Your radio call was heard by 2." or "Your radio
+  call: nobody heard it (nobody within reach).". The voice off in the voice
+  settings ("Voice: hear and talk") silences the tones, the lines stay. A
+  console shows each call heard as a notice in the bottom right corner
+  beside the approach bell's (amber, 12 s; a click: the map to the
+  caller's train, `TrackControl::show_train`), and drops the other
+  dispatchers' calls unless "Hear the other dispatchers" is on, as their
+  talks.
+- **The sound** (`viewer/src/radio_call.cpp`): a mod's
+  `SOUND/OPENRTS/RADIO/radio_call.wav`; else the tone of the locomotive
+  radio station's "ДСП" button as RTS's locomotives have it, read from the
+  installation (never shipped with openRTS): the first locomotive folder
+  under `TRAINS/TRAINSET` with `sound/tchm_dcp.wav` (their cab sounds'
+  "Радиостанция" stream plays it for the radio's "ДСП" button: 1400 Hz for
+  2.3 s, then 900 Hz for 1.8 s; the same file in every RTS locomotive that
+  has it); else a two-tone call made by openRTS (1400 Hz 0.5 s, 900 Hz
+  0.4 s). The game's log says which.
+
+## Protocol v2 (openRTS's own, v0.72.0)
+
+Step 1 of `net-protocol-v2.md`: openRTS's own protocol beside RTS's. One
+game speaks one of them: the server's `--protocol 1|2` (2 by default;
+`SessionSettings::protocol`, `ServerOptions::protocol`,
+`TcpServer::set_protocol`). The client tries v2 and falls back to RTS's by
+itself (`RtsConnection::connect`, `Protocol::automatic`).
+
+**The opening.** The client sends v2's preamble alone, 14 bytes:
+`6F 52 0E 00 00 00 'openRTS' 02`. It reads as an RTS package of id 0x526F,
+so a server of RTS's protocol (an older openRTS, one in protocol 1, RTS's
+own) answers "not a login", `04 47`, and closes; the client logs in again
+the old way on a new connection. With nothing behind the preamble such a
+server answers before anything else arrives (with the hello behind it, it
+read the hello as a broken package and dropped the connection, its answer
+often lost). In the automatic mode no answer at all is taken for such a
+server too. A v2 server answers with the same preamble from its reading
+thread; then the client sends its hello and frames go both ways. A server in
+protocol 2 refuses RTS's login with `0x4705`.
+
+**Frames** (`openrts/net/v2/frames.hpp`): a varint size, then a varint
+message type and its fields. A zero size, a frame without a type, a size
+over the limit or a size varint of more than 10 bytes ends the connection.
+The server takes frames up to 4 MiB from a client (`client_frame_limit`, told
+in the welcome); the client takes up to 64 MiB.
+
+**Messages** (`openrts/net/v2/messages.hpp`): the Protocol Buffers wire
+format written by hand (`openrts/net/v2/codec.hpp`): tag = field << 3 |
+wire type (0 varint, 1 fixed64, 2 bytes, 5 fixed32), unknown fields
+skipped, so a newer peer's additions do not break an older one.
+`protoc --decode_raw` reads a dumped body.
+
+| Type | Message | Fields |
+|---|---|---|
+| 1 | hello (client, first) | 1 oldest revision, 2 newest, 3 program, 4 nick, 5 role (0 player, 1 console), 6 password, 7 features |
+| 2 | welcome | 1 revision, 2 program, 3 user, 4 route, 5 description, 6 season, 7 weather, 8 counts (packed), 9 largest frame |
+| 3 | refuse | 1 reason, 2 text, 3 the server's oldest revision, 4 newest |
+| 4 | bye (either way) | 1 reason, 2 text |
+| 5 | ping (either way, every 2 s) | 1 sequence, 2 sent (µs, the sender's steady clock) |
+| 6 | pong | 1 sequence, 2 sent, 3 answered |
+| 7 | legacy | 1 RTS package id, 2 its body, 3 and 4 a per-car package's stamp: the train and its structure version (2026-12-14) |
+| 16 | train_structure (server) | 1 train, 2 version, 3 lasting car numbers (packed), 4 RTS uids (packed), 5 turned cars' indices (packed) |
+| 17 | train_gone (server) | 1 train, 2 its last version |
+| 18 | structure_digest (server, every 5 s) | 1 trains (packed), 2 their versions (packed) |
+| 19 | structure_ask (client) | 1 trains (packed) |
+| 20 | radio_call (either way; "The radio call") | 1 caller, 2 nick, 3 dispatcher, 4 train, 5 its number, 6 its name, 7 channel (0 the train radio), 8 to (a nick), 9 gain and 10 signal (f32, absent 1), 11 distance (m, absent none), 12 echo, 13 heard |
+| 21 | coupling_ask (client, revision 2) | 1 train (the asker's), 2 the other, 3 its front met, 4 the other's front met, 5 and 6 the structure versions the asker saw (absent: not known) |
+| 22 | cut_ask (client, revision 2) | 1 train, 2 car (cut before it), 3 the part that leaves is the cars before the cut, 4 close the end cocks, 5 hold the couplers open, 6 the structure version seen |
+| 23 | structure_refused (server, revision 2) | 1 the ask's type, 2 train, 3 reason (0 other, 1 not his, 2 no such train, 3 changed since, 4 too far, 5 the same train, 6 no coupling there, 7 moving), 4 text |
+
+The revision is 2 (1 until 2026-12-14). The hello offers a range; the
+server takes the newest both speak (`common_revision`) or refuses with its
+own range. Revision 2 adds the couplings and cuts asked of the server
+("Couplings and cuts by the server" below); with revision 1 they go as
+before. Refusals:
+other, revision, not a hello, bad nick, nick busy, not admitted, full, wrong
+password, consoles off, not a dispatcher, broken. Goodbyes: other, kicked,
+flooding, the server stops, taken over (the nick logged in elsewhere),
+timed out, broken.
+
+**RTS's packages in envelopes.** Every package not yet ported goes as
+`legacy` (its id and body as before), both ways, so the whole game plays
+over v2 already. The client's `send()` and `receive()` wrap and unwrap them;
+the server's `TcpServer::send` wraps each RTS frame it is given, each with
+its own superseding key as before.
+
+**Pings.** Both sides ping every 2 s and answer at once from their reading
+threads (the round trip is not held up by a busy tick). A side that has
+heard nothing for 15 s ends the connection: the server says goodbye
+(timed out); the client shuts its socket and the game gets `server_down`.
+The players' panel shows the protocol and the ping; the server's player
+list keeps each one's program, round trip and refused packages.
+
+**Identities.** Train numbers are never given twice in a session (before:
+the lowest free, so a late couple, position or uncouple from one player hit
+the new train of that number). They stay below 2³² while RTS-format packages
+carry them as u32. Every car has a lasting 64-bit number
+(`TrainCar::lasting`, `net/v2/ids.hpp`): given when the server makes the car,
+kept through couplings and cuts; a car from a saved placement keeps its own
+when no other car has it.
+
+**Train structures.** After each package it handles and each tick, the
+server compares every train's cars (lasting numbers, uids, turns) with what
+it last published; a train that changed gets the next version and a
+`train_structure` to the v2 players in the game and the consoles; one that
+is no more, a `train_gone`. A player gets every train's structure right
+after the world. Every 5 s a digest lists every train's version; a client
+asks again (`structure_ask`) for those it has another version of. With
+revision 1 the clients still change trains' cars themselves (couplings,
+cuts), so the viewer only compares: a train whose cars differ at two
+reports in a row is written to the console ("train N has … cars on the
+server, … here").
+
+**Couplings and cuts by the server** (revision 2, 2026-12-14; step 3 of
+`net-protocol-v2.md`, "State ownership" 5). The client no longer couples or
+cuts on its own:
+- a meeting whose couplers would lock (`resolve_contacts` with
+  `ask_couplings`) holds ours at the other train as at a wall (two of ours
+  go on at a common speed) and asks (`coupling_ask`, the ends that met, the
+  versions it saw), once a second for a pair till the answer; the car
+  menu's "Couple" asks the same;
+- a cut from the car menu, Track control or the test key asks (`cut_ask`:
+  the car, which part leaves - the driver stays with his cab -, the cocks
+  and couplers);
+- the server checks that the asker is of the train's crew (its owner, one
+  of its owners, at its controls), that the versions are still the trains'
+  (both drivers asking at one meeting: the second finds it made), that the
+  ends are within 30 m on its copies of the trains, and for a cut that
+  there is a coupling there and the owner's fresh motion is under 1 m/s;
+  then makes it with `couple_trains` / `cut_train` and tells everyone, the
+  asker too (`couple` / `uncouple`, no local part id: the part has the
+  server's id at once), and the new structures; or answers
+  `structure_refused` with why, said on the asker's screen (not when the
+  other's ask came first);
+- the client makes it only when the server tells it: `NetSession::coupled`
+  joins the trains, `uncoupled` cuts with the cocks and couplers it asked.
+
+A broken coupler still cuts on the owner's computer (its train's physics
+are his) and is told as before. A revision 1 client next to revision 2
+ones couples and cuts itself as before; the first coupling the server
+takes wins, as between two older clients.
+
+**Stamped per-car packages** (2026-12-14, step 3; fields 3 and 4 of the
+`legacy` envelope, which older peers skip). A package that addresses cars
+of a train by their place in it can arrive after the train's cars changed
+(a coupling or a cut made on the server meanwhile): car 3 is another car
+then. The client stamps such packages with the train and the structure
+version its cars of it were written for, and the server drops one whose
+train has another version now, or whose cars changed since the last
+version it published (a fresh hash of them: a coupling in the trains' step
+is published on the next tick). Dropped ones are told in the journal once
+a minute per player and package and counted per player
+(`UserSummary::stale`; no window shows it yet).
+- Stamped: `car_cargo`, `openrts_car_action`, `openrts_doors`,
+  `openrts_train_state`, `train_pos`, `openrts_train_motion` by TCP (its
+  datagrams go unstamped), `derail`, `openrts_car_view`, `sound_trigger`,
+  `sound_values`, `sound_state`, `car_light`, `car_state`,
+  `openrts_helper_cars`.
+- The version is the one the client's own cars of the train match (the
+  server's in order, by uid; `NetSession::match_stamps` each frame before
+  the sends), not simply the newest it was told: the structure and the
+  `couple` / `uncouple` that made it arrive by different queues, and a
+  package for the old cars under the new version would be taken.
+- A train of ours whose matched version moved on sends its looks, lights,
+  sounds, doors and views again under the new stamp (some under the old
+  may have been dropped).
+- Cars not as the server's for over 3 s (a client's record gone apart):
+  its packages go unstamped, as before stamps, said once in the log, rather
+  than every one dropped. Unstamped packages (version 0, older clients) are
+  taken as before.
+
+**One writer per train.** The server drops a package about a train from one
+who does not drive it (its owner, one of its owners, a helper on it), told
+in the journal once a minute per player and package, counted in the player
+list:
+
+- the train's motion and visible state (`train_pos`, `train_pos_forced`,
+  `train_stands`, `openrts_train_motion`, lights, sounds, `car_state`, car
+  views, signals passed): its driver; motion of a train the server runs, no
+  one;
+- `train_wake`, `derail`: its driver or a console; nobody's train, no player
+  (the server steps nobody's cars since 2026-12-14, below);
+- `couple`: one of the two trains his, or both nobody's; `uncouple`: the
+  train his or nobody's (another's is asked of its owner by the car menu,
+  `openrts_car_action`, which stays open);
+- cargo (`car_cargo`, since 2026-12-14; open to all before): its crew (its
+  owner, one of its owners, a helper on it: the engineer of a train the
+  server runs loads it at the industries), anyone for nobody's cars, a
+  console; no player for the server's TRAFFIC. A player's openRTS loads at
+  its pickups its own trains, the one it is aboard and nobody's cars, so
+  the rule refuses only what another program might send.
+
+**Every motion on the server (step 3, 2026-12-14).** The server program
+runs the trains it gives openRTS players by default (`--client-runs-trains`
+or the start form's checkbox for the old way; `ServerOptions::
+server_runs_trains` stays off for those who embed the server); its TRAFFIC
+it ran already. Nobody's cars (STATIC, LOOSE, left, cut off) are its own
+bodies too: standing asleep at no cost, woken and moved by a train running
+into them (coupled when the locks catch, else shoved by the buffers) or a
+player's push (`openrts_push`, set on its copy as for its own trains), their
+places sent to everyone as its own trains' are. Before, they were walls on
+the server and moved by nobody. In the trains it steps:
+
+- a coupler that breaks is cut there after the step (`cut_train`'s
+  `broke`: the hoses torn, the couplers left closed), the part a train of
+  its own, TRAFFIC's or nobody's as the train was, told to everyone as any
+  cut, with a journal note; before, the train went on whole;
+- a derailment goes to everyone (`0x4636 derail`: the cars off, their
+  rolls), once more each time one more car comes off, kept for those who
+  join; before, it was only in the journal;
+- the trains it runs keep their own state every 30 s as a player's openRTS
+  sends its own (`0x45FB`), so a placement saved keeps their air, cabs and
+  DLLs, and a train given to the server with a state kept (a placement's,
+  its last player's openRTS's) goes on from it (`own_state_into`: of the
+  same cars only) instead of RTS's air from the start.
+
+**Placements** keep each car's lasting number (an `id` line after its
+`car` line; older openRTS skips it), so a server restarted from its
+autosave, or a train lifted and put again, keeps its cars' numbers.
+
+**The packet dump** (`packet_dump.hpp`) keeps v2's own messages as kinds 7
+(client to server) and 8 (server to client): a varint type and the body (a
+hello's body is not kept: its password). `tools/mp-capture/mp_dump.py`
+prints them by name.
+
+## Bots
+
+Headless players over the real protocol and sockets
+(`openrts/net/bots.hpp`), the measure of the network's rework
+(`net-protocol-v2.md`, item 16):
+
+- `BotSwarm`: each bot logs in (protocol 2 by default, RTS's when the server
+  speaks only that) as `<prefix><n>`, comes in without a train (an openRTS
+  server lets an openRTS player watch), takes the world and keeps reading:
+  it answers pings, keeps the trains' structures and asks again for those a
+  digest says it lacks, as the game's client does. `report()`: logged in, by
+  protocol 2, in the world, gone, failed, the pings' median and worst, the
+  structures held, packages and messages received.
+- `LinkProxy`: a TCP relay that holds every byte `delay_ms` plus up to
+  `jitter_ms` each way, never out of order, at most `bytes_per_second`.
+  TCP loses nothing, so a bad link shows as delays, jitter and stalls.
+- `openrts-bots --server <host:port> [--count 16] [--prefix bot]
+  [--seconds 60] [--delay <ms>] [--jitter <ms>] [--rate <bytes a second>]
+  [--protocol auto|1|2] [--drive [--hand <ms>]]`: the bots against a
+  server, a line a second; with `--delay`, `--jitter` or `--rate`, through a
+  link of its own. 32 bots through 40 ms ± 20 ms on Kuban: all in the world
+  in about 8 s, a round trip of 110 ms.
+- Engineers (`BotOptions::drive`, `--drive`, step 3): a bot given a train
+  the server runs (the `helper` note "at its controls", user 0) sits at its
+  controls as the game's client does: `helper_input` watch for its first
+  car every second (the server sends that cab while it hears it) and a hand
+  every `hand_every_ms` (operate on a control no cab has, `0xFFFFFFF0`: the
+  whole way to the train's DLLs and back, nothing changed). `report()` adds
+  the bots driving, their hands, the cabs and their trains' places that
+  came back. `openrts.server` (`bots_drive_server_trains`): 8 engineers
+  through 40 ms ± 20 ms, each given a train the server runs; their hands,
+  their places, nothing refused, none lost, the server's tick measured. On
+  Kuban 2026-12-14: 6 ЭД9М the server ran and 6 engineers through
+  60 ms ± 30 ms, about 10 hands and 25 cabs a second each, none lost
+  (`net-protocol-v2.md`, step 3).
+
 ## Tests
+
+- `openrts.net_v2`: varints (10 bytes at most, the tenth one bit), zigzag,
+  fields (the Protocol Buffers example `08 96 01`), unknown fields skipped,
+  broken data refused, frames fed byte by byte (a 100 KB one), the limits,
+  every message there and back, a structure of 15 000 cars, revisions, the
+  number counter.
+- `openrts.server` (protocol 2): the hello welcomed, refused when it is not
+  first, with no common revision, an RTS login on a v2 server; structures
+  with the world, lasting car numbers, train_gone, a new number after a
+  removal, asked again; another's `train_pos` dropped and counted; pings,
+  the round trip, the digest, the silent closed, the kick's goodbye; over
+  the loopback, both protocols with openRTS's client (v2 alone to an RTS
+  server refused, RTS's login to a v2 server refused, the fallback); 16 bots
+  through a link of 30–50 ms: all in by protocol 2, in the world with the
+  train's structure, pings at both ends, the structure gone when the train
+  is taken off; a placement keeps a car's lasting number.
+- `openrts.server` `radio_call()`: a call filled in by the server (not as
+  the client wrote it), its train's number and name, to a player 4 km off
+  at the voice's level with the distance, to none 16 km off, to the
+  dispatcher at 70 %, back to the caller with how many heard it; the next
+  one within 4 s dropped; the dispatcher's everywhere, then within his
+  radio zone alone; a call from outside the zone reaching nobody, told so;
+  another channel dropped; one to a nick to him alone.
 
 - `openrts.net`: fields and strings both ways, nested packages, broken
   lengths, package names, a snapshot with every modelled package written,

@@ -6,6 +6,8 @@
 // its gates and lights from that state, rings crossing.sms, and tells the
 // road its state. See docs/world-objects.md.
 
+#include "scene_lists.hpp"
+#include <span>
 #include <cstdint>
 #include <future>
 #include <map>
@@ -41,7 +43,8 @@ public:
     // Each frame: the crossings among the streamed objects, the trains'
     // approach sections and the gates, lights and bells.
     // `gain`: the share of outside sound that reaches the listener (his room's doors and windows).
-    void update(float elapsed, const std::vector<renderer::StreamedInstance>& visible,
+    // `entries`: the visible crossings (SceneLists).
+    void update(float elapsed, const std::vector<renderer::StreamedInstance>& visible, std::span<const SceneLists::Entry> entries,
                 const std::vector<const simulation::Train*>& trains, const glm::vec3& listener, audio::VoiceSink* sink,
                 float gain = 1.0f, const simulation::SpeedLimits* limits = nullptr);
     void stop_sound(audio::VoiceSink& sink);

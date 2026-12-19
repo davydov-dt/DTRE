@@ -259,6 +259,7 @@ void TrainExtraSounds::update(const float elapsed, std::span<const ExtraSoundTra
         if (squeal && moan_ && !state.moan && !state.moan_done && braking && kmh < 20.0f && kmh > 0.5f && train.deceleration > 0.05f
             && train.speed / train.deceleration <= moan_seconds_) {
             state.moan = sound.play(moan_, audio::VoicePlayback::once, audio::VoiceSpace::positional);
+            sound.set_category(state.moan, train.category);
             state.moan_age = 0.0f;
             state.moan_level = 0.0f;
             state.moan_done = true;
@@ -290,6 +291,7 @@ void TrainExtraSounds::update(const float elapsed, std::span<const ExtraSoundTra
             } else {
                 if (!state.squeak) {
                     state.squeak = sound.play(squeak_, audio::VoicePlayback::loop, audio::VoiceSpace::positional);
+                    sound.set_category(state.squeak, train.category);
                     state.squeak_pitch = random(0.95f, 1.05f);
                 }
                 if (state.squeak) sound.set(state.squeak, state.squeak_level, state.squeak_pitch, state.at);
@@ -347,7 +349,10 @@ void TrainExtraSounds::update(const float elapsed, std::span<const ExtraSoundTra
                     continue;
                 }
             } else {
-                if (!car.voice && squeal_) car.voice = sound.play(squeal_, audio::VoicePlayback::loop, audio::VoiceSpace::positional);
+                if (!car.voice && squeal_) {
+                    car.voice = sound.play(squeal_, audio::VoicePlayback::loop, audio::VoiceSpace::positional);
+                    sound.set_category(car.voice, train.category);
+                }
                 if (car.voice) sound.set(car.voice, car.level, pitch, car.at);
             }
             ++it;

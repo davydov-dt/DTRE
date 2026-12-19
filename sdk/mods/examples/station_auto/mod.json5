@@ -1,0 +1,26 @@
+// An example mod for docs/mods-api.md: the station dispatcher's (ДСП's)
+// automation at one station. A draft of the PLANNED API: nothing here runs
+// yet. The manifest's form is proposed (docs/mods-api.md, "The manifest").
+{
+  id: "station_auto",
+  name: "Автоматика станции",
+  version: "1.0.0",
+  api: "1.0", // the API version it was written for (docs/mods-api.md, "Versions of the API")
+  description: "Задаёт поездам маршруты на станцию, как ДСП: пассажирские — на главный путь, грузовые — на боковой.",
+  license: "GPL-3.0-or-later",
+
+  // Shown to the server's admin before the mod runs.
+  //   track:   the dispatcher's work through the interlocking: routes
+  //            (segments) for any train, players' trains too
+  //   players: a panel (a form) at the dispatchers
+  permissions: ["track", "players"],
+
+  // The admin sets these in the server window; the mod reads MOD.Settings
+  // (snake_case here, PascalCase in Luau: freight_track -> FreightTrack).
+  settings: {
+    station: { default: "Ильская", label: "Станция" },
+    distance: { default: 2500, label: "Задавать маршрут за, м до станции", min: 500, max: 10000 },
+    freight_track: { default: "", label: "Путь приёма грузовых (пусто — любой боковой)" },
+    enabled: { default: true, label: "Автоматика включена при запуске" },
+  },
+}

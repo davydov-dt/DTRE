@@ -360,11 +360,13 @@ void make_route(const ConvertRequest& request, const formats::ZdsRoute& route, c
     const bool shared = request.scenery && request.shared_library && request.textures == TextureTarget::openrts && !request.game_folder.empty();
     if (shared) {
         library = load_general_content(request.routes_folder);
-        if (!library.ok() || library.steam_build != request.steam_build || library.target != request.textures) {
+        if (!library.ok() || library.steam_build != request.steam_build || library.target != request.textures
+            || library.winter != request.winter_textures) {
             const auto made = convert_general_content({.game_folder = request.game_folder,
                                                        .routes_folder = request.routes_folder,
                                                        .steam_build = request.steam_build,
                                                        .target = request.textures,
+                                                       .winter = request.winter_textures,
                                                        .progress =
                                                            [&](const std::string& stage, const double fraction) {
                                                                if (request.progress) request.progress("game content: " + stage, fraction);
@@ -375,7 +377,7 @@ void make_route(const ConvertRequest& request, const formats::ZdsRoute& route, c
             }
             result.library_converted = true;
             result.library_shapes = made.shapes;
-            result.library_textures = made.textures + made.night_textures;
+            result.library_textures = made.textures + made.night_textures + made.winter_textures;
             result.lines.push_back("the game's content into " + utf8(request.routes_folder / general_route_id) + ": " + std::to_string(made.objects) +
                                    " types, " + std::to_string(made.shapes) + " shapes, " + std::to_string(made.textures) + " textures, " +
                                    std::to_string(made.lamps) + " lamps");
@@ -394,6 +396,7 @@ void make_route(const ConvertRequest& request, const formats::ZdsRoute& route, c
                                    .game_folder = request.game_folder,
                                    .route_folder = folder,
                                    .target = request.textures,
+                                   .winter = request.winter_textures,
                                    .general = shared && library.ok() ? &library : nullptr,
                                    .extra_types = {records.begin(), records.end()},
                                    .progress = request.progress});
@@ -466,7 +469,7 @@ void make_route(const ConvertRequest& request, const formats::ZdsRoute& route, c
     if (request.scenery) {
         result.statics = written.statics;
         result.shapes = scenery.shapes;
-        result.textures = scenery.textures + scenery.night_textures;
+        result.textures = scenery.textures + scenery.night_textures + scenery.winter_textures;
         result.bc1_textures = scenery.texture_formats.contains("DXT1") ? scenery.texture_formats.at("DXT1") : 0;
         result.bc7_textures = scenery.texture_formats.contains("BC7") ? scenery.texture_formats.at("BC7") : 0;
         result.left_out = scenery.unknown_types;
@@ -478,8 +481,8 @@ void make_route(const ConvertRequest& request, const formats::ZdsRoute& route, c
         std::string formats_text;
         for (const auto& [name, count] : scenery.texture_formats) formats_text += (formats_text.empty() ? "" : ", ") + std::to_string(count) + " " + name;
         result.lines.push_back(std::to_string(written.statics) + " objects of route1.map, " + std::to_string(scenery.shapes) + " shapes, " +
-                               std::to_string(scenery.textures) + " textures (" + formats_text + ") and " + std::to_string(scenery.night_textures) +
-                               " night ones: " + std::to_string(scenery.source_bytes / 1048576) + " MB of images in " +
+                               std::to_string(scenery.textures) + " textures (" + formats_text + "), " + std::to_string(scenery.night_textures) +
+                               " night and " + std::to_string(scenery.winter_textures) + " winter ones: " + std::to_string(scenery.source_bytes / 1048576) + " MB of images in " +
                                std::to_string(scenery.ace_bytes / 1048576) + " MB");
         if (scenery.lamps > 0) result.lines.push_back(std::to_string(scenery.lamps) + " lamps lighting at night");
         if (scenery.general_objects > 0)

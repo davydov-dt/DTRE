@@ -434,6 +434,11 @@ std::optional<std::pair<std::int32_t, std::int32_t>> parse_world_tile_name(const
     return std::pair{*x, *z};
 }
 
+std::optional<std::pair<std::int32_t, std::int32_t>> parse_world_file_name(const std::string_view filename) {
+    if (core::fold_case(core::path_text(std::filesystem::path(filename).extension())) != ".w") return std::nullopt;
+    return parse_world_tile_name(filename);
+}
+
 RouteDefinition parse_route_definition(const std::string_view trk_bytes) {
     RouteDefinition result;
     std::string error;

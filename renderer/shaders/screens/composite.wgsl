@@ -32,6 +32,45 @@ fn to_display(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
 }
 
+// A train's display (RmlUi) on triangles of the scene: on a plane of its
+// own, or over the part of a shape's faces it covers (docs/train-displays.md).
+struct ImageOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) colour: vec4<f32>,
+};
+
+@vertex
+fn vs_image(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) colour: vec4<f32>,
+            @location(3) lift: f32) -> ImageOut {
+    let to_eye = frame.eye.xyz - position;
+    let length_to_eye = max(length(to_eye), 0.001);
+    // Along the line to the eye: its place on the screen stays, only its
+    // depth comes nearer. Its own lift, a little more with the distance (the
+    // depth's and the placing's rounding grow with it), never past half the
+    // way to the eye.
+    let along = min(lift + 0.00005 + length_to_eye * 0.00002, length_to_eye * 0.5);
+    let lifted = position + to_eye / length_to_eye * along;
+    var out: ImageOut;
+    out.position = frame.view_projection * vec4<f32>(lifted, 1.0);
+    out.uv = uv;
+    out.colour = colour;
+    return out;
+}
+
+// The image premultiplied in its display encoding (RmlUi blends so): back
+// to straight, tinted, blended as the screens; nothing outside its 0..1.
+@fragment
+fn fs_image(input: ImageOut) -> @location(0) vec4<f32> {
+    let texel = textureSampleBias(image, image_sampler, input.uv, -0.5);
+    let inside = select(0.0, 1.0, all(input.uv >= vec2<f32>(0.0)) && all(input.uv <= vec2<f32>(1.0)));
+    var display = min(texel.rgb / max(texel.a, 0.00001), vec3<f32>(1.0)) * input.colour.rgb;
+    if (frame.eye.w > 0.5) {
+        display = pow(display, vec3<f32>(2.2));
+    }
+    return vec4<f32>(display, texel.a * input.colour.a * inside);
+}
+
 // Half a mip level sharper, as the straight path.
 @fragment
 fn fs_composite(input: VertexOut) -> @location(0) vec4<f32> {

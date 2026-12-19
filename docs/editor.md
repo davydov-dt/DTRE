@@ -4,7 +4,8 @@ Status: a plan (2026-12-05); built: stage 1, the shell (2026-12-05);
 stage 2: 2.1, the `scene` module (2026-12-05, with the reflection, step 1
 of the common order in `roadmap.md` §9), 2.2–2.5 (2026-12-08); 3.1,
 objects (2026-12-08); 3.2, the terrain tile's format and the height
-sampler (2026-12-09; its renderer not yet). Each has "Built" under it. The order in which openRTS's
+sampler (2026-12-09) and its CDLOD renderer (2026-12-11). Each has
+"Built" under it. The order in which openRTS's
 map editor is built, on the design in `scene.md` (objects and components,
 scenes in JSON5) and `assets.md` (assets, importing, building). Each stage
 is coded when the user says so. `scene.md`, `assets.md`, `roadmap.md`,
@@ -1034,6 +1035,92 @@ not yet):**
   the renderer's old one at 10^5 points, an MSTS tile as openRTS's own to
   5 mm, shared edges, normals, rays, holes), `ace_png` (16-bit grey),
   `project_build` (the terrain rule).
+
+**Built 2026-12-11 (the CDLOD renderer):**
+- `renderer/src/terrain_cdlod.*` (`CdlodTerrain`, inside
+  `TerrainRenderer`): a route's tile with
+  `Terrain/<x>_<z>.terrain.json5.orc` is drawn by CDLOD instead of its
+  MSTS tile (its `.t` not read); the other tiles stay MSTS's, as they
+  were.
+- The selection, per tile and per view: a quadtree of 16 x 16 leaves of
+  64 cells (128 m) up to the whole tile, levels 2, 4, 8, 16 and 32 m,
+  ranges 450, 900, 1800 and 3600 m. A node splits while its box is in
+  the next finer level's range; a leaf's box diagonal is at most half the
+  finest range, so neighbours differ by a level at most. A part of a node
+  out of its children's range is drawn by the node at its quarter.
+- The morph: over the last quarter of a level's range a vertex moves
+  vertically onto the coarser level's surface (an edge's midpoint onto
+  its ends' mean, a cell's centre onto its coarse cell's diagonal, the
+  MSTS checkerboard a level up). No cracks where levels meet.
+- Exact levels: for each leaf the coarsest level whose triangles hold all
+  its samples, edges in, within 1.5 height steps (`cdlod_exact_levels`,
+  worked out again for an edit's leaves). A node is not split where its
+  level is exact already: an MSTS tile made openRTS's own is drawn at 8 m
+  near the eye (its samples' own spacing), a flat one coarser, 2 m only
+  where the ground has 2 m detail. Finer neighbours leave no crack, their
+  edge samples lie on its edges. In the test 3.5 times fewer cells.
+- One grid of 64 x 64 cells (vertex buffer and u16 indices) in Morton
+  order: an aligned block of cells is a run of indices, so a node's
+  quarter and an MSTS patch's block are one draw each.
+- The GPU: heights of all loaded own tiles in one `R16Uint` texture array
+  (a layer a tile, grown x2 when full); a table of tiles (floor, step,
+  the neighbours' layers for normals across edges, patches, holes,
+  weights, palette); the frame's nodes in a storage buffer (the depth
+  passes' first, each colour pass's after them: VR's two eyes add
+  theirs). The vertex shader reads heights with `textureLoad`,
+  morphs, and works out the normal from the heights (over 8 m on a
+  converted tile, the normals MSTS draws; over 2 m otherwise).
+- `update_own_heights` writes an edit's rectangle of the texture and
+  updates the min/max tree and the exact levels; the rest stays.
+- Shading: the same terrain functions as MSTS's tiles, both paths (RTS's
+  and experimental), fog, shadows, lamps, seasons and snow. A converted
+  tile's patch layer: each patch's texture and microtexture with MSTS's
+  UV. Painted layers over it by their weights: a palette of materials
+  (base colour with its height map in alpha, normal map, ORM; 512², their
+  season folders), blended by height where the layer asks. The blend
+  keeps no arrays in the shader (they cost a millisecond in memory), and
+  the hole `discard` is in a pipeline of its own for tiles with holes (a
+  discard anywhere disables the early depth test).
+- Depth: the shadow cascades, the camera's depth pre-pass, the surfaces
+  and the pick, each with and without holes.
+- Water, grass and rays from the tile's 8 m mesh (`build_own_tile_mesh`):
+  water quads over the water cells, grass with its MSTS UV masks, the
+  BLAS for the rays. These are rebuilt when a tile is set, not on each
+  edit (3.3).
+- Hot reload: a changed `Terrain/` file reloads its tile; a changed
+  `TILES/` file reloads them all.
+- The converter: `openrts-route-convert --native-terrain` makes each MSTS
+  tile openRTS's own (`Terrain/<x>_<z>.terrain.json5` + `.height.png`,
+  `.water.png` where there is water; the patches kept).
+  `formats::terrain_tile_of_name` reads MSTS's tile names (the quadtree's
+  hex digits). `terrain_tile_from_msts` no longer falls to the nearest
+  samples on a tile's north edge (it was 21 m off there). Kuban: 466
+  tiles, 23 MB of sources, 16 MB built.
+- A fix found on the way: a world's sounds `w±XXXXXX±ZZZZZZ.ws` were taken
+  for its tile `.w`, and the converter wrote the sounds over the tile's
+  scene. `formats::parse_world_file_name` takes `.w` only; the converter,
+  `RouteContent` and `RouteStreamer` use it.
+- The levels' debug view: `openrts_viewer --terrain-lod`, a colour a level
+  (2 m red, 4 m yellow, 8 m green, 16 m cyan, 32 m blue) blending into the
+  next by the morph, the cells outlined. The viewer's panel shows "Own
+  terrain (CDLOD): tiles, areas, triangles", and the capture report logs
+  the same.
+- Checked on converted Kuban (flat) and Malohitovka (hills, 120 m) against
+  their MSTS originals, DLSS and TAA off: mean difference 0.12–0.18 of 255,
+  0.04–0.06 % of pixels over 8 (grass and shadow edges), both shading
+  paths. The main pass is cheaper than with MSTS's tiles (Malohitovka
+  1.08 against 1.43 ms; the depth pre-pass 0.39 against 0.81 ms).
+- Tests: `terrain_cdlod` (the selection from 10 eyes: each cell once,
+  levels a level apart, no crack over 1 mm; exact levels: flat, 8 m and
+  2 m leaves, no crack beside an exact node over 1.6 cm, an edit worked
+  out again; the morph; the grid's Morton order and checkerboard; an MSTS
+  tile made own within 6 mm at 10^5 points; the 8 m mesh; tile and world
+  file names), `shader_compile` (the own tiles' pipelines, holes and the
+  levels' view).
+- Left as limits: where an own tile meets an MSTS one the own side can be
+  drawn coarser than 8 m far off (a thin seam); water is per 64-cell
+  block; grass only on tiles with patches; the palette is 512², and
+  layer maps only in BC are not read.
 
 ### 3.3 Terrain tools
 

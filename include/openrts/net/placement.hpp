@@ -22,8 +22,12 @@
 //   from <name>      (optional: the included placement it came from)
 //   owner <nick>     (optional: the player it is given to on logging in)
 //   state <base64>   (optional: the train's own state, 0x45FB's bytes)
+//   lifted <key> <unix time> <by>   (optional: a train lifted off the track,
+//                    its key among the lifted, when and by whom; 2026-12-12)
 //   car <flags> <handbrake 0..1, "-" none> <folder\name.eng|.wag>
 //   shoes <front>,<rear>   (optional, the car before: its brake shoes)
+//   cargo <base64>   (optional, the car before: its loads, 0x461C's body
+//                    past the train and the car; 2026-12-12)
 //   end
 // The kind is RTS's (0 STATIC, 1 PLAYER, 2 TRAFFIC, 3 LOOSE), the subtype
 // the console's category (0 other, 1 passenger, 2 freight), the state
@@ -43,6 +47,8 @@ struct PlacementCar {
     std::optional<float> handbrake;
     std::u16string file; // "folder\\name.eng", under TRAINS/TRAINSET
     std::string shoes;   // "front,rear" by formats::brake_shoe_name, empty: the car's own
+    Bytes cargo;         // its loads: car_cargo's (0x461C) body past the train and the car, empty: none kept
+    std::uint64_t id{};  // its lasting number on the server (protocol v2, "id" line), 0: none kept
     [[nodiscard]] std::uint8_t chocks() const noexcept { return static_cast<std::uint8_t>((flags >> 8) & 3u); }
 };
 
@@ -59,6 +65,12 @@ struct PlacementTrain {
     std::string from; // the included placement it came from, empty: its own
     std::string owner; // the player's nick (UTF-8) it goes back to, empty: nobody's
     Bytes own_state;   // its state as its owner's openRTS sent it (0x45FB), empty: none
+    // A train lifted off the track and kept to be put again (the server's
+    // "lift", 2026-12-12): its key among the lifted (0: not lifted), when
+    // (Unix seconds) and by whom.
+    std::uint32_t lifted_key{};
+    std::int64_t lifted_at{};
+    std::string lifted_by;
 };
 
 struct Placement {

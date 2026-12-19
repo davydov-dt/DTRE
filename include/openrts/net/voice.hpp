@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <openrts/net/wire.hpp>
 
@@ -108,5 +109,44 @@ struct VoiceLevel {
 // not heard); nothing beyond the reach.
 [[nodiscard]] std::optional<VoiceLevel> voice_level(double distance);
 [[nodiscard]] VoiceLevel dispatcher_voice_level();
+
+// A dispatcher's radio zone (2026-12-12, testers: dispatchers of their own
+// stations heard all over the route): circles on the route's map, set at
+// his console. A player outside every circle neither hears him nor is
+// heard by him; no circles: the whole route, as before. Dispatchers hear
+// each other everywhere, but a console hears the others only with its
+// "Hear the other dispatchers" (off at first, 2026-12-12; the console drops
+// their frames). The console keeps it and sends it when it comes.
+//
+// 0x45DB openrts_radio_zone, console -> server: u8 the count (at most
+// radio_zone_circles) and so many circles: i16 tile x, i16 tile z, f32 x,
+// f32 z (the centre, as player_pos has places), f32 the radius (m).
+// 0x45DA openrts_radio_zones, server -> consoles: every dispatcher's: u16
+// the count, then each: text_u16 his nick and his zone as above.
+struct RadioCircle {
+    std::int16_t tile_x{}, tile_z{};
+    float x{}, z{};
+    float radius{}; // m
+    bool operator==(const RadioCircle&) const = default;
+};
+struct RadioZone {
+    std::vector<RadioCircle> circles; // none: the whole route
+    bool operator==(const RadioZone&) const = default;
+};
+struct DispatcherZone {
+    std::u16string nick;
+    RadioZone zone;
+    bool operator==(const DispatcherZone&) const = default;
+};
+inline constexpr std::size_t radio_zone_circles = 16;
+// A circle's radius is kept within these (m).
+inline constexpr float radio_zone_smallest = 100.0f;
+inline constexpr float radio_zone_largest = 100000.0f;
+[[nodiscard]] Bytes encode_radio_zone(const RadioZone& zone);
+[[nodiscard]] std::optional<RadioZone> decode_radio_zone(ByteView body);
+[[nodiscard]] Bytes encode_radio_zones(const std::vector<DispatcherZone>& zones);
+[[nodiscard]] std::optional<std::vector<DispatcherZone>> decode_radio_zones(ByteView body);
+// Whether a place (tile and its x, z) is in the zone; true with no circles.
+[[nodiscard]] bool in_radio_zone(const RadioZone& zone, std::int32_t tile_x, std::int32_t tile_z, double x, double z);
 
 } // namespace openrts::net

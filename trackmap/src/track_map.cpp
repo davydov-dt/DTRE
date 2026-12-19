@@ -24,7 +24,7 @@ constexpr double tile = 2048.0;
 // the track (`towards`: the side, any point there; none: above the line as
 // it reads), starting at `anchor` (or centred on it).
 void text_along(ImDrawList* draw, const ImVec2 anchor, ImVec2 along, const ImU32 colour, const char* text, const float size,
-                const float side, const std::optional<ImVec2> towards, const bool centred) {
+                const float side, const std::optional<ImVec2> towards, const bool centred, const ImU32 plate = 0) {
     const float length = std::sqrt(along.x * along.x + along.y * along.y);
     if (length < 1e-6f) {
         along = ImVec2(1.0f, 0.0f);
@@ -49,6 +49,14 @@ void text_along(ImDrawList* draw, const ImVec2 anchor, ImVec2 along, const ImU32
     // rectangle, and laid at the screen's corner the names had vanished.
     const ImVec2 corner(centred ? -box.x * 0.5f : 0.0f, -box.y * 0.5f);
     const int first = draw->VtxBuffer.Size;
+    // A plate under it, turned with it: a white ground and a thin edge.
+    if (plate != 0) {
+        const float pad = (std::max)(1.5f, size * 0.15f);
+        const ImVec2 lo(anchor.x + corner.x - pad, anchor.y + corner.y - pad * 0.5f);
+        const ImVec2 hi(anchor.x + corner.x + box.x + pad, anchor.y + corner.y + box.y + pad * 0.5f);
+        draw->AddRectFilled(lo, hi, plate);
+        draw->AddRect(lo, hi, IM_COL32(40, 40, 40, 200), 0.0f, 0, 1.0f);
+    }
     draw->AddText(font, size, ImVec2(anchor.x + corner.x, anchor.y + corner.y), colour, text);
     const float away = off * (side + box.y * 0.5f);
     const ImVec2 shift(anchor.x + up.x * away, anchor.y + up.y * away);
@@ -103,6 +111,14 @@ void text_along(ImDrawList* draw, const ImVec2 anchor, ImVec2 along, const ImU32
 }
 
 } // namespace
+
+ImU32 signal_aspect_colour(const int aspect, const bool dark) {
+    if (dark || aspect < 0 || aspect > 7) return IM_COL32(110, 110, 110, 255);
+    if (aspect <= 1) return IM_COL32(230, 30, 20, 255);
+    if (aspect == 2) return IM_COL32(240, 240, 240, 255);
+    if (aspect <= 5) return IM_COL32(245, 205, 30, 255);
+    return IM_COL32(30, 200, 70, 255);
+}
 
 void draw_direction_arrow(ImDrawList* draw, const ImVec2 front, const ImVec2 rear, const ImU32 fill, const ImU32 outline, const float size) {
     float dx = front.x - rear.x, dy = front.y - rear.y;
@@ -723,59 +739,134 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
             draw->AddText(ImVec2(p.x + 5.0f, p.y - 14.0f), IM_COL32(60, 60, 60, 255), text);
         }
     }
-    // Signals: a square in the colour of the obeyed NORMAL head.
+    // Signals: a square in the colour of the obeyed NORMAL head. A mast
+    // with heads of both ways (a shunting signal and the white marker of the
+    // other way on one post) is two squares side by side, each in its own
+    // way's colour, as rts_server.exe's console draws its two signal objects
+    // (testers 2026-12-13: the marker's white stood for the whole mast and
+    // the shunting signal looked gone).
     if (signals && layers.signals && scale_ > 0.15) {
         const auto& objects = signals->objects();
         const auto& heads = signals->heads();
+        // The names are sized to the map: 2.5 m tall, at most 16 px, times
+        // the layer's scale, and left out below 7 px (a fixed size made a
+        // mess zoomed out).
+        const float name_size = (std::min)(static_cast<float>(2.5 * scale_), 16.0f) * std::clamp(layers.signal_name_scale, 0.5f, 3.0f);
+        const float mark = std::clamp(static_cast<float>(scale_ * 4.0), 4.0f, 10.0f);
+        const float r = 3.5f;
+        // An object's heads by the way they protect: [0] the first placed
+        // head's, [1] the other; each head with its place on the track.
+        struct Way {
+            std::vector<std::pair<std::uint32_t, std::optional<simulation::TrackPoint>>> heads;
+            ImVec2 dir{0.0f, 0.0f}; // its first placed head's way on the screen
+            bool placed = false;
+            ImU32 colour = 0;
+            ImVec2 centre{0.0f, 0.0f};
+        };
+        Way ways[2];
         for (std::uint32_t i = 0; i < objects.size(); ++i) {
             const auto p = at(place_of(objects[i].placement.position));
             if (!visible(p)) continue;
-            int aspect = -1;
+            for (auto& way : ways) {
+                way.heads.clear();
+                way.placed = false;
+            }
             for (const auto h : objects[i].heads) {
                 const auto& head = heads[h];
-                if (head.type && head.type->function == formats::SignalFunction::normal) aspect = (std::max)(aspect, static_cast<int>(head.state));
+                std::optional<simulation::TrackPoint> track;
+                if (head.placed) track = network_->point(head.node, head.offset);
+                ImVec2 dir(0.0f, 0.0f);
+                if (track) {
+                    const float heading = track->heading + (head.forward ? 0.0f : 3.14159265f);
+                    dir = ImVec2(std::sin(heading), -std::cos(heading));
+                }
+                const int w = track && ways[0].placed && dir.x * ways[0].dir.x + dir.y * ways[0].dir.y < 0.0f ? 1 : 0;
+                if (track && !ways[w].placed) {
+                    ways[w].dir = dir;
+                    ways[w].placed = true;
+                }
+                ways[w].heads.emplace_back(h, track);
             }
-            if (aspect < 0 && !objects[i].heads.empty()) aspect = static_cast<int>(heads[objects[i].heads.front()].state);
-            const ImU32 colour = aspect <= 1 ? IM_COL32(230, 0, 0, 255) : aspect <= 5 ? IM_COL32(240, 200, 0, 255) : IM_COL32(0, 190, 0, 255);
-            // Which track it governs: a line from the signal to the place of
-            // each head on the track, and a mark there pointing the way the
-            // head protects.
-            for (const auto h : objects[i].heads) {
-                const auto& head = heads[h];
-                if (!head.placed) continue;
-                const auto track = network_->point(head.node, head.offset);
-                if (!track) continue;
-                const auto q = at(*track);
-                draw->AddLine(p, q, IM_COL32(60, 60, 60, 220), 1.5f);
-                const float heading = track->heading + (head.forward ? 0.0f : 3.14159265f);
-                const ImVec2 dir(std::sin(heading), -std::cos(heading));
-                const float mark = std::clamp(static_cast<float>(scale_ * 4.0), 4.0f, 10.0f);
-                draw->AddLine(q, ImVec2(q.x + dir.x * mark, q.y + dir.y * mark), colour, 2.0f);
-                draw->AddCircleFilled(q, 2.0f, IM_COL32(40, 40, 40, 255));
-            }
-            const float r = 3.5f;
-            draw->AddRectFilled(ImVec2(p.x - r, p.y - r), ImVec2(p.x + r, p.y + r), colour);
-            draw->AddRect(ImVec2(p.x - r, p.y - r), ImVec2(p.x + r, p.y + r),
-                          selected_signal == i ? IM_COL32(255, 255, 255, 255) : IM_COL32(0, 0, 0, 255));
-            // The names are sized to the map: 2.5 m tall, at most 16 px, and
-            // left out below 7 px (a fixed size made a mess zoomed out).
-            const float name_size = (std::min)(static_cast<float>(2.5 * scale_), 16.0f);
-            if (layers.signal_names && signal_name && name_size >= 7.0f) {
-                const auto name = signal_name(i);
-                if (!name.empty()) {
-                    // Along the track its first head governs, beside it on
-                    // the signal's side; at the signal when it has no place.
-                    std::optional<simulation::TrackPoint> track;
-                    for (const auto h : objects[i].heads) {
-                        if (heads[h].placed && (track = network_->point(heads[h].node, heads[h].offset))) break;
-                    }
-                    if (track) {
-                        const ImVec2 dir(std::sin(track->heading), -std::cos(track->heading));
-                        text_along(draw, at(*track), dir, IM_COL32(120, 60, 0, 255), name.c_str(), name_size, name_size * 0.35f, p, false);
-                    } else {
-                        draw->AddText(ImVec2(p.x + 5.0f, p.y - 15.0f), IM_COL32(120, 60, 0, 255), name.c_str());
+            const bool two = !ways[1].heads.empty();
+            for (auto& way : ways) {
+                if (way.heads.empty()) continue;
+                // Its NORMAL heads' strongest aspect, dark if that head
+                // lights nothing (a mast's heads of the other ways, the
+                // "-new" types' STOP); else its first head's.
+                int aspect = -1;
+                const simulation::SignalHead* strongest = nullptr;
+                for (const auto& [h, track] : way.heads) {
+                    const auto& head = heads[h];
+                    if (!head.type || head.type->function != formats::SignalFunction::normal) continue;
+                    if (static_cast<int>(head.state) > aspect ||
+                        (static_cast<int>(head.state) == aspect && strongest && simulation::head_dark(*strongest))) {
+                        aspect = static_cast<int>(head.state);
+                        strongest = &head;
                     }
                 }
+                if (!strongest) {
+                    strongest = &heads[way.heads.front().first];
+                    aspect = static_cast<int>(strongest->state);
+                }
+                way.colour = signal_aspect_colour(aspect, simulation::head_dark(*strongest));
+                // Two ways: each square moved along the track to the side its
+                // heads protect.
+                way.centre = two && way.placed ? ImVec2(p.x + way.dir.x * (r + 1.0f), p.y + way.dir.y * (r + 1.0f)) : p;
+                // Which track it governs: a line from the signal to the place
+                // of each head on the track, and a mark there pointing the way
+                // the head protects.
+                for (const auto& [h, track] : way.heads) {
+                    if (!track) continue;
+                    const auto q = at(*track);
+                    draw->AddLine(way.centre, q, IM_COL32(60, 60, 60, 220), 1.5f);
+                    const float heading = track->heading + (heads[h].forward ? 0.0f : 3.14159265f);
+                    const ImVec2 dir(std::sin(heading), -std::cos(heading));
+                    draw->AddLine(q, ImVec2(q.x + dir.x * mark, q.y + dir.y * mark), way.colour, 2.0f);
+                    draw->AddCircleFilled(q, 2.0f, IM_COL32(40, 40, 40, 255));
+                }
+            }
+            for (const auto& way : ways) {
+                if (way.heads.empty()) continue;
+                const auto c = way.centre;
+                draw->AddRectFilled(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), way.colour);
+                draw->AddRect(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r),
+                              selected_signal == i ? IM_COL32(255, 255, 255, 255) : IM_COL32(0, 0, 0, 255));
+            }
+            if (!layers.signal_names || name_size < 7.0f || (!signal_head_name && !signal_name)) continue;
+            // A name along the track by its head's place, beside it on the
+            // signal's side; at the signal when it has no place.
+            const bool plated = layers.signal_name_plates;
+            const auto put = [&](const std::string& name, const std::optional<simulation::TrackPoint>& track) {
+                if (track) {
+                    const ImVec2 dir(std::sin(track->heading), -std::cos(track->heading));
+                    text_along(draw, at(*track), dir, plated ? IM_COL32(15, 15, 15, 255) : IM_COL32(120, 60, 0, 255), name.c_str(), name_size,
+                               name_size * 0.35f, p, false, plated ? IM_COL32(255, 255, 255, 235) : 0);
+                } else {
+                    draw->AddText(ImVec2(p.x + 5.0f, p.y - 15.0f), IM_COL32(120, 60, 0, 255), name.c_str());
+                }
+            };
+            if (signal_head_name) {
+                // Each different name of a way by its first head having it
+                // (on a gantry each track's own, on a mast its own way's).
+                for (const auto& way : ways) {
+                    for (std::size_t k = 0; k < way.heads.size(); ++k) {
+                        const auto name = signal_head_name(way.heads[k].first);
+                        if (name.empty()) continue;
+                        bool again = false;
+                        for (std::size_t j = 0; j < k && !again; ++j) again = signal_head_name(way.heads[j].first) == name;
+                        if (!again) put(name, way.heads[k].second);
+                    }
+                }
+            } else if (const auto name = signal_name(i); !name.empty()) {
+                // The object's name by its first placed head.
+                std::optional<simulation::TrackPoint> track;
+                for (const auto& [h, place] : ways[0].heads) {
+                    if (place) {
+                        track = place;
+                        break;
+                    }
+                }
+                put(name, track);
             }
         }
     }
@@ -855,10 +946,11 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
     // Trains: their cars; the selected one outlined.
     for (const auto& train : trains) {
         const float width = std::clamp(static_cast<float>(scale_ * 3.2), 4.0f, 14.0f);
-        for (const auto& [front, rear] : train.cars) {
-            const auto a = at(front), b = at(rear);
+        for (std::size_t i = 0; i < train.cars.size(); ++i) {
+            const auto a = at(train.cars[i].first), b = at(train.cars[i].second);
             if (train.id == selected_train) draw->AddLine(a, b, IM_COL32(255, 255, 255, 255), width + 4.0f);
             draw->AddLine(a, b, train.derailed ? IM_COL32(255, 0, 0, 255) : train.colour, width);
+            if (i < train.engines.size() && train.engines[i]) draw->AddLine(a, b, IM_COL32(225, 25, 25, 255), (std::max)(width * 0.5f, 2.0f));
         }
         // The way it faces: an arrow ahead of its head, along its first car
         // (the whole train when that is too short on the screen to tell).

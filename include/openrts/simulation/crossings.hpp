@@ -1,12 +1,16 @@
 #pragma once
 
-// Level crossings as block sections: a train entering the approach section
-// holds the crossing closed until its whole body has passed, as the real
-// approach/removal sections do. The approach length is the real notice
-// distance (docs/world-objects.md, "Level crossings"): the time a car needs
-// to clear the crossing, the apparatus' reaction and a reserve, at the
-// route's speed. The RTS per-frame time (distance / speed) is not used: a
-// stopped train must not open the crossing.
+// Level crossings, in one of two modes (docs/world-objects.md, "Level
+// crossings"). The default approach-section mode treats a crossing as a block
+// section: a train entering the approach section holds it closed until its
+// whole body has passed, as the real approach/removal sections do. The
+// approach length is the real notice distance: the time a car needs to clear
+// the crossing, the apparatus' reaction and a reserve, at the route's speed;
+// a train that stopped after moving must not open the crossing. The RTS mode
+// reproduces rts1.exe from the route's own LevelCrParameters and LevelCrTiming:
+// distance / speed each step, so a stopped train opens the crossing unless it
+// stands on it. A train that has never moved holds neither mode's approach
+// section ahead of it, only the crossing under it.
 //
 // The viewer renders the gates and lights from CrossingInfo; RoadTraffic
 // stops cars at the crossing's stop line from it. See docs/world-objects.md.
@@ -24,19 +28,26 @@ namespace openrts::simulation {
 class SpeedLimits;
 class Train;
 
+// The crossing logic: openRTS's own approach sections, or RTS's own
+// distance / speed from the route's LevelCrParameters and LevelCrTiming.
+enum class CrossingMode : std::uint8_t { approach = 0, rts = 1 };
+
 struct CrossingSettings {
+    CrossingMode mode = CrossingMode::approach;
     // The minimum notice time of a guarded crossing (АПС): 40 s, 50 s with
     // the attendant's warning signalling. openRTS uses the guarded value.
     double min_notice = 40.0;
     // The barriers start lowering this long after the lights and the bell:
-    // the release relay's 14..16 s, so a car already entering can clear.
+    // openRTS's 14 s, not RTS's. TsSh-530-11 (9.4) requires measuring the
+    // interval from the lights to the barrier; it sets no value, so the
+    // crossing's project does.
     double warning_delay = 14.0;
     // t_notice = 0.72 * crossing length + this: 35 s for a crossing the
     // barriers do not fully cover, 45 s for one they do.
     double notice_base = 45.0;
-    // A train leaving the approach section opens the crossing after the
-    // release relay's delay (8..16 s), not at once: a short loss of shunt
-    // must not open it under a train.
+    // A train leaving the approach section opens the crossing after this
+    // release delay: openRTS's 8 s, the short-loss-of-shunt protection
+    // TsSh-530-11 (9.4) has checked. The project sets the real value.
     double release_delay = 8.0;
     double min_approach = 50.0;
     double max_approach = 3000.0;
@@ -54,6 +65,7 @@ struct CrossingInfo {
     bool occupied = false; // a train's body is on the crossing
     double approach_length{}; // m, from the crossing back along the track
     double half_width{};      // m, the crossing's half width over the road
+    double barrier_time{};    // s, the gates' swing, from the route in RTS mode
 };
 
 class CrossingSystem {
@@ -69,6 +81,10 @@ public:
     // The route's speed limits, for the approach length. May be null (the
     // fallback speed is used); when it changes the lengths are recomputed.
     void set_speed_limits(const SpeedLimits* limits);
+
+    // Switches between openRTS's approach sections and RTS's own logic. The
+    // crossings' transient state is dropped, so the next update starts open.
+    void set_mode(CrossingMode mode);
 
     // One step after the trains moved: marks the approach and removal
     // sections, latches the crossing closed, and releases it after the
@@ -95,6 +111,11 @@ private:
         std::uint32_t tracks = 1;
         double min_distance = 50.0;
         double crossing_length = 0.0;
+        // The route's LevelCrParameters and LevelCrTiming, for RTS mode.
+        double close_time = 25.0;
+        double close_distance = 50.0;
+        double warn_time = 60.0;
+        double gate_time = 5.0;
         bool held = false;
         bool approach_now = false;
         bool occupied_now = false;
@@ -105,6 +126,8 @@ private:
 
     void recompute(Crossing& crossing);
     void rebuild_max_approach();
+    void update_approach(std::span<const Train* const> trains, double elapsed);
+    void update_rts(std::span<const Train* const> trains);
 
     const TrackNetwork& network_;
     CrossingSettings settings_;

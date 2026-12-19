@@ -46,6 +46,7 @@ add_library(openrts_renderer STATIC
     src/sky_renderer.cpp
     src/sky_light.cpp
     src/native_sky.cpp
+    src/terrain_cdlod.cpp
     src/terrain_renderer.cpp
     src/terrain_grass.cpp
     src/shader_code.cpp)
@@ -92,8 +93,17 @@ if(OPENRTS_ENABLE_WGPU)
         set_target_properties(openrts_wgpu_native PROPERTIES IMPORTED_LOCATION "${OPENRTS_WGPU_LIBRARY}")
     endif()
 
-    target_sources(openrts_renderer PRIVATE src/wgpu_context.cpp src/wgpu_texture.cpp)
+    target_sources(openrts_renderer PRIVATE src/wgpu_context.cpp src/wgpu_texture.cpp src/gpu_ledger.cpp)
     target_include_directories(openrts_renderer PUBLIC "${OPENRTS_WGPU_INCLUDE_DIR}")
+    # Who holds the video memory (gpu_ledger.hpp): every C++ source of the
+    # renderer and of what is built on it makes and lets go of buffers and
+    # textures through the ledger's wrappers.
+    set(openrts_ledger_hooks "${PROJECT_SOURCE_DIR}/include/openrts/renderer/gpu_ledger_hooks.hpp")
+    if(MSVC)
+        target_compile_options(openrts_renderer PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/FI${openrts_ledger_hooks}>")
+    else()
+        target_compile_options(openrts_renderer PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${openrts_ledger_hooks}>")
+    endif()
     target_compile_definitions(openrts_renderer PUBLIC OPENRTS_HAS_WGPU=1)
     target_link_libraries(openrts_renderer PUBLIC openrts_wgpu_native)
     # VR (docs/vr.md): with openRTS's wgpu-native (third_party/wgpu-native).

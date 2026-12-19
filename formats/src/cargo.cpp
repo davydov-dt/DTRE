@@ -465,6 +465,15 @@ PickupDescription read_pickup_description(const TextNode& node) {
             pickup.points.push_back({number(points, 1 + i * 3), number(points, 2 + i * 3), number(points, 3 + i * 3)});
         }
     }
+    // openRTS's own (docs/cargo.md, "Several points"): the rate of the
+    // pickup as a whole and of each point; the shape's .openrts side file
+    // may give them too (formats/shape_override.hpp), the .sd left as RTS
+    // reads it.
+    pickup.total_speed = (std::max)(0.0f, number(node.child("ortspickuptotalspeed"), 0));
+    if (const auto* speeds = node.child("ortspickuppointspeeds"); speeds && !speeds->values.empty()) {
+        const auto count = static_cast<std::size_t>((std::max)(0.0f, number(speeds, 0)));
+        for (std::size_t i = 0; i < count && 1 + i < speeds->values.size(); ++i) pickup.point_speeds.push_back((std::max)(0.0f, number(speeds, 1 + i)));
+    }
     if (const auto* area = node.child("pickuparea"); area && area->values.size() >= 6) pickup.area = box_of(area);
     if (const auto* table = node.child("cargotable")) {
         for (const auto& item : table->children) {

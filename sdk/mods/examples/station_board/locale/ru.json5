@@ -1,0 +1,8 @@
+// The mod's strings for tr(), Russian first (docs/mods-api.md, "Texts").
+// Another language goes beside it as locale/<language>.json5 with the same
+// keys; a key missing there is taken from this file.
+{
+  "board.title": "Статистика станций",
+  "board.key": "Окно статистики станций: показать / скрыть",
+  "board.empty": "Пока ничего не сделано: ни одной стоянки у платформы и ни одной погрузки.",
+}

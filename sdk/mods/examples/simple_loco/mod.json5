@@ -1,0 +1,20 @@
+// An example mod for docs/mods-api.md: a minimal train plugin in Luau, in
+// the style of the locomotive DLLs' ts.h (Cab, Engine, Loco). A draft of the
+// PLANNED API (stage 5 of docs/scripting.md): nothing here runs yet. The
+// manifest's form is proposed.
+//
+// The plugin is not started by the manifest: the locomotive's .eng names it,
+// as it names a native plugin now (docs/train-systems.md, "Native plugins"):
+//     EngExtended ( ORTSTrainPlugin ( "logic.luau" ) )
+// The file joins the VFS with the mod's TRAINS/ folder, so the .eng of
+// TRAINS/TRAINSET/openRTS_SimpleLoco finds logic.luau beside it. A mod may
+// bring that .eng too, or replace another locomotive's by the same path.
+{
+  id: "simple_loco",
+  name: "Простой электровоз (пример плагина)",
+  version: "1.0.0",
+  api: "1.0",
+  description: "Пример логики локомотива на Luau: ГВ, токоприёмник, контроллер, реверсор, амперметр.",
+  license: "GPL-3.0-or-later",
+  permissions: [],
+}

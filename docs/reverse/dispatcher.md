@@ -555,6 +555,23 @@ each `SignalUnit` is matched to a TDB signal item by position (tile and
 x/y/z within 0.2 m) and its name kept; `0x41B6D0` then creates a label
 object (world kind 20) 3 m above each named signal.
 
+**On the console** a name belongs to the signal object its `SignalUnit` is
+matched to (`0x449C68`, "Signal modes on the server" above). On a mast with
+heads of both ways the second way's object is the one kept 20 m along the
+track, and the installed routes name exactly that unit — by data,
+2026-12-13: Uspensk's Успенская-II depot, TrItemRefs `[3013 3012 3011
+3010]` — object 1001 `{3013 T_Stop_R, 3012 T_Stop_W}` (way 0) at the items'
+place, unit 1001 unnamed; object 1002 `{3011 T_Head_WR_speciale, 3010
+T_Stop_R}` (way 1) moved, unit 1002 "М26" 19.7 m off; the same for М24
+(objects 1003/1004), М28 (998/999), М30, М32, and Озёрное-II's М3 (440/441,
+world signal UiD 8893 `T_Signal_Head_WRW-new.s`, four heads). The console
+draws the way-0 object, whose `T_Stop_W` shows RESTRICTING, as a white
+circle at the items' place and the named shunting signal at the moved place
+(testers' screenshots). The game's own match (`0x4903DC`, by the items'
+places) finds no item for such a unit and leaves its label at the unit's
+Position, 20 m off. openRTS names every item of the matched object
+(`simulation::rts_signal_name_items`; `docs/paths.md`, Ctrl+F7).
+
 ## In-game overlay keys (`rts1.exe`, `0x402C88` toggles, `0x408574` draws) — CONFIRMED
 
 | Keys | Flag | What is drawn |

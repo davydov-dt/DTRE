@@ -34,6 +34,23 @@ struct ScreenSurface {
     float width{}, height{};
 };
 
+// An image drawn by someone else laid on triangles of the scene: a train's
+// display (RmlUi, viewer/src/train_displays.cpp) on a plane of its own, or
+// over the part of a shape's faces it covers (docs/train-displays.md).
+struct ScreenImageVertex {
+    glm::vec3 position{};               // scene coordinates
+    glm::vec2 uv{};                     // in the image: outside 0..1 nothing is drawn
+    std::uint32_t colour = 0xFFFFFFFFu; // RGBA8 tint, 0xAABBGGRR (a display lit by the scene: its light)
+    float lift{};                       // m towards the eye over the face it lies on
+};
+
+struct ScreenImageDraw {
+    // RGBA8 Unorm, display-encoded colour, alpha premultiplied, with its
+    // mipmaps; alive till the frame is submitted.
+    WGPUTextureView view = nullptr;
+    std::uint32_t first{}, count{}; // vertices (triangles) in the frame's list
+};
+
 // openRTS: each screen drawn into an image of its own at about 5000 pixels
 // a metre (several times what it covers on the monitor), blended with
 // premultiplied alpha in linear light, its mipmaps averaged in linear light,
@@ -65,6 +82,11 @@ public:
     [[nodiscard]] std::uint32_t add_texture(Rgba8ImageView image, bool premultiplied = false);
     // This frame's triangles, replacing the last frame's.
     void set(std::vector<ScreenQuadVertex> vertices, std::vector<ScreenQuadDraw> draws, std::vector<ScreenSurface> surfaces);
+    // This frame's images on triangles (drawn after the screens, as they
+    // are: over the depth, not writing it, at their own light), replacing
+    // the last frame's.
+    void set_images(std::vector<ScreenImageVertex> vertices, std::vector<ScreenImageDraw> draws);
+    [[nodiscard]] bool has_images() const noexcept;
     // Supersampled: draws each screen into its image (before the main pass).
     void prepare(WGPUCommandEncoder encoder);
     // `single_sample`: over an upscaler's or the temporal AA's output (one

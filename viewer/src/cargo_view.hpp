@@ -5,6 +5,8 @@
 // frame (simulation::Pickup), the cargo drawn on the cars and falling from
 // the loaders, and the crane's "Load cargo" window.
 
+#include "scene_lists.hpp"
+#include <span>
 #include <cstdint>
 #include <future>
 #include <map>
@@ -72,6 +74,42 @@ struct CargoDraw {
 void cargo_node_adjustments(const simulation::CarCargo& cargo, const renderer::RenderModel& model,
                             std::vector<renderer::NodeAdjustment>& adjustments);
 
+// Where a pickup reaches the cars, as CargoView::update tests them (the
+// bounds and loading zones Ctrl+Num* shows, object_bounds.hpp).
+struct PickupZone {
+    enum class Kind : std::uint8_t {
+        // A crane's PickupArea: the car's middle (`car_middle` m over its
+        // origin) inside `area` (the pickup's space), `margin` m over and
+        // under it.
+        crane_area,
+        // A crane without an area: the car's middle within `reach` m of it.
+        crane_round,
+        // A platform or a trestle: a point within `side` m of the car's axis
+        // and the car's body over the track `along` m either way of the
+        // point (half its PickupLength and its PlacementMargin).
+        platform,
+        // A loader over the car: a point within `side` m of the car's axis
+        // over one of its loading areas (or an intake point, or the car).
+        loader,
+    };
+    enum class Work : std::uint8_t { loading, unloading, both };
+    Kind kind = Kind::loader;
+    Work work = Work::loading;
+    glm::mat4 transform{1.0f};     // the pickup's: its shape's space to the scene
+    std::vector<glm::vec3> points; // platform, loader: its points (PickupPoints, else its origin), the scene's
+    float side{};                  // platform, loader
+    float along{};                 // platform
+    formats::CargoBox area;        // crane_area
+    float margin{};                // crane_area
+    float reach{};                 // crane_round
+    float car_middle{};            // cranes
+    std::uint16_t type{};          // PickupType
+    std::string cargo;             // its cargo's name shown ("" none)
+    std::int32_t tile_x{}, tile_z{}; // its world file's tile
+    std::uint32_t uid{};           // and UiD
+    simulation::PickupState state = simulation::PickupState::off;
+};
+
 class CargoView {
 public:
     CargoView(std::shared_ptr<const core::Vfs> vfs, core::VirtualPath route);
@@ -84,8 +122,9 @@ public:
     // Finds the pickups among `visible` (their .sd's ESD_Pickup_Object, or a
     // world Pickup's own fields), then runs those switched on over the cars
     // near them; their sounds (pickup.sms) heard at `listener`.
-    void update(float elapsed, const std::vector<renderer::StreamedInstance>& visible, renderer::ModelLibrary& library,
-                TrainView& trains, const glm::vec3& listener = {}, audio::VoiceSink* sink = nullptr, float gain = 1.0f);
+    // `entries`: the visible pickups and objects that may be (SceneLists).
+    void update(float elapsed, const std::vector<renderer::StreamedInstance>& visible, std::span<const SceneLists::Entry> entries,
+                renderer::ModelLibrary& library, TrainView& trains, const glm::vec3& listener = {}, audio::VoiceSink* sink = nullptr, float gain = 1.0f);
     void stop_sound(audio::VoiceSink& sink);
     // A crane's nodes moving to the load it lowers (PickupCraneShapeNodes).
     [[nodiscard]] std::optional<std::vector<renderer::NodeAdjustment>> adjustments(const renderer::StreamedInstance& instance,
@@ -103,11 +142,18 @@ public:
     void close_window();
     [[nodiscard]] std::size_t pickups() const noexcept { return pickups_.size(); }
     [[nodiscard]] std::string report() const;
+    // The pickups among the visible ones within `range` m of `eye`: where
+    // each reaches the cars, by the rules update() loads them with.
+    [[nodiscard]] std::vector<PickupZone> zones(const glm::vec3& eye, float range) const;
 
 private:
     // What the pickups are loading or unloading now (RTS's "Pickup type: %s
     // Current cargo: %s"), drawn as a small window while they work.
     struct Activity {
+        std::tuple<std::int32_t, std::int32_t, std::uint32_t> place{}; // the pickup's Key (world tile, UiD)
+        std::size_t unit{};  // the car's train in TrainView
+        std::size_t point{}; // the point serving it (from 1)
+        std::size_t points = 1; // how many the pickup has
         std::string pickup;  // its type's name
         std::string cargo;   // the kind's
         std::size_t car{};   // the car's number in its train (from 1)
@@ -188,7 +234,7 @@ private:
     };
 
     const formats::WorldObjectPlacement* world_object(const Key& key);
-    void scan(const std::vector<renderer::StreamedInstance>& visible, renderer::ModelLibrary& library);
+    void scan(const std::vector<renderer::StreamedInstance>& visible, std::span<const SceneLists::Entry> entries, renderer::ModelLibrary& library);
     void say_state(Place& place, TrainView& trains);
     [[nodiscard]] std::vector<Offer> offers(const Place& place) const;
     void load_selected(Place& place, TrainView& trains);

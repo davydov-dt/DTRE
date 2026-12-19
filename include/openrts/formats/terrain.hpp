@@ -5,6 +5,8 @@
 #include <array>
 #include <filesystem>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <openrts/core/vfs.hpp>
@@ -17,6 +19,9 @@ namespace openrts::formats {
 // File name stem of the 2048 m terrain tile at MSTS tile coordinates, e.g.
 // "-11ac64cc" (quadtree path through the 32768 x 32768 tile world).
 [[nodiscard]] std::string terrain_tile_name(std::int32_t tile_x, std::int32_t tile_z);
+// The tile of such a stem (or file name: "-11ac64cc.t", "-11ac64cc_y.raw"),
+// none for another name.
+[[nodiscard]] std::optional<std::pair<std::int32_t, std::int32_t>> terrain_tile_of_name(std::string_view name);
 
 struct TerrainShader {
     std::string name;                  // DetailTerrain, AlphaTerrain, ...

@@ -22,6 +22,12 @@ struct WindowOptions {
     // --effects shadows,clusters,ao,aerial | none: the experimental path's
     // effects for this run, instead of the panel's remembered ones.
     std::optional<std::string> effects;
+    // --effects-later <s> <list>: that list in place of the effects <s> s
+    // after the loop starts (a switch's cost measured, --frame-log).
+    std::optional<std::pair<double, std::string>> effects_later;
+    // --experimental-later <s>: the experimental path chosen <s> s after the
+    // loop starts, as F10 would (its models made again, a check).
+    std::optional<double> experimental_later;
     // --light-range <m>: the experimental path's light range for this run (0: as RTS).
     std::optional<float> light_range;
     // --headlight-reach <factor>: the trains' headlights' reach for this run (1: as RTS).
@@ -90,6 +96,11 @@ struct WindowOptions {
     bool shadow_cache_check = false;
     // --fly-test <m/s> [deg/s]: the free camera flies on, turning (a check).
     float fly_speed = 0.0f;
+    // --benchmark <scene> <file> (benchmark.hpp, docs/benchmark.md): once
+    // the loading is over and a warm-up passed, the frames measured for the
+    // scene's seconds, the result written to the file, the game closed.
+    std::string benchmark_scene;
+    std::string benchmark_file;
     // --vr: the frames in a headset through OpenXR, seated in the cab
     // (docs/vr.md; openRTS's wgpu-native, on Vulkan).
     bool vr = false;
@@ -238,6 +249,17 @@ struct WindowOptions {
     // --capture-screen-click <display>:<object>: 10 s before the capture, a
     // click on that object of that display's screen in the driven cab.
     std::optional<std::pair<std::uint32_t, std::size_t>> capture_screen_click;
+    // --capture-display-click <display>:<x>:<y>: 10 s before the capture, a
+    // click at (x, y) (its pixels) on that train display of the driven cab
+    // (docs/train-displays.md), through its document as the mouse's.
+    struct DisplayClick {
+        std::string display;
+        float x = 0.0f, y = 0.0f;
+    };
+    std::optional<DisplayClick> capture_display_click;
+    // --watch-displays: the trains' displays read anew when their files
+    // change (their documents, styles, scripts, the shapes' .openrts).
+    bool watch_displays = false;
     // --capture-passage <index>: at 0.3 of capture_at the engineer stands in
     // the cab or salon of car `index` (from 0) of the driven train, at its
     // passage door to the next car, the door opened (the next car's room
@@ -252,6 +274,7 @@ struct WindowOptions {
     // its window opens (Ctrl+F9); it rolls until the capture ends, when the
     // window's tape is printed.
     bool capture_tape = false;
+    std::optional<std::size_t> capture_air_inspector; // --capture-air-inspector <car, from 1>
     bool capture_profile = false; // the profile strip (Ctrl+F4) on at 0.2 of capture_at
     // --frame-log <file>: a CSV line a frame (its time, the CPU stages, the
     // GPU's frame when measured, the lamps), for finding stutters.
@@ -264,6 +287,9 @@ struct WindowOptions {
     // meanwhile, once a second, the clock, the frames and the sound's voices
     // go to the log (the world and its sound run on in the background).
     bool capture_minimise = false;
+    // --capture-size <w>x<h>: a capture's window at this size, not 1280 x 720
+    // (a check at the player's screen's; the window is off the screen).
+    std::optional<std::pair<int, int>> capture_size;
 };
 
 [[nodiscard]] int run_window_viewer(ViewerScene& scene, const WindowOptions& options);

@@ -309,6 +309,10 @@ private:
     };
     std::optional<Drag> drag_; // the switch the mouse holds
     std::deque<std::string> log_;
+    // The host's stop as last logged: once, not every frame (2026-12-12: the
+    // line filled the DLL's messages, the DLL's own last words pushed out).
+    std::string stop_logged_;
+    bool busy_logged_ = false;
 public:
     // What the DLLs see of the world (signals, speed limits), set before each step.
     trainplugin::LegacyWorld& world() noexcept { return driver_ ? driver_->world() : world_; }

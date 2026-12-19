@@ -28,6 +28,7 @@ struct ShapeOptions {
     bool translucent = false; // blended (glass), else a clear part is cut out
     bool smooth = false;
     bool night = false;  // a NIGHT variant of the image (ESD_Alternative_Texture 256)
+    bool snow = false;   // a SNOW (winter) one (1; with the night's 257)
     // The model's v counts from the image's bottom (zds_v_from_bottom: a
     // BMP's), else from its top as MSTS's (a TGA's).
     bool v_from_bottom = false;

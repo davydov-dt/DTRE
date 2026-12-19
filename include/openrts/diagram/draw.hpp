@@ -1,0 +1,195 @@
+#pragma once
+
+// Drawing a station's diagram with its live state into an ImGui draw list
+// (docs/native-signalling-implementation.md, "The diagram"; openrts_diagram_ui).
+// The `arm` style: the colours of a dispatcher among the testers
+// (2026-12-13): a train route green, a shunting route yellow, occupied red,
+// free grey; insulated joints white strokes across the track; switches with
+// their normal position's stroke and their number at it; micro-signals with
+// every lens of the signal, the lit ones in their colours («Розжиг
+// настоящий»). The screens of the plan (docs/images/signalling) are drawn by
+// this code in openrts-arm --demo.
+
+#include <openrts/diagram/layout.hpp>
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <imgui.h>
+#include <imgui_internal.h>
+
+namespace openrts::diagram {
+
+enum class SwitchPosition : std::uint8_t { plus, minus, moving, no_control, trailed };
+
+struct SwitchState {
+    SwitchPosition position = SwitchPosition::plus;
+    bool in_route = false; // locked by a route (no sign of its own: the route's band)
+    bool blocked = false;  // locked by the ДСП: an empty red square on its point
+    bool local = false;    // under local control: a key by its number
+    bool shared = false;   // on the edge of two areas of control
+};
+
+// A signal's indication, as its lenses light.
+enum class Aspect : std::uint8_t {
+    red,
+    yellow,
+    two_yellow,
+    green,
+    green_flashing,
+    yellow_flashing,
+    yellow_flashing_yellow,
+    white,
+    blue,
+    invitation, // red and the lunar white flashing
+    off,
+    unknown, // no data from the server
+};
+
+struct SignalState {
+    std::optional<Aspect> aspect; // none: closed (red; a shunting signal blue, a block signal green)
+    bool blocked = false;
+};
+
+struct RouteState {
+    bool shunting = false;
+    std::vector<Point> path;
+};
+
+enum class TrainKind : std::uint8_t { passenger, freight, suburban, shunting, other };
+
+struct TrainTag {
+    std::string number;
+    std::string section;
+    int dir = 0; // +1 right, -1 left, 0 none
+    TrainKind kind = TrainKind::other;
+    std::optional<double> x; // along the section's row; else its middle
+    int side = 0;            // 0 on the track, -1 above it, +1 below it
+    std::string delay;
+    bool selected = false;
+    bool occupies = true; // its section counts as occupied
+};
+
+struct Release {
+    std::string left; // "2:41"
+    float fraction = 0.5f;
+};
+
+enum class PickKind : std::uint8_t { signal, switch_, section, train };
+
+struct Pick {
+    PickKind kind = PickKind::signal;
+    std::string key;
+    friend bool operator==(const Pick&, const Pick&) = default;
+};
+
+struct LiveState {
+    std::map<std::string, SwitchState, std::less<>> switches; // missing: plus, or as its route sets it
+    std::map<std::string, SignalState, std::less<>> signals;
+    std::set<std::string, std::less<>> occupied;
+    std::set<std::string, std::less<>> nodata;
+    bool nodata_all = false;
+    std::vector<RouteState> routes;
+    std::vector<RouteState> queued;
+    std::vector<RouteState> preview;
+    std::vector<TrainTag> trains;
+    std::map<std::string, Release, std::less<>> release;
+    // A stretch's track's direction now ("left"/"right" -> "I"/"II" -> +1/-1).
+    std::map<std::string, std::map<std::string, int, std::less<>>, std::less<>> stretch_dir;
+    std::vector<Pick> selected;
+    std::set<std::string, std::less<>> candidate_signals;
+    std::set<std::string, std::less<>> candidate_tracks; // sections of possible route ends
+    std::vector<Point> foul_joints;                      // out-of-gauge joints: red
+
+    // Sets the switches of a route (as the interlocking reports them).
+    void set_route(const RouteDef& route);
+};
+
+enum class Style : std::uint8_t { arm, relay };
+
+// The diagram's fonts (Arial and Consolas at a few sizes), added to the
+// current ImGui atlas by add_fonts(); text is drawn at the size the scale
+// wants from the nearest one.
+struct Fonts {
+    ImFont* sans = nullptr;
+    ImFont* sans_bold = nullptr;
+    ImFont* mono_bold = nullptr;
+};
+// Into the current ImGui context's atlas (after ui::load_fonts()); returns
+// the fonts (null members where no file was found: ImGui's default is used).
+Fonts add_fonts();
+
+struct DrawOptions {
+    // The window onto the grid (x0, y0, x1, y1); empty: the layout's view.
+    std::optional<std::array<double, 4>> view;
+    float yscale = 1.0f; // the rows' spacing over the columns'
+    Style style = Style::arm;
+    bool section_names = true;
+    bool track_numbers = true;
+    bool stretches = true;  // the neighbours' names
+    bool platforms = true;
+    bool stretch_arrows = true; // the ДСП's console: arrows, no block signals (the author's views: false)
+    bool train_numbers = true;
+    // A still picture (the plan's images, --capture): flashing lenses ringed
+    // and lit, not blinking.
+    bool still = false;
+    double time = 0.0; // seconds, for blinking
+    ImU32 background = IM_COL32(15, 15, 15, 255);
+    const Fonts* fonts = nullptr;
+};
+
+struct Interaction {
+    std::optional<Pick> hovered;
+    std::optional<Pick> clicked;
+    std::optional<Pick> right_clicked;
+};
+
+// Where the diagram drew things (screen px), for callouts, frames and menus.
+struct Geometry {
+    ImVec2 origin;
+    float unit = 1.0f;  // px per grid unit across
+    float unit_y = 1.0f;
+    std::map<std::string, ImRect, std::less<>> signal_boxes;
+    std::map<std::string, ImRect, std::less<>> switch_boxes;
+    std::map<std::string, ImRect, std::less<>> train_boxes;
+    [[nodiscard]] ImVec2 to_screen(Point p) const noexcept {
+        return {origin.x + static_cast<float>(p.x) * unit, origin.y - static_cast<float>(p.y) * unit_y};
+    }
+};
+
+// Draws the layout in `rect` (screen px; clipped to it), scaled to fit the
+// view. Mouse picks are reported in `interaction` when the rect is hovered.
+Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const LiveState& state, const DrawOptions& options,
+              Interaction* interaction = nullptr);
+
+// --- Pieces the consoles draw beside the diagram, in its style.
+
+// A train's number in a frame of its kind's colour with its direction's
+// triangle and its delay, centred on `at` (or its top left corner there).
+// Returns its box.
+ImRect draw_train_badge(ImDrawList* list, ImVec2 at, const TrainTag& train, const Fonts* fonts, float size, ImU32 background,
+                        bool dimmed = false, bool top_left = false);
+// A signal head as on site, lenses top to bottom; lit and flashing ones by
+// index; optional texts to the right. Returns its box.
+ImRect draw_signal_head(ImDrawList* list, ImVec2 top_left, std::string_view lenses, const std::set<int>& lit, float radius,
+                        const std::vector<std::string>& texts = {}, ImFont* font = nullptr, ImU32 text_lit = IM_COL32_WHITE,
+                        ImU32 text_dark = IM_COL32(128, 128, 128, 255));
+// Small vector icons: "lock", "key", "cross", "bell", "shared".
+void draw_icon(ImDrawList* list, std::string_view name, ImVec2 centre, float size, ImU32 colour, ImU32 background);
+// The lit and flashing lenses of an aspect on a set of lenses.
+void aspect_lenses(Aspect aspect, std::string_view lenses, std::set<int>& lit, std::set<int>& flashing);
+
+[[nodiscard]] std::optional<Aspect> aspect_from(std::string_view key) noexcept;   // "R", "YY", "Gf", ...
+[[nodiscard]] std::optional<SwitchPosition> switch_position_from(std::string_view key) noexcept;
+[[nodiscard]] std::optional<TrainKind> train_kind_from(std::string_view key) noexcept;
+
+// The style's colours by meaning (route, occupied, lamp_red, pass, ok, ...).
+[[nodiscard]] ImU32 colour(std::string_view meaning) noexcept;
+[[nodiscard]] ImU32 mix(ImU32 a, ImU32 b, float t) noexcept;
+
+} // namespace openrts::diagram

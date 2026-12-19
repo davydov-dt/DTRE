@@ -135,7 +135,9 @@ bool LegacyDriver::enter(const std::size_t car, const simulation::Train& train, 
 
 bool LegacyDriver::step(const std::vector<const simulation::Train*>& trains, std::vector<Triggers>& posted) {
     posted.assign(trains.size(), {});
-    if (!consist_->step(simulation::train_step, trains, world_)) {
+    const bool stepped = consist_->step(simulation::train_step, trains, world_);
+    world_.display_events.clear(); // given once
+    if (!stepped) {
         say(consist_->take_messages());
         return false;
     }

@@ -20,11 +20,16 @@ using JunctionVisitor = std::function<bool(std::uint32_t, bool, std::uint32_t)>;
 
 // Leaves vector node `from` at its start (end = 0) or end (end = 1) and
 // follows pins through any junctions to the next vector node (RTS 0x47ECD0).
+// `own`: the moving train's queued writes; a run-through among them is the
+// branch it takes facing that junction, as the switch would lie had it been
+// pushed over at once (a train reversing through a switch set against walks
+// its cars back over it in the same step).
 // Pin directions (checked on Kuban_RTS): a pin to a vector node names its
 // start (1) or end (0); a pin to a junction names its trunk (1) or a branch
 // side (0).
 [[nodiscard]] std::optional<Arrival> follow(const TrackNetwork& network, const std::uint32_t from, const int end,
-                                            const JunctionVisitor& visit, MoveStop& stop) {
+                                            const JunctionVisitor& visit, MoveStop& stop,
+                                            const std::vector<JunctionWrite>* own = nullptr) {
     const auto* node = network.node(from);
     if (!node || node->pins.size() < 2) {
         stop = MoveStop::end_of_track;
@@ -53,6 +58,12 @@ using JunctionVisitor = std::function<bool(std::uint32_t, bool, std::uint32_t)>;
             formats::TrackPin next{};
             if (facing) {
                 branch = state->selected;
+                // On a network game's track a run-through waits for the
+                // switch's owner (want_switch): the switch lies as it was.
+                if (own && !network.switches_stay()) {
+                    for (const auto& w : *own)
+                        if (w.kind == JunctionWrite::Kind::run_through && w.junction == target->index) branch = w.branch;
+                }
                 if (1 + branch >= target->pins.size()) break;
                 next = target->pins[1 + branch];
             } else {
@@ -96,8 +107,13 @@ TrackTraveller::TrackTraveller(TrackNetwork& network, const std::uint32_t node, 
     if (const auto* info = network.node(node)) offset_ = std::clamp(offset_, 0.0, info->length);
 }
 
-bool TrackTraveller::leave(const bool forward, const JunctionMode mode, const std::uint64_t owner, MoveResult& result) {
+bool TrackTraveller::leave(const bool forward, const JunctionMode mode, const std::uint64_t owner, MoveResult& result,
+                           std::vector<JunctionWrite>* deferred) {
     auto& network = *network_;
+    const auto write = [&](const JunctionWrite& w) {
+        if (deferred) deferred->push_back(w);
+        else network.apply(w);
+    };
     const auto visit = [&](const std::uint32_t junction, const bool facing, const std::uint32_t branch) {
         auto* state = network.junction(junction);
         const auto* info = network.node(junction);
@@ -109,20 +125,21 @@ bool TrackTraveller::leave(const bool forward, const JunctionMode mode, const st
                 // A facing move waits for the blades to be in place.
                 if (facing && !state->settled()) return false;
                 pass.forced = held_by_other;
-                state->occupied = true;
-                if (!facing && state->selected != branch) {
-                    // run-through: the switch is pushed over (on a network's
-                    // track the train's owner sets it: want_switch).
-                    if (network.switches_stay()) network.want_switch(junction, branch, owner, true);
-                    else state->selected = branch;
-                }
+                write({.kind = JunctionWrite::Kind::occupy, .junction = junction, .owner = owner});
+                // run-through: the switch is pushed over (on a network's
+                // track the train's owner sets it: want_switch).
+                if (!facing && state->selected != branch)
+                    write({.kind = JunctionWrite::Kind::run_through, .junction = junction, .branch = branch, .owner = owner});
                 break;
             case JunctionMode::release:
                 if (facing) {
                     // The tail keeps the junction for ClearanceDist more metres.
-                    state->clearance[owner] = info && info->shape ? info->shape->clearance_distance : 0.0;
+                    write({.kind = JunctionWrite::Kind::hold_clearance,
+                           .junction = junction,
+                           .owner = owner,
+                           .metres = info && info->shape ? info->shape->clearance_distance : 0.0});
                 } else {
-                    network.release_junction(junction, owner);
+                    write({.kind = JunctionWrite::Kind::release, .junction = junction, .owner = owner});
                 }
                 break;
             case JunctionMode::probe:
@@ -137,7 +154,7 @@ bool TrackTraveller::leave(const bool forward, const JunctionMode mode, const st
     };
 
     MoveStop stop = MoveStop::completed;
-    const auto arrival = follow(network, node_, forward ? 1 : 0, visit, stop);
+    const auto arrival = follow(network, node_, forward ? 1 : 0, visit, stop, deferred);
     if (!arrival) {
         result.stop = stop;
         return false;
@@ -150,7 +167,8 @@ bool TrackTraveller::leave(const bool forward, const JunctionMode mode, const st
     return true;
 }
 
-MoveResult TrackTraveller::move(const double distance, const JunctionMode mode, const std::uint64_t owner) {
+MoveResult TrackTraveller::move(const double distance, const JunctionMode mode, const std::uint64_t owner,
+                                std::vector<JunctionWrite>* deferred) {
     MoveResult result;
     const bool backwards = distance < 0.0;
     double remaining = std::abs(distance);
@@ -181,7 +199,7 @@ MoveResult TrackTraveller::move(const double distance, const JunctionMode mode, 
             result.stop = MoveStop::end_of_track;
             break;
         }
-        if (!leave(motion, mode, owner, result)) {
+        if (!leave(motion, mode, owner, result, deferred)) {
             forward_ = backwards ? !motion : motion;
             return result;
         }

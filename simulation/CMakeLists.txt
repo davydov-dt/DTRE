@@ -29,6 +29,8 @@ add_library(openrts_simulation STATIC
     src/car_components.cpp
     src/car_reflect.cpp
     src/realistic_air.cpp
+    src/physical_air.cpp
+    src/pneumatic_devices.cpp
     src/signals.cpp
     src/crossings.cpp
     src/alsn.cpp
@@ -43,8 +45,9 @@ add_library(openrts_simulation STATIC
     src/tape.cpp
     src/timetable.cpp
     src/savpe.cpp
-    src/cassette_recorder.cpp
+    src/savpe_panel.cpp
+    src/savpe_timetable.cpp
     src/draft_gear.cpp
     src/cargo.cpp)
 openrts_configure_target(openrts_simulation)
-target_link_libraries(openrts_simulation PUBLIC openrts_core openrts_formats openrts_reflect PRIVATE openrts_script)
+target_link_libraries(openrts_simulation PUBLIC openrts_core openrts_formats openrts_reflect PRIVATE openrts_script openrts_pneumatics)

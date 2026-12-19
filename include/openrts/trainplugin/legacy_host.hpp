@@ -5,6 +5,7 @@
 // (include/openrts/dllhost/protocol.hpp, docs/train-dll.md). Windows only;
 // elsewhere start() fails.
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -41,7 +42,18 @@ public:
 
     // False after the host crashed, hung or refused the protocol.
     [[nodiscard]] bool alive() const noexcept { return alive_; }
+    // A call that outran its time (2026-12-12, a network game: a cab radio
+    // opened an internet stream inside a switch's call, the DLL waiting up
+    // to 5 s for the server): the host is not killed; every call returns false at once
+    // (the game goes on with the DLLs' last outputs) until its late answer
+    // comes, which is dropped, its messages kept. Killed with no answer for
+    // busy_limit_ms. busy_seconds: how long it has been busy.
+    [[nodiscard]] bool busy() const noexcept { return busy_; }
+    [[nodiscard]] double busy_seconds() const;
+    static constexpr std::uint32_t busy_limit_ms = 30000;
     [[nodiscard]] const std::string& error() const noexcept { return error_; }
+    // A host that did not answer: its windows' texts and where its dump went.
+    [[nodiscard]] std::string describe_hang() const;
     // Lines the host logged (DLL failures, warnings), UTF-8; cleared.
     [[nodiscard]] std::string take_messages();
     // Milliseconds a step may take before the host counts as hung.
@@ -61,6 +73,8 @@ private:
     std::uint32_t sequence_ = 0;
     std::uint32_t step_timeout_ = 3000;
     bool alive_ = false;
+    bool busy_ = false;
+    std::chrono::steady_clock::time_point busy_since_{};
     std::string name_ = "openrts-dllhost32"; // the executable's name, for messages
     std::string error_;
     std::string messages_;

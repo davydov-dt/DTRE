@@ -6,6 +6,8 @@
 
 #include <glm/geometric.hpp>
 
+#include <openrts/formats/ace_file.hpp>
+
 namespace openrts::viewer {
 namespace {
 
@@ -160,7 +162,8 @@ void apply_frames(const ScreenObject& def, const Live& live, std::array<float, 4
 
 } // namespace
 
-CabScreens::CabScreens(const formats::CabDescription& cab, const core::VirtualPath& cab_file) : cab_(&cab) {
+CabScreens::CabScreens(const formats::CabDescription& cab, const core::VirtualPath& cab_file, const core::Vfs* vfs)
+    : cab_(&cab), vfs_(vfs) {
     const auto folder = cab_file.parent();
     for (std::size_t d = 0; d < cab.displays.size(); ++d) {
         const auto& display = cab.displays[d];
@@ -194,6 +197,32 @@ CabScreens::CabScreens(const formats::CabDescription& cab, const core::VirtualPa
         }
         screens_.push_back(std::move(s));
     }
+}
+
+const std::vector<GlyphPiece>& CabScreens::glyph(const formats::ScreenObject& def, const core::VirtualPath& texture, const float u0,
+                                                 const float v0, const char32_t c) {
+    const std::string file(texture.key());
+    auto key = std::make_tuple(static_cast<const void*>(&def), file, u0, v0, c);
+    if (const auto it = glyphs_.find(key); it != glyphs_.end()) return it->second;
+    auto font = fonts_.find(file);
+    if (font == fonts_.end()) {
+        std::shared_ptr<const GlyphImage> image;
+        if (vfs_) {
+            const auto decoded = formats::decode_ace_rgba(*vfs_, texture);
+            if (decoded.ok())
+                image = std::make_shared<const GlyphImage>(glyph_image(decoded.image->width, decoded.image->height, decoded.image->pixels));
+        }
+        font = fonts_.emplace(file, std::move(image)).first;
+    }
+    const GlyphGrid grid{.alphabet = def.alphabet,
+                         .per_row = def.chars_per_row,
+                         .origin_u = u0,
+                         .origin_v = v0,
+                         .width = def.char_width[1],
+                         .height = def.char_height[1],
+                         .step_u = def.char_width[1] + def.char_spacing[1],
+                         .step_v = def.char_height[1] + def.line_spacing[1]};
+    return glyphs_.emplace(std::move(key), glyph_pieces(c, grid, font->second.get())).first->second;
 }
 
 void CabScreens::build(const dllhost::CarOutput* state, const float elapsed, std::vector<ScreenBatch>& out,
@@ -360,11 +389,20 @@ void CabScreens::build(const dllhost::CarOutput* state, const float elapsed, std
                     ++count;
                 }
                 if (count == 0) break;
+                // The glyphs of a character: its own as RTS draws them, else
+                // a stand-in (openRTS, screen_glyphs.hpp).
+                const auto pieces_of = [&](const char16_t c) -> const std::vector<GlyphPiece>& {
+                    const auto code = static_cast<char32_t>(c);
+                    if (glyph_has_stand_in(code)) return glyph(def, o.textures[o.texture], t.x0, t.y0, code);
+                    one_glyph_.clear();
+                    if (const auto found = def.alphabet.find(code); found != std::u32string::npos)
+                        one_glyph_.push_back({.glyph = static_cast<std::uint32_t>(found)});
+                    return one_glyph_;
+                };
                 if (!labels_seen_.empty() && labels_seen_.back().object == k) {
                     labels_seen_.back().chars = count;
                     for (std::size_t i = 0; i < count; ++i)
-                        if (text[i] != u'\n' && text[i] != u'\r' && def.alphabet.find(static_cast<char32_t>(text[i])) != std::u32string::npos)
-                            ++labels_seen_.back().drawn;
+                        if (text[i] != u'\n' && text[i] != u'\r' && !pieces_of(text[i]).empty()) ++labels_seen_.back().drawn;
                 }
                 const float cw = def.char_width[0], ch = def.char_height[0];
                 const float sp = def.char_spacing[0], ls = def.line_spacing[0];
@@ -396,12 +434,13 @@ void CabScreens::build(const dllhost::CarOutput* state, const float elapsed, std
                             continue;
                         }
                     }
-                    const auto found = def.alphabet.find(static_cast<char32_t>(c));
-                    if (found != std::u32string::npos) {
-                        const auto index = static_cast<std::uint32_t>(found);
-                        const float u = static_cast<float>(index % def.chars_per_row) * (def.char_width[1] + def.char_spacing[1]) + t.x0;
-                        const float v = static_cast<float>(index / def.chars_per_row) * (def.char_height[1] + def.line_spacing[1]) + t.y0;
-                        emit.quad(Rect{x, y, x + cw * scale.x, y + ch * scale.y}, Rect{u, v, u + def.char_width[1], v + def.char_height[1]});
+                    for (const auto& piece : pieces_of(c)) {
+                        const float u = static_cast<float>(piece.glyph % def.chars_per_row) * (def.char_width[1] + def.char_spacing[1]) + t.x0;
+                        const float v = static_cast<float>(piece.glyph / def.chars_per_row) * (def.char_height[1] + def.line_spacing[1]) + t.y0;
+                        const float w = cw * scale.x, h = ch * scale.y;
+                        const float gw = def.char_width[1], gh = def.char_height[1];
+                        emit.quad(Rect{x + piece.to[0] * w, y + piece.to[1] * h, x + piece.to[2] * w, y + piece.to[3] * h},
+                                  Rect{u + piece.from[0] * gw, v + piece.from[1] * gh, u + piece.from[2] * gw, v + piece.from[3] * gh});
                     }
                     x += (cw + sp) * scale.x;
                 }

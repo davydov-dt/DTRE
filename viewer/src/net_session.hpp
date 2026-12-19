@@ -13,6 +13,7 @@
 
 #include <openrts/formats/route_world.hpp>
 #include <openrts/net/connection.hpp>
+#include <openrts/net/placement.hpp>
 #include <openrts/net/play.hpp>
 #include <openrts/net/snapshot.hpp>
 #include <openrts/net/voice.hpp>
@@ -71,6 +72,13 @@ public:
     // The server's time of day, once after it came.
     [[nodiscard]] std::optional<double> take_time_of_day() { return std::exchange(time_of_day_, std::nullopt); }
     [[nodiscard]] bool down() const noexcept { return down_; }
+    // The link (docs/net.md, "Protocol v2"): 2 logged in by openRTS's
+    // protocol v2, 1 by RTS's; the last ping's round trip (ms, -1 none yet,
+    // and always in RTS's protocol); every train's cars as the server last
+    // told them in v2 (train_structure), by server train.
+    [[nodiscard]] int protocol() const noexcept { return connection_ ? connection_->protocol() : 1; }
+    [[nodiscard]] double round_trip_ms() const noexcept { return connection_ ? connection_->round_trip_ms() : -1.0; }
+    [[nodiscard]] const std::map<std::uint32_t, net::v2::TrainStructure>& structures() const noexcept { return structures_; }
     // The dispatcher paused the game (0x4616): time and trains stand.
     [[nodiscard]] bool paused() const noexcept { return paused_; }
 
@@ -104,6 +112,14 @@ public:
     // as its last answers came; the file taken once.
     [[nodiscard]] const std::vector<std::string>& placement_names() const noexcept { return placement_names_; }
     [[nodiscard]] std::optional<std::string> take_placement_text() { return std::exchange(placement_text_, std::nullopt); }
+    // The trains lifted off the track (the server's "lift", 2026-12-12):
+    // as the server last told them ("lifted get", and anew after each
+    // change), each with its key (lifted_key); asked for once (ask_lifted).
+    [[nodiscard]] const std::vector<net::PlacementTrain>& lifted_trains() const noexcept { return lifted_; }
+    void ask_lifted() {
+        if (!lifted_asked_) send_command("lifted get");
+        lifted_asked_ = true;
+    }
     // A line in the console's log (a problem found here).
     void note(std::string line) { console_log_.push_back(std::move(line)); }
     // The game as the server last told the console (every second).
@@ -198,8 +214,22 @@ public:
     // What came since the last take (the chat's lines, the talks' frames).
     [[nodiscard]] std::vector<net::ChatMessage> take_chat() { return std::exchange(chat_in_, {}); }
     [[nodiscard]] std::vector<net::VoiceFrame> take_voice() { return std::exchange(voice_in_, {}); }
+    // The radio call (protocol v2's radio_call, net/v2/messages.hpp): an
+    // openRTS server of protocol 2 takes it (one of RTS's protocol has
+    // none); ours sent bare (the server says who calls); the calls that
+    // came since the last take, ours back too (`echo`), those older than
+    // 10 s left out (they came while no game window took them).
+    [[nodiscard]] bool radio_calls() const noexcept { return connection_ && connection_->protocol() == 2; }
+    void send_radio_call();
+    [[nodiscard]] std::vector<net::v2::RadioCall> take_radio_calls();
     // The approach bells come since the last take (a console's, 0x45DC).
     [[nodiscard]] std::vector<net::ConsoleApproach> take_approaches() { return std::exchange(approaches_, {}); }
+    // The dispatcher's radio zone (a console's, net/voice.hpp): his own,
+    // sent to the server and kept here, and every dispatcher's as the
+    // server tells (0x45DA).
+    void send_radio_zone(const net::RadioZone& zone);
+    [[nodiscard]] const net::RadioZone& radio_zone() const noexcept { return radio_zone_; }
+    [[nodiscard]] const std::vector<net::DispatcherZone>& radio_zones() const noexcept { return radio_zones_; }
 
     // --- Players and helpers (docs/net.md, "Players and helpers").
     // The server is openRTS's: it answered openrts_hello (helpers need it).
@@ -366,6 +396,16 @@ private:
     void assigned(const net::TrainAssignUpdate& a, simulation::TrackNetwork& network, TrainView& trains, double now);
     // Couplings and cuts: ours to the server, the others' from it.
     void send_couplings(TrainView& trains);
+    // Protocol v2 revision 2: the couplings and cuts asked here, to the
+    // server by its train ids; its refusals said on the screen.
+    void send_structure_asks(TrainView& trains);
+    struct CutAsked {
+        std::uint32_t car{};
+        bool close_cocks = false, keep_open = false;
+        double at{};
+    };
+    std::map<std::uint32_t, CutAsked> cut_asked_; // our trains' cuts asked (the cocks and couplers as asked once it cuts)
+    std::vector<std::string> refusals_;           // the server's, for the screen
     // Another client's coupling, or the server's own into one of ours.
     void coupled(const net::Coupling& c, simulation::TrackNetwork& network, TrainView& trains);
     void uncoupled(const net::Uncoupling& u, TrainView& trains);
@@ -396,6 +436,26 @@ private:
     std::map<std::uint16_t, std::size_t> not_handled_; // of them, the ones the observer leaves
     double report_at_ = 10.0;
     std::map<std::uint32_t, Owned> owned_;
+    // Protocol v2: the structures (structures()); the trains asked for again
+    // after a digest that differed, and when; the trains whose cars differed
+    // from this game's at the last report, and those already told.
+    std::map<std::uint32_t, net::v2::TrainStructure> structures_;
+    // Per-car packages' stamps (protocol v2, step 3; net.md, "Stamped
+    // per-car packages"): by server train, the structure version our cars
+    // of it last matched (the server's cars in order, by uid), set each
+    // frame before the sends (match_stamps); stamp() for a package about
+    // that train. Cars not as the server's for over 3 s (unmatched_since):
+    // no stamp, as before stamps, rather than every package dropped.
+    std::map<std::uint32_t, std::uint64_t> matched_;
+    std::map<std::uint32_t, double> unmatched_since_;
+    void match_stamps(double t);
+    [[nodiscard]] net::v2::Stamp stamp(std::uint32_t train) const;
+    std::map<std::uint32_t, double> structure_asked_;
+    std::set<std::uint32_t> structure_differed_;
+    std::set<std::uint32_t> structure_told_;
+    bool bye_told_ = false; // the server's goodbye written to the console
+    void v2_messages(double t);
+    void compare_structures();
     // The car keys the game's other records hold now (all but `record`'s):
     // a server uid already given to one of them gets a new car (uids repeat
     // with train numbers).
@@ -497,7 +557,10 @@ private:
     bool voice_recorded_ = false;
     std::vector<net::ChatMessage> chat_in_;
     std::vector<net::ConsoleApproach> approaches_;
+    net::RadioZone radio_zone_;
+    std::vector<net::DispatcherZone> radio_zones_;
     std::vector<net::VoiceFrame> voice_in_;
+    std::vector<std::pair<double, net::v2::RadioCall>> radio_calls_; // as they came (now()), with the call
     std::map<std::string, std::uint8_t> grants_;
     bool grants_loaded_ = false;
     void send_rights();
@@ -553,6 +616,8 @@ private:
     std::optional<net::OpenrtsClock> server_clock_;
     std::uint32_t weather_serial_ = 0;
     std::optional<std::string> placement_text_;
+    std::vector<net::PlacementTrain> lifted_;
+    bool lifted_asked_ = false;
     std::optional<net::ConsoleState> console_state_;
     std::map<std::uint32_t, net::ConsoleHead> console_heads_;
     std::map<std::uint32_t, net::ConsoleTraffic> console_traffic_;

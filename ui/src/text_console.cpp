@@ -227,6 +227,28 @@ constexpr TextPair texts[] = {
     {"train %u: top speed %.0f km/h", "поезд %u: наибольшая скорость %.0f км/ч"},
     {"train %u: its own top speed", "поезд %u: своя наибольшая скорость"},
     {"server stopped", "сервер остановлен"},
+    // Trains lifted off the track (lift, lifted; 2026-12-12).
+    {"no number", "без номера"},
+    {", %s's", ", игрока %s"},
+    {", its state kept", ", его состояние сохранено"},
+    {", loads of %zu cars kept", ", груз вагонов сохранён: %zu"},
+    {"train %u (%s, %s) lifted off the track: kept as %u", "поезд %u (%s, %s) снят с путей: хранится под ключом %u"},
+    {"train %u is being lifted: its state is on the way", "поезд %u уже снимается: его состояние в пути"},
+    {"train %u: %s's openRTS asked for its state; lifted once it comes (in a few seconds)",
+     "поезд %u: у openRTS игрока %s запрошено его состояние; поезд снимется, когда оно придёт (через несколько секунд)"},
+    {"no trains lifted off the track", "снятых с путей поездов нет"},
+    {"trains lifted off the track: %zu", "снятых с путей поездов: %zu"},
+    {"  %u: %s, %s; lifted %s by %s; stood at node %u, %.1f m", "  %u: %s, %s; снят %s, снял: %s; стоял на узле %u, %.1f м"},
+    {"no lifted train %u", "нет снятого поезда %u"},
+    {" (it stays lifted)", " (он остаётся снятым)"},
+    {"lifted train %u (%s) put again: now train %u", "снятый поезд %u (%s) поставлен снова: теперь это поезд %u"},
+    {", %s's again", ", снова у игрока %s"},
+    {"lifted train %u (%s) deleted for good", "снятый поезд %u (%s) удалён навсегда"},
+    {"this server writes no packet dump", "этот сервер не пишет дамп пакетов"},
+    {"no packet dump is being written", "дамп пакетов не пишется"},
+    {"no packet dump is being written (packets on)", "дамп пакетов не пишется (packets on)"},
+    {"stopped by a command", "остановлен командой"},
+    {"packet dump: writing %s, %.1f MB, %llu packages", "дамп пакетов: пишется %s, %.1f МБ, пакетов: %llu"},
 };
 
 } // namespace

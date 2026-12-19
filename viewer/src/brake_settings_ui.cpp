@@ -35,9 +35,11 @@ constexpr BrakeSettings rts_brakes{.realistic = false, .dll_air = 0, .gauges = f
     a.ek_switches = b.ek_switches;
     a.overcharge_seconds = b.overcharge_seconds;
     a.freight_auto_mode = b.freight_auto_mode;
+    a.physical_air = b.physical_air;
     a.dll_64 = b.dll_64;
     a.own_savpe = b.own_savpe;
     a.own_couplers = b.own_couplers;
+    a.passenger_gear = b.passenger_gear;
     return a == b;
 }
 
@@ -144,9 +146,11 @@ BrakeSettings brake_preset(const BrakePreset preset, const BrakeSettings& now) {
     out.ek_switches = now.ek_switches;
     out.overcharge_seconds = now.overcharge_seconds;
     out.freight_auto_mode = now.freight_auto_mode;
+    out.physical_air = now.physical_air;
     out.dll_64 = now.dll_64;
     out.own_savpe = now.own_savpe;
     out.own_couplers = now.own_couplers;
+    out.passenger_gear = now.passenger_gear;
     return out;
 }
 
@@ -165,7 +169,7 @@ BrakeSettings load_brake_settings() {
         fresh.klub_objects = remembered_int("klub_objects", 0) != 0;
         fresh.klub_map = remembered_int("klub_map", 1) != 0;
         fresh.ek_switches = remembered_int("ek_switches", 0) != 0;
-        fresh.own_savpe = std::clamp(remembered_int("own_savpe", 0), 0, 1);
+        fresh.own_savpe = std::clamp(remembered_int("own_savpe", 1), 0, 1);
         fresh.own_couplers = std::clamp(remembered_int("own_couplers", 0), 0, 1);
         remember_brake_settings(fresh);
         remember("brake_defaults", "1");
@@ -190,9 +194,11 @@ BrakeSettings load_brake_settings() {
     // On unless turned off (2026-12-03, the developer and testers: players
     // who run into trouble turn it off).
     s.freight_auto_mode = remembered_int("freight_auto_mode", 1) != 0;
+    s.physical_air = remembered_int("physical_air", 0) != 0;
     s.dll_64 = remembered_int("dll_64", 0) != 0;
-    s.own_savpe = std::clamp(remembered_int("own_savpe", 0), 0, 1);
+    s.own_savpe = std::clamp(remembered_int("own_savpe", 1), 0, 1);
     s.own_couplers = std::clamp(remembered_int("own_couplers", 0), 0, 1);
+    s.passenger_gear = std::clamp(remembered_int("passenger_gear", 0), 0, 2);
     // After v0.58.0: once, the brake numbers to the books' for every player
     // (the developer, 2026-12-05; testers: with Brakes.dll's the УР charged
     // in II in 20 s, the real valve's 30-40, and the setting was hard to
@@ -212,6 +218,14 @@ BrakeSettings load_brake_settings() {
         s.ek_switches = false;
         remember("ek_switches", "0");
         remember("brake_defaults", "3");
+    }
+    // Once, openRTS's САВПЭ for every player when it got its screen and
+    // keys (docs/savpe.md, stage 3: the installed one was the default till
+    // then); a player may take the installed one again.
+    if (remembered_int("savpe_default", 0) < 1) {
+        s.own_savpe = 1;
+        remember("own_savpe", "1");
+        remember("savpe_default", "1");
     }
     return s;
 }
@@ -235,9 +249,11 @@ void remember_brake_settings(const BrakeSettings& s) {
     remember("ek_switches", flag(s.ek_switches));
     remember("overcharge_removal", std::to_string(s.overcharge_seconds));
     remember("freight_auto_mode", flag(s.freight_auto_mode));
+    remember("physical_air", flag(s.physical_air));
     remember("dll_64", flag(s.dll_64));
     remember("own_savpe", std::to_string(s.own_savpe));
     remember("own_couplers", std::to_string(s.own_couplers));
+    remember("passenger_gear", std::to_string(s.passenger_gear));
     if (brake_preset_of(s) == BrakePreset::own) remember("brakes_custom", custom_code(s));
 }
 
@@ -278,13 +294,23 @@ bool draw_brake_settings(BrakeSettings& s, const BrakeSettingsStatus* status, co
             note(tr("From the next train."));
             row("САВПЭ");
             choice("##own_savpe", s.own_savpe, {{"openRTS", 1}, {tr("installed (Usavp.dll)"), 0}});
-            note(s.own_savpe == 1 ? tr("Announces the stops of the train's path by its place. No screen yet. From the next train.")
+            note(s.own_savpe == 1 ? tr("Announces the stops of the train's path by its place; the cab's screen and keys are openRTS's, "
+                                     "a timetable is made in the Train window. "
+                                     "Trains with an ИТП (ЭД4М, ЭД9М, ЭР9) keep the installed one: openRTS has no ИТП yet. From the next train.")
                                   : tr("From the next train."));
             row(tr("Couplers"));
             choice("##own_couplers", s.own_couplers, {{tr("openRTS (СА-3, Ш-1-ТМ)"), 1}, {tr("standard (RTS)"), 0}});
             note(s.own_couplers == 1 ? tr("Freight cars and locomotives: the СА-3 with the Ш-1-ТМ draft gear, the files' couplings not used. "
-                                          "Passenger cars and multiple units as before. Breaking as before.")
+                                          "Breaking as before.")
                                      : tr("The files' couplings, as in RTS."));
+            if (s.own_couplers == 1) {
+                row(tr("Passenger cars' draft gear"));
+                choice("##passenger_gear", s.passenger_gear,
+                       {{tr("the files' couplings"), 0}, {tr("Р-2П (experimental)"), 1}, {tr("Р-5П (experimental)"), 2}});
+                note(s.passenger_gear == 0 ? tr("Passenger cars and multiple units as in RTS; a train with them keeps RTS's couplings throughout.")
+                                           : tr("Passenger cars and multiple units: a rubber draft gear, its curves estimated from the handbooks' "
+                                                "figures (no published diagram). The locomotive's Ш-1-ТМ works in series with it."));
+            }
             row(tr("openRTS's air"));
             ImGui::Checkbox(tr("on##realistic_air"), &s.realistic);
             if (!s.realistic) note(tr("Off: RTS's air model; the settings that need openRTS's air are hidden."));
@@ -346,6 +372,14 @@ bool draw_brake_settings(BrakeSettings& s, const BrakeSettingsStatus* status, co
                 ImGui::Checkbox(tr("auto mode 265А-1, composite shoes"), &s.freight_auto_mode);
                 note(tr(s.freight_auto_mode ? "ВР 483 on medium; ТЦ by the car's load: 0.135 MPa empty, 0.29 at half, 0.32 loaded."
                                             : "Off: the ВР 483's mode as set at the car (by the car's mass until then), the shoes as the files give them."));
+                // The physical air (docs/pneumatics.md), experimental.
+                row(tr("Pneumatics (not ready)"));
+                ImGui::Checkbox(tr("the pipe, the 395, the ВР 483, 292 and ЭВР 305 of parts"), &s.physical_air);
+                note(tr("Not ready: its numbers are not calibrated yet; for checks, not for driving."));
+                note(tr(s.physical_air ? "The pipe with its hoses and end cocks, the 395, the freight cars' ВР 483 and the passenger cars' ВР 292 and "
+                                         "ЭВР 305 with their ЗР and ТЦ built of parts; the engines' distributors and the scripts' as before, on that "
+                                         "pipe. Under the auto mode the cars keep the old 483."
+                                       : "Off: the pipe and the distributors as before."));
             } else if (developer_mode()) {
                 // RTS's distributors' stability: for developers (F12).
                 row(tr("Distributors"));

@@ -1,0 +1,13 @@
+# The 2ЭС6-474 on openRTS's brakes without Brakes.dll: its DLL draws the
+# ТЦ1 needle (display 1, red) from the ТЦ2's (display 2, BR_MANC1), 0.1
+# lower; openRTS's gauges go on the cab's displays it reads, and the ТЦ1
+# stood at 0 until 2026-12-11 (testers: "стрелка ТЦ1 всегда в нуле").
+# The 254 to full: the ТЦ2 at 4, the ТЦ1 0.1 under it.
+3    switch 1 0
+10   expect display2 > 3.9
+10   expect display1 > 3.7
+10   expect display1 < 3.95
+# Released: both at 0 (the ТЦ1 -0.1, its stop).
+12   switch 1 5
+20   expect display2 < 0.1
+20   expect display1 < 0.1

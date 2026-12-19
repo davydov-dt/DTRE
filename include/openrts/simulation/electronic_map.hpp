@@ -275,6 +275,14 @@ public:
     // The line track's number of vector node `node` (0: none, or more
     // than one led onto it).
     [[nodiscard]] std::uint32_t line_number(std::uint32_t node) const;
+    // A line node two stations' tracks led different numbers onto (its
+    // number 0): the first number and station, then the other's.
+    struct LineConflict {
+        std::uint32_t node{};
+        std::uint32_t number{}, other{};
+        std::string station, other_station;
+    };
+    [[nodiscard]] const std::vector<LineConflict>& line_conflicts() const noexcept { return line_conflicts_; }
     [[nodiscard]] const std::vector<MapTrack>& tracks() const noexcept { return tracks_; }
     // The map's track of `object` (the signal at its end or on it), else none.
     [[nodiscard]] const MapTrack* track_of(std::uint32_t object) const;
@@ -344,13 +352,23 @@ private:
         std::size_t signals_before_turn{};
         std::size_t track{};          // the entered track's the way leads onto (tracks_)
         bool passed = false;          // abreast(): the nearest track of the number behind the front
+        // along_main(): where the target lies, the way the train runs there
+        // (a signal with its back to the train: its place the other way).
+        std::uint32_t at_node{};
+        double at_offset{};
+        bool at_forward = true;
     };
     [[nodiscard]] Found search(const TrackNetwork& network, std::uint32_t node, double offset, bool forward,
                                std::uint32_t number) const;
     // The first train signal along MainRoute from (node, offset, forward),
-    // `already` metres on, within the horizon.
+    // `already` metres on, within the horizon. `against`: on a line track
+    // the train runs against the way of (its signals' way known), that way's
+    // block signals with their backs to the train and a station's entry
+    // facing it (`line_way`'s); elsewhere those facing the train.
     [[nodiscard]] Found along_main(const TrackNetwork& network, std::uint32_t node, double offset, bool forward, double already,
-                                   bool strictly_ahead, bool line_way = false, bool as_set = false) const;
+                                   bool strictly_ahead, bool line_way = false, bool as_set = false, bool against = false) const;
+    // The front at (node, forward) on a line track against its signals' way.
+    [[nodiscard]] bool against_line(std::uint32_t node, bool forward) const;
     // The station track whose span holds (node, offset), else none.
     [[nodiscard]] std::optional<std::size_t> track_at(std::uint32_t node, double offset) const;
     // Track `number` of `station`: its first train signal the way the front
@@ -458,6 +476,7 @@ private:
         double offset{};
     };
     std::unordered_map<std::uint32_t, std::uint32_t> line_numbers_;
+    std::vector<LineConflict> line_conflicts_;
     std::unordered_map<std::uint32_t, int> line_ways_; // line node -> its signals' way: 1 forward, -1 back (most of them)
     std::unordered_map<std::uint64_t, std::vector<LinePoint>> line_cells_;
     // The table's routes (first paths, not shunting): by their start point

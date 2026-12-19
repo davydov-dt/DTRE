@@ -19,6 +19,15 @@
 @group(2) @binding(12) var sky_sampler: sampler;
 @group(2) @binding(13) var<storage, read> sky_irradiance: array<vec4<f32>, 12>;
 
+// A lamp's strength by day (SceneEffectSettings::lamps_in_daylight): the
+// headlights and the scenery's lamps weaker out in the sun; the player's
+// hand lamp (flag 128, RTS's flashlight) as at night: he shines it into
+// dark corners, an engine room by day (testers 2026-12-11: unseen at 25 %).
+fn effects_lamp_by_day(light: Light) -> f32 {
+    if ((i32(light.kind.x) & 128) != 0) { return 1.0; }
+    return 1.0 - effects.lamps.x;
+}
+
 // What a white Lambert surface facing `n` shows lit by the sky and the
 // ground under it (irradiance / pi from the SH9; not below 0).
 fn effects_sky_light(n: vec3<f32>) -> vec3<f32> {

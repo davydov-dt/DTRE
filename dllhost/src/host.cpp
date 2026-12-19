@@ -3,6 +3,7 @@
 #include <float.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <optional>
 #include <cstdio>
@@ -917,6 +918,11 @@ void Host::build_car(CarMirror& car) {
             lamp.colour = spec.colour;
             std::memcpy(lamp.position, spec.position, sizeof(spec.position));
             std::memcpy(lamp.points, spec.points_to, sizeof(spec.points_to));
+            // RTS's model axes negate x (0x51C364), as for the car's lights
+            // above: a DLL moving a lamp writes it so (the ЭП2К's
+            // assistant's desk lamp lit the driver's desk until 2026-12-11).
+            lamp.position[0] = -lamp.position[0];
+            lamp.points[0] = -lamp.points[0];
             lamp.radius[0] = spec.radius[0];
             lamp.radius[1] = spec.radius[1];
             lamp.spot_exp = spec.spot_exponent;
@@ -1250,6 +1256,7 @@ bool Host::enter(const EnterRequest& request, const std::vector<CarInput>& input
     player_ = request.car;
     car.wagon()->flags |= 4;
     l->loco_flags |= 0x10 | 0x40;
+    show_turns(); // relative to the engine entered, before its Init
     if (l->loco_flags & 0x88) { // cold or AI: no DLL
         collect(reply);
         collect_air(reply);
@@ -1321,6 +1328,7 @@ std::pair<std::size_t, std::size_t> Host::cable_span(const CarMirror& car) const
 }
 
 void Host::group(CarMirror& player, const bool players) {
+    show_turns(); // the slaves' Init below sees them relative to their master
     const auto& train = train_of(player);
     const std::size_t at = player.index;
     const auto [first, last] = cable_span(player);
@@ -1380,6 +1388,7 @@ void Host::group(CarMirror& player, const bool players) {
     }
     master->num_slaves = static_cast<std::uint32_t>(player.slaves.size());
     master->slaves = player.slaves.empty() ? nullptr : player.slaves.data();
+    show_turns();
 }
 
 // --- each step ---------------------------------------------------------------------
@@ -1413,6 +1422,10 @@ void Host::apply_aux_writes(CarMirror& car, AuxMirror& aux, const bool after_run
             if (car.spec.cab.present) car.cabin.signal.aspect[0] = w.bits;
             continue;
         }
+        if (w.target == 2) {
+            if (w.offset < car.displays.size()) std::memcpy(&car.displays[w.offset].value, &w.bits, sizeof w.bits);
+            continue;
+        }
         if (w.offset % 4 != 0 || w.offset / 4u >= aux.var.size()) continue;
         std::uint32_t word = 0;
         std::memcpy(&word, &aux.var[w.offset / 4u], sizeof word);
@@ -1428,7 +1441,9 @@ void Host::write_inputs(const std::vector<CarInput>& inputs) {
         CarMirror& car = *cars_[i];
         const CarInput& in = inputs[i];
         abi::Wagon* w = car.wagon();
-        // The player bit is the host's (set on enter); the rest is the game's.
+        // The player bit is the host's (set on enter); the rest is the game's,
+        // the turn (bit 0) as show_turns has it below.
+        car.turned = (in.flags & 1u) != 0;
         w->flags = (in.flags & ~4u) | (w->flags & 4u);
         w->coupling = in.coupling;
         w->mass = in.mass;
@@ -1471,6 +1486,49 @@ void Host::write_inputs(const std::vector<CarInput>& inputs) {
             else
                 car.loco()->loco_flags &= ~0x200u;
         }
+    }
+    show_turns();
+}
+
+// RTS turns a turned car's Engine::Force round (0x424488), and DLLs turn
+// their force by their own Flags bit 0 for the sections their master leads.
+// Written for RTS, where the player's train is made up from his engine and
+// that engine stands the right way in it, not all of them hold when the
+// engine the player drives is the turned one: such an engine pulled against
+// its reverser (testers 2026-12-12: an engine coupled front to front into
+// another player's train, the train taking it in turned). The DLLs here see
+// a car's turn relative to the master of its group (the cars its control
+// cable joins), the rest of the player's train relative to his engine, as
+// in a train made up from it; the force, the speeds, signals and track
+// items keep the real turn. Nothing changes while that engine is not turned.
+void Host::show_turns() {
+    std::vector<const CarMirror*> frame(cars_.size(), nullptr);
+    const auto masters = [&](const auto& each) {
+        for (const auto& c : cars_)
+            if (c->is_loco() && (c->loco()->loco_flags & 1u)) each(*c);
+    };
+    // A master and its slaves; then the cars the control cable joins to a
+    // master (the group being made up, wagons in it).
+    masters([&](const CarMirror& master) {
+        frame[master.index] = &master;
+        for (const auto* slave : master.slaves)
+            if (const CarMirror* s = car_of(slave); s && s->index < frame.size()) frame[s->index] = &master;
+    });
+    const auto claim = [&](const CarMirror& master) {
+        const auto [first, last] = cable_span(master);
+        for (std::size_t k = first; k <= last && k < frame.size(); ++k)
+            if (!frame[k]) frame[k] = &master;
+    };
+    const CarMirror* driver = player_ < cars_.size() && cars_[player_]->is_loco() ? cars_[player_].get() : nullptr;
+    if (driver) claim(*driver);
+    masters(claim);
+    for (std::size_t i = 0; i < cars_.size(); ++i) {
+        CarMirror& car = *cars_[i];
+        const CarMirror* by = frame[i];
+        if (!by && driver && car.train == driver->train) by = driver;
+        car.frame_turned = by && by->turned;
+        abi::Wagon* w = car.wagon();
+        w->flags = (w->flags & ~1u) | (car.turned != car.frame_turned ? 1u : 0u);
     }
 }
 
@@ -1532,6 +1590,15 @@ bool Host::step(const StepRequest& request, StepReply& reply) {
         }
     set_direction_ = 0;
     items_wanted_ = 0.0f;
+    // The clicks on the displays' buttons since the last step, each car's
+    // own (OpenRTS_NextDisplayEvent); those not taken are dropped.
+    for (auto& car : cars_) {
+        car->display_events.clear();
+        car->display_event_next = 0;
+    }
+    for (const auto& e : request.display_events) {
+        if (e.car < cars_.size() && cars_[e.car]->display_events.size() < 64) cars_[e.car]->display_events.push_back(e);
+    }
     tape_car_ = request.tape_car;
     want_aux_vars_ = request.want_aux_vars != 0;
     tape_set_ = tape_started_ = false;
@@ -1662,7 +1729,8 @@ void Host::run_car(CarMirror& car, float dt, float air_temperature) {
     abi::Wagon* w = car.wagon();
     const std::uint32_t state = run_state(car);
     if (car.spec.kind == car_electric) w->panto_raised = car.eng_e()->panto;
-    const bool flipped = (w->flags & 1) != 0;
+    // The speed along the engine's own front: by its real turn.
+    const bool flipped = car.turned;
     if (flipped) {
         w->velocity = -w->velocity;
         w->acceleration = -w->acceleration;
@@ -1692,6 +1760,9 @@ void Host::run_car(CarMirror& car, float dt, float air_temperature) {
         sync();
         if (crash) fail(*car.module, L"Run", crash);
     }
+    // The cab's aspect as Brakes.dll's Run would read it (after the train's
+    // DLL), not openRTS's speed recorder's ВК write that comes after it.
+    car.run_aspect = car.spec.cab.present ? car.cabin.signal.aspect[0] : 8u;
     for (std::size_t i = 0; i < car.aux.size(); ++i) {
         Module& am = *car.aux_info[i].module;
         if (am.failed || !am.run) continue;
@@ -1802,7 +1873,7 @@ void Host::signals(const StepRequest& request) {
         // C being passed, the lowest limit, the next speed post's limit and
         // its distance (floats in the two integer slots), the locomotive
         // facing against the train's direction).
-        const bool reversed = ((car.wagon()->flags & 1) != 0) != train_reversed_;
+        const bool reversed = car.turned != train_reversed_;
         std::int32_t x = 0, y = 0;
         std::memcpy(&x, &request.next_limit, sizeof x);
         std::memcpy(&y, &request.next_limit_distance, sizeof y);
@@ -2376,6 +2447,9 @@ void Host::collect_car(CarMirror& car, CarOutput& out) {
     }
     out.light_flags.resize(car.lights.size());
     for (std::size_t i = 0; i < car.lights.size(); ++i) out.light_flags[i] = car.lights[i].flags;
+    out.display_variables = car.display_variables;
+    out.display_canvases = std::move(car.canvases_done);
+    car.canvases_done.clear();
     out.messages.clear();
     out.switches.resize(car.switches.size());
     for (std::size_t i = 0; i < car.switches.size(); ++i) {
@@ -2383,6 +2457,7 @@ void Host::collect_car(CarMirror& car, CarOutput& out) {
         out.switches[i] = SwitchState{sw.state, sw.set_state, sw.fixed_state, sw.flags, sw.current_frame};
     }
     out.cab_aspect = car.spec.cab.present ? car.cabin.signal.aspect[0] : 8u;
+    out.run_aspect = car.run_aspect;
     out.displays.resize(car.displays.size());
     for (std::size_t i = 0; i < car.displays.size(); ++i) {
         const auto& d = car.displays[i];
@@ -2455,6 +2530,8 @@ void Host::collect_car(CarMirror& car, CarOutput& out) {
         spec.colour = lamp.colour;
         std::memcpy(spec.position, lamp.position, sizeof(spec.position));
         std::memcpy(spec.points_to, lamp.points, sizeof(spec.points_to));
+        spec.position[0] = -spec.position[0]; // back to the .sd's axes
+        spec.points_to[0] = -spec.points_to[0];
         spec.radius[0] = lamp.radius[0];
         spec.radius[1] = lamp.radius[1];
         spec.spot_exponent = lamp.spot_exp;
@@ -2546,9 +2623,9 @@ void Host::collect_car(CarMirror& car, CarOutput& out) {
             // in a turned cab sends its side so already: the ED4M's rear head
             // car sends 2 for its left doors. Taken as the sender's side, the
             // rear cabs of the ED4M and ER9P opened the far side (testers
-            // 2026-11-30).
+            // 2026-11-30). Turned as the sender sees it (show_turns).
             for (auto& other : cars_) {
-                const bool turned = (other->wagon()->flags & 1) != 0;
+                const bool turned = other->turned != car.frame_turned;
                 const std::uint32_t id = turned && (m.id == 1 || m.id == 2) ? 3u - m.id : m.id;
                 for (std::size_t k = 0; k < other->doors.size(); ++k) {
                     auto& door = other->doors[k];
@@ -2611,8 +2688,7 @@ int Host::get_integer(const abi::Locomotive* loco, std::uint32_t code, int index
         return night_ ? 1 : 0;
     case 6: { // RTS_TRAINDIR: the train's direction relative to this locomotive
         if (!car) return 0;
-        const bool flipped = (car->wagon()->flags & 1) != 0;
-        return flipped != train_reversed_ ? -1 : 1;
+        return car->turned != train_reversed_ ? -1 : 1;
     }
     case 7: // RTS_TAPEROLL (0x43929C): 0 not rolling, 1 on another locomotive, 3 on this one
         if (tape_car_ < 0) return 0;
@@ -2623,10 +2699,115 @@ int Host::get_integer(const abi::Locomotive* loco, std::uint32_t code, int index
     }
 }
 
+namespace {
+
+// The car of a DLL's object: its Locomotive, its library's AuxLibrary or its Cabin.
+CarMirror* display_car(Host& host, const void* object) {
+    if (!object) return nullptr;
+    CarMirror* car = host.car_of(object);
+    if (!car) car = host.car_of_aux(static_cast<const abi::AuxLibrary*>(object));
+    if (!car) car = host.car_of_cabin(object);
+    return car;
+}
+
+void lower_case(std::string& text) {
+    for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+}
+
+} // namespace
+
+int Host::set_display_variable(const void* object, const int scope, std::string display, std::string variable, std::string text,
+                               const double number, const std::uint8_t kind, const std::int32_t index, std::string field) {
+    CarMirror* car = display_car(*this, object);
+    if (!car || display.empty() || variable.empty() || display.size() > 64 || variable.size() > 64 || field.size() > 64) return 0;
+    if (kind > display_list_size || index < -1 || index >= 256) return 0;
+    if (kind == display_list_size && index != -1) return 0;
+    if (text.size() > 4096) text.resize(4096);
+    lower_case(display);
+    const auto train = static_cast<std::uint8_t>(scope == 1 ? 1 : 0);
+    for (auto& v : car->display_variables) {
+        // A list's length is one entry, each of its items' fields another.
+        const bool size_entry = v.kind == display_list_size;
+        if (v.display == display && v.variable == variable && v.train == train && v.index == index && v.field == field
+            && size_entry == (kind == display_list_size)) {
+            v.text = std::move(text);
+            v.number = number;
+            v.kind = kind;
+            return 1;
+        }
+    }
+    if (car->display_variables.size() >= 1024) return 0;
+    car->display_variables.push_back({.display = std::move(display), .variable = std::move(variable), .text = std::move(text),
+                                      .field = std::move(field), .number = number, .kind = kind, .train = train, .index = index});
+    return 1;
+}
+
+int Host::canvas_begin(const void* object, const int scope, std::string display) {
+    CarMirror* car = display_car(*this, object);
+    if (!car || display.empty() || display.size() > 64) return 0;
+    lower_case(display);
+    car->canvas_open = DisplayCanvas{.display = std::move(display), .train = static_cast<std::uint8_t>(scope == 1 ? 1 : 0)};
+    return 1;
+}
+
+int Host::canvas_command(const void* object, const int op, const float* values, const int count, const char* utf8) {
+    CarMirror* car = display_car(*this, object);
+    if (!car || !car->canvas_open || count < 0 || (count > 0 && !values)) return 0;
+    if (car->canvas_open->commands.size() >= formats::canvas_max_commands) return 0;
+    formats::CanvasCommand command{.op = static_cast<formats::CanvasOp>(op), .values = std::vector<float>(values, values + count)};
+    if (utf8) {
+        command.text = utf8;
+        if (command.text.size() > formats::canvas_max_text) command.text.resize(formats::canvas_max_text);
+    }
+    if (op < 1 || op > 255 || !formats::canvas_command_valid(command)) return 0;
+    car->canvas_open->commands.push_back(std::move(command));
+    return 1;
+}
+
+int Host::canvas_end(const void* object) {
+    CarMirror* car = display_car(*this, object);
+    if (!car || !car->canvas_open) return 0;
+    // One drawing a display a step: a later one replaces it.
+    auto& done = car->canvases_done;
+    for (auto it = done.begin(); it != done.end(); ++it) {
+        if (it->display == car->canvas_open->display && it->train == car->canvas_open->train) {
+            done.erase(it);
+            break;
+        }
+    }
+    if (done.size() < 32) done.push_back(std::move(*car->canvas_open));
+    car->canvas_open.reset();
+    return 1;
+}
+
+int Host::next_display_event(const void* object, const int scope, std::string& display, std::string& event, std::string& value,
+                             double& number, int& car_index) {
+    CarMirror* car = display_car(*this, object);
+    if (!car) return 0;
+    // The DLL's own car's first, then (scope 1) its train's others'.
+    const auto take = [&](CarMirror& from) {
+        if (from.display_event_next >= from.display_events.size()) return false;
+        const auto& e = from.display_events[from.display_event_next++];
+        display = e.display;
+        event = e.event;
+        value = e.value;
+        number = e.number;
+        car_index = static_cast<int>(e.car);
+        return true;
+    };
+    if (take(*car)) return 1;
+    if (scope != 1) return 0;
+    const auto& train = train_of(*car);
+    for (std::size_t i = 0; i < cars_.size(); ++i) {
+        if (cars_[i].get() != car && &train_of(*cars_[i]) == &train && take(*cars_[i])) return 1;
+    }
+    return 0;
+}
+
 int Host::set_integer(const abi::Locomotive* loco, std::uint32_t code, int value) {
     CarMirror* car = loco ? car_of(loco) : nullptr;
     if (code == 6 && car) { // set the train's direction (only a lone engine, 0x43939C)
-        if (car->wagon()->flags & 1) value = -value;
+        if (car->turned) value = -value;
         if (value && train_of(*car).count == 1) {
             set_direction_ = value;
             return 2;
@@ -3119,7 +3300,7 @@ int Host::track_items(const abi::Locomotive* loco, std::uint32_t code, float dis
     trace_once(L"items" + std::to_wstring(code), L"RTSGetTrackItems code " + std::to_wstring(code) + L" distance "
                                                      + std::to_wstring(static_cast<int>(distance)) + L", "
                                                      + std::to_wstring(window_.size()) + L" items in the list");
-    const bool flipped = (const_cast<CarMirror*>(car)->wagon()->flags & 1) != 0;
+    const bool flipped = car->turned;
     std::uint32_t want = code & 0xFFFFu;
     if (flipped) {
         if ((want & 1) && !(want & 2)) want = (want & ~3u) | 2u;

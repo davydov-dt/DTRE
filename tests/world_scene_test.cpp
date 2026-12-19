@@ -95,6 +95,14 @@ void unit_checks() {
     d.uid = 15;
     d.dynamic_track = {{false, 40000, 25.0f, 0.0f}, {true, 40001, -0.1f, 500.0f}};
     tile.objects.push_back(d);
+    // A pickup of a type other than 0: its field once named "type" clashed
+    // with the component's own key (an installed route's, 2026-12-12).
+    formats::WorldObjectPlacement u;
+    u.kind = formats::WorldObjectKind::pickup;
+    u.uid = 16;
+    u.pickup_type = 7;
+    u.pickup_type_value = 1.0f;
+    tile.objects.push_back(u);
     check(round_trip(tile, "the made tile"), "the made tile round trip");
     check(assets::parse_tile_scene_name("-6085_14945.scene.json5") == std::pair<std::int32_t, std::int32_t>{-6085, 14945}
               && assets::parse_tile_scene_name(assets::tile_scene_name(3, -4) + ".orc") == std::pair<std::int32_t, std::int32_t>{3, -4}
@@ -165,7 +173,7 @@ void route_checks(const fs::path& root) {
         const auto world = route.path.resolve(std::string_view("WORLD"));
         if (!world) continue;
         for (const auto& entry : vfs.list(*world)) {
-            if (entry.directory || !formats::parse_world_tile_name(entry.path.filename())) continue;
+            if (entry.directory || !formats::parse_world_file_name(entry.path.filename())) continue;
             const auto tile = formats::load_world_tile(vfs, entry.path);
             if (!tile.ok()) continue;
             ++tiles;

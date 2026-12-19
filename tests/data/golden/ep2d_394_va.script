@@ -1,0 +1,23 @@
+# The ЭП2Д's 394 (switch 3, «394 кран машиниста:») in Va (state 2, its hint
+# «VЭ») with the ЭПТ on (switch 35), the КПТ (switch 2) in II. The 394 has
+# no controller: its Va lowers the УР slowly and commands no ЭПТ, and the
+# cylinders fill only as the ВР answer the pipe. On openRTS's brakes every
+# cylinder filled to 3.8 by the ЭПТ in 6 s (testers 2026-12-13; in RTS it
+# does not). With the ЭПТ off the ВР began at 0.4 atm below the charge
+# (some 30 s of Va) and stood at 2.2 atm after 26 s of it.
+0    voltage 3000
+1    switch 28 0
+1    switch 35 1
+2    switch 3 5
+2    switch 2 5
+12   expect_car 0 cylinder < 0.1
+14   switch 3 2
+20   expect_car 0 ep > -0.5
+20   expect_car 0 ep < 0.1
+20   expect_car 0 cylinder < 0.3
+20   expect_car 2 cylinder < 0.3
+20   expect_car 5 cylinder < 0.3
+20   expect_car 0 pipe < 4.5
+42   expect_car 0 ep < 0.1
+42   expect_car 0 cylinder > 1.0
+42   expect_car 5 cylinder > 1.0

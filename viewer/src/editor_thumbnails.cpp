@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 
+#include <openrts/core/load_budget.hpp>
 #include <openrts/assets/texture.hpp>
 #include <openrts/assets/thumbnail.hpp>
 #include <openrts/core/virtual_path.hpp>
@@ -185,7 +186,7 @@ void EditorThumbnails::poll(std::shared_ptr<const core::Vfs> vfs) {
         if (!next.empty()) {
             entries_[next].queued = false;
             job_path_ = next;
-            job_ = std::async(std::launch::async, [vfs = vfs_, next] { return make(*vfs, next); });
+            job_ = std::async(std::launch::async, [vfs = vfs_, next] { const core::LoadSlot load_slot; return make(*vfs, next); });
         }
     }
     // At most `kept`: the longest not asked for go.

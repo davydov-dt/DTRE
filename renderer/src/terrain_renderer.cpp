@@ -1,4 +1,8 @@
+#include <openrts/core/load_budget.hpp>
+#include <openrts/core/guarded_job.hpp>
+#include <openrts/assets/container.hpp>
 #include <openrts/assets/model_loader.hpp>
+#include <openrts/assets/terrain_tile.hpp>
 #include <openrts/assets/texture.hpp>
 #include <openrts/renderer/terrain_renderer.hpp>
 
@@ -8,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <iostream>
 #include <optional>
 
 #include <glm/geometric.hpp>
@@ -229,6 +234,170 @@ TerrainTileMesh build_terrain_tile_mesh(const core::Vfs& vfs,
     return mesh;
 }
 
+TerrainTileMesh build_own_tile_mesh(const assets::TerrainTile& tile) {
+    TerrainTileMesh mesh{.tile_x = tile.tile_x, .tile_z = tile.tile_z};
+    if (tile.heights.size() != static_cast<std::size_t>(assets::terrain_samples) * assets::terrain_samples) {
+        mesh.error = "Terrain tile without its heights.";
+        return mesh;
+    }
+    constexpr std::uint32_t patches = 16;
+    constexpr std::uint32_t patch_cells = assets::terrain_cells / patches; // 64
+    constexpr std::uint32_t every = 4;                                     // the rays' mesh: a sample in 4 (8 m)
+    constexpr std::uint32_t per_patch = patch_cells / every;               // 16
+    constexpr float half = static_cast<float>(assets::terrain_tile_size * 0.5);
+    constexpr auto spacing = static_cast<float>(assets::terrain_spacing);
+    const auto at = [&](const std::int64_t row, const std::int64_t column) {
+        const auto last = static_cast<std::int64_t>(assets::terrain_cells);
+        return tile.height(static_cast<std::uint32_t>(std::clamp(row, std::int64_t{0}, last)),
+                           static_cast<std::uint32_t>(std::clamp(column, std::int64_t{0}, last)));
+    };
+    const bool msts_patches = tile.patches_per_side == patches && tile.patches.size() == patches * patches;
+    for (std::uint32_t patch_row = 0; patch_row < patches; ++patch_row) {
+        for (std::uint32_t patch_column = 0; patch_column < patches; ++patch_column) {
+            const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
+            // MSTS's patch's texture coordinates (16 units to its side) for
+            // the grass's colour test.
+            const formats::TerrainPatch* msts = msts_patches ? &tile.patches[static_cast<std::size_t>(patch_row) * patches + patch_column] : nullptr;
+            for (std::uint32_t i = 0; i <= per_patch; ++i) {
+                for (std::uint32_t j = 0; j <= per_patch; ++j) {
+                    const auto row = static_cast<std::int64_t>(patch_row * patch_cells + i * every);
+                    const auto column = static_cast<std::int64_t>(patch_column * patch_cells + j * every);
+                    const float dh_dx = (at(row, column + every) - at(row, column - every)) / (2.0f * every * spacing);
+                    const float dh_dz = (at(row - every, column) - at(row + every, column)) / (2.0f * every * spacing);
+                    const auto normal = glm::normalize(glm::vec3{-dh_dx, 1.0f, -dh_dz});
+                    mesh.vertices.push_back({
+                        .position = {static_cast<float>(column) * spacing - half, at(row, column), half - static_cast<float>(row) * spacing},
+                        .normal = {normal.x, normal.y, normal.z},
+                        .uv = {msts ? msts->u0 + msts->du_dx * static_cast<float>(j) + msts->du_dz * static_cast<float>(i) : 0.0f,
+                               msts ? msts->v0 + msts->dv_dx * static_cast<float>(j) + msts->dv_dz * static_cast<float>(i) : 0.0f},
+                    });
+                }
+            }
+            TerrainPatchMesh patch_mesh{.first_index = static_cast<std::uint32_t>(mesh.indices.size())};
+            glm::vec3 lo{mesh.vertices[base].position[0], mesh.vertices[base].position[1], mesh.vertices[base].position[2]};
+            glm::vec3 hi = lo;
+            for (auto v = base; v < mesh.vertices.size(); ++v) {
+                const glm::vec3 p{mesh.vertices[v].position[0], mesh.vertices[v].position[1], mesh.vertices[v].position[2]};
+                lo = glm::min(lo, p);
+                hi = glm::max(hi, p);
+            }
+            const auto centre = (lo + hi) * 0.5f;
+            patch_mesh.center[0] = centre.x;
+            patch_mesh.center[1] = centre.y;
+            patch_mesh.center[2] = centre.z;
+            patch_mesh.radius = glm::length(hi - centre);
+            const auto stride = per_patch + 1;
+            for (std::uint32_t i = 0; i < per_patch; ++i) {
+                for (std::uint32_t j = 0; j < per_patch; ++j) {
+                    const auto a = base + i * stride + j, b = a + 1, c = a + stride, d = c + 1;
+                    if ((patch_row * per_patch + i) % 2 == (patch_column * per_patch + j) % 2) {
+                        mesh.indices.insert(mesh.indices.end(), {a, c, d, a, d, b});
+                    } else {
+                        mesh.indices.insert(mesh.indices.end(), {a, c, b, b, c, d});
+                    }
+                }
+            }
+            patch_mesh.index_count = static_cast<std::uint32_t>(mesh.indices.size()) - patch_mesh.first_index;
+            if (msts_patches) {
+                const auto& patch = tile.patches[static_cast<std::size_t>(patch_row) * patches + patch_column];
+                if (patch.shader_index < tile.patch_shaders.size()) {
+                    const auto& textures = tile.patch_shaders[patch.shader_index].textures;
+                    if (!textures.empty()) patch_mesh.texture = textures[0];
+                    if (textures.size() > 1) patch_mesh.microtexture = textures[1];
+                }
+            }
+            mesh.patches.push_back(std::move(patch_mesh));
+        }
+    }
+
+    // The water: each patch's area with a water cell, its corners at the
+    // water's heights (the layers'), and the openRTS water's surface with a
+    // corner every 4 m, its depth the water above the ground there.
+    if (!tile.water) return mesh;
+    const auto patch_size = static_cast<float>(patch_cells) * spacing;
+    for (std::uint32_t patch_row = 0; patch_row < patches; ++patch_row) {
+        for (std::uint32_t patch_column = 0; patch_column < patches; ++patch_column) {
+            bool wet = false;
+            for (std::uint32_t r = patch_row * patch_cells; r < (patch_row + 1) * patch_cells && !wet; ++r) {
+                for (std::uint32_t c = patch_column * patch_cells; c < (patch_column + 1) * patch_cells && !wet; ++c) wet = tile.water_at(r, c);
+            }
+            if (!wet) continue;
+            const float west = static_cast<float>(patch_column) * patch_size - half;
+            const float north = half - static_cast<float>(patch_row) * patch_size;
+            const auto water_at = [&](const float column, const float row) {
+                return tile.water_height(column / static_cast<float>(patches), row / static_cast<float>(patches));
+            };
+            const auto c = static_cast<float>(patch_column);
+            const auto r = static_cast<float>(patch_row);
+            const TerrainWaterVertex corners[4] = {
+                {{west, water_at(c, r), north}, {west, north}, {0.0f, 0.0f}},
+                {{west + patch_size, water_at(c + 1.0f, r), north}, {west, north}, {1.0f, 0.0f}},
+                {{west + patch_size, water_at(c + 1.0f, r + 1.0f), north - patch_size}, {west, north}, {1.0f, 1.0f}},
+                {{west, water_at(c, r + 1.0f), north - patch_size}, {west, north}, {0.0f, 1.0f}},
+            };
+            for (const int k : {0, 1, 2, 0, 2, 3}) mesh.water.push_back(corners[k]);
+
+            constexpr std::uint32_t surface_every = 2; // 4 m
+            constexpr std::uint32_t surface_cells = patch_cells / surface_every;
+            const auto base = static_cast<std::uint32_t>(mesh.water_surface.size());
+            float deepest = -1e30f;
+            for (std::uint32_t i = 0; i <= surface_cells; ++i) {
+                for (std::uint32_t j = 0; j <= surface_cells; ++j) {
+                    const auto row = patch_row * patch_cells + i * surface_every;
+                    const auto column = patch_column * patch_cells + j * surface_every;
+                    const float height = tile.water_height(static_cast<float>(column) / static_cast<float>(assets::terrain_cells),
+                                                           static_cast<float>(row) / static_cast<float>(assets::terrain_cells));
+                    const float depth = height - tile.height(row, column);
+                    deepest = (std::max)(deepest, depth);
+                    mesh.water_surface.push_back({
+                        .position = {static_cast<float>(column) * spacing - half, height, half - static_cast<float>(row) * spacing},
+                        .depth = depth,
+                    });
+                }
+            }
+            if (deepest <= 0.0f) {
+                mesh.water_surface.resize(base);
+                continue;
+            }
+            const auto stride = surface_cells + 1;
+            for (std::uint32_t i = 0; i < surface_cells; ++i) {
+                for (std::uint32_t j = 0; j < surface_cells; ++j) {
+                    const auto a = base + i * stride + j, b = a + 1, cc = a + stride, d = cc + 1;
+                    if (i % 2 == j % 2) {
+                        mesh.water_surface_indices.insert(mesh.water_surface_indices.end(), {a, cc, d, a, d, b});
+                    } else {
+                        mesh.water_surface_indices.insert(mesh.water_surface_indices.end(), {a, cc, b, b, cc, d});
+                    }
+                }
+            }
+        }
+    }
+    return mesh;
+}
+
+std::shared_ptr<const assets::TerrainTile> load_own_terrain_tile(const core::Vfs& vfs, const core::VirtualPath& route, const std::int32_t tile_x,
+                                                                 const std::int32_t tile_z) {
+    const auto path = route.resolve("Terrain/" + std::to_string(tile_x) + "_" + std::to_string(tile_z) + ".terrain.json5.orc");
+    if (!path || !assets::exists(vfs, *path)) return nullptr;
+    const auto bytes = vfs.read(*path);
+    if (!bytes) return nullptr;
+    std::string error;
+    const auto container = assets::read_container(*bytes, error);
+    if (!container) {
+        std::cout << ui::trf("terrain tile '%s': %s", path->str().c_str(), error.c_str()) << '\n';
+        return nullptr;
+    }
+    auto tile = assets::terrain_tile_from_container(*container, error);
+    if (!tile) {
+        std::cout << ui::trf("terrain tile '%s': %s", path->str().c_str(), error.c_str()) << '\n';
+        return nullptr;
+    }
+    tile->tile_x = tile_x;
+    tile->tile_z = tile_z;
+    if (tile->min_max.levels.size() != 5) assets::update_terrain_min_max(*tile);
+    return std::make_shared<const assets::TerrainTile>(std::move(*tile));
+}
+
 std::optional<core::VirtualPath> resolve_terrain_texture(const core::Vfs& vfs,
                                                         const core::VirtualPath& route,
                                                         const std::string& texture,
@@ -275,6 +444,7 @@ std::optional<core::VirtualPath> resolve_terrain_texture(const core::Vfs& vfs,
 #include <map>
 #include <numbers>
 #include <random>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -288,6 +458,7 @@ std::optional<core::VirtualPath> resolve_terrain_texture(const core::Vfs& vfs,
 
 #include "rts_light_shapes.hpp"
 #include "shader_code.hpp"
+#include "terrain_cdlod.hpp"
 #include "terrain_grass.hpp"
 
 namespace openrts::renderer {
@@ -446,10 +617,29 @@ template <typename T>
     return task.valid() && task.wait_for(0ms) == std::future_status::ready;
 }
 
+// A tile read on a worker: openRTS's own (drawn by CDLOD) with what it needs
+// besides its heights (build_own_tile_mesh), else MSTS's mesh.
+struct TileJob {
+    TerrainTileMesh mesh;
+    std::shared_ptr<const assets::TerrainTile> own;
+};
+
+[[nodiscard]] TileJob read_tile(const core::Vfs& vfs, const core::VirtualPath& route, const core::VirtualPath& tiles, const std::int32_t tile_x,
+                                const std::int32_t tile_z) {
+    if (auto own = load_own_terrain_tile(vfs, route, tile_x, tile_z)) {
+        auto mesh = build_own_tile_mesh(*own);
+        return {.mesh = std::move(mesh), .own = std::move(own)};
+    }
+    return {.mesh = build_terrain_tile_mesh(vfs, tiles, tile_x, tile_z)};
+}
+
 } // namespace
 
 struct TerrainRenderer::Impl {
     struct GpuTile {
+        // An own tile (CDLOD draws it): vertices and indices the rays' mesh
+        // alone (none without rays), its patches their textures.
+        bool own = false;
         WGPUBuffer vertices = nullptr;
         WGPUBuffer indices = nullptr;
         std::vector<TerrainPatchMesh> patches;
@@ -471,6 +661,8 @@ struct TerrainRenderer::Impl {
         std::uint32_t ray_patch_triangles = 0;
         std::uint32_t ray_entry = 0;
         bool ray_surface_tried = false;
+        // Made without the rays' data (the experimental path not chosen yet).
+        bool rays_left_out = false;
 #endif
     };
 
@@ -549,6 +741,9 @@ struct TerrainRenderer::Impl {
     bool native_this_frame = false;
     std::size_t last_surface_draws = 0;
     ShadingPath shading = ShadingPath::rts_compatible;
+    // The experimental path chosen in this run: tiles made with the rays'
+    // data (with ray queries; upload()).
+    bool ray_data = false;
     // Group 2 (SceneEffects), read by the experimental pipeline; a built-in
     // one with every effect off when none is given.
     WGPUBindGroupLayout effects_layout = nullptr;
@@ -582,7 +777,27 @@ struct TerrainRenderer::Impl {
     rts::Weather weather = rts::Weather::clear;
 
     std::map<TileKey, GpuTile> tiles;
-    std::map<TileKey, std::future<TerrainTileMesh>> tile_jobs;
+    std::map<TileKey, std::future<TileJob>> tile_jobs;
+    // openRTS's own tiles (made at the first one), the tiles the editor
+    // gave (kept till reload_tile), the eye in the render space.
+    std::unique_ptr<detail::CdlodTerrain> cdlod;
+    std::set<TileKey> given_tiles;
+    std::set<TileKey> reload_tiles;
+    formats::RoutePosition camera{}; // update()'s: the morph's eye
+    WGPUTextureFormat target_format = WGPUTextureFormat_Undefined;
+
+    // A tile's place in the render space.
+    [[nodiscard]] glm::vec3 tile_offset(const TileKey& key) const {
+        constexpr double size = formats::route_tile_size;
+        return {static_cast<float>((key.first - origin.tile_x) * size - origin.x), static_cast<float>(-origin.y),
+                static_cast<float>((key.second - origin.tile_z) * size - origin.z)};
+    }
+    // The morph's eye in the render space (as the origin is now).
+    [[nodiscard]] glm::vec3 morph_eye() const {
+        constexpr double size = formats::route_tile_size;
+        return {static_cast<float>((camera.tile_x - origin.tile_x) * size + camera.x - origin.x), static_cast<float>(camera.y - origin.y),
+                static_cast<float>((camera.tile_z - origin.tile_z) * size + camera.z - origin.z)};
+    }
     std::map<TileKey, bool> failed_tiles;
     std::map<std::string, GpuTexture> textures; // by virtual path key
     std::map<std::pair<std::string, std::string>, WGPUBindGroup> materials;
@@ -596,6 +811,7 @@ struct TerrainRenderer::Impl {
     std::size_t grass_drawn = 0;
 
     ~Impl() {
+        cdlod.reset();
         if (grass_buffer) wgpuBufferRelease(grass_buffer);
         if (grass_pipeline) wgpuRenderPipelineRelease(grass_pipeline);
         for (auto& [_, job] : tile_jobs) {
@@ -699,7 +915,7 @@ struct TerrainRenderer::Impl {
         auto& texture = it->second;
         if (inserted) {
             texture.path = path;
-            texture.decoding = std::async(std::launch::async, [vfs = vfs, path = *path] { return assets::load_texture_image(*vfs, path); });
+            texture.decoding = std::async(std::launch::async, [vfs = vfs, path = *path] { const core::LoadSlot load_slot; return assets::load_texture_image(*vfs, path); });
         }
         if (is_ready(texture.decoding)) {
             auto decoded = texture.decoding.get();
@@ -744,17 +960,32 @@ struct TerrainRenderer::Impl {
     // draws it: to_linear(base * micro * 2), taken as the means' product,
     // 2^2.2 the factor in linear light) and its entry; tried each build till
     // its textures are in.
-    void make_ray_surface(GpuTile& tile) {
+    void make_ray_surface(const TileKey& key, GpuTile& tile) {
         if (tile.ray_surface_tried || tile.ray_normals == detail::RayScene::none || tile.patches.empty()) return;
         constexpr float doubled = 4.594794f; // 2^2.2
         const glm::vec3 micro_grey{0.2158605f}; // the grey stand-in's 128 in linear light
         std::vector<std::uint32_t> words;
         words.reserve(tile.patches.size() * 4);
-        for (const auto& patch : tile.patches) {
-            const auto base = texture_mean(patch.texture, glm::vec3{0.0f});
-            const auto micro = texture_mean(patch.microtexture, micro_grey);
-            if (!base || !micro) return; // still loading: next build
-            const glm::vec3 albedo = glm::min(*base * *micro * doubled, glm::vec3{0.95f});
+        // An own tile of painted layers alone: their colours by their weights.
+        std::optional<std::vector<glm::vec3>> layers;
+        if (tile.own && cdlod) {
+            const auto own = cdlod->tile(key);
+            if (own && !own->layers.empty() && own->patches.empty()) {
+                layers = cdlod->layer_albedo(key);
+                if (!layers || layers->size() != tile.patches.size()) return; // still loading: next build
+            }
+        }
+        for (std::size_t p = 0; p < tile.patches.size(); ++p) {
+            const auto& patch = tile.patches[p];
+            glm::vec3 albedo{0.0f};
+            if (layers) {
+                albedo = glm::min((*layers)[p], glm::vec3{0.95f});
+            } else {
+                const auto base = texture_mean(patch.texture, glm::vec3{0.0f});
+                const auto micro = texture_mean(patch.microtexture, micro_grey);
+                if (!base || !micro) return; // still loading: next build
+                albedo = glm::min(*base * *micro * doubled, glm::vec3{0.95f});
+            }
             auto packed = detail::pack_hit_material(albedo, glm::vec3{0.0f});
             packed[3] = 1u;
             words.insert(words.end(), packed.begin(), packed.end());
@@ -794,10 +1025,10 @@ struct TerrainRenderer::Impl {
         if (!path) return &none;
         auto [it, inserted] = ground_materials.try_emplace(path->key());
         auto& ground = it->second;
-        if (inserted) ground.loading = std::async(std::launch::async, [vfs = vfs, path = *path] { return load_terrain_material(*vfs, path); });
+        if (inserted) ground.loading = std::async(std::launch::async, [vfs = vfs, path = *path] { const core::LoadSlot load_slot; return load_terrain_material(*vfs, path); });
         if (ground.ready) return &ground;
         if (!is_ready(ground.loading)) return nullptr;
-        const auto asset = ground.loading.get();
+        const auto asset = core::guarded_job([&] { return ground.loading.get(); }, [](const std::string&) { return TerrainMaterialAsset{}; });
         ground.ready = true;
         if (!asset.found) return &ground;
         const auto upload = [&](const std::shared_ptr<const formats::AceDecodeResult>& image, WgpuTextureUploadResult& texture,
@@ -923,22 +1154,63 @@ struct TerrainRenderer::Impl {
         depth_binding = wgpuDeviceCreateBindGroup(device, &descriptor);
     }
 
-    void upload(TerrainTileMesh&& mesh) {
+    // The CDLOD side, made at the first own tile; false when it cannot be.
+    bool ensure_cdlod() {
+        if (cdlod) return cdlod->ready();
+        cdlod = std::make_unique<detail::CdlodTerrain>(
+            device, target_format,
+            detail::CdlodTerrain::Layouts{.material = material_layout, .frame = frame_layout, .effects = effects_layout, .depth = depth_layout},
+            vfs, route);
+        cdlod->set_conditions(season, weather);
+        if (!cdlod->ready()) std::cout << ui::tr("terrain: the own tiles' renderer could not be made (their MSTS tiles drawn)") << '\n';
+        return cdlod->ready();
+    }
+
+    void upload(TileJob&& job) {
+        auto& mesh = job.mesh;
         const TileKey key{mesh.tile_x, mesh.tile_z};
+        if (job.own && !ensure_cdlod()) {
+            // The own tile's renderer failed: the MSTS tile, if there is one.
+            job = TileJob{.mesh = build_terrain_tile_mesh(*vfs, route.resolve(std::string_view("TILES")).value_or(route), key.first, key.second)};
+        }
         if (!mesh.ok()) {
             failed_tiles[key] = true;
+            // A tile read again and gone (its files deleted).
+            if (const auto old = tiles.find(key); old != tiles.end()) {
+                release_tile(old->second);
+                tiles.erase(old);
+                grass.remove_tile(key.first, key.second);
+            }
+            if (cdlod) cdlod->remove_tile(key);
             return;
+        }
+        const bool own = static_cast<bool>(job.own);
+        // The grass on the mesh (an own tile's: its samples 8 m apart).
+        if (own) {
+            cdlod->add_tile(job.own);
+        } else if (cdlod) {
+            cdlod->remove_tile(key);
         }
         grass.add_tile(mesh);
         GpuTile tile;
+        tile.own = own;
         WGPUBufferUsage rays = WGPUBufferUsage_None;
 #ifdef OPENRTS_HAS_RAY_QUERY
-        if (ray_queries()) rays = WGPUBufferUsage_BlasInput;
+        // The rays' mesh, BLAS and surface once the experimental path was
+        // chosen (the editor's tiles at once: they are not read again); a
+        // tile made before then is read again then (update()). On the RTS
+        // path alone a 4 GB card kept them for nothing: 384 MB of 2.4 GB at
+        // Uspensk (2026-12-15).
+        if (ray_queries() && (ray_data || given_tiles.contains(key))) rays = WGPUBufferUsage_BlasInput;
+        tile.rays_left_out = ray_queries() && rays == WGPUBufferUsage_None;
 #endif
-        tile.vertices = create_buffer(device, WGPUBufferUsage_Vertex | rays, mesh.vertices.size() * sizeof(TerrainVertex),
-                                      mesh.vertices.data());
-        tile.indices = create_buffer(device, WGPUBufferUsage_Index | rays, mesh.indices.size() * sizeof(std::uint32_t),
-                                     mesh.indices.data());
+        // An own tile's mesh is the rays' alone.
+        if (!own || rays != WGPUBufferUsage_None) {
+            tile.vertices = create_buffer(device, WGPUBufferUsage_Vertex | rays, mesh.vertices.size() * sizeof(TerrainVertex),
+                                          mesh.vertices.data());
+            tile.indices = create_buffer(device, WGPUBufferUsage_Index | rays, mesh.indices.size() * sizeof(std::uint32_t),
+                                         mesh.indices.data());
+        }
 #ifdef OPENRTS_HAS_RAY_QUERY
         // The ground in the ray scene: the tile's whole mesh, built now.
         if (rays && tile.vertices && tile.indices && mesh.indices.size() >= 3) {
@@ -1382,7 +1654,7 @@ TerrainRenderer::TerrainRenderer(const WGPUDevice device,
             constexpr double size = formats::route_tile_size;
             for (auto& [key, tile] : impl->tiles) {
                 if (!tile.blas) continue;
-                impl->make_ray_surface(tile);
+                impl->make_ray_surface(key, tile);
                 glm::mat4 place{1.0f};
                 place[3] = glm::vec4{static_cast<float>((key.first - impl->origin.tile_x) * size - impl->origin.x),
                                      static_cast<float>(-impl->origin.y),
@@ -1396,6 +1668,7 @@ TerrainRenderer::TerrainRenderer(const WGPUDevice device,
     impl_->route = std::move(route);
     impl_->origin = origin;
     impl_->radius = (std::max)(radius, 0);
+    impl_->target_format = target_format;
     impl_->material_layout = create_material_layout(device);
     impl_->frame_layout = create_frame_layout(device);
     impl_->frame_buffer = create_buffer(device, WGPUBufferUsage_Uniform, sizeof(FrameUniform));
@@ -1550,6 +1823,7 @@ void TerrainRenderer::set_conditions(const rts::Season season, const rts::Weathe
     if (impl_->season == season && impl_->weather == weather) return;
     impl_->season = season;
     impl_->weather = weather;
+    if (impl_->cdlod) impl_->cdlod->set_conditions(season, weather);
     // Texture paths depend on the conditions; decoded textures stay cached by path.
     impl_->release_materials();
 #ifdef OPENRTS_HAS_RAY_QUERY
@@ -1569,14 +1843,34 @@ void TerrainRenderer::update(const formats::RoutePosition& camera) {
     auto& impl = *impl_;
     const auto tiles = impl.route.resolve(std::string_view("TILES")).value_or(impl.route);
 
+    // The experimental path chosen for the first time: the tiles made
+    // without the rays' data read again (the old drawn meanwhile).
+    if (!impl.ray_data && impl.shading == ShadingPath::experimental) {
+        impl.ray_data = true;
+        for (const auto& [key, tile] : impl.tiles) {
+            if (tile.rays_left_out && !impl.given_tiles.contains(key)) impl.reload_tiles.insert(key);
+        }
+    }
+
     // Collect finished tile meshes.
     for (auto it = impl.tile_jobs.begin(); it != impl.tile_jobs.end();) {
         if (!is_ready(it->second)) {
             ++it;
             continue;
         }
-        impl.upload(it->second.get());
+        const TileKey key = it->first;
+        // A throw while it read (core/guarded_job.hpp): the tile's error.
+        auto job = core::guarded_job([&] { return it->second.get(); }, [&](const std::string& what) {
+            TileJob failed;
+            failed.mesh.tile_x = key.first;
+            failed.mesh.tile_z = key.second;
+            failed.mesh.error = "exception: " + what;
+            return failed;
+        });
         it = impl.tile_jobs.erase(it);
+        // The editor's tile came meanwhile: it stays.
+        if (impl.given_tiles.contains(key)) continue;
+        impl.upload(std::move(job));
     }
 
     // Textures decoded and not yet asked for again finished here: the rays'
@@ -1598,12 +1892,27 @@ void TerrainRenderer::update(const formats::RoutePosition& camera) {
         };
         return distance(a) < distance(b);
     });
+    const auto start = [&](const TileKey& key) {
+        impl.tile_jobs.emplace(key, std::async(std::launch::async, [vfs = impl.vfs, route = impl.route, tiles, key] {
+                                   const core::LoadSlot load_slot; // the loading threads' budget
+                                   return read_tile(*vfs, route, tiles, key.first, key.second);
+                               }));
+    };
+    // Tiles read again (their files changed): the old drawn meanwhile.
+    for (auto it = impl.reload_tiles.begin(); it != impl.reload_tiles.end();) {
+        if (impl.tile_jobs.size() >= max_concurrent_tile_jobs) break;
+        if (impl.tile_jobs.contains(*it)) {
+            ++it;
+            continue;
+        }
+        impl.failed_tiles.erase(*it);
+        if (impl.tiles.contains(*it)) start(*it);
+        it = impl.reload_tiles.erase(it);
+    }
     for (const auto& key : wanted) {
         if (impl.tile_jobs.size() >= max_concurrent_tile_jobs) break;
         if (impl.tiles.contains(key) || impl.tile_jobs.contains(key) || impl.failed_tiles.contains(key)) continue;
-        impl.tile_jobs.emplace(key, std::async(std::launch::async, [vfs = impl.vfs, tiles, key] {
-                                   return build_terrain_tile_mesh(*vfs, tiles, key.first, key.second);
-                               }));
+        start(key);
     }
 
     // Drop tiles well outside the radius.
@@ -1612,15 +1921,38 @@ void TerrainRenderer::update(const formats::RoutePosition& camera) {
         if (std::abs(it->first.first - camera.tile_x) > keep || std::abs(it->first.second - camera.tile_z) > keep) {
             Impl::release_tile(it->second);
             impl.grass.remove_tile(it->first.first, it->first.second);
+            if (impl.cdlod) impl.cdlod->remove_tile(it->first);
+            impl.given_tiles.erase(it->first);
             it = impl.tiles.erase(it);
         } else {
             ++it;
         }
     }
 
+    // The own tiles' nodes for this frame (the depth passes come next).
+    impl.camera = camera;
+    if (impl.cdlod) {
+        impl.cdlod->update();
+        impl.cdlod->select([&](const TileKey& key) {
+            constexpr double size = formats::route_tile_size;
+            return glm::dvec3{(camera.tile_x - key.first) * size + camera.x, camera.y, (camera.tile_z - key.second) * size + camera.z};
+        });
+    }
+
     // The grass near the eye (the experimental path; docs/grass.md).
     const bool grass_on = impl.shading == ShadingPath::experimental && impl.grass_pipeline;
+    const auto grass_from = std::chrono::steady_clock::now();
+    struct GrassTimed {
+        std::chrono::steady_clock::time_point from;
+        bool rebuilt = false;
+        ~GrassTimed() {
+            auto& stats = grass_update_stats();
+            stats.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+            if (rebuilt) ++stats.rebuilds;
+        }
+    } grass_timed{grass_from};
     if (impl.grass.update(camera, impl.season, impl.weather, grass_reach(), grass_on ? grass_density() : 0.0f)) {
+        grass_timed.rebuilt = true;
         const auto& blades = impl.grass.instances();
         impl.grass_count = static_cast<std::uint32_t>(blades.size());
         if (!blades.empty()) {
@@ -1656,15 +1988,18 @@ void TerrainRenderer::render_depth(const WGPURenderPassEncoder pass, const std::
     constexpr double tile_size = formats::route_tile_size;
     std::vector<std::byte> uniforms(impl.tiles.size() * draw_uniform_stride);
     std::size_t index = 0;
-    for (const auto& [key, _] : impl.tiles) {
-        const auto offset = glm::vec3{
-            static_cast<float>((key.first - impl.origin.tile_x) * tile_size - impl.origin.x),
-            static_cast<float>(-impl.origin.y),
-            static_cast<float>((key.second - impl.origin.tile_z) * tile_size - impl.origin.z),
-        };
+    const auto eye = impl.morph_eye();
+    for (const auto& [key, tile] : impl.tiles) {
+        const auto offset = impl.tile_offset(key);
         glm::mat4 model{1.0f};
         model[3] = glm::vec4{offset, 1.0f};
-        const DrawUniform uniform{.mvp = view_projection * model, .offset = {offset.x, offset.y, offset.z, 0.0f}};
+        DrawUniform uniform{.mvp = view_projection * model, .offset = {offset.x, offset.y, offset.z, 0.0f}};
+        // An own tile's: the morph's eye.
+        if (tile.own) {
+            uniform.uv_rect[0] = eye.x;
+            uniform.uv_rect[1] = eye.y;
+            uniform.uv_rect[2] = eye.z;
+        }
         std::memcpy(uniforms.data() + index * draw_uniform_stride, &uniform, sizeof(uniform));
         ++index;
     }
@@ -1678,9 +2013,11 @@ void TerrainRenderer::render_depth(const WGPURenderPassEncoder pass, const std::
                                                                                     : impl.camera_depth_pipeline);
     const auto frustum = Frustum::from_view_projection(view_projection);
     index = 0;
+    bool own_tiles = false;
     for (auto& [key, tile] : impl.tiles) {
         const auto offset = static_cast<std::uint32_t>(base + index++ * draw_uniform_stride);
-        if (tile.patches.empty()) continue;
+        own_tiles = own_tiles || tile.own;
+        if (tile.patches.empty() || tile.own) continue;
         const auto tile_offset = glm::vec3{
             static_cast<float>((key.first - impl.origin.tile_x) * tile_size - impl.origin.x),
             static_cast<float>(-impl.origin.y),
@@ -1715,6 +2052,15 @@ void TerrainRenderer::render_depth(const WGPURenderPassEncoder pass, const std::
             }
         }
         flush();
+    }
+    // The own tiles by CDLOD (their pipelines' group 1 the heights).
+    if (!own_tiles || !impl.cdlod) return;
+    index = 0;
+    for (const auto& [key, tile] : impl.tiles) {
+        const auto offset = static_cast<std::uint32_t>(base + index++ * draw_uniform_stride);
+        if (!tile.own) continue;
+        wgpuRenderPassEncoderSetBindGroup(pass, 0, impl.depth_binding, 1, &offset);
+        impl.cdlod->draw_depth(pass, key, frustum, impl.tile_offset(key), kind);
     }
 }
 
@@ -1753,16 +2099,19 @@ void TerrainRenderer::render(const WGPURenderPassEncoder pass,
     constexpr double tile_size = formats::route_tile_size;
     std::vector<std::byte> uniforms(draws * draw_uniform_stride);
     std::size_t index = 0;
-    for (const auto& [key, _] : impl.tiles) {
+    const auto eye = impl.morph_eye();
+    for (const auto& [key, tile] : impl.tiles) {
         // Tile-centred vertices, placed relative to the route origin.
-        const auto offset = glm::vec3{
-            static_cast<float>((key.first - impl.origin.tile_x) * tile_size - impl.origin.x),
-            static_cast<float>(-impl.origin.y),
-            static_cast<float>((key.second - impl.origin.tile_z) * tile_size - impl.origin.z),
-        };
+        const auto offset = impl.tile_offset(key);
         glm::mat4 model{1.0f};
         model[3] = glm::vec4{offset, 1.0f};
-        const DrawUniform uniform{.mvp = view_projection * model, .offset = {offset.x, offset.y, offset.z, 0.0f}};
+        DrawUniform uniform{.mvp = view_projection * model, .offset = {offset.x, offset.y, offset.z, 0.0f}};
+        // An own tile's: the morph's eye (terrain/cdlod).
+        if (tile.own) {
+            uniform.uv_rect[0] = eye.x;
+            uniform.uv_rect[1] = eye.y;
+            uniform.uv_rect[2] = eye.z;
+        }
         std::memcpy(uniforms.data() + index * draw_uniform_stride, &uniform, sizeof(uniform));
         ++index;
     }
@@ -1910,13 +2259,12 @@ void TerrainRenderer::render(const WGPURenderPassEncoder pass,
     wgpuRenderPassEncoderSetBindGroup(pass, 2, effects, 0, nullptr);
     const auto frustum = Frustum::from_view_projection(view_projection);
     index = 0;
+    bool own_tiles = false;
     for (auto& [key, tile] : impl.tiles) {
-        const auto tile_offset = glm::vec3{
-            static_cast<float>((key.first - impl.origin.tile_x) * tile_size - impl.origin.x),
-            static_cast<float>(-impl.origin.y),
-            static_cast<float>((key.second - impl.origin.tile_z) * tile_size - impl.origin.z),
-        };
+        const auto tile_offset = impl.tile_offset(key);
         const auto offset = static_cast<std::uint32_t>(index++ * draw_uniform_stride);
+        own_tiles = own_tiles || tile.own;
+        if (tile.own) continue;
         wgpuRenderPassEncoderSetBindGroup(pass, 1, impl.frame_binding, 1, &offset);
         wgpuRenderPassEncoderSetVertexBuffer(pass, 0, tile.vertices, 0, WGPU_WHOLE_SIZE);
         wgpuRenderPassEncoderSetIndexBuffer(pass, tile.indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
@@ -1928,6 +2276,65 @@ void TerrainRenderer::render(const WGPURenderPassEncoder pass,
             // The patch's ring of further lights (RTS 0x4A2AD4) as the first instance.
             const auto ring = rings.ring_for(tile_offset + glm::vec3{patch.center[0], patch.center[1], patch.center[2]}, patch.radius);
             wgpuRenderPassEncoderDrawIndexed(pass, patch.index_count, 1, patch.first_index, 0, ring);
+        }
+    }
+
+    // The own tiles by CDLOD: a draw a node's part under one MSTS patch (its
+    // material in group 0), a node a draw without them.
+    if (own_tiles && impl.cdlod && impl.cdlod->ready()) {
+        OPENRTS_ZONE("terrain: own tiles");
+        struct TileDraws {
+            TileKey key;
+            std::uint32_t uniform_offset = 0;
+            std::size_t first = 0, count = 0;
+        };
+        std::vector<TileDraws> tile_draws;
+        std::vector<detail::CdlodTerrain::ColourDraw> cdlod_draws;
+        const auto ring_of = [&](const glm::vec3& centre, const float radius) { return rings.ring_for(centre, radius); };
+        impl.cdlod->begin_colour();
+        index = 0;
+        for (const auto& [key, tile] : impl.tiles) {
+            const auto offset = static_cast<std::uint32_t>(index++ * draw_uniform_stride);
+            if (!tile.own) continue;
+            const auto first = cdlod_draws.size();
+            impl.cdlod->colour_draws(key, frustum, impl.tile_offset(key), ring_of, cdlod_draws);
+            tile_draws.push_back({.key = key, .uniform_offset = offset, .first = first, .count = cdlod_draws.size() - first});
+        }
+        impl.cdlod->end_colour();
+        impl.cdlod->bind_colour(pass, impl.shading == ShadingPath::experimental);
+        wgpuRenderPassEncoderSetBindGroup(pass, 2, effects, 0, nullptr);
+        const auto plain = impl.material(TerrainPatchMesh{});
+        WGPURenderPipeline pipeline_set = nullptr;
+        for (const auto& entry : tile_draws) {
+            if (entry.count == 0) continue;
+            if (const auto pipeline = impl.cdlod->colour_pipeline(entry.key, impl.shading == ShadingPath::experimental); pipeline != pipeline_set) {
+                wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+                pipeline_set = pipeline;
+            }
+            wgpuRenderPassEncoderSetBindGroup(pass, 1, impl.frame_binding, 1, &entry.uniform_offset);
+            const auto own = impl.cdlod->tile(entry.key);
+            WGPUBindGroup bound = nullptr;
+            for (std::size_t d = entry.first; d < entry.first + entry.count; ++d) {
+                const auto& draw = cdlod_draws[d];
+                WGPUBindGroup material = plain;
+                if (draw.patch >= 0 && own && static_cast<std::size_t>(draw.patch) < own->patches.size()) {
+                    // MSTS's patch's textures (as build_terrain_tile_mesh's).
+                    TerrainPatchMesh patch;
+                    const auto shader = own->patches[static_cast<std::size_t>(draw.patch)].shader_index;
+                    if (shader < own->patch_shaders.size()) {
+                        const auto& textures = own->patch_shaders[shader].textures;
+                        if (!textures.empty()) patch.texture = textures[0];
+                        if (textures.size() > 1) patch.microtexture = textures[1];
+                    }
+                    material = impl.material(patch);
+                }
+                if (!material) continue; // still loading
+                if (material != bound) {
+                    wgpuRenderPassEncoderSetBindGroup(pass, 0, material, 0, nullptr);
+                    bound = material;
+                }
+                detail::CdlodTerrain::draw(pass, draw);
+            }
         }
     }
 
@@ -2096,6 +2503,71 @@ std::size_t TerrainRenderer::loaded_tiles() const noexcept {
 
 std::size_t TerrainRenderer::pending_jobs() const noexcept {
     return impl_ ? impl_->tile_jobs.size() : 0;
+}
+
+void TerrainRenderer::set_own_tile(std::shared_ptr<const assets::TerrainTile> tile) {
+    if (!impl_ || !tile) return;
+    auto& impl = *impl_;
+    const TileKey key{tile->tile_x, tile->tile_z};
+    impl.given_tiles.insert(key);
+    impl.reload_tiles.erase(key);
+    auto mesh = build_own_tile_mesh(*tile);
+    impl.upload(TileJob{.mesh = std::move(mesh), .own = std::move(tile)});
+}
+
+void TerrainRenderer::update_own_heights(std::shared_ptr<const assets::TerrainTile> tile, const std::uint32_t row0, const std::uint32_t column0,
+                                         const std::uint32_t rows, const std::uint32_t columns) {
+    if (!impl_ || !tile) return;
+    auto& impl = *impl_;
+    const TileKey key{tile->tile_x, tile->tile_z};
+    if (!impl.cdlod || !impl.cdlod->has(key)) {
+        set_own_tile(std::move(tile));
+        return;
+    }
+    impl.given_tiles.insert(key);
+    impl.cdlod->update_heights(std::move(tile), row0, column0, rows, columns);
+    // The rays' mesh, the grass and the water follow when the edit ends
+    // (set_own_tile): a stroke sends only its heights.
+}
+
+void TerrainRenderer::reload_tile(const std::int32_t tile_x, const std::int32_t tile_z) {
+    if (!impl_) return;
+    const TileKey key{tile_x, tile_z};
+    impl_->given_tiles.erase(key);
+    impl_->failed_tiles.erase(key);
+    impl_->reload_tiles.insert(key);
+}
+
+void TerrainRenderer::notify_changes(const std::span<const core::VirtualPath> changed) {
+    if (!impl_) return;
+    const auto terrain = impl_->route.resolve(std::string_view("Terrain"));
+    const auto tiles = impl_->route.resolve(std::string_view("TILES"));
+    for (const auto& path : changed) {
+        const auto parent = path.parent();
+        const bool own = terrain && parent.key() == terrain->key();
+        const bool msts = tiles && parent.key() == tiles->key();
+        if (!own && !msts) continue;
+        if (own) {
+            if (const auto key = assets::terrain_tile_of(path.filename())) reload_tile(key->first, key->second);
+            continue;
+        }
+        // An MSTS tile's files: the tile under an own one comes back when
+        // that is deleted (TILES's names are not by tile number: all read again).
+        for (const auto& [key, _] : impl_->tiles) reload_tile(key.first, key.second);
+        break;
+    }
+}
+
+std::size_t TerrainRenderer::own_tiles() const noexcept {
+    return impl_ && impl_->cdlod ? impl_->cdlod->tile_count() : 0;
+}
+
+std::size_t TerrainRenderer::own_areas() const noexcept {
+    return impl_ && impl_->cdlod ? impl_->cdlod->selected_areas() : 0;
+}
+
+std::uint64_t TerrainRenderer::own_triangles() const noexcept {
+    return impl_ && impl_->cdlod ? impl_->cdlod->triangles_drawn() : 0;
 }
 
 std::size_t TerrainRenderer::pending_textures() const noexcept {

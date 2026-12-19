@@ -49,6 +49,17 @@ struct TextureVariant {
 // What a model's textures depend on in this world: its folders.
 [[nodiscard]] std::vector<std::string> texture_variant_key(std::uint32_t flags, const TextureVariant& variant);
 
+// Shapes the world places as TrackObj (track and road sections) and the
+// dynamic track's piece. RTS loads them as a kind of their own (rts1.exe
+// 0x41B6D0), for which its .sd reader (0x4BB7BC) sets ESD_Alternative_Texture
+// to 1 whatever the file says: their images come from SNOW in winter (the
+// GLOBAL road shapes' .sd say 0, and Uspensk's roads are snowy in RTS).
+// openRTS keeps one model per shape: a shape also placed as a Static takes
+// its track look there too. mark_track_shape returns true when the shape was
+// not marked before (a model loaded already is then to be loaded again).
+bool mark_track_shape(const core::VirtualPath& shape);
+[[nodiscard]] bool is_track_shape(const core::VirtualPath& shape);
+
 // A map of openRTS's materials (PBR stage 4, docs/pbr-materials.md) as the
 // GPU takes it: RGBA8 with its mip levels. ORM is always occlusion,
 // roughness, metallic (repacked from the file's layout, single maps put in
@@ -71,6 +82,10 @@ struct PrimitiveMaterialAsset {
 
 // CPU-resident model assembled by a worker thread. Creating the RenderModel
 // remains a render-thread operation because it owns WebGPU calls.
+// StreamedModelAsset::load_rank from which a model is not needed to drive
+// (scenery): below it the track, signals, posts, crossings, trains.
+inline constexpr int first_scenery_rank = 64;
+
 struct StreamedModelAsset {
     core::VirtualPath source_path;
     // openRTS's model (assets/model.hpp), with the .sd's data (its
@@ -81,6 +96,19 @@ struct StreamedModelAsset {
     // The folders the alternative textures gave for the variant it was loaded with.
     std::vector<std::string> texture_folders;
     std::vector<std::string> texture_key; // texture_variant_key it was loaded with
+    // Its place in the queues (RouteStreamer, ModelLibrary): lower first. A
+    // route's model is ranked by the object that asked for it: track,
+    // signals, speed posts and crossings before the rest, the nearer before
+    // the farther (0..63 and 64..127, a band per 256 m). 0 for the rest
+    // (trains, cargo): as needed as the track.
+    int load_rank = 0;
+    // A cab's or a car's room seen from inside (TrainView's cabs, drawn in
+    // the cab's pass): its cut-outs' thin cuts kept open in the far levels
+    // (formats::mip_cut_factors), worked out for it alone. Worked out for
+    // every TRAINS/ shape it took 7 to 9 s of each 10 s making Kuban's 600
+    // cars, on OpenGL in the frame (the FX's 0-5 fps, 2026-12-15).
+    // ModelLibrary keeps it for the shape's reloads.
+    bool cab_view = false;
     // The light material each primitive state has in the shape itself,
     // before its `<shape>.openrts` (the inspector's override) changed some.
     std::vector<std::int32_t> original_light;
@@ -94,6 +122,10 @@ struct StreamedModelAsset {
     std::vector<MaterialMapAsset> material_maps;
     std::vector<core::VirtualPath> material_files;
     std::vector<std::string> material_messages;
+    // Its materials' maps all built (all_material_maps() when loaded); else
+    // the base colours' alone, the RTS path's: made with them it is made
+    // again, from its files, once the experimental path is chosen.
+    bool all_material_maps = true;
     std::string error;
 
     [[nodiscard]] bool ok() const noexcept { return error.empty() && model.ok(); }
@@ -154,6 +186,18 @@ struct MaterialTangents {
 // entries; their maps decoded and repacked (through `cache`), the tangents
 // for normal maps. Nothing when no file says anything.
 void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, TextureDecodeCache* cache = nullptr);
+
+// Which of the materials' maps the loaders build: all (the default, for
+// the tools and the tests), or, once a ModelRenderer for the RTS path
+// alone is made (rts_path_material_maps), the base colours' alone: the
+// RTS path draws no other. Its relief, normal, ORM, glow and snow maps
+// were decoded for every model all the same and waited with it: 7 GB of
+// them on Uspensk's first load on two threads (2026-12-15). All again,
+// for good, once the experimental path is chosen (all_material_maps_wanted).
+// OPENRTS_MODEL_EXTRAS=always: all, as before (comparisons).
+[[nodiscard]] bool all_material_maps() noexcept;
+void rts_path_material_maps() noexcept;
+void all_material_maps_wanted() noexcept;
 
 // A ground texture's material (TERRTEX, docs/pbr-materials.md): the files
 // by its name in MATERIALS, beside it in TERRTEX, then beside its season's

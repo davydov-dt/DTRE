@@ -13,6 +13,8 @@
 // Each plate faces along (-sin a, 0, -cos a) in the shape, the digits
 // centred on its point, read from in front.
 
+#include "scene_lists.hpp"
+#include <span>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -60,8 +62,9 @@ public:
         std::vector<PostDigitVertex> vertices; // scene
     };
     // The visible posts within `reach` of the eye, by texture.
-    [[nodiscard]] std::vector<Batch> collect(const std::vector<renderer::StreamedInstance>& visible, const glm::vec3& eye,
-                                             float reach = 300.0f);
+    // `entries`: the visible posts (SceneLists).
+    [[nodiscard]] std::vector<Batch> collect(const std::vector<renderer::StreamedInstance>& visible, std::span<const SceneLists::Entry> entries,
+                                             const glm::vec3& eye, float reach = 300.0f);
 
 private:
     using Key = std::tuple<std::int32_t, std::int32_t, std::uint32_t>;

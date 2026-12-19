@@ -356,6 +356,14 @@ wrote in the previous frame.
     back in `Engine::Wheelslip` before its next step (`CarInput::wheelslip`);
     F5 marks "[БОКСОВАНИЕ]".
 - **Car force:** `Force` = `Engine::Force` (sign flipped for a flipped car).
+  DLLs turn their force by their own `Flags` bit 0 for the sections their
+  master leads. RTS makes the player's train up from his engine, so that
+  engine stands the right way in it; with the player's own engine turned in
+  the train (coupled front to front into another train) some DLLs pulled
+  against the reverser (testers 2026-12-12). openRTS shows the DLLs a car's
+  turn relative to the master of its group, the rest of the player's train
+  relative to his engine (`dllhost/src/host.cpp`, `show_turns`); the force,
+  the speeds, signals and track items keep the real turn.
 - **Brakes:** `BrakeSystemsEngaged` bit 1 → `TrainPipeRate` drives the pipe;
   bit 2 → `EPTvalue` is spread along the EP line in both directions until a
   car without EP or a disconnected EP cable; bit 3 → `ChargingRate` drives the
@@ -792,7 +800,9 @@ without compliance and RTS refuses it too.
   Without a DLL the Y / U keys are the driven cab's sides, swapped alike.
 - **CONFIRMED** cab and salon lamps (`LightSources`, `0x51C364`, 136-byte
   `InternalLight`): `Name` (its node), `GlobalID` (+84), `Position` and
-  `PointsTo` (x negated; without `PointsTo` straight down), `Radius ( x z )`
+  `PointsTo` (x negated: a DLL moving a lamp writes it so, the ЭП2К's
+  assistant's desk lamp; openRTS's host kept the .sd's x until 2026-12-11,
+  and that lamp lit the driver's desk; without `PointsTo` straight down), `Radius ( x z )`
   half sizes at the `PointsTo` plane, `SourceRadius`, `SpotExponent` 0..1,
   `Colour`, `LightFade ( in out )`, `Flags` (`NIGHT_ONLY` 0x8000,
   `NIGHT_AUTO` 0x4000, `SOURCE_VISIBLE` 0x2000, `POSITIONAL` 0x1000,
@@ -828,6 +838,27 @@ without compliance and RTS refuses it too.
   openRTS draws it with the renderer's texture overrides
   (`ModelRenderer::submit(..., TextureOverride)`, a binding per draw and
   texture made when first needed).
+  - **CONFIRMED** (2026-12-13, decompiled) the record: `+0` TexID, `+4`
+    GlobalID (the fourth number), `+8` / `+10` State / SetState, `+12` the
+    old file, `+16` the new, `+20` Change (the third number). The change
+    is made by `0x51514C` (from `GM_TEX_CHANGE` / `GM_TEX_REVERT` in
+    `0x424488`, from the lamp update `0x514630`): it swaps the instance's
+    copy of texture TexID (`0x4BDA8C`, the shape's 16-byte textures at
+    `+100`), and when Change is 1 or 2 calls `0x4AC17C`, which sets (on)
+    or clears (off) flag `0x100` on the instance's copy of every
+    `prim_state` whose texture is TexID (`0x4BDBE0`). The draw
+    (`0x4B042C`) draws a primitive with that flag unlit (shape-rendering.md):
+    while it is on, the new texture is shown at its own brightness, not in
+    the cab's light. So a backlight drawn into the texture glows in a dark
+    cab: the 2ЭС6's gauges (`man.ace` to `manl.ace`), a КЛУБ's keys
+    (`klub_y.ace`), the "texture lighting" of the ТЭП70БС and ЧС4т (every
+    cab image to its `_n` variant). In the lamp update a Change of 2 also
+    follows the night (SetState = night) for the 116-byte objects there;
+    every `TextureChanges` installed says 1 (36 stock folders, 1471
+    changes). openRTS until 2026-12-13 swapped the texture and lit it as
+    the rest (testers: the backlights and the texture lighting dim at
+    night); now `TextureOverride::unlit` draws those primitives with the
+    unlit material, as the night bit (`train_view.cpp`).
 - **CONFIRMED** picking (`0x417114`): a control is a candidate only with
   the eye within its `Radius` of its `Position` (`0x528EA0`). One with an
   animation node is drawn into the stencil, depth-tested against the cab

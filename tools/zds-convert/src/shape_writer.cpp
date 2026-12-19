@@ -213,7 +213,7 @@ WrittenShape write_shape(const formats::ZdsModel& model, const ShapeOptions& opt
     // him hundreds of metres (testers, 2026-11-30). Without boxes he walks
     // on the model's own surfaces.
     const std::string sd = "SIMISA@@@@@@@@@@JINX0t1t______\r\n\r\nshape ( " + name + ".s\r\n\tESD_Detail_Level ( 0 )\r\n" +
-                           format("\tESD_Alternative_Texture ( %d )\r\n", options.night ? 256 : 0) + lamps(options.lights) + ")\r\n";
+                           format("\tESD_Alternative_Texture ( %d )\r\n", (options.night ? 256 : 0) | (options.snow ? 1 : 0)) + lamps(options.lights) + ")\r\n";
     ok = write_unicode(folder / (stem.u8string() + u8".sd"), sd) && ok;
     if (!ok) result.error = "cannot write " + (folder / stem).string() + ".s";
     if (result.vertices > 65535) result.error = "more than 65535 vertices (" + std::to_string(result.vertices) + ")";

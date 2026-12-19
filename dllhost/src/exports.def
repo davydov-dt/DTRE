@@ -10,3 +10,16 @@ EXPORTS
     _RTSGetTrackItems = RTSGetTrackItems
     _RTSGetNamedInteger = RTSGetNamedInteger
     _RTSIsSMSTriggerOn = RTSIsSMSTriggerOn
+    OpenRTS_ExtensionVersion
+    OpenRTS_SetDisplayText
+    OpenRTS_SetDisplayTextW
+    OpenRTS_SetDisplayNumber
+    OpenRTS_SetDisplayBool
+    OpenRTS_SetDisplayImage
+    OpenRTS_SetDisplayListSize
+    OpenRTS_SetDisplayListText
+    OpenRTS_SetDisplayListNumber
+    OpenRTS_CanvasBegin
+    OpenRTS_CanvasCommand
+    OpenRTS_CanvasEnd
+    OpenRTS_NextDisplayEvent

@@ -93,8 +93,9 @@ public:
     // MaxLineCurrentVelocityIncrease); and the substations feeding it are
     // loaded. Returns the highest voltage it set (0: none).
     LineSupply apply(Train& train, const std::vector<std::uint8_t>& pantographs, double dt = 0.0);
-    // Pantographs that burnt the wire since the last call.
-    [[nodiscard]] std::vector<LineBurn> take_burns() { return std::exchange(burns_, {}); }
+    // Pantographs that burnt the wire since the last call, by train and car
+    // (whatever order the trains were applied in).
+    [[nodiscard]] std::vector<LineBurn> take_burns();
     // Every substation phase that fed a train, with its load.
     [[nodiscard]] std::vector<SubstationLoad> substation_loads() const;
     // Once a step before the trains: closes the 2 s windows (RTS 0x5B6030).
@@ -197,6 +198,10 @@ private:
     std::vector<std::vector<std::uint32_t>> active_;           // per section, per source (Active flags)
     std::vector<LineBurn> burns_;
     std::map<std::uint64_t, SubstationLoad> loads_;            // substation << 32 | phase
+    // The running windows' energy in mJ, summed as integers: the same sum
+    // whatever order the trains were applied in (docs/net-protocol-v2.md,
+    // "State ownership" 4); SubstationLoad::energy is it in J.
+    std::map<std::uint64_t, std::int64_t> energy_mj_;
 };
 
 } // namespace openrts::simulation

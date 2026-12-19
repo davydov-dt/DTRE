@@ -178,6 +178,7 @@ struct State {
     double latitude = 50.4501, longitude = 30.5234;
     // Where to.
     Destination destination = Destination::mod;
+    bool winter = true; // ZDS's winter images too (ConvertRequest::winter_textures)
     std::array<char, 128> route_id{};
     std::array<char, 256> name{};
     // The conversion.
@@ -250,6 +251,7 @@ struct State {
         if (const auto value = remembered("zds_latitude")) latitude = std::atof(value->c_str());
         if (const auto value = remembered("zds_longitude")) longitude = std::atof(value->c_str());
         destination = remembered("zds_destination").value_or("mod") == "routes" ? Destination::routes : Destination::mod;
+        winter = remembered("zds_winter").value_or("1") != "0";
         if (const auto value = remembered("zds_route")) {
             std::cout << "zds: the last route " << *value << std::endl;
             for (std::size_t i = 0; i < routes.size(); ++i)
@@ -330,6 +332,7 @@ struct State {
         request.place = place_text();
         // RTS's own ROUTES: what RTS reads (DXT1, plain RGBA, UTF-16 shapes).
         request.textures = destination == Destination::routes ? TextureTarget::rts : TextureTarget::openrts;
+        request.winter_textures = winter;
         {
             const std::lock_guard lock(progress->mutex);
             progress->stage.clear();
@@ -350,6 +353,7 @@ struct State {
         remember("zds_latitude", std::to_string(latitude));
         remember("zds_longitude", std::to_string(longitude));
         remember("zds_destination", destination == Destination::mod ? "mod" : "routes");
+        remember("zds_winter", winter ? "1" : "0");
         std::cout << "zds: converting " << request.source.name << " to " << utf8(routes_folder()) << ", textures for "
                   << (destination == Destination::routes ? "RTS" : "openRTS") << ", " << request.place << std::endl;
         job = std::async(std::launch::async, [request] { return convert(request); });
@@ -357,7 +361,7 @@ struct State {
 
     // The game's content alone, into ZDS_General of the mod's ROUTES.
     void start_general() {
-        GeneralRequest request{.game_folder = install->game, .routes_folder = routes_folder(), .steam_build = install->build_id};
+        GeneralRequest request{.game_folder = install->game, .routes_folder = routes_folder(), .steam_build = install->build_id, .winter = winter};
         {
             const std::lock_guard lock(progress->mutex);
             progress->stage.clear();
@@ -372,6 +376,7 @@ struct State {
         result.reset();
         result_note.clear();
         remember("zds_root", utf8(root));
+        remember("zds_winter", winter ? "1" : "0");
         job = std::async(std::launch::async, [request] {
             const auto made = convert_general_content(request);
             ConvertResult out;
@@ -379,7 +384,7 @@ struct State {
             out.library_only = true;
             out.library_converted = made.ok();
             out.library_shapes = made.shapes;
-            out.library_textures = made.textures + made.night_textures;
+            out.library_textures = made.textures + made.night_textures + made.winter_textures;
             out.lamps = made.lamps;
             out.source_bytes = made.source_bytes;
             out.ace_bytes = made.ace_bytes;
@@ -511,6 +516,15 @@ void State::draw_settings(const float height) {
         ImGui::TableNextColumn();
         hint(tr("The route takes this RTS route's ENVFILES (sky, clouds, rain, snow by season): ZDS has none that RTS reads."));
 
+        // Winter.
+        form_row(tr("Winter"));
+        ImGui::Checkbox(tr("Winter textures (houses, bridges, platforms under snow in winter)"), &winter);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TableNextColumn();
+        hint(winter ? tr("ZDS's winter images (<name>_snow) go to TEXTURES/SNOW: shown in winter, and in spring or autumn while it snows. The route grows by them.")
+                    : tr("Without winter images: the objects look as in summer all year (the route smaller)."));
+
         // The place.
         form_row(tr("Place on the map"));
         const auto list = places();
@@ -564,6 +578,9 @@ void State::draw_settings(const float height) {
                 hint(tr("Not converted yet: it is converted first with the next route (a few minutes), then every route uses it."));
             else if (content.steam_build != install->build_id)
                 hint(trf("Of another ZDS build (%s): converted again before the next route.", content.steam_build.c_str()).c_str());
+            else if (content.winter != winter)
+                hint(content.winter ? tr("Converted with the winter textures: converted again without them before the next route.")
+                                    : tr("Converted without the winter textures: converted again with them before the next route."));
             else
                 hint(trf("Converted: %zu models, ZDS build %s. Routes for openRTS mount it (ROUTES/ZDS_General) instead of each taking its own copy.",
                          content.shape_names.size(), content.steam_build.c_str())

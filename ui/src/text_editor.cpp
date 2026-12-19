@@ -188,6 +188,7 @@ constexpr TextPair texts[] = {
     {"editor: the game as it was at Play could not be put back: %s", "редактор: не удалось вернуть игру к моменту запуска: %s"},
     // Projects and building them (2.3).
     {" (openRTS)", " (openRTS)"},
+    {" (mod)", " (мод)"},
     {"The route %s here is another build than the server's (here build %u): update it to play the same world.",
      "Маршрут %s здесь — другая сборка, чем на сервере (здесь сборка %u): обновите его, чтобы играть в одном мире."},
     {"The route %s here is built from an openRTS project, the server's is not.",

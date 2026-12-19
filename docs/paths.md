@@ -54,7 +54,8 @@ train, else the driven one):
   too short for its number at the span shown joins the neighbour nearer in
   grade (`TrackProfile::elements`); the
   kilometre posts, the speed limits ahead, the signals (their normal heads'
-  lamp, names on spans up to 5 km) and the stations; the train as a stroke
+  lamp in the console map's palette, grey when that head lights nothing,
+  2026-12-13; names on spans up to 5 km) and the stations; the train as a stroke
   of its length with its mass and cars. The wheel over it: 2, 5, 10, 20 km
   on the screen; a drag shifts it, a double click puts it back. Built again
   every second. The other panels keep below it; remembered as
@@ -71,13 +72,29 @@ train, else the driven one):
   its place is remembered in `viewer_state.ini`;
 - **Ctrl+F7** — signal names from the route database (`<route>/<RouteID>.rtsdb`)
   within 150 m, 3 m above the signal, fading from 30 m on; Track control
-  shows them next to the signals when zoomed in. On the installed routes
-  75–97 % of the named units find their TDB signal item as RTS matches it
-  (x/y/z within 0.2 m); every other one stands 19–29 m from its signal (a
-  systematic shift, median about 20 m on every route; why is UNKNOWN), where
-  RTS draws its name. openRTS gives each such unit the nearest signal item
-  no other unit has, within 30 m, and puts the name over that signal's place
-  on the track;
+  shows them next to the signals when zoomed in. A name belongs to one of
+  rts_server.exe's signal objects (the TDB signal items of one place and
+  way, `docs/reverse/dispatcher.md`, "Signal modes on the server"), as its
+  console matches them (0x449C68): the units in order, each to the object of
+  its own index standing at its Position, else to the object standing there.
+  A mast with heads of both ways (a shunting signal and the white marker of
+  the other way on one post) is two objects, and the second way's is kept
+  20 m along the track: its unit stands there, 19–29 m from the signal (75–97
+  % of the named units on the installed routes are at their item, these are
+  the rest). The name goes to every item of its object, so to those heads
+  only, and stands over the object's place on the track; a unit that finds
+  no object (none within 3 m of its Position either: openRTS's place a little
+  off RTS's) keeps its own position, as RTS draws it. Until 2026-12-13 the
+  names went by the items' own places and else the nearest item within 30 m,
+  and a moved object's name went to the next mast, nearer than its own
+  (testers: on Uspensk М26 shown at М28's mast, М28 at М30's, Озёрное-II's
+  М3 lost);
+- Track control draws a mast with heads of both ways as two squares side by
+  side, each in the colour of its own way's heads (before, the white
+  marker's colour stood for the whole mast and its shunting signal looked
+  gone), and each name by the track of the heads it belongs to; a signal's
+  name in its window, tooltip and menus is its heads' names, different ones
+  joined by " / ";
 - **F7** — platform and siding names as RTS shows them: a thick line along
   the track between the two ends of each (blue platforms, yellow sidings) and
   the name on a post above its middle ("station (platform)"); and every car's
@@ -104,7 +121,8 @@ train, else the driven one):
   in; signals as squares in the colour of their aspect, each with a line to
   the place on the track its heads stand for and a mark there pointing the
   way the head protects (which track a signal between two tracks governs),
-  and its name from the route database when zoomed in; platforms as a thick
+  and its name from the route database when zoomed in (a mast with heads
+  of both ways as two squares, each way's colour and name its own); platforms as a thick
   blue line along the track between their two ends, sidings yellow, their
   names on a leader;
 - the player (the camera) as a small figure with a cone the way it looks;
@@ -119,6 +137,11 @@ train, else the driven one):
   - **train:** jump to it (the camera follows it), drive it with the
     keyboard / run it as traffic (AI) / let it stand, create or edit its
     path, cancel the path, load a route path, save the path, uncouple, remove;
+    "Uncouple cars": car 1 is the end with the train's label, each item
+    says what stays and what goes ("before car 5: train 1–4, cut 5–12"),
+    and the item under the cursor shows on the map: the cars cut off edged
+    orange, a red bar across the coupling, the end cars numbered (testers
+    2026-12-13: which end is car 1?);
     "Signals for this train": the mode its signals get (as they are, SHUNT,
     NORMAL — RTS's SetSignalMode) and whether it obeys shunting, distance and
     info signals;

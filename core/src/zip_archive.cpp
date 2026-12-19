@@ -1,4 +1,5 @@
 #include <openrts/core/zip_archive.hpp>
+#include <openrts/core/file_time.hpp>
 #include <openrts/core/core.hpp>
 
 #include <algorithm>
@@ -222,8 +223,7 @@ std::optional<std::string> decompress_bytes(const std::string_view data, const Z
 }
 
 std::uint32_t dos_time_of(const std::filesystem::file_time_type time) {
-    const auto system = std::chrono::clock_cast<std::chrono::system_clock>(time);
-    const auto seconds = std::chrono::system_clock::to_time_t(system);
+    const auto seconds = file_time_to_time_t(time); // not clock_cast (core/file_time.hpp)
     std::tm local{};
 #ifdef _WIN32
     localtime_s(&local, &seconds);

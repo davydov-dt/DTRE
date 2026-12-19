@@ -625,6 +625,48 @@ for variables no owner sends: only its wheels were heard.
   in front (the default), quieter (a third, about -10 dB) or off; only the
   volume changes, the world runs on (remembered as `background_sound`).
 
+## The mixer (2026-12-12)
+
+Not in RTS (one volume for everything). The testers asked for the
+dispatcher's voice over a running diesel, and the user for a volume per
+kind of sound. Each voice and stream has a category
+(`audio::SoundCategory`), and each category a volume, a factor on its
+voices' own under the overall volume (`AudioEngine::set_category_volume`;
+0..100 %, the voice chat's 0..400 %):
+
+| Category | What |
+|---|---|
+| own train | every sound of the train he drives or helps on: its cars' `.sms`, the cab's, the aux libraries', arcs at its pantographs, wheel flats, brake squeal, САВПЭ |
+| other trains | the same of every other train (AI, traffic, the other players') |
+| weather | rain, snow (the `environment` scripts), thunder |
+| surroundings | the world's sounds (`.ws`), crossings, loading, the console's bell; anything else |
+| voice chat: radio | the others on the radio, and his own voice in the settings' check |
+| voice chat: dispatcher | the dispatcher (ДСП console) |
+| voice chat: nearby | heard directly: aloud within its reach, or within 15 m (`net.md`) |
+
+A `SoundInstance` takes its owner's category (`sound_category_of`) and
+gives it to its voices as they start; the train view sets each car's
+instances to its own train's or another's every frame, so a train he
+takes over or leaves changes at once. Shown in the start menu's Settings,
+the panel's General ("Mixer") and the voice chat's settings (its three);
+remembered as `mixer_<category>`.
+
+Since 2026-12-12 (the testers: the dispatcher at 300 % still lost under a
+diesel; a voice above full scale only clips) the voices go up to 400 %,
+and two more things keep them heard:
+
+- **Ducking.** While someone is heard (a talk on the radio, the
+  dispatcher, a voice nearby; not while he is on the air himself) every
+  category but the voice chat's is lowered to a factor
+  (`AudioEngine::set_ducking`): 40 % at first, down in 0.1 s, back in
+  0.6 s. The mixer's last slider, "While someone talks ...", sets it
+  (`mixer_voice_ducking`; 100 % leaves them as they are).
+- **Each voice levelled** where it is heard (`audio::VoiceLeveler`,
+  before the radio and its limiter): its RMS followed over a few hundred
+  ms (up fast, down slowly) and brought to about 0.12, a quiet
+  microphone raised up to 6 times, a loud one lowered to half, the
+  pauses (below 0.004) leaving the gain as it is.
+
 ## Not yet
 
 - **Route ambient sounds:** `ingame.sms` (what its `Variable1` is, is
@@ -874,3 +916,7 @@ panel's General tab), all on by default (`viewer_state.hpp`,
 - **Pantograph arcs** (2026-12-02 its checkbox; docs/electrification.md):
   the snap as an arc strikes and its buzz while it burns. Off: no arc is
   heard, those burning are cut off at once; the arcs are still seen.
+- **Track retarders** (2026-12-12; `track.md`, "Track retarders"): where a
+  retarder has no `Sound` of its own, the squeal of the cars braked in it
+  and its release, from a mod's `SOUND/OPENRTS/RETARDER` (openRTS ships
+  none). Off: silent; a retarder's own `Sound` plays either way.

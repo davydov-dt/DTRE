@@ -1,0 +1,22 @@
+<!-- The dispatcher's panel of station_auto: a form the server opens
+     (docs/mods-api.md, "ui"). No code here: the button's event goes back to
+     the server's mod, which checks it. Labels say what each thing is, no
+     tooltips; a long line wraps. A draft of the PLANNED API. -->
+<rml>
+<head>
+	<link type="text/rcss" href="/openrts/theme.rcss"/>
+	<title>Автоматика станции</title>
+	<style>
+		body { width: 360px; }
+		p { white-space: normal; }
+	</style>
+</head>
+<body data-model="model">
+	<h1>Автоматика станции {{Station}}</h1>
+	<p data-if="Enabled">Состояние: включена — маршруты задаются сами.</p>
+	<p data-if="!Enabled">Состояние: выключена — маршруты задаёт ДСП.</p>
+	<p>Последнее: {{Last}}</p>
+	<button data-event-click="toggle" data-if="Enabled">Выключить автоматику</button>
+	<button data-event-click="toggle" data-if="!Enabled">Включить автоматику</button>
+</body>
+</rml>

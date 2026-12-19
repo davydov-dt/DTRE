@@ -72,6 +72,9 @@ public:
     // did not parse comes back with its error.
     [[nodiscard]] std::shared_ptr<const formats::WorldTile> world_tile(std::int32_t tile_x, std::int32_t tile_z) const;
     [[nodiscard]] std::shared_ptr<const formats::WorldTile> world_tile(const core::VirtualPath& file) const;
+    // A world file's tile for a worker's job (crossings, speed posts, road
+    // traffic, cargo): a copy, a throw while it reads its error.
+    [[nodiscard]] static formats::WorldTile world_tile_copy(const core::Vfs& vfs, const core::VirtualPath& file);
     // A tile read and not kept (a walk over the whole route: the signals,
     // the server), from its built scene on a built route.
     [[nodiscard]] formats::WorldTile read_world_tile(const core::VirtualPath& file) const;

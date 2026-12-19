@@ -48,6 +48,9 @@ struct RouteStreamerStats {
     std::size_t waiting_tiles{}; // wanted around the camera, not read yet
     std::size_t pending_model_assets{};
     std::size_t ready_model_assets{};
+    // Of those (pending and ready) the ones needed to drive (load_rank below
+    // first_scenery_rank): the loaders take the loading's slots only for them.
+    std::size_t needed_model_assets{};
     std::size_t visible_instances{};
 };
 
@@ -75,7 +78,8 @@ public:
     // dropped (asked for again if such a tile comes back).
     void poll();
     // Model jobs at once (4 by default: the frame stays smooth while a tile
-    // fills in; more behind a loading screen).
+    // fills in; more behind a loading screen; 0: none started, those running
+    // finish).
     void set_task_limit(std::size_t tasks) noexcept;
     [[nodiscard]] std::vector<StreamedModelAsset> take_ready_models();
     // The models handed out by take_ready_models() that no loaded tile around
@@ -95,6 +99,10 @@ public:
     [[nodiscard]] const std::vector<StreamedInstance>& visible_instances() const;
     // Grows each time visible_instances() is built again (another set of tiles).
     [[nodiscard]] std::uint64_t visible_generation() const noexcept;
+    // Grows with the generation and with each editor's change made in place
+    // (a move: the instance replaced where it stands, its own lights too):
+    // lists of the visible instances by what they hold are built again.
+    [[nodiscard]] std::uint64_t visible_revision() const noexcept;
     [[nodiscard]] RouteStreamerStats stats() const;
     // The editor's changes to the loaded tiles (a tile read later reads the
     // route's live content, RouteContent::set_live_tile). A move alone moves

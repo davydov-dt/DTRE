@@ -35,6 +35,7 @@ struct GeneralContent {
     std::filesystem::path folder; // <ROUTES>/ZDS_General
     std::string steam_build;      // the ZDS build it was made from
     TextureTarget target = TextureTarget::openrts;
+    bool winter = false;          // made with the winter images (TEXTURES/SNOW)
     struct Shape {
         std::string name; // its file name without .s
         std::size_t lamps{};
@@ -55,6 +56,9 @@ struct SceneryRequest {
     std::filesystem::path route_folder; // the RTS route being written
     TextureTarget target = TextureTarget::openrts;
     double bc1_psnr = default_bc1_psnr;
+    // ZDS's winter images (<name>_snow beside the day one) into
+    // TEXTURES/SNOW, the shapes naming them (ESD_Alternative_Texture).
+    bool winter = true;
     // The game's library converted: its types placed from it, not converted
     // again (the route then mounts it). Null: the route takes what it uses.
     const GeneralContent* general = nullptr;
@@ -67,7 +71,7 @@ struct SceneryRequest {
 
 struct SceneryResult {
     std::vector<SceneryPlacement> placements;
-    std::size_t objects{}, shapes{}, textures{}, night_textures{};
+    std::size_t objects{}, shapes{}, textures{}, night_textures{}, winter_textures{};
     std::size_t lamps{};           // lamps placed (ESD_LightSources of the lamps' shapes, lamps.hpp)
     std::size_t general_objects{}; // objects placed from ZDS_General
     std::size_t unknown_types{};   // map objects of no type in objects.ref
@@ -95,12 +99,14 @@ struct GeneralRequest {
     std::string steam_build;
     TextureTarget target = TextureTarget::openrts;
     double bc1_psnr = default_bc1_psnr;
+    bool winter = true; // as SceneryRequest's
     Progress progress;
 };
 
 // Every type of the game's library (data/global/objects.ref, then
 // data/traffic/traffic.ref) into <routes>/ZDS_General: SHAPES, TEXTURES,
-// TEXTURES/NIGHT and its list. `objects` counts the types converted.
+// TEXTURES/NIGHT, TEXTURES/SNOW and its list. `objects` counts the types
+// converted.
 [[nodiscard]] SceneryResult convert_general_content(const GeneralRequest& request);
 
 } // namespace openrts::zds

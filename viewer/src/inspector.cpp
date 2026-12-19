@@ -180,7 +180,10 @@ void Inspector::pick(const glm::vec3& eye, const glm::vec3& direction, const Ins
     };
     std::vector<Candidate> candidates;
     const auto consider = [&](const renderer::RenderModel* model, const glm::mat4& transform, const Selection& selection) {
-        if (!model || !model->has_pick_mesh()) return; // nothing drawn near to choose by
+        // Nothing drawn near to choose by; a model made before the
+        // inspector was first opened (its meshes on their way,
+        // ModelRenderer::editor_resources) by its box meanwhile.
+        if (!model || (!model->has_pick_mesh() && model->made_for_editor())) return;
         if (const auto hit = ray_box(eye, direction, transform, model->bounds()))
             candidates.push_back({.enter = hit->enter, .model = model, .transform = transform, .selection = selection});
     };
@@ -208,7 +211,8 @@ void Inspector::pick(const glm::vec3& eye, const glm::vec3& direction, const Ins
         const glm::mat4 inverse = glm::inverse(candidate.transform);
         const glm::vec3 origin{inverse * glm::vec4{eye, 1.0f}};
         const glm::vec3 way{inverse * glm::vec4{direction, 0.0f}};
-        if (const auto t = candidate.model->ray_hit(origin, way); t && (!best || *t < best->first)) best = std::pair{*t, candidate.selection};
+        const auto t = candidate.model->made_for_editor() ? candidate.model->ray_hit(origin, way) : std::optional<float>{candidate.enter};
+        if (t && (!best || *t < best->first)) best = std::pair{*t, candidate.selection};
     }
     if (best) select(best->second);
 }

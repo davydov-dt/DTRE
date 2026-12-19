@@ -2,6 +2,8 @@
 
 #include <openrts/script/luau.hpp>
 
+#include "realistic_air.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -28,13 +30,42 @@ constexpr float quick_service = 0.12f;     // atm the 483's quick service takes 
 // 0,02-0,025 МПа" (Крылов §31): a car's pipe (19 l) drops by its share,
 // 0.25 at 5 atm. 0.06 atm until 2026-11-17.
 constexpr float kdr_292 = 0.001f;          // m³
-// The 483 in its flat mode releases fully on a rise of the pipe of
-// 0.015-0.03 MPa over where it stood braked, by the step (Крылов, table 9);
-// until 2026-11-17 only on the pipe's coming back within 0.06 of the РК, so
-// a long train's tail did not release in II for minutes.
-constexpr float rise_483 = 0.25f;
-constexpr float release_483 = 0.06f;       // flat mode: release once the pipe is back within this of РК
 constexpr float release_292 = 0.12f;       // a rise this far above the ЗР releases fully
+
+// The 483's flat release (2026-12-13; Крылов §32, pp. 139-141, 153-156,
+// table 9). Its chambers: the РК 6 l in the two-chamber reservoir 295-001,
+// the ЗК 5.5 l (4.5 l there, 0.9 l in the main part 270-023). The main
+// part's piston has the РК on one side and the ЗК on the other: braked
+// while the ЗК stands below the РК, back (released, the ЗК and the РК
+// opened to each other by hole 44) once the ЗК has come up to within
+// main_piston_back of it. The magistral part's diaphragm has the pipe on
+// one side and the ЗК on the other: a rise of the pipe over the ЗК moves
+// its plunger, which lets the РК's air into the ЗК (hole 21, the cavity K,
+// 15, 14) and, moved further, the pipe's air into the ЗК and the РК's
+// into the pipe (holes 27, 11, 12, 13); with the ЗК caught up it goes
+// back (the lap's stability). So the release waits for the ЗК to meet the
+// РК: at the head, the pipe rising fast, the ЗК fills from the pipe while
+// the РК stays high; at the tail, the pipe rising slowly, the РК empties
+// into the ЗК and the pipe. A rise held releases fully at 40-48 % of the
+// reduction before it (Крылов: about 40 %; table 9: 0.015-0.03 MPa by the
+// step). Until 2026-12-13 a fixed rise of 0.25 over the pipe's lowest
+// released (or the pipe within 0.06 of the РК), and the РК charged
+// without the pipe's air: a 100-car train's tail released after a step
+// and I at 12.5 s (the РЖД's 17-20 s) and after full service in II in
+// 42 s (Крылов: 60 s).
+constexpr float rk_volume_483 = 0.006f;    // m³
+constexpr float zk_volume_483 = 0.0055f;   // m³
+constexpr float plunger_moves = 0.15f;     // pipe − ЗК: the plunger moves (0.01-0.025 MPa, Крылов p. 155)
+constexpr float plunger_open = 0.30f;      // pipe − ЗК: the holes 27 fully open (table 9's 0.03 MPa)
+constexpr float plunger_back = 0.05f;      // pipe − ЗК: the plunger back, the ЗК caught up
+constexpr float main_piston_back = 0.20f;  // РК − ЗК: the main piston back (fitted to the 40 %)
+
+// A hole's conductance, m³·atm/s per atm: an orifice's flow at 0.5 atm
+// across it, 5.5 over 5.0, taken in proportion to the difference.
+float conductance(const float bore) { return detail::orifice_between(5.5f, 5.0f, bore) / 0.5f; }
+const float rk_to_zk = conductance(0.6f);         // hole 21 (0.6 mm)
+const float holes_27 = 2.0f * conductance(1.0f);  // two 1 mm holes 27
+const float hole_40 = conductance(0.65f);         // released: the ЗК with the pipe (0.65 mm)
 // s, ЗР charging time constants, from the pipe held at 5.0: a 483's 78 l
 // to 4.8 in about 4.5 min (through 1.3 mm and its check valve, Асадченко,
 // Крылов §32); a 292's to 4.8 in 130-180 s (Крылов §31). 45 and 35 until
@@ -237,6 +268,8 @@ void step_distributor(DistributorState& s, const DistributorCar& car, const floa
         if (rise > 0.0f && s.auxiliary > s.cylinder) take_for_cylinder(rise);
         s.channel = (std::min)(tc_max, s.channel + fill);
         if (s.cylinder >= s.ep_chamber) s.ep_side = false;
+        s.spool = (std::min)(s.spool, p);
+        s.plunger = false;
         finish_cylinder();
         return;
     }
@@ -252,18 +285,52 @@ void step_distributor(DistributorState& s, const DistributorCar& car, const floa
     }
     if (car.kind == DistributorKind::vr483) {
         // РК: charges from the pipe while released; follows a slow fall.
+        // The ЗК released: filled from the pipe through hole 40 (< 0: not
+        // known yet, from the pipe). Both charge with the pipe's air (since
+        // 2026-12-13).
+        if (s.spool < 0.0f) s.spool = s.pipe;
         if (!s.braking) {
-            if (p > s.reference) s.reference += (p - s.reference) * h / (car.mountain ? tau_rk_mountain : tau_rk);
-            else s.reference = (std::max)(p, s.reference - s483 * h);
+            float given = 0.0f; // m³·atm the РК lets go on a fall
+            if (p > s.reference) {
+                const float charge = (p - s.reference) * h / (car.mountain ? tau_rk_mountain : tau_rk);
+                s.reference += charge;
+                s.pipe = (std::max)(s.pipe - charge * rk_volume_483 / car.pipe_volume, 0.0f);
+            } else {
+                const float before = s.reference;
+                s.reference = (std::max)(p, s.reference - s483 * h);
+                given = (before - s.reference) * rk_volume_483;
+            }
+            if (s.pipe > s.spool) {
+                const float moved = hole_40 * (s.pipe - s.spool) * h;
+                s.spool += moved / zk_volume_483;
+                s.pipe = (std::max)(s.pipe - moved / car.pipe_volume, 0.0f);
+            } else {
+                // The softness (Крылов p. 154; testers' request 2026-12-13):
+                // on a slow fall, up to 0.02 MPa in 50 s, the РК's air (by
+                // the ЗК, hole 44) and the ЗК's go back into the pipe through
+                // hole 40, the diaphragm not moved. Until 2026-12-13 they
+                // were let go into nothing, and a long worn train's pipe in
+                // III fell as fast as its leaks alone took it.
+                s.spool += given / zk_volume_483;
+                const float most = (s.spool - s.pipe) / (1.0f / zk_volume_483 + 1.0f / car.pipe_volume); // the two equal
+                const float back = (std::min)(hole_40 * (s.spool - s.pipe) * h, most);
+                s.spool -= back / zk_volume_483;
+                s.pipe += back / car.pipe_volume;
+                // Faster (up to 0.1 MPa a minute): the ЗК over the pipe
+                // moves the diaphragm, valve 29 opens a little and lets the
+                // ЗК into the КДР at the pipe's pace. Hole 40 passes
+                // Крылов's 0.02 MPa in 50 s with the ЗК about 0.14 over the
+                // pipe: the diaphragm moves at plunger_moves, as for a rise.
+                s.spool = (std::min)(s.spool, s.pipe + plunger_moves);
+            }
         }
         const float drop = s.reference - p;
         if (!s.braking && drop >= apply_483 * car.sensitivity) {
             s.braking = true;
             s.discharge = true;
             s.pipe = (std::max)(s.pipe - quick_service, 0.0f); // quick service
-            s.pipe_low = s.pipe;
+            s.spool = s.pipe;
         }
-        if (s.braking && (car.mountain ? drop < step_483 : p >= s.reference - release_483)) s.braking = false;
         if (s.braking) {
             const float target = (std::min)(tc_max, tc_max / 1.5f * drop);
             // Its channel goes to the target at the cylinder's pace (down
@@ -272,10 +339,11 @@ void step_distributor(DistributorState& s, const DistributorCar& car, const floa
             else if (car.mountain) s.channel = (std::max)(target, s.channel - tc_max / 35.0f * car.pace * h);
             const bool filling = s.cylinder < target - 0.02f && s.auxiliary > s.cylinder;
             if (filling) take_for_cylinder((std::min)(target - s.cylinder, tc_max * 0.9f / 18.0f * car.pace * h));
-            // The pipe's level in lap: while it fills, where the pipe is (a
-            // rise then, the quick service's dip filling back, releases
-            // nothing); in lap, the lowest since.
-            s.pipe_low = filling ? p : (std::min)(s.pipe_low, p);
+            // The ЗК: while the ТЦ fills, with the pipe (a rise then, the
+            // quick service's dip filling back, releases nothing); in lap
+            // it follows a fall of the pipe.
+            s.spool = filling ? p : (std::min)(s.spool, p);
+            if (filling) s.plunger = false;
             if (car.mountain) {
                 // Mountain mode: graduated release; the ТЦ comes down to
                 // what the pipe's shortfall below РК gives, and is released
@@ -284,13 +352,28 @@ void step_distributor(DistributorState& s, const DistributorCar& car, const floa
                     set_cylinder((std::max)(s.cylinder - tc_max / 35.0f * car.pace * h, target));
                 }
                 if (drop < step_483) s.braking = false;
-            } else if (p >= s.reference - release_483 || (!filling && p >= s.pipe_low + rise_483)) {
-                // Flat mode: no graduated release; a rise over the braked
-                // pipe, or the pipe back by the РК, releases fully, and the
-                // РК lets its air into the ЗК and the pipe (Крылов §32), so
-                // it charges again from where the pipe stands.
-                s.braking = false;
-                s.reference = (std::min)(s.reference, p);
+            } else if (!filling) {
+                // Flat mode: the plunger and the main piston (above).
+                const float rise = p - s.spool;
+                if (rise >= plunger_moves) s.plunger = true;
+                else if (rise <= plunger_back) s.plunger = false;
+                if (s.plunger) {
+                    const float open = std::clamp((rise - plunger_moves) / (plunger_open - plunger_moves), 0.0f, 1.0f);
+                    const float rk_zk = s.reference > s.spool ? rk_to_zk * (s.reference - s.spool) * h : 0.0f;
+                    const float pipe_zk = open * holes_27 * (s.pipe - s.spool) * h;
+                    const float rk_pipe = open * holes_27 * (s.reference - s.pipe) * h; // either way
+                    s.spool += (rk_zk + pipe_zk) / zk_volume_483;
+                    s.reference -= (rk_zk + rk_pipe) / rk_volume_483;
+                    s.pipe = (std::max)(s.pipe - (pipe_zk - rk_pipe) / car.pipe_volume, 0.0f);
+                }
+                // Released: the ТЦ let out, the ЗК and the РК together. The
+                // plunger at rest (only the pipe's fall moved the ЗК), the
+                // ЗК has to be at the РК itself.
+                if (s.reference - s.spool <= (s.plunger ? main_piston_back : plunger_back)) {
+                    s.braking = false;
+                    const float mixed = (s.reference * rk_volume_483 + s.spool * zk_volume_483) / (rk_volume_483 + zk_volume_483);
+                    s.reference = s.spool = mixed;
+                }
             }
         } else if (s.cylinder > 0.0f) {
             set_cylinder((std::max)(s.cylinder - tc_max / 35.0f * car.pace * h, 0.0f));

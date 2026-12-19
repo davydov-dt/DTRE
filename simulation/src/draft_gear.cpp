@@ -43,6 +43,44 @@ constexpr std::array<Point, 7> osipov_loading{{{0.000, 200000.0},
                                                {0.066, 1600000.0},
                                                {0.070, 2500000.0}}};
 
+// The passenger gears' estimates (draft_gear.hpp), every 10 mm.
+constexpr std::array<Point, 9> r2p_loading{{{0.000, 0.0},
+                                            {0.000, 20000.0},
+                                            {0.010, 29000.0},
+                                            {0.020, 68000.0},
+                                            {0.030, 148000.0},
+                                            {0.040, 276000.0},
+                                            {0.050, 457000.0},
+                                            {0.060, 697000.0},
+                                            {0.070, 1000000.0}}};
+constexpr std::array<Point, 8> r2p_return{{{0.000, 0.0},
+                                           {0.010, 5000.0},
+                                           {0.020, 29000.0},
+                                           {0.030, 75000.0},
+                                           {0.040, 150000.0},
+                                           {0.050, 257000.0},
+                                           {0.060, 398000.0},
+                                           {0.070, 576000.0}}};
+constexpr std::array<Point, 10> r5p_loading{{{0.000, 0.0},
+                                             {0.000, 20000.0},
+                                             {0.010, 112000.0},
+                                             {0.020, 230000.0},
+                                             {0.030, 362000.0},
+                                             {0.040, 504000.0},
+                                             {0.050, 652000.0},
+                                             {0.060, 807000.0},
+                                             {0.070, 967000.0},
+                                             {0.080, 1131000.0}}};
+constexpr std::array<Point, 9> r5p_return{{{0.000, 0.0},
+                                           {0.010, 52000.0},
+                                           {0.020, 120000.0},
+                                           {0.030, 196000.0},
+                                           {0.040, 277000.0},
+                                           {0.050, 361000.0},
+                                           {0.060, 450000.0},
+                                           {0.070, 541000.0},
+                                           {0.080, 635000.0}}};
+
 } // namespace
 
 double DraftGearProfile::loading_at(const double x) const noexcept {
@@ -72,9 +110,21 @@ const DraftGearProfile& sh1tm_osipov_loading() noexcept {
     return profile;
 }
 
+const DraftGearProfile& r2p_estimate() noexcept {
+    static const DraftGearProfile profile{.name = "Р-2П (оценка)", .stroke = 0.070, .loading = r2p_loading, .unloading = r2p_return};
+    return profile;
+}
+
+const DraftGearProfile& r5p_estimate() noexcept {
+    static const DraftGearProfile profile{.name = "Р-5П (оценка)", .stroke = 0.080, .loading = r5p_loading, .unloading = r5p_return};
+    return profile;
+}
+
 const DraftGearProfile* draft_gear_profile(const formats::DraftGear gear) noexcept {
     switch (gear) {
     case formats::DraftGear::sh1tm: return &sh1tm_sergeev();
+    case formats::DraftGear::r2p: return &r2p_estimate();
+    case formats::DraftGear::r5p: return &r5p_estimate();
     default: return nullptr;
     }
 }
@@ -95,6 +145,25 @@ double draft_gear_force(const DraftGearProfile& profile, DraftGearState& state, 
     const bool sticking = state.force > lower && state.force < upper;
     if (!sticking || damping <= 0.0) return state.force;
     return std::clamp(state.force + damping * rate, lower, upper);
+}
+
+double draft_gears_in_series(const DraftGearProfile& a, DraftGearState& a_state, const DraftGearProfile& b,
+                             DraftGearState& b_state, double travel, const double rate, const double damping,
+                             const double structure) noexcept {
+    travel = (std::max)(travel, 0.0);
+    double low = 0.0, high = travel;
+    for (int i = 0; i < 40; ++i) {
+        const double mid = 0.5 * (low + high);
+        auto try_a = a_state;
+        auto try_b = b_state;
+        const double fa = draft_gear_force(a, try_a, mid, rate * 0.5, damping, structure);
+        const double fb = draft_gear_force(b, try_b, travel - mid, rate * 0.5, damping, structure);
+        (fa < fb ? low : high) = mid;
+    }
+    const double split = 0.5 * (low + high);
+    const double fa = draft_gear_force(a, a_state, split, rate * 0.5, damping, structure);
+    const double fb = draft_gear_force(b, b_state, travel - split, rate * 0.5, damping, structure);
+    return 0.5 * (fa + fb);
 }
 
 } // namespace openrts::simulation

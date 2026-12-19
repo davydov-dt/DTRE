@@ -21,6 +21,13 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     queue_.clear();
     said_.clear();
     device_ = {};
+    timetable_version_ = setup.timetable_version;
+    all_stops_.clear();
+    all_along_.clear();
+    arrival_.clear();
+    departure_.clear();
+    line_ = -1;
+    place_.reset();
     leg_ = span_hint_ = 0;
     if (!route_ || !route_->ok()) return;
     const auto script = assets::exists(vfs, setup.script) ? formats::load_sound_script(vfs, setup.script) : formats::SoundScript{};
@@ -42,8 +49,39 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     }
     const auto count = stops.size();
     const int number = line >= 0 ? static_cast<int>(lines[static_cast<std::size_t>(line)].route) : -1;
-    device_ = simulation::SavpeDevice(std::move(stops), std::move(along), line >= 0 ? &lines[static_cast<std::size_t>(line)] : nullptr);
+    all_stops_ = stops;
+    all_along_ = along;
+    line_ = number;
     log = ui::trf("openRTS's САВПЭ: %zu stops on the route, %zu with a voice (line %d)", count, voiced, number);
+    // A timetable made in the game: its ticked stops, its times; a stop it
+    // has and the path no longer has, or the other way, told.
+    if (const auto* timetable = setup.timetable) {
+        std::vector<std::string> missing;
+        const auto matched = simulation::savpe_match_stops(*timetable, stops, &missing);
+        std::vector<simulation::SavpeStop> kept;
+        std::vector<double> kept_along;
+        std::size_t unknown = 0; // the path's stops it has not: passed (one line, not one each)
+        for (std::size_t i = 0; i < stops.size(); ++i) {
+            if (matched[i] < 0) {
+                ++unknown;
+                continue;
+            }
+            const auto& t = timetable->stops[static_cast<std::size_t>(matched[i])];
+            if (!t.stops) continue;
+            kept.push_back(stops[i]);
+            kept_along.push_back(along[i]);
+            arrival_.push_back(t.arrival);
+            departure_.push_back(t.departure);
+        }
+        for (const auto& name : missing)
+            log += "\n" + ui::trf("САВПЭ: the timetable of train %u has the stop %s, the path has not", timetable->number, name.c_str());
+        if (unknown > 0)
+            log += "\n" + ui::trf("САВПЭ: the path's stops not in the timetable of train %u: %zu (it passes them)", timetable->number, unknown);
+        log += "\n" + ui::trf("САВПЭ: train %u by its timetable, %zu stops of %zu", timetable->number, kept.size(), count);
+        stops = std::move(kept);
+        along = std::move(kept_along);
+    }
+    device_ = simulation::SavpeDevice(std::move(stops), std::move(along), line >= 0 ? &lines[static_cast<std::size_t>(line)] : nullptr);
 }
 
 std::optional<double> SavpeVoice::locate(const simulation::Train& train) {
@@ -67,13 +105,17 @@ std::optional<double> SavpeVoice::locate(const simulation::Train& train) {
 }
 
 void SavpeVoice::update(const std::optional<double> at, const float km, const float speed, const float dt, audio::AudioEngine* sound,
-                        audio::SoundBank* bank, const core::Vfs& vfs) {
+                        audio::SoundBank* bank, const core::Vfs& vfs, const bool speaking) {
     if (!made_) return;
     // Off the route: on by the coordinate, as the old САВПЭ by its picket.
     auto place = at;
     if (!place && km >= 0.0f) place = device_.along_by_km(km);
+    place_ = place;
+    // Without power it goes on by the train's place (what it passed is
+    // passed when the power comes), saying nothing.
+    if (!speaking) queue_.clear();
     for (const auto& a : device_.update(place, speed, dt)) {
-        if (a.files.empty()) continue; // a name without a voice: nothing said
+        if (a.files.empty() || !speaking) continue; // a name without a voice: nothing said
         said_ = a.files;
         std::string words;
         for (const auto& f : a.files) {
@@ -99,7 +141,10 @@ void SavpeVoice::update(const std::optional<double> at, const float km, const fl
         if (!assets::exists(vfs, path)) continue;
         if (auto clip = bank->get(path)) {
             playing_ = sound->play(std::move(clip), audio::VoicePlayback::once, audio::VoiceSpace::flat);
-            if (playing_) break;
+            if (playing_) {
+                sound->set_category(playing_, audio::SoundCategory::own_train); // the player's train's announcements
+                break;
+            }
         }
     }
 }

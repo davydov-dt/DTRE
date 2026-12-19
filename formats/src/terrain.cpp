@@ -1,6 +1,7 @@
 #include <openrts/formats/terrain.hpp>
 
 #include <bit>
+#include <cctype>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -275,6 +276,41 @@ std::string terrain_tile_name(const std::int32_t tile_x, const std::int32_t tile
     std::snprintf(digit, sizeof digit, "%x", partial << 2);
     name += digit;
     return name;
+}
+
+std::optional<std::pair<std::int32_t, std::int32_t>> terrain_tile_of_name(std::string_view name) {
+    // The stem: '-' and 8 hex digits (terrain_tile_name's), the rest the file's.
+    if (const auto slash = name.find_last_of("/\\"); slash != std::string_view::npos) name.remove_prefix(slash + 1);
+    if (name.size() < 9 || name[0] != '-') return std::nullopt;
+    if (name.size() > 9 && name[9] != '.' && name[9] != '_') return std::nullopt;
+    std::uint32_t codes = 0; // 16 two-bit codes, the first level highest
+    for (std::size_t i = 1; i < 9; ++i) {
+        const char c = name[i];
+        std::uint32_t v = 0;
+        if (c >= '0' && c <= '9') v = static_cast<std::uint32_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') v = static_cast<std::uint32_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v = static_cast<std::uint32_t>(c - 'A' + 10);
+        else return std::nullopt;
+        codes = (codes << 4) | v;
+    }
+    std::int32_t rect_x = -16384;
+    std::int32_t rect_z = -16384;
+    std::int32_t half = 16384;
+    for (int level = 0; level < 15; ++level) {
+        const auto code = (codes >> (30 - 2 * level)) & 3u;
+        const bool north = code < 2;
+        const bool east = (code & 1u) != 0 ? north : !north;
+        if (east) rect_x += half;
+        if (north) rect_z += half;
+        half /= 2;
+    }
+    if (terrain_tile_name(rect_x, rect_z) != [&] {
+            std::string stem(name.substr(0, 9));
+            for (auto& c : stem) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return stem;
+        }())
+        return std::nullopt;
+    return std::pair{rect_x, rect_z};
 }
 
 namespace {

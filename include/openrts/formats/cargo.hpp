@@ -202,6 +202,15 @@ struct PickupDescription {
     };
     std::optional<CraneNodes> crane_nodes; // PickupCraneShapeNodes
     bool from_world = false;  // a world Pickup's (MSTS), not a shape's
+    // openRTS's own (docs/cargo.md, "Several points"), from the shape's
+    // `.openrts` side file (Pickup ( TotalSpeed ( f ) PointSpeeds ( n f ... ) ))
+    // or ORTSPickupTotalSpeed / ORTSPickupPointSpeeds in ESD_Pickup_Object;
+    // both in PickupCapacity's rate units. The pickup's rate as a whole: its
+    // points working together share it when they would take more (0: none,
+    // each point at its own rate).
+    float total_speed{};
+    // Each point's own rate, by its index in `points` (missing or 0: `speed`).
+    std::vector<float> point_speeds;
 };
 
 // What loading types a pickup of this type offers (rts1.exe 0x4E59A0:

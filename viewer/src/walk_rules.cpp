@@ -1,11 +1,15 @@
 #include "walk_rules.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <string>
 
 #include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
 #include <glm/mat3x3.hpp>
+
+#include <openrts/formats/material.hpp>
 
 namespace openrts::viewer {
 
@@ -94,6 +98,36 @@ Out nearer_side(const formats::WalkBox& box, const glm::vec3& by) {
         z = box.high[2] + box_reach;
     }
     return dz >= dx ? Out{true, x} : Out{false, z};
+}
+
+// How far from (x, z) along an axis (dx, dz: one of them +-1, the other 0)
+// to outside every room (InteriorAreas, corners either way round, edges
+// inside); 0 when outside already. Each turn goes past the far edge of the
+// rooms the point is in; going one way, a room left is not met again.
+float rooms_exit(const std::vector<formats::CabArea>& areas, float x, float z, const float dx, const float dz) {
+    float gone = 0.0f;
+    for (std::size_t guard = 0; guard <= areas.size(); ++guard) {
+        float further = -1.0f;
+        for (const auto& a : areas) {
+            const float x0 = (std::min)(a.x1, a.x2), x1 = (std::max)(a.x1, a.x2);
+            const float z0 = (std::min)(a.z1, a.z2), z1 = (std::max)(a.z1, a.z2);
+            if (x < x0 || x > x1 || z < z0 || z > z1) continue;
+            const float to_edge = dx > 0.0f ? x1 - x : dx < 0.0f ? x - x0 : dz > 0.0f ? z1 - z : z - z0;
+            further = (std::max)(further, to_edge);
+        }
+        if (further < 0.0f) return gone;
+        const float step = further + 1e-3f;
+        gone += step;
+        x += dx * step;
+        z += dz * step;
+    }
+    return gone;
+}
+
+std::string lower_name(std::string_view s) {
+    std::string out(s);
+    for (auto& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
 }
 
 } // namespace
@@ -235,6 +269,19 @@ OutsideFooting outside_footing(const formats::ExteriorDetails& details, const st
     return {};
 }
 
+std::array<glm::vec3, 8> box_corners(const formats::WalkBox& box) {
+    const bool framed = turned_or_moved(box);
+    const glm::mat3 r = framed ? box_rotation(box) : glm::mat3{1.0f};
+    const glm::vec3 t = vec(box.translation);
+    std::array<glm::vec3, 8> corners{};
+    for (int k = 0; k < 8; ++k) {
+        const glm::vec3 c{(k & 1) ? box.high[0] : box.low[0], (k & 2) ? box.high[1] : box.low[1], (k & 4) ? box.high[2] : box.low[2]};
+        // The step takes a point into the box's frame by transpose(r) * (p - t).
+        corners[static_cast<std::size_t>(k)] = framed ? r * c + t : c;
+    }
+    return corners;
+}
+
 BoxStep step_among_boxes(const std::vector<PlacedBoxes>& objects, const glm::vec3& from, const glm::vec3& to,
                          const float height) {
     BoxStep out;
@@ -320,6 +367,54 @@ BoxStep step_among_boxes(const std::vector<PlacedBoxes>& objects, const glm::vec
         }
     }
     return out;
+}
+
+DoorwayOut doorway_out(const std::vector<formats::CabArea>& areas, const formats::CabDoor& door) {
+    // The doorway's floor (its InteriorPlane), else its Position: as
+    // Engineer's door point.
+    const bool plane = door.plane.a != std::array<float, 3>{} || door.plane.b != std::array<float, 3>{};
+    float x0 = door.position[0], x1 = door.position[0], z0 = door.position[2], z1 = door.position[2];
+    if (plane) {
+        x0 = (std::min)(door.plane.a[0], door.plane.b[0]);
+        x1 = (std::max)(door.plane.a[0], door.plane.b[0]);
+        z0 = (std::min)(door.plane.a[2], door.plane.b[2]);
+        z1 = (std::max)(door.plane.a[2], door.plane.b[2]);
+    }
+    const float cx = (x0 + x1) * 0.5f, cz = (z0 + z1) * 0.5f;
+    DoorwayOut way;
+    // Across the side for a door off the middle, along the car for an end door.
+    way.out = std::abs(cx) > 0.3f ? glm::vec3{cx > 0.0f ? 1.0f : -1.0f, 0.0f, 0.0f} : glm::vec3{0.0f, 0.0f, cz >= 0.0f ? 1.0f : -1.0f};
+    if (areas.empty()) return way;
+    struct Side {
+        glm::vec3 out;
+        float edge;
+    };
+    const std::array<Side, 4> sides{{{{1.0f, 0.0f, 0.0f}, rooms_exit(areas, x1, cz, 1.0f, 0.0f)},
+                                     {{-1.0f, 0.0f, 0.0f}, rooms_exit(areas, x0, cz, -1.0f, 0.0f)},
+                                     {{0.0f, 0.0f, 1.0f}, rooms_exit(areas, cx, z1, 0.0f, 1.0f)},
+                                     {{0.0f, 0.0f, -1.0f}, rooms_exit(areas, cx, z0, 0.0f, -1.0f)}}};
+    const Side* best = &sides[0];
+    const Side* kept = nullptr;
+    for (const auto& side : sides) {
+        if (side.edge < best->edge) best = &side;
+        if (side.out == way.out) kept = &side;
+    }
+    // The along-or-across side as long as it leads out as soon (within 1 cm).
+    if (kept && kept->edge <= best->edge + 0.01f) best = kept;
+    way.out = best->out;
+    way.edge_exit = best->edge;
+    way.exit = rooms_exit(areas, cx, cz, way.out.x, way.out.z);
+    way.way_out = way.edge_exit <= doorway_reach;
+    return way;
+}
+
+bool see_through_for_walking(const std::string_view shader, const bool alpha_test, const std::span<const float> uvs,
+                             const std::uint32_t width, const std::uint32_t height, const std::span<const std::uint8_t> rgba) {
+    // RTS draws only BlendATex / BlendATexDiff cut out or blended; the rest
+    // opaque whatever their textures' alpha.
+    if (lower_name(shader).rfind("blendatex", 0) != 0) return false;
+    const float cutoff = formats::shadow_caster(nullptr, alpha_test, !alpha_test, 255).cutoff;
+    return formats::kept_inside(uvs, width, height, rgba, formats::cutoff_byte(cutoff)) < formats::cut_out_lit_as_solid;
 }
 
 } // namespace openrts::viewer

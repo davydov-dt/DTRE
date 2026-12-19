@@ -15,6 +15,9 @@ device creation (`create_wgpu_device`, `renderer/src/wgpu_context.cpp`).
 ## Where to see it
 
 - **The log**, at start, lines beginning «графика:» / "graphics:":
+  - every video card the API offers, discrete, integrated or software
+    («видеокарты (dx12): …»): a laptop whose discrete card goes unused
+    shows there;
   - the adapter, the API and the driver;
   - what is on the device;
   - what the adapter offers that is not taken;
@@ -27,6 +30,63 @@ device creation (`create_wgpu_device`, `renderer/src/wgpu_context.cpp`).
   - `opacity_micromaps` — a micromap made.
 - **MCP** (the editor, `--editor` with MCP on): the tool
   `renderer_capabilities` returns all of it as JSON.
+
+**Choosing the card.** openRTS asks for the fastest card. The environment
+variable `OPENRTS_GPU` takes the first card whose name holds its value, in
+any case (`OPENRTS_GPU=amd`, `OPENRTS_GPU=intel`): to measure on built-in
+graphics on a PC with a discrete card too. A value no card matches is said
+in the log and the fastest is taken.
+
+**When the driver stops** (since 2026-12-15; testers: a Radeon HD 7520G on
+OpenGL stayed on «Подготовка сцены», its log ending with the first frame
+begun):
+
+- **wgpu's own log.** wgpu-native's errors and warnings (its checks, the
+  shader compilers and linkers of the OpenGL driver, a driver's limits it
+  does not believe) go into the game's log as `wgpu error: …` and
+  `wgpu warning: …`, at most 200 lines. `OPENRTS_WGPU_LOG=error`, `warn`,
+  `info`, `debug` or `trace` that much, with no limit; `=off` nothing.
+- **The hang watch** (`viewer/src/hang_watch.hpp`). A thread of its own
+  watches the main thread's steps: the start's (2 min each) and a frame's
+  (the update, waiting for the window's image, handing the commands to the
+  video card, showing the image: a minute in the first three frames, then
+  30 s). The start's steps and the first three frames' are written in the
+  log (`step: …`); a step past its time is said with where it stopped
+  (`hang watch: no answer for … s at: …`), and when it ends after all. Before
+  the first three frames are shown it opens a window, in Russian, with what
+  to try (another graphics API, the driver). The main thread is left as it
+  is. `OPENRTS_HANG_WATCH=log`: no window; `=off`: no watch.
+- **The GPU's timers on OpenGL.** wgpu reads each timestamp back waiting for
+  the video card there, so on OpenGL the device is made without them (the
+  overlay's GPU times stay empty): one cause of that hang suspected, not
+  proven. `OPENRTS_GPU_TIMERS=on` asks for them on OpenGL too, `=off` on no
+  API.
+- **What failed to link there.** 35 pipelines, all of the experimental
+  path, which OpenGL cannot have. 32 were its model shaders: the driver
+  allows 8 storage buffers to the vertex and fragment shaders together
+  (`error(#473) Too many combined amount of shader storage buffers and
+  shader Images`), and they take 9 (draws, instances, their ids and the
+  locals in the vertex shader; the lights, the clusters' counts and lists,
+  the sky's light and the draws in the fragment shader). The RTS path's
+  take at most 5 (its model shader 4 and 1, the shadows' 4 and 0-1, the
+  snow's particles 2). 3 read depth with `textureLoad`, which wgpu's GLSL
+  cannot (`prefilter`, the sun's shadow cache's `fs_unwrap` and
+  `compare`). Without the experimental path on the device
+  (`renderer::experimental_path_possible()`, false on OpenGL) none of them
+  is made, nor the sky's light (its cube written as a 2D array). The
+  counts come from the GLSL wgpu makes on OpenGL
+  (`OPENRTS_WGPU_LOG=debug`: `Naga generated shader`), its storage blocks
+  counted per linked program.
+- **Texture kinds on OpenGL.** wgpu makes each texture there 2D, a 2D
+  array or a cube by its layers alone (one: 2D; six of a square: a cube),
+  and a binding of another kind reads nothing (`wgpu error: wgpu-hal
+  heuristics assumed that the view dimension will be equal to D2 rather
+  than D2Array`). The scene effects' stand-ins of one layer (the
+  occlusion, the untraced and lamp shadows) were bound as arrays every
+  frame. With `renderer::texture_kinds_by_layers()` (OpenGL) a texture
+  viewed as an array is made with a layer more where it would be taken
+  for another (`SceneEffects`' `make_texture`, the CDLOD terrain's arrays),
+  and the occlusion's stand-in is made an array.
 
 ## The limits asked for
 

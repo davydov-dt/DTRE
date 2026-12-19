@@ -1,5 +1,7 @@
 #include <openrts/formats/block_compression.hpp>
 
+#include <openrts/core/load_budget.hpp>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -648,8 +650,10 @@ std::vector<std::uint8_t> encode_each(const std::uint32_t width, const std::uint
     const std::uint32_t bx = (width + 3) / 4, by = (height + 3) / 4;
     std::vector<std::uint8_t> out(static_cast<std::size_t>(bx) * by * bytes);
     if (width == 0 || height == 0 || !rgba) return out;
-    if (threads == 0) threads = (std::max)(1u, std::thread::hardware_concurrency());
-    threads = (std::min)(threads, by);
+    // 0: as many as the loading threads' budget has free beside this job
+    // (core::LoadHelpers; the machine's under OPENRTS_LOAD_THREADS=legacy).
+    const core::LoadHelpers helpers((std::min)(threads != 0 ? threads : by, by));
+    threads = (std::min)(helpers.threads(), by);
     std::atomic<std::uint32_t> next{0};
     const auto work = [&] {
         for (std::uint32_t row = next++; row < by; row = next++) {

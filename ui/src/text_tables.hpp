@@ -28,5 +28,13 @@ struct TextPair {
 [[nodiscard]] std::span<const TextPair> fields_texts();
 // The map editor's (text_editor.cpp).
 [[nodiscard]] std::span<const TextPair> editor_texts();
+// The pneumatics inspector's and the devices' parts' names (text_air.cpp).
+[[nodiscard]] std::span<const TextPair> air_texts();
+// The dispatchers' consoles: the АРМ's windows and legends (text_dispatch.cpp).
+[[nodiscard]] std::span<const TextPair> dispatch_texts();
+// The benchmark: the launcher's tab, the measure, the message for Discord (text_benchmark.cpp).
+[[nodiscard]] std::span<const TextPair> benchmark_texts();
+// The game's menu on Esc and the graphics' short rows (text_menu.cpp).
+[[nodiscard]] std::span<const TextPair> menu_texts();
 
 } // namespace openrts::ui

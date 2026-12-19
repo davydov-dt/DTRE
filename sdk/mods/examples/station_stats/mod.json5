@@ -1,0 +1,14 @@
+// An example mod for docs/mods-api.md: what the stations did, for the
+// players and for an event's site. A draft of the PLANNED API: nothing here
+// runs yet. The manifest's form is proposed.
+{
+  id: "station_stats",
+  name: "Статистика станций",
+  version: "1.0.0",
+  api: "1.0",
+  description: "Считает по станциям прибытия, отправления, стоянки и погрузку; шлёт игрокам и пишет в файл для сайта мероприятия.",
+  license: "GPL-3.0-or-later",
+
+  //   files: stats.json and stations.csv in the server's folder of the mod
+  permissions: ["files"],
+}

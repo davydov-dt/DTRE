@@ -268,13 +268,21 @@ on by default).
   roof lights, stay dry (`rain_on_glass` in the models' shaders).
 - **Which glass, more.** Only large primitives (their box's middle extent
   at least 25 cm): a gauge's glass and its needle stay dry even close to
-  the windscreen. Nor labels laid over a desk (a translucent primitive of
-  lettering on an opaque surface, the VL82m's desk: testers): at the
-  model's load (`mark_labels`) from up to 32 points of each large
-  translucent primitive a segment 3 cm each way along its normal; most of
-  them meeting the model's opaque triangles, it lies on a surface and
-  takes no drops. A window has nothing behind it but its frame at its
-  edges.
+  the windscreen. Nor labels laid over a desk or a wall (a translucent
+  primitive of lettering on an opaque surface, the VL82m's desk: testers):
+  at the model's load (`mark_labels`, `renderer::lies_on_surface`) from up
+  to 32 points of each large translucent primitive a segment 3 cm each way
+  along its normal; most of them meeting the model's opaque triangles, it
+  lies on a surface and takes no drops. A window has nothing behind it but
+  its frame at its edges. Only the triangles the drops could be on vote:
+  their texture lets the view through somewhere (an alpha of 0.9 or less,
+  `formats::shows_through`) and they do not face up or down; all of them
+  when none does. The ЧМЭ3's lettering on its back wall shares its
+  primitive with small boxes opaque in its texture whose sides stand free:
+  by all of its triangles only half lay on the wall, it was taken for glass
+  and gathered snow on its plates (testers 2026-12-12). The other way, the
+  ЭР2's vestibule doors' windows share theirs with a cover over the door's
+  panel and were taken for labels.
 - **The drops.** In four layers of cells (0.9–3.7 cm, turned against each
   other: no grid), the small ones the most, as many as the time since it
   was wiped and the rain's amount give: in a rain standing most of the

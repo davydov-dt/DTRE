@@ -20,10 +20,12 @@
 #include <type_traits>
 #include <vector>
 
+#include <openrts/formats/display_canvas.hpp>
+
 namespace openrts::dllhost {
 
 inline constexpr std::uint32_t protocol_magic = 0x484C444Fu; // "ODLH"
-inline constexpr std::uint32_t protocol_version = 24;
+inline constexpr std::uint32_t protocol_version = 27;
 inline constexpr std::uint32_t shared_size = 8u << 20;
 inline constexpr std::uint32_t payload_offset = 4096;
 inline constexpr std::uint32_t payload_capacity = shared_size - payload_offset;
@@ -87,6 +89,11 @@ public:
         std::memcpy(data_ + size_, source, size);
         size_ += size;
     }
+    // UTF-8, length first.
+    void utf8(std::string_view value) {
+        put(static_cast<std::uint32_t>(value.size()));
+        bytes(value.data(), static_cast<std::uint32_t>(value.size()));
+    }
     // UTF-16, length first.
     void text(std::u16string_view value) {
         put(static_cast<std::uint32_t>(value.size()));
@@ -122,6 +129,17 @@ public:
         }
         std::memcpy(target, data_ + pos_, size);
         pos_ += size;
+    }
+    std::string utf8() {
+        const auto length = get<std::uint32_t>();
+        if (length > size_ - pos_) {
+            failed_ = true;
+            pos_ = size_;
+            return {};
+        }
+        std::string value(length, '\0');
+        bytes(value.data(), length);
+        return value;
     }
     std::u16string text() {
         const auto length = get<std::uint32_t>();
@@ -502,7 +520,9 @@ struct AuxVarWrite {
     std::uint32_t after_run{}; // 0 before the library's Run, 1 after it
     // 0 the library's variables; 1 the cab's aspect (Cabin::Signal.Aspect[0]
     // = bits; offset, mask unused): openRTS's speed recorder's ВК on К, set
-    // in Brakes.dll's Run.
+    // in Brakes.dll's Run; 2 a cab display's value (display `offset`, the
+    // float's bits; mask unused): openRTS's cab brake gauges, which the
+    // train's DLL reads as it reads Brakes.dll's.
     std::uint32_t target{};
 };
 
@@ -551,6 +571,14 @@ struct CarDllState {
     std::vector<std::uint8_t> bytes;
 };
 
+// A player's click on a display's button (data-event-click) for the car's
+// DLL (OpenRTS_NextDisplayEvent): given the step after it.
+struct DisplayEventInput {
+    std::uint32_t car{};                // the car whose display it is, in the train's order
+    std::string display, event, value;  // the display's name in lower case; the handler; its first argument
+    double number{};                    // that argument as a number (0 none)
+};
+
 struct StepRequest {
     double day_time{};            // s since midnight (RTSGetInteger 1)
     float dt{};
@@ -597,6 +625,8 @@ struct StepRequest {
     // armrest only by an open window).
     std::uint32_t cab_windows_car = 0xFFFFFFFFu;
     std::vector<std::uint8_t> cab_windows;
+    // The player's clicks on the displays' buttons since the last step.
+    std::vector<DisplayEventInput> display_events;
 };
 
 struct EngineOutput {
@@ -666,6 +696,34 @@ struct ExhaustOutput {
     std::uint32_t colour{};
 };
 
+// The kinds of a display's variable (DisplayVariable::kind).
+enum : std::uint8_t {
+    display_text = 0,      // a text (an image's path too: OpenRTS_SetDisplayImage)
+    display_number = 1,
+    display_bool = 2,      // number 0 or 1
+    display_list_size = 3, // a list's length (data-for), in number
+};
+
+// A variable of a train's display a DLL set (openRTS's extension of ts.h,
+// include/openrts/dllhost/openrts_ts.h; docs/train-displays.md): each one's
+// last value, sent every step.
+struct DisplayVariable {
+    std::string display, variable, text; // UTF-8
+    std::string field;    // a list item's field ("" the item itself)
+    double number{};
+    std::uint8_t kind{};  // display_*
+    std::uint8_t train{}; // every car of its train, else the DLL's own car
+    std::int32_t index = -1; // a list's item; -1 the variable itself
+};
+
+// A drawing a DLL finished on a display (OpenRTS_CanvasBegin ... End), sent
+// once, the step it was finished in; the game keeps it till the next one.
+struct DisplayCanvas {
+    std::string display;  // lower case
+    std::uint8_t train{}; // every car of its train, else the DLL's own car
+    std::vector<formats::CanvasCommand> commands;
+};
+
 struct CarOutput {
     bool has_engine = false;
     EngineOutput engine;
@@ -684,6 +742,12 @@ struct CarOutput {
     // Cabin::Signal.Aspect[0] after the step: the aspect the cab's
     // locomotive signal lights show (RTS 0x525DB0); 8 when none.
     std::uint32_t cab_aspect = 8;
+    // Cabin::Signal.Aspect[0] once the train's DLL ran, before the libraries'
+    // writes after their Run: the track's code as Brakes.dll's ALSN delay
+    // reads it, without openRTS's speed recorder's ВК on К (its 2 written for
+    // the rest of the step, as Brakes.dll does; read back as the track's,
+    // that 2 took the ВК off past the delay, testers 2026-12-12).
+    std::uint32_t run_aspect = 8;
     // Per AuxLibrary of the engine, in .eng order (empty when it has no SMS).
     std::vector<AuxSoundOutput> aux_sound;
     // The cab's SCREEN displays.
@@ -705,6 +769,10 @@ struct CarOutput {
     // leaves it (the ВЛ85's takes it from the high-voltage chamber's
     // shutters while their interlock is on), by door.
     std::vector<std::uint8_t> cab_doors_operable;
+    // The displays' variables its DLL set, in order.
+    std::vector<DisplayVariable> display_variables;
+    // The drawings its DLL finished this step.
+    std::vector<DisplayCanvas> display_canvases;
 };
 
 // A car's air as the DLLs left it in its Wagon (enter only: Init writes
@@ -925,6 +993,11 @@ inline void read(Reader& r, TrackItemSpec& t) {
 inline void write(Writer& w, const ModuleReport& m) { w.text(m.path); w.put(m.status); w.bytes(m.version, sizeof(m.version)); }
 inline void read(Reader& r, ModuleReport& m) { m.path = r.text(); m.status = r.get<std::int32_t>(); r.bytes(m.version, sizeof(m.version)); }
 
+inline void write(Writer& w, const DisplayEventInput& e) { w.put(e.car); w.utf8(e.display); w.utf8(e.event); w.utf8(e.value); w.put(e.number); }
+inline void read(Reader& r, DisplayEventInput& e) {
+    e.car = r.get<std::uint32_t>(); e.display = r.utf8(); e.event = r.utf8(); e.value = r.utf8(); e.number = r.get<double>();
+}
+
 inline void write(Writer& w, const StepRequest& s) {
     w.put(s.day_time); w.put(s.dt); w.put(s.air_temperature); w.put(s.night); w.put(s.train_direction);
     write_pod_list(w, s.cars); w.put(s.route); w.put(s.signal); w.put(s.event);
@@ -939,6 +1012,7 @@ inline void write(Writer& w, const StepRequest& s) {
     write_pod_list(w, s.aux_parameters); write_pod_list(w, s.aux_writes);
     w.put(s.keyboard); write_pod_list(w, s.pad_keys);
     w.put(s.cab_windows_car); write_pod_list(w, s.cab_windows);
+    write_list(w, s.display_events);
 }
 inline void read(Reader& r, StepRequest& s) {
     s.day_time = r.get<double>(); s.dt = r.get<float>(); s.air_temperature = r.get<float>();
@@ -954,6 +1028,7 @@ inline void read(Reader& r, StepRequest& s) {
     read_pod_list(r, s.aux_parameters, 4096); read_pod_list(r, s.aux_writes, 4096);
     s.keyboard = r.get<std::uint8_t>(); read_pod_list(r, s.pad_keys, 64);
     s.cab_windows_car = r.get<std::uint32_t>(); read_pod_list(r, s.cab_windows, 256);
+    read_list(r, s.display_events, 256);
 }
 
 inline void write(Writer& w, const ReconsistCar& c) { w.put(c.from); write(w, c.spec); }
@@ -990,6 +1065,31 @@ inline void read(Reader& r, ScreenOutput& s) {
     s.display = r.get<std::uint32_t>(); read_pod_list(r, s.objects, 4096); read_list(r, s.texts, 4096);
 }
 
+inline void write(Writer& w, const DisplayVariable& d) {
+    w.utf8(d.display); w.utf8(d.variable); w.utf8(d.text); w.utf8(d.field); w.put(d.number); w.put(d.kind); w.put(d.train);
+    w.put(d.index);
+}
+inline void read(Reader& r, DisplayVariable& d) {
+    d.display = r.utf8(); d.variable = r.utf8(); d.text = r.utf8(); d.field = r.utf8(); d.number = r.get<double>();
+    d.kind = r.get<std::uint8_t>(); d.train = r.get<std::uint8_t>(); d.index = r.get<std::int32_t>();
+}
+
+inline void write(Writer& w, const formats::CanvasCommand& c) {
+    w.put(static_cast<std::uint8_t>(c.op)); write_pod_list(w, c.values); w.utf8(c.text);
+}
+inline void read(Reader& r, formats::CanvasCommand& c) {
+    c.op = static_cast<formats::CanvasOp>(r.get<std::uint8_t>());
+    read_pod_list(r, c.values, static_cast<std::uint32_t>(formats::canvas_max_points * 4));
+    c.text = r.utf8();
+}
+
+inline void write(Writer& w, const DisplayCanvas& d) { w.utf8(d.display); w.put(d.train); write_list(w, d.commands); }
+inline void read(Reader& r, DisplayCanvas& d) {
+    d.display = r.utf8(); d.train = r.get<std::uint8_t>();
+    read_list(r, d.commands, static_cast<std::uint32_t>(formats::canvas_max_commands));
+}
+
+
 inline void write(Writer& w, const AuxSoundOutput& a) { write_pod_list(w, a.triggers); w.put(a.vars); }
 inline void write(Writer& w, const AuxVarsOutput& a) { write_pod_list(w, a.var); }
 inline void read(Reader& r, AuxVarsOutput& a) { read_pod_list(r, a.var, 100000); }
@@ -1001,7 +1101,7 @@ inline void write(Writer& w, const CarOutput& c) {
     write_pod_list(w, c.light_flags); write_list(w, c.messages); write_pod_list(w, c.switches);
     write_pod_list(w, c.displays); write_pod_list(w, c.internal_lights); write_pod_list(w, c.internal_light_specs);
     write_pod_list(w, c.tex_changes);
-    w.put(c.sms_ext); w.put(c.sms_cab); w.put(c.cab_aspect);
+    w.put(c.sms_ext); w.put(c.sms_cab); w.put(c.cab_aspect); w.put(c.run_aspect);
     write_list(w, c.aux_sound);
     write_list(w, c.screens);
     write_pod_list(w, c.doors);
@@ -1012,6 +1112,8 @@ inline void write(Writer& w, const CarOutput& c) {
     write_pod_list(w, c.cab_anims);
     write_pod_list(w, c.cab_windows_operable);
     write_pod_list(w, c.cab_doors_operable);
+    write_list(w, c.display_variables);
+    write_list(w, c.display_canvases);
 }
 inline void read(Reader& r, CarOutput& c) {
     c.has_engine = r.get<std::uint8_t>() != 0; c.engine = r.get<EngineOutput>();
@@ -1021,6 +1123,7 @@ inline void read(Reader& r, CarOutput& c) {
     read_pod_list(r, c.internal_lights); read_pod_list(r, c.internal_light_specs); read_pod_list(r, c.tex_changes);
     c.sms_ext = r.get<std::array<float, 8>>(); c.sms_cab = r.get<std::array<float, 8>>();
     c.cab_aspect = r.get<std::uint32_t>();
+    c.run_aspect = r.get<std::uint32_t>();
     read_list(r, c.aux_sound);
     read_list(r, c.screens, 256);
     read_pod_list(r, c.doors, 4096);
@@ -1031,6 +1134,8 @@ inline void read(Reader& r, CarOutput& c) {
     read_pod_list(r, c.cab_anims, 256);
     read_pod_list(r, c.cab_windows_operable, 256);
     read_pod_list(r, c.cab_doors_operable, 4096);
+    read_list(r, c.display_variables, 4096);
+    read_list(r, c.display_canvases, 64);
 }
 
 inline void write(Writer& w, const StepReply& s) {

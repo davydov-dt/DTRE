@@ -12,6 +12,8 @@
 #include <thread>
 #include <vector>
 
+#include <openrts/net/v2/frames.hpp>
+#include <openrts/net/v2/messages.hpp>
 #include <openrts/net/wire.hpp>
 
 // A TCP connection to an RTS server as a player (docs/net.md;
@@ -19,6 +21,13 @@
 // packages both ways. A thread reads the server and queues whole packages
 // for the main loop; when the socket closes it queues a 0x4612 server_down
 // of its own, as rts1.exe does (0x4CB390).
+//
+// openRTS's protocol v2 (docs/net.md, "Protocol v2"): by default the
+// connection opens with v2's preamble and hello; a server that speaks only
+// RTS's protocol answers "not a login" (0x4704) and the connection logs in
+// again the old way. In v2 the packages go both ways in legacy envelopes
+// (send() and receive() as before), the pings are answered and sent by the
+// connection's threads, and the messages of v2's own come by messages().
 namespace openrts::net {
 
 // The server's reply to a login (no length field on the wire).
@@ -33,10 +42,17 @@ struct LoginReply {
 
 struct LoginResult {
     std::optional<LoginReply> reply;
-    std::uint16_t refused{}; // 0x4701..0x47FF when the server refused
+    std::uint16_t refused{}; // 0x4701..0x47FF when the server refused (a v2 refusal as its RTS code)
     std::string error;       // a connection problem
+    int protocol = 1;        // the protocol logged in by (or refused in)
+    // A v2 server's refusal as it came: its reason and its words.
+    std::optional<v2::Refuse> refusal;
     [[nodiscard]] bool ok() const noexcept { return reply.has_value(); }
 };
+
+// Which protocol a connection logs in by: v2 and else RTS's (automatic), or
+// one of them alone.
+enum class Protocol : std::uint8_t { automatic, rts, v2 };
 
 // A package taken from the connection.
 struct ReceivedPackage {
@@ -58,20 +74,37 @@ public:
     // with the server's dispatcher password after the nick (openRTS's own:
     // needed from another computer, docs/server.md).
     LoginResult connect(const std::string& address, std::u16string_view nick, int timeout_ms = 10000, bool console = false,
-                        std::u16string_view password = {});
+                        std::u16string_view password = {}, Protocol protocol = Protocol::automatic);
     // Sends one package (any thread): queued for the connection's writer
     // thread, so a slow or dead link never stalls the caller (2026-11-28:
     // a frame waited in send() as the link choked, 80 fps down to 10, then
     // froze till TCP gave up). A package with a `replace` key takes the
     // place of a queued one of the same id and key not yet sent (a newer
     // cab, motion or camera supersedes it); false when not connected.
-    bool send(std::uint16_t id, ByteView body, std::uint64_t replace = 0);
+    // `stamp` (protocol v2 only): a per-car package's train and the
+    // structure version its cars were written for (net/v2/messages.hpp).
+    bool send(std::uint16_t id, ByteView body, std::uint64_t replace = 0, v2::Stamp stamp = {});
     // Bytes queued and not yet written (for the network report).
     [[nodiscard]] std::size_t queued_bytes() const;
     // The packages the server sent since the last call, in order.
     [[nodiscard]] std::vector<ReceivedPackage> receive();
     [[nodiscard]] bool connected() const noexcept { return connected_; }
     void close();
+
+    // Protocol v2: logged in by it (2) or by RTS's (1); a message of v2's
+    // own to the server; those that came (not the legacy envelopes, pings
+    // and pongs: the connection takes those itself); the round trip of the
+    // last ping answered (ms, -1 none yet); the server's goodbye when it
+    // said one before it closed.
+    [[nodiscard]] int protocol() const noexcept { return v2_ ? 2 : 1; }
+    // The v2 revision the server agreed to (0: RTS's protocol).
+    [[nodiscard]] std::uint32_t revision() const noexcept { return v2_ ? revision_.load() : 0; }
+    bool send_message(v2::MessageType type, ByteView body);
+    // The program's name for v2's hello ("openRTS 0.72.0"), before connect().
+    void set_program(std::string program) { program_ = std::move(program); }
+    [[nodiscard]] std::vector<v2::Message> messages();
+    [[nodiscard]] double round_trip_ms() const noexcept { return round_trip_us_ < 0 ? -1.0 : static_cast<double>(round_trip_us_) / 1000.0; }
+    [[nodiscard]] std::optional<v2::Bye> bye() const;
 
     // openRTS's positions by UDP (net/datagram.hpp, experimental): a UDP
     // socket to the server's host on `port`, saying hello with `token` once
@@ -84,6 +117,9 @@ public:
 
 private:
     void read_loop();
+    void read_loop_v2();
+    void start_threads(std::uintptr_t socket);
+    void enqueue(std::uint16_t id, std::uint64_t replace, Bytes bytes);
     void write_loop();
     void datagram_loop();
     void close_datagrams();
@@ -110,9 +146,24 @@ private:
 
     std::uintptr_t socket_;
     std::atomic<bool> connected_ = false;
-    std::mutex queue_mutex_;
+    mutable std::mutex queue_mutex_;
     std::vector<ReceivedPackage> queue_;
     std::thread reader_;
+
+    // Protocol v2: logged in by it; the frames read past the welcome; the
+    // messages of its own that came; the pings sent (the next one's time,
+    // its number), the last round trip (µs, -1 none) and when the server
+    // was last heard from (steady ms); its goodbye.
+    std::atomic<bool> v2_ = false;
+    std::atomic<std::uint32_t> revision_ = 0;
+    v2::FrameReader frames_;
+    std::vector<v2::Message> messages_;
+    long long ping_at_ms_ = 0;
+    std::atomic<std::uint64_t> ping_sequence_ = 0;
+    std::atomic<long long> round_trip_us_ = -1;
+    std::atomic<long long> tcp_heard_ms_ = 0;
+    std::optional<v2::Bye> bye_;
+    std::string program_ = "openRTS";
 };
 
 // Splits "host:port"; the port defaults to 800 (RTS's).

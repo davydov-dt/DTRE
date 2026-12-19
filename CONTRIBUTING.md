@@ -7,7 +7,7 @@
 
 ## Перед началом
 
-- Вопросы, идеи и ошибки — в [Discord](https://discord.gg/NGTU7mKJXZ). Для
+- Вопросы, идеи и ошибки — в [Discord](https://discord.openrts.dev). Для
   ошибки напишите, что делали, чего ждали и что вышло, и приложите
   `openrts.log`. Он лежит в `%LOCALAPPDATA%\openRTS`, рядом —
   `openrts.1.log` и `openrts.2.log` двух прошлых запусков.

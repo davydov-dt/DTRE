@@ -19,6 +19,7 @@
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/net/placement.hpp>
 #include <openrts/net/wire.hpp>
+#include <openrts/server/packet_dump.hpp>
 #include <openrts/simulation/electrification.hpp>
 #include <openrts/simulation/electronic_map.hpp>
 
@@ -75,6 +76,11 @@ constexpr const char* help_text =
     "  placement include|exclude <name> <other>  another placement put with it, or no more\n"
     "  move <train> <node> <offset> <0|1>  a standing train put again there (its front, facing along the node with 1)\n"
     "  chocks <train> none|head|tail|both  chocks under a standing train's ends (it is put again)\n"
+    "  lift <train>                   take a train off the track, kept with its state (its player's, its cargo) to be put again\n"
+    "  lifted                         the trains lifted off the track: key, number, name, cars, whose, when and by whom\n"
+    "  lifted put <key> [<node> <offset> <0|1>]  a lifted train put again: where it stood, or there; its player gets it back\n"
+    "  lifted forget <key>            a lifted train deleted for good\n"
+    "  packets [on [<name>] | off]    the packet dump: every package in and out, for taking a game apart (<data>/packet_dumps)\n"
     "  number <train> <number>        its train number (RTS numbers its cars by it; not another train's)\n"
     "  name <train> [text]            its name (the map shows it); notes <train> [text] its notes; none clears\n"
     "  couple <train> <train>         the second joins the first where they stand end to end\n"
@@ -140,6 +146,7 @@ constexpr const char* help_text =
     "  admit on|off                   take new players or not\n"
     "  fastpos on|off                 openRTS players send their trains' motion 10 times a second, or as RTS every 1.5 s\n"
     "  serverruns on|off              the server runs the trains it gives openRTS players (experimental), or their clients\n"
+    "  physair on|off                 the trains the server runs: the pneumatics of parts (not ready, for checks), or the realistic air\n"
     "  udppos on|off                  experimental: that motion by UDP where it gets through, else TCP\n"
     "  chat <text>                    a line in the openRTS players' and dispatchers' chat, from the server\n"
     "  voice on|off                   the voice between openRTS players and dispatchers (on by default)\n"
@@ -175,6 +182,11 @@ constexpr const char* help_text_ru =
     "  placement include|exclude <name> <other>  включить в расстановку другую или убрать её оттуда\n"
     "  move <train> <node> <offset> <0|1>  переставить стоящий поезд туда (его голову; с 1 — по направлению узла)\n"
     "  chocks <train> none|head|tail|both  тормозные башмаки под концами стоящего поезда (он ставится заново)\n"
+    "  lift <train>                   снять поезд с путей, сохранив состояние (игрока, груз), чтобы поставить снова\n"
+    "  lifted                         снятые с путей поезда: ключ, номер, название, вагоны, чей, когда и кем снят\n"
+    "  lifted put <key> [<node> <offset> <0|1>]  поставить снятый поезд: где стоял или туда; игрок получает его обратно\n"
+    "  lifted forget <key>            удалить снятый поезд навсегда\n"
+    "  packets [on [<name>] | off]    дамп пакетов: все пакеты туда и обратно, для разбора игры (<data>/packet_dumps)\n"
     "  number <train> <number>        номер поезда (RTS нумерует по нему вагоны; не номер другого поезда)\n"
     "  name <train> [text]            название поезда (видно на карте); notes <train> [text] — заметки; без текста очищает\n"
     "  couple <train> <train>         второй поезд сцепляется с первым, если они стоят торец к торцу\n"
@@ -247,6 +259,8 @@ constexpr const char* help_text_ru =
     "  fastpos on|off                 игроки openRTS шлют движение своих поездов 10 раз в секунду или, как в RTS, раз в 1,5 с\n"
     "  serverruns on|off              поезда, которые сервер выдаёт игрокам openRTS, ведёт сервер (экспериментально)\n"
     "                                 или их клиенты\n"
+    "  physair on|off                 поезда, которые ведёт сервер: пневматика из деталей (не готова, для проверки)\n"
+    "                                 или реалистичный воздух\n"
     "  udppos on|off                  экспериментально: это движение по UDP, где он проходит, иначе по TCP\n"
     "  chat <текст>                   строка в чате игроков openRTS и диспетчеров от имени сервера\n"
     "  voice on|off                   голосовая связь игроков openRTS и диспетчеров (по умолчанию включена)\n"
@@ -562,6 +576,9 @@ std::string place_cars(GameServer& server, ServerRoute& route, const net::Consol
         train->offset = place.offset;
         train->forward = place.forward;
     }
+    // The cars' lasting numbers a placement kept (add_train gives new ones
+    // where another car has them).
+    for (std::size_t i = 0; i < train->records.size() && i < place.cars.size(); ++i) train->records[i].lasting = place.cars[i].lasting;
     train->name = place.name;
     train->kind = place.kind <= 3 ? place.kind : 0;
     train->state = place.state <= 2 ? place.state : 0;
@@ -587,7 +604,12 @@ net::PlacementTrain placement_of(const StandingTrain& t) {
     net::PlacementTrain p{.number = t.number, .name = t.name, .notes = t.notes, .kind = t.kind, .subtype = t.subtype, .state = t.state,
                           .top_speed = t.top_speed, .node = t.node, .offset = t.offset, .forward = t.forward};
     // The records' flags as they go (flipped, cold, the chocks 0x100 / 0x200).
-    for (const auto& car : t.cars) p.cars.push_back({.flags = car.flags & 0x303u, .handbrake = car.handbrake, .file = car.file});
+    for (std::size_t i = 0; i < t.cars.size(); ++i) {
+        const auto& car = t.cars[i];
+        p.cars.push_back({.flags = car.flags & 0x303u, .handbrake = car.handbrake, .file = car.file, .id = car.lasting});
+        // Its loads (2026-12-12): a train put again, saved or lifted keeps them.
+        if (i < t.cargo.size()) p.cars.back().cargo = t.cargo[i];
+    }
     p.owner = net::to_utf8(t.owner);
     p.own_state = t.own_state;
     return p;
@@ -598,6 +620,9 @@ std::string place_back(GameServer& server, ServerRoute& route, const net::Placem
     std::uint32_t id = 0;
     auto answer = place_cars(server, route, net::place_of(t), &id);
     if (id != 0) {
+        std::vector<net::Bytes> cargo;
+        for (const auto& car : t.cars) cargo.push_back(car.cargo);
+        if (std::any_of(cargo.begin(), cargo.end(), [](const net::Bytes& b) { return !b.empty(); })) server.set_train_cargo(id, cargo);
         if (!t.own_state.empty()) server.set_train_state(id, t.own_state);
         if (!t.owner.empty()) server.give_when_back(id, net::from_utf8(t.owner));
     }
@@ -654,6 +679,175 @@ std::string replace_train(GameServer& server, ServerRoute& route, const std::uin
     }
     if (placed) *placed = id;
     return trf("train %u put again: now train %u", static_cast<unsigned>(train), static_cast<unsigned>(id));
+}
+
+namespace {
+
+std::filesystem::path lifted_file(ServerRoute& route) { return route.placements_folder() / u8"lifted" / u8"lifted.placement"; }
+
+std::string write_lifted(ServerRoute& route, const std::vector<net::PlacementTrain>& trains) {
+    const auto path = lifted_file(route);
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    auto temporary = path;
+    temporary += u8".new";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out << net::write_placement(trains);
+        if (!out) return trf("could not write %s", core::path_text(path).c_str());
+    }
+    std::filesystem::rename(temporary, path, error);
+    if (error) return trf("could not write %s: %s", core::path_text(path).c_str(), error.message().c_str());
+    return {};
+}
+
+std::string lifted_label(const net::PlacementTrain& t) {
+    auto name = net::to_utf8(t.name);
+    std::string label = t.number ? "№" + std::to_string(t.number) : std::string(tr("no number"));
+    if (!name.empty()) label += " " + name;
+    return label;
+}
+
+// The dispatchers' consoles told the list anew (their Track control and
+// window show it).
+void tell_lifted(GameServer& server, ServerRoute& route) { server.tell_consoles(lifted_for_console(route)); }
+
+std::string lift_now(GameServer& server, ServerRoute& route, const std::uint32_t train, const std::string& by) {
+    const auto standing = server.standing_trains();
+    const auto it = std::find_if(standing.begin(), standing.end(), [&](const StandingTrain& t) { return t.id == train; });
+    if (it == standing.end()) return std::string(tr("error: ")) + trf("no train %u on the track", static_cast<unsigned>(train));
+    auto kept = placement_of(*it);
+    auto all = lifted_trains(route);
+    std::uint32_t key = 1;
+    for (const auto& t : all) key = (std::max)(key, t.lifted_key + 1);
+    kept.lifted_key = key;
+    kept.lifted_at = static_cast<std::int64_t>(std::time(nullptr));
+    kept.lifted_by = by.empty() ? std::string(tr("the server")) : by;
+    all.push_back(kept);
+    if (const auto problem = write_lifted(route, all); !problem.empty()) return std::string(tr("error: ")) + problem;
+    std::string error;
+    if (!server.remove_train(train, error)) {
+        all.pop_back();
+        (void)write_lifted(route, all);
+        return std::string(tr("error: ")) + error;
+    }
+    const auto loaded = static_cast<std::size_t>(std::count_if(kept.cars.begin(), kept.cars.end(), [](const net::PlacementCar& c) { return !c.cargo.empty(); }));
+    std::string what = trf("%zu cars", kept.cars.size());
+    if (!kept.owner.empty()) what += trf(", %s's", kept.owner.c_str());
+    if (!kept.own_state.empty()) what += tr(", its state kept");
+    if (loaded > 0) what += trf(", loads of %zu cars kept", loaded);
+    const auto told = trf("train %u (%s, %s) lifted off the track: kept as %u", static_cast<unsigned>(train), lifted_label(kept).c_str(), what.c_str(),
+                          static_cast<unsigned>(key));
+    server.log_line(told);
+    tell_lifted(server, route);
+    return told;
+}
+
+} // namespace
+
+std::vector<net::PlacementTrain> lifted_trains(ServerRoute& route) {
+    std::ifstream in(lifted_file(route), std::ios::binary);
+    if (!in) return {};
+    std::ostringstream text;
+    text << in.rdbuf();
+    std::string error;
+    auto trains = net::read_placement(text.str(), error);
+    if (!error.empty()) return {};
+    return trains;
+}
+
+std::string lift_train(GameServer& server, ServerRoute& route, const std::uint32_t train) {
+    if (server.state_asked(train)) return trf("train %u is being lifted: its state is on the way", static_cast<unsigned>(train));
+    const auto standing = server.standing_trains();
+    const auto it = std::find_if(standing.begin(), standing.end(), [&](const StandingTrain& t) { return t.id == train; });
+    if (it == standing.end()) return std::string(tr("error: ")) + trf("no train %u on the track", static_cast<unsigned>(train));
+    const auto by = server.command_by();
+    // A player's openRTS sends its state every 30 s: asked for it now, the
+    // train is lifted as it comes (finish_lifts).
+    if (server.ask_train_state(train, by)) {
+        return trf("train %u: %s's openRTS asked for its state; lifted once it comes (in a few seconds)", static_cast<unsigned>(train),
+                   net::to_utf8(it->owner).c_str());
+    }
+    return lift_now(server, route, train, by);
+}
+
+std::vector<std::string> finish_lifts(GameServer& server, ServerRoute& route) {
+    std::vector<std::string> told;
+    for (const auto& [train, by] : server.take_state_answers(5.0)) {
+        auto line = lift_now(server, route, train, by);
+        if (is_error_answer(line)) {
+            server.log_line(line);
+            server.tell_consoles(line);
+        } else {
+            server.tell_consoles(line);
+        }
+        told.push_back(std::move(line));
+    }
+    return told;
+}
+
+std::string lifted_list(ServerRoute& route) {
+    const auto all = lifted_trains(route);
+    if (all.empty()) return tr("no trains lifted off the track");
+    std::string out = trf("trains lifted off the track: %zu", all.size());
+    for (const auto& t : all) {
+        char when[32] = "?";
+        const std::time_t at = static_cast<std::time_t>(t.lifted_at);
+        std::tm local{};
+#ifdef _WIN32
+        const bool known = localtime_s(&local, &at) == 0;
+#else
+        const bool known = localtime_r(&at, &local) != nullptr;
+#endif
+        if (known) std::strftime(when, sizeof when, "%Y-%m-%d %H:%M", &local);
+        const auto loaded = static_cast<std::size_t>(std::count_if(t.cars.begin(), t.cars.end(), [](const net::PlacementCar& c) { return !c.cargo.empty(); }));
+        std::string what = trf("%zu cars", t.cars.size());
+        if (!t.owner.empty()) what += trf(", %s's", t.owner.c_str());
+        if (!t.own_state.empty()) what += tr(", its state kept");
+        if (loaded > 0) what += trf(", loads of %zu cars kept", loaded);
+        out += "\n" + trf("  %u: %s, %s; lifted %s by %s; stood at node %u, %.1f m", static_cast<unsigned>(t.lifted_key), lifted_label(t).c_str(),
+                          what.c_str(), when, t.lifted_by.c_str(), static_cast<unsigned>(t.node), t.offset);
+    }
+    return out;
+}
+
+std::string lifted_for_console(ServerRoute& route) { return "lifted:\n" + net::write_placement(lifted_trains(route)); }
+
+std::string put_lifted(GameServer& server, ServerRoute& route, const std::uint32_t key, const std::optional<simulation::TrackLocation>& at,
+                       std::uint32_t* placed) {
+    auto all = lifted_trains(route);
+    const auto it = std::find_if(all.begin(), all.end(), [&](const net::PlacementTrain& t) { return t.lifted_key == key; });
+    if (it == all.end()) return std::string(tr("error: ")) + trf("no lifted train %u", static_cast<unsigned>(key));
+    auto t = *it;
+    if (at) {
+        t.node = at->node;
+        t.offset = at->offset;
+        t.forward = at->forward;
+    }
+    std::uint32_t id = 0;
+    const auto answer = place_back(server, route, t, &id);
+    if (is_error_answer(answer) || id == 0) return answer + tr(" (it stays lifted)");
+    all.erase(it);
+    if (const auto problem = write_lifted(route, all); !problem.empty()) server.log_line(problem);
+    if (placed) *placed = id;
+    auto told = trf("lifted train %u (%s) put again: now train %u", static_cast<unsigned>(key), lifted_label(t).c_str(), static_cast<unsigned>(id));
+    if (!t.owner.empty()) told += trf(", %s's again", t.owner.c_str());
+    server.log_line(told);
+    tell_lifted(server, route);
+    return told;
+}
+
+std::string forget_lifted(GameServer& server, ServerRoute& route, const std::uint32_t key) {
+    auto all = lifted_trains(route);
+    const auto it = std::find_if(all.begin(), all.end(), [&](const net::PlacementTrain& t) { return t.lifted_key == key; });
+    if (it == all.end()) return std::string(tr("error: ")) + trf("no lifted train %u", static_cast<unsigned>(key));
+    const auto label = lifted_label(*it);
+    all.erase(it);
+    if (const auto problem = write_lifted(route, all); !problem.empty()) return std::string(tr("error: ")) + problem;
+    const auto told = trf("lifted train %u (%s) deleted for good", static_cast<unsigned>(key), label.c_str());
+    server.log_line(told);
+    tell_lifted(server, route);
+    return told;
 }
 
 std::optional<net::Placement> placement_file_read(ServerRoute& route, const std::string& name, std::string& error) {
@@ -1258,6 +1452,67 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
         const double offset = std::strtod(offset_text.c_str(), &end);
         if (!train || !node || offset_text.empty() || end == offset_text.c_str() || words.size() < 5) return "usage: move <train> <node> <offset> <0|1>";
         return replace_train(server, route, *train, simulation::TrackLocation{*node, offset, arg(4) != "0"}, std::nullopt);
+    }
+    // The packet dump (packet_dump.hpp, 2026-12-12): a name only, in the
+    // dumps' folder (a dispatcher's console writes nowhere else).
+    if (command == "packets") {
+        auto* dump = server.packet_dump();
+        if (!dump) return std::string(tr("error: ")) + tr("this server writes no packet dump");
+        const auto what = lower(arg(1));
+        const auto megabytes = [&] { return static_cast<double>(dump->bytes()) / (1024.0 * 1024.0); };
+        if (what == "on") {
+            std::filesystem::path file;
+            if (!arg(2).empty()) {
+                const auto name = core::utf8_path(arg(2)).filename();
+                if (name.empty() || name == u8"." || name == u8"..") return "usage: packets on [<name>]";
+                file = dump->folder() / name;
+                if (!file.has_extension()) file += u8".mpdump";
+            }
+            std::string dump_error;
+            if (!dump->start(file, dump_error)) return std::string(tr("error: ")) + dump_error;
+            const auto told = trf("packet dump: writing %s", core::path_text(dump->file()).c_str());
+            server.log_line(told);
+            return told;
+        }
+        if (what == "off") {
+            if (!dump->active()) return tr("no packet dump is being written");
+            const double mb = megabytes();
+            const auto frames = dump->frames();
+            dump->stop(tr("stopped by a command"));
+            const auto told = trf("packet dump stopped: %s, %.1f MB, %llu packages", core::path_text(dump->file()).c_str(), mb,
+                                  static_cast<unsigned long long>(frames));
+            server.log_line(told);
+            return told;
+        }
+        if (what.empty()) {
+            if (!dump->active()) return tr("no packet dump is being written (packets on)");
+            return trf("packet dump: writing %s, %.1f MB, %llu packages", core::path_text(dump->file()).c_str(), megabytes(),
+                       static_cast<unsigned long long>(dump->frames()));
+        }
+        return "usage: packets [on [<name>] | off]";
+    }
+    // A train lifted off the track and put again later (2026-12-12).
+    if (command == "lift") {
+        const auto train = number_of(arg(1));
+        if (!train) return "usage: lift <train>";
+        return lift_train(server, route, *train);
+    }
+    if (command == "lifted") {
+        const auto what = lower(arg(1));
+        if (what.empty()) return lifted_list(route);
+        if (what == "get") return lifted_for_console(route);
+        const auto key = number_of(arg(2));
+        if (what == "forget" && key) return forget_lifted(server, route, *key);
+        if (what == "put" && key) {
+            if (words.size() < 4) return put_lifted(server, route, *key, std::nullopt);
+            const auto node = number_of(arg(3));
+            char* end = nullptr;
+            const auto offset_text = std::string(arg(4));
+            const double offset = std::strtod(offset_text.c_str(), &end);
+            if (!node || offset_text.empty() || end == offset_text.c_str() || words.size() < 6) return "usage: lifted put <key> [<node> <offset> <0|1>]";
+            return put_lifted(server, route, *key, simulation::TrackLocation{*node, offset, arg(5) != "0"});
+        }
+        return "usage: lifted | lifted get | lifted put <key> [<node> <offset> <0|1>] | lifted forget <key>";
     }
     if (command == "chocks") {
         const auto train = number_of(arg(1));
@@ -1866,6 +2121,12 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
         if (w != "on" && w != "off") return std::string("usage: serverruns on|off (now ") + (server.server_runs_trains() ? "on" : "off") + ")";
         server.set_server_runs_trains(w == "on");
         return w == "on" ? tr("the server runs the trains it gives out: on") : tr("the server runs the trains it gives out: off");
+    }
+    if (command == "physair") {
+        const auto w = lower(arg(1));
+        if (w != "on" && w != "off") return std::string("usage: physair on|off (now ") + (server.physical_air() ? "on" : "off") + ")";
+        server.set_physical_air(w == "on");
+        return w == "on" ? tr("the pneumatics of parts in the server's trains: on") : tr("the pneumatics of parts in the server's trains: off");
     }
     if (command == "fastpos") {
         const auto w = lower(arg(1));

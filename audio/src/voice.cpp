@@ -318,6 +318,32 @@ std::vector<float> RadioVoice::squelch_tail(const float signal) {
     return out;
 }
 
+void VoiceLeveler::process(float* samples, const std::size_t count) {
+    if (count == 0) return;
+    // The speech's RMS wanted (into the radio's drive and limiter: its
+    // peaks then near the limiter's ceiling), the gain's bounds, the level
+    // below which it is a pause or hiss.
+    constexpr float target = 0.12f;
+    constexpr float most = 6.0f, least = 0.5f;
+    constexpr float pause = 0.004f;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < count; ++i) sum += static_cast<double>(samples[i]) * samples[i];
+    const float rms = static_cast<float>(std::sqrt(sum / static_cast<double>(count)));
+    if (rms > pause) {
+        // Up fast (a loud word held at once), down slowly (the quiet end of
+        // a sentence not raised into the noise).
+        level_ = level_ <= 0.0f ? rms : level_ + (rms - level_) * (rms > level_ ? 0.5f : 0.08f);
+    }
+    const float wanted = level_ > 0.0f ? std::clamp(target / level_, least, most) : 1.0f;
+    const float next = gain_ + (wanted - gain_) * 0.35f;
+    // The step spread over the frame: no click.
+    for (std::size_t i = 0; i < count; ++i) {
+        const float g = gain_ + (next - gain_) * static_cast<float>(i + 1) / static_cast<float>(count);
+        samples[i] *= g;
+    }
+    gain_ = next;
+}
+
 void plain_voice(float* samples, const std::size_t count) {
     for (std::size_t i = 0; i < count; ++i) samples[i] = limit(samples[i] * voice_drive);
 }

@@ -294,7 +294,12 @@ selection later).
   `.radx`, `.rady`, `.radz`, `.attenuation` (`0x4070FB`) override them;
   no installed file has them.
 - openRTS: `RouteScene::collect_lights`, Num2 (RTS keys) or Shift+`
-  (openRTS keys).
+  (openRTS keys). On the experimental path it is as strong by day as at
+  night (since 2026-12-12; flag 128 on its kind, the shaders'
+  `effects_lamp_by_day`): with the other lamps (a quarter by day,
+  `experimental-effects.md`) it was not seen in a 2ТЭ10Л's engine room at
+  noon (testers). `OPENRTS_TEST_FLASHLIGHT=<s>` turns it on at that
+  second of an automated run.
 
 ## Lamp fades — CONFIRMED (2026-11-02, `0x4B0284`, `0x51C364`, `0x4AEBEC`)
 
@@ -397,6 +402,21 @@ terrain).
   changes (`is_night`); openRTS reloads, on a worker thread, the models
   whose folders change (`ModelLibrary::set_texture_variant`), and models
   streamed under another variant on arrival.
+- **Track and road sections** (2026-12-12). The world loader `0x41B6D0`
+  loads a `TrackObj`'s shape (text: kind 8; binary: block token `0x40005`)
+  and the dynamic track's piece as a resource of kind 1 (`0x439DE8`'s last
+  argument, the record's `+12`); for that kind the .sd reader `0x4BB7BC`
+  sets the value to 1 after reading the file, whatever it says. So their
+  images come from `SNOW\` in winter: the GLOBAL road sections' .sd say
+  `( 0 )`, and Uspensk_RTS keeps their snowy images in `TEXTURES\SNOW`
+  (testers: a summer road in openRTS, a snowy one in RTS). The cache keys a
+  shape by name and kind, so a shape placed both as a `Static` and a
+  `TrackObj` is two records there. **CONFIRMED** (decompiled). openRTS:
+  `RouteStreamer` marks the shapes it places as `TrackObj`
+  (`renderer::mark_track_shape`, the dynamic track's piece too) and the
+  loader gives them the value 1; it keeps one model per shape, so a shape
+  also placed as a `Static` takes the track look there too (a model loaded
+  before a `TrackObj` placed it is loaded again).
 - openRTS's «Ночные текстуры моделей (как в RTS)» (`night_textures`, on;
   `renderer::night_textures()`, since 2026-11-15): off, the day's textures
   stay at night (the variant's night is left false) and the shapes are lit
@@ -413,10 +433,14 @@ terrain).
   HalfBright is full brightness in RTS. The shadow pass (`0x4B1664`, flag
   0x10) leaves the same primitives out.
   - **CONFIRMED** `prim_state` flags: the first field of a `prim_state` in
-    the .s, read as hex (`0x43A944`, `wcstoul(.., 16)`); nothing else sets
-    it. Bit 0x100 draws the primitive unlit. No shape of this installation
-    sets it (Kuban_RTS, GLOBAL\SHAPES: 9706 shapes, the ED9M and its cabs:
-    every `prim_state` has flags 0; `train-check --prim-flags <folder>`).
+    the .s, read as hex (`0x43A944`, `wcstoul(.., 16)`). Bit 0x100 draws
+    the primitive unlit. No shape of this installation sets it in its file
+    (Kuban_RTS, GLOBAL\SHAPES: 9706 shapes, the ED9M and its cabs: every
+    `prim_state` has flags 0; `train-check --prim-flags <folder>`), but a
+    cab's TextureChange with Change 1 or 2 sets it on the instance's copy
+    of the prim_states with its texture while it is on (`0x4AC17C`, called
+    by `0x51514C`; train-dll.md, texture changes; corrected 2026-12-13, it
+    said nothing else sets it). openRTS: `TextureOverride::unlit`.
   - **CONFIRMED** node state flags (per instance, 120 bytes a node, found by
     the node's matrix): 0x01 / 0x20 not drawn, 0x80 its own colour
     (`glColor4fv`), 0x40 drawn unlit. 0x40 and 0x01 are set by the lamp

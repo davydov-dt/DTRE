@@ -271,6 +271,12 @@ struct KlubState {
     std::uint32_t count_seen{};           // + 228
     float kon_timer{};                    // + 16, s
     bool kon_vented = false;              // + 20
+    // openRTS's: the ЭПК key turned off on the move, one after another (the
+    // count clears a minute after the last one, testers 2026-12-11). The
+    // fourth vents through the КОН at once, no delay (instruction Л230: the
+    // КЛУБ-У, the БЛОК; testers 2026-12-10).
+    std::uint32_t kon_offs{};
+    float kon_off_age{}; // s since the last of them
     bool epk_bit = false;                 // var + 32 bit 1
     float drawn_permitted{};              // the permitted speed as the screen shows it (САУТ's under it), set at each redraw
     // Why the permitted speed is what it is (openRTS, the tape's field 48
@@ -379,10 +385,11 @@ inline bool& saut_service_braking() {
     return on;
 }
 
-// The signal that gave КЖ opened without codes (a shunting signal) keeps
-// giving КЖ until the train passes it; К only past it (testers 2026-12-02:
-// the real track's coding). False: К at once, as Brakes.dll and the old RTS
-// (the shadow against Brakes.dll's golden runs). Read each step.
+// The signal that gave КЖ opened to a shunting aspect (without codes, or
+// white on its train head: code Б) keeps giving КЖ until the train passes
+// it, standing or running; К only past it (testers 2026-12-02 and
+// 2026-12-12: the real track's coding). False: К at once, as Brakes.dll and
+// the old RTS (the shadow against Brakes.dll's golden runs). Read each step.
 inline bool& klub_kzh_until_passed() {
     static bool on = true;
     return on;
@@ -412,6 +419,11 @@ inline bool& ek_switch_limits() {
 
 // The ЭК mode: a track entered and the map (when there is one) has it.
 [[nodiscard]] inline bool klub_ek(const KlubState& s) noexcept { return (s.track & 0x7F) != 0 && !s.ek_off; }
+
+// The train's length the КЛУБ waits out before a higher limit, by its
+// entered car count: in conventional 14 m cars (условные полувагоны), for
+// every train (testers 2026-12-13).
+inline constexpr float klub_conventional_wagon = 14.0f;
 
 // The КЛУБ's frequency has not been the route's for over 6 s: it takes no
 // codes.

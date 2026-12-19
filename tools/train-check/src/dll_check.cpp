@@ -149,11 +149,20 @@ double field(const std::string& name, const trainplugin::LegacyConsist& consist,
     if (name == "speed") return std::abs(train.speed()) * 3.6;
     if (name == "pipe") return state.pipe;
     if (name == "mr") return state.main_reservoir;
+    // cylinder: the car's brake cylinder; ep: its ЭПТ level (< 0: none).
+    if (name == "cylinder") return state.cylinder;
+    if (name == "ep") return state.ep;
     if (!out) return std::nan("");
     // switch<id>: that switch's State.
     if (name.size() > 6 && name.rfind("switch", 0) == 0 && std::isdigit(static_cast<unsigned char>(name[6]))) {
         const auto id = static_cast<std::size_t>(std::atoi(name.c_str() + 6));
         return id < out->switches.size() ? static_cast<double>(out->switches[id].state) : std::nan("");
+    }
+    // display<id>: that display's Value as the DLLs left it (disp<id>
+    // below: its State).
+    if (name.size() > 7 && name.rfind("display", 0) == 0 && std::isdigit(static_cast<unsigned char>(name[7]))) {
+        const auto id = static_cast<std::size_t>(std::atoi(name.c_str() + 7));
+        return id < out->displays.size() ? static_cast<double>(out->displays[id].value) : std::nan("");
     }
     const auto& e = out->engine;
     if (name == "force") return e.force;
@@ -219,7 +228,7 @@ void write_screen_images(const core::Vfs& vfs, const trainplugin::LegacyCar& car
     if (!cab || !car.definition || !car.definition->engine) return;
     const auto shape = car.file.parent().resolve(car.definition->engine->cabin);
     if (!shape) return;
-    viewer::CabScreens screens(*cab, *shape);
+    viewer::CabScreens screens(*cab, *shape, &vfs);
     std::vector<viewer::ScreenBatch> batches;
     screens.build(out, 0.0f, batches);
     std::map<std::string, formats::AceDecodeResult> textures;
@@ -268,12 +277,13 @@ void write_screen_images(const core::Vfs& vfs, const trainplugin::LegacyCar& car
                         const float b2 = 1.0f - b0 - b1;
                         if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f) continue;
                         const glm::vec2 uv = t[0] * b0 + t[1] * b1 + t[2] * b2;
-                        const int tx = std::clamp(static_cast<int>(uv.x * static_cast<float>(img.width)), 0, static_cast<int>(img.width) - 1);
-                        const int ty = std::clamp(static_cast<int>(uv.y * static_cast<float>(img.height)), 0, static_cast<int>(img.height) - 1);
-                        const auto* px = &img.pixels[(static_cast<std::size_t>(ty) * img.width + static_cast<std::size_t>(tx)) * 4];
-                        const float a = batch.blend ? px[3] / 255.0f : 1.0f;
+                        // As RTS samples it: linear, repeated (a point UV at
+                        // the corner mixes the image's four corners).
+                        const auto px = viewer::screen_texel(img.pixels.data(), static_cast<std::uint32_t>(img.width),
+                                                             static_cast<std::uint32_t>(img.height), uv.x, uv.y);
+                        const float a = batch.blend ? px[3] : 1.0f;
                         auto* dst = &image[(static_cast<std::size_t>(y) * w + x) * 3];
-                        for (int c = 0; c < 3; ++c) dst[c] = dst[c] * (1.0f - a) + px[c] / 255.0f * a;
+                        for (int c = 0; c < 3; ++c) dst[c] = dst[c] * (1.0f - a) + px[static_cast<std::size_t>(c)] * a;
                     }
                 }
             }
@@ -376,6 +386,10 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
             // none: Brakes.dll not loaded where every part of it is openRTS's
             // (docs/brakes-dll-replacement.md "The rest", 7).
             trainplugin::LegacyConsist::set_without_brakes_dll(args[++i] == "none");
+        } else if (args[i] == "--own-savpe") {
+            // openRTS's САВПЭ chosen: Usavp.dll not loaded, unless it runs
+            // the train's ИТП too (LegacyConsist::savpe_runs_itp).
+            trainplugin::LegacyConsist::set_own_savpe(true);
         } else if (args[i] == "--dll64") {
             // The DLLs' 64-bit builds (name_64.dll) on openrts-dllhost64.
             trainplugin::LegacyConsist::set_prefer_64bit_dlls(true);
@@ -626,6 +640,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
     bool klub_alsn_on = false; // Engine::ALSNOn: the ЭПК key last turned, of any cab
     bool klub_799_settling = false; // command 799's speed entered, the screen not redrawn since
     bool klub_track_settling = false; // a track's sign entered, the screen not redrawn since
+    bool klub_length_settling = false; // Brakes.dll's rising limit still waits out 25 m cars, ours not
     float klub_last_ur = 0.0f, klub_last_gauge = 0.0f; // the last step's (updateKLUB draws before the brakes run)
     std::vector<simulation::KlubPress> klub_keys;
     std::vector<simulation::SautKey> saut_keys; // САУТ's, the working cab's
@@ -867,8 +882,15 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
         if (track_pending) klub_track_settling = true;
         else if (klub_track_settling && klub_state.redraw == 0.0f) klub_track_settling = false;
         const bool own_entry = klub_state.white_799_entry || klub_799_settling || track_pending || klub_track_settling;
+        // A rising limit: openRTS's КЛУБ waits out the train's length in
+        // 14 m cars with ЭПТ too (testers 2026-12-13), Brakes.dll's in 25 m
+        // ones then. While its wait (var + 88 0x40000) runs on after ours,
+        // until the screen redraws, only the entry is set against it.
+        if (klub.settings.ept && (bits(88) & 0x40000u) && !(klub_state.limit_marks & 0x40000u)) klub_length_settling = true;
+        else if (klub_length_settling && klub_state.redraw == 0.0f) klub_length_settling = false;
         const auto differ = [&](const char* name, const double golden, const double ours, const double within) {
             if (own_entry && (track_pending || std::strcmp(name, "entry") != 0)) return;
+            if (klub_length_settling && std::strcmp(name, "entry") != 0 && std::strcmp(name, "wagons") != 0) return;
             if (std::abs(golden - ours) <= within) return;
             auto& d = shadow_diffs[name];
             if (d.steps++ == 0) {
@@ -1100,7 +1122,12 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
             }
         }
         const auto golden_sounds = golden_of(klub_code);
-        const auto klub_sounds = ours_of(klub_code);
+        auto klub_sounds = ours_of(klub_code);
+        // openRTS's ЭПК whistles as its unpowered КЛУБ takes the timer to
+        // 5 s, Brakes.dll's is silent (testers 2026-12-10: the whistle with
+        // the КЛУБ-У / БЛОК off): not a difference.
+        if (!in.powered && std::find(golden_sounds.begin(), golden_sounds.end(), std::uint16_t{56}) == golden_sounds.end())
+            std::erase(klub_sounds, std::uint16_t{56});
         if (golden_sounds != klub_sounds) {
             const auto join = [](const std::vector<std::uint16_t>& list) {
                 double v = 0;
@@ -1311,6 +1338,16 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
                                     car_index, lamp, out->internal_lights[lamp], s.position[0], s.position[1], s.position[2], s.points_to[0],
                                     s.points_to[1], s.points_to[2], s.radius[0], s.radius[1], s.spot_exponent, s.colour);
                     }
+                    continue;
+                } else if (out && c.args[2] == "x" && c.args.size() >= 5) {
+                    // (lamp <car> <index> x <min> <max>: its Position's x, in
+                    // the .sd's axes, as the DLL left it)
+                    const float low = static_cast<float>(std::atof(c.args[3].c_str()));
+                    const float high = static_cast<float>(std::atof(c.args[4].c_str()));
+                    const float x = lamp < out->internal_light_specs.size() ? out->internal_light_specs[lamp].position[0] : 0.0f;
+                    const bool ok = lamp < out->internal_light_specs.size() && x >= low && x <= high;
+                    std::printf("%6.1f lamp %zu/%zu: x %.3f (%.3f .. %.3f) %s\n", time, car_index, lamp, x, low, high, ok ? "ok" : "FAILED");
+                    if (!ok) ++failures;
                     continue;
                 } else if (out && colour && lamp < out->internal_light_specs.size()) {
                     char hex[16];

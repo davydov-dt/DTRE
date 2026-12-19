@@ -1,6 +1,8 @@
 #ifdef OPENRTS_HAS_WGPU
 #include "signal_view.hpp"
+#include <openrts/core/guarded_job.hpp>
 
+#include <openrts/core/load_budget.hpp>
 #include <openrts/assets/route_content.hpp>
 #include <openrts/assets/texture.hpp>
 #include <openrts/assets/model_loader.hpp>
@@ -51,6 +53,7 @@ SignalView::SignalView(std::shared_ptr<const core::Vfs> vfs, core::VirtualPath r
                        simulation::TrackNetwork& network)
     : vfs_(std::move(vfs)), route_(std::move(route)), origin_(origin), network_(&network) {
     loading_ = std::async(std::launch::async, [vfs = vfs_, route = route_] {
+        const core::LoadSlot load_slot; // the loading threads' budget
         auto loaded = std::make_unique<Loaded>();
         loaded->database = formats::load_route_database(*vfs, route);
         loaded->config = std::make_shared<formats::SignalConfig>(formats::load_signal_config(*vfs, route));
@@ -102,6 +105,7 @@ void SignalView::detach() {
     glows_.reset();
     markers_.reset();
     light_textures_.clear();
+    lens_textures_.clear(); // their sprites' numbers, made again
     textures_uploaded_ = false;
 }
 
@@ -151,6 +155,12 @@ std::string SignalView::object_name(const std::uint32_t object) const {
     return it == object_names_.end() ? std::string{} : it->second;
 }
 
+std::string SignalView::head_name(const std::uint32_t head) const {
+    if (!system_ || head >= system_->heads().size()) return {};
+    const auto it = item_names_.find(system_->heads()[head].track_item);
+    return it == item_names_.end() ? std::string{} : it->second;
+}
+
 void SignalView::set_authority(std::function<std::optional<double>(const simulation::Train&)> authority) {
     authority_ = std::move(authority);
     if (system_) system_->set_authority(authority_);
@@ -182,7 +192,12 @@ void SignalView::update(const float elapsed, const simulation::Train* train,
     eye_ = eye;
     train_ = train && train->placed() ? train : nullptr;
     if (!system_ && loading_.valid() && loading_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        loaded_ = loading_.get();
+        // A throw while it read (core/guarded_job.hpp): the signals' error.
+        loaded_ = core::guarded_job([&] { return loading_.get(); }, [](const std::string& what) {
+            auto failed = std::make_unique<Loaded>();
+            failed->error = "exception: " + what;
+            return failed;
+        });
         if (!loaded_->error.empty()) {
             status_ = trf("signals: %s", loaded_->error.c_str());
             std::cout << status_ << '\n';
@@ -191,29 +206,31 @@ void SignalView::update(const float elapsed, const simulation::Train* train,
         system_ = std::make_unique<simulation::SignalSystem>(*network_, loaded_->config, loaded_->scripts, loaded_->signals);
         if (authority_) system_->set_authority(authority_);
         if (player_) system_->set_player(player_);
-        // Names: each named unit of the route database belongs to a TDB
-        // signal item (formats::match_signal_units: RTS's 0.2 m match, then
-        // the nearest free item within 30 m for signals moved since the
-        // database was written); the name stands over that item's place, and
-        // the object of the item's head gets it. A unit with no item keeps
-        // its own position, as RTS draws it.
+        // Names: each named unit of the route database belongs to a signal
+        // object of rts_server.exe (simulation::rts_signal_name_items: the
+        // TDB signal items of one place and way; one moved 20 m stands at
+        // that place in the file), the name to every item of it, so to their
+        // heads; it stands over its first item's place. A unit with no
+        // object keeps its own position, as RTS draws it.
         const auto& items = network_->database().items;
         const auto& units = loaded_->database.signal_units;
-        const auto matched = formats::match_signal_units(network_->database(), loaded_->database);
-        std::vector<char> placed(units.size(), 0);
-        std::map<std::uint32_t, std::string> item_names;
-        for (const auto& [item, u] : matched) {
-            const auto& at = items[item];
-            names_.push_back({formats::RoutePosition{.tile_x = at.tile_x, .tile_z = at.tile_z, .x = at.x, .y = at.y, .z = at.z},
-                              units[u].name});
-            placed[u] = 1;
-            item_names[item] = units[u].name;
-        }
+        const auto named = simulation::rts_signal_name_items(*network_, loaded_->database, network_);
         for (std::size_t u = 0; u < units.size(); ++u) {
-            if (!units[u].name.empty() && !placed[u]) names_.push_back({units[u].position, units[u].name});
+            if (units[u].name.empty()) continue;
+            const auto first = u < named.size() && !named[u].empty() ? named[u].front() : 0xFFFFFFFFu;
+            if (first < items.size() && items[first].has_position) {
+                const auto& at = items[first];
+                names_.push_back({formats::RoutePosition{.tile_x = at.tile_x, .tile_z = at.tile_z, .x = at.x, .y = at.y, .z = at.z},
+                                  units[u].name});
+            } else {
+                names_.push_back({units[u].position, units[u].name});
+            }
+            if (u < named.size()) {
+                for (const auto item : named[u]) item_names_[item] = units[u].name;
+            }
         }
-        for (const auto& head : system_->heads()) {
-            if (const auto it = item_names.find(head.track_item); it != item_names.end()) object_names_[head.object] = it->second;
+        for (std::uint32_t o = 0; o < system_->objects().size(); ++o) {
+            if (auto name = simulation::signal_object_name(*system_, o, item_names_); !name.empty()) object_names_[o] = std::move(name);
         }
         for (std::uint32_t i = 0; i < system_->objects().size(); ++i) {
             const auto& placement = system_->objects()[i].placement;
@@ -290,41 +307,95 @@ std::vector<renderer::NodeAdjustment> SignalView::hidden_parts(const renderer::S
 }
 
 void SignalView::collect_lights(const std::span<const renderer::StreamedInstance> instances,
-                                renderer::ModelLibrary& library,
+                                const std::span<const SceneLists::Entry> entries, renderer::ModelLibrary& library,
                                 const glm::vec3& eye, const float draw_distance, const float zoom) {
     sprites_.clear();
     if (!system_) return;
     const auto& config = system_->config();
     const auto& heads = system_->heads();
-    for (const auto& instance : instances) {
+    const bool keep_names = SceneLists::enabled();
+    if (keep_names && found_names_.size() != system_->objects().size()) found_names_.assign(system_->objects().size(), {});
+    // RTS 0x408574: far, distance * 0.012 * LightsScale * |u1 - u0|,
+    // times width / 512 for an ACE texture (PROBABLE: flag +13).
+    const auto lens_texture = [&](const formats::SignalType& type, bool& complete) {
+        LensTexture lens;
+        complete = true;
+        if (const auto* light_texture = config.find_texture(type.light_texture)) {
+            std::string key = light_texture->name;
+            for (auto& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (const auto it = light_textures_.find(key); it != light_textures_.end()) lens.texture = it->second;
+            else complete = false; // its sprite not made yet
+            lens.uv = {light_texture->uv[0], light_texture->uv[1], light_texture->uv[2], light_texture->uv[3]};
+            lens.far_scale = 0.012f * std::abs(light_texture->uv[0] - light_texture->uv[2]);
+            if (const auto width = light_texture_widths_.find(key); width != light_texture_widths_.end()) {
+                lens.far_scale *= static_cast<float>(width->second / 512);
+            }
+        }
+        return lens;
+    };
+    // RTS 0x4491E8: the light's Position plus the translation (not the
+    // rotation) of the head sub-object's matrix (below).
+    const auto head_offset = [](const assets::Model* rig, const formats::SignalShape* shape, const std::uint32_t sub_object) {
+        glm::vec3 offset{0.0f};
+        if (!rig || !shape) return offset;
+        for (const auto& sub : shape->sub_objects) {
+            if (sub.index != sub_object) continue;
+            for (const auto& matrix : rig->nodes) {
+                std::string a = matrix.name;
+                std::string b = sub.name;
+                for (auto& c : a) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                for (auto& c : b) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (a == b) {
+                    offset = {matrix.values[9], matrix.values[10], matrix.values[11]};
+                    break;
+                }
+            }
+        }
+        return offset;
+    };
+    for (const auto& entry : entries) {
+        if (entry.index >= instances.size()) break;
+        const auto& instance = instances[entry.index];
         if (instance.kind != formats::WorldObjectKind::signal) continue;
         const auto position = glm::vec3{instance.transform[3]};
         if (glm::distance(position, eye) > draw_distance) continue;
         const auto found = by_world_object.find({instance.world_tile_x, instance.world_tile_z, instance.uid});
         if (found == by_world_object.end()) continue;
         const auto& object = system_->objects()[found->second];
-        const auto* model = library.find(instance.source_path);
+        const auto* model = entry.model ? entry.model : library.find(instance.source_path);
         const auto* rig = model ? model->rig() : nullptr;
-        const auto* shape = config.find_shape(core::path_text(object.placement.shape_file.filename()));
-        for (const auto h : object.heads) {
+        // The names found once an object and its model's rig (a reload
+        // makes another rig: found again).
+        ObjectNames* names = keep_names ? &found_names_[found->second] : nullptr;
+        if (names && (!names->found || names->rig != rig)) {
+            names->shape = config.find_shape(core::path_text(object.placement.shape_file.filename()));
+            names->rig = rig;
+            names->head_offsets.clear();
+            for (const auto h : object.heads) names->head_offsets.push_back(head_offset(rig, names->shape, heads[h].sub_object));
+            names->found = true;
+        }
+        const auto* shape = names ? names->shape : config.find_shape(core::path_text(object.placement.shape_file.filename()));
+        for (std::size_t head_at = 0; head_at < object.heads.size(); ++head_at) {
+            const auto h = object.heads[head_at];
             const auto& head = heads[h];
             if (!head.type) continue;
             const auto& type = *head.type;
-            std::uint32_t texture = 0;
-            glm::vec4 uv{0.0f, 0.0f, 1.0f, 1.0f};
-            // RTS 0x408574: far, distance * 0.012 * LightsScale * |u1 - u0|,
-            // times width / 512 for an ACE texture (PROBABLE: flag +13).
-            float far_scale = 0.012f;
-            if (const auto* light_texture = config.find_texture(type.light_texture)) {
-                std::string key = light_texture->name;
-                for (auto& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                if (const auto it = light_textures_.find(key); it != light_textures_.end()) texture = it->second;
-                uv = {light_texture->uv[0], light_texture->uv[1], light_texture->uv[2], light_texture->uv[3]};
-                far_scale = 0.012f * std::abs(light_texture->uv[0] - light_texture->uv[2]);
-                if (const auto width = light_texture_widths_.find(key); width != light_texture_widths_.end()) {
-                    far_scale *= static_cast<float>(width->second / 512);
+            LensTexture lens;
+            if (keep_names) {
+                if (const auto kept = lens_textures_.find(&type); kept != lens_textures_.end()) {
+                    lens = kept->second;
+                } else {
+                    bool complete = false;
+                    lens = lens_texture(type, complete);
+                    if (complete) lens_textures_.emplace(&type, lens);
                 }
+            } else {
+                bool complete = false;
+                lens = lens_texture(type, complete);
             }
+            const std::uint32_t texture = lens.texture;
+            const glm::vec4 uv = lens.uv;
+            float far_scale = lens.far_scale;
             // A negative draw state lights nothing (RTS: a FAILED head with no
             // override, 0x499948).
             // openRTS: the far size is an angle (distance times the scale),
@@ -360,22 +431,7 @@ void SignalView::collect_lights(const std::span<const renderer::StreamedInstance
             // tz - z). Checked: TestRoute_RTS lenses face -Z (z flip); Kuban
             // T_Small_YGW_Rx-new has its red lens column at shape x +0.28
             // for Position x -0.28 (x flip).
-            glm::vec3 offset{0.0f};
-            if (rig && shape) {
-                for (const auto& sub : shape->sub_objects) {
-                    if (sub.index != head.sub_object) continue;
-                    for (const auto& matrix : rig->nodes) {
-                        std::string a = matrix.name;
-                        std::string b = sub.name;
-                        for (auto& c : a) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                        for (auto& c : b) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                        if (a == b) {
-                            offset = {matrix.values[9], matrix.values[10], matrix.values[11]};
-                            break;
-                        }
-                    }
-                }
-            }
+            const glm::vec3 offset = names ? names->head_offsets[head_at] : head_offset(rig, shape, head.sub_object);
             const glm::mat4& frame = instance.transform;
             for (const auto& lit : state->lights) {
                 if (lit.flashing && !(head.flash_timer < type.flash_on)) continue;
@@ -384,7 +440,14 @@ void SignalView::collect_lights(const std::span<const renderer::StreamedInstance
                     if (candidate.index == lit.light) light = &candidate;
                 }
                 if (!light) continue;
-                const auto* colour = config.find_colour(light->colour);
+                const formats::SignalLightColour* colour = nullptr;
+                if (keep_names) {
+                    const auto kept = light_colours_.try_emplace(light, nullptr);
+                    if (kept.second) kept.first->second = config.find_colour(light->colour);
+                    colour = kept.first->second;
+                } else {
+                    colour = config.find_colour(light->colour);
+                }
                 if (!colour || colour->argb[0] == 0 || (colour->argb[1] | colour->argb[2] | colour->argb[3]) == 0) continue;
                 // RTS 0x449818: a quad of half size Radius in the signal's
                 // own XY plane (identity light rotation), so it lies on the

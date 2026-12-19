@@ -110,12 +110,17 @@ std::string write_placement(const Placement& placement) {
         if (!t.from.empty()) out += "from " + t.from + "\n";
         if (!t.owner.empty()) out += "owner " + escaped(t.owner) + "\n";
         if (!t.own_state.empty()) out += "state " + to_base64(t.own_state) + "\n";
+        if (t.lifted_key != 0) {
+            out += "lifted " + std::to_string(t.lifted_key) + " " + std::to_string(t.lifted_at) + " " + escaped(t.lifted_by.empty() ? "-" : t.lifted_by) + "\n";
+        }
         for (const auto& car : t.cars) {
             char head[64];
             if (car.handbrake) std::snprintf(head, sizeof head, "car %u %.3f ", car.flags, *car.handbrake);
             else std::snprintf(head, sizeof head, "car %u - ", car.flags);
             out += head + to_utf8(car.file) + "\n";
             if (!car.shoes.empty()) out += "shoes " + car.shoes + "\n";
+            if (!car.cargo.empty()) out += "cargo " + to_base64(car.cargo) + "\n";
+            if (car.id != 0) out += "id " + std::to_string(car.id) + "\n";
         }
         out += "end\n";
     }
@@ -171,6 +176,17 @@ Placement parse_placement(const std::string_view text, std::string& error) {
             out.trains.back().owner = unescaped(std::string_view(line).substr(6));
         } else if (line.rfind("state ", 0) == 0) {
             out.trains.back().own_state = from_base64(std::string_view(line).substr(6));
+        } else if (line.rfind("lifted ", 0) == 0) {
+            std::istringstream words(line.substr(7));
+            std::uint32_t key = 0;
+            std::int64_t at = 0;
+            if (!(words >> key >> at)) continue;
+            std::string by;
+            std::getline(words >> std::ws, by);
+            auto& t = out.trains.back();
+            t.lifted_key = key;
+            t.lifted_at = at;
+            t.lifted_by = by == "-" ? std::string() : unescaped(by);
         } else if (line.rfind("car ", 0) == 0) {
             std::istringstream words(line.substr(4));
             PlacementCar car;
@@ -184,6 +200,10 @@ Placement parse_placement(const std::string_view text, std::string& error) {
             out.trains.back().cars.push_back(std::move(car));
         } else if (line.rfind("shoes ", 0) == 0 && !out.trains.back().cars.empty()) {
             out.trains.back().cars.back().shoes = trimmed(line.substr(6));
+        } else if (line.rfind("cargo ", 0) == 0 && !out.trains.back().cars.empty()) {
+            out.trains.back().cars.back().cargo = from_base64(std::string_view(line).substr(6));
+        } else if (line.rfind("id ", 0) == 0 && !out.trains.back().cars.empty()) {
+            out.trains.back().cars.back().id = std::strtoull(line.c_str() + 3, nullptr, 10);
         }
     }
     return out;
@@ -263,7 +283,8 @@ ConsolePlace place_of(const PlacementTrain& train) {
                               .flipped = (car.flags & 1u) != 0,
                               .cold = (car.flags & 2u) != 0,
                               .handbrake = car.handbrake ? *car.handbrake * 100.0f : -1.0f,
-                              .chocks = car.chocks()});
+                              .chocks = car.chocks(),
+                              .lasting = car.id});
     }
     return place;
 }

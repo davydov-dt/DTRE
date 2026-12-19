@@ -1,4 +1,4 @@
-add_executable(openrts_train_check src/main.cpp src/dll_check.cpp src/cab_check.cpp ../../viewer/src/cab_screens.cpp)
+add_executable(openrts_train_check src/main.cpp src/dll_check.cpp src/cab_check.cpp ../../viewer/src/cab_screens.cpp ../../viewer/src/screen_glyphs.cpp)
 target_include_directories(openrts_train_check PRIVATE ../../viewer/src)
 set_target_properties(openrts_train_check PROPERTIES OUTPUT_NAME openrts-train-check)
 openrts_configure_target(openrts_train_check)

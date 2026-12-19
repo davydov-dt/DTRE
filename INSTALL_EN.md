@@ -243,8 +243,9 @@ included, so depth effects reach them too.
 | `VCRUNTIME140.dll` / `MSVCP140.dll` not found | Install the Visual C++ Redistributable **x64** |
 | "openrts_viewer.exe is not found next to the menu" | Unpack the whole archive; do not move the exe files one by one |
 | "There is no ROUTES folder here" | Give the folder holding `ROUTES` and `TRAINS`: one level above the `RTS` folder with `rts1.exe` |
-| No window, or a black screen | Update the graphics driver (Vulkan or DirectX 12 is needed). In the start menu's Settings choose Graphics API → DirectX 12. Look for `WebGPU error` lines in `openrts.log` |
+| No window, or a black screen | Update the graphics driver (Vulkan or DirectX 12 is needed). In the start menu's Settings choose Graphics API → DirectX 12 (from 0.73.0 the menu itself always takes the automatic choice, so it opens even when the game's does not work). Look for `WebGPU error` lines in `openrts.log` |
 | A DLL locomotive does not respond, the cab window is empty | `openrts-dllhost32.exe` must sit next to `openrts_viewer.exe`. An antivirus may block it — add the folder to its exclusions. The reason is written to `openrts.log` |
+| About a frame a second, `openrts.log` says `GPU: Microsoft Basic Render Driver` | The CPU draws: the video card has no Vulkan or DirectX 12 driver. Old integrated cards do that (a Radeon HD 7000G and older, say), or a card whose driver is not installed. Install the maker's driver; if that does not help, choose Graphics API → OpenGL in the start menu's Settings (from 0.73.0 the game tries OpenGL itself before drawing in software) |
 | Low frame rate | Turn experimental renderer off (`F10`), or shadows and occlusion in the openRTS panel; lower anti-aliasing |
 | Settings went wrong | Delete `viewer_state.ini` in `%LOCALAPPDATA%\openRTS` to reset everything |
 

@@ -116,6 +116,22 @@ private:
     float noise();
 };
 
+// A voice brought to one loudness where it is heard (testers 2026-12-12: a
+// dispatcher at 300 % still lost under a diesel; a quiet microphone the
+// rest): its level followed over a few hundred ms, quiet speech raised up to
+// 6 times, loud speech lowered, the pauses (below a noise floor) leaving the
+// gain as it is. Before the radio (its limiter holds the peaks).
+class VoiceLeveler {
+public:
+    // One frame in place.
+    void process(float* samples, std::size_t count);
+    [[nodiscard]] float gain() const noexcept { return gain_; }
+
+private:
+    float level_ = 0.0f; // the speech's RMS, followed (0: none heard yet)
+    float gain_ = 1.0f;
+};
+
 // A voice not through the radio (heard directly, or the radio's sound off):
 // as loud as the radio gives it near (its gain and limiter), its full band
 // (testers 2026-12-07: as it was, it came well below the radio's).

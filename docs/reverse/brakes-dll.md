@@ -437,11 +437,20 @@ the ППТ `BR_PPTID` off and air in the main reservoir).
   EPTValue above −1 (then `var + 4` `0x80000`, dropped once the cylinder
   is under 0.1).
 - **Commands:**
-  - the handle (III, IV hold; VЭ, V hold and apply; VI in the code too, but no EP pressure in the golden run);
+  - the handle (III, IV hold; VЭ, V hold and apply; VI in the code too, but no EP pressure in the golden run),
+    only in a cab without a КПТ (`BR_KPTID`): with one the handle gives the ЭПТ no command, the КПТ alone does
+    (CONFIRMED, 2026-12-13, by the code; testers: under RTS the ЭП2Д's handle in VЭ, its 394's Va, brakes by the
+    pipe alone);
   - the КПТ, the 334, the buttons;
   - the train DLLs' bits (§5).
 
-  With `BR_MODE` 1 they go to every slave's `BRAKES` too.
+  With `BR_MODE` 1 the devices' commands (the handle, the КПТ, the 334,
+  the buttons) go to every slave's `BRAKES` too. The bits a train's DLL
+  writes into a car's own `BRAKES` stay that car's: each car builds its
+  EP pressure from its own `var + 32` (CONFIRMED, 2026-12-12, and by a run
+  under RTS's air: an ЭП2Д braking by its trailer cars at 34.9 km/h, its
+  head and trailer cars' independent brakes to 4.3 atm, its motor cars'
+  at 0 and their electric brake on).
 - **Pressure:** §9; into IndependentBrakeValue (`BR_MODE` 1) or EPTValue.
   With `BR_MODE` 1 and an independent brake applied, the ЭПТ's bits are
   dropped.

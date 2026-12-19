@@ -1,0 +1,46 @@
+<!-- The window of station_board (docs/mods-api.md, "ui"). Markup only: the
+     buttons name the handlers of client/main.luau. Texts are Russian first;
+     {{'key' | tr}} takes a text from locale/ru.json5. The table scrolls
+     down and sideways inside the window, and long names wrap, so nothing
+     runs past the window's edge. A draft of the PLANNED API. -->
+<rml>
+<head>
+	<link type="text/rcss" href="/openrts/theme.rcss"/>
+	<title>Статистика станций</title>
+	<style>
+		body { width: 640px; }
+		.list { max-height: 420px; overflow: auto; }
+		td { white-space: normal; padding: 2px 6px; }
+		.cargo { font-size: 0.9em; }
+	</style>
+</head>
+<body data-model="model">
+	<h1>{{'board.title' | tr}}</h1>
+	<p data-if="Since != ''">Считается с {{Since}}. Получено в {{Updated}}.</p>
+	<p data-if="Empty">{{'board.empty' | tr}}</p>
+	<div class="list" data-if="!Empty">
+		<table>
+			<tr>
+				<td>Станция</td>
+				<td>Прибыло</td>
+				<td>Отправлено</td>
+				<td>Средняя стоянка, мин</td>
+				<td>Погружено, т</td>
+				<td>Выгружено, т</td>
+			</tr>
+			<tr data-for="s : Stations">
+				<td>{{s.Name}}
+					<div class="cargo" data-for="c : s.Cargo">{{c.Name}}: +{{c.Loaded | format(1)}} т / −{{c.Unloaded | format(1)}} т</div>
+				</td>
+				<td>{{s.Arrivals}}</td>
+				<td>{{s.Departures}}</td>
+				<td>{{s.AverageDwell | format(1)}}</td>
+				<td>{{s.Loaded | format(1)}}</td>
+				<td>{{s.Unloaded | format(1)}}</td>
+			</tr>
+		</table>
+	</div>
+	<button data-event-click="refresh">Обновить сейчас</button>
+	<button data-event-click="close">Закрыть окно</button>
+</body>
+</rml>

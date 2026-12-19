@@ -6,21 +6,32 @@ add_library(openrts_viewer_core STATIC
     src/viewer_scene.cpp
     src/net_session.cpp
     src/chat_window.cpp
+    src/sound_mixer.cpp
+    src/retarder_sounds.cpp
+    src/coupler_sounds.cpp
     src/console_panel.cpp
     src/players_panel.cpp
     src/track_view.cpp
     src/crossing_view.cpp
     src/cargo_view.cpp
+    src/object_bounds.cpp
+    src/track_attach.cpp
     src/road_traffic.cpp
+    src/scene_lists.cpp
+    src/hang_watch.cpp
+    src/benchmark.cpp
+    src/road_crossing.cpp
     src/particle_effects.cpp
     src/thunder_view.cpp
     src/weather_cycle.cpp
+    src/savpe_maker.cpp
     src/savpe_voice.cpp
     src/train_view.cpp
     src/shell_open.cpp
     src/train_extra_sounds.cpp
     src/pantograph_arcs.cpp
     src/console_bell.cpp
+    src/radio_call.cpp
     src/speed_post_view.cpp
     src/signal_view.cpp
     src/cargo_system.cpp
@@ -31,6 +42,7 @@ add_library(openrts_viewer_core STATIC
     src/inspector_lamps.cpp
     src/mod_files.cpp
     src/tape_view.cpp
+    src/air_inspector.cpp
     src/profile_strip.cpp
     src/drive_panel.cpp
     src/hud_style.cpp
@@ -41,13 +53,20 @@ add_library(openrts_viewer_core STATIC
     src/legacy_cab.cpp
     src/cab_view.cpp
     src/cab_screens.cpp
+    src/screen_glyphs.cpp
     src/engineer.cpp
     src/walk_rules.cpp
+    src/rml_render.cpp
+    src/train_displays.cpp
+    src/display_canvas.cpp
+    src/display_script.cpp
     src/key_layout.cpp
     src/frame_limiter.cpp
     src/head_motion.cpp
     src/activity_view.cpp
     src/graphics_settings.cpp
+    src/graphics_quality.cpp
+    src/game_menu.cpp
     src/graphics_presets_ui.cpp
     src/brake_settings_ui.cpp
     src/controls_help.cpp
@@ -59,8 +78,15 @@ add_library(openrts_viewer_core STATIC
 openrts_configure_target(openrts_viewer_core)
 target_include_directories(openrts_viewer_core PUBLIC src)
 target_link_libraries(openrts_viewer_core PUBLIC openrts_assets openrts_formats openrts_renderer openrts_platform openrts_simulation openrts_audio openrts_trainplugin openrts_net_world)
+# Luau: the trains' displays' scripts (docs/train-displays.md, "The canvas").
+target_link_libraries(openrts_viewer_core PRIVATE openrts_script)
 # The helper's cab streams (net_session.cpp) are zlib-packed.
 target_link_libraries(openrts_viewer_core PRIVATE ZLIB::ZLIB)
+# RmlUi: the trains' displays (docs/train-displays.md).
+if(TARGET RmlUi::Core AND OPENRTS_ENABLE_WGPU)
+    target_link_libraries(openrts_viewer_core PRIVATE RmlUi::Core)
+    target_compile_definitions(openrts_viewer_core PUBLIC OPENRTS_HAS_RMLUI=1)
+endif()
 # A locomotive DLL's link opened when the player allows it (shell_open.cpp).
 if(WIN32)
     target_link_libraries(openrts_viewer_core PRIVATE shell32)
@@ -72,7 +98,7 @@ if(OPENRTS_ENABLE_GLFW)
 endif()
 
 if(TARGET openrts_imgui)
-    target_link_libraries(openrts_viewer_core PUBLIC openrts_imgui openrts_ui openrts_trackmap openrts_editor)
+    target_link_libraries(openrts_viewer_core PUBLIC openrts_imgui_wgpu openrts_ui openrts_trackmap openrts_editor)
     target_compile_definitions(openrts_viewer_core PUBLIC OPENRTS_HAS_IMGUI=1)
 endif()
 
@@ -107,18 +133,19 @@ function(openrts_copy_streamline target)
     endif()
 endfunction()
 
-add_executable(openrts_viewer src/main.cpp src/crash_report.cpp)
+# alloc_trace.cpp: operator new of the program (OPENRTS_ALLOC_TRACE, docs/profiling.md).
+add_executable(openrts_viewer src/main.cpp src/alloc_trace.cpp)
 openrts_configure_target(openrts_viewer)
 openrts_add_icon(openrts_viewer)
 openrts_embed_dllhost(openrts_viewer)
 target_link_libraries(openrts_viewer PRIVATE openrts_viewer_core)
 if(WIN32)
-    # dbghelp: the crash report; shell32: the command line as UTF-16.
-    target_link_libraries(openrts_viewer PRIVATE dbghelp shell32)
+    # shell32: the command line as UTF-16 (the crash report is core's).
+    target_link_libraries(openrts_viewer PRIVATE shell32 dbghelp)
 endif()
 if(MSVC)
     # A .pdb beside the exe in every configuration: the crash report names
-    # the functions of a crash from it (crash_report.cpp).
+    # the functions of a crash from it (core/src/crash_report.cpp).
     target_link_options(openrts_viewer PRIVATE /DEBUG /OPT:REF /OPT:ICF)
 endif()
 

@@ -112,7 +112,10 @@ serious anim )` (60, 60, 5 s), and `TrItemId ( 0 n )` for its track items,
 openRTS: `simulation/src/crossings.cpp` (the state), `viewer/src/crossing_view.cpp`
 (the gates, lights and bell).
 
-- **Approach section (openRTS realistic mode, 2026-12-06):**
+- **Two modes (2026-12-09):** "Level crossings" in the panel's General chooses
+  openRTS's approach section (the default) or RTS's own logic from the route's
+  `LevelCrParameters` and `LevelCrTiming` (remembered as `level_crossings`).
+- **Approach section (openRTS mode, default):**
   openRTS does not close a crossing from the per-frame `distance / speed`
   above. Each crossing has a fixed approach section: the real notice time
   (`max(40 s, 0.72 * crossing length + 45 s)`), at the route's speed limit
@@ -120,10 +123,29 @@ openRTS: `simulation/src/crossings.cpp` (the state), `viewer/src/crossing_view.c
   the crossing at once; the barriers start lowering 14 s later (so a car
   already on its way can clear), and the crossing stays closed while any part
   of the train is in the section or on the crossing. It opens only after the
-  train has left and an 8 s release delay has passed. A stopped train
-  therefore keeps it closed. The cars' stop line is 10 m before the crossing
-  edge, not 10 m from its centre item; a car already on the crossing clears
-  it, while a car between the stop line and the edge is held before the rails.
+  train has left and an 8 s release delay has passed. A train that stopped
+  after moving therefore keeps it closed; a train that has not moved since it
+  appeared holds it only while standing on it (an activity's standing
+  consist, a cut-off group, a train just placed or loaded must not close the
+  crossing ahead for the whole session). The 14 s and 8 s are openRTS's
+  defaults, not RTS's: TsSh-530-11 (9.4) requires the interval from the
+  lights to the barrier and the short-loss-of-shunt protection to be measured
+  and checked, but leaves their values to the crossing's project. The cars'
+  stop line is 10 m before the crossing edge, not 10 m from its centre item;
+  a car already on the crossing clears it, while a car between the stop line
+  and the edge is held before the rails.
+
+- **RTS mode (selectable 2026-12-09):** the logic above from `rts1.exe` with the
+  route's own values: each step the front (or the rear, when backing) marks
+  the crossing items up to 2000 m ahead with `distance / speed`; closed when
+  that time is below `LevelCrParameters`' time or the distance below its
+  distance, warned below `LevelCrTiming`'s first value. The gates swing for
+  `LevelCrTiming`'s third value. A stopped train marks only the items under it,
+  so it opens the crossing ahead, as RTS does; a train that has never moved
+  marks nothing ahead either. Two deliberate differences of openRTS's state
+  model: `closed` also reports `warned` (the route's usual warning time is
+  longer than the closing one, so RTS has both anyway), and the road item's
+  state follows the mode, so the cars stop differently (below).
 
 - **Gates by any name (openRTS, 2026-11-09):** a crossing's shape with
   neither `gate*` nor `signal*` nodes swings every animated node as its
@@ -160,10 +182,11 @@ the road database `<route>.rdb` (the track database format).
   type by CarSpread weighted against how many were sent (RTS mixes in the
   tick count).
 - **Driving (`0x49396C`, `0x493FB8`):** within 100 m ahead a car follows the
-  car in front, stops at a road level crossing's stop line once its barriers
-  are closed (the warning lights alone let it pass), and slows for curves: 7,
-  10, 12 or 20 m/s for radii up to 50, 150, 250 and 500 m. It speeds up by its
-  acceleration and brakes by its deceleration when its stopping distance
+  car in front, stops at a road level crossing when its road item's state is
+  not zero (the warning lights alone hold it), and slows for curves: 7, 10, 12
+  or 20 m/s for radii up to 50, 150, 250 and 500 m. The stop line is 10 m
+  before the road item; a car more than 2 m past it drives on. It speeds up by
+  its acceleration and brakes by its deceleration when its stopping distance
   reaches the obstacle. The wheels (every animated node) turn 10 frames a
   metre over a 20-frame cycle. It is gone past the second item.
 - Not done: the cars' own sounds (`CarSoundFile`, none on the installed routes).
@@ -173,18 +196,47 @@ the road database `<route>.rdb` (the track database format).
   towards the one ahead, a wagon's the other way; openRTS placed them like
   wagons and they drove backwards until 2026-11-06).
 
-openRTS: `viewer/src/road_traffic.cpp`. Cars stop 10 m before the
-crossing's edge (the half width comes from its rail items), not 10 m from the
-central road item; a car already on the crossing drives off even after the
-barriers close.
+openRTS: `viewer/src/road_traffic.cpp`, the crossing rule in
+`viewer/src/road_crossing.cpp` (tested by `tests/road_crossing_test.cpp`).
+A car standing at its line stays there (its braking of 0 no longer loses to
+"nothing ahead", which let it start every other frame and creep past the
+line in a few minutes).
+
+- **RTS mode:** RTS's rule above as it is: any non-zero crossing state holds
+  a car at the line 10 m before the road item. With the routes' usual
+  20 m/s, the default 1 m/s² and the 100 m look-ahead a car cannot stop in
+  time; it reaches the line still moving and stops there at once, up to 2 m
+  past it.
+- **Approach mode (2026-12-11):** the line is 10 m before the crossing's edge
+  (the half width comes from its rail items). A car decides once, when it
+  first sees the crossing lit before it: if it can stop at the line with its
+  deceleration, it stops and stays while the barriers close; if it cannot,
+  it passes, as a driver already on the way would. Both are forgotten when
+  the crossing opens. A crossing it has decided to stop for counts at any
+  distance, not only within 100 m, so it starts braking in time. Deciding
+  every frame would not do: the cars brake at the last moment, so each would
+  find itself too close and pass. A car held past the line (the lights came
+  on there) stops before the rails with its deceleration; a car already on
+  the crossing drives off even after the barriers close.
 
 ## Water
 
 - **Where:** terrain patches with flag bits `0xC0` (`0x49B088`). Each gets a
-  quad at the tile's water height, `terrain_water_height_offset` (token 251,
-  four values) spread over the 17 x 17 patch corners as `0x4A2A5C` does (bug
-  for bug: away from the first values rather than towards the others; equal
-  values everywhere on the installed routes but one tile).
+  quad at the tile's water height there.
+- **The height:** `terrain_water_height_offset` (token 251) holds the
+  water's height at the tile's corners SW, SE, NE, NW (`rts1.exe` pairs the
+  last two with the north edge, the first two with the south one). openRTS
+  spreads them bilinearly from corner to corner, a corner given as 0 taking
+  the SW one (a tile with only its first height set is level), as Open Rails
+  does (`TerrainTile::water_height`; Open Rails' `TerrainFile.cs`,
+  `Tiles.cs`, `Water.cs`, GPL-3.0); both waters, RTS's layers and openRTS's,
+  take it (since 2026-11-20, the testers' request: sloped water instead of
+  waterfalls and dams). RTS (`0x4A2A5C`) spreads them away from the first
+  values rather than towards the others, so sloped water came out wrong and
+  the route builders keep the four equal. Equal corners come out the same
+  either way: every water tile of the installed routes has them equal; the
+  three tiles with unequal ones (Novokuznetsk `-148c6e98`, `-148c6eac`,
+  Pavlovsk `-109aa8b8`) have no water patches.
 - **The layers (`world_water` in the environment, `0x55859C`):** each at its
   `world_water_layer_height` above the water, drawn in order right after the
   terrain (`0x408574`), depth test LEQUAL with writes; `BlendATex*` and
@@ -302,3 +354,14 @@ The panel's scene section turns road traffic, rain and snow, and diesel smoke
 on and off (remembered). The capture report prints a `world:` line with the
 water quads, forests, crossings (closed), pickups, car spawners and cars,
 drops and smoke puffs around.
+
+**Ctrl+Num*** (RTS's key for it; also the World tab's "Object bounds and
+loading zones (Ctrl+Num*)" box), for checking a route: within 500 m of the
+camera, each object's `.sd` boxes (`ESD_Complex`'s turned and moved
+`ESD_Complex_Box`es, else its `ESD_Bounding_Box`: what the engineer on foot
+walks on or is stopped by) in green, the model's box of an object without
+them in pale blue, and every pickup's loading zone: each point with its
+number and its place on the track, a point with no track within reach and
+points falling on one place of the track in warning colours (`cargo.md`,
+"Checking a route"). A legend at the bottom of the picture says the
+colours. openRTS: `viewer/src/object_bounds.cpp`.

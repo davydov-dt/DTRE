@@ -921,12 +921,22 @@ std::optional<DraftGear> draft_gear_from(const std::string_view name) {
     if (s == "none" || s == "file") return DraftGear::file;
     // Ш-1-ТМ in Cyrillic (UTF-8, either case) or in Latin.
     if (s == "sh1tm" || s == "ш1тм" || s == "Ш1ТМ" || s == "Ш1тм") return DraftGear::sh1tm;
+    // Р-2П / Р-5П in Cyrillic, either case, or in Latin (R, or the P that
+    // looks like the Cyrillic Р).
+    for (const char* spelled : {"r2p", "p2p", "р2п", "Р2П", "Р2п", "р2П"})
+        if (s == spelled) return DraftGear::r2p;
+    for (const char* spelled : {"r5p", "p5p", "р5п", "Р5П", "Р5п", "р5П"})
+        if (s == spelled) return DraftGear::r5p;
+    if (s == "passenger") return DraftGear::passenger;
     return std::nullopt;
 }
 
 const char* draft_gear_name(const DraftGear gear) noexcept {
     switch (gear) {
     case DraftGear::sh1tm: return "Ш-1-ТМ";
+    case DraftGear::r2p: return "Р-2П";
+    case DraftGear::r5p: return "Р-5П";
+    case DraftGear::passenger: return "passenger";
     default: return "none";
     }
 }

@@ -37,6 +37,16 @@ constexpr TextPair texts[] = {
     {"graphics: the light kept in the world is off: %u storage buffers a stage, 10 wanted",
      "графика: свет, хранимый в мире, выключен: буферов хранения на стадию %u, нужно 10"},
     {"graphics: adapter %s, %s, driver %s", "графика: адаптер %s, %s, драйвер %s"},
+    {"graphics: video cards (%s): %s", "графика: видеокарты (%s): %s"},
+    {"discrete card", "дискретная"},
+    {"integrated card", "встроенная"},
+    {"software (CPU)", "программная (CPU)"},
+    {"graphics: %s has only a software adapter (no video card's driver for it); the next API tried",
+     "графика: у %s только программный адаптер (нет драйвера видеокарты для него); пробуется следующий API"},
+    {"graphics: drawn in software, by the CPU: no API has this video card (its Vulkan, Direct3D 12 and OpenGL drivers missing or too old); expect about a frame a second",
+     "графика: рисует процессор, программно: ни один API не видит видеокарту (драйверов Vulkan, Direct3D 12 и OpenGL нет или они слишком старые); будет около кадра в секунду"},
+    {"graphics: no video card's name holds OPENRTS_GPU=%s; the fastest taken",
+     "графика: ни в одном имени видеокарты нет OPENRTS_GPU=%s; взята самая быстрая"},
     {"graphics: on the device: %s", "графика: включено на устройстве: %s"},
     {"graphics: offered, not taken: %s", "графика: есть у адаптера, не включено: %s"},
     {"graphics: not there (* none in the C API): %s", "графика: нет (* нет в C API wgpu-native): %s"},
@@ -107,6 +117,7 @@ constexpr TextPair texts[] = {
     {"Cannot locate %s (give an existing path, or --root with a route name).",
      "%s не найден (укажите существующий путь или --root с именем маршрута)."},
     {"net: route %s is the RouteID of %s", "сеть: маршрут %s — это RouteID папки %s"},
+    {"net: route %s from a mod: %s", "сеть: маршрут %s из мода: %s"},
     {"content: ROUTES/%s mounted onto %s", "контент: ROUTES/%s подключён к %s"},
     {"content: ROUTES/%s mounted onto %s failed: %s", "контент: не удалось подключить ROUTES/%s к %s: %s"},
     {"content: %s -> %s (%zu sources, %zu files)", "контент: %s -> %s (источников: %zu, файлов: %zu)"},
@@ -130,6 +141,28 @@ constexpr TextPair texts[] = {
     {"--activity needs a route", "Для --activity нужен маршрут"},
     {"No scenario %s in %s/RTS_ACT", "Нет сценария %s в %s/RTS_ACT"},
     {"activity: %s: \"%s\", %zu services, %zu events, starts %d:%d%d", "сценарий: %s: «%s», сервисов %zu, событий %zu, начало в %d:%d%d"},
+    // The hang watch (hang_watch.cpp) and the graphics' diagnostics (wgpu_context.cpp).
+    {"step: %s", "шаг: %s"},
+    {"the frame: input and the scene's update", "кадр: ввод и обновление сцены"},
+    {"the frame: waiting for the window's image", "кадр: ожидание картинки окна"},
+    {"the frame: handing the commands to the video card", "кадр: передача команд видеокарте"},
+    {"the frame: showing the image", "кадр: показ картинки"},
+    {"closing the game", "закрытие игры"},
+    {"hang watch: \"%s\" ended after %lld s", "сторож: шаг «%s» закончился через %lld с"},
+    {"hang watch: no answer for %lld s at: %s (%s, limit %d s); the main thread waits there, most likely "
+     "on the video card's driver",
+     "сторож: нет ответа %lld с на шаге: %s (%s, предел %d с); главный поток ждёт там, скорее всего, драйвер видеокарты"},
+    {"openRTS does not answer", "openRTS не отвечает"},
+    {"openRTS has waited %lld s at: %s.\n\nThe video card's driver (%s) has most likely stopped there. Try another "
+     "graphics API: the launcher, Settings, Graphics, Graphics API. Updating the video card's driver may help too.\n\n"
+     "The game keeps waiting; if nothing changes, close it in the Task Manager and send the game's log to the "
+     "developers.",
+     "openRTS ждёт уже %lld с на шаге: %s.\n\nСкорее всего, там остановился драйвер видеокарты (%s). Попробуйте другой "
+     "графический API: меню запуска → Настройки → Графика → Графический API. Может помочь и обновление драйвера "
+     "видеокарты.\n\nИгра продолжает ждать; если ничего не изменится, закройте её в диспетчере задач и пришлите "
+     "журнал игры разработчикам."},
+    {"graphics: the GPU's timers off (OPENRTS_GPU_TIMERS=on turns them on)",
+     "графика: таймеры видеокарты выключены (OPENRTS_GPU_TIMERS=on включает их)"},
 };
 
 } // namespace

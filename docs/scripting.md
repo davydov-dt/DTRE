@@ -94,7 +94,7 @@ mod's folder, a pack) sees every car as it loads (`formats::load_wagon`,
 | `distributor` | `"483"`, `"292"`, `"305-000"`, `"305-001"` |
 | `compressor_on`, `compressor_off` | the governor's cut-in and cut-out, atm |
 | `compressor_capacity` | the compressor's delivery under the realistic air, m³ of free air a minute (a КТ-6's 5.3 when none; the multiple units' 0.37) |
-| `draft_gear` | the draft gear under openRTS's couplers (docs/train.md "Couplers"): `"Ш-1-ТМ"`, or `"none"` / nil for the file's coupling; freight cars and locomotives get the Ш-1-ТМ, the multiple units none |
+| `draft_gear` | the draft gear under openRTS's couplers (docs/train.md "Couplers"): `"Ш-1-ТМ"`, `"Р-2П"`, `"Р-5П"`, `"passenger"` (the Train window's passenger cars' gear), or `"none"` / nil for the file's coupling; freight cars and locomotives get the Ш-1-ТМ, passenger cars and the multiple units `passenger` |
 
 The script defines `car(c)`; `c` holds the car as read so far: `folder`,
 `file` (with its `.eng` / `.wag`), `name` (the file's Name), `engine` (an
@@ -118,8 +118,10 @@ names give a freight or shunting series (ВЛ10, ВЛ11, ВЛ60К, ВЛ80, ВЛ8
 ВЛ85, ЭС4К, ЭС5К, ЭС6, 2ТЭ10, 2ТЭ116, М62, ТЭМ, ЧМЭ, ...; not the 2ТЭ10УТ)
 get the 483 (testers 2026-11-20), and with it the 418; `draft_gears.luau`
 gives every freight car, locomotive and tender the Ш-1-ТМ draft gear for
-openRTS's couplers (testers 2026-12-10), which `multiple_units.luau` takes
-off the multiple units' cars. A mod replaces
+openRTS's couplers (testers 2026-12-10) and every passenger car the
+passenger cars' gear of the Train window's setting (2026-12-12,
+experimental), which `multiple_units.luau` gives the multiple units' cars
+too. A mod replaces
 any of them by the same path, or adds its own script beside them.
 
 ## The stand
@@ -157,6 +159,8 @@ has.
 
 ## Mods and their API (planned, 2026-12-05)
 
+The API as a reference, with signatures, phases and example mods: `mods-api.md`.
+
 The user's wish: scripts live in one ecosystem. A mod, the server's or the
 client's, works with the world, its objects and their components, and the
 trains through one API split into modules (the world, rendering,
@@ -169,7 +173,7 @@ is Luau only.
 
 ```
 MODS_OPENRTS/barrier/
-  mod.json5        id, name, version, api: 1, dependencies, permissions
+  mod.json5        id, name, version, api: "1.0", dependencies, permissions
   shared/          runs on both sides
   server/          only where the world is run
   client/          only at the player's
@@ -355,10 +359,15 @@ mods, servers and trains show.
   supersampled SCREEN displays are drawn now
   (`renderer/src/screen_quads.cpp`). The surface: a SCREEN display's plane
   from the `.sd` (an RTS КЛУБ's screen replaced by a document in the same
-  place), or a sub-object of the shape named in its `.openrts`;
+  place), or a sub-object of the shape named in its `.openrts`. Built
+  first (2026-12-13) for trains: a display over one of a car's or a
+  cab's images, its variables set by the locomotive's DLL
+  (`train-displays.md`); since 2026-12-14 also over a part of an image or
+  on a plane of its own, and drawn by code (`surface`, below);
 - **clicks on a surface:** the cursor's ray hits it → its UV → a point of
   the document → RmlUi's mouse events, so a touch screen in a cab works as
-  a panel of buttons.
+  a panel of buttons. Built for the train displays (2026-12-14): the
+  click goes to the display's script and to the car's DLL.
 
 **The logic is Luau, the document is markup.** A document's buttons name
 the handlers of the mod's script (`data-event-click="done"`); a document
@@ -466,6 +475,41 @@ limits):
 - a player's events to the server are checked by the server, as any
   `net` event.
 
+### Drawing for mods: one canvas, render targets, shaders (plan, 2026-12-14)
+
+A plan only. What is built: a train display is drawn by code as well as
+by a document: Garry's Mod's `surface` commands (`surface.DrawRect`,
+`DrawText`, `DrawTexturedRectRotated`, `SetScissor`...) from a display's
+Luau script or its DLL, into the same image after the document
+(`train-displays.md`, "The canvas"). The steps after it:
+
+- **One canvas for every surface.** The same command list
+  (`include/openrts/formats/display_canvas.hpp`) draws into any document's
+  image: a mod's window or HUD on the screen (`ui.Open`), a cab's screen
+  (`ui.Screen`), a world screen (`UiScreen`). A mod writes one drawing for
+  all of them; a document and the drawing share one image, so a gauge's
+  needle drawn by code lies on a dial the document lays out.
+- **Render targets.** A mod asks for an image of its own
+  (`render.Target(w, h)`), draws into it with the canvas or with a camera
+  of the scene (a rear-view camera, a station's CCTV, a mirror), and puts
+  it on a surface or into a document's `<img>`. Limits per mod on count,
+  size and rate; the player's settings can switch them off.
+- **Shaders.** A mod's WGSL fragment for a material slot
+  (`pbr-materials.md`), with named parameters its script sets
+  (`material:SetFloat("Wet", 0.4)`); checked when loaded (naga), no
+  bindings but its own; a shader that fails falls back to the plain
+  material.
+- **Post effects.** A mod's full-screen pass after the tone mapping (rain
+  on the glass, a night-vision device), in an order and a time budget the
+  game sets; off by default, switched per mod in the settings.
+- **A browser view (CEF), maybe.** Web pages as one more source of an
+  image for the same surfaces and windows. Heavy (a process of its own,
+  ~100 MB and more), so only if mods really need it, and opt-in.
+- **Safety.** The GPU is not sandboxed as Luau is: a shader can stall it.
+  Shaders and post effects come only from mods the player installed, not
+  from a server at joining; each is timed per frame and switched off when
+  it runs over. A server's mods get documents and the canvas only.
+
 ### The reflection: one description of types
 
 The types scripts and the editor see are described once, in C++: the
@@ -512,12 +556,15 @@ the first change that needs a migration; `t.method`, `t.event` and
   copies, read only (in single player too): a write is
   an error with the hint "ask the server through `net`". Objects of its
   own for the view a client makes freely, and changes how objects look
-  (`obj.Visual`); neither joins the world. A train the player's openRTS
-  runs (`runby client`) is the exception: its cars' components are
-  written there, and the server passes them on.
-- A mod drives the trains by the commands people use (as MCP does):
-  switches, parting, signals through the ДСП. It drives only the trains
-  the server runs, never a player's.
+  (`obj.Visual`); neither joins the world.
+- Server mods read an immutable snapshot of the previous tick and change
+  the simulation only by commands, applied in their phases of the current
+  tick and checked for rights, staleness and conflicts (decided
+  2026-12-14, `mods-api.md` §2). A train's owners, crew (driver,
+  assistant), authority and per-equipment control rights are separate; a
+  mod controls a train only with the permission `trains` and the train's
+  control rights for it, and does the dispatcher's (ДСП, ДНЦ) work for any
+  train through the interlocking with the permission `track`.
 - Train plugins (`roadmap.md`, "Lua plugins") are car modules on the same
   base: a Luau thread per car, the `Cab` / `Engine` / `Loco` context in
   the style of `ts.h`, the train wires. The shared modules are theirs too.
@@ -596,8 +643,11 @@ Weighed and not chosen:
   `.luaurc`.
 - The "Scripts" window: the mods, the time and memory of each, the errors
   (file, line, stack), live values through `Debug`.
-- A hot reload: a saved file reloads its module; the state is kept by
-  `Save` / `Load` or lives in the components' fields.
+- A hot reload: a saved file reloads its whole mod at a boundary between
+  ticks; the state is kept by `Save` / `Load` or lives in the components'
+  fields; handlers, timers and resources are cleared; if the new version
+  fails to load, the old one keeps running (decided 2026-12-14,
+  `mods-api.md` §9.3).
 
 ```lua
 -- server/main.luau

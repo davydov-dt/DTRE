@@ -65,6 +65,11 @@ struct TrafficOrders {
     bool hold = false;   // stand (waiting, no path)
     float limit = -1.0f; // m/s it may run at here (already times the efficiency); -1: its own maximum only
     std::vector<TrafficTarget> targets;
+    // Its wait at a waiting point is over: the dispatcher is to pass the
+    // mark (Dispatcher::pass_mark), told by the caller in the world's own
+    // phase, not from the train's (docs/net-protocol-v2.md, "State
+    // ownership").
+    bool pass_mark = false;
 };
 
 class TrafficDriver {
@@ -113,7 +118,7 @@ struct TrafficPlatformStops {
 // Adds the next platform's stop to `orders` (or holds it there).
 void platform_stop_orders(const Train& train, const Dispatcher& dispatcher, float wait, TrafficPlatformStops& state, TrafficOrders& orders);
 
-[[nodiscard]] TrafficOrders traffic_orders(const Train& train, Dispatcher& dispatcher, const SignalSystem* signals,
+[[nodiscard]] TrafficOrders traffic_orders(const Train& train, const Dispatcher& dispatcher, const SignalSystem* signals,
                                            const SpeedLimits& limits, TrainCategory category, const TrafficSettings& settings,
                                            float& wait_left, std::span<Train* const> trains = {});
 

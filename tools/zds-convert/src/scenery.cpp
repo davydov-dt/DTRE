@@ -110,11 +110,12 @@ struct Converted {
 
 using Report = std::function<void(const std::string&, double)>;
 
-// The types' shapes and images into `out` (its SHAPES, TEXTURES and
-// TEXTURES/NIGHT): one shape a model, image and smoothing, one image once.
+// The types' shapes and images into `out` (its SHAPES, TEXTURES,
+// TEXTURES/NIGHT and, `winter`, TEXTURES/SNOW): one shape a model, image and
+// smoothing, one image once.
 // The names taken (lower case, no extension) are kept away from.
 Converted convert_types(const std::vector<Wanted>& wanted, const fs::path& out, const TextureTarget target, const double bc1_psnr,
-                        std::set<std::string>& taken_shapes, std::set<std::string>& taken_textures, const Report& report,
+                        const bool winter, std::set<std::string>& taken_shapes, std::set<std::string>& taken_textures, const Report& report,
                         SceneryResult& result) {
     Converted converted;
     // An image beside another, its name with `suffix` (any case, the same
@@ -145,6 +146,7 @@ Converted convert_types(const std::vector<Wanted>& wanted, const fs::path& out, 
         fs::path model;
         fs::path texture;       // the day image, empty: none
         fs::path night_texture; // its _night variant, empty: none
+        fs::path snow_texture;  // its _snow variant (winter), empty: none
         bool smooth = false;
         bool written = false;
         std::size_t lamps{}; // its lamps (lamps.hpp)
@@ -169,11 +171,17 @@ Converted convert_types(const std::vector<Wanted>& wanted, const fs::path& out, 
             for (std::size_t k = 1; k < type->textures.size(); ++k) {
                 const auto stem = lower(fs::path(type->textures[k]).stem().string());
                 if (stem.ends_with("_night")) it->second.night_texture = in_route(base, type->textures[k]);
+                else if (winter && stem.ends_with("_snow") && !stem.ends_with("_night_snow"))
+                    it->second.snow_texture = in_route(base, type->textures[k]);
             }
             // ZDS finds <name>_night beside the day image by itself (the
             // Steam routes name few in objects.ref: Kyiv-Poltava none of its
             // 113, its lamps' Fonar_night.bmp among them).
             if (it->second.night_texture.empty() && !texture.empty()) it->second.night_texture = beside(texture, "_night");
+            // Its winter one the same way: <name>_snow (the game's library
+            // has hundreds: houses, bridges, platforms). A winter night's
+            // (_night_snow) has no place in MSTS's folders: NIGHT serves.
+            if (winter && it->second.snow_texture.empty() && !texture.empty()) it->second.snow_texture = beside(texture, "_snow");
         }
         type_shape[name] = &it->first;
     }
@@ -251,6 +259,30 @@ Converted convert_types(const std::vector<Wanted>& wanted, const fs::path& out, 
             shape.night_texture.clear();
         }
     }
+    // Winter images under the day image's name in TEXTURES/SNOW: RTS and
+    // openRTS take them in winter, and in spring or autumn while it snows
+    // (ESD_Alternative_Texture's snow).
+    std::set<std::string> winters_done;
+    for (auto& [_, shape] : shapes) {
+        if (shape.texture.empty() || shape.snow_texture.empty()) continue;
+        std::error_code ec;
+        const auto& day = texture_name(shape.texture);
+        if (!day.converted.ok() || !fs::is_regular_file(shape.snow_texture, ec)) {
+            shape.snow_texture.clear();
+            continue;
+        }
+        if (!winters_done.insert(lower(day.ace)).second) continue;
+        report("winter textures: " + utf8(shape.snow_texture.filename()), 0.87);
+        const auto snow = convert_texture(shape.snow_texture, textures_folder / "SNOW" / day.ace, target, bc1_psnr);
+        if (snow.ok()) {
+            ++result.winter_textures;
+            result.source_bytes += snow.source_bytes;
+            result.ace_bytes += snow.ace_bytes;
+        } else {
+            result.notes.push_back("winter texture " + utf8(shape.snow_texture.filename()) + ": " + snow.error);
+            shape.snow_texture.clear();
+        }
+    }
 
     // The shapes.
     const auto shapes_folder = out / "SHAPES";
@@ -276,6 +308,7 @@ Converted convert_types(const std::vector<Wanted>& wanted, const fs::path& out, 
         }
         options.smooth = shape.smooth;
         options.night = !shape.night_texture.empty() && !options.image.empty();
+        options.snow = !shape.snow_texture.empty() && !options.image.empty();
         // A lamp's lamps, where its night image glows (lamps.hpp).
         if (options.night && (lamp_like(shape.name) || lamp_like(utf8(shape.model.stem())))) {
             const auto night = formats::decode_image_path(shape.night_texture);
@@ -332,6 +365,10 @@ GeneralContent load_general_content(const fs::path& routes_folder) {
             std::string value;
             words >> value;
             out.target = value == "rts" ? TextureTarget::rts : TextureTarget::openrts;
+        } else if (key == "winter") {
+            int value = 0;
+            words >> value;
+            out.winter = value != 0;
         } else if (key == "type") {
             const auto first = line.find('\t'), second = line.find('\t', first + 1), third = line.find('\t', second + 1);
             if (first == std::string::npos || second == std::string::npos) continue;
@@ -431,7 +468,8 @@ SceneryResult convert_scenery(const SceneryRequest& request) {
         taken_shapes = general->shape_names;
         taken_textures = general->texture_names;
     }
-    const auto converted = convert_types(wanted, request.route_folder, request.target, request.bc1_psnr, taken_shapes, taken_textures, report, result);
+    const auto converted =
+        convert_types(wanted, request.route_folder, request.target, request.bc1_psnr, request.winter, taken_shapes, taken_textures, report, result);
     result.missing_models = converted.missing_models.size();
     if (!converted.missing_models.empty())
         result.notes.push_back(std::to_string(converted.missing_models.size()) + " object types whose model is not there (left out)");
@@ -515,7 +553,7 @@ SceneryResult convert_general_content(const GeneralRequest& request) {
     fs::create_directories(folder / "TEXTURES", ec);
 
     std::set<std::string> taken_shapes, taken_textures;
-    const auto converted = convert_types(wanted, folder, request.target, request.bc1_psnr, taken_shapes, taken_textures, report, result);
+    const auto converted = convert_types(wanted, folder, request.target, request.bc1_psnr, request.winter, taken_shapes, taken_textures, report, result);
     result.missing_models = converted.missing_models.size();
     if (!converted.missing_models.empty())
         result.notes.push_back(std::to_string(converted.missing_models.size()) + " library types whose model is not there (left out)");
@@ -525,7 +563,7 @@ SceneryResult convert_general_content(const GeneralRequest& request) {
     // Its list: what each type became (a route made later places these).
     std::ofstream list(folder / general_list, std::ios::binary);
     list << "zds-general 1\nsteam-build " << request.steam_build << "\ntextures " << (request.target == TextureTarget::rts ? "rts" : "openrts")
-         << "\n";
+         << "\nwinter " << (request.winter ? 1 : 0) << "\n";
     for (const auto& [name, shape] : converted.shape_of) list << "type\t" << name << '\t' << shape.name << '\t' << shape.lamps << '\n';
     if (!list) result.error = "cannot write " + utf8(folder / general_list);
     report("done", 1.0);

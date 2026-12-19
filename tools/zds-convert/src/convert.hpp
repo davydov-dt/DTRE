@@ -79,6 +79,9 @@ struct ConvertRequest {
     // the route mounting it; else (and for RTS, which cannot mount) the
     // route takes the library's models and images it uses into its own.
     bool shared_library = true;
+    // ZDS's winter images (<name>_snow) into TEXTURES/SNOW: shown in winter
+    // (scenery.hpp, SceneryRequest::winter). Off: summer's all year.
+    bool winter_textures = true;
     Progress progress;
 };
 

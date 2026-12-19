@@ -42,7 +42,10 @@
 #include <openrts/core/virtual_path.hpp>
 #include <openrts/net/wire.hpp>
 #include <openrts/renderer/webgpu_context.hpp>
+#include <openrts/renderer/renderer_capabilities.hpp>
 #include <openrts/server/console.hpp>
+#include <openrts/server/packet_dump.hpp>
+#include <openrts/server/server_log.hpp>
 #include <openrts/simulation/electrification.hpp>
 #include <openrts/simulation/track_traveller.hpp>
 #include <openrts/trackmap/track_map.hpp>
@@ -303,10 +306,13 @@ struct StartForm {
     bool discord = false; // the players' Discord "Join"
     char address[128]{};  // the address it hands over (empty: the one each connected to)
     bool fast_positions = true; // ServerOptions::fast_positions
-    bool server_runs_trains = false; // ServerOptions::server_runs_trains (experimental)
+    bool server_runs_trains = true;  // ServerOptions::server_runs_trains (on by default since 2026-12-14)
+    bool physical_air = false;       // ServerOptions::physical_air (experimental)
     bool udp_positions = false; // ServerOptions::udp_positions (experimental)
     bool voice = true; // ServerOptions::voice
     bool record_voice = false; // SessionSettings::record_voice
+    bool packet_dump = false;  // SessionSettings::packet_dump
+    bool protocol2 = true;     // SessionSettings::protocol 2 (off: 1, RTS's)
     std::string error;
     int loading = 0; // frames since "Start": the load runs after "Loading" is shown
 
@@ -349,9 +355,12 @@ struct StartForm {
                 else if (key == "public_address") std::snprintf(address, sizeof address, "%s", value.c_str());
                 else if (key == "fast_positions") fast_positions = value == "1";
                 else if (key == "server_runs_trains") server_runs_trains = value == "1";
+                else if (key == "physical_air") physical_air = value == "1";
                 else if (key == "udp_positions") udp_positions = value == "1";
                 else if (key == "voice") voice = value == "1";
                 else if (key == "record_voice") record_voice = value == "1";
+                else if (key == "packet_dump") packet_dump = value == "1";
+                else if (key == "protocol") protocol2 = value != "1";
             } catch (const std::exception&) {
                 // a number spoilt by hand: the default kept
             }
@@ -365,8 +374,10 @@ struct StartForm {
             << "\nweather=" << weather << "\ntime=" << time << "\nport=" << port << "\nadmit=" << (admit ? 1 : 0)
             << "\ndispatcher_password=" << password << "\nplaces=" << places << "\ndiscord_join=" << (discord ? 1 : 0) << "\npublic_address=" << address
             << "\nweather_dynamic=" << (weather_dynamic ? 1 : 0) << "\nfast_positions=" << (fast_positions ? 1 : 0) << "\nserver_runs_trains=" << (server_runs_trains ? 1 : 0)
+            << "\nphysical_air=" << (physical_air ? 1 : 0)
             << "\nudp_positions=" << (udp_positions ? 1 : 0) << "\nvoice=" << (voice ? 1 : 0)
-            << "\nrecord_voice=" << (record_voice ? 1 : 0) << '\n';
+            << "\nrecord_voice=" << (record_voice ? 1 : 0) << "\npacket_dump=" << (packet_dump ? 1 : 0) << "\nprotocol=" << (protocol2 ? 2 : 1)
+            << '\n';
     }
 };
 
@@ -384,18 +395,13 @@ class Console {
 public:
     explicit Console(ServerSession& session) : s_(session), map_(session.route().network(), origin_of(session.route().network())) {
         auto& route = s_.route();
-        // The signals' names by signal object (the route database's, by TDB item).
-        std::map<std::uint32_t, std::string> by_item;
-        for (const auto& [name, item] : route.signal_names()) by_item.emplace(item, name);
+        // The signals' names (the route database's on rts_server.exe's signal
+        // objects, by TDB item): by head, and a world signal's its heads'
+        // (testers 2026-12-13: Uspensk's М26 had gone to М28's mast).
         if (const auto* signals = route.signals()) {
             const auto& objects = signals->objects();
             for (std::uint32_t o = 0; o < objects.size(); ++o) {
-                for (const auto h : objects[o].heads) {
-                    if (const auto it = by_item.find(signals->heads()[h].track_item); it != by_item.end()) {
-                        names_[o] = it->second;
-                        break;
-                    }
-                }
+                if (auto name = simulation::signal_object_name(*signals, o, route.signal_item_names()); !name.empty()) names_[o] = std::move(name);
             }
             std::set<std::string> types;
             for (const auto& head : signals->heads()) {
@@ -406,6 +412,13 @@ public:
         map_.signal_name = [this](const std::uint32_t object) {
             const auto it = names_.find(object);
             return it == names_.end() ? std::string() : it->second;
+        };
+        map_.signal_head_name = [this](const std::uint32_t head) {
+            const auto* signals = s_.route().signals();
+            if (!signals || head >= signals->heads().size()) return std::string();
+            const auto& names = s_.route().signal_item_names();
+            const auto it = names.find(signals->heads()[head].track_item);
+            return it == names.end() ? std::string() : it->second;
         };
         map_.signal_notes = [this](const std::uint32_t object) {
             std::vector<std::string> notes;
@@ -427,33 +440,13 @@ public:
         std::snprintf(time_, sizeof time_, "%s", clock_text(s_.game().time_of_day()).substr(0, 5).c_str());
     }
 
-    void log(std::string line) {
+    // A line into the window's journal and the console behind it; into the
+    // server's journal file too (server_log.hpp), but for the game's own
+    // lines (`noted`): the game writes those there as they happen.
+    void log(std::string line, const bool noted = false) {
+        if (!noted) server_log(line);
         log_.push_back(stamp() + ' ' + std::move(line));
         std::cout << log_.back() << std::endl; // the console behind the window too
-        // And a file of its own for each run (testers 2026-11-28: the
-        // window's journal could not be copied nor was it kept):
-        // <user data>/server_logs/server_<date>_<time>.log.
-        if (!journal_tried_) {
-            journal_tried_ = true;
-            std::error_code error;
-            const auto folder = core::find_user_data_directory() / "server_logs";
-            fs::create_directories(folder, error);
-            const std::time_t now = std::time(nullptr);
-            std::tm local{};
-#ifdef _WIN32
-            localtime_s(&local, &now);
-#else
-            localtime_r(&now, &local);
-#endif
-            char name[64];
-            std::strftime(name, sizeof name, "server_%Y-%m-%d_%H-%M-%S.log", &local);
-            journal_path_ = folder / name;
-            journal_.open(journal_path_, std::ios::binary | std::ios::app);
-        }
-        if (journal_) {
-            journal_ << log_.back() << "\n";
-            journal_.flush();
-        }
         while (log_.size() > 3000) log_.pop_front();
         log_scroll_ = true;
     }
@@ -476,7 +469,7 @@ public:
 
     // The whole window; false when the operator stops the server.
     bool draw() {
-        for (auto& line : s_.game().take_log()) log(std::move(line));
+        for (auto& line : s_.game().take_log()) log(std::move(line), true);
         routes_tab_open_ = false;
         hovered_.reset();
         // A train gone (removed here, by a command or a console) is no
@@ -502,7 +495,9 @@ public:
             routing_banner();
             ImGui::BeginDisabled();
         }
-        if (ImGui::BeginTabBar("tabs")) {
+        // Tabs at their full names, scrolled with the arrows or picked from
+        // the list, not squeezed till their names are cut (2026-12-12).
+        if (ImGui::BeginTabBar("tabs", ImGuiTabBarFlags_FittingPolicyScroll | ImGuiTabBarFlags_TabListPopupButton)) {
             if (ImGui::BeginTabItem(tr("Trains"))) {
                 trains_tab();
                 ImGui::EndTabItem();
@@ -653,6 +648,29 @@ private:
         ImGui::SameLine();
         bool admit = game.admits();
         if (ImGui::Checkbox(tr("Take new players"), &admit)) game.set_admit(admit);
+        // The packet dump (packet_dump.hpp): every package, for taking a game
+        // apart; its size while it writes.
+        if (auto* dump = game.packet_dump()) {
+            ImGui::SameLine();
+            bool dumping = dump->active();
+            if (ImGui::Checkbox(tr("Packet dump"), &dumping)) {
+                std::string error;
+                if (dumping) {
+                    const bool ok = dump->start({}, error);
+                    report(ok, trf("packet dump: writing %s", core::path_text(dump->file()).c_str()), error);
+                } else {
+                    const double mb = static_cast<double>(dump->bytes()) / (1024.0 * 1024.0);
+                    dump->stop(tr("stopped in the window"));
+                    report(true, trf("packet dump stopped: %s, %.1f MB, %llu packages", core::path_text(dump->file()).c_str(), mb,
+                                     static_cast<unsigned long long>(dump->frames())),
+                           {});
+                }
+            }
+            if (dump->active()) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", trf("%.0f MB", static_cast<double>(dump->bytes()) / (1024.0 * 1024.0)).c_str());
+            }
+        }
         ImGui::SameLine();
         ImGui::TextDisabled("|");
         ImGui::SameLine();
@@ -763,7 +781,13 @@ private:
                          : t.kind == kind_static    ? IM_COL32(140, 120, 20, 255)
                                                     : IM_COL32(120, 120, 120, 255);
             for (const auto& car : cars) train.cars.emplace_back(car.front, car.rear);
-            train.label = std::to_string(t.number) + (t.owner.empty() ? std::string() : ' ' + t.owner);
+            if (t.engines.size() == cars.size()) train.engines = t.engines;
+            // Its number and name, as the players' and dispatchers' maps
+            // show them (testers 2026-12-13: the server's map had the
+            // number alone), then its owners.
+            train.label = t.number ? "№" + std::to_string(t.number) : std::string();
+            if (const auto name = net::to_utf8(game.names(t.id).first); !name.empty()) train.label += (train.label.empty() ? "" : " ") + name;
+            if (!t.owner.empty()) train.label += ' ' + t.owner;
             for (const auto& o : t.owners) train.label += '+' + o;
             train.label += ' ' + trf("%.0f km/h", std::abs(t.speed) * 3.6);
             map_.trains.push_back(std::move(train));
@@ -1543,8 +1567,8 @@ private:
                 ImGui::Separator();
             }
             // Who runs it (docs/car-architecture.md step 5 part 6): the server
-            // (its physics and DLLs here, its player at the controls as the
-            // server's helper) or its player's openRTS.
+            // (its physics and DLLs here, its player its engineer at the
+            // controls) or its player's openRTS (given to him at once).
             if (it->kind != kind_traffic) {
                 const bool by_server = game.server_runs(id);
                 if (ImGui::BeginMenu(trf("Runs it: %s", by_server ? tr("the server") : tr("its player's openRTS")).c_str())) {
@@ -1612,6 +1636,13 @@ private:
                     if (placed) selected_train_ = placed;
                 }
                 ImGui::EndMenu();
+            }
+            // Off the track, its state kept, put again later (2026-12-12;
+            // the list under Placements).
+            if (ImGui::MenuItem(tr("Lift it off the track (its state kept, to put it again)"))) {
+                const auto answer = lift_train(game, s_.route(), id);
+                report(!is_error_answer(answer), answer, answer);
+                lifted_read_at_ = -10.0;
             }
             if (ImGui::MenuItem(tr("Remove train"))) report(game.remove_train(id, error), trf("train %u removed", id), error);
             break;
@@ -1908,10 +1939,51 @@ private:
         if (!generate_report_.empty()) ImGui::TextUnformatted(generate_report_.c_str());
     }
 
+    // Trains lifted off the track (console.hpp, lift_train): the file read
+    // again every 2 s while shown.
+    void lifted_ui(GameServer& game, ServerRoute& route) {
+        if (ImGui::GetTime() - lifted_read_at_ >= 2.0) {
+            lifted_ = lifted_trains(route);
+            lifted_read_at_ = ImGui::GetTime();
+        }
+        ImGui::SeparatorText((trf("Lifted off the track (%zu)", lifted_.size()) + "###lifted_trains").c_str());
+        ImGui::TextWrapped("%s", tr("Kept with their state (the player's, the cargo) till put again: where they stood, or elsewhere from "
+                                    "a dispatcher's console (right-click the track) or \"lifted put <key> <node> <offset> <0|1>\"."));
+        if (lifted_.empty()) ImGui::TextDisabled("%s", tr("none"));
+        std::optional<std::uint32_t> put, forget;
+        for (const auto& t : lifted_) {
+            ImGui::PushID(static_cast<int>(t.lifted_key));
+            if (ImGui::SmallButton(tr("Put where it stood"))) put = t.lifted_key;
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("Delete for good"))) forget = t.lifted_key;
+            ImGui::SameLine();
+            auto label = std::to_string(t.lifted_key) + ": " + (t.number ? "№" + std::to_string(t.number) : std::string(tr("no number")));
+            if (!t.name.empty()) label += " " + net::to_utf8(t.name);
+            label += trf(", %zu cars", t.cars.size());
+            if (!t.owner.empty()) label += trf(", %s's", t.owner.c_str());
+            if (!t.lifted_by.empty()) label += trf("; lifted by %s", t.lifted_by.c_str());
+            ImGui::TextWrapped("%s", label.c_str());
+            ImGui::PopID();
+        }
+        if (put) {
+            std::uint32_t placed = 0;
+            const auto answer = put_lifted(game, route, *put, std::nullopt, &placed);
+            report(!is_error_answer(answer), answer, answer);
+            if (placed) selected_train_ = placed;
+            lifted_read_at_ = -10.0;
+        }
+        if (forget) {
+            const auto answer = forget_lifted(game, route, *forget);
+            report(!is_error_answer(answer), answer, answer);
+            lifted_read_at_ = -10.0;
+        }
+    }
+
     void placements_ui() {
         auto& game = s_.game();
         auto& route = s_.route();
         generator_ui();
+        lifted_ui(game, route);
         ImGui::SeparatorText(tr("Placements"));
         ImGui::SetNextItemWidth(220.0f);
         ImGui::InputTextWithHint("##placement_name", tr("placement's name"), placement_name_, sizeof placement_name_);
@@ -2805,9 +2877,9 @@ private:
             for (const auto& line : log_) all += line + "\n";
             ImGui::SetClipboardText(all.c_str());
         }
-        if (!journal_path_.empty()) {
+        if (const auto journal = server_log_path(); !journal.empty()) {
             ImGui::SameLine();
-            const auto shown = journal_path_.u8string();
+            const auto shown = journal.u8string();
             ImGui::TextDisabled("%s %s", tr("kept in"), reinterpret_cast<const char*>(shown.c_str()));
         }
         ImGui::SetNextItemWidth(-1.0f);
@@ -2824,9 +2896,6 @@ private:
     double retarder_sent_at_ = -1.0;
     std::map<std::uint32_t, std::string> names_; // signal object -> its name
     std::deque<std::string> log_;
-    std::ofstream journal_;          // this run's journal file
-    fs::path journal_path_;
-    bool journal_tried_ = false;
     bool log_scroll_ = false;
     char command_[512]{};
     char time_[16] = "12:00";
@@ -2875,6 +2944,8 @@ private:
     std::string generate_report_;
     std::vector<std::string> placements_;
     bool placements_listed_ = false;
+    std::vector<net::PlacementTrain> lifted_;
+    double lifted_read_at_ = -10.0;
     std::string opened_;
     net::Placement opened_placement_;
     std::vector<net::PlacementTrain> opened_trains_;
@@ -2981,6 +3052,10 @@ bool draw_form(StartForm& form) {
     ImGui::EndDisabled();
     ImGui::TextDisabled("%s", form.discord ? tr("openRTS players' Discord profiles get \"Join\": it hands over this address (empty: the one each player connected to).")
                                            : tr("Without it the players' Discord profiles show no \"Join\"."));
+    ImGui::Checkbox(tr("openRTS's protocol 2"), &form.protocol2);
+    ImGui::TextWrapped("%s", form.protocol2
+                                 ? tr("Players need openRTS 0.72.0 or newer: pings, train structures checked, one driver's packages per train. Older openRTS cannot connect.")
+                                 : tr("RTS's protocol: older openRTS connects too; protocol 2's pings and checks are off."));
     ImGui::Checkbox(tr("Fast train positions (10 times a second)"), &form.fast_positions);
     ImGui::TextDisabled("%s", form.fast_positions ? tr("The others' trains are seen 0.2 s behind (off: 1.75 s).")
                                                   : tr("As in RTS: the others' trains are seen 1.75 s behind."));
@@ -2997,9 +3072,19 @@ bool draw_form(StartForm& form) {
     ImGui::TextWrapped("%s", form.voice && form.record_voice
                                  ? tr("Each talk an .opus file in voice_records in the server's folder, with a table of the talks' times (talks.csv); the players are told it is recorded.")
                                  : tr("The talks are not kept."));
-    ImGui::Checkbox(tr("The server runs the players' trains (experimental)"), &form.server_runs_trains);
-    ImGui::TextDisabled("%s", form.server_runs_trains ? tr("A train given to an openRTS player runs here (its physics and DLLs); he is at its controls as the server's helper.")
+    ImGui::Checkbox(tr("Packet dump from the start"), &form.packet_dump);
+    ImGui::TextWrapped("%s", form.packet_dump
+                                 ? tr("Every package in and out into packet_dumps in the server's folder, for taking a game apart (tools/mp-capture/mp_dump.py reads it); no passwords, voice or chat text.")
+                                 : tr("No packet dump at the start (the top bar's \"Packet dump\" turns it on at any time)."));
+    ImGui::Checkbox(tr("The server runs the players' trains"), &form.server_runs_trains);
+    ImGui::TextDisabled("%s", form.server_runs_trains ? tr("A train given to an openRTS player runs here (its physics and DLLs); the player is its engineer. \"Runs it: its player's openRTS\" in the train's menu gives it to his openRTS.")
                                                     : tr("Each player's openRTS runs his own train (as always)."));
+    ImGui::BeginDisabled(!form.server_runs_trains);
+    ImGui::Checkbox(tr("Its trains' pneumatics of parts (not ready)"), &form.physical_air);
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("%s", tr("Not ready: its numbers are not calibrated yet; for checks, not for driving."));
+    ImGui::TextDisabled("%s", form.physical_air ? tr("The trains the server runs: the pipe, the 395 and the cars' ВР 483, 292 and ЭВР 305 of parts (docs/pneumatics.md).")
+                                                : tr("The trains the server runs: the realistic air as in openRTS."));
     ImGui::TextUnformatted(tr("The server's folder (the route database it saves)"));
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputText("##data", form.data, sizeof form.data);
@@ -3041,8 +3126,16 @@ int run_server_window(SessionSettings settings, const std::vector<std::string>& 
     auto device = renderer::create_wgpu_device(renderer::GraphicsBackend::automatic);
     if (!device.ok()) {
         std::cerr << "error: no GPU device: " << device.error << "; run with --no-window" << std::endl;
+        server_log(trf("the window has no video device: %s", device.error.c_str()));
         glfwTerminate();
         return 1;
+    }
+    {
+        // A server on a computer without a video card draws in software:
+        // the journal says with what.
+        const auto capabilities = renderer::renderer_capabilities();
+        server_log(trf("the window draws with %s on %s (%s)", capabilities.backend.c_str(), capabilities.adapter.c_str(),
+                       capabilities.driver.c_str()));
     }
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     GLFWwindow* window = glfwCreateWindow(1500, 900, "openRTS server", nullptr, nullptr);
@@ -3087,9 +3180,12 @@ int run_server_window(SessionSettings settings, const std::vector<std::string>& 
         form.discord = settings.discord_join;
         form.fast_positions = settings.fast_positions;
         form.server_runs_trains = settings.server_runs_trains;
+        form.physical_air = settings.physical_air;
         form.udp_positions = settings.udp_positions;
         form.voice = settings.voice;
         form.record_voice = settings.record_voice;
+        form.packet_dump = settings.packet_dump;
+        form.protocol2 = settings.protocol != 1;
         if (settings.max_players > 0) form.places = static_cast<int>(settings.max_players);
         std::snprintf(form.address, sizeof form.address, "%s", settings.public_address.c_str());
         form.list_routes();
@@ -3168,9 +3264,12 @@ int run_server_window(SessionSettings settings, const std::vector<std::string>& 
                 chosen.discord_join = form.discord;
                 chosen.fast_positions = form.fast_positions;
                 chosen.server_runs_trains = form.server_runs_trains;
+                chosen.physical_air = form.physical_air;
                 chosen.udp_positions = form.udp_positions;
                 chosen.voice = form.voice;
                 chosen.record_voice = form.voice && form.record_voice;
+                chosen.packet_dump = form.packet_dump;
+                chosen.protocol = form.protocol2 ? 2 : 1;
                 chosen.max_players = static_cast<std::uint32_t>(form.places);
                 chosen.public_address = form.address;
                 std::string error;
@@ -3182,6 +3281,8 @@ int run_server_window(SessionSettings settings, const std::vector<std::string>& 
                 form.loading = 0;
                 if (!session) {
                     form.error = error;
+                    for (const auto& line : lines) server_log(line);
+                    server_log(tr("error: ") + error);
                 } else {
                     started = std::chrono::steady_clock::now();
                     console = std::make_unique<Console>(*session);

@@ -1870,6 +1870,68 @@ std::pair<std::vector<TrainCar>, std::vector<TrainCar>> cut_cars(const std::vect
     return {std::move(rear), std::move(front)};
 }
 
+namespace {
+
+std::uint32_t cargo_car(const Bytes& body) {
+    return static_cast<std::uint32_t>(body[4]) | (static_cast<std::uint32_t>(body[5]) << 8) | (static_cast<std::uint32_t>(body[6]) << 16) |
+           (static_cast<std::uint32_t>(body[7]) << 24);
+}
+
+Bytes rekeyed_cargo(const Bytes& body, const std::uint32_t train, const std::uint32_t car) {
+    Bytes out = body;
+    for (int i = 0; i < 4; ++i) {
+        out[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(train >> (8 * i));
+        out[static_cast<std::size_t>(4 + i)] = static_cast<std::uint8_t>(car >> (8 * i));
+    }
+    return out;
+}
+
+} // namespace
+
+std::pair<std::vector<Bytes>, std::vector<Bytes>> cut_cargo(const std::vector<Bytes>& cargo, const std::uint32_t train, const std::size_t car,
+                                                            const std::uint8_t side, const std::uint32_t part) {
+    std::pair<std::vector<Bytes>, std::vector<Bytes>> out;
+    const auto at = static_cast<std::uint32_t>(car);
+    for (const auto& body : cargo) {
+        if (body.size() < 8) continue;
+        const auto c = cargo_car(body);
+        // Side 0: the part is the cars from the cut on; side 1 the ones before.
+        const bool in_part = side == 0 ? c >= at : c < at;
+        if (in_part) out.second.push_back(rekeyed_cargo(body, part, side == 0 ? c - at : c));
+        else out.first.push_back(rekeyed_cargo(body, train, side == 0 ? c : c - at));
+    }
+    return out;
+}
+
+std::vector<Bytes> coupled_cargo(const std::vector<Bytes>& a, const std::uint32_t a_id, const std::size_t a_cars, const std::vector<Bytes>& b,
+                                 const std::size_t b_cars, const std::uint8_t end_a, const std::uint8_t end_b) {
+    // As coupled_cars: B turned when the same ends meet; behind A at its
+    // rear (end 0), ahead of it at its front.
+    const auto na = static_cast<std::uint32_t>(a_cars);
+    const auto nb = static_cast<std::uint32_t>(b_cars);
+    std::vector<Bytes> out;
+    for (const auto& body : a) {
+        if (body.size() < 8) continue;
+        const auto c = cargo_car(body);
+        if (c >= na) continue;
+        out.push_back(rekeyed_cargo(body, a_id, end_a == 0 ? c : nb + c));
+    }
+    for (const auto& body : b) {
+        if (body.size() < 8) continue;
+        const auto c = cargo_car(body);
+        if (c >= nb) continue;
+        const auto at = end_a == end_b ? nb - 1 - c : c;
+        out.push_back(rekeyed_cargo(body, a_id, end_a == 0 ? na + at : at));
+    }
+    return out;
+}
+
+std::vector<Bytes> renamed_cargo(std::vector<Bytes> cargo, const std::uint32_t to) {
+    for (auto& body : cargo)
+        if (body.size() >= 8) body = rekeyed_cargo(body, to, cargo_car(body));
+    return cargo;
+}
+
 Bytes encode_state_request(const std::uint32_t mode, const std::uint32_t train) {
     WireWriter w;
     w.u32(mode);
@@ -2075,7 +2137,7 @@ Bytes encode_console_route_answer(const ConsoleRouteAnswer& a) {
     WireWriter w;
     w.u8(static_cast<std::uint8_t>(a.kind));
     w.u32(a.train);
-    w.u8(static_cast<std::uint8_t>((a.ok ? 1 : 0) | (a.request ? 2 : 0)));
+    w.u8(static_cast<std::uint8_t>((a.ok ? 1 : 0) | (a.request ? 2 : 0) | ((a.block & 3u) << 2)));
     w.text_u32(a.message);
     w.u32(a.junctions);
     w.u32(static_cast<std::uint32_t>(a.spans.size()));
@@ -2096,6 +2158,7 @@ std::optional<ConsoleRouteAnswer> decode_console_route_answer(const ByteView bod
         a.train = r.u32();
         const auto flags = r.u8();
         a.ok = (flags & 1) != 0;
+        a.block = static_cast<std::uint8_t>((flags >> 2) & 3u);
         a.message = r.text_u32();
         a.junctions = r.u32();
         const auto count = r.u32();

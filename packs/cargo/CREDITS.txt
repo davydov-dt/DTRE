@@ -1,0 +1,19 @@
+openRTS cargo (the openrts-cargo pack) / грузы openRTS (пак openrts-cargo)
+
+openRTS's own bulk cargos (TRAINS/TRAINSET/DEFAULT/openRTSCargo.dat,
+docs/cargo.md) and their textures: ash, clay, gypsum, shale, glass shards,
+wood chips, salt, ore-bearing rock, coke, slag, cast iron, sinter, oilcake. Собственные
+насыпные грузы openRTS и их текстуры: зола, глина, гипс, сланец, стеклобой,
+щепа, соль, рудная порода, кокс, шлак, чугун, агломерат, жмых.
+
+Textures / текстуры (GLOBAL/TEXTURES/oRTSCargo_*1.ace): razvalik, shipped
+with openRTS by the author's leave (с разрешения автора).
+
+512 x 512. Wood chips, salt, ore-bearing rock, coke, ash, gypsum, glass shards and
+oilcake compressed to BC7 (openrts-ace to-ace --format bc7, openRTS only;
+salt shrunk from 2048 x 2048); the rest are the author's DXT1. Щепа, соль,
+рудная порода, кокс, зола, гипс, стеклобой и жмых сжаты в BC7 (только openRTS;
+соль уменьшена с 2048 x 2048), остальные — DXT1 автора.
+
+A mod or the installation's GLOBAL/TEXTURES with the same name replaces
+them: openRTS's own packs are below everything (docs/vfs.md).

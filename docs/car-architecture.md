@@ -447,13 +447,23 @@ parts, each built and checked on its own, the trains behaving as before:
      triggers; his hand (`helper_input` operate, drag) works its DLLs on
      the server. Other players may join its controls (`helper` ask). The
      setting "the server runs the players' trains" (`ServerOptions::
-     server_runs_trains`: `--server-runs-trains`, the console's
-     `serverruns on|off`, the start form's checkbox, off by default)
+     server_runs_trains`: the console's `serverruns on|off`, the start
+     form's checkbox; off by default until v0.74.0, on since, off with
+     `--client-runs-trains`)
      runs every train given to an openRTS player so; the server window's
      train menu has "Runs it: the server | its player's openRTS".
      Checked: an ЭД9М the server runs given to EngA: his openRTS came in,
      sat in car 1, got its cab (790 switches, 1000 displays, 6 screens,
      2 KB packed) and his hand put the controller at 6 on the server.
+     2026-12-13 (testers): the player is shown as its engineer, not a
+     helper ("You drive train N; the server computes it": `TrainView::
+     help`'s `by_server`, the Players window); "Runs it: its player's
+     openRTS" gives the train at once to the player at its controls (the
+     first of its owners at them, else anyone at them) with the server's
+     state (`own_state_text` as `openrts_train_state`), its other owners
+     back at its controls as his co-owners; before, it stood nobody's
+     until taken away and given again. Test: `openrts.content.server_kuban`
+     «server runs».
    - **6c (built 2026-11-30):** what the others see and hear of it, as
      an owner's openRTS sends it (`send_own_looks`): every exterior
      trigger of its DLLs (`sound_trigger`), the sounds' values every

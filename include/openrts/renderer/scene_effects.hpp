@@ -232,6 +232,9 @@ struct SceneEffectStats {
     // Of the cascades' working maps and the cab's map, those kept from the
     // last frame (nothing in them changed).
     std::uint32_t maps_kept = 0;
+    // The times the rays' textures (the sky's, the reflections') were made
+    // again (a setting, the frame's size): the log's next seconds by the second.
+    std::uint32_t ray_textures_made = 0;
 };
 
 // The bind group layout of the effects (group 2), for pipelines that read them.

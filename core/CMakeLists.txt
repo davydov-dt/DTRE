@@ -1,10 +1,13 @@
 ﻿add_library(openrts_core STATIC
     src/core.cpp
+    src/crash_report.cpp
     src/crypto.cpp
     src/directory_watcher.cpp
     src/hash.cpp
     src/installation.cpp
     src/json5.cpp
+    src/load_budget.cpp
+    src/system_fonts.cpp
     src/user_data.cpp
     src/vfs.cpp
     src/virtual_path.cpp
@@ -18,8 +21,9 @@ set_source_files_properties(src/core.cpp PROPERTIES COMPILE_DEFINITIONS
     "OPENRTS_VERSION=\"${PROJECT_VERSION}\";OPENRTS_BUILD_LABEL=\"${OPENRTS_BUILD_LABEL}\"")
 target_link_libraries(openrts_core PUBLIC openrts_profile PRIVATE ZLIB::ZLIB ${OPENRTS_ZSTD_TARGET})
 if(WIN32)
-    # CommandLineToArgvW (core::utf8_arguments).
-    target_link_libraries(openrts_core PRIVATE bcrypt shell32)
+    # CommandLineToArgvW (core::utf8_arguments); bcrypt: our crypto.cpp;
+    # dbghelp: the crash report's stack and minidump (crash_report.cpp).
+    target_link_libraries(openrts_core PRIVATE bcrypt shell32 dbghelp)
 endif()
 if(OPENRTS_ZSTD_INCLUDE_DIR)
     target_include_directories(openrts_core SYSTEM PRIVATE "${OPENRTS_ZSTD_INCLUDE_DIR}")

@@ -205,6 +205,12 @@ simulation::CabBrakeControls cab_brake_controls(const BrakesParameters& p, const
         c.by_controller = valve.by_controller && ids.controller >= 0;
         // The train's DLL takes the handle as IV (var + 32 0x8000, the 2ЭС6).
         if (exchange.before & 0x8000u) c.valve = simulation::ValvePosition::lap_feed;
+        // The handle commands the ЭПТ as a 395's controller does, but not a
+        // 394's (it has none: its Va only lowers the УР slowly), nor where
+        // the cab has a КПТ: Brakes.dll's handle gives the ЭПТ no command in
+        // III .. VI then, the КПТ does (below). The ЭП2Д's 394 in Va filled
+        // every cylinder by the ЭПТ (testers 2026-12-13; in RTS it does not).
+        c.valve_ep = !valve.valve394 && ids.controller < 0;
     } else {
         c.valve.reset();
     }
@@ -217,8 +223,11 @@ simulation::CabBrakeControls cab_brake_controls(const BrakesParameters& p, const
     // And at the train's DLL's forced emergency (var + 32 bit 0x40, set
     // each step it wants it: Brakes.dll's TrainPipeRate -1.2 and EPTValue
     // -1; the BTO's own description, V5.0.0, names it so).
-    c.emergency = valve.combined == 2 || on(ids.emergency) || (exchange.flags & 0x01000000u) != 0 ||
-                  (exchange.before & 0x40u) != 0 || std::any_of(p.stop_valves.begin(), p.stop_valves.end(), on);
+    // The ЭПК's trip opens its own exhaust, the valve feeding on
+    // (CabBrakeControls::epk; testers 2026-12-10), not the pipe as VI.
+    c.emergency = valve.combined == 2 || on(ids.emergency) || (exchange.before & 0x40u) != 0 ||
+                  std::any_of(p.stop_valves.begin(), p.stop_valves.end(), on);
+    c.epk = (exchange.flags & 0x01000000u) != 0;
     c.keep_equalising = (exchange.before & 0x4000u) != 0;
     const auto independent = [&](const std::int32_t id, const std::int32_t cock) -> std::optional<simulation::IndependentPosition> {
         if (id < 0 || (cock >= 0 && state(cock) == 0)) return std::nullopt;
@@ -236,11 +245,12 @@ simulation::CabBrakeControls cab_brake_controls(const BrakesParameters& p, const
     c.ep_apply_asked = (exchange.before & 0x20u) != 0;
     // The ЭП2Д's ППТ at 0 with the ЭПТ on: its КПТ commands the ЭПТ by
     // itself (docs/reverse/brakes-dll.md, the КПТ): VI, V, VЭ hold and
-    // apply, IV and III hold.
+    // apply, IV and III hold. A device of the cab: with BR_MODE 1 every car
+    // of the unit takes it (CabBrakeControls::multiple_unit).
     if (ids.controller >= 0 && ids.ppt >= 0 && state(ids.ppt) == 0 && c.ep_on && state(ids.controller) >= 0) {
         const int position = simulation::direct_state(state(ids.controller), 6, p.flipped); // 0 is I
-        if (position >= 4) c.ep_hold_asked = c.ep_apply_asked = true;
-        else if (position >= 2) c.ep_hold_asked = true;
+        if (position >= 4) c.ep_hold_controller = c.ep_apply_controller = true;
+        else if (position >= 2) c.ep_hold_controller = true;
     }
     c.multiple_unit = p.multiple_unit;
     // The 418 powered as Brakes.dll has it: its switch (BR_418PID) at 1 or
@@ -258,13 +268,11 @@ simulation::CabBrakeControls cab_brake_controls(const BrakesParameters& p, const
     return c;
 }
 
-void show_cab_brakes(const BrakesParameters& p, const std::size_t working, const simulation::CabBrakeOutput& shown,
-                     std::vector<dllhost::DisplayState>& displays) {
+std::vector<std::pair<std::uint16_t, float>> cab_brake_gauges(const BrakesParameters& p, const std::size_t working,
+                                                              const simulation::CabBrakeOutput& shown) {
+    std::vector<std::pair<std::uint16_t, float>> out;
     const auto value = [&](const std::int32_t id, const float v) {
-        if (id >= 0 && static_cast<std::size_t>(id) < displays.size()) displays[static_cast<std::size_t>(id)].value = v;
-    };
-    const auto lamp = [&](const std::int32_t id, const bool lit) {
-        if (id >= 0 && static_cast<std::size_t>(id) < displays.size()) displays[static_cast<std::size_t>(id)].state = lit ? 1u : 0u;
+        if (id >= 0 && id <= 0xFFFF) out.emplace_back(static_cast<std::uint16_t>(id), v);
     };
     for (std::size_t k = 0; k < p.cabs.size(); ++k) {
         const auto& ids = p.cabs[k];
@@ -272,12 +280,24 @@ void show_cab_brakes(const BrakesParameters& p, const std::size_t working, const
         value(ids.gauge_pipe, shown.gauge_pipe);
         value(ids.gauge_main_reservoir, shown.gauge_main_reservoir);
         if (k == working) value(ids.gauge_equalising, shown.gauge_equalising);
+        value(ids.ep_volts, shown.ep_volts);
+        value(ids.ep_amps, shown.ep_amps);
+    }
+    return out;
+}
+
+void show_cab_brakes(const BrakesParameters& p, const std::size_t working, const simulation::CabBrakeOutput& shown,
+                     std::vector<dllhost::DisplayState>& displays) {
+    for (const auto& [id, v] : cab_brake_gauges(p, working, shown))
+        if (id < displays.size()) displays[id].value = v;
+    const auto lamp = [&](const std::int32_t id, const bool lit) {
+        if (id >= 0 && static_cast<std::size_t>(id) < displays.size()) displays[static_cast<std::size_t>(id)].state = lit ? 1u : 0u;
+    };
+    for (const auto& ids : p.cabs) {
         lamp(ids.lamp_ep_on, shown.lamp_ep_on);
         lamp(ids.lamp_ep_hold, shown.lamp_ep_hold);
         lamp(ids.lamp_ep_brake, shown.lamp_ep_brake);
         lamp(ids.lamp_pipe, shown.lamp_pipe);
-        value(ids.ep_volts, shown.ep_volts);
-        value(ids.ep_amps, shown.ep_amps);
     }
 }
 

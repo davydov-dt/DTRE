@@ -1,16 +1,21 @@
 #include <openrts/route_convert/route_convert.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <thread>
 
+#include <openrts/assets/height_field.hpp>
+#include <openrts/assets/terrain_tile.hpp>
 #include <openrts/assets/world_scene.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/route_world.hpp>
+#include <openrts/formats/terrain.hpp>
 #include <openrts/project/project.hpp>
 #include <openrts/scene/scene_file.hpp>
 
@@ -77,7 +82,7 @@ Report convert_route(const Options& options) {
         for (auto& c : folder) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         const auto name = f.relative.substr(f.relative.rfind('/') + 1);
         f.tile = folder == "WORLD" && slash != std::string::npos && f.relative.find('/', slash + 1) == std::string::npos
-                 && formats::parse_world_tile_name(name);
+                 && formats::parse_world_file_name(name);
     };
     if (options.with_mods) {
         core::mount_installation(vfs, options.root, core::load_installation_config(options.root));
@@ -222,6 +227,71 @@ Report convert_route(const Options& options) {
     if (!first_error.empty()) {
         report.error = first_error;
         return report;
+    }
+
+    // The terrain made openRTS's own: each TILES/<name>.t a tile's sources.
+    if (options.native_terrain) {
+        core::Vfs own_vfs;
+        auto* terrain_vfs = &vfs;
+        std::optional<core::VirtualPath> tiles_path;
+        if (options.with_mods) {
+            tiles_path = core::VirtualPath::parse("ROUTES/" + options.route + "/TILES");
+        } else {
+            own_vfs.mount_directory(source);
+            own_vfs.build_index();
+            terrain_vfs = &own_vfs;
+            tiles_path = core::VirtualPath::parse("TILES");
+        }
+        std::vector<std::pair<std::int32_t, std::int32_t>> keys;
+        for (const auto& f : files) {
+            std::string lower_name = f.relative;
+            for (auto& c : lower_name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (!lower_name.starts_with("tiles/") || !lower_name.ends_with(".t") || lower_name.find('/', 6) != std::string::npos) continue;
+            if (const auto key = formats::terrain_tile_of_name(lower_name.substr(6))) keys.push_back(*key);
+        }
+        if (tiles_path) {
+            const assets::HeightField field(assets::HeightField::msts_tiles(*terrain_vfs, *tiles_path));
+            const auto folder = made->terrain();
+            std::atomic<std::size_t> next_tile{0}, made_tiles{0};
+            const auto terrain_worker = [&] {
+                for (;;) {
+                    const auto i = next_tile.fetch_add(1);
+                    if (i >= keys.size()) return;
+                    const auto [x, z] = keys[i];
+                    const auto name = std::to_string(x) + "_" + std::to_string(z);
+                    const auto msts = formats::load_terrain_tile(*terrain_vfs, *tiles_path, x, z);
+                    std::string failed;
+                    if (!msts.ok()) {
+                        failed = msts.error;
+                    } else {
+                        auto tile = assets::terrain_tile_from_msts(field, msts);
+                        tile.tile_x = x;
+                        tile.tile_z = z;
+                        if (tile.heights.empty()) {
+                            failed = "not 256 samples and 16 x 16 patches";
+                        } else {
+                            const auto sources = assets::terrain_tile_sources(tile);
+                            bool written = write_text(folder / from_utf8(name + ".terrain.json5"), sources.description);
+                            for (const auto& [file, bytes] : sources.files) written = written && write_text(folder / from_utf8(file), bytes);
+                            if (!written) failed = "cannot be written";
+                        }
+                    }
+                    if (!failed.empty()) {
+                        const std::lock_guard lock(mutex);
+                        report.terrain_failed.push_back(name + ": " + failed);
+                    } else {
+                        made_tiles.fetch_add(1);
+                    }
+                }
+            };
+            {
+                std::vector<std::jthread> pool;
+                const auto threads = (std::max)(1u, std::thread::hardware_concurrency());
+                for (unsigned t = 1; t < threads; ++t) pool.emplace_back(terrain_worker);
+                terrain_worker();
+            }
+            report.terrain_tiles = made_tiles;
+        }
     }
     if (!project::save_project(*made, report.error)) return report;
     return report;

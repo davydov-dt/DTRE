@@ -26,6 +26,7 @@
 #include <openrts/audio/interior_acoustics.hpp>
 #include <openrts/simulation/alsn.hpp>
 #include <openrts/formats/route_database.hpp>
+#include <openrts/net/placement.hpp>
 #include <openrts/audio/sound_bank.hpp>
 #include <openrts/audio/sound_instance.hpp>
 #include <openrts/core/vfs.hpp>
@@ -46,6 +47,7 @@
 #include <openrts/renderer/model_library.hpp>
 #include <openrts/renderer/wide_lines.hpp>
 #include <openrts/renderer/model_renderer.hpp>
+#include <openrts/renderer/screen_quads.hpp>
 #include <openrts/renderer/glow_sprites.hpp>
 #include <openrts/renderer/route_streamer.hpp>
 #include <openrts/renderer/light_shafts.hpp>
@@ -67,6 +69,7 @@
 #include <openrts/simulation/traffic.hpp>
 #include <openrts/trainplugin/native_plugin.hpp>
 
+#include "air_inspector.hpp"
 #include "brake_settings_ui.hpp"
 #include "camera.hpp"
 #include "cab_view.hpp"
@@ -77,13 +80,16 @@
 #include "legacy_cab.hpp"
 #include "particle_effects.hpp"
 #include "profile_strip.hpp"
+#include "savpe_maker.hpp"
 #include "savpe_voice.hpp"
+#include <openrts/simulation/savpe_panel.hpp>
 #include "viewer_scene.hpp"
 
 namespace openrts::viewer {
 
 class CargoSystem;
 class CargoCatalog; // cargo_view.hpp
+class TrainDisplays; // train_displays.hpp
 
 // A consist from the content on the route: simulated (simulation::Train on a
 // fixed step), driven with the keyboard, drawn with posed bogies and wheels,
@@ -210,6 +216,9 @@ public:
     // The panel's Train tab: the buttons and switches on top, what the train
     // is doing below.
     void draw_panel();
+    // The brakes' settings from the Esc menu (game_menu.hpp), as the Train
+    // tab's section takes them.
+    void take_brake_settings(const BrakeSettings& settings);
     // The 3-D cab and the engineer on foot (the Train tab and the DLL's cab window).
     void draw_cab_controls();
     void set_origin(const formats::RoutePosition& origin);
@@ -268,6 +277,8 @@ public:
     }
     // Terrain height at a scene point (x, z), when its tile has heights.
     [[nodiscard]] std::optional<float> ground_at(const glm::vec3& point) const { return ground_height(point); }
+    // The ground read again on its next use (the terrain's files changed).
+    void forget_ground() const { ground_.reset(); }
     // The driven train.
     [[nodiscard]] const simulation::Train* train() const noexcept;
     // Train `id` is the one driven from the keyboard (the player's).
@@ -307,6 +318,12 @@ public:
     // fields a train made after this starts with; the Train window's own
     // settings then go from there.
     void set_brake_settings(const BrakeSettings& settings);
+    // --physical-air: the pneumatics of parts (docs/pneumatics.md) for this
+    // run, over the remembered choice; nothing is remembered.
+    void set_physical_air_run() noexcept {
+        physical_air_run_ = true;
+        physical_air_ = true;
+    }
     // Switch `id` of the player's cab to `state` (--capture-switch).
     // 100000 + n: the cab's InteriorWindow n opened (state 1) or shut, as by
     // hand (not while its DLL keeps it as it is).
@@ -329,8 +346,15 @@ public:
     // Car `car` of the driven train: shape space to world (no body sway).
     [[nodiscard]] std::optional<glm::mat4> car_transform(std::size_t car) const;
 
+    // The trains' displays drawn by RmlUi (docs/train-displays.md): the
+    // scene's, null without them; the game's time of day they show.
+    void set_displays(TrainDisplays* displays) noexcept { displays_ = displays; }
+    void set_display_clock(const double time_of_day) noexcept { display_clock_ = time_of_day; }
+
     // Track control (docs/paths.md): every train, paths, roles.
     [[nodiscard]] std::vector<Summary> summaries() const;
+    // By car of train `id`: a locomotive (the map marks them); empty: no such train.
+    [[nodiscard]] std::vector<bool> engine_cars(std::uint64_t id) const;
     // A train's cars for the inspector: what they are and where drawn.
     struct InspectedCar {
         std::size_t index{};
@@ -486,7 +510,9 @@ public:
     // One train's own state for the network (2026-11-21): its cars' air,
     // switches and flags (Train::save_state) and, when its DLLs run here,
     // theirs by car index; put back into the train when it is the player's
-    // again (the DLLs' once they run). Empty: no such train of ours.
+    // again (the DLLs' once they run), but not its place, motion and chocks
+    // (the server's are now's; Train::restore_state `place`), nor at all
+    // when it is of another number of cars. Empty: no such train of ours.
     [[nodiscard]] std::string own_state(std::uint64_t id);
     void restore_own_state(std::uint64_t id, const std::string& text);
     // A train of ours whose cars came from another computer (a handover):
@@ -633,6 +659,11 @@ public:
     };
     [[nodiscard]] std::vector<GuestAsk> take_guest_asks() { return std::exchange(guest_asks_, {}); }
     void set_guest_boarding(const bool on) noexcept { guest_boarding_ = on; }
+    // A network game's trains others run (another player's, the server's
+    // traffic): pickups here leave them alone, but the one we are aboard
+    // (cargo_cars; 2026-12-12: a hopper left on here loaded another
+    // player's train under it, and its window showed his car).
+    void set_others_trains(std::set<std::uint64_t> ids) { others_trains_ = std::move(ids); }
     // A guest's hands: with the "controls" right they work the cab.
     void set_guest_hands(const bool on) noexcept { guest_hands_ = on; }
     [[nodiscard]] std::vector<std::pair<std::uint32_t, std::uint32_t>> take_junction_throws() {
@@ -644,6 +675,27 @@ public:
     // A network game (--mp-connect): the panel leaves out what puts trains
     // on the track (paths, consists, situations).
     void set_network(bool on) noexcept { network_game_ = on; }
+    // A network game whose server alone couples and cuts (protocol v2
+    // revision 2, step 3 of docs/net-protocol-v2.md): a coupling met or
+    // asked from the car menu and a player's cut are asked of the server
+    // (take_coupling_asks / take_cut_asks), not made here; this game makes
+    // them when the server tells it (join_trains, cut_train). A broken
+    // coupler still cuts here (its train's physics are this game's).
+    void set_structure_by_server(bool on) noexcept { structure_by_server_ = on; }
+    [[nodiscard]] bool structure_by_server() const noexcept { return network_game_ && structure_by_server_; }
+    // By the trains' object ids (NetSession names them by the server's).
+    struct CouplingAsk {
+        std::uint64_t train{}, other{}; // ours, the one it met
+        bool front = false, other_front = false;
+    };
+    struct CutAsk {
+        std::uint64_t train{};
+        std::size_t index{};    // before this car
+        bool front_part = false; // the part that leaves: the cars before the cut (the driver stays behind it)
+        bool close_cocks = false, keep_open = false;
+    };
+    [[nodiscard]] std::vector<CouplingAsk> take_coupling_asks() { return std::exchange(coupling_asks_, {}); }
+    [[nodiscard]] std::vector<CutAsk> take_cut_asks() { return std::exchange(cut_asks_, {}); }
     // The dispatcher's placements of the network game (net/placement.hpp):
     // the single player's folder, one file format for both (a player's
     // placement sent to the organiser is put there and seen by both).
@@ -874,7 +926,8 @@ public:
     // player taken in: the engine he drove), else the engineer's first.
     // `guest`: 0 at its controls (a helper, an owner), 1 a guest (stage 2;
     // at the door of car `seat`, his hands idle), 2 a guest with the controls.
-    [[nodiscard]] std::string help(std::uint64_t id, std::size_t seat = SIZE_MAX, bool owner = false, int guest = 0);
+    // `by_server`: the server runs it, he is its engineer (no one's helper).
+    [[nodiscard]] std::string help(std::uint64_t id, std::size_t seat = SIZE_MAX, bool owner = false, int guest = 0, bool by_server = false);
     void stop_helping();
     [[nodiscard]] std::uint64_t helping() const noexcept { return helping_; }
     // Car `car`'s cab as the engineer's DLLs showed it; its cab triggers play here.
@@ -930,6 +983,15 @@ public:
     [[nodiscard]] const std::vector<ScreenBatch>& screen_batches() const noexcept { return screen_batches_; }
     // Those screens (the batches' `screen`), in scene coordinates.
     [[nodiscard]] const std::vector<ScreenPlane>& screen_planes() const noexcept { return screen_planes_; }
+    // The trains' displays drawn on triangles of the scene this frame (a
+    // plane of their own, a glowing part of an image: docs/train-displays.md),
+    // scene coordinates (filled by submit()).
+    struct SceneDisplay {
+        WGPUTextureView view = nullptr;
+        std::vector<renderer::ScreenImageVertex> vertices;
+        bool glow = true; // false: lit by the scene
+    };
+    [[nodiscard]] const std::vector<SceneDisplay>& scene_displays() const noexcept { return scene_displays_; }
     // The cars drawn this frame (filled by submit()), each with its key, the
     // matrix it was drawn with and its model's box: their moves for the
     // screen's motion and the rays' light kept (renderer::MovingCars).
@@ -949,6 +1011,9 @@ public:
         double length{};             // the whole train, as Train::length()
     };
     [[nodiscard]] std::string consist_layout(std::string_view consist, ConsistLayout& layout) const;
+    // A placement's train laid out so (a train lifted off the track, put
+    // again from Track control: 2026-12-12).
+    [[nodiscard]] std::string placement_layout(const net::PlacementTrain& train, ConsistLayout& layout) const;
     // Track control's train menu (2026-11-21, the organiser): the train's
     // cars laid out as a consist's; the train put again at another place
     // (the front of its first car, facing the way it runs; standing still);
@@ -1033,10 +1098,17 @@ public:
     void report_hand_switch() const;
     // --capture-screen-click: as a mouse click on that screen object of the driven cab.
     void click_screen(std::uint32_t display, std::size_t object);
+    // --capture-display-click: as the mouse's click at (x, y) (its pixels)
+    // of the driven cab's car's display `display`; false: no such display.
+    bool click_display(const std::string& display, float x, float y);
     // A test (--capture-passage): the engineer on foot in car `car`'s cab or
     // salon, at its passage door towards the next car, the door opened.
     void stand_at_passage(std::size_t car);
     [[nodiscard]] std::string car_menu_report() const;
+    // The pneumatics inspector on car `car` of the driven train
+    // (--capture-air-inspector) and what it shows.
+    void open_air_inspector(std::size_t car);
+    [[nodiscard]] std::string air_inspector_report() const { return air_inspector_.report(); }
     // For the capture report: lights, pantographs, the line, cables, the
     // native plugin, of every train.
     [[nodiscard]] std::string systems_report() const;
@@ -1091,6 +1163,10 @@ public:
     [[nodiscard]] std::string save_path(std::uint64_t id, const std::string& name);
     // The camera follows train `id` (0: the driven train).
     void follow_train(std::uint64_t id);
+    // The player chose train `id` on Track control ("Jump to train"): the
+    // camera follows it, and F5 shows it till he takes a cab again (else
+    // F5 shows his own train: shown_unit).
+    void jump_to_train(std::uint64_t id);
     // The route's signals, for the test drivers (next signal and its aspect).
     void set_signals(const simulation::SignalSystem* signals) noexcept { signals_ = signals; }
     // The ALSN codes the track gives the trains (viewer_scene updates it).
@@ -1118,6 +1194,16 @@ public:
     // train's cars (again: the next page; with Shift: the train as a whole),
     // Ctrl+F5 the speed limits and the kilometre, F6 the stations ahead.
     void car_info_key(bool shift);
+    // openRTS's couplers' jerks since the last take (a joint pulled out to
+    // its end, Train's coupler_jerk events): the joint's place in the
+    // scene and how fast it opened, m/s; for their sound (coupler_sounds.hpp).
+    struct CouplerJerk {
+        std::size_t unit{};
+        std::uint32_t car{}; // the car before the joint
+        float speed{};
+        glm::vec3 at{};
+    };
+    [[nodiscard]] std::vector<CouplerJerk> take_coupler_jerks();
     void update_car_view(ViewerCamera& camera);
     void toggle_limits_panel() noexcept { limits_panel_ = !limits_panel_; }
     void toggle_stations_panel() noexcept { stations_panel_ = !stations_panel_; }
@@ -1135,6 +1221,8 @@ public:
     // train's first step has its signal ahead (SignalView::take_new_trains).
     void set_signal_intake(std::function<void(std::span<const simulation::Train* const>)> intake) { signal_intake_ = std::move(intake); }
     void draw_hud();
+    void draw_air_inspector();
+    AirInspector air_inspector_; // F5's right click on a car: "Pneumatics inspector"
     // Where Track control keeps saved paths: user_paths/<route> in
     // user_data_directory().
     [[nodiscard]] std::filesystem::path user_path_folder() const;
@@ -1253,9 +1341,18 @@ private:
     std::function<bool(const std::string&)> shape_keeper_;
     std::chrono::steady_clock::time_point shapes_checked_{};
     // Shapes of cars and of their freight asked of the loader (by key): one
-    // load each for every train; the freight's loads on their way.
+    // load each for every train.
     std::unordered_set<std::string> shapes_asked_;
-    std::vector<std::future<renderer::StreamedModelAsset>> freight_loading_;
+    // The loads on their way by shape key, the cars' and the freight's (and
+    // the cargo's): held here, not by the car, so a train removed or rebuilt
+    // mid-load (a network game's train sent again, a coupling, a cut) loses
+    // none and leaves no shape asked for ever with no car ever drawn.
+    std::unordered_map<std::string, std::future<renderer::StreamedModelAsset>> shape_loads_;
+    std::unordered_map<std::string, std::future<renderer::StreamedModelAsset>> freight_loads_;
+    // Shapes whose file failed to load (never asked again), and how often a
+    // shape that went missing on its way to the library was asked again.
+    std::unordered_set<std::string> shapes_failed_;
+    std::unordered_map<std::string, int> shape_retries_;
     std::shared_ptr<const formats::Activity> pending_activity_;
     std::vector<std::pair<ActivityId, ActivityId>> activity_couplings_; // take_activity_couplings
     std::vector<ActivityCut> activity_cuts_;                             // take_activity_cuts
@@ -1331,6 +1428,10 @@ private:
     std::vector<CarAction> car_actions_;   // take_car_actions
     std::vector<Coupling> couplings_;      // take_couplings
     std::vector<Cut> cuts_;                // take_cuts
+    bool structure_by_server_ = false;     // set_structure_by_server
+    std::vector<CouplingAsk> coupling_asks_; // take_coupling_asks
+    std::vector<CutAsk> cut_asks_;           // take_cut_asks
+    std::map<std::pair<std::uint64_t, std::uint64_t>, double> coupling_asked_at_; // ask_coupling: a pair's last ask (steady s)
     std::string board_prompt_;             // Enter at another cab's door (his other trains, the far end of his own)
     // Hand switches (RTS 0x414D24 / 0x4121BC): the junction the engineer on
     // foot stands by, and the throws a network game sends to the server.
@@ -1346,6 +1447,7 @@ private:
     void take_shell_asks();
     void draw_shell_asks();
     bool guest_boarding_ = false;
+    std::set<std::uint64_t> others_trains_; // set_others_trains
     bool guest_hands_ = true;
     // The cabs of engines he is not in, by car key: the ones he stood at
     // (their doors for boarding) and the ones he left, kept with their
@@ -1462,7 +1564,9 @@ private:
     std::vector<ActivityId> traffic_started_; // take_activity_started
     double traffic_logged_ = -1.0e9;          // the time of day the traffic was last logged
     void load_user_paths();
-    // The unit the information panels describe: the followed train, else the driven one.
+    // The unit the information panels describe (F5, Ctrl+F5): one chosen
+    // on Track control and followed still, else the train he is in or was
+    // last in (driven, or aboard another's), else the followed one.
     [[nodiscard]] const Unit* shown_unit() const;
     // Platforms ahead of the unit's leading end: (station and platform, metres).
     // F6: the stations and stops ahead (RTS 0x466F70) and, openRTS, the
@@ -1509,6 +1613,7 @@ private:
     const simulation::SignalSystem* signals_ = nullptr;
     const simulation::AlsnSystem* alsn_ = nullptr; // the codes the track gives
     std::uint64_t follow_id_ = 0;
+    std::uint64_t follow_chosen_ = 0; // jump_to_train's, while followed
     std::size_t spawned_ = 0;
     std::uint32_t numbered_trains_ = 0; // RTS's train counter for car numbers
     void number_cars(Unit& unit);
@@ -1531,6 +1636,7 @@ private:
     };
     std::unordered_map<std::uint32_t, CarViewMemory> car_view_memory_;
     bool car_info_overall_ = false;
+    bool car_info_shown_once_ = false; // --capture-car-info opened it
     std::size_t car_page_ = 0;
     static constexpr std::size_t car_page_size = 15;
     bool limits_panel_ = false;
@@ -1757,6 +1863,16 @@ private:
     bool keys_were_live_ = true;             // cab_keys_live() the last frame
     glm::vec2 drag_cursor_{};                // where the cursor was when a dragged control last moved
     std::vector<ScreenBatch> screen_batches_; // this frame's cab screens, scene coordinates
+    std::vector<SceneDisplay> scene_displays_; // this frame's displays on triangles, scene coordinates
+    bool display_pressed_ = false;             // the mouse pressed on a display's button, not let go yet
+    // The next station for the displays (Station), each train's, looked up
+    // once a second.
+    struct DisplayStation {
+        double at = -1e9; // s of the steady clock when looked up
+        std::string name;
+        double distance = 0.0;
+    };
+    std::unordered_map<const void*, DisplayStation> display_stations_;
     std::vector<ScreenPlane> screen_planes_;  // their screens, scene coordinates
     std::vector<renderer::MovingCar> drawn_cars_; // this frame's cars as drawn (drawn_cars())
     // The cab shape's placement in the last submitted frame: the mouse ray and
@@ -1887,12 +2003,18 @@ private:
     void spin_slipping_wheels(float elapsed);
     // The cab state the 3-D cab of car `car` shows: a DLL's or the native plugin's.
     [[nodiscard]] const dllhost::CarOutput* cab_state(std::size_t car) const;
+    [[nodiscard]] const dllhost::CarOutput* cab_state_base(std::size_t car) const; // before openRTS's САВПЭ screen
     // What lights and textures car `car`'s interior: its DLL's output, or for
     // a helper the engineer's.
     [[nodiscard]] const dllhost::CarOutput* interior_output(std::size_t car) const;
     // The train the player is aboard as its driver or a helper.
     [[nodiscard]] bool aboard(const Unit& unit, std::size_t u) const noexcept;
+    // The mixer's category of a train's sounds: its own while he drives or
+    // helps on it, else another train's.
+    [[nodiscard]] audio::SoundCategory sound_category(const Unit& unit, std::size_t u) const noexcept;
     std::uint64_t helping_ = 0;                                // the train he helps on (TrainView id), 0 none
+    bool helping_owner_ = false;                               // at its controls as an owner of it
+    bool helping_by_server_ = false;                           // the server runs it: he is its engineer
     std::uint64_t helper_own_ = 0;                             // his own driven train before, to drive again after
     std::map<std::size_t, dllhost::CarOutput> helper_outputs_; // the engineer's cabs, by car
     std::map<std::size_t, dllhost::CarOutput> helper_shown_;   // as drawn: switch frames and gauges eased towards them
@@ -1912,6 +2034,8 @@ private:
     std::map<std::size_t, std::vector<std::vector<std::uint16_t>>> helper_aux_triggers_;
     std::map<std::size_t, double> helper_watched_until_;
     double helper_clock_ = 0.0;
+    TrainDisplays* displays_ = nullptr; // set_displays
+    double display_clock_ = 0.0;        // set_display_clock, s
     // A coupling being fixed (the car menu's "Fix coupling", RTS 0x463F84
     // id 17: 120 s, 0x424488 counts it down).
     struct Repair {
@@ -2013,6 +2137,7 @@ private:
     bool follow_ = true;
     bool free_after_look_ = false; // look_once_then_free
     std::size_t joints_ = 0, junctions_ = 0, coupler_breaks_ = 0, derailments_ = 0;
+    std::vector<CouplerJerk> coupler_jerks_; // since the last take_coupler_jerks (`at` set there)
     bool end_of_track_ = false;
     std::unique_ptr<audio::SoundBank> bank_;
     // openRTS's own braking sound (train_extra_sounds.hpp), and which scripts
@@ -2043,6 +2168,25 @@ private:
     // the dispatcher follows no route for it, the САВПЭ does.
     std::unique_ptr<simulation::TrainRoute> placed_route_;
     std::string placed_path_; // its file
+    // Stage 3: its screen, lamp and keys on the cab car (savpe_car_) of the
+    // driven train, from the cab's switches (their states' edges), drawn
+    // over the unloaded Usavp.dll's (cab_state).
+    void update_savpe_panel(float elapsed);
+    std::optional<simulation::SavpePanel> savpe_panel_;
+    simulation::SavpeControls savpe_controls_;
+    std::size_t savpe_car_ = SIZE_MAX;
+    std::vector<std::uint8_t> savpe_keys_; // the keys held last frame
+    mutable dllhost::CarOutput savpe_output_;
+    // Stage 4: the timetable it goes by (made in the game, or taken by its
+    // number on the keys), its maker's window.
+    std::optional<simulation::SavpeTimetable> savpe_timetable_;
+    std::uint64_t savpe_timetable_version_ = 0;
+    std::uint64_t savpe_maker_train_ = 0; // the train the maker opened by itself for (the start menu's choice)
+    SavpeMaker savpe_maker_;
+    [[nodiscard]] std::filesystem::path savpe_timetables_file() const;
+    void open_savpe_maker();
+    void draw_savpe_maker();
+    void take_savpe_train(std::uint32_t number);
     std::uint64_t placed_train_{};
     // openRTS's arcs at the pantographs (pantograph_arcs.hpp): worked out
     // with the lights, their cracks played with the sounds.
@@ -2088,6 +2232,7 @@ private:
     int own_klub_ = 0;
     bool no_brakes_dll_ = false; // Brakes.dll not loaded where all of it is openRTS's (the next train)
     int own_savpe_ = 0;
+    int passenger_gear_ = 0;     // under openRTS's couplers: 0 the files' couplings, 1 Р-2П, 2 Р-5П
     int own_couplers_ = 0;       // 1: openRTS's couplers (draft gears)          // 1: openRTS's САВПЭ in place of Usavp.dll (the next train)
     bool dll_64_ = false;        // the DLLs' 64-bit builds where the train has them all (the next train)
     // Each engine's Brakes.dll parameters (trainplugin::brakes_parameters).
@@ -2117,6 +2262,10 @@ private:
     // (load_brake_choices), on unless turned off (2026-12-03); applied with
     // the realistic air only.
     bool freight_auto_mode_ = true;
+    // TrainSettings::physical_air, remembered as physical_air (experimental,
+    // off unless turned on); applied with the realistic air only.
+    bool physical_air_ = false;
+    bool physical_air_run_ = false; // --physical-air
     // The speed posts' limits without the routes' +3 km/h
     // (SpeedLimits::set_without_tolerance), remembered as
     // limits_without_tolerance.
@@ -2212,10 +2361,12 @@ public:
     // (take_couplings). False when either train is not here or not placed.
     bool join_trains(std::uint64_t survivor, std::uint64_t absorbed, bool at_front, bool other_front, double gap);
     // The server cut train `id` before car `index` (another player at its
-    // joint, 0x460E): the same cut here, not told to it again. The ids of
-    // the part with the cars before the cut (the train's own) and of the
+    // joint, 0x460E; or the cut this game asked, with its cocks and
+    // couplers as asked): the same cut here, not told to it again. The ids
+    // of the part with the cars before the cut (the train's own) and of the
     // rest; none when the train is not here.
-    [[nodiscard]] std::optional<std::pair<std::uint64_t, std::uint64_t>> cut_train(std::uint64_t id, std::size_t index);
+    [[nodiscard]] std::optional<std::pair<std::uint64_t, std::uint64_t>> cut_train(std::uint64_t id, std::size_t index, bool close_cocks = true,
+                                                                                   bool keep_open = true);
 
 private:
     // The car menu's "Couple" (0x469ED8): unit `unit_index` coupled at its
@@ -2224,6 +2375,14 @@ private:
     // `keep_this`: this train goes on as the coupled one (a traffic train
     // coupling to cars), else the earlier unit does.
     bool couple_standing(std::size_t unit_index, std::size_t car, bool front, bool keep_this_train = false);
+    // structure_by_server(): the cut asked of the server instead (true), the
+    // part leaving as split() would make it; false: not such a game.
+    bool ask_cut(std::size_t unit_index, std::size_t index, bool close_cocks, bool keep_open);
+    // A coupling asked of the server (once a second at most for a pair).
+    void ask_coupling(const simulation::Train& ours, const simulation::Train& other, bool front, bool other_front);
+    // The car split() keeps the driver with (his cab's in the driven
+    // train, else the first engine's), if any.
+    [[nodiscard]] std::optional<std::size_t> driver_car(std::size_t unit_index) const;
     // Joins `absorbed`'s unit into `survivor`'s after Train::couple (as
     // resolve_contacts reports it); returns the survivor's index.
     // `announce` false: the server's own coupling, not told to it again.

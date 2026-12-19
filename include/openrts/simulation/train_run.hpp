@@ -94,8 +94,20 @@ struct TrainWorld {
     const SpeedLimits& limits;
     // Trains on the track not in the step (the network game's players'
     // trains on the server, moved by their clients): traffic stops behind
-    // them as behind the others.
+    // them as behind the others, and the step's trains meet them as
+    // another computer's (held at them as at a wall, the force they put
+    // into them told to `met`; a coupling only reported asked: their
+    // owners' programs ask it).
     std::span<Train* const> others = {};
+    // The order the runs' own parts step in (their traffic and physics), by
+    // index into the runs; empty: as given. The result must not depend on it
+    // (docs/net-protocol-v2.md, "State ownership" 4): the world-order test
+    // shuffles it, and step 4's threads will not keep any order.
+    std::span<const std::size_t> order = {};
+    // A network game whose server alone couples (protocol v2 revision 2):
+    // the meetings only report the couplings (ContactResult::couple_asked),
+    // `met` asks them of the server.
+    bool ask_couplings = false;
 };
 
 // The step's parts, each 0.05 s after the meetings (couplings), in this
@@ -113,14 +125,18 @@ struct TrafficCouple {
     std::size_t run{};
     bool front = true;
 };
+// The waiting points passed (TrafficOrders::pass_mark) told to the
+// dispatcher after every run's orders, by the trains' ids.
 [[nodiscard]] std::vector<TrafficCouple> step_traffic(std::span<TrainRun* const> runs, const TrainWorld& world);
-// 3. Physics: every train not another computer's steps; its events, in
-//    order, with the run they are of.
+// 3. Physics: every train not another computer's steps (in `order`, else
+//    as given), its junction writes queued; then the writes applied
+//    (apply_junction_writes), so no train's step writes the track another
+//    reads in the same step. Its events, by run, each run's in order.
 struct RunEvent {
     std::size_t run{};
     TrainEvent event;
 };
-[[nodiscard]] std::vector<RunEvent> step_physics(std::span<TrainRun* const> runs);
+[[nodiscard]] std::vector<RunEvent> step_physics(std::span<TrainRun* const> runs, std::span<const std::size_t> order = {});
 
 // The world of trains' step (step 5 part 5): what the viewer and the server
 // both run each 0.05 s, after the DLLs' step. The owner keeps the trains
@@ -128,16 +144,19 @@ struct RunEvent {
 // them itself through the hooks; `runs` gives them as they are now (asked
 // again after a change). In order:
 // 1. the meetings, on the positions the step starts from (resolve_contacts:
-//    this program's trains first, another computer's after, two of those
-//    never meeting): each told to `met`; a coupling changes the runs, and
-//    the rest meet on the next step;
+//    this program's trains first, another computer's after, then the
+//    world's `others`, two of those never meeting): each told to `met`; a
+//    coupling changes the runs, and the rest meet on the next step;
 // 2. the sleep of STATIC consists (step_sleep);
 // 3. the traffic (step_traffic): a train up against the cars it couples to
 //    told to `traffic_couple`;
 // 4. the physics (step_physics): each run's events, in order, to `event`;
+//    the trains' junction writes applied after the last train;
 // 5. a broken coupler (the first of a run this step) cut there, from the
 //    last run back (`coupler_broke`: the car before the break, from 1);
-// 6. the dispatcher's paths: progress and the junctions reserved ahead.
+// 6. the dispatcher's paths: progress and the junctions reserved ahead;
+// 7. the junctions forget trains that are neither runs nor `others`
+//    (TrackNetwork::keep_occupants).
 struct WorldHooks {
     // A meeting: coupled (`result.survivor` took `result.absorbed`: the
     // owner merges their runs; true: the runs changed) or stopped short.

@@ -90,25 +90,24 @@ struct DistributorState {
     float reference{};  // the level remembered: 483 its РК, 292 the ЗР when the application began
     bool braking = false;   // an application is on
     bool emergency = false; // the emergency front has reached the car
-    // The 483's chambers between the piston and the brake cylinder, atm: the
-    // spool chamber (ЗК) takes the pipe's air through the open piston and
-    // feeds the extra chamber (КДР), which fills the cylinder - so the fill
-    // has its two stages, fast up to about 0.6 of the full pressure and slow
-    // to the end. Unused by the other distributors.
-    float zk{};
-    float kdr{};
     // ЭВР 305: its РК (1.5 l), which its relay keeps the ТЦ at, and whether
     // the switching valve has the ТЦ on the 305's side (else the 292's).
     float ep_chamber{};
     bool ep_side = false;
-    // 483: the lowest the pipe stood while braking (its flat release).
-    float pipe_low{};
-    // The 418's channels (cab_brakes.hpp): an application begins with one
-    // additional discharge, and the channel keeps the ТЦ's target even when
-    // the cylinder is let off outside the distributor (an engine's own
-    // release, the 254).
-    bool discharge = false;
+    // 483: its ЗК (the spool chamber, 5.5 l): it follows the pipe down and
+    // the РК lets air into it as the pipe rises (the flat release). < 0:
+    // not known yet, from the pipe at the next step.
+    float spool = -1.0f;
+    // Its ТЦ channel: the pressure it fills its cylinder to, as it works it
+    // (not what the 254's release or a leak takes from the cylinder): the
+    // 418's ДТЦ reads it (Афонин §4.7, Асадченко §4.3.5).
     float channel{};
+    // An application began in this sub-step with its additional discharge
+    // (the 483's quick service, the 292's КДР, an emergency): the 418's ДДР.
+    bool discharge = false;
+    // 483 braked: its magistral part's plunger moved over by a rise of the
+    // pipe above the ЗК (the РК feeding the ЗК), until the ЗК has caught up.
+    bool plunger = false;
 };
 
 // What the car gives its distributor.

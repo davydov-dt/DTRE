@@ -1,9 +1,11 @@
 #include <openrts/renderer/route_streamer.hpp>
 
+#include <openrts/core/load_budget.hpp>
 #include <openrts/core/profile.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <deque>
 #include <exception>
 #include <future>
@@ -67,8 +69,23 @@ struct RouteStreamer::Impl {
     // The models handed out (take_ready_models) and, for those no loaded tile
     // around the camera places any more, since when (take_released_models).
     std::unordered_map<std::string, core::VirtualPath> held_models;
+    // Models handed out as a Static's look: a TrackObj placing one later
+    // has it loaded again with its track look (mark_track_shape).
+    std::unordered_set<std::string> plain_models;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> unwanted_since;
-    std::deque<core::VirtualPath> pending_models;
+    // Not started yet, kept in rank order (StreamedModelAsset::load_rank): on a
+    // weak CPU each model waits for its textures' compression, one at a time,
+    // and a single queue in the tiles' order left the rails and signal masts
+    // around the camera behind the trees, cars and houses of the whole radius
+    // (testers' FX held to two cores, 2026-12-15).
+    struct Pending {
+        core::VirtualPath path;
+        int rank = 0;
+    };
+    std::deque<Pending> pending_models;
+    std::unordered_map<std::string, int> pending_rank; // by key, of those in pending_models
+    std::unordered_map<std::string, int> task_rank;    // by key, of those in model_tasks
+    formats::RoutePosition camera{};                   // at the last update
     std::vector<StreamedModelAsset> ready_models;
     std::size_t task_limit = max_concurrent_model_tasks;
     // The tiles around the camera at the last update; changed: the models
@@ -80,6 +97,7 @@ struct RouteStreamer::Impl {
     mutable std::vector<TileKey> visible_tiles;
     mutable bool visible_stale = true;
     mutable std::uint64_t visible_generation = 0;
+    mutable std::uint64_t visible_revision = 0; // the generation's and the in-place changes' (visible_revision())
 
     explicit Impl(std::shared_ptr<const core::Vfs> shared) : vfs(shared), resolver(std::move(shared)) {}
 
@@ -93,7 +111,7 @@ struct RouteStreamer::Impl {
         if (!world) return;
         for (const auto& entry : vfs->list(*world)) {
             if (entry.directory) continue;
-            if (const auto coordinate = formats::parse_world_tile_name(entry.path.filename())) {
+            if (const auto coordinate = formats::parse_world_file_name(entry.path.filename())) {
                 world_files.emplace(*coordinate, entry.path);
             }
         }
@@ -127,6 +145,8 @@ struct RouteStreamer::Impl {
             } else {
                 const auto resolved = resolver.resolve(assets::AssetKind::shape, object.shape_file.generic_string(), context);
                 if (resolved.found()) source = *resolved.resolved_path;
+                // A track or road section: RTS's track look (SNOW in winter).
+                if (source && object.kind == formats::WorldObjectKind::track) mark_track_shape(*source);
             }
             if (!source) return std::nullopt;
             return StreamedInstance{
@@ -175,9 +195,40 @@ struct RouteStreamer::Impl {
         };
     }
 
-    void request_model(const core::VirtualPath& shape) {
+    static constexpr int far_rank = 127;
+
+    // The object's rank: what the driver needs first (the track, the signals'
+    // masts, speed posts, crossings), then the rest; the nearer first.
+    [[nodiscard]] int rank_of(const StreamedInstance& instance) const {
+        constexpr double tile_size = formats::route_tile_size;
+        const auto& p = instance.position;
+        const double dx = (p.tile_x - camera.tile_x) * tile_size + p.x - camera.x;
+        const double dz = (p.tile_z - camera.tile_z) * tile_size + p.z - camera.z;
+        const int band = static_cast<int>((std::min)(std::sqrt(dx * dx + dz * dz) / 256.0, 63.0));
+        using Kind = formats::WorldObjectKind;
+        const bool needed = instance.kind == Kind::track || instance.kind == Kind::dynamic_track || instance.kind == Kind::signal
+                            || instance.kind == Kind::speed_post || instance.kind == Kind::level_crossing;
+        return (needed ? 0 : 64) + band;
+    }
+
+    void queue_model(const core::VirtualPath& shape, const int rank) {
+        pending_rank[shape.key()] = rank;
+        const auto at = std::find_if(pending_models.begin(), pending_models.end(), [&](const Pending& p) { return p.rank > rank; });
+        pending_models.insert(at, Pending{.path = shape, .rank = rank});
+    }
+
+    void request_model(const core::VirtualPath& shape, const int rank = far_rank) {
         if (shape.empty()) return; // a car spawner
-        if (requested_models.insert(shape.key()).second) pending_models.push_back(shape);
+        auto key = shape.key();
+        if (requested_models.insert(key).second) {
+            queue_model(shape, rank);
+            return;
+        }
+        // Asked again by a nearer or more needed object while it waits: up.
+        if (const auto it = pending_rank.find(key); it != pending_rank.end() && rank < it->second) {
+            std::erase_if(pending_models, [&](const Pending& p) { return p.rank == it->second && p.path.key() == key; });
+            queue_model(shape, rank);
+        }
     }
 
     void collect_loaded_tiles() {
@@ -192,7 +243,12 @@ struct RouteStreamer::Impl {
             // The tile may have been read before an origin change.
             for (auto& instance : state.instances) relocate(instance);
             visible_stale = true;
-            for (const auto& instance : state.instances) request_model(instance.source_path);
+            for (const auto& instance : state.instances) {
+                request_model(instance.source_path, rank_of(instance));
+                if (instance.kind == formats::WorldObjectKind::track && plain_models.erase(instance.source_path.key()) != 0) {
+                    rebuilt.push_back(instance.source_path);
+                }
+            }
         }
     }
 
@@ -204,10 +260,19 @@ struct RouteStreamer::Impl {
             }
 
             auto asset = it->second.get();
+            if (asset.ok() && is_track_shape(asset.source_path) && asset.model.description.alternative_texture != 1) {
+                // Loaded as a Static's while a TrackObj placed it: again.
+                queue_model(asset.source_path, asset.load_rank);
+                task_rank.erase(it->first);
+                it = model_tasks.erase(it);
+                continue;
+            }
             if (asset.ok()) {
+                if (!is_track_shape(asset.source_path)) plain_models.insert(asset.source_path.key());
                 held_models.emplace(asset.source_path.key(), asset.source_path);
                 ready_models.push_back(std::move(asset));
             }
+            task_rank.erase(it->first);
             it = model_tasks.erase(it);
         }
     }
@@ -223,21 +288,27 @@ struct RouteStreamer::Impl {
                 if (!instance.source_path.empty()) wanted.insert(instance.source_path.key());
             }
         }
-        std::erase_if(pending_models, [&](const core::VirtualPath& path) {
-            auto key = path.key();
+        std::erase_if(pending_models, [&](const Pending& p) {
+            auto key = p.path.key();
             if (wanted.contains(key)) return false;
             requested_models.erase(key);
+            pending_rank.erase(key);
             return true;
         });
     }
 
     void start_model_tasks() {
         while (model_tasks.size() < task_limit && !pending_models.empty()) {
-            auto path = std::move(pending_models.front());
+            auto [path, rank] = std::move(pending_models.front());
             pending_models.pop_front();
             auto key = path.key();
-            auto task = std::async(std::launch::async, [vfs = vfs, path, directories = texture_directories, variant = variant] {
-                return load_model_asset(*vfs, path, directories, nullptr, variant);
+            pending_rank.erase(key);
+            task_rank[key] = rank;
+            auto task = std::async(std::launch::async, [vfs = vfs, path, rank, directories = texture_directories, variant = variant] {
+                const core::LoadSlot load_slot; // the loading threads' budget
+                auto asset = load_model_asset(*vfs, path, directories, nullptr, variant);
+                asset.load_rank = rank;
+                return asset;
             });
             model_tasks.emplace(std::move(key), std::move(task));
         }
@@ -284,12 +355,13 @@ void RouteStreamer::set_origin(const formats::RoutePosition& origin) {
 }
 
 void RouteStreamer::set_task_limit(const std::size_t tasks) noexcept {
-    impl_->task_limit = (std::max)(tasks, std::size_t{1});
+    impl_->task_limit = tasks;
 }
 
 void RouteStreamer::update(const formats::RoutePosition& camera) {
     OPENRTS_ZONE("route streaming");
     for (auto& [_, state] : impl_->tiles) state.desired = false;
+    impl_->camera = camera;
     std::vector<TileKey> desired;
 
     for (int z = -impl_->radius; z <= impl_->radius; ++z) {
@@ -305,6 +377,7 @@ void RouteStreamer::update(const formats::RoutePosition& camera) {
                 // A throw on the worker is the tile's error (its future's
                 // get() would rethrow it on the main thread).
                 tile->second.task = std::async(std::launch::async, [impl = impl_.get(), path = file->second] {
+                    const core::LoadSlot load_slot; // the loading threads' budget
                     try {
                         return impl->load_tile(path);
                     } catch (const std::exception& e) {
@@ -357,11 +430,12 @@ void RouteStreamer::apply(const std::span<const StreamedChange> changes) {
             if (!impl.visible_stale)
                 for (auto& v : impl.visible)
                     if (v.uid == change.uid && v.world_tile_x == key.first && v.world_tile_z == key.second) v = *made;
+            ++impl.visible_revision;
             continue;
         }
         if (had != instances.end()) instances.erase(had);
         if (made) {
-            impl.request_model(made->source_path);
+            impl.request_model(made->source_path, 0); // the editor's change: shown at once
             instances.push_back(std::move(*made));
         }
         impl.visible_stale = true;
@@ -442,6 +516,7 @@ const std::vector<StreamedInstance>& RouteStreamer::visible_instances() const {
         impl.visible_tiles = std::move(tiles);
         impl.visible_stale = false;
         ++impl.visible_generation;
+        ++impl.visible_revision;
     }
     return impl.visible;
 }
@@ -450,10 +525,20 @@ std::uint64_t RouteStreamer::visible_generation() const noexcept {
     return impl_->visible_generation;
 }
 
+std::uint64_t RouteStreamer::visible_revision() const noexcept {
+    return impl_->visible_revision;
+}
+
 RouteStreamerStats RouteStreamer::stats() const {
     RouteStreamerStats result;
     result.pending_model_assets = impl_->model_tasks.size() + impl_->pending_models.size();
     result.ready_model_assets = impl_->ready_models.size();
+    for (const auto& each : impl_->pending_models) {
+        if (each.rank >= first_scenery_rank) break; // in rank order
+        ++result.needed_model_assets;
+    }
+    for (const auto& [_, rank] : impl_->task_rank) result.needed_model_assets += rank < first_scenery_rank ? 1 : 0;
+    for (const auto& asset : impl_->ready_models) result.needed_model_assets += asset.load_rank < first_scenery_rank ? 1 : 0;
     for (const auto& [_, state] : impl_->tiles) {
         if (state.desired) ++result.requested_tiles;
         if (state.loaded) ++result.loaded_tiles;

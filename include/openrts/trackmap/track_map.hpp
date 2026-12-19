@@ -23,6 +23,13 @@
 // control and the server's window build their panels and menus on it.
 namespace openrts::trackmap {
 
+// A signal's aspect (RTS's SIGASP_*) as the map and the line profile colour
+// it, one palette (2026-12-13: the console showed RESTRICTING yellow, the
+// profile white): red STOP and STOP_AND_PROCEED, white RESTRICTING, yellow
+// the approaches, green the clears; grey a head that lights nothing (`dark`)
+// or an aspect unknown.
+[[nodiscard]] ImU32 signal_aspect_colour(int aspect, bool dark = false);
+
 // A train: its cars, front and rear, and how it is drawn.
 struct MapTrain {
     std::uint64_t id{};
@@ -33,6 +40,11 @@ struct MapTrain {
     // its last car, pointing past it.
     bool rear_first = false;
     std::vector<std::pair<simulation::TrackPoint, simulation::TrackPoint>> cars; // front, rear
+    // By car: a locomotive, drawn with a red core, so a train pushed from
+    // behind shows its engine at the rear and its arrow at the cars ahead
+    // (2026-12-12: the arrow was taken for the engine; 2026-12-13 red, a
+    // dark core was hard to see). Shorter: none marked.
+    std::vector<bool> engines;
 };
 
 // An arrow just ahead of `front`, pointing away from `rear`: the way a
@@ -81,6 +93,10 @@ struct Layers {
     bool sidings = true;
     bool station_names = true;
     bool signal_names = true;
+    // The signal names' size against the map's (2.5 m tall, at most 16 px),
+    // and on white plates (testers 2026-12-12: small, unseen zoomed out).
+    float signal_name_scale = 1.5f;
+    bool signal_name_plates = true;
     bool junction_ids = false;
     bool retarders = true; // the hump's track retarders (their points, each one's setting)
 };
@@ -100,6 +116,13 @@ public:
     std::optional<std::uint32_t> selected_signal;
     // A signal object's name ("литера"), and more lines for its tooltip.
     std::function<std::string(std::uint32_t object)> signal_name;
+    // A head's name (its TDB item's in the route database). A signal with
+    // heads of both ways (a shunting signal and the other way's white marker
+    // on one mast: two signals on rts_server.exe's console) is drawn as two
+    // squares, each in the colour of its own heads; given this, each name
+    // stands by the track of the heads it belongs to, else the object's name
+    // by its first head's.
+    std::function<std::string(std::uint32_t head)> signal_head_name;
     std::function<std::vector<std::string>(std::uint32_t object)> signal_notes;
     // The owner's own drawing, after the map's layers, in its clip.
     std::function<void(ImDrawList*)> overlay;

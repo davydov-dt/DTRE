@@ -14,6 +14,7 @@ struct State {
     ImDrawList* panel_list = nullptr;
     int frame = -1;          // ImGui's frame the view was set in
     int foreground_clip = -1; // the frame the foreground list got its clip
+    int covered = -1;         // the frame a menu covers the game (set_game_covered)
     ImGuiID dock_class = 0;
 };
 
@@ -111,6 +112,8 @@ ImDrawList* game_foreground() {
     // window's items, under the editor's menus, popups and windows (on the
     // foreground list the frame rate covered its menus, 2026-12-05).
     if (s.set && s.panel_list && s.frame == ImGui::GetFrameCount()) return s.panel_list;
+    // The game's menu over it: under every window (and the menu's dimming).
+    if (s.covered == ImGui::GetFrameCount()) return ImGui::GetBackgroundDrawList();
     ImDrawList* list = ImGui::GetForegroundDrawList();
     // Once a frame (the list is new each frame): the picture's clip.
     if (s.set && s.foreground_clip != ImGui::GetFrameCount()) {
@@ -125,6 +128,10 @@ ImDrawList* game_background() {
     if (!shown(s)) return unseen_list();
     if (s.set && s.panel_list && s.frame == ImGui::GetFrameCount()) return s.panel_list;
     return ImGui::GetBackgroundDrawList();
+}
+
+void set_game_covered() {
+    state().covered = ImGui::GetFrameCount();
 }
 
 void set_dock_class(const ImGuiID id) {

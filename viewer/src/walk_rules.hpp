@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
+#include <string_view>
 #include <vector>
 
 #include <glm/mat4x4.hpp>
@@ -91,5 +93,52 @@ struct BoxStep {
 };
 [[nodiscard]] BoxStep step_among_boxes(const std::vector<PlacedBoxes>& objects, const glm::vec3& from, const glm::vec3& to,
                                        float height);
+
+// A box's eight corners in its shape's space, turned and moved as the step
+// among the boxes takes it (the bounds shown by Ctrl+Num*,
+// object_bounds.hpp): corner k has the high X when k & 1, the high Y when
+// k & 2, the high Z when k & 4.
+[[nodiscard]] std::array<glm::vec3, 8> box_corners(const formats::WalkBox& box);
+
+// The way out through a cab's outer door (Connects to EXTERIOR) when he
+// walks out of an open one (openRTS's, Engineer; RTS steps off a door's
+// plane only to a place outside every InteriorArea, 0x4322F0). Without
+// InteriorAreas: across the car's side when the door's point (its
+// InteriorPlane's middle, else its Position) is 0.3 m off the middle, else
+// along the car (`out` only). With them: the side (+-X, +-Z) where the
+// doorway's floor (its plane, else the point) leaves the rooms soonest from
+// its edge on that side, the along-or-across one when it is as near; the
+// M62's DOOR_D, its floor written across the whole vestibule (X -1.366 ..
+// 1.508), was taken for an end door and let him out into cab 2's nose,
+// under the cab (testers 2026-12-13).
+struct DoorwayOut {
+    glm::vec3 out{0.0f, 0.0f, 1.0f}; // unit, along X or Z (cab frame)
+    float edge_exit = 0.0f;          // from the floor's edge on that side to outside every room (0: past it)
+    float exit = 0.0f;               // from the door's point the same way
+    // The doorway reaches the rooms' outside: its edge at most
+    // doorway_reach inside them (in the 2026-12 build 959 of 967 such doors
+    // under 0.3 m, salons' to 0.13); a door further in leads to another
+    // room whatever its Connects says (the M62's DOOR_C5 0.68 m, DOOR_C10
+    // 1.25 m: the vestibules' doors to the engine room, MACHINE EXTERIOR):
+    // nobody walks out through it, as in RTS.
+    bool way_out = true;
+};
+inline constexpr float doorway_reach = 0.5f; // m
+[[nodiscard]] DoorwayOut doorway_out(const std::vector<formats::CabArea>& areas, const formats::CabDoor& door);
+
+// Whether a primitive of a world object (one walked by its surfaces: no
+// ESD_Complex / ESD_Bounding_Box boxes) is no wall nor floor to walk on: a
+// cut-out or blended one (BlendATex, BlendATexDiff) whose texture keeps less
+// than formats::cut_out_lit_as_solid of its own triangles
+// (formats::kept_inside, at RTS's cut-off: 0.3 alpha-tested, 0.9 blended).
+// Trees' and bushes' crossed cards, grass, lattices and nets keep 0.05 to
+// 0.68, glass nearly none: before, their invisible parts stopped him "almost
+// everywhere" (testers 2026-12-13: stuck by a birch's cards and its grass on
+// Uspensk). Opaque shaders (Tex, TexDiff), and a BlendATexDiff over a texture
+// it keeps (houses, platforms and footbridges are often exported so: 0.85 to
+// 1), stay surfaces. `uvs`: 6 a triangle (u, v of each corner); `rgba`:
+// width x height texels of 4 bytes (level 0).
+[[nodiscard]] bool see_through_for_walking(std::string_view shader, bool alpha_test, std::span<const float> uvs,
+                                           std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> rgba);
 
 } // namespace openrts::viewer

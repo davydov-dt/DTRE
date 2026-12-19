@@ -1,12 +1,17 @@
 #include <openrts/server/transport.hpp>
 
+#include <openrts/core/crash_report.hpp>
 #include <openrts/net/datagram.hpp>
+#include <openrts/net/v2/messages.hpp>
 #include <openrts/ui/text.hpp>
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -56,28 +61,41 @@ bool network_ready() {
 }
 void close_socket(const Socket s) { closesocket(s); }
 void shut(const Socket s) { shutdown(s, SD_BOTH); }
+int socket_error() { return WSAGetLastError(); }
 #else
 using Socket = int;
 constexpr Socket no_socket = -1;
 bool network_ready() { return true; }
 void close_socket(const Socket s) { ::close(s); }
 void shut(const Socket s) { shutdown(s, SHUT_RDWR); }
+int socket_error() { return errno; }
 #endif
 
-bool read_exact(const Socket s, std::uint8_t* out, std::size_t size) {
+// False at the end, `why` saying which (the journal: why a player left).
+bool read_exact(const Socket s, std::uint8_t* out, std::size_t size, std::string& why) {
     while (size > 0) {
         const auto got = ::recv(s, reinterpret_cast<char*>(out), static_cast<int>(std::min<std::size_t>(size, 1 << 16)), 0);
-        if (got <= 0) return false;
+        if (got == 0) {
+            why = tr("the other side closed the connection");
+            return false;
+        }
+        if (got < 0) {
+            why = trf("receive error %d", socket_error());
+            return false;
+        }
         out += got;
         size -= static_cast<std::size_t>(got);
     }
     return true;
 }
 
-bool write_all(const Socket s, const std::uint8_t* data, std::size_t size) {
+bool write_all(const Socket s, const std::uint8_t* data, std::size_t size, std::string& why) {
     while (size > 0) {
         const auto sent = ::send(s, reinterpret_cast<const char*>(data), static_cast<int>(std::min<std::size_t>(size, 1 << 20)), 0);
-        if (sent <= 0) return false;
+        if (sent <= 0) {
+            why = trf("send error %d", socket_error());
+            return false;
+        }
         data += sent;
         size -= static_cast<std::size_t>(sent);
     }
@@ -100,6 +118,11 @@ bool readable_within(const Socket s, const int timeout_ms) {
 
 double steady_seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+std::uint64_t steady_microseconds() {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
 std::string address_text(const sockaddr_storage& address) {
@@ -143,16 +166,30 @@ std::uint64_t superseding_key(const net::Bytes& bytes) {
 // One write takes queued packages up to this size together.
 constexpr std::size_t send_batch = 64u << 10;
 
+// A queue past these sizes is told to the journal once each (a player's link
+// slower than what is sent to him: his queue only grows).
+constexpr std::size_t queue_marks[] = {4u << 20, 16u << 20, 64u << 20, 256u << 20};
+
 } // namespace
 
 struct TcpServer::Impl {
+    // What waits to be sent: its bytes as they go out, and the key a newer
+    // package of the same kind supersedes it by (superseding_key).
+    struct Queued {
+        net::Bytes bytes;
+        std::uint64_t key{};
+    };
     struct Connection {
         Socket socket = no_socket;
         std::mutex mutex;
         std::condition_variable wake;
-        std::deque<net::Bytes> queue;
+        std::deque<Queued> queue;
+        bool v2 = false; // speaks protocol v2 (opened with its preamble)
+        std::size_t queued_bytes = 0;
+        std::size_t marks_told = 0; // queue_marks passed and told
         bool closing = false; // close once the queue is empty
         bool gone = false;    // the reader saw the end
+        std::string why;      // why the sender ended (the reader's end then says it)
         ~Connection() {
             if (socket != no_socket) close_socket(socket);
         }
@@ -167,6 +204,8 @@ struct TcpServer::Impl {
     std::vector<NetEvent> events;
     std::atomic<int> live = 0; // connection threads still running
     ConnectionId next_id = 1;
+    std::atomic<std::uint64_t> bytes_in = 0, bytes_out = 0, packages_in = 0;
+    std::atomic<int> protocol = 1;
 
     // The positions by UDP (net/datagram.hpp): one socket on the TCP
     // port's number; each offered connection's token, its player's address
@@ -183,6 +222,7 @@ struct TcpServer::Impl {
     std::map<ConnectionId, Peer> peers;
 
     void datagram_loop() {
+        core::name_this_thread("network: UDP");
         std::vector<std::uint8_t> buffer(2048);
         while (running) {
             if (!readable_within(udp, 100)) continue;
@@ -191,6 +231,7 @@ struct TcpServer::Impl {
             const auto got = ::recvfrom(udp, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0,
                                         reinterpret_cast<sockaddr*>(&from), &size);
             if (got <= 0) continue;
+            bytes_in += static_cast<std::uint64_t>(got);
             const auto datagram = net::read_datagram(net::ByteView(buffer.data(), static_cast<std::size_t>(got)));
             if (!datagram || datagram->token == 0 || datagram->kind == net::DatagramKind::answer) continue;
             ConnectionId connection = 0;
@@ -241,51 +282,151 @@ struct TcpServer::Impl {
     }
 
     void reader(const ConnectionId id, const std::shared_ptr<Connection> connection) {
+        core::name_this_thread(("network: reading connection " + std::to_string(id)).c_str());
         bool first = true;
+        std::string why;
         for (;;) {
             std::uint8_t head[6];
-            if (!read_exact(connection->socket, head, sizeof head)) break;
+            if (!read_exact(connection->socket, head, sizeof head, why)) break;
             const auto package = static_cast<std::uint16_t>(head[0] | (head[1] << 8));
             const auto length = static_cast<std::uint32_t>(head[2]) | (static_cast<std::uint32_t>(head[3]) << 8) |
                                 (static_cast<std::uint32_t>(head[4]) << 16) | (static_cast<std::uint32_t>(head[5]) << 24);
             // RTS drops a user whose package is too long or too short (0x47FF).
             const auto limit = !first ? package_limit : package == 0x4500 ? console_login_limit : login_limit;
-            if (length < 6 || length > limit) break;
+            if (length < 6 || length > limit) {
+                why = trf("package 0x%04X of %u bytes: not between 6 and %u", static_cast<unsigned>(package), static_cast<unsigned>(length),
+                          static_cast<unsigned>(limit));
+                break;
+            }
             NetEvent event{.kind = NetEvent::Kind::package, .connection = id, .id = package};
             event.body.resize(length - 6);
-            if (!event.body.empty() && !read_exact(connection->socket, event.body.data(), event.body.size())) break;
+            if (!event.body.empty() && !read_exact(connection->socket, event.body.data(), event.body.size(), why)) break;
+            bytes_in += length;
+            // Protocol v2's preamble (net/v2/frames.hpp): answered with the
+            // same, then v2 frames both ways. In protocol 1 it goes to the
+            // game as any first package that is not a login (0x4704).
+            if (first && protocol == 2 && length == net::v2::preamble.size() &&
+                std::equal(net::v2::preamble.begin() + 6, net::v2::preamble.end(), event.body.begin())) {
+                {
+                    std::lock_guard lock(connection->mutex);
+                    connection->v2 = true;
+                    connection->queue.push_front({net::Bytes(net::v2::preamble.begin(), net::v2::preamble.end()), 0});
+                    connection->queued_bytes += net::v2::preamble.size();
+                }
+                connection->wake.notify_all();
+                read_v2(id, connection, why);
+                break;
+            }
             first = false;
+            ++packages_in;
             push(std::move(event));
         }
         {
             std::lock_guard lock(connection->mutex);
+            // The sender's end (the server closed it, a send failed) is the
+            // reason; the reader only saw the socket shut after it.
+            if (!connection->why.empty()) why = connection->why;
             connection->gone = true;
             connection->closing = true;
         }
         connection->wake.notify_all();
-        push({.kind = NetEvent::Kind::closed, .connection = id});
+        push({.kind = NetEvent::Kind::closed, .connection = id, .why = std::move(why)});
     }
 
-    void sender(const std::shared_ptr<Connection> connection) {
+    // Puts bytes on a connection's queue (the reader's answers: a pong).
+    static void enqueue(Connection& connection, net::Bytes bytes, const std::uint64_t key = 0) {
+        {
+            std::lock_guard lock(connection.mutex);
+            if (connection.closing) return;
+            connection.queued_bytes += bytes.size();
+            connection.queue.push_back({std::move(bytes), key});
+        }
+        connection.wake.notify_all();
+    }
+
+    // A protocol v2 connection's reading after the preamble: frames cut
+    // from what comes in; a legacy envelope goes to the game as its package,
+    // a ping is answered here (the game's step may be slow, the round trip
+    // should not seem so), the rest go as messages.
+    void read_v2(const ConnectionId id, const std::shared_ptr<Connection>& connection, std::string& why) {
+        net::v2::FrameReader frames(client_frame_limit);
+        std::vector<std::uint8_t> buffer(64u << 10);
+        for (;;) {
+            const auto got = ::recv(connection->socket, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0);
+            if (got == 0) {
+                why = tr("the other side closed the connection");
+                return;
+            }
+            if (got < 0) {
+                why = trf("receive error %d", socket_error());
+                return;
+            }
+            bytes_in += static_cast<std::uint64_t>(got);
+            frames.feed(net::ByteView(buffer.data(), static_cast<std::size_t>(got)));
+            while (auto frame = frames.next()) {
+                ++packages_in;
+                using net::v2::MessageType;
+                if (frame->type == static_cast<std::uint32_t>(MessageType::legacy)) {
+                    const auto legacy = net::v2::decode_legacy(frame->body);
+                    if (!legacy) {
+                        why = tr("a legacy envelope that does not read");
+                        return;
+                    }
+                    NetEvent event{.kind = NetEvent::Kind::package, .connection = id, .id = legacy->id};
+                    event.body.assign(legacy->body.begin(), legacy->body.end());
+                    event.stamp_train = legacy->stamp.train;
+                    event.stamp_version = legacy->stamp.version;
+                    push(std::move(event));
+                    continue;
+                }
+                if (frame->type == static_cast<std::uint32_t>(MessageType::ping)) {
+                    if (const auto ping = net::v2::decode_ping(frame->body)) {
+                        const net::v2::Pong pong{.sequence = ping->sequence, .sent_us = ping->sent_us, .answered_us = steady_microseconds()};
+                        enqueue(*connection, net::v2::frame_of(MessageType::pong, pong));
+                    }
+                    continue;
+                }
+                push({.kind = NetEvent::Kind::message, .connection = id, .type = frame->type, .body = std::move(frame->body)});
+            }
+            if (!frames.error().empty()) {
+                why = frames.error();
+                return;
+            }
+        }
+    }
+
+    void sender(const ConnectionId id, const std::shared_ptr<Connection> connection) {
+        core::name_this_thread(("network: sending to connection " + std::to_string(id)).c_str());
+        std::string why;
         for (;;) {
             net::Bytes next;
             {
                 std::unique_lock lock(connection->mutex);
                 connection->wake.wait(lock, [&] { return !connection->queue.empty() || connection->closing; });
-                if (connection->queue.empty() || connection->gone) break;
-                while (!connection->queue.empty() && (next.empty() || next.size() + connection->queue.front().size() <= send_batch)) {
-                    auto& front = connection->queue.front();
+                if (connection->queue.empty() || connection->gone) {
+                    if (!connection->gone) why = tr("closed by the server");
+                    break;
+                }
+                while (!connection->queue.empty() && (next.empty() || next.size() + connection->queue.front().bytes.size() <= send_batch)) {
+                    auto& front = connection->queue.front().bytes;
+                    connection->queued_bytes -= std::min(connection->queued_bytes, front.size());
                     next.insert(next.end(), front.begin(), front.end());
                     connection->queue.pop_front();
                 }
             }
-            if (!write_all(connection->socket, next.data(), next.size())) break;
+            if (!write_all(connection->socket, next.data(), next.size(), why)) break;
+            bytes_out += next.size();
+        }
+        if (!why.empty()) {
+            std::lock_guard lock(connection->mutex);
+            if (connection->why.empty()) connection->why = why;
         }
         // Ends the reader too (it may be waiting for data).
         shut(connection->socket);
     }
 
     void accept_loop() {
+        core::name_this_thread("network: accepting");
         while (running) {
             sockaddr_storage address{};
             socklen_t size = sizeof address;
@@ -303,7 +444,7 @@ struct TcpServer::Impl {
             connections[id] = connection;
             events.push_back({.kind = NetEvent::Kind::connected, .connection = id, .address = address_text(address)});
             start([this, id, connection] { reader(id, connection); });
-            start([this, connection] { sender(connection); });
+            start([this, id, connection] { sender(id, connection); });
         }
     }
 };
@@ -412,8 +553,27 @@ bool TcpServer::send_datagram(const ConnectionId to, const net::Bytes& bytes) {
     if (it == impl.peers.end() || steady_seconds() - it->second.heard > net::datagram_silence) return false;
     const auto datagram = net::make_datagram(net::DatagramKind::package, it->second.token, bytes);
     if (datagram.size() > net::datagram_largest) return false;
-    return ::sendto(impl.udp, reinterpret_cast<const char*>(datagram.data()), static_cast<int>(datagram.size()), 0,
-                    reinterpret_cast<const sockaddr*>(&it->second.address), it->second.size) == static_cast<int>(datagram.size());
+    const bool sent = ::sendto(impl.udp, reinterpret_cast<const char*>(datagram.data()), static_cast<int>(datagram.size()), 0,
+                               reinterpret_cast<const sockaddr*>(&it->second.address), it->second.size) == static_cast<int>(datagram.size());
+    if (sent) impl.bytes_out += datagram.size();
+    return sent;
+}
+
+TcpStats TcpServer::stats() const {
+    auto& impl = *impl_;
+    TcpStats s{.bytes_in = impl.bytes_in.load(), .bytes_out = impl.bytes_out.load(), .packages_in = impl.packages_in.load()};
+    std::lock_guard lock(impl.mutex);
+    s.connections = impl.connections.size();
+    for (const auto& [id, connection] : impl.connections) {
+        std::lock_guard connection_lock(connection->mutex);
+        s.waiting += connection->queue.size();
+        s.waiting_bytes += connection->queued_bytes;
+        if (connection->queued_bytes > s.most_waiting_bytes) {
+            s.most_waiting_bytes = connection->queued_bytes;
+            s.most_waiting = id;
+        }
+    }
+    return s;
 }
 
 std::uint16_t TcpServer::datagram_port() const {
@@ -450,24 +610,81 @@ void TcpServer::send(const ConnectionId to, net::Bytes bytes) {
         if (it == impl_->connections.end()) return;
         connection = it->second;
     }
+    // A v2 connection takes each RTS-format package in a legacy envelope,
+    // each queued on its own (its own key); what is not packages (the RTS
+    // login reply, a code alone) has no place in v2.
+    std::vector<Impl::Queued> items;
+    bool v2 = false;
     {
         std::lock_guard lock(connection->mutex);
         if (connection->closing) return;
-        // The older one goes, the newer one is queued in its own turn: put in
-        // the older one's place it could come before what was sent between
-        // (a world sent whole lost its train's place to before its start).
-        if (const auto key = connection->queue.empty() ? 0 : superseding_key(bytes); key != 0) {
-            for (auto it = connection->queue.begin(); it != connection->queue.end(); ++it) {
-                if (superseding_key(*it) == key) {
-                    connection->queue.erase(it);
-                    break;
+        v2 = connection->v2;
+    }
+    if (v2) {
+        const auto frames = net::split_frames(bytes);
+        if (!frames.error.empty() || frames.frames.empty()) {
+            impl_->push({.kind = NetEvent::Kind::note, .connection = to,
+                         .why = trf("%zu bytes that are not RTS packages for a protocol 2 connection: not sent", bytes.size())});
+            return;
+        }
+        for (const auto& f : frames.frames) {
+            const auto whole = net::ByteView(bytes).subspan(f.offset, f.body.size() + 6);
+            const net::Bytes rts(whole.begin(), whole.end());
+            items.push_back({net::v2::frame_of(net::v2::MessageType::legacy, net::v2::Legacy{.id = f.id, .body = f.body}), superseding_key(rts)});
+        }
+    } else {
+        const auto key = superseding_key(bytes);
+        items.push_back({std::move(bytes), key});
+    }
+    std::string note;
+    {
+        std::lock_guard lock(connection->mutex);
+        if (connection->closing) return;
+        for (auto& item : items) {
+            // The older one goes, the newer one is queued in its own turn:
+            // put in the older one's place it could come before what was
+            // sent between (a world sent whole lost its train's place to
+            // before its start).
+            if (item.key != 0) {
+                for (auto it = connection->queue.begin(); it != connection->queue.end(); ++it) {
+                    if (it->key == item.key) {
+                        connection->queued_bytes -= std::min(connection->queued_bytes, it->bytes.size());
+                        connection->queue.erase(it);
+                        break;
+                    }
                 }
             }
+            connection->queued_bytes += item.bytes.size();
+            connection->queue.push_back(std::move(item));
         }
-        connection->queue.push_back(std::move(bytes));
+        if (connection->marks_told < std::size(queue_marks) && connection->queued_bytes >= queue_marks[connection->marks_told]) {
+            ++connection->marks_told;
+            note = trf("%.0f MB in %zu packages wait to be sent: the player's link is slower than what goes to him",
+                       connection->queued_bytes / 1048576.0, connection->queue.size());
+        }
     }
     connection->wake.notify_all();
+    if (!note.empty()) impl_->push({.kind = NetEvent::Kind::note, .connection = to, .why = std::move(note)});
 }
+
+void TcpServer::send_message(const ConnectionId to, const std::uint32_t type, net::Bytes body) {
+    std::shared_ptr<Impl::Connection> connection;
+    {
+        std::lock_guard lock(impl_->mutex);
+        const auto it = impl_->connections.find(to);
+        if (it == impl_->connections.end()) return;
+        connection = it->second;
+    }
+    {
+        std::lock_guard lock(connection->mutex);
+        if (connection->closing || !connection->v2) return;
+    }
+    Impl::enqueue(*connection, net::v2::make_frame(type, body));
+}
+
+void TcpServer::set_protocol(const int protocol) noexcept { impl_->protocol = protocol == 2 ? 2 : 1; }
+
+int TcpServer::protocol() const noexcept { return impl_->protocol; }
 
 void TcpServer::close(const ConnectionId to) {
     std::shared_ptr<Impl::Connection> connection;

@@ -46,7 +46,12 @@ public:
     // Moves `distance` metres in the travel direction (negative: backwards,
     // keeping the direction). Stops at an end node; the traveller is then
     // left at the end of the last node.
-    MoveResult move(double distance, JunctionMode mode = JunctionMode::plain, std::uint64_t owner = 0);
+    // `deferred`: an occupy or release move's junction writes queued there
+    // instead of made (a train's step, step_physics); none: made at once.
+    // Any move given them takes facing junctions the train itself ran
+    // through (queued, not made yet) the way it pushed them.
+    MoveResult move(double distance, JunctionMode mode = JunctionMode::plain, std::uint64_t owner = 0,
+                    std::vector<JunctionWrite>* deferred = nullptr);
     void reverse() noexcept { forward_ = !forward_; }
 
     [[nodiscard]] std::uint32_t node() const noexcept { return node_; }
@@ -59,7 +64,8 @@ public:
 private:
     // Leaves the current node at its end in `forward` direction; returns false
     // at an end node or an obstruction.
-    [[nodiscard]] bool leave(bool forward, JunctionMode mode, std::uint64_t owner, MoveResult& result);
+    [[nodiscard]] bool leave(bool forward, JunctionMode mode, std::uint64_t owner, MoveResult& result,
+                             std::vector<JunctionWrite>* deferred);
 
     TrackNetwork* network_;
     std::uint32_t node_;

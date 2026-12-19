@@ -186,6 +186,15 @@ enum class Package : std::uint16_t {
     // server -> consoles: a train took an approach section of a station
     // (net::ConsoleApproach, 2026-12-10): the dispatcher's bell.
     openrts_console_approach = 0x45DC,
+    // A dispatcher's radio zone (net::RadioZone, 2026-12-12): his console ->
+    // server; every dispatcher's, server -> consoles.
+    openrts_radio_zone = 0x45DB,
+    openrts_radio_zones = 0x45DA,
+    // server -> a train's owner's openRTS: u32 the train; its own state
+    // (0x45FB) wanted now, not in up to 30 s (a train lifted off the track,
+    // 2026-12-12). An older openRTS leaves it; the server then takes the
+    // last it has.
+    openrts_state_ask = 0x45D9,
     // Between openRTS's server and openRTS players (docs/net.md, "Players
     // and helpers"); a player sends them only after the server's hello.
     openrts_hello = 0x45F4,   // player -> server after the snapshot, the server's answer back: both are openRTS

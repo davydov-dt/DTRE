@@ -1,10 +1,14 @@
 #ifdef OPENRTS_HAS_WGPU
 #include "train_view.hpp"
 #include "cargo_system.hpp"
+#include <openrts/core/file_time.hpp>
+#include <openrts/core/guarded_job.hpp>
 
+#include <openrts/core/load_budget.hpp>
 #include <openrts/assets/height_field.hpp>
 #include <openrts/assets/model_loader.hpp>
 #include "cargo_view.hpp"
+#include "train_displays.hpp"
 
 #include <openrts/core/core.hpp>
 #include <openrts/net/placement.hpp>
@@ -52,6 +56,7 @@
 
 #ifdef OPENRTS_HAS_IMGUI
 #include <imgui.h>
+#include <openrts/trackmap/track_map.hpp>
 #include <openrts/ui/game_view.hpp>
 #endif
 
@@ -68,6 +73,11 @@
 
 namespace openrts::viewer {
 namespace {
+
+// The Train window's passenger cars' draft gear (BrakeSettings::passenger_gear).
+[[nodiscard]] formats::DraftGear passenger_draft_gear(const int choice) noexcept {
+    return choice == 1 ? formats::DraftGear::r2p : choice == 2 ? formats::DraftGear::r5p : formats::DraftGear::file;
+}
 
 // OPENRTS_SOUND_TRACE set: the player's cab sound logs what its streams do.
 bool sound_trace() {
@@ -189,8 +199,7 @@ struct TrainView::Car {
     // Its files are not here: a stand-in (formats::stand_in_wagon) drawn as
     // a dark box (renderer car_box_shape.hpp), a network game's train.
     bool stand_in = false;
-    std::future<renderer::StreamedModelAsset> loading;
-    bool requested = false;
+    bool requested = false; // its shape asked for (TrainView::shape_loads_)
     bool fitted = false;
     bool script_tried = false;
     float lift = default_lift;
@@ -247,7 +256,7 @@ struct TrainView::Car {
     // Its .wag's own FreightAnim (its cargo, details, a shadow), drawn where
     // the car's shape is: its place in freight_shapes, past the consist's.
     std::optional<std::size_t> wag_freight;
-    bool freight_requested = false; // its FreightAnim shapes asked for (TrainView::freight_loading_)
+    bool freight_requested = false; // its FreightAnim shapes asked for (TrainView::freight_loads_)
     // Cargo loaded at pickups (cargo_view.hpp): its loading (RTSCargo.dat's
     // WagonType), its mass without it, the models its loads were drawn with.
     std::optional<simulation::CarCargo> cargo;
@@ -769,6 +778,38 @@ void TrainView::let_go_far_shapes(renderer::ModelLibrary& library) {
             for (const auto& path : car.cargo_paths) needed.insert(path.key());
         }
     }
+    // A shape asked for that is neither in the library nor on its way there
+    // (the library could not make its model, or something let it go before
+    // the cars had it) is asked again, a few times at most: else every car of
+    // that shape stayed undrawn for the rest of the game.
+    for (auto it = train_shapes_.begin(); it != train_shapes_.end();) {
+        const auto& key = it->first;
+        if (library.find(it->second)) {
+            shape_retries_.erase(key);
+            ++it;
+            continue;
+        }
+        if (library.pending(it->second) || shape_loads_.contains(key) || freight_loads_.contains(key) || shapes_failed_.contains(key)) {
+            ++it;
+            continue;
+        }
+        if (const int tries = ++shape_retries_[key]; tries > 3) {
+            std::cout << trf("train shape '%s': still not made after %d tries, left out", it->second.str().c_str(), tries - 1) << std::endl;
+            shapes_failed_.insert(key);
+            ++it;
+            continue;
+        }
+        std::cout << trf("train shape '%s': lost on its way to the library, asked again", it->second.str().c_str()) << std::endl;
+        shapes_asked_.erase(key);
+        for (auto& unit : units_) {
+            for (auto& car : unit.cars) {
+                if (car.shape.key() == key) car.requested = false;
+                for (const auto& path : car.freight_shapes)
+                    if (path.key() == key) car.freight_requested = false;
+            }
+        }
+        it = train_shapes_.erase(it);
+    }
     std::size_t dropped = 0;
     for (auto it = train_shapes_.begin(); it != train_shapes_.end();) {
         // Only a loaded one: one on its way is looked at again once it is in.
@@ -837,10 +878,10 @@ TrainView::Loading TrainView::loading() const {
     for (const auto& unit : units_) {
         if (distance_to_player(unit) >= 2000.0f) continue;
         for (const auto& car : unit.cars) {
-            if (car.loading.valid()) ++result.pending;
+            if (car.requested && shape_loads_.contains(car.shape.key())) ++result.pending;
         }
     }
-    result.pending += freight_loading_.size();
+    result.pending += freight_loads_.size();
     if (starts_in_cab_ && cab_ && !cab_->loaded()) ++result.pending;
     return result;
 }
@@ -909,6 +950,9 @@ std::uint32_t TrainView::car_for_server_uid(const std::uint32_t uid, const std::
 
 void TrainView::release_cars(const std::vector<std::uint32_t>& keys) {
     for (const auto key : keys) {
+#ifdef OPENRTS_HAS_RMLUI
+        if (displays_) displays_->forget(key);
+#endif
         // What this view kept by the car (its cab, the car view's place):
         // nothing is left that a later car could be taken for; the cab views
         // still drawing it keep a copy of its state (step 3: the state is
@@ -1102,6 +1146,7 @@ std::string TrainView::make_unit_from(std::string name, const std::vector<format
         if (entries[i].place_drag != 0) unit.train->set_car_flags(i, simulation::Train::CarFlags::chocks, entries[i].place_drag, true);
     unit.train->set_coupler_substeps(static_cast<std::uint32_t>(substeps_));
     unit.train->set_coupler_model(own_couplers_ == 1 ? simulation::CouplerModel::openrts : simulation::CouplerModel::rts);
+    unit.train->set_passenger_draft_gear(passenger_draft_gear(passenger_gear_));
     if (!realistic_air_loaded_) {
         // As last chosen (2026-11-17, testers: it had to be set again every
         // run); in a network game too (each player's own train runs on his
@@ -1121,6 +1166,7 @@ std::string TrainView::make_unit_from(std::string name, const std::vector<format
     unit.train->set_distributor_stability(distributor_stability_);
     // As chosen (read with the brake choices; until then the next update's).
     unit.train->set_freight_auto_mode(freight_auto_mode_ && realistic_air_);
+    unit.train->set_physical_air(physical_air_ && realistic_air_);
     return {};
 }
 
@@ -1280,7 +1326,10 @@ void TrainView::request_models(renderer::ModelLibrary& library) {
         if (!requested && !library.find(cab->shape())) {
             requested = true;
             loading = std::async(std::launch::async, [vfs = vfs_, path = cab->shape()] {
-                return renderer::load_model_asset(*vfs, path, {});
+                const core::LoadSlot load_slot; // the loading threads' budget
+                auto asset = renderer::load_model_asset(*vfs, path, {});
+                asset.cab_view = true; // drawn in the cab's pass
+                return asset;
             });
         }
         if (loading.valid() && loading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -1312,8 +1361,7 @@ void TrainView::request_models(renderer::ModelLibrary& library) {
     // trains asking for their 150 shapes at once kept the world around the
     // player from loading.
     constexpr std::size_t loads_at_once = 6;
-    std::size_t on_the_way = freight_loading_.size();
-    for (const auto* car : all) on_the_way += car->loading.valid() ? 1 : 0;
+    std::size_t on_the_way = freight_loads_.size() + shape_loads_.size();
     std::vector<std::pair<float, Unit*>> nearest;
     for (auto& unit : units_) {
         // Far trains are not loaded (and let go of what they had).
@@ -1334,9 +1382,10 @@ void TrainView::request_models(renderer::ModelLibrary& library) {
                 && shapes_asked_.insert(car.shape.key()).second) {
                 car.requested = true;
                 train_shapes_.emplace(car.shape.key(), car.shape);
-                car.loading = std::async(std::launch::async, [vfs = vfs_, path = car.shape] {
+                shape_loads_.emplace(car.shape.key(), std::async(std::launch::async, [vfs = vfs_, path = car.shape] {
+                    const core::LoadSlot load_slot; // the loading threads' budget
                     return renderer::load_model_asset(*vfs, path, {});
-                });
+                }));
                 ++on_the_way;
             }
             // Objects fastened to cars (FreightAnim): one load per shape for
@@ -1347,7 +1396,8 @@ void TrainView::request_models(renderer::ModelLibrary& library) {
             for (const auto& path : car.freight_shapes) {
                 if (path.str().empty() || library.find(path) || !shapes_asked_.insert(path.key()).second) continue;
                 train_shapes_.emplace(path.key(), path);
-                freight_loading_.push_back(std::async(std::launch::async, [vfs = vfs_, path] {
+                freight_loads_.emplace(path.key(), std::async(std::launch::async, [vfs = vfs_, path] {
+                    const core::LoadSlot load_slot; // the loading threads' budget
                     return renderer::load_model_asset(*vfs, path, {});
                 }));
                 ++on_the_way;
@@ -1358,32 +1408,28 @@ void TrainView::request_models(renderer::ModelLibrary& library) {
     for (const auto& path : std::exchange(cargo_wanted_, {})) {
         if (library.find(path) || !shapes_asked_.insert(path.key()).second) continue;
         train_shapes_.emplace(path.key(), path);
-        freight_loading_.push_back(std::async(std::launch::async, [vfs = vfs_, path] { return renderer::load_model_asset(*vfs, path, {}); }));
+        freight_loads_.emplace(path.key(), std::async(std::launch::async, [vfs = vfs_, path] { const core::LoadSlot load_slot; return renderer::load_model_asset(*vfs, path, {}); }));
     }
-    for (auto it = freight_loading_.begin(); it != freight_loading_.end();) {
-        if (!it->valid() || it->wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-            ++it;
-            continue;
+    const auto take_loaded = [&](auto& loads, const char* failed_text) {
+        for (auto it = loads.begin(); it != loads.end();) {
+            if (!it->second.valid() || it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                ++it;
+                continue;
+            }
+            auto asset = it->second.get();
+            if (!asset.ok()) {
+                const auto known = train_shapes_.find(it->first);
+                const auto name = known != train_shapes_.end() ? known->second.str() : it->first;
+                std::cout << trf(failed_text, name.c_str(), asset.error.c_str()) << '\n';
+                shapes_failed_.insert(it->first);
+            } else if (!library.find(asset.source_path)) {
+                library.add(std::move(asset));
+            }
+            it = loads.erase(it);
         }
-        auto asset = it->get();
-        if (asset.ok() && !library.find(asset.source_path)) {
-            library.add(std::move(asset));
-        } else if (!asset.ok()) {
-            std::cout << trf("freight shape '%s': %s", asset.source_path.str().c_str(), asset.error.c_str()) << '\n';
-        }
-        it = freight_loading_.erase(it);
-    }
-    for (auto* each : all) {
-        auto& car = *each;
-        if (!car.loading.valid()) continue;
-        if (car.loading.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
-        auto asset = car.loading.get();
-        if (!asset.ok()) {
-            std::cout << trf("train shape '%s': %s", car.shape.str().c_str(), asset.error.c_str()) << '\n';
-            continue;
-        }
-        library.add(std::move(asset));
-    }
+    };
+    take_loaded(freight_loads_, "freight shape '%s': %s");
+    take_loaded(shape_loads_, "train shape '%s': %s");
     let_go_far_shapes(library);
 }
 
@@ -2004,9 +2050,11 @@ void TrainView::load_brake_choices() {
             static_cast<float>(std::clamp(std::atoi(remembered("overcharge_removal").value_or("100").c_str()), 50, 200));
         no_brakes_dll_ = remembered("no_brakes_dll").value_or("1") == "1";
         freight_auto_mode_ = remembered("freight_auto_mode").value_or("1") == "1";
+        physical_air_ = physical_air_run_ || remembered("physical_air").value_or("0") == "1";
         dll_64_ = remembered("dll_64").value_or("0") == "1";
-        own_savpe_ = std::clamp(std::atoi(remembered("own_savpe").value_or("0").c_str()), 0, 1);
+        own_savpe_ = std::clamp(std::atoi(remembered("own_savpe").value_or("1").c_str()), 0, 1);
         own_couplers_ = std::clamp(std::atoi(remembered("own_couplers").value_or("0").c_str()), 0, 1);
+        passenger_gear_ = std::clamp(std::atoi(remembered("passenger_gear").value_or("0").c_str()), 0, 2);
     }
     trainplugin::LegacyConsist::set_prefer_64bit_dlls(dll_64_);
     trainplugin::LegacyConsist::set_own_savpe(own_savpe_ == 1);
@@ -2064,6 +2112,14 @@ void TrainView::attach_legacy() {
         std::cerr << tr("locomotive DLLs: ") << legacy_status_ << std::endl;
     }
     if (legacy_) std::fprintf(stderr, "%s\n", trf("locomotive DLLs: running, the player is in car %zu", legacy_->player() + 1).c_str());
+    // openRTS's САВПЭ chosen, the installed one kept: its Usavp.dll also
+    // runs the train's ИТП (LegacyConsist::savpe_runs_itp).
+    if (legacy_ && own_savpe_ == 1 && !legacy_->savpe_stubbed())
+        for (const auto& car : unit.cars)
+            if (car.definition && car.definition->engine && trainplugin::LegacyConsist::savpe_runs_itp(*car.definition->engine)) {
+                std::cerr << tr("САВПЭ: the train has an ИТП, the installed one runs (Usavp.dll)") << std::endl;
+                break;
+            }
     attach_native();
 }
 
@@ -2326,6 +2382,26 @@ const trainplugin::RecorderParameters& TrainView::recorder_parameters_of(const f
 }
 
 const dllhost::CarOutput* TrainView::cab_state(const std::size_t car) const {
+    const auto* out = cab_state_base(car);
+    // openRTS's САВПЭ (docs/savpe.md, stage 3): its screen's texts and the
+    // States of its screen and lamp over the unloaded Usavp.dll's, in the
+    // cab car it works in (shown with power, hidden without, as the
+    // installed one sets them).
+    if (!out || helping_ || !savpe_panel_ || car != savpe_car_) return out;
+    savpe_output_ = *out;
+    const bool on = savpe_panel_->powered();
+    for (const int id : {savpe_controls_.screen, savpe_controls_.lamp})
+        if (id >= 0 && static_cast<std::size_t>(id) < savpe_output_.displays.size())
+            savpe_output_.displays[static_cast<std::size_t>(id)].state = on ? 1u : 0u;
+    const auto& texts = savpe_panel_->texts();
+    for (auto& screen : savpe_output_.screens) {
+        if (static_cast<int>(screen.display) != savpe_controls_.screen) continue;
+        for (std::size_t k = 0; k < screen.texts.size() && k < texts.size(); ++k) screen.texts[k] = texts[k];
+    }
+    return &savpe_output_;
+}
+
+const dllhost::CarOutput* TrainView::cab_state_base(const std::size_t car) const {
     if (helping_) return interior_output(car);
     if (native_ && car == native_car_) return &native_output_;
     const auto* out = legacy_ ? legacy_->output(car) : nullptr;
@@ -2455,9 +2531,17 @@ void TrainView::stop_driving_as_guest() {
     stop_helping();
 }
 
-std::string TrainView::help(const std::uint64_t id, const std::size_t seat, const bool owner, const int guest) {
+audio::SoundCategory TrainView::sound_category(const Unit& unit, const std::size_t u) const noexcept {
+    return aboard(unit, u) ? audio::SoundCategory::own_train : audio::SoundCategory::other_trains;
+}
+
+std::string TrainView::help(const std::uint64_t id, const std::size_t seat, const bool owner, const int guest, const bool by_server) {
     guest_hands_ = guest != 1;
-    if (helping_ == id) return {};
+    if (helping_ == id) {
+        helping_owner_ = owner;
+        helping_by_server_ = by_server && guest == 0;
+        return {};
+    }
     const auto feet = engineer_.feet();
     const bool on_foot = engineer_.mode() == Engineer::Mode::outside;
     auto* unit = find_unit(id);
@@ -2476,6 +2560,8 @@ std::string TrainView::help(const std::uint64_t id, const std::size_t seat, cons
     const auto index = static_cast<std::size_t>(unit - units_.data());
     if (index != 0) std::swap(units_.front(), units_[index]);
     helping_ = id;
+    helping_owner_ = owner;
+    helping_by_server_ = by_server && guest == 0;
     helper_outputs_.clear();
     helper_hands_.clear();
     set_engineer(false);
@@ -2527,9 +2613,15 @@ std::string TrainView::help(const std::uint64_t id, const std::size_t seat, cons
     if (cab_) set_engineer(true);
     helper_enter_pending_ = !cab_;
     follow_train(id);
-    message_ = owner ? trf("%s is yours with others: at its controls.", units_.front().name.c_str())
-                     : trf("You help the engineer of %s: its cab is his.", units_.front().name.c_str());
-    std::cout << trf("net: the player helps in train %s, cab car %zu", units_.front().name.c_str(), cab_car_ + 1) << std::endl;
+    // The server runs it: he is its engineer, not anyone's helper (testers
+    // 2026-12-13: "given a train, it says I am a helper").
+    message_ = helping_by_server_ ? trf("You drive %s; the server computes the train.", units_.front().name.c_str())
+               : owner            ? trf("%s is yours with others: at its controls.", units_.front().name.c_str())
+                                  : trf("You help the engineer of %s: its cab is his.", units_.front().name.c_str());
+    std::cout << (helping_by_server_ ? trf("net: the player drives train %s (the server computes it), cab car %zu", units_.front().name.c_str(),
+                                           cab_car_ + 1)
+                                     : trf("net: the player helps in train %s, cab car %zu", units_.front().name.c_str(), cab_car_ + 1))
+              << std::endl;
     return {};
 }
 
@@ -2541,6 +2633,7 @@ void TrainView::stop_helping() {
     helper_outputs_.clear();
     helper_hands_.clear();
     helping_ = 0;
+    helping_owner_ = helping_by_server_ = false;
     set_engineer(false);
     cab_.reset();
     visit_cab_.reset();
@@ -2786,17 +2879,54 @@ bool TrainView::cab_keys_live() const noexcept {
     return engineer_.inside() && engineer_car_ == cab_car_;
 }
 
-std::optional<std::pair<std::uint64_t, std::uint64_t>> TrainView::cut_train(const std::uint64_t id, const std::size_t index) {
+std::optional<std::pair<std::uint64_t, std::uint64_t>> TrainView::cut_train(const std::uint64_t id, const std::size_t index,
+                                                                           const bool close_cocks, const bool keep_open) {
     auto* unit = find_unit(id);
     if (!unit || index == 0 || index >= unit->cars.size()) return std::nullopt;
     const auto unit_index = static_cast<std::size_t>(unit - units_.data());
     const auto before = units_.size();
     // The train keeps the cars before the cut (Train::uncouple gives the
     // rear part a train of its own); the cocks at the joint closed.
-    split(unit_index, index, true, true, false);
+    split(unit_index, index, close_cocks, keep_open, false);
     if (units_.size() != before + 1) return std::nullopt;
     const auto rear = units_[unit_index].train->id() == id ? units_.back().train->id() : units_[unit_index].train->id();
     return std::pair{id, rear};
+}
+
+std::optional<std::size_t> TrainView::driver_car(const std::size_t unit_index) const {
+    if (unit_index >= units_.size()) return std::nullopt;
+    const auto& unit = units_[unit_index];
+    // The driver stays in the cab he drives from; without one, with the
+    // master engine, the first engine (attach_keyboard_driver).
+    if (unit_index == 0 && cab_car_ < unit.cars.size()) return cab_car_;
+    for (std::size_t i = 0; i < unit.cars.size(); ++i)
+        if (unit.cars[i].definition && unit.cars[i].definition->engine) return i;
+    return std::nullopt;
+}
+
+bool TrainView::ask_cut(const std::size_t unit_index, const std::size_t index, const bool close_cocks, const bool keep_open) {
+    if (!structure_by_server() || unit_index >= units_.size()) return false;
+    const auto& unit = units_[unit_index];
+    if (unit.remote || index == 0 || index >= unit.cars.size()) return false;
+    // The part that leaves as split() makes it: the driver stays with his
+    // cab (in the driven train) or the master engine.
+    const auto master = driver_car(unit_index);
+    const bool front_part = unit_index == 0 && master && *master >= index;
+    cut_asks_.push_back({.train = unit.train->id(), .index = index, .front_part = front_part, .close_cocks = close_cocks, .keep_open = keep_open});
+    if (cut_asks_.size() > 16) cut_asks_.erase(cut_asks_.begin());
+    return true;
+}
+
+void TrainView::ask_coupling(const simulation::Train& ours, const simulation::Train& other, const bool front, const bool other_front) {
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto pair = std::pair{(std::min)(ours.id(), other.id()), (std::max)(ours.id(), other.id())};
+    // Held at the buffers till the server's answer: asked again after a
+    // second (the answer lost, or refused as the trains moved on).
+    if (const auto it = coupling_asked_at_.find(pair); it != coupling_asked_at_.end() && now - it->second < 1.0) return;
+    for (auto it = coupling_asked_at_.begin(); it != coupling_asked_at_.end();) it = now - it->second > 10.0 ? coupling_asked_at_.erase(it) : std::next(it);
+    coupling_asked_at_[pair] = now;
+    coupling_asks_.push_back({.train = ours.id(), .other = other.id(), .front = front, .other_front = other_front});
+    if (coupling_asks_.size() > 16) coupling_asks_.erase(coupling_asks_.begin());
 }
 
 void TrainView::split(const std::size_t unit_index, const std::size_t index, const bool close_cocks, const bool keep_open,
@@ -2804,16 +2934,7 @@ void TrainView::split(const std::size_t unit_index, const std::size_t index, con
     if (unit_index >= units_.size()) return;
     auto& unit = units_[unit_index];
     const auto keys = driven_keys();
-    // The driver stays in the cab he drives from; without one, with the
-    // master engine, the first engine (attach_keyboard_driver).
-    std::optional<std::size_t> master;
-    if (unit_index == 0 && cab_car_ < unit.cars.size()) master = cab_car_;
-    for (std::size_t i = 0; !master && i < unit.cars.size(); ++i) {
-        if (unit.cars[i].definition && unit.cars[i].definition->engine) {
-            master = i;
-            break;
-        }
-    }
+    const auto master = driver_car(unit_index);
     const auto from = unit.train->id();
     const auto scenario_id = unit.activity_id;
     // The DLLs' states as they are at the cut, for the part that leaves the
@@ -2838,9 +2959,17 @@ void TrainView::split(const std::size_t unit_index, const std::size_t index, con
     const auto split_at = unit.cars.begin() + static_cast<std::ptrdiff_t>(index);
     cut.cars.assign(std::make_move_iterator(split_at), std::make_move_iterator(unit.cars.end()));
     unit.cars.erase(split_at, unit.cars.end());
-    // The driver goes with the master engine.
+    // The driver goes with the master engine: the halves (each one's train
+    // and cars) change places, what the unit is (its role, name, DLL host,
+    // scenario train) stays with the driver's. Until 2026-12-11 the whole
+    // units changed places: with the cab behind the cut (its engine last, a
+    // train pushed) the driven role went with the cars cut off, the player
+    // out of his cab and his handles on those cars (testers).
     const bool swapped = unit_index == 0 && master && *master >= index;
-    if (swapped) std::swap(unit, cut);
+    if (swapped) {
+        std::swap(unit.train, cut.train);
+        std::swap(unit.cars, cut.cars);
+    }
     if (scenario_id) {
         // A scenario's train (activity.pdf 4.2 45, SetDefaultUncouple): the
         // part with MainWagon keeps its id (else the driver's, else the
@@ -3055,6 +3184,14 @@ void TrainView::step_trains() {
                           << (gf ? gf->gap : 99.0) << " rear " << (gr ? gr->gap : 99.0) << " force " << result.force << std::endl;
             }
         }
+        if (result.couple_asked && result.survivor && result.absorbed) {
+            // The server's to make (structure_by_server): ours asks, held at
+            // the buffers till its coupling comes.
+            ask_coupling(*result.survivor, *result.absorbed, result.survivor_front, result.absorbed_front);
+            message_ = tr("coupling: asked of the server");
+            tell();
+            return false;
+        }
         if (result.outcome != simulation::ContactOutcome::coupled) {
             const bool off = (result.survivor && result.survivor->derailed()) || (result.absorbed && result.absorbed->derailed());
             if (result.outcome == simulation::ContactOutcome::collision)
@@ -3131,6 +3268,12 @@ void TrainView::step_trains() {
             break;
         case simulation::TrainEventKind::coupler_break:
             ++coupler_breaks_;
+            // By the swing (openRTS's couplers): said in the journal.
+            if (event.amount > 0.0f)
+                std::cout << trf("coupler behind car %u broke by the swing: %.2f MN", event.car + 1, event.amount) << std::endl;
+            break;
+        case simulation::TrainEventKind::coupler_jerk:
+            if (car && coupler_jerks_.size() < 256) coupler_jerks_.push_back({.unit = u, .car = event.car, .speed = event.amount});
             break;
         case simulation::TrainEventKind::derailment:
             ++derailments_;
@@ -3139,7 +3282,7 @@ void TrainView::step_trains() {
                 message_ = trf("derailed: car %u; the dispatcher puts the train back (removes it from the world and places it again)",
                                event.car + 1);
             } else {
-                message_ = u == 0 ? trf("derailed: car %u; Esc, the Train tab, \"Put on the path start\" puts the train back", event.car + 1)
+                message_ = u == 0 ? trf("derailed: car %u; Shift+Esc, the Train tab, \"Put on the path start\" puts the train back", event.car + 1)
                                   : trf("derailed: car %u of a cut", event.car + 1);
             }
             break;
@@ -3157,7 +3300,8 @@ void TrainView::step_trains() {
         for (auto& unit : units_) out.push_back(&unit);
         return out;
     };
-    simulation::step_world(runs, {.dispatcher = *dispatcher_, .signals = signals_, .limits = *limits_}, hooks);
+    simulation::step_world(runs, {.dispatcher = *dispatcher_, .signals = signals_, .limits = *limits_, .ask_couplings = structure_by_server()},
+                           hooks);
 }
 
 void TrainView::attach_role(Unit& unit) {
@@ -3428,7 +3572,8 @@ std::string TrainView::uncouple_at(const std::uint64_t id, const std::size_t ind
     unit->still = 0.0f;
     if (std::abs(unit->train->speed()) > 0.1) return "stop the train to uncouple";
     if (index == 0 || index >= unit->cars.size()) return "no coupling there";
-    split(static_cast<std::size_t>(unit - units_.data()), index, true, true);
+    const auto unit_index = static_cast<std::size_t>(unit - units_.data());
+    if (!ask_cut(unit_index, index, true, true)) split(unit_index, index, true, true);
     return {};
 }
 
@@ -3490,6 +3635,39 @@ std::string TrainView::consist_layout(const std::string_view consist, ConsistLay
     layout = {.name = unit.name, .length = unit.train->length()};
     // Car centres as the train lays them (Train::placements): offsets from
     // the last car's centre.
+    const auto& cars = unit.train->cars();
+    if (cars.empty()) return "the consist has no cars";
+    const double head = cars.front().offset + cars.front().definition->length * 0.5;
+    for (std::size_t i = 0; i < cars.size(); ++i) {
+        const float length = cars[i].definition->length;
+        layout.lengths.push_back(length);
+        layout.fronts.push_back(head - (cars[i].offset + length * 0.5));
+        layout.engines.push_back(cars[i].definition->engine.has_value());
+    }
+    return {};
+}
+
+std::string TrainView::placement_layout(const net::PlacementTrain& train, ConsistLayout& layout) const {
+    std::vector<formats::ConsistEntry> entries;
+    for (std::size_t i = 0; i < train.cars.size(); ++i) {
+        const auto path = net::to_utf8(train.cars[i].file);
+        const auto slash = path.find_last_of("\\/");
+        const auto dot = path.find_last_of('.');
+        if (slash == std::string::npos || dot == std::string::npos || dot < slash) return trf("a car's file: %s", path.c_str());
+        formats::ConsistEntry entry;
+        entry.folder = path.substr(0, slash);
+        entry.name = path.substr(slash + 1, dot - slash - 1);
+        entry.engine = core::fold_case(path.substr(dot)) == ".eng";
+        entry.uid = static_cast<std::uint32_t>(i);
+        entry.flipped = (train.cars[i].flags & 1u) != 0;
+        entries.push_back(std::move(entry));
+    }
+    auto label = net::to_utf8(train.name);
+    if (label.empty()) label = train.number ? "№" + std::to_string(train.number) : std::string(tr("train"));
+    Unit unit;
+    std::vector<std::unique_ptr<formats::WagonDefinition>> stock;
+    if (auto error = make_unit_from(label, entries, unit, stock); !error.empty()) return error;
+    layout = {.name = label, .length = unit.train->length()};
     const auto& cars = unit.train->cars();
     if (cars.empty()) return "the consist has no cars";
     const double head = cars.front().offset + cars.front().definition->length * 0.5;
@@ -3851,12 +4029,17 @@ void TrainView::apply_brake_settings(const BrakeSettings& s) {
     simulation::ek_switch_limits() = s.ek_switches;
     simulation::overcharge_removal_seconds() = static_cast<float>(s.overcharge_seconds);
     freight_auto_mode_ = s.freight_auto_mode;
+    physical_air_ = s.physical_air;
     dll_64_ = s.dll_64;
     own_savpe_ = s.own_savpe;
     trainplugin::LegacyConsist::set_own_savpe(own_savpe_ == 1);
     own_couplers_ = s.own_couplers;
-    for (auto& unit : units_)
-        if (unit.train) unit.train->set_coupler_model(own_couplers_ == 1 ? simulation::CouplerModel::openrts : simulation::CouplerModel::rts);
+    passenger_gear_ = s.passenger_gear;
+    for (auto& unit : units_) {
+        if (!unit.train) continue;
+        unit.train->set_coupler_model(own_couplers_ == 1 ? simulation::CouplerModel::openrts : simulation::CouplerModel::rts);
+        unit.train->set_passenger_draft_gear(passenger_draft_gear(passenger_gear_));
+    }
     trainplugin::LegacyConsist::set_prefer_64bit_dlls(dll_64_);
     own_brakes_loaded_ = true;
     if (legacy_) legacy_->set_air(static_cast<trainplugin::DllAir>(dll_air_));
@@ -3864,11 +4047,19 @@ void TrainView::apply_brake_settings(const BrakeSettings& s) {
         if (!unit.train) continue;
         unit.train->set_distributor_stability(distributor_stability_);
         unit.train->set_freight_auto_mode(freight_auto_mode_ && realistic_air_);
+        unit.train->set_physical_air(physical_air_ && realistic_air_);
     }
     load_brake_choices();
 }
 
-
+void TrainView::take_brake_settings(const BrakeSettings& settings) {
+    load_brake_choices();
+    apply_brake_settings(settings);
+    if (legacy_) {
+        legacy_->set_own_klub(own_klub_ == 1);
+        legacy_->set_own_brakes(own_brakes_ == 1, brake_numbers_ == 1);
+    }
+}
 
 BrakeSettingsStatus TrainView::brake_settings_status() {
     BrakeSettingsStatus out;
@@ -4392,7 +4583,22 @@ void TrainView::restore_own_state(const std::uint64_t id, const std::string& tex
             if (index < unit->cars.size()) dlls.emplace_back(unit->cars[index].key, base64_decode(std::string_view(line).substr(space + 1)));
         }
     }
-    if (!state.empty()) unit->train->restore_state(simulation::StateReader(state));
+    // A state of another consist (kept before a coupling or a cut): neither
+    // its cars' nor its DLLs' (by car index, they would go to other cars).
+    if (!state.empty()) {
+        const simulation::StateReader reader(state);
+        std::size_t saved = 0;
+        while (reader.has("c" + std::to_string(saved) + ".motion")) ++saved;
+        if (saved != 0 && saved != unit->cars.size()) {
+            std::cout << trf("net: train state not put back: it is of %zu cars, the train has %zu", saved, unit->cars.size()) << std::endl;
+            return;
+        }
+        // Not where it stands nor how it moves: the server's copy has that
+        // as it is now (testers 2026-12-12: a player coming back found his
+        // train on the track it stood on minutes before). The cab, the air,
+        // the cars' systems.
+        unit->train->restore_state(reader, false);
+    }
     // The DLLs' state once they run for it (as a saved game's).
     if (!dlls.empty()) {
         pending_dlls_ = std::move(dlls);
@@ -6655,6 +6861,28 @@ void TrainView::update_car_view(ViewerCamera& camera) {
     camera.target = glm::vec3{body->transform[3]} + glm::vec3{0.0f, 2.2f, 0.0f};
 }
 
+std::vector<TrainView::CouplerJerk> TrainView::take_coupler_jerks() {
+    std::vector<CouplerJerk> out;
+    out.reserve(coupler_jerks_.size());
+    for (auto jerk : coupler_jerks_) {
+        if (jerk.unit >= units_.size()) continue;
+        const auto& unit = units_[jerk.unit];
+        if (!unit.train || jerk.car + 1 >= unit.train->cars().size()) continue;
+        const auto a = body_pose(unit, jerk.car, false);
+        const auto b = body_pose(unit, jerk.car + 1, false);
+        if (!a || !b) continue;
+        // Half the car before it on towards the next one's middle.
+        const glm::vec3 from{a->transform[3]}, to{b->transform[3]};
+        const float apart = glm::length(to - from);
+        const auto* definition = unit.train->cars()[jerk.car].definition;
+        const float half = definition ? 0.5f * definition->length : 0.5f * apart;
+        jerk.at = apart > 1e-3f ? from + (to - from) * ((std::min)(half, apart) / apart) : from;
+        out.push_back(jerk);
+    }
+    coupler_jerks_.clear();
+    return out;
+}
+
 void TrainView::car_info_key(const bool shift) {
     // As RTS (0x402C88): the first press shows the page (the train as a
     // whole with Shift); then F5 turns the page, Shift+F5 switches to the
@@ -6678,8 +6906,29 @@ void TrainView::car_info_key(const bool shift) {
     if (car_page_ >= unit->cars.size()) car_info_ = false;
 }
 
+std::vector<bool> TrainView::engine_cars(const std::uint64_t id) const {
+    std::vector<bool> out;
+    if (const auto* unit = find_unit(id)) {
+        out.reserve(unit->cars.size());
+        for (const auto& car : unit->cars) out.push_back(car.definition && car.definition->engine.has_value());
+    }
+    return out;
+}
+
 const TrainView::Unit* TrainView::shown_unit() const {
-    const Unit* unit = follow_id_ != 0 ? find_unit(follow_id_) : nullptr;
+    // The train he is in or was last in first: his driven one, or another's
+    // he is aboard (an owner, helper or guest; help() puts it first). The
+    // followed one only without such (2026-12-12: after a coupling and a
+    // cut the camera still followed the freight part, under the old number,
+    // and F5 showed it, not his engine).
+    const Unit* unit = nullptr;
+    // One he chose on Track control, the camera still on it (the cut-off
+    // cars he loads, another's train), first.
+    if (follow_chosen_ != 0 && follow_chosen_ == follow_id_) unit = find_unit(follow_chosen_);
+    if (!unit && !units_.empty() && units_.front().train
+        && (units_.front().role == Role::driven || (helping_ != 0 && units_.front().train->id() == helping_)))
+        unit = &units_.front();
+    if (!unit && follow_id_ != 0) unit = find_unit(follow_id_);
     if (!unit && !units_.empty()) unit = &units_.front();
     return unit && unit->train && unit->train->placed() ? unit : nullptr;
 }
@@ -6766,13 +7015,22 @@ void TrainView::draw_profile_strip(const Unit& unit) {
                 const bool front_leads = !front || (front->node() == lead->node() && std::abs(front->offset() - lead->offset()) < 1e-3);
                 for (const auto& at : signals_->positions(train, front_leads)) {
                     if (!(at.flags & 1u) || at.distance > ahead) continue; // a normal head
-                    // The lamp of its normal heads' strongest aspect.
-                    const auto aspect = at.aspect[0];
-                    const std::uint32_t colour = aspect <= 1 ? IM_COL32(230, 50, 40, 255)
-                                                 : aspect == 2 ? IM_COL32(240, 240, 240, 255)
-                                                 : aspect <= 5 ? IM_COL32(250, 210, 40, 255)
-                                                 : aspect <= 7 ? IM_COL32(60, 210, 90, 255)
-                                                               : IM_COL32(120, 120, 120, 255);
+                    // The lamp of its normal heads' strongest aspect, in the
+                    // map's palette; dark if that head lights nothing (the
+                    // map's rule, 2026-12-13).
+                    const auto aspect = static_cast<int>(at.aspect[0]);
+                    bool dark = false;
+                    if (at.object < signals_->objects().size()) {
+                        const auto& heads = signals_->heads();
+                        const simulation::SignalHead* strongest = nullptr;
+                        for (const auto h : signals_->objects()[at.object].heads) {
+                            const auto& head = heads[h];
+                            if (!head.type || head.type->function != formats::SignalFunction::normal || static_cast<int>(head.state) != aspect) continue;
+                            if (!strongest || simulation::head_dark(*strongest)) strongest = &head;
+                        }
+                        dark = strongest && simulation::head_dark(*strongest);
+                    }
+                    const std::uint32_t colour = trackmap::signal_aspect_colour(aspect, dark);
                     profile_marks_.push_back({ProfileMark::Kind::signal, at.distance, signal_names_ ? signal_names_(at.object) : std::string(), colour});
                 }
             }
@@ -6982,8 +7240,25 @@ void TrainView::end_panel(HudPanel& place) {
 #endif
 }
 
+void TrainView::open_air_inspector(const std::size_t car) {
+    if (units_.empty() || car >= units_.front().cars.size()) return;
+    air_inspector_.open(units_.front().cars[car].key);
+}
+
+void TrainView::draw_air_inspector() {
+    if (!air_inspector_.is_open()) return;
+    const auto where = find_car(air_inspector_.car_key());
+    if (!where) {
+        air_inspector_.draw(nullptr, 0, {}, false);
+        return;
+    }
+    const auto& unit = units_[where->first];
+    air_inspector_.draw(unit.train.get(), where->second, car_label(unit.cars[where->second]), unit.remote);
+}
+
 void TrainView::draw_hud() {
     draw_car_menu();
+    draw_air_inspector();
 #ifdef OPENRTS_HAS_IMGUI
     if (cargo_time_ > 0.0f && !cargo_text_.empty()) {
         // The car menu's "Cargo information" (RTS shows it as a message for 30 s).
@@ -7015,6 +7290,11 @@ void TrainView::draw_hud() {
     const float margin_y = display.y > 0.0f ? 60.0f / display.y : 0.0f;
     const auto limit = limit_of(*unit);
     const auto ordinate = limits_->ordinate(train);
+    if (capture_car_info() && !car_info_shown_once_) {
+        car_info_ = true;
+        car_info_overall_ = false;
+        car_info_shown_once_ = true;
+    }
     if (car_info_) {
         // Fixed width: the columns must not resize the panel page by page.
         // The one exception is the chocks column: it is there only when a
@@ -7277,6 +7557,13 @@ void TrainView::draw_hud() {
                         if (ImGui::Selectable(tr("Bogie towards the train's tail"))) open(false, false);
                         if (ImGui::Selectable(tr("Coupling towards the head"))) open(true, true);
                         if (ImGui::Selectable(tr("Coupling towards the tail"))) open(true, false);
+                        // The car's air of parts as it runs (docs/pneumatics.md, "The inspector").
+                        ImGui::Separator();
+                        if (ImGui::Selectable(tr("Pneumatics inspector (the air of parts)"))) {
+                            if (const auto* picked = find_unit(train_id); picked && index < picked->cars.size())
+                                air_inspector_.open(picked->cars[index].key);
+                            ImGui::CloseCurrentPopup();
+                        }
                     }
                     ImGui::EndPopup();
                 }
@@ -7534,6 +7821,11 @@ void TrainView::draw_hud() {
 void TrainView::follow_train(const std::uint64_t id) {
     follow_id_ = id;
     follow_ = true;
+}
+
+void TrainView::jump_to_train(const std::uint64_t id) {
+    follow_train(id);
+    follow_chosen_ = id;
 }
 
 std::string TrainView::path_status(const std::uint64_t id) const {
@@ -8095,6 +8387,7 @@ void TrainView::update(const SceneInput& given_input, ViewerCamera& camera, cons
             unit.train->set_limit_brake_force(limit_brake_force_);
             unit.train->set_brake_force_factor(static_cast<float>(brake_pressing_) / 100.0f);
             unit.train->set_freight_auto_mode(freight_auto_mode_ && realistic_air_);
+            unit.train->set_physical_air(physical_air_ && realistic_air_);
             // Each train its own cars' wear (a seed of its own, kept when
             // the condition changes).
             if (unit.train->brake_condition() != brake_condition_ || (brake_condition_ != 0 && unit.train->brake_seed() == 0)) {
@@ -8206,8 +8499,8 @@ void TrainView::update(const SceneInput& given_input, ViewerCamera& camera, cons
         // for no one); half a minute at most.
         const bool fitted = std::all_of(units_.begin(), units_.end(), [&](const Unit& u) {
             if (!train_near(u, train_load_range)) return true;
-            return std::all_of(u.cars.begin(), u.cars.end(), [](const Car& car) {
-                return car.fitted || car.shape.empty() || (car.requested && !car.loading.valid());
+            return std::all_of(u.cars.begin(), u.cars.end(), [this](const Car& car) {
+                return car.fitted || car.shape.empty() || (car.requested && !shape_loads_.contains(car.shape.key()));
             });
         });
         pending_game_wait_ += elapsed;
@@ -8232,8 +8525,8 @@ void TrainView::update(const SceneInput& given_input, ViewerCamera& camera, cons
     }
     if (pending_path_) {
         // Bogies of every car first: they set the car spacing on the track.
-        const bool shapes_ready = std::all_of(units_.front().cars.begin(), units_.front().cars.end(), [](const Car& car) {
-            return car.fitted || car.shape.empty() || (car.requested && !car.loading.valid());
+        const bool shapes_ready = std::all_of(units_.front().cars.begin(), units_.front().cars.end(), [this](const Car& car) {
+            return car.fitted || car.shape.empty() || (car.requested && !shape_loads_.contains(car.shape.key()));
         });
         if (shapes_ready) {
             pending_path_ = false;
@@ -8263,6 +8556,8 @@ void TrainView::update(const SceneInput& given_input, ViewerCamera& camera, cons
         const auto index = *std::exchange(pending_uncouple_, std::nullopt);
         if (std::abs(driven().speed()) > 0.1) {
             message_ = tr("stop the train to uncouple");
+        } else if (ask_cut(0, index, true, true)) {
+            message_ = trf("uncoupling before car %zu: asked of the server", static_cast<std::size_t>(index + 1));
         } else {
             split(0, index, true, true);
             message_ = trf("uncoupled before car %zu (end cocks closed)", static_cast<std::size_t>(index + 1));
@@ -8639,7 +8934,7 @@ void TrainView::gather_walk_world(const glm::vec3& around, renderer::ModelLibrar
     for (auto& [path, entry] : walk_meshes_) {
         if (!entry.loading.valid()) continue;
         if (entry.loading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-            entry.mesh = entry.loading.get();
+            entry.mesh = core::guarded_job([&] { return entry.loading.get(); }, [](const std::string&) { return std::shared_ptr<CabCollision>(); });
         } else {
             ++in_flight;
         }
@@ -8680,7 +8975,8 @@ void TrainView::gather_walk_world(const glm::vec3& around, renderer::ModelLibrar
             ++in_flight;
             WalkMesh entry;
             entry.loading = std::async(std::launch::async, [vfs = vfs_, path = object.source_path] {
-                return CabCollision::load(*vfs, path);
+                const core::LoadSlot load_slot; // the loading threads' budget
+                return CabCollision::load(*vfs, path, true);
             });
             walk_meshes_.emplace(key, std::move(entry));
             continue;
@@ -8885,9 +9181,14 @@ void TrainView::update_engineer(const SceneInput& input, ViewerCamera& camera, c
             }
             if (input.engineer_action) {
                 const auto* boarded = find_unit(target->train);
-                if (is_player(target->train)) {
+                // The train he is an owner of, a helper or a guest on (the
+                // server has him aboard still, out on foot): back into its
+                // cab as into his own, not "another player drives this
+                // train" (2026-12-12: an owner out of another's ЧМЭ3 could
+                // not climb back in).
+                if (is_player(target->train) || (helping_ && target->train == helping_)) {
                     walk_up_to_cab(target->car, engineer_.feet());
-                } else if (boarded && boarded->remote && !(helping_ && target->train == helping_)) {
+                } else if (boarded && boarded->remote) {
                     // Another's train: the server says whether he comes aboard.
                     const auto& doors = doors_of(boarded->cars[target->car]);
                     guest_asks_.push_back({target->train, target->car, doors.group_sent_open(1) || doors.group_sent_open(2)});
@@ -9137,6 +9438,7 @@ void TrainView::enter_cab() {
 void TrainView::set_engineer(const bool on) {
     visit_cab_.reset();
     visit_requested_ = false;
+    if (on) follow_chosen_ = 0; // in a cab: F5 his train again
     engineer_car_ = cab_car_;
     hovered_.reset();
     if (on) {
@@ -9337,6 +9639,22 @@ void TrainView::stand_at_hand_switch() {
     const auto* node = network_->node(test_hand_switch_);
     std::cout << "test: on foot by hand switch " << test_hand_switch_ << " (" << node->shape->file_name << ", " << nearest
               << " m from the first car), branch " << network_->junction(test_hand_switch_)->selected << std::endl;
+}
+
+bool TrainView::click_display(const std::string& display, const float x, const float y) {
+#ifdef OPENRTS_HAS_RMLUI
+    if (!displays_ || units_.empty() || engineer_car_ >= units_.front().cars.size()) return false;
+    const bool clicked = displays_->click(units_.front().cars[engineer_car_].key, display, x, y);
+    std::cout << (clicked ? trf("the engineer clicks the display '%s' at %.0f, %.0f with the mouse", display.c_str(), x, y)
+                          : trf("displays: no display '%s' in the cab", display.c_str()))
+              << std::endl;
+    return clicked;
+#else
+    (void)display;
+    (void)x;
+    (void)y;
+    return false;
+#endif
 }
 
 void TrainView::click_screen(const std::uint32_t display, const std::size_t object) {
@@ -9711,6 +10029,7 @@ const TrainView::CarMeshData* TrainView::car_mesh(const core::VirtualPath& shape
         try {
             entry.loading = std::async(std::launch::async, [vfs = vfs_, shape]() -> std::shared_ptr<const CarMeshData> {
                 try {
+                    const core::LoadSlot load_slot; // the loading threads' budget
                     auto model = assets::load_msts_shape(*vfs, shape).model;
                     if (!model.ok()) return nullptr;
                     auto data = std::make_shared<CarMeshData>();
@@ -9738,11 +10057,7 @@ const TrainView::CarMeshData* TrainView::car_mesh(const core::VirtualPath& shape
     auto& entry = it->second;
     if (entry.loading.valid()) {
         if (entry.loading.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
-        try {
-            entry.data = entry.loading.get();
-        } catch (...) {
-            entry.data.reset();
-        }
+        entry.data = core::guarded_job([&] { return entry.loading.get(); }, [](const std::string&) { return std::shared_ptr<const CarMeshData>(); });
     }
     return entry.data && !entry.data->mesh.empty() ? entry.data.get() : nullptr;
 }
@@ -9894,6 +10209,14 @@ std::optional<glm::vec3> TrainView::cab_switch_point(const std::uint32_t id) con
 void TrainView::pointer(const glm::vec3& eye, const std::optional<glm::vec3>& direction, const bool click, const bool shift,
                         const float scroll, const bool release, const glm::vec2& cursor, const bool held) {
     mouse_down_ = held;
+#ifdef OPENRTS_HAS_RMLUI
+    // The button let go after a press on a display's button: to its
+    // document, wherever the mouse is now (a quick click: below, after the press).
+    if (release && !click && display_pressed_) {
+        display_pressed_ = false;
+        if (displays_) displays_->release();
+    }
+#endif
     // A helper's hands work the engineer's cab (helper_cab_), else the DLLs here.
     LegacyCab* hands = helping_ ? helper_cab_.get() : legacy_.get();
     // A control in hand (RTS 0x4121BC) follows the cursor while the button
@@ -9928,6 +10251,16 @@ void TrainView::pointer(const glm::vec3& eye, const std::optional<glm::vec3>& di
         return;
     }
     const auto* cab = engineer_cab();
+#ifdef OPENRTS_HAS_RMLUI
+    // Off the cab: off its displays too.
+    struct DisplaysLeft {
+        TrainDisplays* displays;
+        bool on = true;
+        ~DisplaysLeft() {
+            if (on && displays) displays->hover(std::nullopt);
+        }
+    } displays_left{displays_};
+#endif
     if (!direction || !viewing_inside() || !cab || units_.empty() || engineer_car_ >= units_.front().cars.size()) return;
     const auto body = body_pose(units_.front(), engineer_car_, false);
     if (!body) return;
@@ -9959,6 +10292,31 @@ void TrainView::pointer(const glm::vec3& eye, const std::optional<glm::vec3>& di
             return;
         }
     }
+#ifdef OPENRTS_HAS_RMLUI
+    // A train display's button under the mouse (an element with
+    // data-event-click), nearer than any control: the player's click goes to
+    // its document, the event it raises to the car's DLL
+    // (OpenRTS_NextDisplayEvent; docs/train-displays.md, "Buttons").
+    if (displays_ && !door_hover_) {
+        auto hit = displays_->pick(units_.front().cars[engineer_car_].key, cab->shape_file(), origin, along, 4.0f);
+        if (hit && hovered_ && hovered_->distance + 0.01f < hit->distance) hit.reset();
+        displays_left.on = false;
+        if (displays_->hover(hit) && hit) {
+            hovered_.reset();
+            if (click) {
+                displays_->press();
+                display_pressed_ = true;
+                std::cout << trf("the engineer clicks the display '%s' at %.0f, %.0f with the mouse", hit->display.c_str(), hit->x, hit->y)
+                          << std::endl;
+                if (release) {
+                    displays_->release();
+                    display_pressed_ = false;
+                }
+            }
+            return;
+        }
+    }
+#endif
     // A chair under the mouse while he stands: a click sits him down.
     if (engineer_.mode() == Engineer::Mode::standing && !hovered_ && !door_hover_) {
         if (const auto chair = cab->pick_chair(origin, along, 3.0f)) {
@@ -10189,6 +10547,9 @@ std::vector<TrainView::CargoCar> TrainView::cargo_cars(const glm::vec3& near, co
     for (std::size_t u = 0; u < units_.size(); ++u) {
         auto& unit = units_[u];
         if (!unit.train || unit.current.empty()) continue;
+        // Another's train is loaded by whoever runs it, not by a pickup
+        // switched on here; the one we are aboard is ours to load.
+        if (others_trains_.contains(unit.train->id()) && unit.train->id() != helping_) continue;
         const auto& states = unit.train->cars();
         for (std::size_t i = 0; i < unit.cars.size() && i < states.size() && i < unit.current.size(); ++i) {
             auto& car = unit.cars[i];
@@ -11236,8 +11597,9 @@ void TrainView::do_car_menu_item(const CarMenu& menu, const int id) {
             message_ = tr("stop the train to uncouple");
             break;
         }
-        split(unit_index, *behind, false, true);
-        message_ = trf("uncoupled before car %zu", static_cast<std::size_t>(*behind + 1));
+        if (!ask_cut(unit_index, *behind, false, true)) split(unit_index, *behind, false, true);
+        message_ = structure_by_server() ? trf("uncoupling before car %zu: asked of the server", static_cast<std::size_t>(*behind + 1))
+                                         : trf("uncoupled before car %zu", static_cast<std::size_t>(*behind + 1));
         break;
     case 2: { // Disconnect train pipe: air escapes where a cock is open
         if (!both) break;
@@ -11454,6 +11816,13 @@ bool TrainView::couple_standing(const std::size_t unit_index, const std::size_t 
     const auto other_unit = static_cast<std::size_t>(
         std::find_if(units_.begin(), units_.end(), [&](const Unit& u) { return u.train.get() == other; }) - units_.begin());
     if (other_unit < units_.size() && units_[other_unit].remote && units_[unit_index].remote) return false;
+    if (structure_by_server()) {
+        // The server's to make: ours asks (the couplers closed already).
+        if (units_[unit_index].remote) ask_coupling(*other, train, contact->other_front, front);
+        else ask_coupling(train, *other, front, contact->other_front);
+        message_ = tr("coupling: asked of the server");
+        return false;
+    }
     // Ours takes another client's train in (RTS: its own train always
     // takes the other); else the earlier unit survives.
     const bool keep_this = other_unit < units_.size() && units_[other_unit].remote ? true
@@ -11640,10 +12009,16 @@ const TrainView::SignalUnits* TrainView::signal_units() {
         const auto* network = units_.empty() || !units_.front().train ? nullptr : units_.front().train->network();
         if (!network) return nullptr;
         signal_units_ = std::async(std::launch::async, [vfs = vfs_, route = route_, network]() {
-                            auto units = std::make_shared<SignalUnits>();
-                            units->database = formats::load_route_database(*vfs, route);
-                            units->item_unit = simulation::signal_units_by_item(*network, units->database);
-                            return std::shared_ptr<const SignalUnits>(std::move(units));
+                            const core::LoadSlot load_slot; // the loading threads' budget
+                            // A throw: no units (the КЛУБ goes without its map).
+                            return core::guarded_job(
+                                [&] {
+                                    auto units = std::make_shared<SignalUnits>();
+                                    units->database = formats::load_route_database(*vfs, route);
+                                    units->item_unit = simulation::signal_units_by_item(*network, units->database);
+                                    return std::shared_ptr<const SignalUnits>(std::move(units));
+                                },
+                                [](const std::string&) { return std::shared_ptr<const SignalUnits>(); });
                         }).share();
     }
     if (signal_units_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
@@ -11658,8 +12033,13 @@ const simulation::ElectronicMap* TrainView::electronic_map() {
         const auto* units = signal_units();
         auto signals = simulation::map_signals(*signals_, units->item_unit, units->database);
         electronic_map_ = std::async(std::launch::async, [units = signal_units_.get(), network, signals = std::move(signals)]() mutable {
+                              const core::LoadSlot load_slot; // the loading threads' budget
                               const auto started = std::chrono::steady_clock::now();
-                              auto map = std::make_shared<const simulation::ElectronicMap>(*network, units->database, std::move(signals));
+                              // A throw: no map (the КЛУБ without it, as on a route without signals).
+                              auto map = core::guarded_job(
+                                  [&] { return std::make_shared<const simulation::ElectronicMap>(*network, units->database, std::move(signals)); },
+                                  [](const std::string&) { return std::shared_ptr<const simulation::ElectronicMap>(); });
+                              if (!map) return map;
                               const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
                               std::cout << trf("КЛУБ electronic map: %zu station tracks, %zu station route ways (the table's %zu routes), %lld ms",
                                                map->tracks().size(), map->routes().size(), map->table_routes(), static_cast<long long>(ms))
@@ -12274,7 +12654,7 @@ void TrainView::log_brakes(const double dt) {
     now.position = position;
     now.ep = asked && (asked->systems & 2u) != 0;
     now.independent = asked ? std::round(asked->independent_brake * 10.0f) / 10.0f : -1.0f;
-    now.emergency = asked && asked->emergency;
+    now.emergency = asked && (asked->emergency || asked->epk_vent); // the ЭПК's exhaust too
     now.throttle = out && out->has_engine ? static_cast<int>(out->engine.throttle) : driver_ ? static_cast<int>(driver_->throttle) : 0;
     now.reverser = out && out->has_engine ? out->engine.reverse : driver_ ? driver_->reverser : 0;
     std::string event;
@@ -12495,6 +12875,26 @@ void TrainView::feed_world(const Unit& unit) {
     auto* driver = legacy_ ? legacy_->driver() : nullptr;
     if (!driver) return;
     auto& world = driver->world();
+#ifdef OPENRTS_HAS_RMLUI
+    // The player's clicks on his train's displays' buttons: its DLLs take
+    // them at the next step (OpenRTS_NextDisplayEvent), each by its car.
+    if (displays_ && &unit == &units_.front()) {
+        for (auto& e : displays_->take_events()) {
+            std::cout << trf("displays: '%s' of car %u: button '%s' (%s)", e.display.c_str(), e.car, e.event.c_str(), e.value.c_str())
+                      << std::endl;
+            if (unit.host_train != 0 || world.display_events.size() >= 64) continue;
+            for (std::size_t i = 0; i < unit.cars.size(); ++i) {
+                if (unit.cars[i].key != e.car) continue;
+                world.display_events.push_back({.car = static_cast<std::uint32_t>(i),
+                                                .display = std::move(e.display),
+                                                .event = std::move(e.event),
+                                                .value = std::move(e.value),
+                                                .number = e.number});
+                break;
+            }
+        }
+    }
+#endif
     // The car the tape rolls on, for RTSGetInteger 7 (one outside the
     // player's train: "another locomotive" to every DLL).
     world.tape_car = -1;
@@ -13306,14 +13706,26 @@ void TrainView::play_arcs(audio::AudioEngine& sound) {
             arc_buzz_ac_ = make_arc_buzz(true);
         }
     }
+    // The mixer's category: the train of the pantograph (its key: the car's * 8 + its number).
+    const auto category_of = [&](const std::uint64_t key) {
+        for (std::size_t u = 0; u < units_.size(); ++u)
+            for (const auto& car : units_[u].cars)
+                if (key / 8u == car.key) return sound_category(units_[u], u);
+        return audio::SoundCategory::other_trains;
+    };
     std::uint32_t salt = 0;
     for (const auto& s : arc_sounds_) {
         const float pitch = 0.85f + 0.3f * static_cast<float>((s.id * 2654435761u + ++salt * 40503u) % 1000u) / 1000.0f;
-        if (const auto voice = sound.play(arc_snap_, audio::VoicePlayback::once, audio::VoiceSpace::positional))
+        const auto category = category_of(s.key);
+        if (const auto voice = sound.play(arc_snap_, audio::VoicePlayback::once, audio::VoiceSpace::positional)) {
+            sound.set_category(voice, category);
             sound.set(voice, (0.5f + 0.5f * s.size) * outside_gain_, pitch, s.position);
+        }
         if (s.length > 0.1f) {
-            if (const auto voice = sound.play(s.ac ? arc_buzz_ac_ : arc_buzz_dc_, audio::VoicePlayback::loop, audio::VoiceSpace::positional))
+            if (const auto voice = sound.play(s.ac ? arc_buzz_ac_ : arc_buzz_dc_, audio::VoicePlayback::loop, audio::VoiceSpace::positional)) {
+                sound.set_category(voice, category);
                 arc_voices_[s.id] = voice;
+            }
         }
     }
     arc_sounds_.clear();
@@ -13640,6 +14052,7 @@ void TrainView::play_wheel_flats(audio::AudioEngine& sound) {
                 if (level < 0.01f) continue;
                 const auto& clip = flat_clips_[static_cast<std::size_t>(flat_uniform(0.0f, static_cast<float>(flat_clips_.size()) - 0.001f))];
                 if (const auto voice = sound.play(clip, audio::VoicePlayback::once, audio::VoiceSpace::positional)) {
+                    sound.set_category(voice, sound_category(unit, u));
                     sound.set(voice, 0.9f * level, flat_uniform(0.94f, 1.06f), at);
                 }
             }
@@ -13806,6 +14219,7 @@ void TrainView::update_sound(const float elapsed, const ViewerCamera& camera, au
         if (car.sound) {
             inputs.events = sounds_of(car).events;
             inputs.discrete = sounds_of(car).triggers;
+            car.sound->set_category(sound_category(unit, u));
             car.sound->update(elapsed, inputs, sound);
             inputs.events = {};
             inputs.discrete = {};
@@ -13867,6 +14281,7 @@ void TrainView::update_sound(const float elapsed, const ViewerCamera& camera, au
             }
             heard.discrete = extra.pending;
             heard.events = {};
+            extra.instance->set_category(sound_category(unit, u));
             extra.instance->update(elapsed, heard, sound);
             extra.pending.clear();
         }
@@ -14071,6 +14486,7 @@ void TrainView::update_extra_sounds(const float elapsed, const ViewerCamera& cam
             t.speed = std::abs(states.front().velocity);
             t.deceleration = states.front().velocity >= 0.0f ? -states.front().acceleration : states.front().acceleration;
             t.inside = u == 0 && viewing_inside();
+            t.category = sound_category(unit, u);
             for (std::size_t i = 0; i < unit.cars.size() && i < states.size() && i < unit.current.size(); ++i) {
                 const auto here = pose(unit, i);
                 t.cars.push_back({.position = (here.front + here.rear) * 0.5f,
@@ -14090,6 +14506,7 @@ void TrainView::update_savpe(const float elapsed, audio::AudioEngine* sound) {
         if (sound) savpe_->stop(*sound);
         savpe_.reset();
     };
+    update_savpe_panel(elapsed);
     if (own_savpe_ != 1 || units_.empty() || units_.front().role != Role::driven || !network_ || !vfs_ || !dispatcher_ ||
         (legacy_ && !legacy_->savpe_stubbed()))
         return off();
@@ -14121,13 +14538,27 @@ void TrainView::update_savpe(const float elapsed, audio::AudioEngine* sound) {
         if (placed_route_->ok()) route = placed_route_.get();
     }
     if (!script || !route) return off();
-    const SavpeVoice::Setup setup{.train = id, .route = route, .script = *script};
+    const SavpeVoice::Setup setup{.train = id,
+                                  .route = route,
+                                  .script = *script,
+                                  .timetable = savpe_timetable_ ? &*savpe_timetable_ : nullptr,
+                                  .timetable_version = savpe_timetable_version_};
     if (!savpe_ || !savpe_->fits(setup)) {
         off();
         savpe_ = std::make_unique<SavpeVoice>();
         std::string log;
         savpe_->make(setup, *network_, *vfs_, log);
         if (!log.empty()) std::cout << log << '\n';
+        // The screen counts the way to the device's stops, by the timetable's times.
+        if (savpe_panel_) {
+            savpe_panel_->set_stops(savpe_->device().along(), savpe_->lengths(), savpe_->arrival(), savpe_->departure());
+            if (savpe_->line() >= 0) savpe_panel_->set_route(savpe_->line());
+        }
+        // The start menu's «make a САВПЭ timetable when the train appears»: once a train.
+        if (!network_game_ && savpe_maker_train_ != id && remembered("savpe_maker_on_spawn").value_or("0") == "1") {
+            savpe_maker_train_ = id;
+            open_savpe_maker();
+        }
     }
     std::optional<double> along;
     if (route == placed_route_.get()) along = savpe_->locate(*unit.train);
@@ -14143,7 +14574,164 @@ void TrainView::update_savpe(const float elapsed, audio::AudioEngine* sound) {
         }
     }
     if (sound && !bank_) bank_ = std::make_unique<audio::SoundBank>(vfs_);
-    savpe_->update(along, km, static_cast<float>(unit.train->speed()), elapsed, sound, bank_.get(), *vfs_);
+    // Without its «Сеть» (the cab's switch) it says nothing.
+    const bool speaking = !savpe_panel_ || savpe_panel_->powered();
+    savpe_->update(along, km, static_cast<float>(unit.train->speed()), elapsed, sound, bank_.get(), *vfs_, speaking);
+}
+
+void TrainView::update_savpe_panel(const float elapsed) {
+    const auto none = [&] {
+        savpe_panel_.reset();
+        savpe_car_ = SIZE_MAX;
+        savpe_keys_.clear();
+    };
+    if (own_savpe_ != 1 || units_.empty() || units_.front().role != Role::driven || !legacy_ || !legacy_->savpe_stubbed()) return none();
+    auto& unit = units_.front();
+    const auto car = legacy_->player();
+    if (car >= unit.cars.size()) return none();
+    if (car != savpe_car_ || !savpe_panel_) {
+        none();
+        // The cab car's САВПЭ: its switches, lamp and screen by its .eng.
+        savpe_controls_ = {};
+        const auto* definition = unit.cars[car].definition;
+        if (definition && definition->engine)
+            for (const auto& library : definition->engine->aux_libraries)
+                if (trainplugin::LegacyConsist::is_savpe_module(library.module)) {
+                    savpe_controls_ = simulation::savpe_controls(library.parameters);
+                    break;
+                }
+        if (!savpe_controls_.any()) return;
+        savpe_car_ = car;
+        savpe_panel_.emplace(savpe_controls_.train);
+        // Its date page: today's, and its base's (the route's timetables saved last).
+        const auto date = [](const std::time_t t) {
+            std::tm local{};
+            localtime_s(&local, &t);
+            char text[16];
+            std::snprintf(text, sizeof text, "%02d.%02d.%02d", local.tm_mday, local.tm_mon + 1, local.tm_year % 100);
+            return std::string(text);
+        };
+        const auto today = date(std::time(nullptr));
+        std::string base = today;
+        std::error_code fs_error;
+        const auto file = savpe_timetables_file();
+        if (std::filesystem::exists(file, fs_error)) {
+            const auto written = std::filesystem::last_write_time(file, fs_error);
+            if (!fs_error)
+                base = date(core::file_time_to_time_t(written));
+        }
+        savpe_panel_->set_dates(today, base);
+        if (savpe_) {
+            savpe_panel_->set_stops(savpe_->device().along(), savpe_->lengths(), savpe_->arrival(), savpe_->departure());
+            if (savpe_->line() >= 0) savpe_panel_->set_route(savpe_->line());
+        }
+        if (savpe_timetable_) savpe_panel_->set_train(savpe_timetable_->number);
+    }
+    const auto* out = legacy_->output(car);
+    if (!out) return;
+    // A switch as the cab set it (SetState: its State follows once its
+    // animation has run, after a quick press is over on most of these keys).
+    const auto held = [&](const int id) {
+        return id >= 0 && static_cast<std::size_t>(id) < out->switches.size() && out->switches[static_cast<std::size_t>(id)].set_state != 0;
+    };
+    auto& panel = *savpe_panel_;
+    const auto& c = savpe_controls_;
+    panel.set_power(c.power < 0 || held(c.power));
+    // Its keys: a press each time one goes down.
+    struct Key {
+        int id;
+        simulation::SavpeKey key;
+        int digit;
+    };
+    std::vector<Key> keys = {{c.go, simulation::SavpeKey::go, 0},       {c.f1, simulation::SavpeKey::f1, 0},
+                             {c.f2, simulation::SavpeKey::f2, 0},       {c.limit, simulation::SavpeKey::limit, 0},
+                             {c.extra, simulation::SavpeKey::extra, 0}, {c.mode, simulation::SavpeKey::mode, 0},
+                             {c.test, simulation::SavpeKey::test, 0},   {c.pause, simulation::SavpeKey::pause, 0},
+                             {c.minus, simulation::SavpeKey::minus, 0}};
+    for (int d = 0; d < 10; ++d) keys.push_back({c.digits[static_cast<std::size_t>(d)], simulation::SavpeKey::digit, d});
+    savpe_keys_.resize(keys.size(), 0);
+    for (std::size_t k = 0; k < keys.size(); ++k) {
+        const bool now = held(keys[k].id);
+        if (now && !savpe_keys_[k]) panel.press(keys[k].key, keys[k].digit);
+        savpe_keys_[k] = now ? 1 : 0;
+    }
+    simulation::SavpePanelInputs in;
+    in.clock = day_time_;
+    in.speed = static_cast<float>(unit.train->speed());
+    if (const auto limit = limit_of(unit); limit.current > 0.0f) in.limit = simulation::without_tolerance(limit.current);
+    in.aspect = out->cab_aspect;
+    if (signals_)
+        if (const auto next = signals_->ahead(*unit.train); next.valid) in.signal_distance = static_cast<float>(next.distance);
+    if (savpe_) in.place = savpe_->place();
+    panel.update(elapsed, in);
+    if (const auto number = panel.take_entered_train()) take_savpe_train(*number);
+}
+
+std::filesystem::path TrainView::savpe_timetables_file() const {
+    // UTF-8 as it is (a route's folder may be named in Cyrillic).
+    return user_data_directory() / "savpe" / utf8_path(std::string(route_.filename()) + ".txt");
+}
+
+void TrainView::take_savpe_train(const std::uint32_t number) {
+    // Single player for now (docs/savpe.md, stage 4): in a network game the
+    // path's stops, no times.
+    const auto all = network_game_ ? std::vector<simulation::SavpeTimetable>{} : load_savpe_timetables(savpe_timetables_file());
+    const auto found = std::find_if(all.begin(), all.end(), [&](const auto& t) { return t.number == number; });
+    if (found == all.end()) {
+        if (savpe_timetable_) {
+            savpe_timetable_.reset();
+            ++savpe_timetable_version_;
+        }
+        std::cout << trf("САВПЭ: no timetable of train %u on this route: the path's stops, no times", number) << '\n';
+        return;
+    }
+    savpe_timetable_ = *found;
+    ++savpe_timetable_version_;
+    std::cout << trf("САВПЭ: train %u, its timetable taken (made on the path %s)", number, found->path.c_str()) << '\n';
+}
+
+void TrainView::open_savpe_maker() {
+    if (network_game_) {
+        message_ = tr("САВПЭ timetables are single player for now.");
+        return;
+    }
+    if (!savpe_ || units_.empty() || !network_ || !limits_) {
+        message_ = tr("A САВПЭ timetable needs openRTS's САВПЭ on the driven train and a path.");
+        return;
+    }
+    auto& unit = units_.front();
+    const auto id = unit.train->id();
+    const auto* route = dispatcher_ ? dispatcher_->route(id) : nullptr;
+    if (!route && placed_route_ && placed_route_->ok()) route = placed_route_.get();
+    if (!route) {
+        message_ = tr("A САВПЭ timetable needs openRTS's САВПЭ on the driven train and a path.");
+        return;
+    }
+    SavpeMaker::Source source;
+    source.path = route == placed_route_.get() && !placed_path_.empty() ? placed_path_ : route->name;
+    source.stops = savpe_->all_stops();
+    source.along = savpe_->all_along();
+    source.limits = simulation::savpe_route_limits(*network_, *limits_, *route, unit.speed_category());
+    source.train_length = unit.train->length();
+    for (const auto& car : unit.cars) {
+        if (!car.definition || !car.definition->engine || car.definition->engine->max_velocity <= 0.0f) continue;
+        const float v = car.definition->engine->max_velocity;
+        source.max_speed = source.max_speed > 0.0f ? (std::min)(source.max_speed, v) : v;
+    }
+    source.clock = day_time_;
+    source.line = savpe_->line();
+    source.file = savpe_timetables_file();
+    savpe_maker_.open(std::move(source), savpe_timetable_ ? &*savpe_timetable_ : nullptr);
+}
+
+void TrainView::draw_savpe_maker() {
+    if (!savpe_maker_.is_open()) return;
+    if (auto made = savpe_maker_.draw()) {
+        savpe_timetable_ = std::move(*made);
+        ++savpe_timetable_version_;
+        if (savpe_panel_) savpe_panel_->set_train(savpe_timetable_->number);
+        std::cout << trf("САВПЭ: train %u made and saved; it goes by it now", savpe_timetable_->number) << '\n';
+    }
 }
 
 void TrainView::stop_sound(audio::AudioEngine& sound) {
@@ -14278,6 +14866,7 @@ void TrainView::update_aux_sounds(Unit& unit, const std::size_t u, const std::si
                 heard[formats::SoundVariable::distance] = 0.0f;
                 heard.events = {};
                 heard.discrete = codes;
+                aux.alerts->set_category(sound_category(unit, u));
                 aux.alerts->update(elapsed, heard, sound);
             } else if (aux.alerts) {
                 aux.alerts->hold(codes, sound);
@@ -14359,6 +14948,7 @@ void TrainView::update_aux_sounds(Unit& unit, const std::size_t u, const std::si
         }
         inputs.events = {};
         inputs.discrete = pending ? std::span<const std::uint32_t>(*pending) : std::span<const std::uint32_t>(none);
+        aux.instance->set_category(sound_category(unit, u));
         aux.instance->update(elapsed, inputs, sound);
         if (pending) pending->clear();
     }
@@ -14438,6 +15028,7 @@ void TrainView::update_cab_sound(Unit& unit, const std::size_t u, const std::siz
         }
         inputs.events = {};
         inputs.discrete = sounds_of(car).cab_triggers;
+        car.cab_sound->set_category(sound_category(unit, u));
         car.cab_sound->update(elapsed, inputs, sound);
         sounds_of(car).cab_triggers.clear();
         return;
@@ -14484,6 +15075,7 @@ void TrainView::update_cab_sound(Unit& unit, const std::size_t u, const std::siz
                 (*vars)[static_cast<std::size_t>(k)];
     }
     inputs.discrete = sounds_of(car).cab_triggers;
+    car.cab_sound->set_category(sound_category(unit, u));
     car.cab_sound->update(elapsed, inputs, sound);
     sounds_of(car).cab_triggers.clear();
 }
@@ -14492,6 +15084,7 @@ void TrainView::submit(renderer::ModelRenderer& renderer, renderer::ModelLibrary
     OPENRTS_ZONE("trains: submit");
     screen_batches_.clear();
     screen_planes_.clear();
+    scene_displays_.clear();
     drawn_cars_.clear();
     cab_to_scene_.reset();
     cab_focus_.reset();
@@ -14515,8 +15108,154 @@ void TrainView::submit(renderer::ModelRenderer& renderer, renderer::ModelLibrary
         return air;
     };
     std::vector<renderer::NodeAdjustment> adjustments;
+#ifdef OPENRTS_HAS_RMLUI
+    // A car's displays' built-in variables (docs/train-displays.md): its
+    // train's once a frame, then its own; only for a shape with displays.
+    std::unordered_map<const Unit*, DisplayInputs> train_inputs;
+    const double steady_now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto display_inputs = [&](const Unit& of, const std::size_t index) {
+        auto [slot, fresh] = train_inputs.try_emplace(&of);
+        auto& in = slot->second;
+        if (fresh) {
+            const auto& train = *of.train;
+            in.train = of.name;
+            in.speed_kmh = static_cast<float>(std::abs(train.speed()) * 3.6);
+            in.clock = display_clock_;
+            in.cars = static_cast<std::uint32_t>(of.cars.size());
+            if (limits_) {
+                const auto limit = limit_of(of);
+                in.limit_kmh = limit.current > 0.0f ? limit.current * 3.6f : 0.0f;
+                if (limit.ahead > 0.0f && std::abs(limit.ahead - limit.current) > 0.1f) {
+                    in.limit_ahead_kmh = limit.ahead * 3.6f;
+                    in.limit_ahead_m = static_cast<float>(limit.ahead_distance);
+                }
+                in.ordinate = limits_->ordinate(train);
+            }
+            // No post near behind it: the player's train has the КЛУБ's
+            // coordinate from the DLLs' feed (its leading end's).
+            if (!in.ordinate && &of == &units_.front() && legacy_ && legacy_->driver()) {
+                if (const auto& milepost = legacy_->driver()->route_feed().milepost(); milepost.known) {
+                    const auto* progress = dispatcher_ ? dispatcher_->progress(train.id()) : nullptr;
+                    in.ordinate = simulation::car_milepost(milepost, !progress || progress->front_leads ? train.length() : 0.0);
+                }
+            }
+            if (signals_) {
+                if (const auto next = signals_->ahead(train); next.valid) {
+                    using A = formats::SignalAspect;
+                    in.signal = true;
+                    in.signal_colour = next.aspect == A::stop || next.aspect == A::stop_and_proceed ? "red"
+                                       : next.aspect == A::restricting                              ? "white"
+                                       : next.aspect <= A::approach_3                               ? "yellow"
+                                       : next.aspect <= A::clear_2                                  ? "green"
+                                                                                                    : "";
+                    in.signal_m = static_cast<float>(next.distance);
+                    in.signal_kmh = next.speed > 0.0f ? next.speed * 3.6f : 0.0f;
+                }
+            }
+            // The cab's locomotive signal (Cabin::Signal.Aspect[0]): the
+            // player's train's, out while the ALSN is off.
+            if (&of == &units_.front() && legacy_) {
+                const auto driven = driven_car();
+                if (const auto* out = driven < of.cars.size() ? legacy_->output(driven) : nullptr; out && out->has_engine) {
+                    const auto a = out->cab_aspect;
+                    const bool lit = out->engine.alsn_on != 0 && a < 8;
+                    in.cab_signal_code = lit ? static_cast<std::int32_t>(a) : 8;
+                    in.cab_signal = !lit ? "" : a == 0 ? "К" : a == 1 ? "КЖ" : a == 2 ? "Б" : a <= 5 ? "Ж" : "З";
+                }
+            }
+            auto& station = display_stations_[&of];
+            if (steady_now - station.at >= 1.0) {
+                station.at = steady_now;
+                const auto ahead = stations_ahead(of);
+                station.name = ahead.empty() ? std::string{} : ahead.front().name;
+                station.distance = ahead.empty() ? 0.0 : ahead.front().distance;
+            }
+            in.station = station.name;
+            in.station_m = static_cast<float>(station.distance);
+        }
+        DisplayInputs car_in = in;
+        car_in.car = static_cast<std::uint32_t>(index + 1);
+        if (index < of.cars.size()) {
+            const auto& car = of.cars[index];
+            car_in.car_uid = car.uid;
+            if (car.definition) {
+                car_in.car_name = car.definition->name;
+                using K = formats::WagonKind;
+                const auto kind = car.definition->engine ? K::engine : car.definition->kind;
+                car_in.car_kind = kind == K::engine ? "engine" : kind == K::passenger ? "passenger" : kind == K::freight ? "freight"
+                                  : kind == K::tender ? "tender" : "";
+            }
+            if (const auto& states = of.train->cars(); index < states.size()) {
+                const auto& c = states[index];
+                car_in.pipe = c.pipe;
+                car_in.cylinder = c.cylinder;
+                car_in.auxiliary = c.auxiliary;
+                car_in.main_reservoir = c.main_reservoir;
+                car_in.line_voltage = (std::max)(c.line_voltage, 0.0f);
+                car_in.line_current = c.line_current;
+                car_in.gradient = std::tan(c.pitch) * 1000.0f;
+            }
+            const auto u = static_cast<std::size_t>(&of - units_.data());
+            car_in.equalising = equalising_of(u, index);
+            if (car.cargo) {
+                car_in.load_percent = car.cargo->fill_percent();
+                car_in.load_mass = car.cargo->load_mass() * 0.001f;
+            }
+            for (const auto& door : doors_of(car).doors) {
+                if (door.group == 1) car_in.doors_right = (std::max)(car_in.doors_right, door.open);
+                if (door.group == 2) car_in.doors_left = (std::max)(car_in.doors_left, door.open);
+            }
+        }
+        return car_in;
+    };
+    // A display drawn on triangles: into the scene's coordinates.
+    const auto keep_surfaces = [&](std::vector<DisplaySurface>& surfaces, const glm::mat4& to_scene) {
+        for (auto& surface : surfaces) {
+            for (auto& v : surface.vertices) v.position = glm::vec3{to_scene * glm::vec4{v.position, 1.0f}};
+            scene_displays_.push_back({.view = surface.view, .vertices = std::move(surface.vertices), .glow = surface.glow});
+        }
+    };
+#endif
     for (auto& unit : units_) {
     if (unit.current.empty()) continue;
+#ifdef OPENRTS_HAS_RMLUI
+    // Its DLLs' display variables, lists and drawings (openrts_ts.h): a
+    // train's to every car.
+    if (displays_) {
+        const auto u = static_cast<std::size_t>(&unit - units_.data());
+        for (std::size_t i = 0; i < unit.cars.size(); ++i) {
+            const auto* out = dll_output(u, i);
+            if (!out) continue;
+            const auto each = [&](const std::uint8_t train, const auto& apply) {
+                if (train) {
+                    for (const auto& other : unit.cars) apply(other.key);
+                } else {
+                    apply(unit.cars[i].key);
+                }
+            };
+            for (const auto& v : out->display_variables) {
+                if (v.kind == dllhost::display_list_size) {
+                    const auto size = static_cast<std::size_t>(std::clamp(v.number, 0.0, 256.0));
+                    each(v.train, [&](const std::uint32_t key) { displays_->set_list_size(key, v.display, v.variable, size); });
+                    continue;
+                }
+                const DisplayValue value{.number = v.kind == dllhost::display_number,
+                                         .figure = v.number,
+                                         .text = v.text,
+                                         .boolean = v.kind == dllhost::display_bool};
+                if (v.index >= 0) {
+                    each(v.train, [&](const std::uint32_t key) {
+                        displays_->set_list_value(key, v.display, v.variable, static_cast<std::size_t>(v.index), v.field, value);
+                    });
+                } else {
+                    each(v.train, [&](const std::uint32_t key) { displays_->set_value(key, v.display, v.variable, value); });
+                }
+            }
+            for (const auto& canvas : out->display_canvases)
+                each(canvas.train, [&](const std::uint32_t key) { displays_->set_canvas(key, canvas.display, canvas.commands); });
+        }
+    }
+#endif
     const auto& states = unit.train->cars();
     for (std::size_t i = 0; i < unit.cars.size() && i < unit.current.size() && i < states.size(); ++i) {
         auto& car = unit.cars[i];
@@ -14564,7 +15303,13 @@ void TrainView::submit(renderer::ModelRenderer& renderer, renderer::ModelLibrary
                                     i == cab_before_car_ ? &blend : nullptr, gauges ? &*gauges : nullptr);
                 const glm::mat4 to_scene = transform * inside->placement();
                 // TextureChanges a DLL switched on (TexChange SetState): the
-                // cab's image TexID drawn as the change's file.
+                // cab's image TexID drawn as the change's file. With Change 1
+                // or 2 RTS also draws its primitives unlit while it is on
+                // (0x51514C -> 0x4AC17C, prim_state flag 0x100): the lit
+                // variant (the 2ЭС6's gauges, a ЧС7's КЛУБ keys, a ТЭП70БС's
+                // or ЧС4т's night cab textures) is its own light, not lit by
+                // the dark cab (testers 2026-12-13: backlights and the
+                // "texture lighting" dim at night).
                 std::vector<renderer::TextureOverride> textures;
                 if (const auto* out = &unit == &units_.front() ? interior_output(i) : nullptr) {
                     const auto& changes = inside->description().texture_changes;
@@ -14574,12 +15319,24 @@ void TrainView::submit(renderer::ModelRenderer& renderer, renderer::ModelLibrary
                         if (!path) continue;
                         auto& texture = cab_textures_[path->key()];
                         if (!texture) texture = renderer.texture(*vfs_, *path);
-                        if (texture) textures.push_back({changes[k].texture, texture});
+                        const bool unlit = changes[k].values[0] == 1 || changes[k].values[0] == 2;
+                        if (texture) textures.push_back({.image = changes[k].texture, .texture = texture, .unlit = unlit});
                     }
                 }
+                const auto texture_changes = textures.size();
+#ifdef OPENRTS_HAS_RMLUI
+                // Its displays drawn by RmlUi (docs/train-displays.md); the
+                // player's mouse works those of his own train's cab.
+                if (displays_ && displays_->has_displays(inside->shape_file())) {
+                    std::vector<DisplaySurface> surfaces;
+                    displays_->add_overrides(car.key, inside->shape_file(), *cab_model, display_inputs(unit, i), renderer, textures,
+                                             DisplayPlacing{.adjustments = adjustments, .surfaces = &surfaces, .clickable = &unit == &units_.front()});
+                    keep_surfaces(surfaces, to_scene);
+                }
+#endif
                 // RTS draws the cab in object pass 3 (0x438D50).
                 renderer.submit(*cab_model, to_scene, adjustments, textures, renderer::ObjectPass::last);
-                cab_texture_changes_ = textures.size();
+                cab_texture_changes_ = texture_changes;
                 cab_to_scene_ = to_scene;
                 if (const auto box = cab_model->bounds(); box.max.x > box.min.x)
                     cab_room_ = renderer::LightShaftRoom{.to_room = glm::inverse(to_scene), .lower = box.min, .upper = box.max};
@@ -14709,7 +15466,22 @@ void TrainView::submit(renderer::ModelRenderer& renderer, renderer::ModelLibrary
         }
         // Its hatches opened, its body tipped (LoadingAnimation, cargo_view.hpp).
         if (car.cargo && car.cargo->opening > 0.0f) cargo_node_adjustments(*car.cargo, *model, adjustments);
-        renderer.submit(*model, transform, adjustments);
+        // Its displays drawn by RmlUi over their images (a destination
+        // board; docs/train-displays.md).
+        std::vector<renderer::TextureOverride> shown;
+#ifdef OPENRTS_HAS_RMLUI
+        if (displays_ && displays_->has_displays(car.shape)) {
+            std::vector<DisplaySurface> surfaces;
+            displays_->add_overrides(car.key, car.shape, *model, display_inputs(unit, i), renderer, shown,
+                                     DisplayPlacing{.adjustments = adjustments, .surfaces = &surfaces});
+            keep_surfaces(surfaces, transform);
+        }
+#endif
+        if (shown.empty()) {
+            renderer.submit(*model, transform, adjustments);
+        } else {
+            renderer.submit(*model, transform, adjustments, shown);
+        }
         // openRTS: the next car's salon or cab seen through the open passage
         // door of the car he is in (update_neighbour_rooms): only through the
         // doorway, and the car's outside everywhere but there.
@@ -14959,7 +15731,9 @@ void TrainView::draw_overlay() {
 #ifdef OPENRTS_HAS_IMGUI
     if (legacy_ && panels_shown()) legacy_->draw_window([this] { draw_cab_controls(); });
     draw_shell_asks();
-    // The walking collision switched (Num/ or Shift+=): a few seconds' note.
+    draw_savpe_maker();
+    // A few seconds' note (the walking collision switched, a meeting, what
+    // say() tells), wrapped within 80 % of the view.
     if (ImGui::GetTime() < screen_note_until_ && !screen_note_.empty()) {
         const auto size = ImGui::GetIO().DisplaySize;
         const auto box = hud::hint_size(screen_note_, 12.0f, 6.0f);
@@ -15425,6 +16199,19 @@ void TrainView::draw_panel() {
             remember("distributor_stability", distributor_stability_ ? "1" : "0");
             for (auto& unit : units_) unit.train->set_distributor_stability(distributor_stability_);
         }
+        // openRTS's САВПЭ's timetable (docs/savpe.md, stage 4): made here, taken at once.
+        if (savpe_) {
+            ImGui::SeparatorText("САВПЭ");
+            if (savpe_timetable_)
+                ImGui::TextWrapped("%s", trf("Goes by the timetable of train %u (made on the path %s).", savpe_timetable_->number,
+                                             savpe_timetable_->path.c_str()).c_str());
+            else
+                ImGui::TextWrapped("%s", tr("No timetable: every stop of the path is announced, the screen shows no times."));
+            if (network_game_)
+                ImGui::TextWrapped("%s", tr("САВПЭ timetables are single player for now."));
+            else if (ImGui::Button(tr("Make a САВПЭ timetable...")))
+                open_savpe_maker();
+        }
         draw_end_cock_test(train, driven);
         if (line_engines_) {
             ImGui::SeparatorText(tr("Overhead line"));
@@ -15486,6 +16273,15 @@ void TrainView::draw_panel() {
                                             : tr("(the route is not electrified)"));
                 }
             }
+#ifdef OPENRTS_HAS_RMLUI
+            // The trains' displays read again for their authors (docs/train-displays.md).
+            if (displays_) {
+                if (ImGui::Button(tr("Read the train displays anew (documents, styles, scripts)"))) displays_->reload();
+                bool watch = displays_->watching();
+                if (ImGui::Checkbox(tr("Read the train displays anew when their files change"), &watch)) displays_->set_watch(watch);
+                ImGui::TextDisabled(tr("Train displays: %zu alive, %zu drawn in the last frame"), displays_->alive(), displays_->drawn());
+            }
+#endif
         }
     }
 
@@ -15496,8 +16292,10 @@ void TrainView::draw_panel() {
     // track and another client's is first now; nothing below is his.
     if (units_.front().remote) {
         if (helping_ && units_.front().train->id() == helping_) {
-            ImGui::TextWrapped("%s", trf("You are the engineer's helper in %s: its cab shows what his DLLs show, your hands work it.",
-                                         units_.front().name.c_str()).c_str());
+            const auto* name = units_.front().name.c_str();
+            ImGui::TextWrapped("%s", helping_by_server_ ? trf("You drive %s: the server computes the train, its cab shows the server's state, your hands work it.", name).c_str()
+                                     : helping_owner_   ? trf("%s is yours with others: its cab shows what the openRTS that runs it shows, your hands work it.", name).c_str()
+                                                        : trf("You are the engineer's helper in %s: its cab shows what his DLLs show, your hands work it.", name).c_str());
             return;
         }
         ImGui::TextUnformatted(tr("You have no train: the free camera (the dispatcher assigns one)"));

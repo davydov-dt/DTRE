@@ -6,11 +6,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <set>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/mat4x4.hpp>
 
 #include <imgui.h>
+#include <openrts/core/load_budget.hpp>
 #include <openrts/assets/route_content.hpp>
 #include <openrts/assets/model_loader.hpp>
 #include <openrts/ui/game_view.hpp>
@@ -18,6 +20,7 @@
 
 #include <openrts/renderer/cargo_shape.hpp>
 #include <openrts/renderer/model_assets.hpp>
+#include <openrts/simulation/train.hpp>
 
 #include "train_view.hpp"
 #include "ui_text.hpp"
@@ -86,6 +89,114 @@ struct PickupSounds {
 constexpr float pick_reach = 30.0f; // m from the eye, as far as Num3 reaches a pickup
 constexpr float car_reach = 120.0f; // m: the cars a pickup looks at
 constexpr float stream_radius = 0.35f;
+
+// How a pickup reaches a car (CargoView::update tests the cars so; the
+// zones Ctrl+Num* shows, CargoView::zones, are drawn from the same numbers).
+constexpr float crane_car_middle = 1.5f;   // m over a car's origin: the point a crane tests
+constexpr float crane_area_margin = 3.0f;  // m over and under a crane's PickupArea
+constexpr float crane_round_reach = 15.0f; // m: a crane without an area reaches at least so far (else half its PickupLength)
+constexpr float platform_side = 4.5f;      // m: a platform's point from the car's axis
+constexpr float loader_side = 3.0f;        // m: a loader's point from the car's axis
+constexpr float area_margin = 0.2f;        // m: a loader's point over a loading area, past its ends
+constexpr float intake_tolerance = 0.3f;   // m: an intake point's tolerance, at least
+// m past a point's reach (across the car and along it) that keeps a car the
+// point serves already, taking no new one: no flicker at the edge
+// (docs/cargo.md, "Several points").
+constexpr float point_hold_margin = 0.5f;
+
+// A crane tests the car's middle against its area (or a round reach); a
+// crane platform (15) without an area, and every other pickup, test their
+// points.
+[[nodiscard]] bool crane_reach(const simulation::Pickup& pickup) {
+    const auto& d = pickup.description();
+    return pickup.crane() && (d.area || d.type != 15);
+}
+
+// A platform or a trestle: the car beside or over its points, along its length.
+[[nodiscard]] bool along_platform(const formats::PickupDescription& d) {
+    return d.length > 0.0f || d.type == 13 || d.type == 15 || d.type == 16 || d.type == 8;
+}
+
+// Where a car stands to one of a pickup's points (`local`: the point in the
+// car's space; not a crane's area): a platform's point beside or under the
+// car along its length; a loader's over one of the car's loading areas, else
+// over an intake point (within its tolerance), else over the car (a car
+// that takes nothing too: said unsuitable). Within point_hold_margin past
+// that: `inside` false. nullopt farther.
+[[nodiscard]] std::optional<simulation::PickupReach> point_reach(const formats::PickupDescription& d, const simulation::CarCargo* cargo,
+                                                                 const float car_length, const glm::vec3& local, const std::size_t point) {
+    const float x = std::abs(local.x);
+    const float z = std::abs(local.z);
+    constexpr float m = point_hold_margin;
+    simulation::PickupReach reach{.point = point};
+    // Inside both limits, or within the margin past them.
+    const auto zone = [&](const float side, const float along) -> std::optional<bool> {
+        if (x <= side && z <= along) return true;
+        if (x <= side + m && z <= along + m) return false;
+        return std::nullopt;
+    };
+    if (along_platform(d)) {
+        const auto in = zone(platform_side, car_length * 0.5f + d.length * 0.5f + d.margin);
+        if (!in) return std::nullopt;
+        reach.inside = *in;
+        reach.distance = z;
+        return reach;
+    }
+    const auto* description = cargo ? cargo->description() : nullptr;
+    if (description && !description->areas.empty()) {
+        if (x > loader_side + m) return std::nullopt;
+        auto area = cargo->area_at(local.z, area_margin);
+        const bool inside = area.has_value() && x <= loader_side;
+        if (!area) area = cargo->area_at(local.z, area_margin + m);
+        if (!area || *area < 1 || static_cast<std::size_t>(*area) > description->areas.size()) return std::nullopt;
+        const auto& box = description->areas[static_cast<std::size_t>(*area - 1)].box;
+        reach.area = *area;
+        reach.inside = inside;
+        reach.distance = std::abs(local.z - (box.low[2] + box.high[2]) * 0.5f);
+        return reach;
+    }
+    if (description && !description->intakes.empty()) {
+        if (x > loader_side + m) return std::nullopt;
+        std::optional<float> nearest;
+        bool inside = false;
+        for (const auto& intake : description->intakes) {
+            const float off = std::abs(local.z - intake.position[2]);
+            const float tolerance = (std::max)(intake.tolerance, intake_tolerance);
+            if (off > tolerance + m) continue;
+            if (!nearest || off < *nearest) nearest = off;
+            inside = inside || (off <= tolerance && x <= loader_side);
+        }
+        if (!nearest) return std::nullopt;
+        reach.inside = inside;
+        reach.distance = *nearest;
+        return reach;
+    }
+    const auto in = zone(loader_side, car_length * 0.5f);
+    if (!in) return std::nullopt;
+    reach.inside = *in;
+    reach.distance = z;
+    return reach;
+}
+
+// A car's id for the pickups (simulation::PickupCar::id), the same frame
+// after frame: its identity in the world (CarState::id, which goes with it
+// through couplings, cuts and turns), else its train's id and place.
+[[nodiscard]] std::uint64_t pickup_car_id(const simulation::Train* train, const std::size_t unit, const std::size_t car) {
+    if (train && car < train->cars().size()) {
+        if (const auto id = train->cars()[car].id; id.valid()) return id.value;
+        return (std::uint64_t{1} << 62) | (train->id() << 16) | (static_cast<std::uint64_t>(car) & 0xFFFFu);
+    }
+    return (std::uint64_t{1} << 61) | (static_cast<std::uint64_t>(unit) << 20) | (static_cast<std::uint64_t>(car) & 0xFFFFFu);
+}
+
+// What a pickup does to cars (simulation::Pickup::toggle): a trestle (13)
+// only unloads; the cranes' window and the racks with Ctrl+Num3 both load
+// and unload; the rest only load.
+[[nodiscard]] PickupZone::Work pickup_work(const std::uint16_t type) {
+    if (type == 13) return PickupZone::Work::unloading;
+    if (type == 12 || type == 14 || type == 15 || type == 5 || type == 7 || type == 8 || type == 16) return PickupZone::Work::both;
+    return PickupZone::Work::loading;
+}
 
 } // namespace
 
@@ -257,7 +368,7 @@ const formats::WorldObjectPlacement* CargoView::world_object(const Key& key) {
         if (job == loading_.end()) {
             const auto file = route_.resolve(std::string_view("WORLD")).value_or(route_).resolve(world_file_name(tile.first, tile.second));
             if (!file) return nullptr;
-            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { return *assets::RouteContent::for_world_file(*vfs, path)->world_tile(path); }));
+            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { const core::LoadSlot load_slot; return assets::RouteContent::world_tile_copy(*vfs, path); }));
             return nullptr;
         }
         if (job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
@@ -270,9 +381,12 @@ const formats::WorldObjectPlacement* CargoView::world_object(const Key& key) {
     return nullptr;
 }
 
-void CargoView::scan(const std::vector<renderer::StreamedInstance>& visible, renderer::ModelLibrary& library) {
+void CargoView::scan(const std::vector<renderer::StreamedInstance>& visible, const std::span<const SceneLists::Entry> entries,
+                     renderer::ModelLibrary& library) {
     for (auto& [_, place] : pickups_) place.seen = false;
-    for (const auto& instance : visible) {
+    for (const auto& entry : entries) {
+        if (entry.index >= visible.size()) break;
+        const auto& instance = visible[entry.index];
         using Kind = formats::WorldObjectKind;
         if (instance.kind == Kind::signal || instance.kind == Kind::forest || instance.kind == Kind::transfer
             || instance.kind == Kind::car_spawner || instance.kind == Kind::level_crossing || instance.kind == Kind::speed_post)
@@ -295,7 +409,7 @@ void CargoView::scan(const std::vector<renderer::StreamedInstance>& visible, ren
             }
         }
         if (!description) {
-            auto* model = library.find(instance.source_path);
+            auto* model = entry.model ? entry.model : library.find(instance.source_path);
             if (!model || !model->pickup()) continue;
             description = *model->pickup();
         }
@@ -360,11 +474,11 @@ std::uint32_t CargoView::crane_trigger(const std::uint32_t loading, const bool u
     return code + (unloading ? 1u : 0u);
 }
 
-void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstance>& visible, renderer::ModelLibrary& library,
-                       TrainView& trains, const glm::vec3& listener, audio::VoiceSink* sink, const float gain) {
+void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstance>& visible, const std::span<const SceneLists::Entry> entries,
+                       renderer::ModelLibrary& library, TrainView& trains, const glm::vec3& listener, audio::VoiceSink* sink, const float gain) {
     since_scan_ += elapsed;
     if (since_scan_ >= 1.0f || scanned_generation_ == ~0ull) {
-        scan(visible, library);
+        scan(visible, entries, library);
         since_scan_ = 0.0f;
         scanned_generation_ = 0;
     }
@@ -384,6 +498,17 @@ void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstan
 
     streams_.clear();
     animate(elapsed, trains);
+    // Pickups whose points overlap one car (a long rack of repeated pieces,
+    // Kuban's fuel racks back to back): a car one of them serves stays its
+    // own, the others leave it, and one this frame's earlier pickup took is
+    // not taken again (docs/cargo.md, "Several points"; RTS filled such a car
+    // twice as fast).
+    std::map<std::uint64_t, Key> held_by;
+    for (const auto& [key, place] : pickups_) {
+        if (!place.pickup || place.pickup->state() == simulation::PickupState::off) continue;
+        for (const auto& served : place.pickup->served()) held_by.try_emplace(served.car, key);
+    }
+    std::set<std::uint64_t> claimed;
     for (auto& [key, place] : pickups_) {
         auto& pickup = *place.pickup;
         const glm::vec3 heard_at{place.transform[3]};
@@ -429,10 +554,10 @@ void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstan
         }
         const auto& d = pickup.description();
         const glm::vec3 origin{place.transform[3]};
+        // The trains loaded here only (TrainView::cargo_cars: ours, the one
+        // we are aboard, those nobody runs): another computer's are its own.
         auto cars = trains.cargo_cars(origin, car_reach);
         std::vector<simulation::PickupCar> seen(cars.size());
-        std::vector<glm::vec3> pour_from(cars.size(), origin);
-        std::vector<glm::vec3> pour_local(cars.size(), glm::vec3{0.0f});
         std::vector<glm::vec3> points;
         for (const auto& p : d.points) points.push_back(glm::vec3{place.transform * glm::vec4{p[0], p[1], p[2], 1.0f}});
         if (points.empty()) points.push_back(origin);
@@ -446,71 +571,53 @@ void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstan
             pc.index = car.car;
             pc.engine = car.engine;
             pc.diesel = car.diesel;
+            pc.id = pickup_car_id(car.train, car.unit, car.car);
+            if (const auto held = held_by.find(pc.id); held != held_by.end() && held->second != key) pc.taken = true;
+            if (claimed.contains(pc.id)) pc.taken = true;
             const glm::mat4 to_car = glm::inverse(car.transform);
-            const auto* description = car.cargo ? car.cargo->description() : nullptr;
-            if (pickup.crane() && (d.area || d.type != 15)) {
+            if (crane_reach(pickup)) {
                 // A crane: the car's middle in its area, else near it.
-                const glm::vec3 middle{car.transform * glm::vec4{0.0f, 1.5f, 0.0f, 1.0f}};
+                const glm::vec3 middle{car.transform * glm::vec4{0.0f, crane_car_middle, 0.0f, 1.0f}};
                 if (d.area) {
                     const glm::vec3 in{to_pickup * glm::vec4{middle, 1.0f}};
                     pc.in_reach = in.x >= d.area->low[0] && in.x <= d.area->high[0] && in.z >= d.area->low[2] && in.z <= d.area->high[2]
-                                  && in.y >= d.area->low[1] - 3.0f && in.y <= d.area->high[1] + 3.0f;
+                                  && in.y >= d.area->low[1] - crane_area_margin && in.y <= d.area->high[1] + crane_area_margin;
                 } else {
-                    pc.in_reach = glm::distance(middle, origin) <= (std::max)(d.length * 0.5f, 15.0f);
+                    pc.in_reach = glm::distance(middle, origin) <= (std::max)(d.length * 0.5f, crane_round_reach);
                 }
                 pc.area = 0;
                 continue;
             }
-            for (const auto& point : points) {
-                const glm::vec3 local{to_car * glm::vec4{point, 1.0f}};
-                const bool along_platform = d.length > 0.0f || d.type == 13 || d.type == 15 || d.type == 16 || d.type == 8;
-                if (along_platform) {
-                    // A platform or trestle: within its length of the point, the
-                    // car beside or over it.
-                    if (std::abs(local.x) <= 4.5f && std::abs(local.z) <= car.length * 0.5f + d.length * 0.5f + d.margin) {
-                        pc.in_reach = true;
-                        pc.area = 0;
-                    }
-                } else if (std::abs(local.x) <= 3.0f && description) {
-                    // A loader over the car: its point over an area, else over an
-                    // intake point (within its tolerance), else over the car.
-                    std::optional<int> area;
-                    if (!description->areas.empty()) {
-                        area = car.cargo->area_at(local.z, 0.2f);
-                    } else if (!description->intakes.empty()) {
-                        for (const auto& intake : description->intakes) {
-                            if (std::abs(local.z - intake.position[2]) <= (std::max)(intake.tolerance, 0.3f)) area = 0;
-                        }
-                    } else if (std::abs(local.z) <= car.length * 0.5f) {
-                        area = 0;
-                    }
-                    if (area) {
-                        pc.in_reach = true;
-                        pc.area = area;
-                    }
-                } else if (std::abs(local.x) <= 3.0f && std::abs(local.z) <= car.length * 0.5f) {
-                    pc.in_reach = true; // a car that takes nothing: said unsuitable
-                    pc.area = 0;
-                }
-                if (pc.in_reach) {
-                    pour_from[i] = point;
-                    pour_local[i] = local;
-                    break;
+            // Every point it stands at (a pickup serves several cars at once,
+            // one at each point): the pickup picks which serves it.
+            for (std::size_t p = 0; p < points.size(); ++p) {
+                const glm::vec3 local{to_car * glm::vec4{points[p], 1.0f}};
+                const auto reach = point_reach(d, car.cargo, car.length, local, p);
+                if (!reach) continue;
+                pc.reach.push_back(*reach);
+                if (reach->inside && !pc.in_reach) {
+                    pc.in_reach = true;
+                    pc.area = reach->area;
                 }
             }
         }
         // OPENRTS_CARGO_DEBUG_SPEED (automated runs): the pickups' pace scaled.
         static const float pace = std::getenv("OPENRTS_CARGO_DEBUG_SPEED") ? static_cast<float>(std::atof(std::getenv("OPENRTS_CARGO_DEBUG_SPEED"))) : 1.0f;
         const auto step = pickup.step(elapsed * pace, seen);
-        if (step.car >= 0) {
-            const auto& car = cars[static_cast<std::size_t>(step.car)];
-            if (car.cargo) place.fill = car.cargo->fill_percent();
+        // The cars it serves are its own this frame: no later pickup takes them.
+        for (const auto& served : pickup.served()) claimed.insert(served.car);
+        // Variable1 of its sound: its first point's car.
+        if (step.car >= 0 && cars[static_cast<std::size_t>(step.car)].cargo)
+            place.fill = cars[static_cast<std::size_t>(step.car)].cargo->fill_percent();
+        for (const auto& work : step.work) {
+            if (work.volume == 0.0f || work.car < 0) continue;
+            const auto& car = cars[static_cast<std::size_t>(work.car)];
             // Its hatches open while it is emptied (or filled, as its
             // LoadingAnimation says).
-            if (car.cargo && step.volume != 0.0f && car.cargo->description() && !car.cargo->description()->animations.empty())
-                openings_[{car.unit, car.car}] = step.volume < 0.0f ? 2u : 1u;
+            if (car.cargo && car.cargo->description() && !car.cargo->description()->animations.empty())
+                openings_[{car.unit, car.car}] = work.volume < 0.0f ? 2u : 1u;
             // A trestle's dump: the cargo falling from under the car.
-            if (step.volume < 0.0f && pickup.unloads() && car.cargo) {
+            if (work.volume < 0.0f && pickup.unloads() && car.cargo) {
                 const auto* description = car.cargo->description();
                 const formats::CargoKind* kind = nullptr;
                 for (const auto& load : car.cargo->loads()) {
@@ -544,7 +651,7 @@ void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstan
         }
         {
             const bool engine = step.engine;
-            const bool working = step.volume != 0.0f;
+            const bool working = std::any_of(step.work.begin(), step.work.end(), [](const simulation::PickupWork& w) { return w.volume != 0.0f; });
             sound_step(pickup_sounds(pickup.description().type, pickup.cargo(), engine), working);
         }
         // OPENRTS_CARGO_DEBUG: what a pickup switched on sees, each second.
@@ -556,27 +663,39 @@ void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstan
                 const glm::vec3 local{glm::inverse(cars[i].transform) * glm::vec4{points.front(), 1.0f}};
                 std::cout << "  car " << cars[i].label << " at " << local.x << " " << local.y << " " << local.z << " speed " << cars[i].speed
                           << " reach " << seen[i].in_reach << " area " << (seen[i].area ? *seen[i].area : -9) << " desc "
-                          << (cars[i].cargo && cars[i].cargo->description() ? cars[i].cargo->description()->name : "-") << std::endl;
+                          << (cars[i].cargo && cars[i].cargo->description() ? cars[i].cargo->description()->name : "-") << " id " << seen[i].id
+                          << (seen[i].taken ? " taken" : "") << std::endl;
+                for (const auto& r : seen[i].reach)
+                    std::cout << "    point " << r.point << (r.inside ? " inside" : " margin") << " area " << r.area << " distance " << r.distance << std::endl;
             }
+            for (const auto& served : pickup.served()) std::cout << "  point " << served.point << " serves car id " << served.car << std::endl;
         }
-        if (step.car >= 0 && step.volume != 0.0f) trains.cargo_changed(cars[static_cast<std::size_t>(step.car)].unit, cars[static_cast<std::size_t>(step.car)].car);
-        // The activity window's line for it.
-        if (step.car >= 0 && (step.volume != 0.0f || step.engine)) {
-            const auto& c = cars[static_cast<std::size_t>(step.car)];
+        for (const auto& work : step.work) {
+            if (work.car < 0) continue;
+            const auto& c = cars[static_cast<std::size_t>(work.car)];
+            // Each car's new load to the network (0x461C), from the one
+            // computer that loads its train.
+            if (work.volume != 0.0f) trains.cargo_changed(c.unit, c.car);
+            // The activity window's line for it.
+            if (work.volume == 0.0f && !work.engine) continue;
             Activity a;
+            a.place = key;
+            a.unit = c.unit;
+            a.point = work.point + 1;
+            a.points = pickup.point_count();
             a.pickup = tr(formats::pickup_type_name(pickup.description().type));
             if (pickup.cargo()) a.cargo = catalog_.name(*pickup.cargo());
             else if (c.cargo && !c.cargo->loads().empty())
                 if (const auto* kind = catalog_.kinds.find(c.cargo->loads().front().cargo)) a.cargo = catalog_.name(*kind);
             a.car = c.car + 1;
-            a.loading = step.volume >= 0.0f;
-            a.engine = step.engine;
+            a.loading = work.volume >= 0.0f;
+            a.engine = work.engine;
             a.fill = c.cargo ? c.cargo->fill_percent() : 0.0f;
             a.mass = c.cargo ? c.cargo->load_mass() : 0.0f;
             a.stock = pickup.stock();
             bool found_line = false;
             for (auto& old : activity_) {
-                if (old.pickup == a.pickup && old.car == a.car) {
+                if (old.place == a.place && old.unit == a.unit && old.car == a.car) {
                     old = a;
                     found_line = true;
                 }
@@ -584,13 +703,17 @@ void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstan
             if (!found_line) activity_.push_back(a);
         }
         // The falling cargo: from over the car (RTS's disc in the air) down to
-        // the pile.
-        if (step.pouring && step.car >= 0 && pickup.cargo()) {
-            const auto c = static_cast<std::size_t>(step.car);
+        // the pile, a stream from each point pouring onto its own car.
+        for (const auto& work : step.work) {
+            if (!work.pouring || work.car < 0 || !pickup.cargo() || work.point >= points.size()) continue;
+            const auto c = static_cast<std::size_t>(work.car);
             const auto& car = cars[c];
+            if (!car.cargo) continue;
             const auto* description = car.cargo->description();
+            const glm::vec3 pour_from = points[work.point];
+            const glm::vec3 pour_local{glm::inverse(car.transform) * glm::vec4{pour_from, 1.0f}};
             float floor = 1.3f, top = 4.5f;
-            const int area = seen[c].area.value_or(0);
+            const int area = work.area;
             if (description && area >= 1 && static_cast<std::size_t>(area) <= description->areas.size()) {
                 const auto& box = description->areas[static_cast<std::size_t>(area - 1)].box;
                 const float room = car.cargo->room(area);
@@ -601,8 +724,8 @@ void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstan
                 floor = description->intakes.front().position[1] - 0.5f;
                 top = description->intakes.front().position[1] + 2.5f;
             }
-            const glm::vec3 bottom{car.transform * glm::vec4{pour_local[c].x, floor, pour_local[c].z, 1.0f}};
-            const float above = (std::max)(glm::vec3{car.transform * glm::vec4{pour_local[c].x, top, pour_local[c].z, 1.0f}}.y, pour_from[c].y);
+            const glm::vec3 bottom{car.transform * glm::vec4{pour_local.x, floor, pour_local.z, 1.0f}};
+            const float above = (std::max)(glm::vec3{car.transform * glm::vec4{pour_local.x, top, pour_local.z, 1.0f}}.y, pour_from.y);
             if (const auto texture = catalog_.texture(*pickup.cargo()); texture && above > bottom.y + 0.2f) {
                 if (const auto path = texture->parent().resolve(renderer::cargo_stream_name(texture->filename()))) {
                     // Turned a little each frame, its width wavering: the
@@ -846,6 +969,7 @@ void CargoView::submit(renderer::ModelRenderer& renderer, renderer::ModelLibrary
         if (std::find(stream_models_asked_.begin(), stream_models_asked_.end(), stream.path) != stream_models_asked_.end()) continue;
         stream_models_asked_.push_back(stream.path);
         model_loading_.push_back(std::async(std::launch::async, [vfs = vfs_, path = stream.path] {
+            const core::LoadSlot load_slot; // the loading threads' budget
             return renderer::load_model_asset(*vfs, path, {});
         }));
     }
@@ -855,6 +979,47 @@ std::string CargoView::report() const {
     std::size_t on = 0;
     for (const auto& [_, place] : pickups_) on += place.pickup->state() != simulation::PickupState::off ? 1 : 0;
     return "pickups " + std::to_string(pickups_.size()) + " (" + std::to_string(on) + " on), streams " + std::to_string(streams_.size());
+}
+
+std::vector<PickupZone> CargoView::zones(const glm::vec3& eye, const float range) const {
+    std::vector<PickupZone> out;
+    for (const auto& [key, place] : pickups_) {
+        if (!place.seen || !place.pickup) continue;
+        const glm::vec3 origin{place.transform[3]};
+        if (glm::distance(origin, eye) > range) continue;
+        const auto& pickup = *place.pickup;
+        const auto& d = pickup.description();
+        PickupZone zone;
+        zone.work = pickup_work(d.type);
+        zone.transform = place.transform;
+        zone.type = d.type;
+        if (pickup.cargo()) zone.cargo = catalog_.name(*pickup.cargo());
+        zone.tile_x = std::get<0>(key);
+        zone.tile_z = std::get<1>(key);
+        zone.uid = std::get<2>(key);
+        zone.state = pickup.state();
+        // The same branches as update()'s test of a car.
+        if (crane_reach(pickup)) {
+            zone.car_middle = crane_car_middle;
+            if (d.area) {
+                zone.kind = PickupZone::Kind::crane_area;
+                zone.area = *d.area;
+                zone.margin = crane_area_margin;
+            } else {
+                zone.kind = PickupZone::Kind::crane_round;
+                zone.reach = (std::max)(d.length * 0.5f, crane_round_reach);
+            }
+        } else {
+            const bool platform = along_platform(d);
+            zone.kind = platform ? PickupZone::Kind::platform : PickupZone::Kind::loader;
+            zone.side = platform ? platform_side : loader_side;
+            zone.along = platform ? d.length * 0.5f + d.margin : 0.0f;
+            for (const auto& p : d.points) zone.points.push_back(glm::vec3{place.transform * glm::vec4{p[0], p[1], p[2], 1.0f}});
+            if (zone.points.empty()) zone.points.push_back(origin);
+        }
+        out.push_back(std::move(zone));
+    }
+    return out;
 }
 
 // ---- the crane's window -------------------------------------------------------
@@ -1019,18 +1184,34 @@ void CargoView::draw_activity() {
     ImGui::SetNextWindowBgAlpha(0.8f);
     if (ImGui::Begin((std::string(tr("Cargo loading")) + "###cargo_activity").c_str(), nullptr,
                      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoFocusOnAppearing)) {
+        // A pickup's cars together under its line (a rack filling several
+        // tanks at once, one at each point), its stock once after them.
+        std::vector<decltype(Activity::place)> places;
         for (const auto& a : activity_) {
-            ImGui::TextUnformatted(trf("Pickup type: %s    Current cargo: %s", a.pickup.c_str(), a.cargo.empty() ? "-" : a.cargo.c_str()).c_str());
-            if (a.engine) {
-                ImGui::TextUnformatted(trf("Car %zu: the locomotive's supplies", a.car).c_str());
-            } else {
-                ImGui::TextUnformatted(trf(a.loading ? "Car %zu: loading, %.0f %%, %.1f t" : "Car %zu: unloading, %.0f %%, %.1f t", a.car, a.fill,
-                                           a.mass * 0.001f)
-                                           .c_str());
-                ImGui::ProgressBar(a.fill / 100.0f, ImVec2(260.0f, 0.0f));
+            if (std::find(places.begin(), places.end(), a.place) == places.end()) places.push_back(a.place);
+        }
+        for (const auto& place : places) {
+            const Activity* latest = nullptr;
+            for (const auto& a : activity_) {
+                if (a.place != place) continue;
+                if (!latest) ImGui::TextUnformatted(trf("Pickup type: %s    Current cargo: %s", a.pickup.c_str(), a.cargo.empty() ? "-" : a.cargo.c_str()).c_str());
+                if (!latest || a.age < latest->age) latest = &a;
+                const bool at_point = a.points > 1;
+                if (a.engine) {
+                    ImGui::TextUnformatted(at_point ? trf("Car %zu at point %zu: the locomotive's supplies", a.car, a.point).c_str()
+                                                    : trf("Car %zu: the locomotive's supplies", a.car).c_str());
+                } else {
+                    std::string line;
+                    if (at_point && a.loading) line = trf("Car %zu at point %zu: loading, %.0f %%, %.1f t", a.car, a.point, a.fill, a.mass * 0.001f);
+                    else if (at_point) line = trf("Car %zu at point %zu: unloading, %.0f %%, %.1f t", a.car, a.point, a.fill, a.mass * 0.001f);
+                    else if (a.loading) line = trf("Car %zu: loading, %.0f %%, %.1f t", a.car, a.fill, a.mass * 0.001f);
+                    else line = trf("Car %zu: unloading, %.0f %%, %.1f t", a.car, a.fill, a.mass * 0.001f);
+                    ImGui::TextUnformatted(line.c_str());
+                    ImGui::ProgressBar(a.fill / 100.0f, ImVec2(260.0f, 0.0f));
+                }
+                if (a.age > 0.5f) ImGui::TextDisabled("%s", tr("(stopped)"));
             }
-            if (a.stock >= 0.0f) ImGui::TextUnformatted(trf("Stock: %.1f t", a.stock * 0.001f).c_str());
-            if (a.age > 0.5f) ImGui::TextDisabled("%s", tr("(stopped)"));
+            if (latest && latest->stock >= 0.0f) ImGui::TextUnformatted(trf("Stock: %.1f t", latest->stock * 0.001f).c_str());
             ImGui::Separator();
         }
     }

@@ -5,7 +5,8 @@ This is its first mode, **Legacy on**: it speaks the RTS protocol, so the
 original `rts1.exe` and openRTS clients log in to it as they log in to
 `rts_server.exe`. How RTS's server behaves: `reverse/multiplayer.md`,
 `reverse/multiplayer-protocol.md`. The client side of the same protocol:
-`net.md`.
+`net.md`. Who decides what, and the plan for the server's authority:
+`net-authority.md`.
 
 Not yet:
 - the openRTS protocol (Legacy off) and its settings for everyone;
@@ -37,17 +38,19 @@ openrts-server --route Kuban_RTS --root D:\Games\MDDRTS --port 800 --season summ
 | `--max-players <n>` | places: a new player beyond so many connected is refused (`0x4702`, as with `--no-admit`); one coming back under his nick and the dispatcher's consoles are not counted against it; 0 (the default): no limit |
 | `--autosave <minutes>` | every train on the track saved as the placement `autosave` so often and at the stop (2 by default, 0 never); at the start the last run's kept as `autosave-previous` (Placements) |
 | `--discord-join`, `--public-address <host:port>` | openRTS players' Discord profiles get "Join" with that address (none given: the one each player connected to); net.md, "Joining from Discord" |
-| `--server-runs-trains` | experimental: the server runs the trains it gives openRTS players (their physics and DLLs here, the players at the controls as its helpers; car-architecture.md, step 5 part 6; the window's "The server runs the players' trains", the console's `serverruns on\|off`) |
+| `--client-runs-trains` | each openRTS player's game runs the train given to him, as before v0.74.0. By default (since v0.74.0; `--server-runs-trains` still accepted) the server runs the trains it gives openRTS players (their physics and DLLs here, the players their engineers at the controls; the train menu's "Runs it: its player's openRTS" gives the train to the player at its controls at once, 2026-12-13; car-architecture.md, step 5 part 6; the window's "The server runs the players' trains", the console's `serverruns on\|off`; a dispatcher's console sees the player at such a train's controls as its driver, one of its owners first, and giving it to him again changes nothing, 2026-12-12) |
 | `--no-fast-positions` | the players send their trains' positions as RTS, every 1.5 s, not 10 times a second (net.md, "Fast positions"; the window's "Fast train positions", the console's `fastpos on\|off` at any time) |
 | `--udp-positions` | experimental: those positions by UDP on the same port number where it gets through, else TCP (net.md, "Positions by UDP"; the window's "Positions by UDP (experimental)", the console's `udppos on\|off`) |
 | `--no-voice` | no voice between openRTS players and dispatchers, the text chat alone (net.md, "Chat and voice"; the window's "Voice between players and dispatchers", the console's `voice on\|off` at any time) |
 | `--record-voice` | each talk kept, with the times of the talks ("Voice records" below; the window's "Record the voice") |
+| `--packet-dump [file]` | every package in and out written from the start, for taking a game apart ("The packet dump" below; the window's "Packet dump", the console's `packets on\|off`) |
 | `--dispatcher-password <text>` | the dispatcher's console from another computer logs in with it (none: only from this one; "The dispatcher's console (in the game)" below) |
 | `--data <folder>` | where the server keeps its files (the route database it saves); openRTS's user data folder by default (`%LOCALAPPDATA%\openRTS`, or next to the program with a `portable.txt`), never the RTS installation |
 | `--command "<line>"` | a console line run at the start (repeatable) |
 | `--run <s>` | stop after so many seconds (tests); runs at the console |
 | `--no-window` | run at the console, without the window (`--route` needed) |
 | `--capture <file.ppm>`, `--capture-at <s>` | the window's picture `s` seconds after the server started (3 by default), then it closes (a check) |
+| `--crash-test access\|exception\|thread\|stack\|abort` | crashes so on purpose at the start: a check of the crash report ("The journal and crash reports" below) |
 
 The start menu starts it too ("Сетевая игра", "Свой сервер": "Открыть
 окно запуска сервера") with the RTS folder, its window (the port is set
@@ -61,6 +64,50 @@ heads, 0.9 s) and then listens. Players connect with the start menu's
 "Сетевая игра" or `openrts_viewer --mp-connect host[:port]`, or with
 `rts1.exe`. Arguments and console lines are read as UTF-16 on Windows, so
 Russian path names and messages work.
+
+## The journal and crash reports (2026-12-12)
+
+The testers: with many players the server fell and left no trace (the
+window's journal was written by the window, a crash took the rest). Now
+from its first line, in the window and at the console alike:
+`<data>/server_logs/server_<date>_<time>.log` (`server/src/server_log.cpp`).
+Each line goes straight to the file as it happens, with the date and the
+time to the millisecond; nothing waits in the program, so a crash loses
+nothing written before it. In it:
+
+- the start: the version, the command line (the dispatcher password
+  hidden), the computer's processors and memory, the settings of the
+  route started, the window's video device (a server without a video card
+  draws in software);
+- everything the game notes (the window's journal), the console's
+  commands and answers;
+- each connection: its number and address, and why it closed (the other
+  side, a receive or send error with its code, a package over the limit,
+  closed by the server); a queue of what waits to be sent past 4, 16, 64
+  and 256 MB (a player's link slower than what goes to him);
+- once a minute a status line: connected, playing, dispatchers, trains;
+  the steps' time on average and at most; KB/s in and out, packages a
+  second; what waits to be sent in all and the longest queue with its
+  connection; the server's memory, handles, threads and the computer's
+  memory in use; a step over a second at once;
+- a package the game cannot take (an exception in its handling) costs
+  that package, not the server: its id, name, size, connection and the
+  exception's text go into the journal;
+- a crash (`core/crash_report.hpp`, written on a thread of its own, so a
+  stack overflow is reported too): the exception and the module+offset it
+  was in, a C++ exception's type and `what()`, the thread, the memory,
+  the stack (names from the `.pdb` beside the program; module+offset
+  otherwise, looked up in the release's `.pdb`, kept by CI as
+  `openRTS-windows-x64-pdb`), what the game's thread was doing (the
+  package it handled, the step) and the last 256 network events; a
+  minidump `crash_<date>_<time>.dmp` beside the journal (the newest ten
+  kept). std::terminate (an exception nobody caught, also in a thread),
+  `abort()`, a pure virtual call, an invalid CRT parameter and a corrupted
+  heap count as crashes. The server then ends at once: no Windows error
+  dialog holds its port, a script may start it again.
+
+The game's crash report (stderr, the game's log) is the same code, without
+the minidump.
 
 ## The window
 
@@ -89,8 +136,12 @@ testers).
 - **Then the console on the route's map** (the same map as the viewer's
   Track control, `trackmap/`): the track, junctions, signals with their
   names, platforms, sidings, stations, the trains in the colour of their
-  kind (player's, traffic, standing) with their numbers, owners and speed
-  and an arrow ahead of the head the way each faces, each train's route and the station routes' segments (waiting grey, set
+  kind (player's, traffic, standing) with their numbers, names (since
+  2026-12-13, as the players' maps), owners and speed
+  and an arrow ahead of the head the way each faces (its locomotives with
+  a red core: a train pushed from behind has the arrow at its cars ahead,
+  the red engine at its rear, 2026-12-12; red since 2026-12-13, the dark
+  core was hard to see), each train's route and the station routes' segments (waiting grey, set
   green, the train on it dark green). The wheel zooms, a right drag moves
   the map, the first train placed brings the map to it. A right click
   opens what can be done there:
@@ -179,8 +230,10 @@ and stopped from its menu ("Traffic").
 | `weather [clear\|snow\|rain\|storm\|dynamic [seed]]` | the weather while the game runs, to openRTS players and consoles (`0x45FA`, docs/weather.md); also the window's top bar ("Динамическая погода", "Другая": another seed) |
 | `number <train> <number>` | its train number (`0x4605` to everyone, as `rts_server.exe` sends it when the console changes it: RTS numbers its cars by it); not one another train has |
 | `move <train> <node> <offset> <0\|1>`, `chocks <train> none\|head\|tail\|both` | a standing train put again: elsewhere, or with chocks under its ends (Placements) |
+| `lift <train>`, `lifted`, `lifted put <key> [<node> <offset> <0\|1>]`, `lifted forget <key>` | a train lifted off the track with its state and put again later, where it stood or elsewhere; the list; one deleted for good (Placements) |
 | `name <train> [text]`, `notes <train> [text]` | its name (the console's map shows it after the number) and its notes, one line here (the console's train form takes several); `0x461A` to everyone and in the snapshot; no text: cleared |
 | `say <nick\|*> <text>` | a message (`0x4611`) |
+| `packets [on [<name>] \| off]` | the packet dump: on (into `packet_dumps`, a name or the date), off, or whether it writes ("The packet dump") |
 | `chat <text>` | a line in the openRTS players' and dispatchers' chat from the server (`0x45DF`, net.md, "Chat and voice"); the chat's lines to everyone are in the log |
 | `voice on\|off` | the voice between openRTS players and dispatchers relayed or not; the players are told at once |
 | `pause`, `resume` | `0x4616`; nothing goes out while paused, as RTS |
@@ -259,8 +312,24 @@ openRTS itself is the console (the user's choice, 2026-11-09):
   (`set_requested_route`), its junctions are thrown and held till the rear
   passes them; a train order opens its manual signals facing the train; a
   shunting order holds them at RESTRICTING (the white where the type has
-  it), each back to STOP as the head passes it, and sets the train's signal
-  mode SHUNT (an activity's SetSignalMode) till the route ends. The map's
+  it), each closed as the head passes it, and sets the train's signal
+  mode SHUNT (an activity's SetSignalMode) till the route ends. A shunting
+  signal closes as a train route's does, manual under its scripts (until
+  2026-12-13 STOP held: on types that light nothing at STOP, "No", the
+  signal went dark and the home signal before it, its script taking the
+  next at STOP, showed the invitation aspect for a train route; testers).
+  An aspect the dispatcher holds lights the head of the way set (by the
+  heads' links); a train aspect that head has not, another way's head has,
+  is the set head's nearest more restrictive one, the other way's head
+  dark (2026-12-13: CLEAR_2 asked, the main track's head went green and
+  the side track's set route dark); a shunting white still the first head
+  that has it. Signals on the map and on the line profile (Ctrl+F4) share
+  one palette (`trackmap::signal_aspect_colour`): red STOP, white
+  RESTRICTING (it was yellow on the map), yellow the approaches, green the
+  clears, grey a head that lights nothing (`simulation::head_dark`). The
+  signal names' size (50-300 %) and white plates under them are in "Show"
+  (`track_signal_name_size`, `track_signal_name_plates`; testers
+  2026-12-12). The map's
   "Route for train N to here" goes round other trains too.
 - **The way and why (2026-12-03, ideas from TME's console):**
   - no way: the preview says why, as plainly as it can: which trains
@@ -456,6 +525,12 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     map's Ctrl+T takes it there. On or off by their own checkbox (on by
     default, remembered), for the same stations as the bell. The package
     carries the home signal's TDB item for it.
+  - A radio call heard (2026-12-13; net.md, "The radio call") is a notice
+    among them too, amber, 12 s: "Calling: Alice, train 2104"; a click
+    centres the map on the caller's train (`TrackControl::show_train`).
+    The server relays the calls (protocol 2's `radio_call`) by the voice's
+    rules, the dispatcher's radio zone among them; its journal has each
+    ("radio call: … heard by N").
 - **The same on the console's map (2026-11-27):** a train's menu, "Set a
   route" (or "Edit the route" for a route it holds), the same route mode
   on the console's map: the request goes to the server, which answers with
@@ -467,7 +542,15 @@ openRTS itself is the console (the user's choice, 2026-11-09):
   server previews (`GameServer::preview_route`), sets
   (`set_requested_route`) and gives back the request its map kept
   (`route_request`), as its own window does; asked again each second and
-  when the request changes. Only for a console.
+  when the request changes. Only for a console. What stops the way comes
+  with it as a plate above the server's words (2026-12-12, asked by a
+  dispatcher; the answer's flags bits 2-3): "ВРАЖДЕБНЫЙ МАРШРУТ" for a
+  junction on another route or a route coming the other way, "ПУТЬ
+  ЗАНЯТ" for a train on the way, on the track it ends on or on a
+  junction. A shunting order or an invitation cut short of the cars on
+  its track is set as before, said with the plate and "the track is
+  occupied: the way stops 5 m short of train N's cars" (2026-12-13,
+  testers: a route went onto the cars without a word).
 - **A train's route from the map, as RTS's console sets it (Legacy):**
   pick the train, right-click the track, "Route for the selected train to
   here". The console finds the way from the train's head (or its rear,
@@ -657,7 +740,41 @@ switches and flags and its DLLs' saved states, compressed, in parts).
 Put back, a train with an owner waits for him: logging in under that
 nick, he gets it at once (no dispatcher), and his openRTS puts its state
 back into it (its DLLs' once they run). A player coming back while the
-server runs gets his train and its state the same way.
+server runs gets his train and its state the same way. Put back: the cab
+(handles, switches, the modules, the DLLs), the air and the cars' systems;
+not where it stands, how it moves nor its chocks (2026-12-12, testers: a
+player coming back found his train on the track it stood on minutes
+before): those are the server's as they are now (`Train::restore_state`
+`place`). A state of another number of cars (kept before a coupling or a
+cut) is not put back at all, its DLLs' neither; at a coupling or a cut
+the server forgets the state it kept and asks the owner's openRTS
+(`openrts_state_ask`) for the new one at its next step. A placement and a
+moved train keep the cars' loads too (`cargo`, 2026-12-12).
+
+**Lifted off the track** (2026-12-12, the organiser): `lift <train>` takes
+a train off the track, not for good: kept as a placement's train with
+everything above (number, names, notes, kind, state, chocks, cars, their
+loads, its player and his openRTS's state of it) in the route's
+placements folder, `lifted/lifted.placement` (not a placement of the
+list; a restart or a crash keeps it). A train an openRTS player has is
+asked for its state at once (`0x45D9` `openrts_state_ask`, the train: his
+openRTS sends `0x45FB` in the next frame, not in up to 30 s) and lifted as
+it comes, at most 5 s later; rts1.exe's and nobody's trains at once. The
+player loses the train meanwhile, as when it is taken back. `lifted`
+lists them (key, number, name, cars, whose, when and by whom; the
+dispatcher's nick, or the server); `lifted put <key>` puts one again where
+it stood, or with `<node> <offset> <0|1>` there (its front, as `move`);
+its player, in the game or later, gets it back with its state, as above.
+Refused where it does not fit: it stays lifted. `lifted forget <key>`
+deletes one for good. The consoles are told the list anew after each
+change (`console_reply` "lifted:" and the file's text; `lifted get` asks
+for it). In the game the dispatcher's console has them under "Поезда и
+расстановка" ("Снятые с путей": put where it stood, delete) and on the
+map: the train menu's "Снять с путей (с состоянием, чтобы поставить
+снова)", a track's "Поставить сюда снятый поезд" (the preview, as a moved
+train); the server window's train menu and its Placements tab the same.
+A train the server drives (traffic) keeps the state it had: its DLLs run
+on no player's openRTS.
 
 **The autosave**: every train on the track saved as the placement
 `autosave` every 2 minutes (`--autosave <minutes>`, 0 never) and when the
@@ -909,6 +1026,13 @@ make couplings and cuts exact:
   `0x4601` "not yours"; then the others get `0x460F`, B's owner `0x4610`
   (B → A) and everyone the merged train's `0x4603`, as the live capture
   showed. A second coupling naming a train gone does nothing;
+- a new train's cars get uids no other train's cars have (2026-12-12): a
+  uid is the number << 18 | the car's index, numbers repeat (placements'
+  own, numbers given again), and the clients know a car by its uid at
+  couplings, cuts, seats and the pusher's ends; the index moves on by
+  blocks of 1024 (its low 10 bits, which the clients show, stay). Two
+  trains of one number lost cars at a coupling and were drawn a train's
+  length off;
 - `0x460E` (a cut): the part gets the lowest free id, keeps the kind, owner,
   number and state; the sender gets `0x4610` (its local id → the server's),
   the others `0x460E` with the new id and the part's `0x4603`, then (since
@@ -1083,6 +1207,40 @@ records the voice."; each player and dispatcher coming gets the server's
 line "This server records the voice of the game." in the chat. Without the
 voice ("Voice between players and dispatchers" off) nothing is recorded.
 
+## The packet dump (2026-12-12)
+
+For taking a game apart afterwards (a coupling that went wrong, a player
+thrown out): every package in and out, as it went, with its time and
+connection (`include/openrts/server/packet_dump.hpp`). On from the start
+with the start form's "Packet dump from the start" (remembered in
+`server_window.ini`, `packet_dump`) or `--packet-dump [file]`; at any time with the window's "Packet dump"
+(its size beside it while it writes) or the console's `packets on [<name>]`
+/ `packets off` (`packets`: whether it writes, how much). A dump goes into
+`<the server's folder>/packet_dumps/<YYYY-MM-DD_HH-MM-SS>.mpdump`, or
+`<name>.mpdump` there (a name only: a dispatcher's console writes nowhere
+else); a new one ends the one before.
+
+The format is `tools/mp-capture`'s, and `tools/mp-capture/mp_dump.py`
+reads it: `mp_dump.py <file>` (every frame), `--counts` (frames and bytes
+per id and way), `--ids 4603,45EE --hex` (those, with their bodies),
+`--conn 3` (one connection), `--from 120 --to 180` (seconds from the
+start), `--nested`. `"MPDUMP1\0"`, then per frame f64 seconds since the
+dump began, u8 kind (0 a client to the server, TCP or UDP; 1 the server to
+a client by TCP; 4 by UDP; 6 a note), u32 connection, u32 n, n bytes
+(u16 id, u32 length counting its 6 bytes, the body). What goes out several
+packages at once is a frame each; the RTS login reply (no length field) as
+it went. Notes (id 0, the text UTF-8): the dump's start with the version,
+each connection opened (its address) and closed (why), the stop.
+
+Not kept, their id and length alone (the length field says how long the
+body was): the logins coming in (a dispatcher's password), the voice and
+the chat (openRTS's chat, RTS's messages `0x4611`: the journal keeps no
+chat text either). The rest stays: nicks, addresses, trains, their names
+and notes. It is for the server's owner and those he hands it to, not to
+be published. It grows with the players and their trains (each driving
+train's positions 10 times a second, to every player near); it stops by
+itself at 4 GiB, and the journal says so.
+
 ## Helpers
 
 - **openRTS players** say `0x45F4` after their login; the server answers.
@@ -1103,7 +1261,10 @@ voice ("Voice between players and dispatchers" off) nothing is recorded.
 - **It ends** when the helper or the engineer leaves, the train is given to
   another, taken back or removed, or either side says so; both are told.
 - **Owners** (2026-11-30, `docs/train-owners.md`): a newer openRTS is a
-  train's owner, not a helper: `owner <train> <nick> [off]`.
+  train's owner, not a helper: `owner <train> <nick> [off]`; the
+  dispatcher's console: "Сделать совладельцем" by the player chosen,
+  Track control's train menu "Добавить совладельца (игрока)"
+  (2026-12-12: "Отдать игроку" took the train from the one driving it).
 - `docs/net.md`, "Players and helpers", has the client's side.
 
 ## The code
@@ -1142,11 +1303,17 @@ voice ("Voice between players and dispatchers" off) nothing is recorded.
     flooding;
   - the chat and the voice: lines to everyone, to one player, the history
     once, the flood limit; the voice by distance, none beyond 10 km, the
-    dispatcher at 70 %, five talks a listener, the voice off; within 15 m
+    dispatcher at 70 %, within his radio zone alone when he has one (the
+    consoles told every dispatcher's; none again: everywhere), five talks a
+    listener, the voice off; within 15 m
     heard directly with the speaker's place, aloud within 50 m alone and
     not by the dispatcher, a dispatcher's "aloud" by radio; the voice
     recorded: the players told, the Ogg Opus pages and their CRCs, a lost
     frame kept as lost, talks.csv;
+  - the radio call (protocol 2, `radio_call()`): filled in by the server,
+    to those who would hear the caller's voice by radio with how they hear
+    it, back to him with how many heard it, one in 4 s, the dispatcher's
+    radio zone, to one nick alone, another channel dropped;
   - over TCP: openRTS's own client (`net::RtsConnection`) logs in, gets
     the train the dispatcher gives it, and the world;
   - with an installation (`openrts.content.server_kuban`): on the 2025

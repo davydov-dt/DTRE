@@ -66,6 +66,25 @@ struct GenerateRules {
 // The chocks under a train's ends as replace_train takes them (1 head, 2 tail).
 [[nodiscard]] std::uint8_t train_chocks(const GameServer& server, std::uint32_t train);
 
+// Trains lifted off the track (2026-12-12, the organiser): taken off and
+// kept with everything a placement keeps (its cars, number, names, kind,
+// state, chocks, its player and his openRTS's state of it, its cars'
+// loads), to be put again later, where it stood or elsewhere; its player
+// gets it back as it was. Kept in the route's placements folder
+// (lifted/lifted.placement): a restart or a crash keeps them lifted.
+// lift_train: a train an openRTS player has is lifted once his openRTS has
+// sent its state now (finish_lifts, at most 5 s); what to tell. The lifted
+// as a list to read, or for a console ("lifted:" and the placement's text);
+// one put again (`at`: none, where it stood), or forgotten.
+[[nodiscard]] std::string lift_train(GameServer& server, ServerRoute& route, std::uint32_t train);
+[[nodiscard]] std::vector<std::string> finish_lifts(GameServer& server, ServerRoute& route);
+[[nodiscard]] std::vector<net::PlacementTrain> lifted_trains(ServerRoute& route);
+[[nodiscard]] std::string lifted_list(ServerRoute& route);
+[[nodiscard]] std::string lifted_for_console(ServerRoute& route);
+[[nodiscard]] std::string put_lifted(GameServer& server, ServerRoute& route, std::uint32_t key,
+                                     const std::optional<simulation::TrackLocation>& at, std::uint32_t* placed = nullptr);
+[[nodiscard]] std::string forget_lifted(GameServer& server, ServerRoute& route, std::uint32_t key);
+
 // Placements (docs/server.md, "Placements"): every train on the track
 // saved under a name in the route's placements folder, and put back (the
 // trains on the track removed first, unless `add`); the names saved. What

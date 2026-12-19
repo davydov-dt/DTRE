@@ -16,7 +16,8 @@
 --   atm in 55 s (testers, 2026-11-17). Without it every car had a
 --   locomotive's КТ-6 (5.3 m³/min): 4 s.
 --
--- - The files' couplers, not a locomotive's Ш-1-ТМ (draft_gears.luau).
+-- - Not a locomotive's Ш-1-ТМ (draft_gears.luau): a passenger car's gear,
+--   the Train window's setting (Р-2П, Р-5П or the files' couplings).
 --
 -- A car the menu gave another distributor keeps it (the player's choice,
 -- in a mod, wins over these rules).
@@ -40,9 +41,9 @@ function car(c)
     if not is_multiple_unit(c) then
         return
     end
-    -- Not a locomotive's draft gear (draft_gears.luau): the files'
-    -- couplers, as a passenger car's.
-    c.draft_gear = "none"
+    -- Not a locomotive's draft gear (draft_gears.luau): a passenger car's,
+    -- by the setting.
+    c.draft_gear = "passenger"
     if c.ep then
         c.distributor = "305-001"
     end

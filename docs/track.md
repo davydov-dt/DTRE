@@ -133,8 +133,13 @@ types:
   - **`TrackGraph`:** vector, junction and end nodes, pins, per-section
     lengths (taken from geometry) and item offsets along vector nodes.
   - **`JunctionState`:** selected branch, default `MainRoute`, occupied flag,
-    reservation list, clearance countdown. Manual switching and reservations
-    share it.
+    reservation list, the trains on it (`occupants`: a train letting it go
+    leaves it occupied and the switch as it lies while another is still on
+    it), the trains whose tails hold it (each train counts its
+    `ClearanceDist` down itself). Manual switching and reservations share
+    it; an occupied junction cannot be thrown. A train's step does not write it: the step queues its writes
+    (`JunctionWrite`) and `step_physics` applies them after the last train
+    (`docs/net-protocol-v2.md`, step 3).
 - **Movement:**
   - **`TrackTraveller`** (RTS `0x481440` semantics):
     - topological position: node, section, offset in section, offset from
@@ -263,9 +268,29 @@ The hump's retarders (вагонные замедлители) as RTS has them
   <point|all> <percent>` set them too. A player's map only shows them.
 - **Saved** with the game: `@@ retarders`, a line `retarder=<id> <point>
   <percent>` for each point.
-- **Not yet:** the sound (`Sound ( .sms )`, its curves and triggers:
-  `reverse/track.md`), the animation frame of the points with
-  `Animation`, the loading objects (`Type ( 1 )`).
+- **Sound** (2026-12-12, `viewer/src/retarder_sounds.cpp`):
+  - a retarder's `Sound ( .sms )` (the route's `SOUND`, else the global
+    one) as RTS plays it: one sound at the ref's `Position`, its triggers
+    and variables as `reverse/track.md` has them. openRTS's readings:
+    "a car starts / stops being braked" (5 / 6) is the first car braked
+    and the last let go; "the car braked" is the fastest; the setting and
+    the set force are the highest of its points'; 4 comes a quarter of a
+    second after the last change;
+  - without one (every installed retarder), openRTS's own sound
+    (testers 2026-12-11): `SOUND/OPENRTS/RETARDER/retarder.sms` when the
+    content has it, else a script of its own: `retarder_brake.wav` looped
+    while a car with at least half the retarder's force on it rolls
+    through (none while it stands, full from about 1.5 m/s), and
+    `retarder_release.wav` once when the setting is let go to 0
+    (openRTS's trigger 7). openRTS ships no clips: a mod lays them down
+    (`MODS_OPENRTS/<mod>/SOUND/OPENRTS/RETARDER`). Off with the sound
+    settings' "Track retarders" checkbox;
+  - heard within 800 m, in the mixer's "surroundings";
+  - `OPENRTS_TEST_RETARDERS=<%>` sets every point at the start and logs
+    their places on the track, `OPENRTS_RETARDER_TRACE` logs the triggers
+    (automated runs).
+- **Not yet:** the animation frame of the points with `Animation`, the
+  loading objects (`Type ( 1 )`).
 - **Installed routes:** Novokuznetsk has 26 retarders with one point each,
   Stepy_Priazovya 2. The test `openrts.content.retarders` checks that every
   point lies on the track.

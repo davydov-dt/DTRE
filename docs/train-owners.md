@@ -30,7 +30,17 @@ differs.
      a player's train, or coupled to another the server runs: its owners
      own the result, each in the cab he sat in.
    - A cut: the part with an owner's cab goes to him; owners seated in it
-     go with it. A part with nobody's cab stays with the host.
+     go with it. The host keeps the part with his cab (the car he drives
+     from, else the only part with engines); a part with nobody's cab
+     becomes STATIC, nobody's, once his openRTS sent its place and it
+     stands (2026-12-12; until then it stayed his, as in RTS). Neither
+     part known as his (no cab told, engines in both): both stay his.
+   - A coupling of a player's locomotive with cars without an engine
+     (another's train cut off and left): the locomotive's driver keeps his
+     train and takes the cars in, whoever came up; the cars' other owners
+     come along. Two trains with engines: the one that came up is taken in.
+   - A train the server runs given to a player is a PLAYER train
+     (2026-12-12: given again after it was taken away, it stayed STATIC).
    - An owner who leaves stays one: back (even in the menu), he is seated
      again in his cab once the host (or the server) runs the train. While
      the host is away the train stands; its owners are told once
@@ -40,9 +50,17 @@ differs.
      another train keeps his shares too (2026-12-02: he came back a guest
      and lost his engine at the cut). Only "Give my share of the train up"
      (`ask` with train 0) gives a share up.
+   - Out of the cab on foot by its own train, still aboard on the server
+     (an owner, helper or guest of it), Enter at a cab's door of that
+     train takes him back in as into his own train's cab, with no `ask`
+     (2026-12-12: an owner out of another's ЧМЭ3 was told "another player
+     drives this train" and could not climb back in).
    - The dispatcher: `owner <train> <nick> [off]`, the server window's
      train menu "Other owners"; `trains`, `users` and the train list show
-     them.
+     them. The dispatcher's console in the game (2026-12-12): "Сделать
+     совладельцем" beside "Отдать игроку" (which gives the train to that
+     player alone: whoever had it loses it), and Track control's train
+     menu "Добавить совладельца (игрока)".
 2. **Guests and rights** (built 2026-11-30). Anyone may come aboard
    another's train: Enter at a door of any car (a cab or a vestibule) asks
    the server (`ask` with the car's uid as `seat`, `value` bit 1: its

@@ -8,6 +8,7 @@
 #include <glm/geometric.hpp>
 #include <glm/mat4x4.hpp>
 
+#include <openrts/core/load_budget.hpp>
 #include <openrts/assets/route_content.hpp>
 #include <openrts/assets/model_loader.hpp>
 #include <openrts/formats/track_database.hpp>
@@ -88,7 +89,7 @@ const formats::WorldObjectPlacement* SpeedPostView::world_object(const Key& key)
         if (job == loading_.end()) {
             const auto file = route_.resolve(std::string_view("WORLD")).value_or(route_).resolve(world_file_name(tile.first, tile.second));
             if (!file) return nullptr;
-            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { return *assets::RouteContent::for_world_file(*vfs, path)->world_tile(path); }));
+            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { const core::LoadSlot load_slot; return assets::RouteContent::world_tile_copy(*vfs, path); }));
             return nullptr;
         }
         if (job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
@@ -109,11 +110,14 @@ std::optional<core::VirtualPath> SpeedPostView::texture_path(const std::string& 
     return std::nullopt;
 }
 
-std::vector<SpeedPostView::Batch> SpeedPostView::collect(const std::vector<renderer::StreamedInstance>& visible, const glm::vec3& eye,
+std::vector<SpeedPostView::Batch> SpeedPostView::collect(const std::vector<renderer::StreamedInstance>& visible,
+                                                         const std::span<const SceneLists::Entry> entries, const glm::vec3& eye,
                                                          const float reach) {
     std::vector<Batch> batches;
     if (!network_) return batches;
-    for (const auto& instance : visible) {
+    for (const auto& entry : entries) {
+        if (entry.index >= visible.size()) break;
+        const auto& instance = visible[entry.index];
         if (instance.kind != formats::WorldObjectKind::speed_post) continue;
         const glm::vec3 at{instance.transform[3]};
         if (glm::distance(at, eye) > reach) continue;

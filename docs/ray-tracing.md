@@ -49,6 +49,24 @@ passes.
 - The ground: each terrain tile one BLAS of its whole mesh, built as the
   tile is uploaded; the tiles added at each build as they are then
   (`RayScene::set_adder`), placed by the route's origin.
+- Only once the experimental path was chosen in the run (2026-12-15): on
+  the RTS path alone the tiles get no BLAS, normals or materials and the
+  models no cut-out masks, UVs or triangle normals
+  (`ModelRenderer::experimental_resources()`). Choosing it (F10, the
+  settings) makes them: the models again in batches
+  (`RenderModel::made_for_experimental()`, `ModelLibrary::update`), the
+  tiles read again (`rays_left_out`, `reload_tiles`); the old ones are drawn
+  meanwhile, without their surfaces in the rays (opaque, nothing known).
+  Uspensk from a 2ТЭ10У's cab, Vulkan, RTX 4070 Ti SUPER: the RTS path
+  1989 MB of video memory, 2372 before; the experimental path from the
+  start 2617 either way; F10 after 20 s 2715 (651 models made again). Those
+  were with wgpu's buddy allocator on Vulkan, which rounded every request
+  up to a power of two; with openRTS's wgpu-native's free list
+  (docs/profiling.md, "Who holds the video memory") the RTS path takes
+  1597 MB and the experimental one 2103. The ray queries on the device
+  then cost about 70 MB beyond wgpu's blocks (209 MB against 141 with
+  `OPENRTS_NO_RAY_QUERY=1`, 1529 MB in all), not the 256 MB thought before:
+  most of those were the buddy's rounding of the rays' tables and masks.
 - The TLAS is bound in the scene effects' group (binding 14) and built
   every frame, even empty (a bound TLAS must be built).
 
@@ -281,6 +299,8 @@ rays: on the screen, then through the scene (PBR)" (`sky_reflect`, 0 or 1,
 with the light thrown back only; `--effects ...,gi,reflect`), off by
 default, on in the Watt-burning preset.
 `OPENRTS_RAY_SHADOWS=0`: off for one run (a check beside the maps).
+`OPENRTS_NO_RAY_QUERY=1`: the device made without ray queries (what they
+cost, a driver's trouble with them ruled out); no ray effects then.
 
 Checked on 2026-11-27 (RTX 4070 Ti SUPER, Direct3D 12, 1280 x 720): on
 Kuban beside a ВЛ80с at 15:00 and 19:00 the catenary's wires, the posts and

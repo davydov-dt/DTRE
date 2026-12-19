@@ -197,7 +197,25 @@ struct ScreenQuadRenderer::Impl {
     std::vector<ScreenSurface> surfaces;
     bool prepared = false; // prepare() drew this frame's images
 
+    // Images drawn by others on triangles (set_images): the trains' displays.
+    WGPURenderPipeline image_pipeline = nullptr;
+    WGPURenderPipeline image_single = nullptr;
+    WGPUBuffer image_vertices = nullptr;
+    std::uint64_t image_capacity = 0;
+    std::vector<ScreenImageDraw> image_draws;
+    std::vector<WGPUBindGroup> image_groups; // by draw, made by set_images
+
+    void release_image_groups() {
+        for (auto group : image_groups)
+            if (group) wgpuBindGroupRelease(group);
+        image_groups.clear();
+    }
+
     ~Impl() {
+        release_image_groups();
+        if (image_vertices) wgpuBufferRelease(image_vertices);
+        for (auto* p : {image_pipeline, image_single})
+            if (p) wgpuRenderPipelineRelease(p);
         for (auto& image : images) image.release();
         for (auto& texture : textures) {
             if (texture.direct) wgpuBindGroupRelease(texture.direct);
@@ -390,9 +408,19 @@ ScreenQuadRenderer::ScreenQuadRenderer(const WGPUDevice device, const WGPUTextur
                                                   .size = sizeof(FrameUniform)};
     impl.uniform = wgpuDeviceCreateBuffer(device, &uniform_descriptor);
     WGPUSamplerDescriptor sampler{};
-    sampler.addressModeU = WGPUAddressMode_ClampToEdge;
-    sampler.addressModeV = WGPUAddressMode_ClampToEdge;
-    sampler.addressModeW = WGPUAddressMode_ClampToEdge;
+    // The screens' textures repeat, as every RTS texture (0x44150C:
+    // GL_REPEAT; viewer::screen_texel). It shows where an object's UV is
+    // one point: its quad takes the mix of the texels about it, at the
+    // image's corner (UV 0 0 0 0) the four corners'. The 2ЭС4К's MSUD keeps
+    // a page's objects under such a full-screen frame («фон ЭПТ», «фон
+    // ПСН», «фон ошибки») on a texture whose top left texel is opaque black
+    // and the other three corners clear: clamped to the edge (till
+    // 2026-12-13) it was drawn opaque black over the page's picture, the
+    // needles and figures alone on it (testers: the ЭПТ page); repeated,
+    // black a quarter covering, as RTS.
+    sampler.addressModeU = WGPUAddressMode_Repeat;
+    sampler.addressModeV = WGPUAddressMode_Repeat;
+    sampler.addressModeW = WGPUAddressMode_Repeat;
     sampler.magFilter = WGPUFilterMode_Linear;
     sampler.minFilter = WGPUFilterMode_Linear;
     // Mipmapped as every RTS texture (0x44150C: GL_LINEAR_MIPMAP_LINEAR; the
@@ -403,12 +431,18 @@ ScreenQuadRenderer::ScreenQuadRenderer(const WGPUDevice device, const WGPUTextur
     // (RTS samples them as any texture, without it).
     sampler.maxAnisotropy = 16;
     impl.sampler = wgpuDeviceCreateSampler(device, &sampler);
-    // The images on the panels: the same.
-    impl.image_sampler = wgpuDeviceCreateSampler(device, &sampler);
     // The screens' textures into an image: face on, no anisotropy needed.
     sampler.maxAnisotropy = 1;
     impl.source_sampler = wgpuDeviceCreateSampler(device, &sampler);
+    // The images (openRTS's own, a screen each) stop at their edges.
+    sampler.addressModeU = WGPUAddressMode_ClampToEdge;
+    sampler.addressModeV = WGPUAddressMode_ClampToEdge;
+    sampler.addressModeW = WGPUAddressMode_ClampToEdge;
+    // The images on the panels: anisotropic, as the textures straight onto them.
+    sampler.maxAnisotropy = 16;
+    impl.image_sampler = wgpuDeviceCreateSampler(device, &sampler);
     // A mip level from the one above: bilinear, the level given.
+    sampler.maxAnisotropy = 1;
     sampler.mipmapFilter = WGPUMipmapFilterMode_Nearest;
     sampler.lodMaxClamp = 0.0f;
     impl.down_sampler = wgpuDeviceCreateSampler(device, &sampler);
@@ -514,6 +548,27 @@ ScreenQuadRenderer::ScreenQuadRenderer(const WGPUDevice device, const WGPUTextur
         WGPURenderPipelineDescriptor single = pipeline;
         single.multisample = {.count = 1, .mask = ~0u, .alphaToCoverageEnabled = false};
         impl.composite_single = wgpuDeviceCreateRenderPipeline(device, &single);
+        // The trains' displays on triangles: the same frame and texture
+        // layouts, a vertex of their own (a tint, a lift).
+        const std::array<WGPUVertexAttribute, 4> image_attributes{{
+            {.format = WGPUVertexFormat_Float32x3, .offset = offsetof(ScreenImageVertex, position), .shaderLocation = 0},
+            {.format = WGPUVertexFormat_Float32x2, .offset = offsetof(ScreenImageVertex, uv), .shaderLocation = 1},
+            {.format = WGPUVertexFormat_Unorm8x4, .offset = offsetof(ScreenImageVertex, colour), .shaderLocation = 2},
+            {.format = WGPUVertexFormat_Float32, .offset = offsetof(ScreenImageVertex, lift), .shaderLocation = 3},
+        }};
+        const WGPUVertexBufferLayout image_layout{
+            .stepMode = WGPUVertexStepMode_Vertex,
+            .arrayStride = sizeof(ScreenImageVertex),
+            .attributeCount = image_attributes.size(),
+            .attributes = image_attributes.data(),
+        };
+        const WGPUFragmentState image_fragment{.module = composite, .entryPoint = wgsl_name("fs_image"), .targetCount = 1, .targets = &target};
+        WGPURenderPipelineDescriptor image = pipeline;
+        image.vertex = {.module = composite, .entryPoint = wgsl_name("vs_image"), .bufferCount = 1, .buffers = &image_layout};
+        image.fragment = &image_fragment;
+        impl.image_pipeline = wgpuDeviceCreateRenderPipeline(device, &image);
+        image.multisample = {.count = 1, .mask = ~0u, .alphaToCoverageEnabled = false};
+        impl.image_single = wgpuDeviceCreateRenderPipeline(device, &image);
         wgpuPipelineLayoutRelease(composite_layout);
         wgpuShaderModuleRelease(composite);
     }
@@ -581,6 +636,39 @@ void ScreenQuadRenderer::set(std::vector<ScreenQuadVertex> vertices, std::vector
         wgpuQueueRelease(queue);
     }
 }
+
+void ScreenQuadRenderer::set_images(std::vector<ScreenImageVertex> vertices, std::vector<ScreenImageDraw> draws) {
+    auto& impl = *impl_;
+    impl.release_image_groups();
+    std::erase_if(draws, [&](const ScreenImageDraw& d) {
+        return !d.view || d.count == 0 || static_cast<std::size_t>(d.first) + d.count > vertices.size();
+    });
+    impl.image_draws = std::move(draws);
+    if (impl.image_draws.empty() || !impl.texture_layout || !impl.image_sampler) {
+        impl.image_draws.clear();
+        return;
+    }
+    const auto bytes = static_cast<std::uint64_t>(vertices.size()) * sizeof(ScreenImageVertex);
+    if (bytes > impl.image_capacity) {
+        if (impl.image_vertices) wgpuBufferRelease(impl.image_vertices);
+        impl.image_capacity = bytes * 2;
+        const WGPUBufferDescriptor descriptor{.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst, .size = impl.image_capacity};
+        impl.image_vertices = wgpuDeviceCreateBuffer(impl.device, &descriptor);
+    }
+    if (!impl.image_vertices) {
+        impl.image_draws.clear();
+        return;
+    }
+    if (const auto queue = wgpuDeviceGetQueue(impl.device)) {
+        wgpuQueueWriteBuffer(queue, impl.image_vertices, 0, vertices.data(), bytes);
+        wgpuQueueRelease(queue);
+    }
+    // A bind group by draw (a few a frame; the views are the displays' own
+    // and may be made anew from one frame to the next).
+    for (const auto& draw : impl.image_draws) impl.image_groups.push_back(impl.texture_group(draw.view, impl.image_sampler));
+}
+
+bool ScreenQuadRenderer::has_images() const noexcept { return !impl_->image_draws.empty(); }
 
 void ScreenQuadRenderer::prepare(const WGPUCommandEncoder encoder) {
     auto& impl = *impl_;
@@ -694,12 +782,36 @@ void ScreenQuadRenderer::prepare(const WGPUCommandEncoder encoder) {
 void ScreenQuadRenderer::render(const WGPURenderPassEncoder pass, const glm::mat4& view_projection, const glm::vec3& eye,
                                 const bool single_sample) {
     auto& impl = *impl_;
-    if (!ready() || impl.draws.empty() || !impl.vertices) return;
+    const bool screens = !impl.draws.empty() && impl.vertices;
+    const bool images = !impl.image_draws.empty() && impl.image_vertices && impl.image_groups.size() == impl.image_draws.size()
+                        && (single_sample ? impl.image_single : impl.image_pipeline);
+    if (!ready() || (!screens && !images)) return;
     if (single_sample && (!impl.blend_single || !impl.opaque_single || !impl.composite_single)) return;
     const FrameUniform frame{.view_projection = view_projection, .eye = glm::vec4{eye, frame_linear() ? 1.0f : 0.0f}};
     const auto queue = wgpuDeviceGetQueue(impl.device);
     if (!queue) return;
     wgpuQueueWriteBuffer(queue, impl.uniform, 0, &frame, sizeof(frame));
+    // The trains' displays on triangles, after (over) the screens.
+    struct ImagesAfter {
+        Impl& impl;
+        WGPURenderPassEncoder pass;
+        bool on, single;
+        ~ImagesAfter() {
+            if (!on) return;
+            wgpuRenderPassEncoderSetPipeline(pass, single ? impl.image_single : impl.image_pipeline);
+            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, impl.image_vertices, 0, WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderSetBindGroup(pass, 0, impl.frame_group, 0, nullptr);
+            for (std::size_t i = 0; i < impl.image_draws.size(); ++i) {
+                if (!impl.image_groups[i]) continue;
+                wgpuRenderPassEncoderSetBindGroup(pass, 1, impl.image_groups[i], 0, nullptr);
+                wgpuRenderPassEncoderDraw(pass, impl.image_draws[i].count, 1, impl.image_draws[i].first, 0);
+            }
+        }
+    } images_after{impl, pass, images, single_sample};
+    if (!screens) {
+        wgpuQueueRelease(queue);
+        return;
+    }
     if (impl.prepared && cab_screens_supersampled()) {
         // Each screen's image over the part of the panel it covers.
         std::vector<CompositeVertex> quads;

@@ -120,6 +120,13 @@ int capture_panel_tab = -1;
 void set_capture_panel(const int tab) noexcept { capture_panel_tab = tab; }
 
 namespace {
+bool capture_car_info_on = false;
+} // namespace
+
+void set_capture_car_info(const bool on) noexcept { capture_car_info_on = on; }
+bool capture_car_info() noexcept { return capture_car_info_on; }
+
+namespace {
 std::optional<bool> developer_mode_value;
 } // namespace
 
@@ -139,7 +146,8 @@ std::optional<SoundExtras> sound_extras_value;
 constexpr std::pair<const char*, bool SoundExtras::*> sound_extra_keys[] = {
     {"sound_rain_inside", &SoundExtras::rain_inside}, {"sound_doppler", &SoundExtras::doppler},
     {"sound_echo", &SoundExtras::echo},               {"sound_brake_squeal", &SoundExtras::brake_squeal},
-    {"sound_pantograph_arcs", &SoundExtras::pantograph_arcs},
+    {"sound_pantograph_arcs", &SoundExtras::pantograph_arcs}, {"sound_track_retarders", &SoundExtras::track_retarders},
+    {"sound_coupler_jerks", &SoundExtras::coupler_jerks},
 };
 } // namespace
 

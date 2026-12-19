@@ -49,6 +49,9 @@ void game_windows_end(int start);
 // (the editor's menus are over the game); a list never shown while its
 // picture is not (game_shown).
 [[nodiscard]] ImDrawList* game_foreground();
+// This frame a menu covers the game (its Esc menu, a modal window): the
+// foreground is drawn under the windows then, not over the menu.
+void set_game_covered();
 [[nodiscard]] ImDrawList* game_background();
 
 // The editor's docking: windows of this class dock into its dock space

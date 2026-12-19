@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,10 @@
 #ifdef OPENRTS_HAS_WGPU
 #include <webgpu/webgpu.h>
 #endif
+
+namespace openrts::assets {
+struct TerrainTile;
+}
 
 namespace openrts::renderer {
 
@@ -80,6 +85,18 @@ struct TerrainTileMesh {
                                                       std::int32_t tile_x,
                                                       std::int32_t tile_z);
 
+// What an openRTS tile (docs/editor.md 3.2, drawn by CDLOD) needs besides
+// its heights: its MSTS patches' textures (16 x 16 patches always, empty
+// names where it has none; their spheres), the rays' mesh (its samples 8 m
+// apart, patch by patch, as an MSTS tile's), its water's patches (each 64
+// cells with a water cell: the layers' quads, the openRTS water's surface
+// with a corner every 4 m).
+[[nodiscard]] TerrainTileMesh build_own_tile_mesh(const assets::TerrainTile& tile);
+// An openRTS tile of a built route (Terrain/<x>_<z>.terrain.json5.orc),
+// none when it has none or it cannot be read.
+[[nodiscard]] std::shared_ptr<const assets::TerrainTile> load_own_terrain_tile(const core::Vfs& vfs, const core::VirtualPath& route,
+                                                                               std::int32_t tile_x, std::int32_t tile_z);
+
 // Terrain texture lookup of RTS (0x422648): seasonal TERRTEX sub-folders with
 // fallbacks, then TERRTEX itself.
 [[nodiscard]] std::optional<core::VirtualPath> resolve_terrain_texture(const core::Vfs& vfs,
@@ -101,6 +118,18 @@ inline bool& native_water() {
 // openRTS's grass (docs/grass.md; the experimental path only): how dense
 // (0: none, 1 as made, up to 2) and how far from the eye it grows, m. Read
 // each frame.
+// The grass near the eye built again (GrassField::update with a change: the
+// eye 2 m on, the season, the density, the blockers) and its upload, summed
+// until the window reads and clears it (the perf update: line).
+struct GrassUpdateStats {
+    double ms = 0.0;
+    std::uint32_t rebuilds = 0;
+};
+inline GrassUpdateStats& grass_update_stats() {
+    static GrassUpdateStats stats;
+    return stats;
+}
+
 inline float& grass_density() {
     static float density = 1.0f;
     return density;
@@ -108,6 +137,13 @@ inline float& grass_density() {
 inline float& grass_reach() {
     static float reach = 45.0f;
     return reach;
+}
+
+// openRTS's own tiles (CDLOD) coloured by their levels and morph, the grid's
+// cells outlined (--terrain-lod); read when their renderer is made.
+inline bool& terrain_lod_view() {
+    static bool on = false;
+    return on;
 }
 
 #ifdef OPENRTS_HAS_WGPU
@@ -171,6 +207,27 @@ public:
     [[nodiscard]] std::size_t water_surface_draws() const noexcept;
 
     [[nodiscard]] std::size_t loaded_tiles() const noexcept;
+
+    // openRTS's own tiles (docs/editor.md 3.2; Terrain/<x>_<z>.terrain.json5.orc
+    // of a built route, read in place of the MSTS tile), drawn by CDLOD.
+    // A tile given in place of the route's (the editor's, in memory; it
+    // stays till the route's is read again by reload_tile).
+    void set_own_tile(std::shared_ptr<const assets::TerrainTile> tile);
+    // An edit of a tile set_own_tile gave: the heights of its cells (row0,
+    // column0) .. (row0 + rows, column0 + columns) sent again; `tile` the
+    // whole tile after the edit (its min/max tree updated).
+    void update_own_heights(std::shared_ptr<const assets::TerrainTile> tile, std::uint32_t row0, std::uint32_t column0, std::uint32_t rows,
+                            std::uint32_t columns);
+    // A tile read again from the route on the next update().
+    void reload_tile(std::int32_t tile_x, std::int32_t tile_z);
+    // The content's changed files (Vfs::poll_changes): own tiles among
+    // them read again.
+    void notify_changes(std::span<const core::VirtualPath> changed);
+    // Own tiles loaded; the nodes drawn and their triangles (this frame's
+    // selection, before the view's culling).
+    [[nodiscard]] std::size_t own_tiles() const noexcept;
+    [[nodiscard]] std::size_t own_areas() const noexcept;
+    [[nodiscard]] std::uint64_t own_triangles() const noexcept;
     // The grass blades drawn last (docs/grass.md).
     [[nodiscard]] std::size_t grass_blades() const noexcept;
     [[nodiscard]] std::size_t pending_jobs() const noexcept;

@@ -275,4 +275,53 @@ void HeightField::forget_all() {
     cache_.clear();
 }
 
+TerrainTile terrain_tile_from_msts(const HeightField& msts_field, const formats::TerrainTile& msts) {
+    TerrainTile own;
+    own.tile_x = msts.tile_x;
+    own.tile_z = msts.tile_z;
+    if (!msts.ok() || msts.sample_count != 256 || msts.patches_per_side != 16 || msts.patches.size() != 256) return own;
+    // The 2 m samples on MSTS's triangles; past the tile's own samples (its
+    // last row and column) the neighbours' as MSTS draws them, else its edge.
+    std::vector<float> metres(static_cast<std::size_t>(terrain_samples) * terrain_samples);
+    const double half = terrain_tile_size * 0.5;
+    for (std::uint32_t r = 0; r < terrain_samples; ++r) {
+        for (std::uint32_t c = 0; c < terrain_samples; ++c) {
+            // A sample on an edge just inside it (the tile's own triangles
+            // hold it; a neighbour may be missing).
+            const double x = std::clamp(static_cast<double>(c) * terrain_spacing - half, -half + 1e-6, half - 1e-6);
+            const double z = std::clamp(half - static_cast<double>(r) * terrain_spacing, -half + 1e-6, half - 1e-6);
+            auto h = msts_field.height(msts.tile_x, msts.tile_z, x, z);
+            if (!h) {
+                const auto row = (std::min)(r / 4, 255u), column = (std::min)(c / 4, 255u);
+                h = msts.height(row, column);
+            }
+            metres[static_cast<std::size_t>(r) * terrain_samples + c] = *h;
+        }
+    }
+    set_terrain_heights(own, metres);
+    own.patch_shaders = msts.shaders;
+    own.patches_per_side = msts.patches_per_side;
+    own.patches = msts.patches;
+    bool any_water = false;
+    TerrainWater water;
+    water.mask.assign(static_cast<std::size_t>(terrain_cells) * terrain_cells / 8, 0);
+    constexpr std::uint32_t patch_cells = terrain_cells / 16;
+    for (std::uint32_t pr = 0; pr < 16; ++pr) {
+        for (std::uint32_t pc = 0; pc < 16; ++pc) {
+            if ((msts.patches[static_cast<std::size_t>(pr) * 16 + pc].flags & 0xC0u) == 0) continue;
+            any_water = true;
+            for (std::uint32_t r = pr * patch_cells; r < (pr + 1) * patch_cells; ++r) {
+                for (std::uint32_t c = pc * patch_cells; c < (pc + 1) * patch_cells; ++c) set_cell_bit(water.mask, r, c, true);
+            }
+        }
+    }
+    if (any_water) {
+        const auto given = msts.water_heights.value_or(std::array<float, 4>{});
+        const float sw = given[0];
+        water.heights = {sw, given[1] != 0.0f ? given[1] : sw, given[2] != 0.0f ? given[2] : sw, given[3] != 0.0f ? given[3] : sw};
+        own.water = std::move(water);
+    }
+    return own;
+}
+
 } // namespace openrts::assets

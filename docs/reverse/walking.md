@@ -238,6 +238,44 @@ Since 2026-11-14, a cab's door from the ground and back as RTS does it
   (`ExteriorDetails::door_ways`). `tests/engineer_test.cpp` checks the
   2ES4K in and out with the content.
 
+Since 2026-12-13 (testers: "falls under the M62 getting into the cab, gets
+stuck on invisible things walking"), two rules of openRTS's own:
+- **The way out through an outer door** (`doorway_out`,
+  `viewer/src/walk_rules.cpp`). Walking out through an open door to
+  `EXTERIOR` (openRTS steps him off at once, above) went across the side
+  when the door's point (its plane's middle) was over 0.3 m off the car's
+  middle, else along the car. The M62's `cab.sd` (all four of its cab
+  files) breaks that: its `DOOR_D`'s plane runs across the whole vestibule
+  of cab 2 (x −1.37 .. 1.51), its middle by the car's middle, so a step
+  toward cab 2's shut door put him on the ground 0.9 m along the car, in
+  cab 2's nose (under the loco); its `DOOR_C5` and `DOOR_C10` say
+  `MACHINE EXTERIOR` but lead from the vestibules into the engine room
+  (opened, a step through them put him beside the body or under cab 2).
+  Now the way out is by the cab's rooms (`InteriorAreas`): of the four
+  ways (±X, ±Z) the one from the plane's edge on that side to outside every
+  room is shortest (the old way kept when as short within 1 cm). A door
+  whose shortest way is over 0.5 m (`doorway_reach`) is no way out: no
+  walking out, no Ctrl+Enter out, no getting on by it from the ground.
+  The build's 286 cab files with doors to `EXTERIOR` have 967 of them: 959
+  under 0.3 m, the M62's `DOOR_C5` 0.68 m and `DOOR_C10` 1.25 m (four cab
+  files each). He
+  walks out when his front comes 0.1 m short of the rooms' edge on the
+  door's plane, and stands outside 0.9 m from the door's point and at
+  least 0.6 m past the rooms (the M62's `DOOR_D`: 2.0 m out to the right).
+  RTS itself steps off a door's plane only where no room holds him
+  (mode 2, above). Cabs without rooms keep the old rule.
+- **See-through primitives of world objects** (`see_through_for_walking`).
+  An object without boxes is walked by its shape's surfaces (openRTS's
+  own; RTS walks through it). Its trees' and bushes' crossed cards and
+  grass were surfaces too: invisible walls around every birch (Uspensk's
+  `Bereza16.s`: `BlendATexDiff` cut-outs only). Now a primitive drawn
+  `BlendATex` / `BlendATexDiff` whose texture keeps less than 0.78 of its
+  surface (`formats::kept_inside` at the renderer's cut-off: 0.3 cut out,
+  0.9 blended) is left out; houses, platforms and buses written all
+  `BlendATexDiff` keep 0.85 .. 1 of theirs and stay. A texture not found
+  leaves its primitive a surface. `tests/walk_rules_test.cpp` checks both
+  without content; `tests/engineer_test.cpp` walks the M62's cab.
+
 Not done: the speeds to get on and off (`MaxSpeedToGetOn` /
 `MaxSpeedToGetOff`), the track's bed and a car's own boxes
 (kind 9, 17), the salon's side (−7), and over to the next car's cab from

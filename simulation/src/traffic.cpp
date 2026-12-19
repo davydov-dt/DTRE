@@ -189,7 +189,7 @@ RouteLeg way_ahead(const TrackNetwork& network, const TrackTraveller& from, cons
 
 } // namespace
 
-TrafficOrders traffic_orders(const Train& train, Dispatcher& dispatcher, const SignalSystem* signals, const SpeedLimits& limits,
+TrafficOrders traffic_orders(const Train& train, const Dispatcher& dispatcher, const SignalSystem* signals, const SpeedLimits& limits,
                              const TrainCategory category, const TrafficSettings& settings, float& wait_left,
                              const std::span<Train* const> trains) {
     TrafficOrders orders;
@@ -234,7 +234,7 @@ TrafficOrders traffic_orders(const Train& train, Dispatcher& dispatcher, const S
                 orders.hold = true;
                 if (wait_left <= 0.0f) {
                     wait_left = -1.0f;
-                    dispatcher.pass_mark(id);
+                    orders.pass_mark = true;
                 }
                 return orders;
             }

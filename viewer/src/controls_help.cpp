@@ -59,8 +59,9 @@ void draw_controls_help() {
         row("F", "free / orbit camera");
         row("Ctrl+F", "from the cab (or on foot) to the free camera; again: back into the cab (without one, or the dispatcher: on foot where the camera is)");
         row("V", "the camera follows the train");
-        row("T", "track diagram (yellow lines) on / off");
+        row("T", "track diagram (yellow lines) on / off, for developers (Settings, \"For developers\")");
         row("L", "switch and signal labels");
+        row("Ctrl+Num*", "objects' bounds from their .sd (ESD_Bounding_Box, ESD_Complex) and the pickups' loading zones, each point with its place on the track: for checking a route (as in RTS)");
         row("F10", "renderer: RTS / experimental");
         row("F1", "photo mode: the world stands, the HUD hides, the camera flies; Esc leaves");
         row("Ctrl+S", "a screenshot into DTRE_SCREENSHOTS (photo mode)");
@@ -109,7 +110,8 @@ void draw_controls_help() {
     }
 
     if (begin_section("Information (as in RTS)", "##controls_info")) {
-        row("Esc", "the openRTS panel and the DLL cab window: show / hide");
+        row("Esc", "the menu: saves, settings, the track map, the exit");
+        row("Shift+Esc", "the openRTS panel and the DLL cab window: show / hide");
         row("F5", "the train's cars; again: the next page");
         row("Shift+F5", "the train as a whole");
         row("Ctrl+F5", "speed limits and the kilometre");
@@ -129,6 +131,9 @@ void draw_controls_help() {
         row("Tab", "the chat's line; Enter sends it to everyone, /л <nick> <text> to one player");
         row("Mouse side button (forward)", "held: talk on the radio (or Backspace, or the right Ctrl: the chat's \"Voice settings\")");
         row("Right Ctrl", "held: talk aloud, not on the radio: heard within 50 m (another key: the chat's \"Voice settings\")");
+        // The key's own name ("Delete" alone is the editor's "Удалить").
+        row("Delete / Insert", "a call on the radio: its tone at those who would hear you, \"Calling: …\" on their screens (Delete; "
+                               "Insert or the chat's \"Radio call\" alone: its \"Voice settings\")");
         ImGui::EndTable();
     }
     if (begin_section("Gamepad (as the keyboard and the mouse)", "##keys_gamepad")) {
@@ -149,7 +154,7 @@ void draw_controls_help() {
             } else if (b.code == GLFW_KEY_CAPS_LOCK) {
                 action = tr("Caps Lock: the mouse lock (the right stick turns the view)");
             } else if (b.code == GLFW_KEY_ESCAPE) {
-                action = tr("Esc: the openRTS panel");
+                action = tr("Esc: the menu");
             } else {
                 action = trf("the key %s", pad_target_name(b).c_str());
             }

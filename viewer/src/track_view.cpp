@@ -140,7 +140,9 @@ std::optional<simulation::TrackTraveller> TrackView::nearest_track(const glm::ve
 }
 
 void TrackView::update(const SceneInput& input, const float elapsed) {
-    if (input.toggle_track) {
+    // For developers alone (testers 2026-12-12: players met the lines after
+    // a stray T and did not know them): T does nothing without the mode.
+    if (input.toggle_track && developer_mode()) {
         visible_ = !visible_;
         remember("track_lines", visible_ ? "1" : "0");
     }
@@ -148,7 +150,7 @@ void TrackView::update(const SceneInput& input, const float elapsed) {
 }
 
 void TrackView::draw(const WGPURenderPassEncoder pass, const glm::mat4& view_projection, const glm::vec3& focus) {
-    if (!lines_ || !visible_) return;
+    if (!lines_ || !visible_ || !developer_mode()) return;
     std::vector<DebugVertex> overlay;
     // Selected branch of every junction near the focus.
     const auto& centre = focus;

@@ -76,6 +76,11 @@ struct TrainCar {
     // openRTS's own, never on the wire: the car's key in the game, kept
     // through couplings and cuts so its locomotive DLL stays with it.
     std::uint32_t key{};
+    // openRTS's own, never on RTS's wire: the car's lasting number, given by
+    // the server where the car is made and never again (net/v2/ids.hpp;
+    // protocol v2's train_structure carries it), kept through couplings,
+    // cuts and saved placements. 0: none yet.
+    std::uint64_t lasting{};
     [[nodiscard]] bool flipped() const noexcept { return (flags & 1u) != 0; }
 };
 

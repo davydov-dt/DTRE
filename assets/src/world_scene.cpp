@@ -104,7 +104,9 @@ void describe(reflect::Type<MstsSpeedPost>& type) {
 
 void describe(reflect::Type<MstsPickup>& type) {
     type.name("MstsPickup");
-    type.field("type", &MstsPickup::type, {.label = "Pickup type"});
+    // Not "type": that key names the component in a scene's text (a pickup
+    // of type 7 on an installed route did not load, 2026-12-12).
+    type.field("pickup_type", &MstsPickup::type, {.label = "Pickup type"});
     type.field("type_value", &MstsPickup::type_value, {.label = "Type value"});
     type.field("speed_range", &MstsPickup::speed_range, {.label = "Speed range", .unit = "m/s"});
     type.field("capacity", &MstsPickup::capacity, {.label = "Capacity"});

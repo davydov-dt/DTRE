@@ -9,8 +9,13 @@
 #include <initializer_list>
 #include <iostream>
 #include <map>
+#include <atomic>
+#include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <set>
+#include <string_view>
+#include <unordered_map>
 
 #include <mikktspace.h>
 #include <openrts/core/vfs.hpp>
@@ -410,6 +415,37 @@ void mikk_set(const SMikkTSpaceContext* context, const float tangent[], const fl
                                                                                        sign < 0.0f ? -1.0f : 1.0f};
 }
 
+
+// all_material_maps(): 0 all (nothing said), 1 the base colours' alone (a
+// renderer for the RTS path made), 2 all for good (the experimental path).
+std::atomic<int> material_maps_mode{0};
+
+// Decoded maps shared while any loaded model holds one: a rail's maps are
+// the same for hundreds of track shapes, and each decoded its own copy
+// while it waited to be made (the streamer's loads have no batch cache).
+// Weak: the GPU's texture cache holds the made ones.
+std::mutex held_maps_mutex;
+std::unordered_map<std::string, std::weak_ptr<const formats::AceDecodeResult>> held_maps;
+std::size_t held_maps_added = 0;
+
+std::shared_ptr<const formats::AceDecodeResult> held_map(const std::string& key) {
+    const std::lock_guard lock(held_maps_mutex);
+    const auto it = held_maps.find(key);
+    return it == held_maps.end() ? nullptr : it->second.lock();
+}
+
+// The one held already (another loading thread decoded it meanwhile), or
+// `image` kept for the others.
+std::shared_ptr<const formats::AceDecodeResult> hold_map(const std::string& key, std::shared_ptr<const formats::AceDecodeResult> image) {
+    const std::lock_guard lock(held_maps_mutex);
+    auto& slot = held_maps[key];
+    if (auto held = slot.lock()) return held;
+    slot = image;
+    // The expired ones out now and then.
+    if (++held_maps_added % 256 == 0) std::erase_if(held_maps, [](const auto& entry) { return entry.second.expired(); });
+    return image;
+}
+
 } // namespace
 
 MaterialTangents make_material_tangents(assets::Model& model, const std::vector<bool>& normal_mapped) {
@@ -522,9 +558,25 @@ formats::ShapeMaterialFile find_shape_material(const core::Vfs& vfs, const core:
     return parsed;
 }
 
+bool all_material_maps() noexcept {
+    static const bool extras_always = [] {
+        const char* value = std::getenv("OPENRTS_MODEL_EXTRAS");
+        return value != nullptr && std::string_view{value} == "always";
+    }();
+    return extras_always || material_maps_mode.load(std::memory_order_relaxed) != 1;
+}
+
+void rts_path_material_maps() noexcept {
+    int unsaid = 0;
+    material_maps_mode.compare_exchange_strong(unsaid, 1);
+}
+
+void all_material_maps_wanted() noexcept { material_maps_mode.store(2); }
+
 void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, TextureDecodeCache* cache) {
     auto& model = asset.model;
     if (!model.ok()) return;
+    const bool all_maps = all_material_maps();
     std::vector<std::string> messages;
 
     // The texture files' layers, by image: beside the texture, and beside
@@ -613,23 +665,32 @@ void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, Textu
         const auto add_map = [&](const MaterialMapKind kind, const formats::Material& m) -> std::int32_t {
             const auto key = map_key(kind, m);
             if (const auto it = map_index.find(key); it != map_index.end()) return it->second;
-            std::shared_ptr<const formats::AceDecodeResult> image;
-            const auto cache_key = "\x01" + key;
-            if (cache) {
-                if (const auto it = cache->find(cache_key); it != cache->end()) image = it->second;
-            }
-            if (!image) {
-                std::string note;
-                image = build_map(vfs, kind, m, note);
-                if (!note.empty()) messages.push_back(note);
-                if (cache) cache->emplace(cache_key, image);
-            }
             // The maps' files are dependencies whether they load or not.
             for (const auto* map : {&m.base_color, &m.orm, &m.ao_map, &m.roughness_map, &m.metallic_map, &m.normal, &m.emissive, &m.height, &m.snow}) {
                 if (*map) {
                     if (const auto path = map_path(**map)) asset.material_files.push_back(*path);
                 }
             }
+            // For the RTS path the base colour's alone (all_material_maps):
+            // the draws get none of the rest, as when one fails.
+            if (!all_maps && kind != MaterialMapKind::base_color) {
+                asset.all_material_maps = false;
+                map_index[key] = -1;
+                return -1;
+            }
+            std::shared_ptr<const formats::AceDecodeResult> image;
+            const auto cache_key = "\x01" + key;
+            if (cache) {
+                if (const auto it = cache->find(cache_key); it != cache->end()) image = it->second;
+            }
+            if (!image) image = held_map(cache_key);
+            if (!image) {
+                std::string note;
+                image = build_map(vfs, kind, m, note);
+                if (!note.empty()) messages.push_back(note);
+                image = hold_map(cache_key, std::move(image));
+            }
+            if (cache) cache->emplace(cache_key, image);
             if (!image->ok()) {
                 messages.push_back(image->error);
                 map_index[key] = -1;

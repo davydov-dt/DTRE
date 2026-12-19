@@ -1,4 +1,5 @@
 #include <openrts/assets/texture.hpp>
+#include <openrts/core/guarded_job.hpp>
 
 #include <openrts/assets/container.hpp>
 #include <openrts/assets/model_loader.hpp>
@@ -84,11 +85,21 @@ Texture load_texture(const core::Vfs& vfs, const core::VirtualPath& path) {
 }
 
 formats::AceDecodeResult load_texture_image(const core::Vfs& vfs, const core::VirtualPath& path) {
-    auto texture = load_texture(vfs, path);
-    formats::AceDecodeResult result;
-    if (texture.ok()) result.image = std::move(texture.image);
-    else result.error = std::move(texture.error);
-    return result;
+    // Decoded on workers: a throw (no memory, a broken file) is the
+    // texture's error, not the game's end (core/guarded_job.hpp).
+    return core::guarded_job(
+        [&] {
+            auto texture = load_texture(vfs, path);
+            formats::AceDecodeResult result;
+            if (texture.ok()) result.image = std::move(texture.image);
+            else result.error = std::move(texture.error);
+            return result;
+        },
+        [](const std::string& what) {
+            formats::AceDecodeResult failed;
+            failed.error = "exception: " + what;
+            return failed;
+        });
 }
 
 } // namespace openrts::assets

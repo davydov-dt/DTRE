@@ -39,6 +39,29 @@ inline bool& models_made_off_thread() {
     return on;
 }
 
+// The experimental path can be chosen on this device. False on OpenGL:
+// wgpu's GLSL cannot read depth textures with textureLoad (its compute
+// passes), and older AMD drivers allow 8 storage buffers to a pipeline's
+// stages together, where its model shaders take 9 (testers' Radeon HD
+// 7520G: 32 model pipelines failed to link). Its pipelines are not made
+// then (ModelRenderer, SceneEffects). The window sets it when the device
+// is made, before the renderers.
+inline bool& experimental_path_possible() {
+    static bool on = true;
+    return on;
+}
+
+// OpenGL: wgpu makes each texture 2D, a 2D array or a cube by its layers
+// alone (one: 2D; six of a square: a cube), and a view of another kind
+// reads nothing there ("wgpu-hal heuristics assumed that the view dimension
+// will be equal to `D2` rather than `D2Array`"). A texture viewed as an
+// array is then made with a layer more where it would be taken for another
+// (SceneEffects' stand-ins of one layer). The window sets it with the device.
+inline bool& texture_kinds_by_layers() {
+    static bool on = false;
+    return on;
+}
+
 // Anisotropic filtering for samplers with linear min, mag and mip filters
 // (WebGPU allows it only then). RTS config: Anisotropy = 16.
 inline constexpr std::uint16_t max_anisotropy = 16;

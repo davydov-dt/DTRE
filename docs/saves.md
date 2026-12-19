@@ -6,10 +6,11 @@ and starts it again from there, as RTS's save and Load did (RTS saves on F2,
 
 ## In the game
 
-- **Saving:** the openRTS panel (Esc), "Saved games": a name and "Save";
-  F2 saves at once as "быстрое сохранение" (the quick save). Not in a
-  network game yet.
-- **Loading in the game:** the same section, a save and "Load": the save
+- **Saving:** the menu (Esc), "Saves": a name and "Save"; F2 saves at
+  once as "быстрое сохранение" (the quick save). The menu's "Exit", "Save
+  and exit to the main menu", saves as "сохранение при выходе" first. The
+  openRTS panel (Shift+Esc) has the same in "Saved games".
+- **Loading in the game:** the menu's "Saves", a save's "Load": the save
   is put back over the game running, which must be the same route and,
   for a scenario's save, the same scenario.
 - **Starting from a save:** the launcher's "Saved game" (the route's

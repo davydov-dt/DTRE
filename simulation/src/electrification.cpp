@@ -359,10 +359,13 @@ LineSupply Electrification::apply(Train& train, const std::vector<std::uint8_t>&
                 const float share = power * static_cast<float>(own) / static_cast<float>(raised_total);
                 const auto* state = state_of(source.substation);
                 if (state && state->off) continue; // RTS 0x5B6030: an off substation sums nothing
-                auto& load = loads_[static_cast<std::uint64_t>(source.substation) << 32 | source.phase];
+                const auto key = static_cast<std::uint64_t>(source.substation) << 32 | source.phase;
+                auto& load = loads_[key];
                 load.substation = source.substation;
                 load.phase = source.phase;
-                load.energy += share * step;
+                auto& sum = energy_mj_[key];
+                sum += std::llround(static_cast<double>(share) * step * 1000.0);
+                load.energy = static_cast<float>(static_cast<double>(sum) / 1000.0);
             }
         }
     }
@@ -377,7 +380,16 @@ void Electrification::advance_loads(const double dt) {
         load.power = load.energy / load.window;
         load.energy = 0.0f;
         load.window = 0.0f;
+        energy_mj_[key] = 0;
     }
+}
+
+std::vector<LineBurn> Electrification::take_burns() {
+    auto out = std::exchange(burns_, {});
+    std::stable_sort(out.begin(), out.end(), [](const LineBurn& a, const LineBurn& b) {
+        return a.train != b.train ? a.train < b.train : a.car < b.car;
+    });
+    return out;
 }
 
 std::vector<SubstationLoad> Electrification::substation_loads() const {

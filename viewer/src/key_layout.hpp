@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include <openrts/simulation/body_motion.hpp>
+#include <openrts/simulation/crossings.hpp>
 #include <openrts/simulation/rail_joints.hpp>
 
 // Which keys the viewer's own engineer actions use. RTS's put the cab
@@ -156,5 +157,13 @@ void set_body_motion_model(simulation::BodyMotionModel model) noexcept;
 void set_switch_throws(float factor) noexcept;
 // The remembered value ("rts": RTS's, anything else openRTS's).
 [[nodiscard]] simulation::BodyMotionModel parse_body_motion_model(const char* text) noexcept;
+
+// The crossing logic (openrts/simulation/crossings.hpp): openRTS's approach
+// sections unless RTS's distance / speed is chosen in the panel's General
+// (remembered as level_crossings: "openrts" or "rts").
+[[nodiscard]] simulation::CrossingMode crossing_mode() noexcept;
+void set_crossing_mode(simulation::CrossingMode mode) noexcept;
+// The remembered value ("rts": RTS's, anything else openRTS's).
+[[nodiscard]] simulation::CrossingMode parse_crossing_mode(const char* text) noexcept;
 
 } // namespace openrts::viewer

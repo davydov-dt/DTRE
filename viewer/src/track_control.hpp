@@ -9,7 +9,9 @@
 #include <vector>
 
 #include <openrts/formats/route_world.hpp>
+#include <openrts/net/placement.hpp>
 #include <openrts/net/play.hpp>
+#include <openrts/net/voice.hpp>
 #include <openrts/simulation/signals.hpp>
 #include <openrts/simulation/track_network.hpp>
 #include <openrts/simulation/train_route.hpp>
@@ -30,8 +32,10 @@ public:
     TrackControl(simulation::TrackNetwork& network, formats::RoutePosition origin);
 
     void toggle() noexcept { open_ = !open_; }
-    // Signal names (route database, Ctrl+F7) by signal object.
+    // Signal names (route database, Ctrl+F7) by signal object, and by head
+    // (each name by the track of its own heads, trackmap::TrackMap).
     void set_signal_names(std::function<std::string(std::uint32_t)> names) { map_.signal_name = std::move(names); }
+    void set_signal_head_names(std::function<std::string(std::uint32_t head)> names) { map_.signal_head_name = std::move(names); }
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     // A consist is being placed (Esc drops it).
     [[nodiscard]] bool placing() const noexcept { return placement_.active; }
@@ -117,6 +121,18 @@ public:
         // head, 2 the tail). Its chocks as the train here has them.
         std::function<void(std::uint64_t train, const simulation::TrackLocation& head)> move_train;
         std::function<void(std::uint64_t train, std::uint8_t chocks)> set_chocks;
+        // Trains lifted off the track and put again later (the server's
+        // "lift", 2026-12-12): one lifted (kept with its state, its cargo,
+        // its player's); the server's list of them (asked for once); one put
+        // again with its front there.
+        std::function<void(std::uint64_t train)> lift_train;
+        std::function<const std::vector<net::PlacementTrain>&()> lifted_trains;
+        std::function<void()> ask_lifted;
+        std::function<void(std::uint32_t key, const simulation::TrackLocation& head)> put_lifted;
+        // Another owner of a train (the server's "owner", train-owners.md):
+        // the players' nicks, one added or taken off.
+        std::function<std::vector<std::string>()> player_nicks;
+        std::function<void(std::uint64_t train, const std::string& nick, bool add)> set_owner;
         // The console's Electrification panel (2026-11-29): an electrosection's
         // source (by its id: >= 0 that one, -1 as the route has it, -2 off)
         // and a substation switched, by the server for everyone; what the
@@ -128,6 +144,12 @@ public:
         // A track retarder's point set by the console (0x464B to the server,
         // which tells everyone); empty in a network game: not set here.
         std::function<void(std::uint32_t retarder, std::uint32_t point, float setting)> set_retarder;
+        // The dispatcher's radio zone (net/voice.hpp, 2026-12-12): his own
+        // (circles on this map; none: the whole route), set (to the server,
+        // kept for the route), and every dispatcher's as the server tells.
+        std::function<net::RadioZone()> radio_zone;
+        std::function<void(const net::RadioZone&)> set_radio_zone;
+        std::function<std::vector<net::DispatcherZone>()> radio_zones;
     };
     // The train picked on the map (as drawn here, 0 none).
     [[nodiscard]] std::uint64_t selected() const noexcept { return selected_; }
@@ -144,6 +166,14 @@ public:
     // set_retarder), after set_network_actions.
     void set_retarder_action(std::function<void(std::uint32_t, std::uint32_t, float)> action) {
         network_actions_.set_retarder = std::move(action);
+    }
+    // The console's radio zone (NetworkActions' radio_zone, set_radio_zone,
+    // radio_zones), after set_network_actions.
+    void set_radio_zone_actions(std::function<net::RadioZone()> own, std::function<void(const net::RadioZone&)> set,
+                                std::function<std::vector<net::DispatcherZone>()> all) {
+        network_actions_.radio_zone = std::move(own);
+        network_actions_.set_radio_zone = std::move(set);
+        network_actions_.radio_zones = std::move(all);
     }
     void open() noexcept { open_ = true; }
     // A player's map in a network game (2026-11-30): a view only — the
@@ -219,7 +249,44 @@ private:
     Pick menu_;
     std::string message_;
     char path_name_[64]{};
+    // The uncouple menu's item under the cursor (testers 2026-12-13: which
+    // end is car 1?): the map shows the cut it makes. The menu comes after
+    // the map in a frame, so it sets the next one and the map draws it a
+    // frame late; a closed menu clears it.
+    struct CutHover {
+        std::uint64_t train = 0;
+        std::size_t at = 0; // cut before this car (0-based), 0 none
+    };
+    CutHover cut_hover_{};
+    CutHover cut_hover_next_{};
     float wait_seconds_ = 60.0f;
+    float radio_radius_km_ = 5.0f; // a new radio zone circle's (the console's map menu)
+    // The dispatcher's own radio zone circle being edited on the map
+    // (2026-12-12, the menu's "Edit the circle" by a right click inside it):
+    // only that one is dragged, by a point inside (moved) or its edge (its
+    // radius); Enter, Escape or a click outside it ends the editing.
+    std::optional<std::size_t> radio_editing_;
+    // A drag of it: the zone as it is being changed, sent as the button is
+    // let go; where it was pressed, the centre against that point (map
+    // metres), whether the cursor went 3 px yet (a click changes nothing).
+    struct RadioDrag {
+        std::size_t circle{};
+        bool edge = false;
+        net::RadioZone zone;
+        ImVec2 press;
+        double offset_x{}, offset_z{};
+        bool moving = false;
+    };
+    std::optional<RadioDrag> radio_drag_;
+    // The map point the menu was opened at (map metres).
+    double menu_map_x_{}, menu_map_z_{};
+    // The circle being edited under a screen point: true at its edge, false
+    // inside; none outside it or when none is edited.
+    [[nodiscard]] std::optional<bool> radio_handle_at(ImVec2 mouse) const;
+    // The right click menu's radio zone part (draw_menu).
+    void radio_zone_menu();
+    // A route point (map metres) as a radio circle's tile and tile metres.
+    [[nodiscard]] net::RadioCircle radio_circle_at(double x, double z, float radius) const;
     char consist_filter_[64]{};
     int consist_choice_ = -1;
     bool spawn_ai_ = true;
@@ -256,6 +323,7 @@ private:
         bool fits = false;
         std::string overlaps; // a train the preview runs into
         std::uint64_t moving = 0; // a train put again (its id), 0: a consist put on the track
+        std::uint32_t lifted = 0; // a train lifted off the track put again (its key), 0: none
     };
     Placement placement_;
     // The train menu's "Move it": the preview made from the train's cars,
@@ -293,6 +361,8 @@ private:
     [[nodiscard]] std::optional<double> way_to(const simulation::TrackLocation& from, const simulation::TrackLocation& to) const;
     int net_chocks_ = 0;
     void start_placement(TrainView& trains, const std::string& consist, simulation::TrackLocation where);
+    // A train lifted off the track (the server's list) shown at `where`.
+    void start_lifted(TrainView& trains, const net::PlacementTrain& train, simulation::TrackLocation where);
     void lay_placement(TrainView& trains);
     // Moves the preview `metres` along the track (positive: the way it
     // faces); refused when the cars would leave the track.
@@ -306,6 +376,7 @@ private:
     [[nodiscard]] int placement_car_at(float mouse_x, float mouse_y) const;
     bool show_all_paths_ = false;
     bool show_electrification_ = false;
+    bool name_settings_loaded_ = false; // the signal names' size and plates read from viewer_state.ini
     // The electrification layer: each node's stretches, built when first drawn.
     std::vector<std::vector<simulation::Electrification::Stretch>> electro_stretches_;
     std::vector<bool> electro_built_;

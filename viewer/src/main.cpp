@@ -19,6 +19,7 @@
 #include "log_console.hpp"
 #include "net_join.hpp"
 #include "exit_codes.hpp"
+#include "game_menu.hpp"
 #include "frame_limiter.hpp"
 #include "ui_text.hpp"
 
@@ -34,10 +35,12 @@
 #include <openrts/net/packages.hpp>
 #include <openrts/net/play.hpp>
 #include <openrts/renderer/shader_directory.hpp>
+#include <openrts/renderer/terrain_renderer.hpp>
 #include <openrts/renderer/webgpu_context.hpp>
 #include <openrts/renderer/webgpu_texture.hpp>
+#include <openrts/simulation/pneumatic_devices.hpp>
 
-#include "crash_report.hpp"
+#include <openrts/core/crash_report.hpp>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -49,11 +52,47 @@
 #include <windows.h>
 #include <shellapi.h>
 #endif
+#include "benchmark.hpp"
 #include "debug_view.hpp"
 #include "viewer_scene.hpp"
 #include "viewer_state.hpp"
 #include "window_viewer.hpp"
 #endif
+
+namespace {
+
+// The physical air's device data files (simulation/pneumatic_devices.hpp):
+// loaded once for the process, what they changed and their mistakes told.
+void use_device_data(const openrts::core::Vfs& vfs, std::ostream& out) {
+    using openrts::simulation::DeviceDataIssue;
+    auto load = openrts::simulation::load_device_data(vfs);
+    for (const auto& issue : load.issues) {
+        const char* file = issue.file.c_str();
+        const char* detail = issue.detail.c_str();
+        switch (issue.kind) {
+        case DeviceDataIssue::Kind::syntax: out << openrts::viewer::trf("pneumatics: %s, line %d, column %d: %s", file, issue.line, issue.column, detail); break;
+        case DeviceDataIssue::Kind::unknown:
+            out << openrts::viewer::trf("pneumatics: %s, line %d, column %d: unknown parameter %s", file, issue.line, issue.column, detail);
+            break;
+        case DeviceDataIssue::Kind::not_number:
+            out << openrts::viewer::trf("pneumatics: %s, line %d, column %d: %s needs a number", file, issue.line, issue.column, detail);
+            break;
+        case DeviceDataIssue::Kind::not_object:
+            if (issue.detail.empty()) out << openrts::viewer::trf("pneumatics: %s: the file needs an object { }", file);
+            else out << openrts::viewer::trf("pneumatics: %s, line %d, column %d: %s needs its members in { }", file, issue.line, issue.column, detail);
+            break;
+        }
+        out << '\n';
+    }
+    if (!load.files.empty()) {
+        std::string files;
+        for (const auto& f : load.files) files += (files.empty() ? "" : ", ") + f;
+        out << openrts::viewer::trf("pneumatics: device data from %s: %zu values differ from the built-in ones", files.c_str(), load.changed.size()) << '\n';
+    }
+    openrts::simulation::set_device_data(std::move(load.set));
+}
+
+} // namespace
 
 namespace {
 
@@ -140,7 +179,8 @@ struct ContentTarget {
 // extra mod-layer source), `--no-hot-reload`, `--consist <name>` and `--path <name>` (a train to drive, on a
 // route path start, or by Track control), `--track-control` (open the
 // Track control window at start), (
-// the route start), `--experimental`, `--backend auto|vulkan|dx12|opengl`, `--reshade-depth on|off`, `--situation <name|file>`, `--spawn cab|car|above`, `--realistic-air` (every train on the openRTS realistic air), `--no-vsync`, `--no-batching`, `--msaa 1|2|4|8` (default 4; 2 and 8 where the video card takes them, else 4), `--no-sound`, `--no-discord` (nothing in the Discord profile), `--sound-offline`, `--volume <0..1>` (default 0.5),
+// the route start), `--experimental`, `--backend auto|vulkan|dx12|opengl`, `--reshade-depth on|off`, `--situation <name|file>`, `--spawn cab|car|above`, `--realistic-air` (every train on the openRTS realistic air), `--physical-air` (the same with the pneumatics of parts, docs/pneumatics.md), `--no-vsync`, `--no-batching`, `--msaa 1|2|4|8` (default 4; 2 and 8 where the video card takes them, else 4), `--no-sound`, `--no-discord` (nothing in the Discord profile), `--sound-offline`, `--volume <0..1>` (default 0.5),
+// `--benchmark <scene> <file>` (with `--view`: the frames measured after the loading, the result written, the game closed; docs/benchmark.md),
 // `--time HH:MM[:SS]`, `--speed <multiplier>`, `--paused` (start paused),
 // `--window-mode windowed|borderless|fullscreen`, `--shader-dir <folder>`
 // (the renderer's WGSL read from there, docs/shaders.md),
@@ -208,6 +248,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     std::filesystem::path situation; // --situation
     int start_view = 0;              // --spawn
     bool realistic_air = false;      // --realistic-air
+    bool physical_air = false;       // --physical-air
     std::string save_situation;      // --save-situation
     std::filesystem::path mp_snapshot; // --mp-snapshot
     std::string mp_connect;          // --mp-connect host:port
@@ -222,6 +263,58 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     std::filesystem::path load_game; // --load: a saved game to start from (docs/saves.md)
     for (std::size_t i = 0; i < flags.size(); ++i) {
         const bool has_value = i + 1 < flags.size();
+        // Apart from the chain below (MSVC's limit of nested blocks).
+        if (flags[i] == "--capture-game-menu" && has_value) {
+            // The menu on Esc open at a page: main, saves, graphics, screen,
+            // sound, game, brakes, controls, exit.
+            openrts::viewer::capture_game_menu() = openrts::viewer::parse_game_menu_page(flags[++i]);
+            options.capture_ui = true;
+            continue;
+        }
+        if (flags[i] == "--experimental-later" && has_value) {
+            options.experimental_later = std::atof(std::string(flags[++i]).c_str());
+            continue;
+        }
+        if (flags[i] == "--benchmark" && i + 2 < flags.size()) {
+            // The launcher's Benchmark tab (docs/benchmark.md): the scene's
+            // view comes with --view, its flight and seconds from here; the
+            // frames not held to 30 behind another window (the time there
+            // is said in the result).
+            const auto key = std::string(flags[++i]);
+            const auto* scene = openrts::viewer::benchmark_scene(key);
+            if (!scene) {
+                std::cerr << trf("unknown benchmark scene: %s", key.c_str()) << '\n';
+                return exit_code::content_failed;
+            }
+            options.benchmark_scene = key;
+            options.benchmark_file = std::string(flags[++i]);
+            if (options.fly_speed <= 0.0f) options.fly_speed = scene->speed;
+            options.fps_background = true;
+            continue;
+        }
+        if (flags[i] == "--capture-air-inspector" && has_value) {
+            const int car = std::atoi(std::string(flags[++i]).c_str());
+            if (car >= 1) options.capture_air_inspector = static_cast<std::size_t>(car - 1);
+            continue;
+        }
+        // The trains' displays (docs/train-displays.md); apart from the
+        // chain below, which is as long as the compiler takes.
+        if (flags[i] == "--capture-display-click" && has_value) {
+            // <display>:<x>:<y>, the display's name may hold no ':'.
+            const std::string value(flags[++i]);
+            const auto second = value.rfind(':');
+            const auto first = second == std::string::npos || second == 0 ? std::string::npos : value.rfind(':', second - 1);
+            if (first != std::string::npos)
+                options.capture_display_click = openrts::viewer::WindowOptions::DisplayClick{
+                    .display = value.substr(0, first),
+                    .x = static_cast<float>(std::atof(value.substr(first + 1, second - first - 1).c_str())),
+                    .y = static_cast<float>(std::atof(value.substr(second + 1).c_str()))};
+            continue;
+        }
+        if (flags[i] == "--watch-displays") {
+            options.watch_displays = true;
+            continue;
+        }
         if (flags[i] == "--view" && has_value) {
             ++i;
         } else if (flags[i] == "--root" && has_value) {
@@ -264,8 +357,10 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             mp_snapshot = std::filesystem::path(std::u8string(value.begin(), value.end()));
         } else if (flags[i] == "--save-situation" && has_value) {
             save_situation = std::string(flags[++i]);
-        } else if (flags[i] == "--realistic-air") {
+        } else if (flags[i] == "--realistic-air" || flags[i] == "--physical-air") {
+            // One branch: the chain is at the compiler's nesting limit.
             realistic_air = true;
+            if (flags[i] == "--physical-air") physical_air = true;
         } else if (flags[i] == "--spawn" && has_value) {
             const auto value = std::string(flags[++i]);
             start_view = value == "cab" ? 1 : value == "car" ? 2 : value == "above" ? 3 : 0;
@@ -333,6 +428,10 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             options.capture_boarding = true;
         } else if (flags[i] == "--capture-minimise") {
             options.capture_minimise = true;
+        } else if (flags[i] == "--capture-size" && has_value) {
+            int width = 0, height = 0;
+            if (std::sscanf(std::string(flags[++i]).c_str(), "%dx%d", &width, &height) == 2 && width >= 320 && height >= 200)
+                options.capture_size = std::pair{width, height};
         } else if (flags[i] == "--capture-uncouple" && has_value) {
             options.capture_uncouple = static_cast<std::size_t>(std::atoi(std::string(flags[++i]).c_str()));
         } else if (flags[i] == "--capture-couple" && has_value) {
@@ -384,6 +483,10 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             const char* tabs[] = {"general", "graphics", "train", "world", "performance", "controls"};
             for (int k = 0; k < 6; ++k)
                 if (tab == tabs[k]) openrts::viewer::set_capture_panel(k);
+            options.capture_ui = true;
+        } else if (flags[i] == "--capture-car-info") {
+            // F5's car table shown from the start (its first page).
+            openrts::viewer::set_capture_car_info(true);
             options.capture_ui = true;
         } else if (flags[i] == "--capture-cab") {
             options.capture_cab = true;
@@ -491,6 +594,9 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             options.lamp_shadows = std::atoi(std::string(flags[++i]).c_str());
         } else if (flags[i] == "--ground-bounce" && has_value) {
             options.ground_bounce = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
+        } else if (flags[i] == "--terrain-lod") {
+            // openRTS's own tiles by their CDLOD levels (docs/editor.md 3.2).
+            openrts::renderer::terrain_lod_view() = true;
         } else if (flags[i] == "--material-view" && has_value) {
             const std::string view(flags[++i]);
             const char* names[] = {"none",     "base",       "roughness",  "metallic",     "normal",      "ao",        "emissive",
@@ -517,6 +623,9 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             options.light_range = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
         } else if (flags[i] == "--effects" && has_value) {
             options.effects = std::string(flags[++i]);
+        } else if (flags[i] == "--effects-later" && i + 2 < flags.size()) {
+            const double seconds = std::atof(std::string(flags[++i]).c_str());
+            options.effects_later = std::pair{seconds, std::string(flags[++i])};
         } else if (flags[i] == "--experimental") {
             options.shading = openrts::renderer::ShadingPath::experimental;
         } else if (flags[i] == "--time" && has_value) {
@@ -658,31 +767,53 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
         }
     }
     vfs->build_index();
+    use_device_data(*vfs, std::cout);
     // A server names its route as rts_server.exe does: the .trk's RouteID in
-    // lower case. The folder of that name in its own spelling; else the
-    // folder whose RouteID it is (Suojarvi V2's is suojarvi).
+    // lower case. A route a mod gives (its .trk from MODS_OPENRTS, docs/vfs.md
+    // "A route as a mod") of that name or RouteID first (since 2026-12-11: a
+    // new version of a map with the old one's RouteID in another folder lost
+    // to the old one's folder of that name); else the folder of that name in
+    // its own spelling; else the folder whose RouteID it is (Suojarvi V2's
+    // is suojarvi).
     if (connection) {
         if (const auto folder = openrts::core::VirtualPath::parse("ROUTES")) {
+            const auto is_server_route = [&](const openrts::core::VirtualPath& route) {
+                try {
+                    const auto definition = openrts::formats::load_route_definition(*vfs, route);
+                    return !definition.route_id.empty() && openrts::core::fold_case(definition.route_id) == openrts::core::fold_case(server_route);
+                } catch (const std::exception&) {
+                    return false; // not a route (no .trk, or one that does not read)
+                }
+            };
+            const auto from_mod = [&](const openrts::core::VirtualPath& route) {
+                for (const auto& file : vfs->list(route)) {
+                    if (file.directory || openrts::core::fold_case(file.path.extension()) != ".trk") continue;
+                    if (const auto origin = vfs->origin(file.path); origin && origin->layer == openrts::core::VfsLayer::mod) return true;
+                }
+                return false;
+            };
             bool found = false;
             for (const auto& entry : vfs->list(*folder)) {
-                if (entry.directory && entry.path.key() == target->path.key()) {
+                if (!entry.directory || !from_mod(entry.path)) continue;
+                if (entry.path.key() == target->path.key() || is_server_route(entry.path)) {
+                    std::cout << trf("net: route %s from a mod: %s", server_route.c_str(), entry.path.str().c_str()) << std::endl;
+                    target->path = entry.path;
+                    found = true;
+                    break;
+                }
+            }
+            for (const auto& entry : vfs->list(*folder)) {
+                if (!found && entry.directory && entry.path.key() == target->path.key()) {
                     target->path = entry.path;
                     found = true;
                 }
             }
             for (const auto& entry : vfs->list(*folder)) {
                 if (found) break;
-                if (!entry.directory) continue;
-                try {
-                    const auto definition = openrts::formats::load_route_definition(*vfs, entry.path);
-                    if (!definition.route_id.empty() && openrts::core::fold_case(definition.route_id) == openrts::core::fold_case(server_route)) {
-                        std::cout << trf("net: route %s is the RouteID of %s", server_route.c_str(), entry.path.str().c_str()) << std::endl;
-                        target->path = entry.path;
-                        found = true;
-                    }
-                } catch (const std::exception&) {
-                    // Not a route (no .trk, or one that does not read): not this one.
-                }
+                if (!entry.directory || !is_server_route(entry.path)) continue;
+                std::cout << trf("net: route %s is the RouteID of %s", server_route.c_str(), entry.path.str().c_str()) << std::endl;
+                target->path = entry.path;
+                found = true;
             }
         }
     }
@@ -812,6 +943,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     const openrts::viewer::SceneContent content{
         .vfs = vfs, .watching = watching, .consist = consist, .path = train_path, .track_control = track_control,
         .start_state = start_state, .start_chocks = start_chocks, .situation = situation, .start_view = start_view, .realistic_air = realistic_air,
+        .physical_air = physical_air,
         .save_situation = save_situation, .root = target->root, .snapshot = snapshot, .connection = connection,
         .early = std::move(early), .console = mp_console, .activity = activity, .activity_folder = activity_folder,
         .load_game = load_game, .activity_name = activity_name};
@@ -922,7 +1054,7 @@ int main(const int argc, char* argv[]) {
 #endif
     // The console's lines (F2) from the first one on.
     openrts::viewer::start_log_capture();
-    openrts::viewer::install_crash_report();
+    openrts::core::install_crash_report({.program = "openRTS"});
     print_banner();
     // Imported models are kept between runs (assets/model_loader.hpp); the
     // key holds the file's size and time and the importer's version.

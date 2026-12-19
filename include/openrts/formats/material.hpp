@@ -170,6 +170,12 @@ struct ShadowCaster {
 // of 4 bytes. 1 without a triangle or a texture.
 [[nodiscard]] float kept_inside(std::span<const float> uvs, std::uint32_t width, std::uint32_t height,
                                 std::span<const std::uint8_t> rgba, std::uint8_t cutoff);
+// Whether a triangle's texture lets the view through anywhere on it: a
+// texel not over `cutoff` (alpha_passes) at one of kept_inside's points.
+// `uv`: its corners' u, v (6). true without a texture or a triangle
+// (nothing known).
+[[nodiscard]] bool shows_through(std::span<const float> uv, std::uint32_t width, std::uint32_t height,
+                                 std::span<const std::uint8_t> rgba, std::uint8_t cutoff);
 // A cut-out's alpha lowered in its far mipmap levels (1 to 8) so that as
 // much of its own surface stays cut away as at the full size: thin cuts in
 // an opaque texture (the symbols and frames cut out of a cab's key caps over

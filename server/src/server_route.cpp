@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <set>
 
@@ -18,6 +19,7 @@
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/formats/signal_script.hpp>
 #include <openrts/net/wire.hpp>
+#include <openrts/simulation/pneumatic_devices.hpp>
 #include <openrts/ui/text.hpp>
 
 namespace openrts::server {
@@ -105,6 +107,41 @@ const std::vector<ServerRoute::ConsistSummary>* ServerRoute::consist_summaries()
     return summaries_ready_ ? &summaries_ : nullptr;
 }
 
+namespace {
+
+// The physical air's device data files (simulation/pneumatic_devices.hpp):
+// loaded once for the process, what they changed and their mistakes told.
+void use_device_data(const openrts::core::Vfs& vfs, std::ostream& out) {
+    using openrts::simulation::DeviceDataIssue;
+    auto load = openrts::simulation::load_device_data(vfs);
+    for (const auto& issue : load.issues) {
+        const char* file = issue.file.c_str();
+        const char* detail = issue.detail.c_str();
+        switch (issue.kind) {
+        case DeviceDataIssue::Kind::syntax: out << trf("pneumatics: %s, line %d, column %d: %s", file, issue.line, issue.column, detail); break;
+        case DeviceDataIssue::Kind::unknown:
+            out << trf("pneumatics: %s, line %d, column %d: unknown parameter %s", file, issue.line, issue.column, detail);
+            break;
+        case DeviceDataIssue::Kind::not_number:
+            out << trf("pneumatics: %s, line %d, column %d: %s needs a number", file, issue.line, issue.column, detail);
+            break;
+        case DeviceDataIssue::Kind::not_object:
+            if (issue.detail.empty()) out << trf("pneumatics: %s: the file needs an object { }", file);
+            else out << trf("pneumatics: %s, line %d, column %d: %s needs its members in { }", file, issue.line, issue.column, detail);
+            break;
+        }
+        out << '\n';
+    }
+    if (!load.files.empty()) {
+        std::string files;
+        for (const auto& f : load.files) files += (files.empty() ? "" : ", ") + f;
+        out << trf("pneumatics: device data from %s: %zu values differ from the built-in ones", files.c_str(), load.changed.size()) << '\n';
+    }
+    openrts::simulation::set_device_data(std::move(load.set));
+}
+
+} // namespace
+
 std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root, const std::string& route, std::string& error,
                                                const std::filesystem::path& data) {
     std::unique_ptr<ServerRoute> result(new ServerRoute());
@@ -112,6 +149,7 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
     r.data_ = data;
     core::mount_installation(r.vfs_, root, core::load_installation_config(root));
     r.vfs_.build_index();
+    use_device_data(r.vfs_, std::cerr);
     // The route folder as written, found case-blind.
     std::string folder = route;
     if (const auto routes = core::VirtualPath::parse("ROUTES")) {
@@ -196,11 +234,18 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
         r.notes_.push_back(trf("station routes: %s", trf("%zu route points (%zu on the track), %zu station routes, %zu paths (%zu laid)", c.points,
                                                          c.placed, c.routes, c.paths, c.laid).c_str()));
     }
-    // The signals' names from the route database, on their TDB items as
-    // the game shows them (Ctrl+F7: RTS's match, else the nearest item).
-    for (const auto& [item, unit] : formats::match_signal_units(database_of(*r.network_), route_database)) {
-        const auto& name = route_database.signal_units[unit].name;
-        if (!name.empty()) r.signal_names_.emplace_back(name, item);
+    // The signals' names from the route database as rts_server.exe's console
+    // has them: each SignalUnit on its signal object (0x449C68, the moved
+    // objects at their place 20 m off), the name on every item of it; one
+    // entry per named object (its first item) for the lists and commands.
+    {
+        const auto named = simulation::rts_signal_name_items(*r.network_, route_database, r.network_.get());
+        for (std::size_t u = 0; u < named.size(); ++u) {
+            if (named[u].empty()) continue;
+            const auto& name = route_database.signal_units[u].name;
+            r.signal_names_.emplace_back(name, named[u].front());
+            for (const auto item : named[u]) r.signal_item_names_[item] = name;
+        }
     }
     std::sort(r.signal_names_.begin(), r.signal_names_.end(), [](const auto& a, const auto& b) {
         const auto la = lower(a.first), lb = lower(b.first);
@@ -223,29 +268,13 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
         // Position (0x41F418: the first head's tile, x, y, z within 0.2),
         // else to the first unit standing there; a later one taking a unit
         // replaces the earlier.
-        r.unit_records_.assign(signals.unit_count(), -1);
+        // The units are rts_signal_objects' (build_units makes them so).
         {
-            std::vector<std::vector<simulation::TrackPoint>> places(signals.unit_count());
-            for (std::uint32_t u = 0; u < signals.unit_count(); ++u) places[u] = signals.unit_places(u);
-            const auto at = [&](const std::uint32_t u, const formats::RouteSignalUnit& record) {
-                for (const auto& p : places[u]) {
-                    if (p.tile_x == record.position.tile_x && p.tile_z == record.position.tile_z && std::abs(p.x - record.position.x) <= 0.2 &&
-                        std::abs(p.y - record.position.y) <= 0.2 && std::abs(p.z - record.position.z) <= 0.2)
-                        return true;
-                }
-                return false;
-            };
-            const auto count = (std::min)(route_database.signal_units.size(), static_cast<std::size_t>(signals.unit_count()));
-            for (std::size_t i = 0; i < count; ++i) {
-                const auto& record = route_database.signal_units[i];
-                std::optional<std::uint32_t> unit;
-                const auto own = static_cast<std::uint32_t>(i);
-                if (signals.unit_items(own).size() == record.items && at(own, record)) unit = own;
-                for (std::uint32_t u = 0; !unit && u < signals.unit_count(); ++u) {
-                    if (u != own && at(u, record)) unit = u;
-                }
-                if (unit) r.unit_records_[*unit] = static_cast<std::int32_t>(i);
-            }
+            const auto objects = simulation::rts_signal_objects(database_of(*r.network_));
+            std::vector<std::optional<simulation::TrackPoint>> places(objects.size());
+            for (std::size_t o = 0; o < objects.size(); ++o) places[o] = simulation::rts_object_place(*r.network_, objects[o], r.network_.get());
+            r.unit_records_ = simulation::rts_signal_records(objects, places, route_database);
+            r.unit_records_.resize(signals.unit_count(), -1);
         }
         std::size_t by_mode[3]{};
         std::size_t without = 0;
@@ -293,9 +322,8 @@ bool ServerRoute::save_signal_defaults(std::string& result) {
         return false;
     }
     const auto& signals = *signals_;
-    // The names as the server shows them (signal_names_), by item.
-    std::map<std::uint32_t, std::string> name_of;
-    for (const auto& [name, item] : signal_names_) name_of.emplace(item, name);
+    // The names as the server shows them, by item (every item of a named object).
+    const auto& name_of = signal_item_names_;
     formats::RouteDatabase out;
     out.shown_as_normal = signals.shown_as_normal_types();
     for (std::uint32_t u = 0; u < signals.unit_count(); ++u) {

@@ -3,9 +3,11 @@
 // Road traffic (world CarSpawner objects with the route's carspawn.dat): cars
 // sent along the road database between two road items, as rts1.exe runs them
 // (0x493FB8 each frame, 0x494B28 sends one, 0x49396C its speed): they keep
-// their distance, slow in curves and stop before a closed level crossing
-// (CrossingView). See docs/world-objects.md.
+// their distance, slow in curves and stop at a level crossing by the selected
+// mode (CrossingView). See docs/world-objects.md.
 
+#include "scene_lists.hpp"
+#include <span>
 #include <cstdint>
 #include <future>
 #include <map>
@@ -35,6 +37,8 @@ class ForestClearance;
 #include <openrts/simulation/track_geometry.hpp>
 #include <openrts/simulation/track_traveller.hpp>
 
+#include "road_crossing.hpp"
+
 namespace openrts::viewer {
 
 // The route's road database, <route>.rdb (else the only .rdb in the route
@@ -59,8 +63,9 @@ public:
     [[nodiscard]] bool ready() const noexcept { return network_ != nullptr && !types_.types.empty(); }
     void set_origin(const formats::RoutePosition& origin) { origin_ = origin; }
     // Each frame: the spawners among the streamed objects send cars and move them.
-    void update(float elapsed, const std::vector<renderer::StreamedInstance>& visible, const CrossingView* crossings,
-                renderer::ModelLibrary& library);
+    // `entries`: the visible spawners (SceneLists).
+    void update(float elapsed, const std::vector<renderer::StreamedInstance>& visible, std::span<const SceneLists::Entry> entries,
+                const CrossingView* crossings, renderer::ModelLibrary& library);
     void submit(renderer::ModelRenderer& renderer, renderer::ModelLibrary& library, const renderer::Frustum* frustum,
                 const glm::vec3& eye, float draw_distance);
     [[nodiscard]] std::size_t cars() const noexcept;
@@ -82,6 +87,8 @@ private:
         float target{};     // CarAvSpeed, at most the type's CarMaxVelocity
         float length{};     // m (the model's length once loaded)
         float wheels{};     // wheel frame, 0..20
+        // What it decided at a lit crossing: pass or stop (road_crossing.hpp).
+        RoadCrossingChoice crossing;
     };
     struct Curve {
         double start{}, end{};

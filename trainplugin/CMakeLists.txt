@@ -12,3 +12,7 @@ add_library(openrts_trainplugin STATIC
 openrts_configure_target(openrts_trainplugin)
 target_link_libraries(openrts_trainplugin PUBLIC openrts_simulation openrts_formats openrts_core)
 target_link_libraries(openrts_trainplugin PRIVATE ${CMAKE_DL_LIBS} openrts_text)
+# MiniDumpWriteDump: a hung DLL host's dump (LegacyHost::describe_hang).
+if(WIN32)
+    target_link_libraries(openrts_trainplugin PRIVATE dbghelp)
+endif()

@@ -91,4 +91,13 @@ struct KlubScreen {
 // This step's drawing, after step_klub of the same step.
 void draw_klub(const KlubState& state, const KlubSettings& settings, const KlubScreenInputs& inputs, KlubScreen& screen);
 
+// A name's Roman numerals in Arabic digits, as the screen shows them
+// (openRTS; testers 2026-12-11: the КЛУБ's fonts have none, the real one
+// shows 2-II as 2-2): a run of Latin I, V, X or the Ukrainian І reading as
+// a number 1 .. 39, a hyphen put between it and a digit beside it (1II:
+// 1-2). `apart_only` (a station's name): only a run between non-letters
+// (ПАВЛОВСК-I, not IЛОВАЙСЬК, a Ukrainian І written as I); else every run
+// (a signal's: ЧII, НМIIIВ, IIIЧ).
+[[nodiscard]] std::u16string klub_arabic_numerals(const std::u16string& name, bool apart_only);
+
 } // namespace openrts::simulation

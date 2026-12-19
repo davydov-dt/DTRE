@@ -1,0 +1,153 @@
+// Sheet 01 of the plan (docs/images/signalling/01-dsp-main.png) as a scene
+// of openrts-arm --demo 01: Берёзово in ordinary work. Н → 3П and Н5 → 7П
+// set, 2403 on the approach to Н, switch 6 being thrown for Ч → 4П from the
+// queue, 6812 on IIП waiting for the stretch to Сосновка.
+//
+// Everything a dispatcher reads is here in Russian: in the game these come
+// from the server (its words, its journal), not from the program's texts.
+{
+  sheet: "01",
+  title: "АРМ ДСП: главный экран",
+  caption: "Берёзово в обычной работе: заданы Н → 3П и Н5 → 7П, 2403 на приближении, стрелка 6 переводится для Ч → 4П из очереди, 6812 ждёт перегон",
+  layout: "dsp",
+  station: "berezovo.layout.json5",
+  window_title: "openRTS · АРМ ДСП — Берёзово",
+  area: "участок Сосновка — Кедровая",
+
+  commands: [
+    { label: "Поездной маршрут", sub: "F1 · выбран", chosen: true },
+    { label: "Маневровый", sub: "F2" },
+    { label: "Отмена маршрута", sub: "F3" },
+    { label: "Пригласительный", sub: "ПС · ответственная", responsible: true },
+    { label: "Стрелки", sub: "F5" },
+    { label: "Искусственное размыкание", sub: "ответственная", responsible: true },
+    { label: "Закрыть путь", sub: "F7" },
+    { label: "Смена направления", sub: "F8" },
+    { label: "Автодействие", sub: "выкл · F9" },
+  ],
+  mode: "Режим: поездной маршрут",
+  mode_hint: "ЛКМ — светофор начала, затем конец; Esc — отмена",
+
+  tabs: [
+    { title: "Станция Берёзово", id: "station" },
+    { title: "Парк Б (пути 3, 5, 7)", id: "park", picture: "10-dsp-park-view.png" },
+    { title: "Перегон Сосновка — Берёзово", id: "stretch_left", picture: "45-topo-stretch.png" },
+    { title: "Перегон Берёзово — Липовая", id: "stretch_right", picture: "45-topo-stretch.png" },
+  ],
+  control: { text: "Управление: ДСП (вы)", tone: "info" },
+  bell: { text: "Звонок: к Н — поезд 2403", tone: "warn", icon: "bell" },
+
+  yscale: 1.22,
+  state: {
+    routes: ["Н-3П", "Н5-7П"],
+    queued: ["Ч-4П"],
+    trains: [
+      { number: "2403", section: "Л-I-1", dir: 1, kind: "pass", side: "above", x: 1.25 },
+      { number: "6812", section: "IIП", dir: -1, kind: "freight", x: 30 },
+      { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 34 },
+    ],
+    switches: { "6": "moving" },
+    signals: { "Н": "YY", "Н5": "W", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+    // 6814 on the stretch to Сосновка, 2-й путь (its cell below: red).
+    occupied: ["Л-II-2"],
+    selected: [["signal", "Н"]],
+  },
+
+  // Each track of each stretch: two-way automatic block on every track.
+  cells: [
+    {
+      title: "Перегон Сосновка — Берёзово (АБ на каждом пути)",
+      tracks: [
+        { track: "2-й путь", busy: true, dir: -1, role: "send" },
+        { track: "1-й путь", busy: true, dir: 1, role: "recv" },
+      ],
+    },
+    {
+      title: "Перегон Берёзово — Липовая (АБ на каждом пути)",
+      right: true,
+      tracks: [
+        { track: "2-й путь", busy: false, dir: -1, role: "recv" },
+        { track: "1-й путь", busy: false, dir: 1, role: "send" },
+      ],
+    },
+  ],
+
+  object: {
+    object: ["signal", "Н"],
+    title: "Светофор Н",
+    chip: { text: "открыт: два жёлтых", tone: "warn" },
+    properties: [
+      { label: "Тип", value: "входной, нечётный (с перегона Сосновка — Берёзово)" },
+      { label: "Показание", value: "два жёлтых: приём на боковой путь, выходной Н3 закрыт", tone: "warn" },
+      { label: "Маршрут", value: "Н → 3П, поездной; задан в 12:41:05 (ДСП)" },
+      { label: "Стрелки", value: "1 «+», 9 «−», 11 «−» — замкнуты маршрутом" },
+      { label: "Скорость", value: "40 км/ч по стрелке 9 (марка 1/11)" },
+      { label: "Приближение", value: "занято: поезд 2403 (пасс.), звонок включён" },
+    ],
+    lenses: "ЖЗКЖБ",
+    lit: [0, 3],
+    lens_texts: ["Ж — горит", "З", "К", "Ж — горит", "Б — пригласительный"],
+    buttons: [
+      { label: "Отменить маршрут" },
+      { label: "Повторное открытие", disabled: true },
+      { label: "Пригласительный…", responsible: true },
+      { label: "Блокировать светофор" },
+      { label: "Почему такой огонь?" },
+      { label: "Показать в 3D" },
+    ],
+    note: "«Повторное открытие» недоступно: светофор открыт. «Пригласительный» — ответственная команда: ПС, светофор начала, светофор конца, ПКМ, окно с причиной и «Подтвердить».",
+    history: [
+      { time: "12:41:06", text: "открыт: два жёлтых (маршрут Н → 3П)" },
+      { time: "12:41:05", text: "команда ДСП: маршрут Н → 3П" },
+      { time: "12:36:40", text: "закрыт после прохода 6814" },
+      { time: "12:31:12", text: "открыт: жёлтый мигающий и жёлтый (на 4П)" },
+    ],
+  },
+
+  queue: [
+    {
+      route: "Ч → 4П",
+      train: { number: "2406", kind: "freight", dir: -1 },
+      state: { text: "устанавливается", tone: "warn" },
+      why: "стрелка 6 переводится в «−»: 0,6 с из 1,0 с",
+      by: "ДСП",
+    },
+    {
+      route: "ЧII → Сосновка",
+      train: { number: "6812", kind: "freight", dir: -1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "занят перегон Берёзово — Сосновка: поезд 6814 на 2-м блок-участке",
+      by: "ДСП",
+    },
+    {
+      route: "Н3 → Липовая",
+      train: { number: "2403", kind: "pass", dir: 1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "поезд 2403 ещё не прибыл на 3П (он на приближении к Н)",
+      by: "ДСП",
+    },
+  ],
+  queue_selected: 0,
+
+  date: "14.12.2026",
+  journal: [
+    { time: "12:39:47", who: "Сервер", text: "Искусственное размыкание 2СП выполнено (3 мин)", tone: "disabled" },
+    { time: "12:40:58", who: "Сервер", text: "Поезд 2403 вступил на приближение к Н — звонок", tone: "warn" },
+    { time: "12:41:05", who: "ДСП", text: "Маршрут Н → 3П: команда принята" },
+    { time: "12:41:06", who: "Сервер", text: "Стрелки 9, 11 в «−» за 0,9 с; маршрут Н → 3П замкнут, Н: два жёлтых" },
+    { time: "12:41:30", who: "ДСП", text: "Маневровый Н5 → 7П задан; Н5: лунно-белый" },
+    { time: "12:41:58", who: "ДНЦ", text: "Указание: поезд 2406 принять на 4-й путь", tone: "info" },
+    { time: "12:42:05", who: "ДСП", text: "Маршрут Ч → 4П принят: устанавливается" },
+    { time: "12:42:06", who: "Сервер", text: "Стрелка 6: перевод в «−» начат, контроль снят", tone: "moving" },
+    { time: "12:42:06", who: "Сервер", text: "ЧII → Сосновка ждёт: занят перегон (6814)" },
+  ],
+  responsible: 3,
+
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Звонок приближения: к Н, поезд 2403", tone: "warn", right: true },
+    { text: "Время игры 12:42:07 · ×1", right: true },
+  ],
+}

@@ -100,8 +100,10 @@ struct TrackDatabase;
 // The TDB signal item each named signal unit belongs to: first as RTS
 // matches (0x4903DC: same tile, x/y/z within 0.2 m), then each unit still
 // without one takes the nearest signal item no other unit has, within
-// `reach` metres (signals moved after the database was written; the RTS
-// server reports such "Signal ID changes (shifts) in tdb"). Item -> unit.
+// `reach` metres. Item -> unit. Only path-check's statistics use it since
+// 2026-12-13: the units 20 m off their signal are rts_server.exe's moved
+// objects, and their names go by simulation::rts_signal_name_items (this
+// gave them the nearer neighbour's signal).
 [[nodiscard]] std::map<std::uint32_t, std::size_t> match_signal_units(const TrackDatabase& tdb, const RouteDatabase& database,
                                                                       double reach = 30.0);
 // The unit RTS hangs on each TDB signal item (its RTSSignalData, 0x4903DC):

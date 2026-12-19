@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <openrts/server/game_server.hpp>
+#include <openrts/server/packet_dump.hpp>
 #include <openrts/server/server_route.hpp>
 #include <openrts/server/transport.hpp>
 
@@ -37,6 +38,7 @@ struct SessionSettings {
     bool fast_positions = true;    // ServerOptions::fast_positions
     bool udp_positions = false;    // ServerOptions::udp_positions (experimental)
     bool server_runs_trains = false; // ServerOptions::server_runs_trains (experimental)
+    bool physical_air = false;     // ServerOptions::physical_air (experimental)
     bool voice = true;             // ServerOptions::voice
     // Each talk kept (VoiceRecorder) in <data>/voice_records/<the start's
     // date and time> (ServerOptions::voice_records).
@@ -45,6 +47,13 @@ struct SessionSettings {
     // and when the server stops (0: never); at the start the last run's is
     // kept as "autosave-previous" (docs/server.md, "Placements").
     double autosave_minutes = 2.0;
+    // The packet dump (packet_dump.hpp) written from the start: into
+    // packet_dump_file, or <data>/packet_dumps/<the start>.mpdump.
+    bool packet_dump = false;
+    std::filesystem::path packet_dump_file;
+    // The network protocol (ServerOptions::protocol): 2, openRTS's protocol
+    // v2 (openRTS v0.72.0 and newer); 1, RTS's (older openRTS, RTS's programs).
+    int protocol = 2;
 };
 
 class ServerSession {
@@ -71,8 +80,20 @@ private:
     SessionSettings settings_;
     std::unique_ptr<ServerRoute> route_;
     std::unique_ptr<TcpServer> tcp_;
+    // Before game_: the game sends through dumping_ (packet_dump.hpp).
+    std::unique_ptr<PacketDump> dump_;
+    std::unique_ptr<DumpingTransport> dumping_;
     std::unique_ptr<GameServer> game_;
     double autosaved_at_ = 0.0; // `now` of the last autosave
+    // The journal's status line a minute (server_log.hpp): its last `now`,
+    // the network's counters then, the steps since.
+    double status_at_ = 0.0;
+    TcpStats status_net_{};
+    double status_steps_ms_ = 0.0;
+    double status_longest_ms_ = 0.0;
+    std::size_t status_steps_ = 0;
+    // The journal's status line (players, steps, traffic, memory).
+    void log_status(double now);
     // The industry's statistics: their changes when last written, and when.
     std::uint64_t industry_saved_ = 0;
     double industry_saved_at_ = 0.0;

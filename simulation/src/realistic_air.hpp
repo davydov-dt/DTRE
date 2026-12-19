@@ -19,6 +19,44 @@
 
 namespace openrts::simulation::detail {
 
+// Shared with the physical air (physical_air.hpp), whose cars that keep
+// these distributors open their accelerators and the ЭПК the same way.
+// A 292's emergency accelerator: it vents its car's pipe through an orifice
+// of this bore, mm (95 mm²), while it is open (accelerator_time). Until
+// 2026-12-09 60 1/s × the pipe's volume × its pressure, scores of times as
+// much: an ЭД4М's pipe fell from 4.6 to 0.15 in a second in VI (testers:
+// 5 to 1 in at most 3 s, the 395's check, and they saw it all go in one).
+// The front still goes on at the wave speed (emergency_wave_speed), not by
+// the venting; the check from the tail (an open end cock) goes on from
+// accelerator to accelerator by the fall at each, so a narrower bore stops
+// it short of the head (8 mm: none of the first four of 17 cars fired,
+// tests/train_test.cpp). With emergency_bore 12, 5 to 1 at the head in VI:
+// 1.6 s on an 8-car ЭД4М, 1.8 s with a ЧС7 and 12 coaches.
+inline constexpr float accelerator_bore = 11.0f;   // mm
+inline constexpr float accelerator_time = 3.0f;    // s an emergency accelerator vents the pipe
+// The accelerator chamber (testers' note 2026-12-06 on the 242, Мартынов):
+// fed from the pipe through a 0.4 mm hole, it lags a falling pipe by the
+// fall's rate times accelerator_chamber_time; 0.5 atm of lag opens the
+// accelerator (a steady fall of more than about 0.8 atm/s, the book's), it
+// closes once the lag is under 0.1 (at most accelerator_most_time open).
+// A service application's 0.1 .. 0.3 atm/s lags 0.06 .. 0.2.
+inline constexpr float accelerator_chamber_time = 0.6f; // s
+inline constexpr float accelerator_open_gap = 0.5f;     // atm
+inline constexpr float accelerator_close_gap = 0.1f;    // atm
+inline constexpr float accelerator_least_time = 0.5f;   // s open at least
+// It fires only with the pipe under this, atm: an overcharge let out after
+// I falls fast to the charge and no lower (a ВЛ10's sections, 8.7 to 5.1 in
+// a second, went into emergency); an emergency's fall always passes it.
+inline constexpr float accelerator_below = 4.5f;
+inline constexpr float accelerator_most_time = 10.0f;   // s
+// The ЭПК tripped (ЭПК-150, 153А): its exhaust opens the pipe at the engine
+// to the atmosphere, an orifice of this bore, mm, the driver's valve feeding
+// on as it stands. Sized so that II's relay at its most (relay_feed) holds
+// the pipe at about 2.25 atm against it (testers 2026-12-10: 2.0-2.5 in I,
+// II and IV, the ЭПК's exhaust lets it no higher; III, V, VI to nothing).
+// Until then the ЭПК vented the pipe as VI does, the valve's feed cut off.
+inline constexpr float epk_bore = 26.5f;          // mm
+
 struct AirCar {
     DistributorKind type = DistributorKind::vr292;
     bool braking = false;     // an application is in progress (quick service done)
@@ -59,7 +97,8 @@ struct AirCar {
     // ЭВР 305: its РК and the switching valve's side (DistributorState).
     float ep_chamber{};
     bool ep_side = false;
-    float pipe_low{}; // 483: the pipe's lowest while braking
+    float spool = -1.0f;  // 483: its ЗК (DistributorState::spool; < 0: from the pipe at the next step)
+    bool plunger = false; // 483: DistributorState::plunger
     // A driver's valve in I (direct_rise_mpa): s it has been held there
     // (< 0: not in I) and the pipe at the engine as it went there. Not
     // saved: a second or two's.
@@ -111,6 +150,7 @@ public:
     // One train step of `dt` seconds over every car's pipe, reservoirs and cylinder.
     void step(std::vector<CarState>& cars, const AirInputs& inputs, float dt);
     [[nodiscard]] const std::vector<AirCar>& state() const noexcept { return air_; }
+    [[nodiscard]] std::vector<AirCar>& state() noexcept { return air_; }
     // A saved game: each car's distributor state ("a3.braking" ...).
     void save(StateWriter& out) const;
     void restore(const StateReader& in);

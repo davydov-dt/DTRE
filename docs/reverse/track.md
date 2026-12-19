@@ -293,6 +293,8 @@ on Kuban_RTS, is a plain static). openRTS: `track.md`, "Track retarders".
   - `Variable3Controlled` — the set force `F`, N.
 
   `Variable*_Inc_Past` / `_Dec_Past` triggers work on the same values.
+  openRTS plays it, and its own sound where a retarder has none:
+  `track.md`, "Track retarders".
 
 ### CONFIRMED — network and saves
 

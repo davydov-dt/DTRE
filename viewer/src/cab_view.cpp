@@ -1,6 +1,11 @@
 #include "cab_view.hpp"
+#include <openrts/core/guarded_job.hpp>
+#include "walk_rules.hpp"
 
+#include <openrts/core/load_budget.hpp>
 #include <openrts/assets/model_loader.hpp>
+#include <openrts/assets/texture.hpp>
+#include <openrts/renderer/model_assets.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -65,13 +70,14 @@ bool skipped(const std::vector<std::uint8_t>& skip, const std::int32_t node) {
 
 } // namespace
 
-CabCollision CabCollision::build(const assets::Model& model) {
+CabCollision CabCollision::build(const assets::Model& model, const std::vector<std::uint8_t>& leave_out) {
     CabCollision out;
     glm::vec2 lo{1e9f}, hi{-1e9f};
     out.lower_ = glm::vec3{1e9f};
     out.upper_ = glm::vec3{-1e9f};
-    for (const auto& draw : model.draws) {
-        if (draw.level != 0) continue;
+    for (std::size_t d = 0; d < model.draws.size(); ++d) {
+        const auto& draw = model.draws[d];
+        if (draw.level != 0 || (d < leave_out.size() && leave_out[d] != 0)) continue;
         if (draw.first_index >= model.indices.size()) continue;
         const auto available = model.indices.size() - draw.first_index;
         const auto count = static_cast<std::uint32_t>((std::min)(static_cast<std::size_t>(draw.index_count), available));
@@ -228,11 +234,51 @@ std::optional<CabCollision::Hit> CabCollision::ray(const glm::vec3& origin, cons
     return best;
 }
 
-std::shared_ptr<CabCollision> CabCollision::load(const core::Vfs& vfs, const core::VirtualPath& shape) {
+std::shared_ptr<CabCollision> CabCollision::load(const core::Vfs& vfs, const core::VirtualPath& shape, const bool walking) {
     try {
         const auto model = assets::load_msts_shape(vfs, shape).model;
         if (!model.ok()) return nullptr;
-        return std::make_shared<CabCollision>(build(model));
+        if (!walking) return std::make_shared<CabCollision>(build(model));
+    // The see-through primitives (walk_rules.hpp): BlendATex ones whose
+    // texture keeps little of them. A texture not found or not read leaves
+    // its primitive a surface, as before.
+    std::vector<std::uint8_t> leave_out(model.draws.size(), 0);
+    std::map<std::uint32_t, std::optional<formats::AceRgbaImage>> images; // by Model::images index
+    for (std::size_t d = 0; d < model.draws.size(); ++d) {
+        const auto& draw = model.draws[d];
+        if (draw.level != 0 || draw.material >= model.materials.size()) continue;
+        const auto& material = model.materials[draw.material];
+        if (viewer::lower(material.shader).rfind("blendatex", 0) != 0) continue;
+        const auto* slot = material.drawn_texture();
+        if (!slot || slot->image >= model.images.size()) continue;
+        auto image = images.find(slot->image);
+        if (image == images.end()) {
+            std::optional<formats::AceRgbaImage> read;
+            for (const auto& candidate : renderer::shape_texture_candidates(shape, model.images[slot->image], {})) {
+                if (!assets::exists(vfs, candidate)) continue;
+                if (auto decoded = assets::load_texture_image(vfs, candidate); decoded.ok()) read = std::move(*decoded.image);
+                break;
+            }
+            image = images.emplace(slot->image, std::move(read)).first;
+        }
+        if (!image->second) continue;
+        std::vector<float> uvs;
+        const auto last = (std::min)(draw.first_index + draw.index_count, static_cast<std::uint32_t>(model.indices.size()));
+        for (auto i = draw.first_index; i + 2 < last; i += 3) {
+            bool valid = true;
+            for (std::uint32_t k = 0; k < 3; ++k) valid = valid && model.indices[i + k] < model.vertices.size();
+            if (!valid) continue;
+            for (std::uint32_t k = 0; k < 3; ++k) {
+                const auto& v = model.vertices[model.indices[i + k]];
+                uvs.push_back(v.uv[0]);
+                uvs.push_back(v.uv[1]);
+            }
+        }
+        const auto& texture = *image->second;
+        if (see_through_for_walking(material.shader, material.alpha_test != 0, uvs, texture.width, texture.height, texture.pixels))
+            leave_out[d] = 1;
+    }
+        return std::make_shared<CabCollision>(build(model, leave_out));
     } catch (...) {
         return nullptr;
     }
@@ -405,7 +451,7 @@ std::unique_ptr<CabView> CabView::create(const core::Vfs& vfs, const formats::Wa
     view->turned_ = cabin ? car.engine->cabin_param == 1 : car.interior_flipped != 0;
     view->cab_ = formats::parse_cab_description(*bytes);
     if (!view->cab_.ok()) return nullptr;
-    view->screens_ = std::make_unique<CabScreens>(view->cab_, view->shape_file_);
+    view->screens_ = std::make_unique<CabScreens>(view->cab_, view->shape_file_, &vfs);
     if (view->screens_->empty()) view->screens_.reset();
     if (!view->cab_.chairs.empty()) {
         const auto& seat = view->cab_.chairs.front().seated;
@@ -429,22 +475,24 @@ std::unique_ptr<CabView> CabView::create(const core::Vfs& vfs, const formats::Wa
     // The cab shape's surfaces and nodes for the engineer on foot, read
     // aside (the renderer keeps no vertices on the CPU).
     view->loading_ = std::async(std::launch::async, [&vfs, path = *shape]() -> std::shared_ptr<Geometry> {
+        const core::LoadSlot load_slot; // the loading threads' budget
         try {
+            const core::LoadSlot load_slot; // the loading threads' budget
             const auto model = assets::load_msts_shape(vfs, path).model;
             if (!model.ok()) return nullptr;
             auto g = std::make_shared<Geometry>();
-            g->collision = CabCollision::build(model);
-            g->rig = std::make_shared<const assets::Model>(model);
-            g->hierarchy = model.parents;
-            g->origins.resize(model.nodes.size());
-            g->last_frames.resize(model.nodes.size());
-            g->first_frames.resize(model.nodes.size());
-            if (!model.animations.empty() && model.animations.front().frame_rate > 0) g->frame_rate = model.animations.front().frame_rate;
-            for (std::size_t i = 0; i < model.nodes.size(); ++i) {
-                g->origins[i] = to_shape(model, static_cast<std::int32_t>(i), glm::vec3{0.0f});
-                g->nodes.emplace(lower(model.nodes[i].name), static_cast<std::int32_t>(i));
-                g->last_frames[i] = assets::last_key_frame(model, 0, i);
-                g->first_frames[i] = assets::first_key_frame(model, 0, i);
+        g->collision = CabCollision::build(model);
+        g->rig = std::make_shared<const assets::Model>(model);
+        g->hierarchy = model.parents;
+        g->origins.resize(model.nodes.size());
+        g->last_frames.resize(model.nodes.size());
+        g->first_frames.resize(model.nodes.size());
+        if (!model.animations.empty() && model.animations.front().frame_rate > 0) g->frame_rate = model.animations.front().frame_rate;
+        for (std::size_t i = 0; i < model.nodes.size(); ++i) {
+            g->origins[i] = to_shape(model, static_cast<std::int32_t>(i), glm::vec3{0.0f});
+            g->nodes.emplace(lower(model.nodes[i].name), static_cast<std::int32_t>(i));
+            g->last_frames[i] = assets::last_key_frame(model, 0, i);
+            g->first_frames[i] = assets::first_key_frame(model, 0, i);
             }
             return g;
         } catch (...) {
@@ -583,7 +631,7 @@ void CabView::step_displays(const float elapsed) {
 void CabView::poll() {
     if (geometry_ || !loading_.valid()) return;
     if (loading_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    geometry_ = loading_.get();
+    geometry_ = core::guarded_job([&] { return loading_.get(); }, [](const std::string&) { return std::shared_ptr<Geometry>(); });
     if (!geometry_) return;
     free_anims_.clear();
     for (const auto& animation : cab_.animations) {
@@ -1400,16 +1448,20 @@ void CabView::adjustments(const dllhost::CarOutput* state, std::vector<renderer:
             if (blinked_off) lit = 0;
             // A lamp shows its node only while lit (RTS 0x4B355C with
             // AnimTime 0, which a display has not: the node's flag 1, its
-            // own primitives), keys or none; lit, a keyed node at its last
-            // frame. The ВЛ80с-1274's gauges' light (pr_nig, one key at
-            // frame 1) showed at frame 0 when out: the gauges glowed
-            // whatever the switch (testers 2026-11-28).
+            // own primitives), keys or none. The ВЛ80с-1274's gauges' light
+            // (pr_nig, one key at frame 1) showed at frame 0 when out: the
+            // gauges glowed whatever the switch (testers 2026-11-28).
+            // Its frame it leaves alone, lit or out (0x525DB0 sets a frame
+            // for an ARROW only): the node stands as the shape has it, or as
+            // another control of the same node turns it. The ЧМЭ3's 3СЛ2М
+            // needle glow (speezdel_l, a child of the needle with the
+            // needle's keys) stood at its last key, a second needle at
+            // 150 km/h (testers 2026-12-12).
             if (!lit) {
                 out.push_back({.matrix = b.node, .hidden = true});
                 break;
             }
             shown(b.node);
-            if (b.last_frame > 0.0f) out.push_back({.matrix = b.node, .frame = b.last_frame});
             break;
         default:
             break; // DISPLAY: its StateNodes above; SCREEN: CabScreens

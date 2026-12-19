@@ -307,12 +307,20 @@ fn lamp_light(light: Light, world: vec4<f32>, n: vec3<f32>, physical: bool) -> v
 // derivatives of the place and the texture coordinates (the terrain has no
 // tangents); the map's green up the image (v down in RTS's coordinates).
 fn ground_normal(normal: vec3<f32>, world: vec3<f32>, uv: vec2<f32>, mapped: vec3<f32>) -> vec3<f32> {
+    return bend_normal(normal, world, uv, mapped, ground.extra.x, ground.extra.z > 0.5);
+}
+
+// The same with the map's strength given, and whether there is a map (the
+// own tiles' layers blend their maps first, terrain/cdlod).
+fn bend_normal(normal: vec3<f32>, world: vec3<f32>, uv: vec2<f32>, mapped: vec3<f32>, strength: f32, has_map: bool) -> vec3<f32> {
+    return bend_normal_d(normal, dpdx(world), dpdy(world), dpdx(uv), dpdy(uv), mapped, strength, has_map);
+}
+
+// The same from the derivatives taken before (outside uniform control flow).
+fn bend_normal_d(normal: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>, mapped: vec3<f32>, strength: f32,
+                 has_map: bool) -> vec3<f32> {
     let n = normalize(normal);
-    let dp1 = dpdx(world);
-    let dp2 = dpdy(world);
-    let duv1 = dpdx(uv);
-    let duv2 = dpdy(uv);
-    if (ground.extra.z < 0.5) {
+    if (!has_map) {
         return n;
     }
     let dp2perp = cross(dp2, n);
@@ -325,22 +333,28 @@ fn ground_normal(normal: vec3<f32>, world: vec3<f32>, uv: vec2<f32>, mapped: vec
     }
     let inverse = inverseSqrt(scale);
     var m = mapped * 2.0 - vec3<f32>(1.0);
-    m = vec3<f32>(m.xy * ground.extra.x, m.z);
+    m = vec3<f32>(m.xy * strength, m.z);
     return normalize(t * inverse * m.x - b * inverse * m.y + n * max(m.z, 0.0));
 }
 
 fn shade_experimental(input: VertexOut, texel: vec4<f32>, bent: vec3<f32>, orm: vec3<f32>) -> vec4<f32> {
+    return shade_material(input, texel, bent, orm, ground.factors, ground.extra);
+}
+
+// The experimental path with the material's numbers given (TerrainMaterial's
+// factors and extra: the bound ground's, or the own tiles' layers blended).
+fn shade_material(input: VertexOut, texel: vec4<f32>, bent: vec3<f32>, orm: vec3<f32>, factors: vec4<f32>, extra: vec4<f32>) -> vec4<f32> {
     let base = to_linear(texel.xyz);
     let sun_colour = to_linear(frame.light_diffuse.xyz);
     let sky_colour = to_linear(frame.light_ambient.xyz);
     let n = bent;
     // The material's own surface, else the ground's (frame.surface).
     var surface_material = frame.surface;
-    if (ground.extra.w > 0.5) {
-        surface_material = vec4<f32>(clamp(ground.factors.x * orm.y, 0.03, 1.0), clamp(ground.factors.y * orm.z, 0.0, 1.0),
-                                     ground.factors.z, ground.factors.w);
+    if (extra.w > 0.5) {
+        surface_material = vec4<f32>(clamp(factors.x * orm.y, 0.03, 1.0), clamp(factors.y * orm.z, 0.0, 1.0),
+                                     factors.z, factors.w);
     }
-    let occluded = mix(1.0, orm.x, ground.extra.y);
+    let occluded = mix(1.0, orm.x, extra.y);
     let to_sun = -normalize(frame.light_direction.xyz);
     let facing = max(dot(n, to_sun), 0.0);
     let sun_strength = clamp(dot(sun_colour, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
@@ -372,7 +386,7 @@ fn shade_experimental(input: VertexOut, texel: vec4<f32>, bent: vec3<f32>, orm: 
             let index = cluster_lights[first + i];
             let light = lamp_light(scene_lights[index], input.world, n, physical);
             if (any(light > vec3<f32>(0.0))) {
-                let lit = light * effects_lamp_shadow(index, input.world.xyz, n, input.clip);
+                let lit = light * effects_lamp_shadow(index, input.world.xyz, n, input.clip) * effects_lamp_by_day(scene_lights[index]);
                 lamps = lamps + lit;
                 if (pbr) {
                     let way = pbr_lamp_way(scene_lights[index], input.world);
@@ -388,7 +402,7 @@ fn shade_experimental(input: VertexOut, texel: vec4<f32>, bent: vec3<f32>, orm: 
             let ring_light = frame.lights[input.ring * 9u + u32(i)];
             let light = lamp_light(ring_light, input.world, n, physical);
             if (any(light > vec3<f32>(0.0))) {
-                let lit = light * effects_lamp_shadow_of(ring_light, input.world.xyz, n, input.clip);
+                let lit = light * effects_lamp_shadow_of(ring_light, input.world.xyz, n, input.clip) * effects_lamp_by_day(ring_light);
                 lamps = lamps + lit;
                 if (pbr) {
                     let way = pbr_lamp_way(ring_light, input.world);
@@ -398,8 +412,7 @@ fn shade_experimental(input: VertexOut, texel: vec4<f32>, bent: vec3<f32>, orm: 
             }
         }
     }
-    lamps = lamps * (1.0 - effects.lamps.x); // weaker by day
-    lamps_out = lamps_out * (1.0 - effects.lamps.x);
+    // Weaker by day: each by effects_lamp_by_day.
     // The light thrown back by rays (effects/ray_sky, effects_bounce): the
     // lamps', the sun's and the sky's light on what the rays meet; below the
     // sky's where the ground they meet is darker than its probe's, never
@@ -452,24 +465,35 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     let orm = textureSample(orm_texture, terrain_sampler, input.uv).xyz;
     let bent = ground_normal(input.normal, input.world.xyz, input.uv, mapped);
     if (experimental) {
-        if (texel.w <= 0.0) {
-            return vec4<f32>(0.0);
-        }
-        if (effects.views.x > 6.5 && effects.views.x < 9.5) {
-            // Debug views of the shadows by rays (common/ray_shadow).
-            let shown = clamp(effects_ray_debug(u32(effects.views.x + 0.5) - 7u, input.clip), vec3<f32>(0.0), vec3<f32>(1.0));
-            return vec4<f32>(select(shown, pow(shown, vec3<f32>(2.2)), frame.shading.z > 0.5), texel.w);
-        }
-        // Debug view 14 (the reflections by rays): the ground traces none.
-        if (effects.views.x > 13.5) {
-            return vec4<f32>(0.02, 0.0, 0.02, texel.w);
-        }
-        // Debug view 10 (the editor's "lighting only"): a mid grey ground.
-        if (effects.views.x > 9.5) {
-            return shade_experimental(input, vec4<f32>(vec3<f32>(0.46), texel.w), bent, orm);
-        }
-        return shade_experimental(input, texel, bent, orm);
+        return ground_experimental(input, texel, bent, orm, ground.factors, ground.extra);
     }
+    return ground_rts(input, texel);
+}
+
+// The experimental path's ground with its debug views (fs_main, the own
+// tiles' fs_cdlod).
+fn ground_experimental(input: VertexOut, texel: vec4<f32>, bent: vec3<f32>, orm: vec3<f32>, factors: vec4<f32>, extra: vec4<f32>) -> vec4<f32> {
+    if (texel.w <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    if (effects.views.x > 6.5 && effects.views.x < 9.5) {
+        // Debug views of the shadows by rays (common/ray_shadow).
+        let shown = clamp(effects_ray_debug(u32(effects.views.x + 0.5) - 7u, input.clip), vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(select(shown, pow(shown, vec3<f32>(2.2)), frame.shading.z > 0.5), texel.w);
+    }
+    // Debug view 14 (the reflections by rays): the ground traces none.
+    if (effects.views.x > 13.5) {
+        return vec4<f32>(0.02, 0.0, 0.02, texel.w);
+    }
+    // Debug view 10 (the editor's "lighting only"): a mid grey ground.
+    if (effects.views.x > 9.5) {
+        return shade_material(input, vec4<f32>(vec3<f32>(0.46), texel.w), bent, orm, factors, extra);
+    }
+    return shade_material(input, texel, bent, orm, factors, extra);
+}
+
+// RTS's path: the vertices' light, the further lights the strongest, fog.
+fn ground_rts(input: VertexOut, texel: vec4<f32>) -> vec4<f32> {
     var color = vec4<f32>(0.0);
     if (texel.w > 0.0) {
         // The further lights as RTS adds them to models: the strongest wins.

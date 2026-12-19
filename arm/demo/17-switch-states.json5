@@ -1,0 +1,18 @@
+// Sheet 17 of the plan (docs/images/signalling/17-switch-states.png) as a
+// scene of openrts-arm --demo 17: Справка › Условные обозначения, a switch's
+// nine states, each drawn on the same piece of Берёзово by the diagram's own
+// code. The cells' states are the legend's (dispatch/src/legend_window.cpp).
+{
+  sheet: "17",
+  title: "Стрелка: лист состояний",
+  caption: "легенда: короткое название и один признак для каждого состояния, без пояснений",
+  layout: "legend",
+  station: "berezovo.layout.json5",
+  window_title: "openRTS · АРМ ДСП — условные обозначения",
+  area: "Справка › Условные обозначения",
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Время игры 12:42:07 · ×1", right: true },
+  ],
+}

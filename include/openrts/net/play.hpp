@@ -404,6 +404,20 @@ struct Uncoupling {
 // {the cars that stay, the part's}.
 [[nodiscard]] std::pair<std::vector<TrainCar>, std::vector<TrainCar>> cut_cars(const std::vector<TrainCar>& cars,
                                                                              std::size_t car, std::uint8_t side);
+// The car_cargo bodies kept with a train's record (u32 train, u32 car,
+// then the loads) as its cars go (2026-12-12: a loaded part cut off came
+// up empty, its bodies dropped or left under the old train and indices).
+// Each is taken as its record's train's, whatever train it names; keyed
+// again by the car's new train and index. cut_cargo as cut_cars cuts:
+// {the stay's (keyed to `train`), the part's (to `part`)}.
+[[nodiscard]] std::pair<std::vector<Bytes>, std::vector<Bytes>> cut_cargo(const std::vector<Bytes>& cargo, std::uint32_t train,
+                                                                          std::size_t car, std::uint8_t side, std::uint32_t part);
+// As coupled_cars joins B (`b_cars` cars) to A (`a_cars`): all keyed to A.
+[[nodiscard]] std::vector<Bytes> coupled_cargo(const std::vector<Bytes>& a, std::uint32_t a_id, std::size_t a_cars,
+                                               const std::vector<Bytes>& b, std::size_t b_cars, std::uint8_t end_a,
+                                               std::uint8_t end_b);
+// The train's id changed (train_id): its bodies keyed to `to`.
+[[nodiscard]] std::vector<Bytes> renamed_cargo(std::vector<Bytes> cargo, std::uint32_t to);
 
 // 0x4623 state_request: mode 2 asks a train's owner for its whole look
 // (lights, sound, car state), as rts1.exe does when it loads another
@@ -530,6 +544,9 @@ struct ConsoleCar {
     bool cold = false;
     float handbrake = -1.0f; // percent; below 0 none given
     std::uint8_t chocks{};   // PlaceDrag: 1 a chock at its end towards the train's front, 2 the other (2026-11-21)
+    // The server's lasting number of the car from a placement (protocol
+    // v2), 0 a new one; never on the wire.
+    std::uint64_t lasting{};
 };
 struct ConsolePlace {
     std::u16string consist;  // its name, for the log
@@ -657,6 +674,11 @@ struct ConsoleRouteAnswer {
     std::vector<ConsoleRouteSpan> spans;
     std::uint32_t junctions{};
     std::optional<ConsoleRouteAsk> request; // a fetch's: none when the map did not set its route
+    // What stops it (flags bits 2-3, 2026-12-12; an older server: 0): the
+    // console's plate. 0 nothing (or another reason), 1 a hostile route
+    // (a junction on another route, a route coming the other way), 2 the
+    // track occupied (a train on the way or on a junction).
+    std::uint8_t block{};
 };
 [[nodiscard]] Bytes encode_console_route_answer(const ConsoleRouteAnswer& answer);
 [[nodiscard]] std::optional<ConsoleRouteAnswer> decode_console_route_answer(ByteView body);

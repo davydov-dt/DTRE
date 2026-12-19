@@ -52,7 +52,23 @@ struct DraftGearProfile {
 // (IrGUPS 2018): 0.2 MN at 0 to 2.5 MN at 70 mm. A second calibration, not
 // averaged with the first; no return curve published, so no full cycle.
 [[nodiscard]] const DraftGearProfile& sh1tm_osipov_loading() noexcept;
-// The profile openRTS's couplers use for a gear; none: the file's spring.
+// The passenger cars' rubber-metal gears, experimental (testers
+// 2026-12-12): no published force-travel diagram was found, so the curves
+// are estimates from the handbooks' figures (dieselloc.ru, studref.com,
+// electri4ka.com; they differ). Loading F = F0 + (Fend - F0) (x / stroke)^n,
+// a 20 kN preload; the return the loading less the preload times a factor
+// that leaves 55 % of the work (45 % taken, the figure given for the
+// Р-2П, also used for the Р-5П). The rubber's force growing with the speed
+// of compression is not modelled.
+// Р-2П (passenger cars, ЭР2): 9 elements, stroke 70 mm, 1.0 MN at its end,
+// n 2.4: 21.6 kJ (the books: 20-22).
+[[nodiscard]] const DraftGearProfile& r2p_estimate() noexcept;
+// Р-5П: 15 elements, stroke 80 mm, 1.13 MN at its end, n 1.2: 42 kJ (the
+// books: 40-45); at 20 kJ taken 0.75 MN against the Р-2П's 0.95 (the books:
+// 20-25 % less force).
+[[nodiscard]] const DraftGearProfile& r5p_estimate() noexcept;
+// The profile openRTS's couplers use for a gear; none: the file's spring
+// (and for DraftGear::passenger, which the train resolves by its setting).
 [[nodiscard]] const DraftGearProfile* draft_gear_profile(formats::DraftGear gear) noexcept;
 
 // One gear's state: its travel and force a step ago.
@@ -78,6 +94,14 @@ inline constexpr double car_frame_stiffness = 287.1e6;
 // joint's is half of it, the two frames in series (equal cars: one car's).
 double draft_gear_force(const DraftGearProfile& profile, DraftGearState& state, double x, double rate = 0.0,
                         double damping = 0.0, double structure = car_frame_stiffness) noexcept;
+
+// Two different gears in series at one joint (a locomotive's Ш-1-ТМ and a
+// coach's Р-2П): one force, the joint's travel split so that each gear,
+// from its own state, gives that force (bisection: each gear's force grows
+// with its travel). Both states move on; the force back.
+double draft_gears_in_series(const DraftGearProfile& a, DraftGearState& a_state, const DraftGearProfile& b,
+                             DraftGearState& b_state, double travel, double rate = 0.0, double damping = 0.0,
+                             double structure = car_frame_stiffness) noexcept;
 
 // The СА-3 pair at a joint: the free play between the two heads' pulling
 // faces (m) before the gears move: 10 mm for heads of nominal size, up to

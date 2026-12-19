@@ -20,6 +20,8 @@ inline void draw_sound_extras() {
     changed |= ImGui::Checkbox(tr("Echo in tunnels, cuttings and under platform roofs"), &extras.echo);
     changed |= ImGui::Checkbox(tr("Brake shoes squealing as the train slows to a stop"), &extras.brake_squeal);
     changed |= ImGui::Checkbox(tr("Pantograph arcs crackling and buzzing (the sparks stay seen without it)"), &extras.pantograph_arcs);
+    changed |= ImGui::Checkbox(tr("Track retarders squealing on the wheels and letting go (a mod's sounds)"), &extras.track_retarders);
+    changed |= ImGui::Checkbox(tr("Couplers jerking as the train is pulled out (openRTS's couplers, a mod's sounds)"), &extras.coupler_jerks);
     if (changed) set_sound_extras(extras);
 }
 

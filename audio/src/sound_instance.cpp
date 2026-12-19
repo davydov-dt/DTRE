@@ -119,6 +119,17 @@ struct SoundInstance::Stream {
     bool audible = false;
 };
 
+SoundCategory sound_category_of(const formats::SoundOwner owner) noexcept {
+    switch (owner) {
+    case formats::SoundOwner::environment: return SoundCategory::weather;
+    case formats::SoundOwner::player_train: return SoundCategory::own_train;
+    case formats::SoundOwner::train:
+    case formats::SoundOwner::car: return SoundCategory::other_trains;
+    case formats::SoundOwner::world: break;
+    }
+    return SoundCategory::surroundings;
+}
+
 SoundInstance::SoundInstance(std::shared_ptr<const formats::SoundScript> script, const formats::SoundGroup& group,
                              const formats::SoundOwner owner, ClipLookup clips, const std::uint32_t seed)
     : script_(std::move(script)), group_(&group), clips_(std::move(clips)), random_(seed), owner_(owner) {
@@ -131,6 +142,7 @@ SoundInstance::SoundInstance(std::shared_ptr<const formats::SoundScript> script,
         streams_.push_back(std::move(stream));
     }
     pair_state_.assign(group.trigger_pairs.size(), -1);
+    category_ = voices_category_ = sound_category_of(owner);
 }
 
 SoundInstance::SoundInstance(SoundInstance&&) noexcept = default;
@@ -534,6 +546,7 @@ void SoundInstance::fire(Stream& stream, const std::size_t index, const float vo
         if (!clip) return {};
         const auto id = sink.play(clip, playback, space);
         if (!id) return {};
+        sink.set_category(id, category_);
         std::uint64_t start_frame = 0;
         if (playback != VoicePlayback::once && stream.resume_frame && clip->frames > 1) {
             start_frame = *stream.resume_frame % clip->frames; // a loop going on after a deactivation
@@ -789,6 +802,16 @@ void SoundInstance::fire(Stream& stream, const std::size_t index, const float vo
 
 void SoundInstance::update(const float dt, const SoundInputs& raw_inputs, VoiceSink& sink) {
     passed_.clear();
+    // Another category (the player now drives another train): the voices
+    // playing move to it.
+    if (voices_category_ != category_) {
+        for (auto& stream : streams_) {
+            if (stream.loop.id) sink.set_category(stream.loop.id, category_);
+            for (const auto& voice : stream.one_shots)
+                if (voice.id) sink.set_category(voice.id, category_);
+        }
+        voices_category_ = category_;
+    }
     update_streams(dt, raw_inputs, sink);
     for (auto& stream : streams_) {
         bool playing = stream.loop.id && sink.playing(stream.loop.id);

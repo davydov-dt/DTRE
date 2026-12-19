@@ -128,8 +128,13 @@ public:
     // The TDB signal items named `name` in the route database (the
     // signals' "литеры", <RouteID>.rtsdb), case ignored.
     [[nodiscard]] std::vector<std::uint32_t> signal_items(std::string_view name) const;
-    // Every signal name with its items, by name.
+    // Every signal name with its item (one per named signal object: its
+    // first TDB item), by name.
     [[nodiscard]] const std::vector<std::pair<std::string, std::uint32_t>>& signal_names() const noexcept { return signal_names_; }
+    // The names by TDB signal item: every item of a named signal object
+    // (simulation::rts_signal_names), as the console's map, the journal and
+    // "save all" look them up.
+    [[nodiscard]] const std::map<std::uint32_t, std::string>& signal_item_names() const noexcept { return signal_item_names_; }
     // The route database's station routes on the network (the dispatcher's
     // segments, GameServer::add_segment).
     [[nodiscard]] const StationRoutes& station_routes() const noexcept { return station_routes_; }
@@ -174,6 +179,7 @@ private:
     std::vector<formats::TrainPath> paths_;
     std::map<std::string, std::unique_ptr<formats::WagonDefinition>> wagons_; // by folder\name.ext, lower case
     std::vector<std::pair<std::string, std::uint32_t>> signal_names_;           // name, TDB item; by name
+    std::map<std::uint32_t, std::string> signal_item_names_;                     // TDB item -> name
     std::string signal_modes_;
     std::filesystem::path data_;
     std::string database_name_;                      // the route database's file name

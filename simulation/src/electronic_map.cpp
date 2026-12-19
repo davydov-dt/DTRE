@@ -4,6 +4,7 @@
 #include <set>
 #include <cctype>
 #include <cmath>
+#include <map>
 #include <numbers>
 #include <optional>
 #include <queue>
@@ -407,6 +408,54 @@ ElectronicMap::ElectronicMap(const TrackNetwork& network, const formats::RouteDa
             if (std::abs(s.offset - at->offset) <= entry_reach && !signal_track_.contains(s.object)) signal_entry_[s.object] = point.station;
         }
     }
+    // The station routes' table (MapRoute).
+    std::optional<StationRoutes> own;
+    if (!laid_table) own.emplace(StationRoutes::build(network, database));
+    const auto& table = laid_table ? *laid_table : *own;
+    // Another station's switches stop a number carried along MainRoute
+    // (testers 2026-12-13): the links between two vector nodes on the way
+    // of a station's route (from its entry to a track, from a track out:
+    // the station itself, not the line beyond its ends), by the stations
+    // whose routes they are. Uspensk's Пост 890 км (a block post: no tracks,
+    // its routes all from the line to the line) joins the single line from
+    // Песчаная Балка to the double one to Федосово: track II had both
+    // Федосово's 2 and, through the post's switch, Песчаная Балка's 1, and
+    // so none; now the single line keeps Песчаная Балка's, I and II
+    // Федосово's. Kievskij_hod's Солнечная's 2 ran on through Внуково's
+    // throat onto its track 1's node. Only stations of numbered tracks and
+    // block posts: one with tracks of no number lets it through as before.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::set<std::string>> station_links;
+    {
+        std::set<std::string> with_tracks;
+        for (const auto& track : tracks_) with_tracks.insert(track.station);
+        std::map<std::string, bool> posts; // a station of no numbered tracks -> every route line to line
+        for (const auto& route : table.routes()) {
+            if (!route.start || !route.end || route.data->station.empty() || with_tracks.contains(route.data->station)) continue;
+            if (route.data->flags & route_flag::shunting) continue;
+            const bool line_to_line = (table.points()[*route.start].data->flags & point_flag::stretch) != 0 &&
+                                      (table.points()[*route.end].data->flags & point_flag::stretch) != 0;
+            const auto [it, added] = posts.insert({route.data->station, line_to_line});
+            if (!added) it->second = it->second && line_to_line;
+        }
+        for (const auto& route : table.routes()) {
+            if (!route.start || !route.end || (route.data->flags & route_flag::shunting) || route.data->station.empty()) continue;
+            if (!with_tracks.contains(route.data->station)) {
+                const auto post = posts.find(route.data->station);
+                if (post == posts.end() || !post->second) continue;
+            }
+            for (const auto p : route.paths)
+                for (const auto* laid : {&table.paths()[p].forward, &table.paths()[p].backward}) {
+                    if (!*laid) continue;
+                    const auto& spans = (*laid)->spans;
+                    for (std::size_t k = 0; k + 1 < spans.size(); ++k) {
+                        if (spans[k].node == spans[k + 1].node) continue;
+                        station_links[{spans[k].node, spans[k + 1].node}].insert(route.data->station);
+                        station_links[{spans[k + 1].node, spans[k].node}].insert(route.data->station);
+                    }
+                }
+        }
+    }
+
     // The lines' tracks: from each end of a station's main track (1, 2: a
     // side track's way out, numbered, made the throat a "line" of its
     // number and the main ones' ambiguous where they join) outwards along
@@ -427,9 +476,15 @@ ElectronicMap::ElectronicMap(const TrackNetwork& network, const formats::RouteDa
             for (const auto& s : it->second) free = (std::min)(free, from_start ? s.from : length - s.to);
         return (std::max)(free, 0.0);
     };
-    const auto mark = [&](const std::uint32_t n, const std::uint32_t number) {
-        const auto [it, added] = line_numbers_.insert({n, number});
-        if (!added && it->second != number) it->second = 0;
+    std::unordered_map<std::uint32_t, std::string> marked_by; // line node -> the station that numbered it
+    const auto mark = [&](const std::uint32_t n, const MapTrack& track) {
+        const auto [it, added] = line_numbers_.insert({n, track.number});
+        if (added) {
+            marked_by[n] = track.station;
+        } else if (it->second != track.number) {
+            if (it->second != 0) line_conflicts_.push_back({.node = n, .number = it->second, .other = track.number, .station = marked_by[n], .other_station = track.station});
+            it->second = 0;
+        }
     };
     for (const auto& track : tracks_) {
         if (track.number > 2) continue;
@@ -438,17 +493,20 @@ ElectronicMap::ElectronicMap(const TrackNetwork& network, const formats::RouteDa
             std::uint32_t node = span.node;
             bool forward = last_end ? span.forward : !span.forward;
             // The line on past the track's end on its own node.
-            if (free_from(node, !forward) >= line_part) mark(node, track.number);
+            if (free_from(node, !forward) >= line_part) mark(node, track);
             double carried = 0.0;
             std::set<std::uint32_t> seen;
             while (carried <= line_carry) {
                 const auto on = main_onward(network, node, forward);
                 if (!on || !seen.insert(on->node).second) break;
+                if (const auto link = station_links.find({node, on->node});
+                    link != station_links.end() && !link->second.contains(track.station))
+                    break;
                 if (spans_.contains(on->node)) {
-                    if (free_from(on->node, on->forward) >= line_part) mark(on->node, track.number);
+                    if (free_from(on->node, on->forward) >= line_part) mark(on->node, track);
                     break;
                 }
-                mark(on->node, track.number);
+                mark(on->node, track);
                 carried += node_length(network, on->node);
                 node = on->node;
                 forward = on->forward;
@@ -479,10 +537,6 @@ ElectronicMap::ElectronicMap(const TrackNetwork& network, const formats::RouteDa
         }
     }
 
-    // The station routes' table (MapRoute).
-    std::optional<StationRoutes> own;
-    if (!laid_table) own.emplace(StationRoutes::build(network, database));
-    const auto& table = laid_table ? *laid_table : *own;
     table_routes_ = table.routes().size();
     for (std::size_t r = 0; r < table.routes().size(); ++r) {
         const auto& route = table.routes()[r];
@@ -709,8 +763,15 @@ const MapTrack* ElectronicMap::track_of(const std::uint32_t object) const {
     return it == signal_track_.end() ? nullptr : &tracks_[it->second];
 }
 
+bool ElectronicMap::against_line(const std::uint32_t node, const bool forward) const {
+    if (line_number(node) == 0) return false;
+    const auto way = line_ways_.find(node);
+    return way != line_ways_.end() && (way->second > 0) != forward;
+}
+
 ElectronicMap::Found ElectronicMap::along_main(const TrackNetwork& network, std::uint32_t node, double offset, bool forward,
-                                               double already, bool strictly_ahead, const bool line_way, const bool as_set) const {
+                                               double already, bool strictly_ahead, const bool line_way, const bool as_set,
+                                               const bool against) const {
     Found found;
     std::set<std::pair<std::uint32_t, bool>> seen;
     std::vector<Arrival> next;
@@ -719,7 +780,7 @@ ElectronicMap::Found ElectronicMap::along_main(const TrackNetwork& network, std:
         if (const auto list = signals_.find(node); list != signals_.end()) {
             const Signal* first = nullptr;
             for (const auto& s : list->second) {
-                if (line_way) {
+                if (line_way || (against && against_line(node, forward))) {
                     // On the line's nodes its way's signals (and a station's
                     // entry facing the train: ЧД onto 1); past them (a
                     // station) those facing the train. Its back to the
@@ -750,6 +811,9 @@ ElectronicMap::Found ElectronicMap::along_main(const TrackNetwork& network, std:
                 found.has_target = true;
                 found.object = first->object;
                 found.distance = distance + std::abs(first->offset - offset);
+                found.at_node = node;
+                found.at_offset = first->offset;
+                found.at_forward = forward;
                 return found;
             }
         }
@@ -1322,7 +1386,13 @@ EkTarget ElectronicMap::update(EkState& state, const TrackNetwork& network, cons
     }
     if (!state.matched) return out;
     out.matched = true;
-    const auto target = found.found ? found : along_main(network, node, offset, forward, 0.0, true);
+    // On a line track against its way: its block signals with their backs
+    // to the train, then the next station's entry facing it (testers
+    // 2026-12-13: an even train on the wrong track 1 out of Малохитовка
+    // had ЧД of Федосово 3 km on all the way; the КЛУБ-У shows them).
+    auto target = found.found ? found : along_main(network, node, offset, forward, 0.0, true);
+    if (against_line(node, forward))
+        if (const auto back = along_main(network, node, offset, forward, 0.0, true, false, false, true); back.has_target) target = back;
     out.has_target = target.has_target;
     out.object = target.object;
     out.distance = target.distance;
@@ -1882,18 +1952,22 @@ std::optional<EkTarget> ElectronicMap::table_update(EkState& state, const TrackN
             bool f = end->forward;
             double already = starts.back() + last.length;
             int added = 0; // two: the exit of a track the routes end on, and the next
+            // On a line track against its way (a departure onto the wrong
+            // track, or a number entered on the way out planned so), its
+            // block signals with their backs to the train, then the next
+            // station's entry facing it, as on the line (testers 2026-12-13,
+            // Uspensk: out of Малохитовка's 4, 1 entered; ЧД 3 km on was shown
+            // up to the route's end, «1» with its back 1.5 km on only then).
             for (int guard = 0; guard < 6 && added < 2; ++guard) {
-                const auto beyond = along_main(network, n, o, f, already, true);
+                const auto beyond = along_main(network, n, o, f, already, true, false, false, true);
                 if (!beyond.has_target) break;
                 if (listed.insert(beyond.object).second) {
                     list.push_back({beyond.object, beyond.distance, -2});
                     ++added;
                 }
-                const auto place = signal_place_.find(beyond.object);
-                if (place == signal_place_.end()) break;
-                n = place->second.node;
-                o = place->second.offset;
-                f = place->second.forward;
+                n = beyond.at_node;
+                o = beyond.at_offset;
+                f = beyond.at_forward;
                 already = beyond.distance;
             }
         }

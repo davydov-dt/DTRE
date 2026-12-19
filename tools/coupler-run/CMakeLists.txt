@@ -1,0 +1,7 @@
+add_executable(openrts_coupler_run src/main.cpp)
+set_target_properties(openrts_coupler_run PROPERTIES OUTPUT_NAME openrts-coupler-run)
+openrts_configure_target(openrts_coupler_run)
+target_link_libraries(openrts_coupler_run PRIVATE openrts_simulation openrts_formats openrts_core)
+if(WIN32)
+    target_link_libraries(openrts_coupler_run PRIVATE shell32)
+endif()

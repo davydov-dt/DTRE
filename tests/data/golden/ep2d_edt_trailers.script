@@ -1,0 +1,24 @@
+# The ЭП2Д (head, motor, trailer, motor, motor, head) at 35 km/h on its
+# electric brake (the controller at 4Т), then braking by its trailer cars
+# (switch 21): as under RTS, the ЭПТ brakes its head and trailer cars, its
+# motor cars keep the electric brake. On openRTS's brakes the motor cars got
+# the ЭПТ too and dropped the electric brake (testers 2026-12-12).
+0    voltage 3000
+1    switch 28 0
+1    switch 35 1
+2    switch 55 1
+4    speed 9.7
+5    press 23
+8    switch 0 4
+8.5  switch 0 3
+9    switch 0 2
+9.5  switch 0 1
+10   press 23
+14   expect_car 1 brake_force > 50000
+15   press 23
+16   switch 21 1
+20   press 23
+25   press 23
+26   expect_car 1 brake_force > 50000
+26   expect_car 3 brake_force > 50000
+26   expect_car 4 brake_force > 50000

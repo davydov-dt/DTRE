@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "../src/ts_abi.hpp"
+#include "../../include/openrts/dllhost/openrts_ts.h"
 
 using namespace openrts::dllhost::abi;
 
@@ -136,6 +137,7 @@ void __cdecl Run(ElectricEngine* eng, ElectricLocomotive* loco, unsigned state, 
     // velocity it sees is already in its own direction.
     eng->force = 1000.0f * static_cast<float>(eng->throttle_position) * static_cast<float>(eng->reverse);
     eng->brake_force = loco->velocity; // echo for the test
+    eng->flags = loco->flags & 1u;     // the turn it is shown (Flags bit 0)
     // At 61 m/s: the cab doors' CanBeOpened (flag 4) turned round.
     if (loco->velocity >= 60.5f && loco->velocity <= 61.5f) {
         if (auto* cab = static_cast<Cabin*>(g_loco_object(g_dll, loco, ot_cabin, 0, 0))) {
@@ -220,6 +222,47 @@ void __cdecl Run(ElectricEngine* eng, ElectricLocomotive* loco, unsigned state, 
     // ';' (VK_OEM_1) down, the game's gamepad's (StepRequest::pad_keys):
     // ALSNOn + 1000.
     if ((GetAsyncKeyState(0xBA) & 0x8000) != 0) eng->alsn_on += 1000;
+    // openRTS's extension (openrts_ts.h): found in the host as a DLL finds
+    // it, a destination for the train's boards and its own speed figure.
+    static OpenRTS_TS ext{};
+    static bool looked = false;
+    if (!looked) {
+        OpenRTS_LoadTS(&ext);
+        looked = true;
+    }
+    if (ext.ExtensionVersion && ext.ExtensionVersion() >= 1 && ext.SetDisplayTextW && ext.SetDisplayNumber) {
+        ext.SetDisplayTextW(loco, OPENRTS_DISPLAY_TRAIN, L"Board", L"Destination", L"\x041A\x0438\x0457\x0432"); // Київ
+        ext.SetDisplayNumber(loco, OPENRTS_DISPLAY_CAR, "cab", "Figure", static_cast<double>(eng->var[2]));
+        ext.SetDisplayText(loco, OPENRTS_DISPLAY_CAR, "cab", "Figure", "replaced by the number"); // the same variable: one entry
+        ext.SetDisplayNumber(loco, OPENRTS_DISPLAY_CAR, "cab", "Figure", 42.5);
+    }
+    // Version 2: a yes / no, a list of two stations, a drawing, and the
+    // player's clicks on the cab's buttons shown back on the cab.
+    if (ext.ExtensionVersion && ext.ExtensionVersion() >= 2 && ext.SetDisplayBool && ext.SetDisplayListSize && ext.CanvasBegin
+        && ext.NextDisplayEvent) {
+        ext.SetDisplayBool(loco, OPENRTS_DISPLAY_CAR, "cab", "Lit", 1);
+        ext.SetDisplayListSize(loco, OPENRTS_DISPLAY_CAR, "cab", "Stations", 2);
+        ext.SetDisplayListText(loco, OPENRTS_DISPLAY_CAR, "cab", "Stations", 0, "Name", "\xD0\x9A\xD0\xB8\xD1\x97\xD0\xB2"); // Київ
+        ext.SetDisplayListNumber(loco, OPENRTS_DISPLAY_CAR, "cab", "Stations", 1, "Km", 12.5);
+        ext.SetDisplayListSize(loco, OPENRTS_DISPLAY_CAR, "cab", "Stations", 3); // the same list: its length replaced
+        ext.CanvasBegin(loco, OPENRTS_DISPLAY_CAR, "Cab");
+        OpenRTS_SetDrawColor(&ext, loco, 255, 0, 0, 255);
+        OpenRTS_DrawRect(&ext, loco, 1.0f, 2.0f, 3.0f, 4.0f);
+        OpenRTS_SetTextPos(&ext, loco, 5.0f, 6.0f);
+        OpenRTS_DrawText(&ext, loco, "\xD0\xA1\xD1\x82\xD1\x80\xD0\xBE\xD0\xBA\xD0\xB0", 0); // Строка
+        const float half[2] = {1.0f, 2.0f};
+        ext.CanvasCommand(loco, OPENRTS_CANVAS_RECT, half, 2, 0); // refused: a rect of two numbers
+        ext.CanvasEnd(loco);
+        OpenRTS_DisplayEvent event;
+        int taken = 0;
+        while (ext.NextDisplayEvent(loco, OPENRTS_DISPLAY_CAR, &event)) {
+            ++taken;
+            ext.SetDisplayText(loco, OPENRTS_DISPLAY_CAR, "cab", "Clicked", event.event);
+            ext.SetDisplayText(loco, OPENRTS_DISPLAY_CAR, "cab", "ClickedValue", event.value);
+            ext.SetDisplayNumber(loco, OPENRTS_DISPLAY_CAR, "cab", "ClickedNumber", event.number);
+        }
+        ext.SetDisplayNumber(loco, OPENRTS_DISPLAY_CAR, "cab", "Clicks", taken);
+    }
 }
 
 } // extern "C"

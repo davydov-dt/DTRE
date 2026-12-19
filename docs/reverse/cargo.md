@@ -253,6 +253,13 @@ is animated.
   all: a flat car may take a load meant for covered cars, but one that
   does not fit is refused.
 - A pickup's stock has no limit.
+- Several points (2026-12-13, a route builder): a car standing under two
+  points of one pickup (or of two pickups whose points overlap) fills
+  twice as fast, and some points catch no car at all. So RTS fills every
+  car under a point at that point's `PickupSpeed`, a car once per point
+  it stands under (PROBABLE: from the testers, `0x4E59A0`'s loop over the
+  points not traced). openRTS keeps the rate per point and serves a car
+  from one point only (`cargo.md`, "Several points").
 
 ## openRTS
 
@@ -278,11 +285,11 @@ loading itself, animated):
    bridge, cabin, winch and hook moving when the shape names them),
    sounds.
 6. openRTS's cargos: ASH, CLAY, GYPSUM, SHALE, GLASSSHARDS, WOODCHIPS,
-   SALT, PORODA, COKE (RTS has one), SLAG, CASTIRON, SINTER; textures
+   SALT, PORODA, COKE (RTS has one), SLAG, CASTIRON, SINTER, OILCAKE; textures
    `oRTSCargo_<cargo><n>.ace`, found as RTS finds `RTSCargo_`. The
    testers' densities, kg/m³: ash 1000, clay 1500, gypsum 2300, shale
    2700, glass shards 1500, wood chips 400, salt 2100, ore-bearing rock
-   3000, coke 450, slag 750, cast iron 7200, sinter 2300.
+   3000, coke 450, slag 750, cast iron 7200, sinter 2300, oilcake 600.
 7. Industries that process (openRTS's own, as in Trainz; RTS's pickups
    stay unlimited): an industry has a stock of each cargo it takes and
    gives, consumes what is brought and makes its products in set

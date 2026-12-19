@@ -14,11 +14,19 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <dbghelp.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <fstream>
+#include <vector>
+
+#include <openrts/core/user_data.hpp>
 
 namespace openrts::trainplugin {
 
@@ -276,9 +284,127 @@ void LegacyHost::kill(const std::string& reason) {
     if (process_) TerminateProcess(process_, 1);
 }
 
+namespace {
+
+std::string narrow(const std::wstring& text) {
+    if (text.empty()) return {};
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<std::size_t>((std::max)(size, 0)), '\0');
+    if (size > 0) WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size, nullptr, nullptr);
+    return out;
+}
+
+std::wstring window_text(HWND window) {
+    wchar_t text[512]{};
+    const int n = GetWindowTextW(window, text, static_cast<int>(std::size(text)));
+    return std::wstring(text, static_cast<std::size_t>((std::max)(n, 0)));
+}
+
+} // namespace
+
+// A host that did not answer (2026-12-12: a locomotive's DLL stopped twice
+// in a network game, right after a switch): before it is killed,
+// its windows (a DLL's message box waits for a click no one can give: its
+// title and text) and a dump of it (its threads' stacks) in the user's
+// folder, dllhost-hangs (the newest 5 kept), to find where it waits.
+std::string LegacyHost::describe_hang() const {
+    if (!process_) return {};
+    const DWORD pid = GetProcessId(process_);
+    struct Found {
+        DWORD pid;
+        std::vector<std::string> windows;
+    } found{pid, {}};
+    EnumWindows(
+        [](HWND window, LPARAM data) -> BOOL {
+            auto& f = *reinterpret_cast<Found*>(data);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(window, &owner);
+            if (owner != f.pid || f.windows.size() >= 4) return TRUE;
+            std::wstring text = L"\"" + window_text(window) + L"\"";
+            EnumChildWindows(
+                window,
+                [](HWND child, LPARAM out) -> BOOL {
+                    auto& line = *reinterpret_cast<std::wstring*>(out);
+                    const auto t = window_text(child);
+                    if (!t.empty() && line.size() < 600) line += L" | " + t;
+                    return TRUE;
+                },
+                reinterpret_cast<LPARAM>(&text));
+            for (auto& c : text)
+                if (c == L'\r' || c == L'\n') c = L' ';
+            f.windows.push_back(narrow(text.substr(0, 600)) + (IsWindowVisible(window) ? "" : " (hidden)"));
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&found));
+    std::string out;
+    for (const auto& w : found.windows) out += "; its window: " + w;
+
+    std::error_code ec;
+    const auto folder = core::find_user_data_directory() / L"dllhost-hangs";
+    std::filesystem::create_directories(folder, ec);
+    // The newest 5 kept.
+    std::vector<std::filesystem::path> old;
+    for (const auto& entry : std::filesystem::directory_iterator(folder, ec))
+        if (entry.path().extension() == L".dmp") old.push_back(entry.path());
+    std::sort(old.begin(), old.end());
+    while (old.size() >= 5) {
+        std::filesystem::remove(old.front(), ec);
+        old.erase(old.begin());
+    }
+    const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::tm local{};
+    localtime_s(&local, &now);
+    wchar_t stamp[32]{};
+    wcsftime(stamp, std::size(stamp), L"%Y%m%d-%H%M%S", &local);
+    const auto path = folder / (std::wstring(L"dllhost-") + stamp + L".dmp");
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        const auto type = static_cast<MINIDUMP_TYPE>(MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules);
+        const BOOL ok = MiniDumpWriteDump(process_, pid, file, type, nullptr, nullptr, nullptr);
+        CloseHandle(file);
+        if (ok) {
+            const auto text = path.u8string();
+            out += "; its dump: " + std::string(text.begin(), text.end());
+        } else {
+            std::filesystem::remove(path, ec);
+        }
+    }
+    return out;
+}
+
+double LegacyHost::busy_seconds() const {
+    return busy_ ? std::chrono::duration<double>(std::chrono::steady_clock::now() - busy_since_).count() : 0.0;
+}
+
 template <class Write, class Read>
 bool LegacyHost::call(Command command, Write&& write, Read&& read, std::uint32_t timeout_ms) {
     if (!alive_) return false;
+    // Still busy with a call that outran its time: its late answer taken
+    // (dropped, its messages kept), or nothing sent until it comes.
+    if (busy_) {
+        HANDLE late[2] = {reply_, process_};
+        const DWORD r = WaitForMultipleObjects(2, late, FALSE, 0);
+        if (r == WAIT_OBJECT_0 + 1) {
+            DWORD code = 0;
+            GetExitCodeProcess(process_, &code);
+            alive_ = false;
+            busy_ = false;
+            error_ = name_ + " ended (exit code " + std::to_string(code) + ")";
+            return false;
+        }
+        if (r != WAIT_OBJECT_0) {
+            if (busy_seconds() * 1000.0 >= busy_limit_ms) {
+                busy_ = false;
+                kill(name_ + " did not answer in " + std::to_string(busy_limit_ms / 1000) + " s (a DLL hung?)" + describe_hang());
+            }
+            return false;
+        }
+        busy_ = false;
+        const auto* late_header = reinterpret_cast<const Header*>(view_);
+        std::size_t n = 0;
+        while (n < std::size(late_header->message) && late_header->message[n]) ++n;
+        if (n) messages_ += utf16_to_utf8({late_header->message, n});
+    }
     core::SequentialZone part;
     part.open("DLL: write the request");
     auto* header = reinterpret_cast<Header*>(view_);
@@ -311,7 +437,13 @@ bool LegacyHost::call(Command command, Write&& write, Read&& read, std::uint32_t
         return command == Command::shutdown;
     }
     if (r != WAIT_OBJECT_0) {
-        kill(name_ + " did not answer in " + std::to_string(timeout_ms) + " ms (a DLL hung?)");
+        if (command == Command::shutdown) {
+            kill(name_ + " did not answer in " + std::to_string(timeout_ms) + " ms (a DLL hung?)");
+            return false;
+        }
+        // Busy, not dead: its answer may come yet (busy()).
+        busy_ = true;
+        busy_since_ = std::chrono::steady_clock::now() - std::chrono::milliseconds(timeout_ms);
         return false;
     }
     std::size_t n = 0;
@@ -334,6 +466,8 @@ bool LegacyHost::call(Command command, Write&& write, Read&& read, std::uint32_t
 
 std::filesystem::path LegacyHost::default_executable(bool) { return {}; }
 std::filesystem::path legacy_program_folder(const std::filesystem::path& installation_root) { return installation_root; }
+std::string LegacyHost::describe_hang() const { return {}; }
+double LegacyHost::busy_seconds() const { return 0.0; }
 std::unique_ptr<LegacyHost> LegacyHost::start(std::string* error, const std::filesystem::path&) {
     if (error) *error = "legacy RTS DLLs need Windows";
     return nullptr;

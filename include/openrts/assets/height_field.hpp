@@ -85,4 +85,14 @@ private:
     mutable std::map<std::pair<std::int32_t, std::int32_t>, std::shared_ptr<const HeightGrid>> cache_;
 };
 
+// An MSTS tile as openRTS's own (docs/editor.md 3.5): its 2 m heights the
+// MSTS ground there by its triangles (`msts_field` over MSTS's tiles, so its
+// east and south edges take the neighbours' samples as MSTS draws them), its
+// patches the patch layer (their texture coordinates as MSTS's: 16 to a
+// patch's side), its water patches (flags 0xC0) water cells with its
+// corners' heights (a corner given as 0 the south-west one's, as MSTS
+// spreads them). No layers, no holes. Empty heights when `msts` is not a
+// 256-sample tile of 16 x 16 patches.
+[[nodiscard]] TerrainTile terrain_tile_from_msts(const HeightField& msts_field, const formats::TerrainTile& msts);
+
 } // namespace openrts::assets

@@ -67,27 +67,61 @@ glm::vec3 door_point(const formats::CabDoor& door) {
 
 bool has_point(const formats::CabDoor& door) { return door.has_position || has_plane(door); }
 
+// An outer door one walks out through: to EXTERIOR, its doorway at the
+// rooms' outside (doorway_out, walk_rules.hpp). The M62's DOOR_C5 and
+// DOOR_C10 say MACHINE EXTERIOR but are the vestibules' doors to the
+// engine room: opened, a step through them put him on the ground beside
+// the body or under cab 2 (testers 2026-12-13).
+bool door_out(const CabView& cab, const formats::CabDoor& door) {
+    return is_exterior(door) && doorway_out(cab.description().areas, door).way_out;
+}
+
 // A way in from outside: an outer door the player opens himself, or one
 // whose doorway's floor is given (InteriorPlane). A passenger door of the
 // train without it is not: its Position may be anywhere in the car (the
 // ED9M's lie by the car's middle, their planes at the doors).
-bool get_on_door(const formats::CabDoor& door) {
-    return is_exterior(door) && has_point(door) && (door.can_be_opened || has_plane(door));
+bool get_on_door(const CabView& cab, const formats::CabDoor& door) {
+    return door_out(cab, door) && has_point(door) && (door.can_be_opened || has_plane(door));
 }
 
 // Out of the car through a door: across the side for a side door, along the
-// car for an end door.
-glm::vec3 outward(const formats::CabDoor& door) {
+// car for an end door; an outer door the way its doorway leaves the cab's
+// rooms (doorway_out).
+glm::vec3 outward(const CabView& cab, const formats::CabDoor& door) {
+    if (is_exterior(door)) return doorway_out(cab.description().areas, door).out;
     const auto at = door_point(door);
     if (std::abs(at.x) > 0.3f) return {at.x > 0.0f ? 1.0f : -1.0f, 0.0f, 0.0f};
     return {0.0f, 0.0f, at.z >= 0.0f ? 1.0f : -1.0f};
+}
+
+// Where he walks out through an outer door: its point, moved out to 0.1 m
+// short of the rooms' outside when it lies deeper in them (the M62's DOOR_D,
+// its floor across the vestibule: its middle by the vestibule's middle; a
+// side door's floor has its middle about that far in). Other doors: their
+// point.
+glm::vec3 door_face(const CabView& cab, const formats::CabDoor& door) {
+    const glm::vec3 at = door_point(door);
+    if (!is_exterior(door)) return at;
+    const auto way = doorway_out(cab.description().areas, door);
+    return at + way.out * (std::max)(0.0f, way.exit - 0.1f);
+}
+
+// Where he stands outside an outer door (cab coordinates, y 0): 0.9 m out
+// from its point, and at least 0.6 m past the rooms' outside (the M62's
+// DOOR_D: 2.0 m, not 0.9 m into cab 2's nose).
+glm::vec3 outside_spot(const CabView& cab, const formats::CabDoor& door) {
+    const glm::vec3 at = door_point(door);
+    const auto way = doorway_out(cab.description().areas, door);
+    const glm::vec3 out = outward(cab, door);
+    const float reach = is_exterior(door) ? (std::max)(0.9f, way.exit + 0.6f) : 0.9f;
+    return glm::vec3{at.x, 0.0f, at.z} + out * reach;
 }
 
 float distance_xz(const glm::vec3& a, const glm::vec3& b) {
     return std::hypot(a.x - b.x, a.z - b.z);
 }
 
-bool doorway_in_reach(const CabView& cab, const glm::vec3& feet, const formats::CabDoor& door);
+bool doorway_in_reach(const CabView& cab, const glm::vec3& feet, const glm::vec3& doorway);
 
 // The open outer door whose face a step out reaches: from `feet` by `going`
 // (cab coordinates) his front comes to the door's plane, inside its width,
@@ -98,11 +132,11 @@ std::optional<std::size_t> doorway_reached(const CabView& cab, const glm::vec3& 
     const auto& doors = cab.description().doors;
     for (std::size_t i = 0; i < doors.size(); ++i) {
         const auto& d = doors[i];
-        if (!is_exterior(d) || !has_point(d) || !cab.door_open(i)) continue;
-        const glm::vec3 out3 = outward(d);
+        if (!door_out(cab, d) || !has_point(d) || !cab.door_open(i)) continue;
+        const glm::vec3 out3 = outward(cab, d);
         const glm::vec2 out{out3.x, out3.z};
         if (glm::dot(glm::normalize(g), out) <= 0.2f) continue; // not walking out
-        const glm::vec3 mid3 = door_point(d);
+        const glm::vec3 mid3 = door_face(cab, d);
         const glm::vec2 from_mid = glm::vec2{feet.x + going.x, feet.z + going.z} - glm::vec2{mid3.x, mid3.z};
         const float ahead = glm::dot(from_mid, out); // < 0: inside the face
         if (ahead < -(radius + 0.05f) || ahead > 1.0f) continue;
@@ -110,7 +144,7 @@ std::optional<std::size_t> doorway_reached(const CabView& cab, const glm::vec3& 
         float half = 0.45f; // a door with only a point: about a doorway
         if (has_plane(d)) half = std::abs(glm::dot(glm::vec2{d.plane.a[0] - d.plane.b[0], d.plane.a[2] - d.plane.b[2]}, across)) * 0.5f;
         if (std::abs(glm::dot(from_mid, across)) > half + 0.1f) continue;
-        if (!doorway_in_reach(cab, feet, d)) continue;
+        if (!doorway_in_reach(cab, feet, mid3)) continue;
         return i;
     }
     return std::nullopt;
@@ -228,14 +262,14 @@ std::optional<glm::vec3> nearest_plane_point(const CabView& cab, const float x, 
     return best;
 }
 
-// Nothing of the cab between `feet` and the doorway of `door` (testers
-// 2026-11-24: the ВЛ10's open outer door let him out through the cab's wall
-// from the room behind it): with the cab's surfaces, none crossed at his
-// waist and head on the way to it (the door's own leaf is left out, as
-// walking leaves it); without them, a floor all the way (a plane or an open
-// door's plane: the rooms' floors are apart where a wall stands).
-bool doorway_in_reach(const CabView& cab, const glm::vec3& feet, const formats::CabDoor& door) {
-    glm::vec3 to = door_point(door);
+// Nothing of the cab between `feet` and a door's `doorway` (its door_face;
+// testers 2026-11-24: the ВЛ10's open outer door let him out through the
+// cab's wall from the room behind it): with the cab's surfaces, none crossed
+// at his waist and head on the way to it (the door's own leaf is left out,
+// as walking leaves it); without them, a floor all the way (a plane or an
+// open door's plane: the rooms' floors are apart where a wall stands).
+bool doorway_in_reach(const CabView& cab, const glm::vec3& feet, const glm::vec3& doorway) {
+    glm::vec3 to = doorway;
     to.y = feet.y;
     if (const auto* surfaces = cab.collision(); surfaces && !surfaces->empty()) {
         for (const float h : {0.95f, 1.45f}) {
@@ -261,9 +295,8 @@ std::vector<std::pair<std::size_t, glm::vec3>> Engineer::get_on_points(const Cab
     const auto& doors = cab.description().doors;
     for (std::size_t i = 0; i < doors.size(); ++i) {
         const auto& door = doors[i];
-        if (!get_on_door(door)) continue;
-        const auto at = door_point(door);
-        out.emplace_back(i, glm::vec3{at.x, 0.0f, at.z} + outward(door) * 0.9f);
+        if (!get_on_door(cab, door)) continue;
+        out.emplace_back(i, outside_spot(cab, door));
     }
     return out;
 }
@@ -582,9 +615,10 @@ std::optional<std::size_t> Engineer::open_door_near(const CabView& cab, const bo
     float nearest = reach; // 1.4: the doorway reaches past the door to the car end
     for (std::size_t i = 0; i < doors.size(); ++i) {
         if (!has_point(doors[i]) || !cab.door_open(i)) continue;
-        if (exterior ? !is_exterior(doors[i]) : !is_passage(doors[i])) continue;
-        const float d = distance_xz(feet_, door_point(doors[i]));
-        if (d <= nearest && doorway_in_reach(cab, feet_, doors[i])) {
+        if (exterior ? !door_out(cab, doors[i]) : !is_passage(doors[i])) continue;
+        const glm::vec3 doorway = door_face(cab, doors[i]);
+        const float d = distance_xz(feet_, doorway);
+        if (d <= nearest && doorway_in_reach(cab, feet_, doorway)) {
             nearest = d;
             best = i;
         }
@@ -594,10 +628,11 @@ std::optional<std::size_t> Engineer::open_door_near(const CabView& cab, const bo
 
 void Engineer::get_off(const CabView& cab, const std::size_t door, const glm::mat4& car, const Outdoors& outdoors) {
     const auto& d = cab.description().doors[door];
-    const glm::vec3 out = outward(d);
-    // Down from the doorway's floor: onto a high platform when there is one.
+    // Down from the doorway's floor: onto a high platform when there is one;
+    // outside the car's rooms (outside_spot), not in its nose.
     const float sill = d.plane.a[1] != 0.0f || d.plane.b[1] != 0.0f ? (d.plane.a[1] + d.plane.b[1]) * 0.5f : 1.5f;
-    const glm::vec3 local = glm::vec3{door_point(d).x, sill, door_point(d).z} + out * 0.9f;
+    glm::vec3 local = outside_spot(cab, d);
+    local.y = sill;
     glm::vec3 scene = glm::vec3(car * glm::vec4(local, 1.0f));
     const auto floor = outdoors.floor ? outdoors.floor(scene) : std::nullopt;
     scene.y = floor ? *floor : glm::vec3(car * glm::vec4(local.x, 0.0f, local.z, 1.0f)).y;
@@ -705,7 +740,7 @@ void Engineer::get_on(CabView& cab, const std::size_t door) {
     const auto& d = cab.description().doors[door];
     // A passenger door (CanBeOpened 0) is opened by the train, not by him.
     if (d.can_be_opened) cab.open_door(door);
-    glm::vec3 inner = door_point(d) - outward(d) * 0.45f;
+    glm::vec3 inner = door_face(cab, d) - outward(cab, d) * 0.45f;
     const float plane = d.plane.a[1] != 0.0f || d.plane.b[1] != 0.0f ? (d.plane.a[1] + d.plane.b[1]) * 0.5f : d.position[1] - 1.0f;
     inner.y = plane;
     if (walks_on_planes(cab)) {
@@ -792,8 +827,8 @@ Engineer::Choice Engineer::choose(const CabView& cab, const glm::mat4& car) cons
     }
     if (mode_ == Mode::outside) {
         for (std::size_t i = 0; i < sd.doors.size(); ++i) {
-            if (!get_on_door(sd.doors[i])) continue;
-            const glm::vec3 local = glm::vec3{door_point(sd.doors[i]).x, 0.0f, door_point(sd.doors[i]).z} + outward(sd.doors[i]) * 0.9f;
+            if (!get_on_door(cab, sd.doors[i])) continue;
+            const glm::vec3 local = outside_spot(cab, sd.doors[i]);
             const glm::vec3 scene = glm::vec3(car * glm::vec4(local, 1.0f));
             const float d = distance_xz(feet_, scene);
             if (d <= 2.5f && d < nearest) {
@@ -974,7 +1009,7 @@ void Engineer::update(CabView& cab, const EngineerControls& controls, const glm:
             // no more by hand; an open one still closes.
             if (cab.door_locked(choice.index) && !cab.door_open(choice.index)) break;
             if (controls.action_ctrl
-                && (to_car_outside(sd.doors[choice.index]) || (is_exterior(sd.doors[choice.index]) && door_way(choice.index)))) {
+                && (to_car_outside(sd.doors[choice.index]) || (door_out(cab, sd.doors[choice.index]) && door_way(choice.index)))) {
                 // RTS 0x4121BC -> 0x431270: Ctrl+Enter opens the door and
                 // goes out along the car's ExteriorDoor of the same name:
                 // onto the car's walkway, or down its steps to the ground.
@@ -1040,9 +1075,9 @@ void Engineer::update(CabView& cab, const EngineerControls& controls, const glm:
                 // Out through an open outer door, or on into the next car.
                 const glm::vec3 going{local.x, 0.0f, local.z};
                 if (const auto door = open_door_near(cab, true)) {
-                    if (glm::dot(going, outward(cab.description().doors[*door])) > 0.0f) get_off(cab, *door, car, outdoors);
+                    if (glm::dot(going, outward(cab, cab.description().doors[*door])) > 0.0f) get_off(cab, *door, car, outdoors);
                 } else if (const auto passage = open_door_near(cab, false)) {
-                    if (glm::dot(going, outward(cab.description().doors[*passage])) > 0.0f) pass_ = passage;
+                    if (glm::dot(going, outward(cab, cab.description().doors[*passage])) > 0.0f) pass_ = passage;
                 }
             }
         }
@@ -1079,11 +1114,11 @@ void Engineer::update(CabView& cab, const EngineerControls& controls, const glm:
             prompt_ = tr("Locked: the door does not open now");
             break;
         }
-        prompt_ = to_car_outside(door) || (is_exterior(door) && door_way(c.index))
+        prompt_ = to_car_outside(door) || (door_out(cab, door) && door_way(c.index))
                       ? (cab.door_open(c.index) ? tr("Enter: close the door, Ctrl+Enter: go out")
                                                 : tr("Enter: open the door, Ctrl+Enter: go out"))
                   : cab.door_open(c.index) ? tr("Enter: close the door")
-                  : is_exterior(door)    ? tr("Enter: open the door (then walk out)")
+                  : door_out(cab, door)  ? tr("Enter: open the door (then walk out)")
                   : is_passage(door)     ? tr("Enter: open the door (then on to the next section)")
                                          : tr("Enter: open the door");
         break;

@@ -375,6 +375,51 @@ struct PathBind {
         }
     }
 
+    // A route as a mod (docs/vfs.md, since 2026-12-11): a mod with a route's
+    // .trk and its .tdb right in ROUTES/<folder> is that folder alone, what
+    // the sources below it have there not shown (a new version of a map over
+    // the old one, not mixed with the old one's files). A mod with a .trk
+    // alone (a fix of it) is laid over the route as any other.
+    {
+        std::unordered_map<const Source*, std::size_t> rank;
+        for (std::size_t i = 0; i < index->sources.size(); ++i) rank[index->sources[i].get()] = i;
+        // The folder key ("routes/<folder>") of a key right in it, else empty.
+        const auto route_folder = [](const std::string& key) -> std::string {
+            constexpr std::string_view routes = "routes/";
+            if (!key.starts_with(routes)) return {};
+            const auto slash = key.find('/', routes.size());
+            if (slash == std::string::npos || key.find('/', slash + 1) != std::string::npos) return {};
+            return key.substr(0, slash);
+        };
+        std::unordered_map<std::string, const Source*> whole; // folder key -> the mod it is
+        for (const auto& source : index->sources) {
+            if (source->layer != VfsLayer::mod) continue;
+            std::unordered_set<std::string> tracks, databases;
+            for (const auto& [key, file] : source->files) {
+                const auto folder = route_folder(key);
+                if (folder.empty()) continue;
+                if (key.ends_with(".trk")) tracks.insert(folder);
+                if (key.ends_with(".tdb")) databases.insert(folder);
+            }
+            // Sources lowest first: a later mod's whole route wins.
+            for (const auto& folder : tracks)
+                if (databases.contains(folder)) whole[folder] = source.get();
+        }
+        if (!whole.empty()) {
+            for (auto it = index->files.begin(); it != index->files.end();) {
+                const auto& key = it->first;
+                const auto second = key.starts_with("routes/") ? key.find('/', 7) : std::string::npos;
+                const auto found = second == std::string::npos ? whole.end() : whole.find(key.substr(0, second));
+                if (found != whole.end() && rank[it->second.source] < rank[found->second]) {
+                    index->providers.erase(key);
+                    it = index->files.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+    }
+
     // Path mounts, in mount order, each over what the sources give (not over
     // another path mount's files): a copy of each file under the source
     // folder, its path as seen under the target, read from its own source.

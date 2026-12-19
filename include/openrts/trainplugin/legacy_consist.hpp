@@ -72,6 +72,9 @@ struct CabBrakes {
     // The separating cock (BR_RAZID1 with BR_RAZOBSHK) shut: the 395 off the
     // brake pipe (Brakes.dll charges the pipe only while it is not 0).
     bool separated = false;
+    // The driver's valve is a 394 by its hint (BrakeCabControls::valve394):
+    // no controller, its handle commands no ЭПТ.
+    bool valve394 = false;
 };
 // The cab's controls read once (brake_cab_controls): per state, the 395's
 // position (valve_states; empty: I..VI), the reducer's pressure ("[4.0]" ..
@@ -80,6 +83,11 @@ struct CabBrakes {
 struct BrakeCabControls {
     std::vector<std::int8_t> valve;
     std::vector<std::int8_t> controller; // the КПТ's, as the valve's
+    // The driver's valve (BR_395ID) a 394 by its hint (valve_is_394): the
+    // 394 has no controller, so its handle commands no ЭПТ (Крылов 1983,
+    // §24, §25; the ЭП2Д's «394 кран машиниста», the 2ТЭ10М's «Тормоз
+    // поезда усл. 394»).
+    bool valve394 = false;
     std::vector<float> reducer;
     std::vector<std::int8_t> combined;
     // Its blowdown buttons (NONFIXED, the hint «Продувка …»: the ВЛ10's 15
@@ -242,6 +250,11 @@ struct RecorderParameters {
 // BrakesParameters' ids; the УР only in the working cab).
 void show_cab_brakes(const BrakesParameters& parameters, std::size_t working, const simulation::CabBrakeOutput& shown,
                      std::vector<dllhost::DisplayState>& displays);
+// The values of those gauges (display id, value), as show_cab_brakes puts
+// them: for the cab's displays the DLLs read (a train's DLL may draw a
+// needle of its own after Brakes.dll's: the 2ЭС6's ТЦ1 after its ТЦ2).
+[[nodiscard]] std::vector<std::pair<std::uint16_t, float>> cab_brake_gauges(const BrakesParameters& parameters, std::size_t working,
+                                                                            const simulation::CabBrakeOutput& shown);
 
 // A switch's AssignKey keys as RTS keeps them in ActSwitch::Key (+72, the
 // loader 0x45AE90): per key, two at most, its virtual-key code and its
@@ -327,6 +340,10 @@ struct LegacyWorld {
     // The player's train's coordinate (simulation/milepost.hpp): each
     // engine's Engine::CurrentMilepost.
     simulation::MilepostState milepost;
+    // The player's clicks on his train's displays' buttons since the last
+    // step (openrts_ts.h's OpenRTS_NextDisplayEvent); LegacyDriver::step
+    // clears them once given.
+    std::vector<dllhost::DisplayEventInput> display_events;
 };
 
 class LegacyConsist {
@@ -348,6 +365,10 @@ public:
         // the next step() puts them on Brakes.sms in place of Brakes.dll's.
         mutable std::vector<std::vector<std::uint16_t>> own_air_sounds;
         mutable std::vector<std::uint8_t> own_air;
+        // ... and their gauges (display id, value) by car, for the cab's
+        // displays the DLLs read as they read Brakes.dll's (the next step
+        // writes them after Brakes.dll's Run, or in its place).
+        mutable std::vector<std::vector<std::pair<std::uint16_t, float>>> own_gauges;
         // A locomotive's sections (own_brakes, the testers' 2026-11-21: the
         // ВЛ10У's 254 braked and released the first section only): each
         // car's driven car of its group (the sections next to it its DLL
@@ -448,6 +469,10 @@ public:
     [[nodiscard]] TapeRequest take_tape_request() { return std::exchange(tape_request_, TapeRequest{}); }
     [[nodiscard]] bool alive() const;
     [[nodiscard]] std::string error() const;
+    // Its host busy with a call that outran its time (LegacyHost::busy):
+    // the train goes on with the last outputs; how long.
+    [[nodiscard]] bool busy() const;
+    [[nodiscard]] double busy_seconds() const;
     [[nodiscard]] std::string take_messages();
     // A controller for `car` reading this consist's outputs.
     [[nodiscard]] std::unique_ptr<simulation::CarModule> controller(std::size_t car) const;
@@ -479,6 +504,10 @@ public:
     [[nodiscard]] static bool own_savpe() noexcept;
     // The module is the installed САВПЭ's (Usavp.dll; not the locomotives' Usavpl.dll).
     [[nodiscard]] static bool is_savpe_module(const std::string& module);
+    // The engine's Usavp.dll also runs an ИТП (its ITP_* keys: the screen and
+    // keys of the route indicator, ЭД4М, ЭД9М, ЭР9). openRTS's САВПЭ has no
+    // ИТП yet, so such a consist keeps the installed Usavp.dll.
+    [[nodiscard]] static bool savpe_runs_itp(const formats::EngineDefinition& engine);
     // Made with openRTS's САВПЭ: its cars' Usavp.dll not loaded.
     [[nodiscard]] bool savpe_stubbed() const noexcept { return savpe_stubbed_; }
     [[nodiscard]] bool bits64() const noexcept { return bits64_; }
@@ -654,6 +683,9 @@ bool enter_new_train(LegacyConsist& consist, std::size_t car, simulation::Train&
 // either way (the ЭД9М's I..VI, the ВЛ80С's VI..I). Without hints a 7-state
 // control is taken as I..VI.
 [[nodiscard]] std::vector<std::int8_t> valve_states(const formats::CabSwitch& control);
+// A driver's valve whose hint names the 394 («Тормоз поезда усл. 394», «394
+// кран машиниста:») and not the 395: one without the ЭПТ's controller.
+[[nodiscard]] bool valve_is_394(const formats::CabSwitch& control);
 
 // Whether a sound file (a stream's loop in a car's .sms) is a compressor's:
 // *kompr*, *compr*, *компр* anywhere, or a word of its name MK, komp or

@@ -25,6 +25,8 @@
 //       take (Kuban_RTS beside the --env-from route when not given).
 //       --no-scenery: the track only (RTS's dynamic track draws it), a quick
 //       check of the track, its items and the electrification.
+//       --no-winter: without ZDS's winter images (TEXTURES/SNOW), the
+//       objects as in summer all year.
 //
 // Only routes Steam installed for this account (the game's own folder, its
 // DLC, its Workshop items) are read; the converter hands nothing on.
@@ -101,8 +103,9 @@ void usage() {
                  "openrts-zds-convert <route name | route folder> [--out <folder>] [--language Russian] [--dump <file>]\n"
                  "                    [--rts <ROUTES folder> [--route-id <name>] [--env-from <RTS route folder>]\n"
                  "                     [--signals-from <RTS route folder> | --no-signals]\n"
-                 "                     [--place kyiv|europe|moscow | --lat <degrees> --lon <degrees>] [--no-shared] [--no-scenery]]\n"
-                 "openrts-zds-convert --game-content --rts <ROUTES folder>\n";
+                 "                     [--place kyiv|europe|moscow | --lat <degrees> --lon <degrees>] [--no-shared] [--no-scenery]\n"
+                 "                     [--no-winter]]\n"
+                 "openrts-zds-convert --game-content --rts <ROUTES folder> [--no-winter]\n";
 }
 
 #ifdef _WIN32
@@ -198,19 +201,22 @@ int main(int argc, char** argv) {
     // routes made for openRTS then mount it).
     if (args.front() == "--game-content") {
         fs::path folder;
-        for (std::size_t i = 1; i + 1 < args.size(); ++i)
-            if (args[i] == "--rts") folder = utf8_path(args[i + 1]);
+        bool winter = true;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (args[i] == "--rts" && i + 1 < args.size()) folder = utf8_path(args[i + 1]);
+            else if (args[i] == "--no-winter") winter = false;
+        }
         if (folder.empty()) {
             usage();
             return 2;
         }
-        const auto made = zds::convert_general_content({.game_folder = install->game, .routes_folder = folder, .steam_build = install->build_id});
+        const auto made = zds::convert_general_content({.game_folder = install->game, .routes_folder = folder, .steam_build = install->build_id, .winter = winter});
         if (!made.ok()) {
             std::cerr << "zds-convert: " << made.error << "\n";
             return 1;
         }
         std::cout << "game content: " << (folder / zds::general_route_id).string() << ": " << made.objects << " types, " << made.shapes
-                  << " shapes, " << made.textures << " textures and " << made.night_textures << " night ones (" << made.source_bytes / 1048576
+                  << " shapes, " << made.textures << " textures, " << made.night_textures << " night and " << made.winter_textures << " winter ones (" << made.source_bytes / 1048576
                   << " MB of images in " << made.ace_bytes / 1048576 << " MB), " << made.lamps << " lamps\n";
         for (const auto& note : made.notes) std::cout << "  " << note << "\n";
         return 0;
@@ -236,6 +242,7 @@ int main(int argc, char** argv) {
     std::string language = "Russian";
     bool shared = true;
     bool scenery = true;
+    bool winter = true;
     for (std::size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--out" && i + 1 < args.size()) out_folder = utf8_path(args[++i]);
         else if (args[i] == "--language" && i + 1 < args.size()) language = args[++i];
@@ -250,6 +257,7 @@ int main(int argc, char** argv) {
         else if (args[i] == "--lon" && i + 1 < args.size()) longitude = std::atof(args[++i].c_str());
         else if (args[i] == "--no-shared") shared = false;
         else if (args[i] == "--no-scenery") scenery = false;
+        else if (args[i] == "--no-winter") winter = false;
         else {
             usage();
             return 2;
@@ -345,6 +353,7 @@ int main(int argc, char** argv) {
         }
         request.shared_library = shared;
         request.scenery = scenery;
+        request.winter_textures = winter;
         std::optional<zds::Tile> origin;
         if (latitude && longitude) {
             origin = zds::msts_tile(*latitude, *longitude);

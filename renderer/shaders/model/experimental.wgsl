@@ -433,7 +433,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 if (in_room && lamp_outside_room(scene_lights[index]) && !effects_lamp_has_shadow(index, input.clip)) { continue; }
                 let light = lamp_light(scene_lights[index], input.world, n, physical);
                 if (any(light > vec3<f32>(0.0))) {
-                    let lit = light * effects_lamp_shadow(index, input.world.xyz, n, input.clip);
+                    let lit = light * effects_lamp_shadow(index, input.world.xyz, n, input.clip) * effects_lamp_by_day(scene_lights[index]);
                     lamps = lamps + lit;
                     if (pbr) {
                         let way = pbr_lamp_way(scene_lights[index], input.world);
@@ -451,7 +451,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 if (in_room && lamp_outside_room(ring_light) && !effects_lamp_has_shadow_of(ring_light)) { continue; }
                 let light = lamp_light(ring_light, input.world, n, physical);
                 if (any(light > vec3<f32>(0.0))) {
-                    let lit = light * effects_lamp_shadow_of(ring_light, input.world.xyz, n, input.clip);
+                    let lit = light * effects_lamp_shadow_of(ring_light, input.world.xyz, n, input.clip) * effects_lamp_by_day(ring_light);
                     lamps = lamps + lit;
                     if (pbr) {
                         let way = pbr_lamp_way(ring_light, input.world);
@@ -461,10 +461,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 }
             }
         }
-        // Weaker by day (SceneEffectSettings::lamps_in_daylight): the
-        // headlights and the scenery's lamps out in the sun.
-        lamps = lamps * (1.0 - effects.lamps.x);
-        lamps_out = lamps_out * (1.0 - effects.lamps.x);
+        // Weaker by day, each by effects_lamp_by_day above.
         // The cab's and salon's lamps by day at least half as strong as at
         // night (effects.lamps.z): they shine indoors, out of the sun (until
         // 2026-11-15 faded with the others: with the setting at 0 a cab's

@@ -176,8 +176,13 @@ struct WorldTile {
     [[nodiscard]] bool ok() const noexcept { return error.empty(); }
 };
 
+// The tile of a name w+XXXXXX+ZZZZZZ.<any>: the world file .w and its
+// sounds .ws beside it.
 [[nodiscard]] std::optional<std::pair<std::int32_t, std::int32_t>>
 parse_world_tile_name(std::string_view filename);
+// The tile of a world file w+XXXXXX+ZZZZZZ.w only (not its .ws sounds).
+[[nodiscard]] std::optional<std::pair<std::int32_t, std::int32_t>>
+parse_world_file_name(std::string_view filename);
 [[nodiscard]] RouteDefinition load_route_definition(const std::filesystem::path& route_root);
 [[nodiscard]] WorldTile load_world_tile(const std::filesystem::path& file);
 

@@ -1,0 +1,357 @@
+# openRTS network protocol v2: a draft under discussion
+
+Status: the plan (2026-12-13). Decided so far: leaving RTS's model, the
+server computing the trains and their cabs' brains, the scale (below). The
+plan of `net-authority.md` §9 (steps 0–5) stands until this one replaces
+it. Step 1 is being built (2026-12-13): the message format, the opening and
+the fallback, legacy envelopes, pings, never-reused train numbers, lasting
+car numbers, structure versions and their digest, one writer per train
+(`net.md`, "Protocol v2"). Bots over the real protocol and a slow
+link (`openrts-bots`), placements keeping car numbers: built. Moved to
+step 3 (the user, 2026-12-13, so that `step_world`, the DLLs and the
+couplings are not reworked twice): the state's owners and the commands
+between them ("State ownership" below), stamping per-car packages with the
+structure's version (while clients change structures themselves the stamp
+could not be exact) and cargo's writer (still open to all).
+
+The idea: leave RTS's network model instead of patching on top of it, and
+go from the top down: what the server needs, who writes each piece of
+state, and how clients ask. The network game is openRTS to openRTS only
+(2026-11-24), so the protocol can be openRTS's own. The locomotives' DLLs
+stay: they are content, not the network model.
+
+What "RTS's model" means here, to be dropped: train kinds as the source of
+rules (PLAYER, STATIC, LOOSE), positions every 1.5 s (0x4603), cars
+addressed by their index in the train, looks and sounds as one-off events,
+the nick as the player's identity, couplings and cuts applied by clients and
+replayed by every peer.
+
+## Decided by the user
+
+1. Leave RTS's model; build from the top down.
+2. The server gets each train's position, acceleration and the like, and the
+   **state** (not events) of its lights and sounds.
+3. A coupling is asked of the server; clients do not couple on their own.
+4. Where two players' trains meet, the server decides.
+5. **The server computes every train** (2026-12-13): its body (dynamics,
+   couplers, air, contacts, couplings and cuts) and its brain (the cab, its
+   controls, electrics, the DLLs). The driver's client sends its hands; see
+   "Who computes physics".
+6. **The scale** (2026-12-13): aimed at 64 players and 15 000 cars, built to
+   grow to 256+ players and 30 000+ cars without rewriting the core or the
+   protocol; a session of 2–8 players costs little and runs on one
+   participant's PC. One server core for both the listen server and the
+   dedicated one. The threaded tick, physics islands, sleeping trains and
+   interest management from the start; the number of active trains, the
+   replication rates, the worker threads and the connection limits are
+   settings, their practical limits measured by benchmarks, never fixed by
+   the protocol.
+7. **Refinements** (2026-12-13, accepted by the user):
+   - lasting identities are 64-bit at once: for worlds that live long, for
+     saves, and so that no number is ever reused; arrays inside keep 32-bit
+     indices;
+   - threads are designed from step 1, though turned on in step 4: each
+     piece of state has one clear owner, no global mutable state, the
+     dependencies between subsystems explicit;
+   - the test bots speak the real protocol: they connect, send commands,
+     take snapshots, live through lost packets and reconnects; no calling
+     the server's functions directly;
+   - the message format and the protocol version's negotiation come in
+     step 1, so the first steps are not built on the legacy they replace.
+
+## Proposed additions (to discuss)
+
+1. **Lasting identities.** Every car has a 64-bit number for good (kept in
+   the save) that does not change at couplings, cuts or handovers. A
+   train's number is never reused. Every per-car package is addressed by
+   the car's number, not its index in the train; on the wire the numbers go
+   as varints, so a small number costs as little as a 32-bit one.
+2. **One writer per field.**
+   - The server: a train's structure (its cars and a version), its motion
+     and visible state (lights, sounds, doors, pantographs), its owner,
+     switches, signals, routes, time, weather, cargo and industry, TRAFFIC.
+   - The driver's client: its hands on its train's controls, its own place
+     and camera (decision 5; until then this draft gave the owner's client
+     its train's motion).
+   - Anything else from anyone else is refused by the server.
+3. **Versions instead of events.** A train's structure has a version; every
+   per-car package carries it and one for an older version is dropped.
+   Lights, sounds and doors go as a numbered state: on a change and whole
+   every few seconds. Looped sounds stop by themselves without a refresh
+   (a lease); the horn is a state "held", not an event.
+4. **The server keeps everything and serves joiners.** A new player, one
+   coming back or one coming within range gets the whole state from the
+   server, never by asking the owner. The server is the one place to read
+   the truth from.
+5. **One clock.** The server gives its time; clients estimate their offset
+   by the ping. Motion carries a server time stamp: remote trains draw
+   smoothly, and the server judges a contact with both trains at the same
+   moment, not from copies of different ages.
+6. **Two trains meeting.** The server computes both (decision 5), so it
+   finds the contact itself, in the tick's serial phase, and decides:
+   coupling, a bump or a push. (Until 2026-12-13 proposed: from both
+   clients' motion with 1–2 s of history.)
+7. **Nobody's cars** (standing cars cut off and pushed: nobody runs them
+   honestly now): the server runs them as it runs every train (decided with
+   5; the other way, the pusher owning them for a while, dropped).
+8. **A handover** changes only whose hands work the train: its state stays
+   on the server, nothing is copied between clients (now it is guesswork by
+   car uids). Still a transaction: asked, confirmed by the new driver, the
+   journal says why.
+9. **Switches: a request with an answer**: "accepted" or "refused, why",
+   with the switch's version. A client may show the throw at once but takes
+   it back on a refusal. The round-robin re-send gives way to a digest: the
+   client compares and asks only for what differs.
+10. **Logging in and coming back.** A session token in place of "the same
+    nick takes the user's trains over", later a password or a Discord login.
+    A link lost for a few seconds comes back to the same session; the train
+    stands or the server runs it meanwhile.
+11. **Roles and rights**: player, helper, dispatcher, admin, observer. The
+    server checks every request by role; the dispatcher's console is a
+    client like any other with its own role.
+12. **Checks on the server**: a client's hands on a train it does not
+    drive, on a control its cab lacks, a request beyond its role. Refused
+    with a journal line: not an anti-cheat, a guard against a client's bugs.
+    (With motion on the server the old checks of positions and
+    accelerations are not needed.)
+13. **Transport**: a ping every 2 s and a time-out; bounded queues; two
+    channels, a reliable one for requests and structure and a "latest only"
+    one for motion; far trains' motion goes less often (interest
+    management). Car and train numbers are 64-bit (item 1), no count is
+    capped by a field's width.
+14. **openRTS's own message format**: tagged fields, so a new field does not
+    break an older reader (many decoders now drop a package with trailing
+    bytes). One protocol revision in the hello; a mismatch is refused with a
+    plain message.
+15. **The server's decisions in sight**: every decision in the journal with
+    its reason ("coupling 12+15: 12 takes 15 in, because …"); a replay from
+    the packet dump (the dump exists); an in-game overlay with ping, losses
+    and queues.
+16. **Tests without people**: headless bot clients over the real protocol
+    and sockets (refinement 7), through a link that drops, delays and
+    reorders packets: they connect, drive, couple, take snapshots and
+    reconnect, so a network release is checked before a game with testers;
+    the same bots are the benchmarks of the scale.
+
+## Who computes physics (decided 2026-12-13)
+
+The aim: a world of its own (as Rust or Unturned), driving without a
+dispatcher (an algorithm, maybe an LLM on top), freight, passengers and
+shunting, with 3 000 to 15 000 cars on the map; later electrics down to
+single wires, as Metrostroi does.
+
+**Measured** (2026-12-13, `openrts-coupler-run`, one core of a Ryzen 9800X3D,
+the tool's own locomotive, openRTS's couplers with their substeps and the
+air brakes, the train step 0.05 s): 3.4 µs per car per step with 62 cars,
+2.2 µs with 302 cars, the tool's own watching and files included. One core
+keeps about 23 000 moving cars in real time. Most of a world's cars stand,
+asleep, at no cost; a real server's extras (the route's track, contacts,
+the network) are guessed at two to three times that.
+
+**What follows.** The cars' dynamics is not what limits a world of 15 000
+cars. With traffic and nobody's cars the server computes most of the
+world's motion anyway; letting clients compute their own trains saves
+little and keeps every fault of two authorities.
+
+**Decided** (the user, 2026-12-13).
+- The server computes every train's body: dynamics, couplers, air along the
+  train, contacts, couplings and cuts.
+- The "brain" (cab, controls, electrics, a DLL) runs on the server too, as
+  Metrostroi's systems do (as far as known: on its server). The client moves
+  handles and switches at once for the hand's feel, and smooths its own
+  train's motion; lamps and needles follow the server's state, one round
+  trip later.
+- The modules are written to run on either side (their state serialisable,
+  a fixed step), so the brain can move to the driver's client later if the
+  cab's delay is felt.
+- RTS's x86 locomotive DLLs run in the server's DLL hosts (Windows);
+  native modules (C++, Luau) run anywhere.
+
+**Threads, from the start.**
+- From step 1 every piece of state has one owner: an island (its trains),
+  the world (switches, signals, routes), a connection. No global mutable
+  state; a change across owners goes as a command into a queue, applied in
+  the serial phase. A test steps the islands in a shuffled order and wants
+  the same result, so turning the threads on (step 4) changes nothing.
+- A train (cars joined by couplers) is an island, stepped as one job; the
+  islands run in parallel on a job system.
+- Each tick in phases: inputs; islands in parallel, reading the world (switches,
+  signals) as it was at the tick's start, writing their wishes to queues;
+  then one serial phase for contacts, couplings, cuts, switches and
+  signals; then the clients' updates encoded in parallel.
+- A train's electrics and train wires live inside its island: no locks.
+- One Luau VM per train (Luau's VMs are independent), so scripts run in
+  parallel too, not in one game thread.
+- Standing trains sleep; far trains may later step as one rigid body.
+- Updates go to each player for the trains near him; far ones less often.
+
+**Scale** (decision 6).
+- Aimed at 64 players and 15 000 cars on the map, some 500 trains moving:
+  by the measure two to four of the server's cores with room to spare.
+- Built for 256+ players and 30 000+ cars without rewriting the core or the
+  protocol: nothing in either assumes the smaller numbers.
+- A session of 2–8 players costs little: one participant's PC runs it in
+  his game, the same server core as the dedicated server's (one core, a
+  library behind both).
+- The active trains, the replication rates, the worker threads and the
+  connection limits are settings. How far a server goes is measured by
+  benchmarks (the headless bots of item 16), not set by the protocol.
+
+**Open.** The dispatcher algorithm.
+
+## State ownership (decided 2026-12-13)
+
+Requirements for the server's simulation, from step 3 on; the threaded
+tick of step 4 rests on them. Where they stand (2026-12-14): the trains'
+junction writes (6) and the order of the trains' step (4) are done (step 3,
+first part); the rest of the tick still changes trains, cars and the
+infrastructure from wherever it stands.
+
+1. **One owner per mutable object.** Every object that changes (a train,
+   its cars, a switch, a signal, a route, a section's occupancy, a
+   station's interlocking) has exactly one owner at a time: the train's
+   island, the interlocking, the session. Only the owner writes it.
+2. **Commands between owners.** One owner changes another's object only by
+   a command to it (a coupling asked of the trains' islands, a switch
+   asked of the interlocking, a train's occupancy told to the
+   infrastructure), never by writing it directly.
+3. **Commands in their phase.** Commands are collected during a phase of
+   the tick and applied in a set phase of the simulation (for example:
+   inputs, trains' physics, contacts and couplings, infrastructure,
+   outputs), each in a fixed order, so a command's effect does not depend
+   on when in the phase it was made.
+4. **Independent islands in any order.** The result of a tick does not
+   depend on the order in which independent islands (trains that do not
+   touch each other) are stepped: the same inputs give the same state
+   whatever the order or the number of threads.
+5. **Couplings and cuts move cars, not their identities.** A coupling or a
+   cut changes which train (island) owns the cars and nothing else: every
+   car keeps its lasting number (`TrainCar::lasting`), its state and its
+   history across it; the trains' structure versions grow.
+6. **The infrastructure apart from the trains' tasks.** The global state of
+   the infrastructure (switches, signals, routes, occupancy, the
+   interlocking) is never written directly from the parallel tasks that
+   step the trains; those tasks read a snapshot of it and send commands,
+   which the infrastructure's own phase applies.
+
+## How to get there (proposed)
+
+Protocol v2 is made beside the old one; one game never mixes them. Each step
+needs a new client and a server restart (the community server runs on the
+user's PC).
+
+1. (Built 2026-12-13, `net.md`, "Protocol v2".) The message format and the
+   protocol version's negotiation (14); 64-bit identities, writers and
+   structure versions (1–3), counts without protocol caps; the headless
+   bots over the real protocol (16), the measure of every step after. The
+   state's owners laid out for threads moved to step 3.
+2. The server's whole state for joiners, and the clock (4–5); interest
+   management from here on.
+3. All motion on the server: the driver's client sends its hands, moves
+   them at once and draws its own train smoothly from the server's state;
+   couplings, contacts, nobody's cars and handovers on the server (6–8). It
+   grows from what works: the server runs trains already (the engineer of
+   v0.71.0; the server program's default since 2026-12-14).
+
+   Done when (the first three moved here from step 1):
+   - every mutable object has one owner, and the server's tick changes
+     another owner's objects only by commands applied in their phase
+     ("State ownership", 1–3) - *done 2026-12-14 for what the tick has*:
+     a train's step writes only its own cars (its DLLs too: their host is
+     its); the junctions are written in their phase after the trains
+     (below); the dispatcher's waiting points from traffic are passed
+     after every train's orders, by the trains' ids, and the dispatcher
+     and the signals step apart from the trains; the substations' loads are
+     summed as integers; meetings and couplings change two trains only in
+     the world's first phase, coupler breaks only in its fifth (after the
+     physics, from the last train back), each by the server; players'
+     packages are applied between ticks (the inputs), each checked for its
+     writer. The islands on threads and mods' commands are step 4's;
+   - a test steps the same world with its independent islands in shuffled
+     orders and gets the same state, bit for bit ("State ownership", 4) -
+     *done 2026-12-14*: `tests/world_order_test.cpp` steps a passing loop
+     as given, backwards and shuffled and compares the junctions after
+     every step and the trains' saved state at the end; it fails with the
+     old order (a switch left free under a train following another 25 m
+     behind);
+   - the infrastructure is written only in its own phase, never from the
+     trains' steps ("State ownership", 6) - *done 2026-12-14 for the
+     junctions*: a train's step queues its occupations, releases, holds
+     and run-throughs (`JunctionWrite`), `step_physics` applies them after
+     the last train, releases before occupations, by the trains' ids
+     (`apply_junction_writes`); the train counts its tail's ClearanceDist
+     itself, and its own walks see its queued run-throughs; the track
+     counts writes made while the trains step (`writes_while_trains_step`,
+     the test's check: none). The line's substation loads are summed as
+     integers and its burns given by train, whatever the order the trains
+     were applied in. Still written from the train's step: nothing of the
+     track; the signals and the dispatcher step apart from the trains' step.
+     A junction keeps the trains on it (`JunctionState::occupants`): a
+     train letting it go leaves it occupied, and its switch where it lies,
+     while another is still on it (before: a train following another
+     closer than ClearanceDist stood on a free switch that could be thrown
+     under it; `tests/junction_occupancy_test.cpp` reproduces it). A
+     stop-gap until the native signalling's `OccupancyBuilder`; trains no
+     longer in the world are forgotten each step (`keep_occupants`);
+   - couplings and cuts are made on the server and move cars between
+     islands keeping their lasting numbers and state; the clients no
+     longer change trains' structure ("State ownership", 5) - *done
+     2026-12-14 for players' couplings and cuts* (revision 2, `net.md`,
+     "Couplings and cuts by the server"): the client asks
+     (`coupling_ask`, `cut_ask`), the server checks the crew, the
+     structure versions and the distance, makes it and tells everyone,
+     the asker too, or refuses with why (`structure_refused`). Since
+     2026-12-14 the server's trains meet players' trains in its step (held
+     at them, the pushes sent to their owners, `net.md`, the pusher; a
+     coupling with one is still asked by the player's client), and the
+     trains it steps itself are no longer moved a second time by the
+     players' trains' extrapolation (they went twice as far as their
+     speed). A broken coupler of a train the server steps is cut by the
+     server (`net.md`, "Every motion on the server"); of a train its
+     player's openRTS runs (`--client-runs-trains`, or chosen in the
+     train's menu) still on that computer;
+   - per-car packages carry the structure's version - *done 2026-12-14*
+     (`net.md`, "Stamped per-car packages": the `legacy` envelope's
+     stamp, the version the client's cars match, dropped on the server
+     when the train's cars changed since); cargo has its writer - *done
+     2026-12-14*: its crew, anyone for nobody's cars, a console (`net.md`,
+     "One writer per train");
+   - all motion on the server for every train, the driver's client sending
+     its hands; the bots measure it over a slow link - *done 2026-12-14*:
+     the server program runs the trains it gives openRTS players by
+     default, its TRAFFIC, and nobody's cars (asleep till moved; a push or
+     a train running in moves them); coupler breaks and derailments of the
+     trains it steps are its own and told to everyone; the trains it runs
+     keep their state for placements and go on from a kept one (`net.md`,
+     "Every motion on the server"). The bots drive (`--drive`): 8 engineers
+     through 40 ms ± 20 ms in `openrts.server`, and on Kuban 6 ЭД9М of 4 cars the
+     server ran (their DLLs in its host) with 6 bot engineers through
+     60 ms ± 30 ms (a round trip of 155–172 ms): all at their controls for
+     50 s, about 10 hands a second each, some 25 cabs a second each back,
+     their places, none lost; the server late once, 500 ms, as it took the
+     six trains (their DLL hosts starting). The trains stood: the hands
+     were on no control. Still on a
+     player's computer: a train its player's openRTS runs by choice, an RTS
+     player's, and every train when the server has no content. Not done
+     here: the driver's client moving its controls at once and drawing its
+     own train smoothly from the server's state is the engineer's of
+     v0.71.0, not measured on a slow link (the bots do not draw).
+4. The threaded tick: islands on a job system, the phases, sleeping trains,
+   one Luau VM per train; one server core for the listen and the dedicated
+   server. Mods are one more source of commands: they read the tick's
+   snapshot in a mods' slot at the start of the inputs phase; their
+   commands are applied in their phases after the console's, the
+   dispatchers' and the players' of the same tick (the first applied wins
+   between sources, the latest within one), each checked for rights,
+   staleness (the snapshot's versions) and conflicts (`mods-api.md`
+   §2.4–2.5, decided 2026-12-14).
+5. Switches, logins, roles, checks, transport, tooling (9–13, 15), in the
+   order the games show they are needed.
+
+## Open questions
+
+- The dispatcher algorithm (an LLM maybe on top).
+- How the cab's brain splits into modules that run on either side: train
+  logic, the user's craft (`net-authority.md` §9 step 4, the player's train
+  on the server, is now decision 5).
+- The user's further questions (to come).

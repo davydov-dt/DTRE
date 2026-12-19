@@ -38,7 +38,9 @@ rts1.exe; findings from the decompiled code, on a copy of the database.
   Their authors number them as their DLLs address them: the 3ЭС4К's
   MPSU has its ЭПТ's objects (SubID 366 .. 377) taken out, the rest not
   renumbered, and in the file's order its fault window's black background
-  (SubID 378) came where the DLL shows the ЭПТ's current, a black screen.
+  (SubID 378) came where the DLL shows the ЭПТ's current, a black screen
+  (black as openRTS sampled it till 2026-12-13, clamped to the edge; RTS's
+  repeat makes it a quarter covering, «Drawing» below).
   Of the 380 screens with SubIDs in the installation, 376 have them as
   their positions (as RTS); the 3ЭС4К's MPSU and the ЭД9М's УПУ screen
   have gaps. The УПУ's stop short of its n (50 declared, 34 given, numbered
@@ -100,6 +102,20 @@ rts1.exe; findings from the decompiled code, on a copy of the database.
   to its parent's.
 - Shaders Tex, BlendATex, AddATex draw unlit; BlendATex, BlendATexDiff,
   AddATex, AddATexDiff blended.
+- **PROBABLE** The textures are sampled as every RTS texture (`0x44150C`:
+  `GL_REPEAT`, `GL_LINEAR_MIPMAP_LINEAR`, `reverse/shape-rendering.md`; not
+  traced that the cab's `Textures` take that upload). An object whose UV
+  is one point (u0 = u1, v0 = v1) has no derivatives, so all its quad takes
+  the top level filtered at that point: an inner point a flat colour (the
+  ЭП20's and 2ЭС6's coloured fills), the corner (UV 0 0 0 0) the image's
+  four corners a quarter each, wrapped. The installed MSUDs root each page's
+  objects in such a full-screen FRAME (the 2ЭС4К's «фон ПСН», «фон ЭПТ»,
+  «фон ошибки», the 3ЭС4К's «фон ПСН» and «фон ошибки»: UV 0 0 0 0 on
+  `mpsu1e.ace` / `mpsu1.ace`, whose top left texel is opaque black, the
+  other corners clear), over the page's picture that object 0's frame
+  draws (on the 2ЭС4К its 14th frame the ЭПТ page, its 3rd the ПСН page):
+  so black covering a quarter. Whether RTS draws screens with an alpha
+  test (which would leave it out) is UNKNOWN.
 - Blink: with `Fade[2]` > 0, `Fade[0]` runs modulo 2 × `Fade[2]` and the
   object shows while it is ≤ `Fade[2]`.
 - FRAME: the area quad. ARROW: turned about Center by (Pt[4] − v) × Pt[5] /
@@ -180,6 +196,20 @@ rts1.exe; findings from the decompiled code, on a copy of the database.
 - `CopySubObjects` by `ScreenID` (above). The screens are sampled
   anisotropically (16) and half a mip level sharper than RTS samples them
   (`renderer/src/screen_quads.cpp`; testers found the ЭП20's БЛОК blurry).
+- **Repeated textures** (2026-12-13; testers: the 2ЭС4К's MSUD showed its
+  ЭПТ page black, its needles and figures alone on it). The screens'
+  textures were sampled clamped to the edge, so a point UV at the corner
+  took the top left texel alone: the page roots above («Drawing») drew
+  opaque black over their pages' pictures (the 2ЭС4К's ЭПТ and ПСН pages
+  and fault window, the 3ЭС4К's ПСН page and fault window). Now they
+  repeat, as RTS (`ScreenQuadRenderer`'s samplers of the textures, both
+  paths; the supersampled path's own images still stop at their edges):
+  the pages show under a quarter covering black. `viewer::screen_texel`
+  samples the same on the CPU (`openrts-train-check --screens-image`,
+  test `openrts.cab_screen_sampling`). An object whose UV reaches its
+  image's edge takes the far edge's texels into its outer half texel, as
+  in RTS (the model shader keeps such draws inside, `keep_inside`; the
+  screens do not).
 - **Supersampled screens** (openRTS, 2026-11-14; on by default, "Sharp cab
   screens" in the Graphics panel; off: every object straight onto the
   panel, as RTS). The ЭП2Д's БЛОК (`block1.ace`, 2048 x 2048) is the
@@ -206,6 +236,18 @@ rts1.exe; findings from the decompiled code, on a copy of the database.
   A line a fifth of a pixel wide now shows about half its brightness (a
   fifth of its light in linear light); turned needles and hard alpha edges
   lose their steps.
+- **Characters a font lacks** (openRTS, 2026-12-12; RTS leaves a gap).
+  A label's character not drawn in its alphabet's image (its cell empty,
+  as І, Ї, Є, Ґ in the КЛУБ's `stanc.ace`, or not in the alphabet) is
+  stood in for from the glyphs that are (`viewer/src/screen_glyphs`):
+  its look-alike in the other script (Latin H for Н, Cyrillic Т for T,
+  І for I; Е for Ё), else I as the stem of Т, T or Г, V as Н's arms
+  above its bar over Х's lower crossing; parts of other glyphs' cells
+  laid into the character's box. Nothing for the rest. The cells are read
+  from the alphabet's image (alpha, or brightness for an opaque one),
+  once per font. The texts the DLLs write are drawn as they come; the
+  own КЛУБ's turns Roman numerals into Arabic itself
+  (`brakes-dll-replacement.md`).
 - Not done: LINK (2-D scenes), close-up scenes, `CopySubObjects` by
   `SceneID`, the lighting of the `…Diff` shaders.
 
@@ -216,6 +258,13 @@ rts1.exe; findings from the decompiled code, on a copy of the database.
   blink and is hidden in the second half.
 - **CONFIRMED** a LAMP display (type bit 2) shows its node while its State
   is set and not blinked off (`0x4B355C(node, fade, on)`).
+- **CONFIRMED** only an ARROW (type bit 1) sets its node's frame, from its
+  value over the `ValuesRange`. A LAMP leaves the frame alone, lit or out:
+  its node stands as the shape has it, or where another control of the
+  same node turned it. The ЧМЭ3's 3СЛ2М (`mdd_CHME3-Alias` `cab.s`) has
+  the needle's glow `speezdel_l`, LAMP 29, as a child of the needle
+  `speezdel` with the needle's own keys 0..15; until 2026-12-12 openRTS
+  drew a lit glow at its last key: a second needle at 150 km/h (testers).
 - **CONFIRMED** a DISPLAY (type bit 4) has `StateNodes ( n "node" ... )`
   (`+52` names, `+56` nodes, `+68` count): node j is shown for bit j of the
   State, or, with flag `0x40000` (`DISPLAY_SEQUENCE`), when the State is

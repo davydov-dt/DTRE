@@ -88,20 +88,24 @@ void alsn(KlubState& s, const KlubInputs& in) {
                     s.signal.flags |= 0x20;
                 }
                 if (s.signal.aspect[0] >= 3 && s.signal.aspect[0] <= 7 && (s.flags & f::train_mode)) s.train_order = true;
-                if (no_codes(s.signal.aspect[0])) {
+                // The signal that gave КЖ, not passed yet (as near as it
+                // was, give or take a roll back), opened to a shunting
+                // aspect: without codes, or white on its train head (code Б:
+                // RESTRICTING, as the dispatcher's shunting order sets it;
+                // testers 2026-12-12, a train running on КЖ got К at once).
+                // Its section still gives КЖ; К once the train is past it
+                // (Brakes.dll showed К at once, as the old RTS).
+                const bool kzh_ahead = (s.device & d::after_kzh) && !lost && klub_kzh_until_passed() && s.kzh_distance >= 0.0f &&
+                                       g.distance <= s.kzh_distance + 5.0f;
+                if (kzh_ahead && (no_codes(s.signal.aspect[0]) || s.signal.aspect[0] == 2)) {
+                    s.signal.aspect[0] = 1;
+                    s.signal.speed_limit = 0.0f;
+                    s.kzh_distance = g.distance;
+                } else if (no_codes(s.signal.aspect[0])) {
                     if (!(s.device & d::after_kzh)) {
                         s.signal.aspect[0] = 2;
                         s.signal.speed_limit = white_limit;
                         s.signal.flags |= 0x20;
-                    } else if (!lost && klub_kzh_until_passed() && s.kzh_distance >= 0.0f && g.distance <= s.kzh_distance + 5.0f) {
-                        // The signal that gave КЖ, not passed yet (as near
-                        // as it was, give or take a roll back), opened
-                        // without codes: a shunting signal. Its section
-                        // still gives КЖ; К once the train is past it, the
-                        // codes gone (Brakes.dll showed К at once, as the
-                        // old RTS).
-                        s.signal.aspect[0] = 1;
-                        s.kzh_distance = g.distance;
                     } else {
                         s.kzh_distance = -1.0f;
                     }
@@ -270,7 +274,9 @@ void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sou
             s.limit_marks |= 0x40000;
             s.rise_run = 0.0f;
         }
-        const float wagon = k.ept ? 25.0f : 14.0f;
+        // In conventional 14 m cars (условные полувагоны) for every train,
+        // with ЭПТ or without (testers 2026-12-13; 25 m with ЭПТ before).
+        constexpr float wagon = klub_conventional_wagon;
         if (wagon * static_cast<float>(s.wagons) <= s.rise_run) {
             if (s.limit_marks & 0x40000) sound.notice();
             s.limit_marks &= ~0x40000u;
@@ -539,6 +545,11 @@ void epk(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sounds
     }
     if (in.epk_key) {
         const std::uint32_t seen = in.powered ? s.signal.aspect[0] : 0u;
+        // The timer before this step: the whistle starts when it passes 5 s.
+        // Unpowered it jumps to 5 at once, and the whistle must start then
+        // too (testers 2026-12-10: the ЭПК tripped silent with the КЛУБ-У or
+        // the БЛОК off; the УКБМ whistles).
+        const float before = s.timer;
         if (!in.powered && s.timer < 5.0f) s.timer = 5.0f;
         if ((!(s.flags & f::vigilance) && in.powered && !(s.flags & f::epk_vented)) || (s.flags & f::developer)) {
             if (s.timer > 0.0f && s.timer < 45.0f) {
@@ -549,7 +560,7 @@ void epk(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sounds
             }
         } else {
             s.timer += dt;
-            if (s.timer >= 5.0f && s.timer - dt < 5.0f) sound.whistle(true);
+            if (s.timer >= 5.0f && before < 5.0f) sound.whistle(true);
             if (s.timer > 12.0f || (s.flags & f::epk_vented)) {
                 if (k.epk_fitted) {
                     s.timer = 45.0f;
@@ -590,6 +601,12 @@ void epk(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sounds
         s.epk_bit = false;
         out.epk_bit_written = true;
         s.flags &= ~f::epk_vented;
+    }
+    // The КОН's count of the key turned off: afresh a minute after the last
+    // (testers 2026-12-11; a stand cleared it until then).
+    if (s.kon_offs > 0) {
+        s.kon_off_age += dt;
+        if (s.kon_off_age > 60.0f) s.kon_offs = 0;
     }
     if (in.powered) {
         if (s.kon_timer < 10.0f) {
@@ -706,6 +723,12 @@ void answers(KlubState& s, const KlubSettings& k, const KlubInputs& in, const So
             s.periodic = 0.0f;
             s.flags &= ~f::vigilance;
             s.device &= ~d::kon;
+            // The КОН counts the key turned off on the move: the fourth in a
+            // row vents at once (the КОН's timer as run out, epk()).
+            if (in.powered && std::abs(in.speed) > 0.1f && !(s.flags & f::double_traction)) {
+                s.kon_off_age = 0.0f;
+                if (++s.kon_offs >= 4) s.kon_timer = 10.0f;
+            }
         }
     }
 }

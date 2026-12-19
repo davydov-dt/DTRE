@@ -1,0 +1,5 @@
+/* docs.openrts.dev: the main column is never shorter than the window,
+   so a long side menu does not run past the footer on a short page. */
+.md-main__inner {
+  min-height: calc(100vh - 2.4rem - 6rem);
+}

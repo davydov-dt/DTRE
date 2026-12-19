@@ -31,6 +31,24 @@ enum class VoicePlayback : std::uint8_t {
 // attenuation, as RTS with DirectSound 3D buffers).
 enum class VoiceSpace : std::uint8_t { flat, panned, positional };
 
+// The sound mixer's categories (openRTS; the "Sound" settings, testers
+// 2026-12-11: the dispatcher's voice lost under a running diesel): every
+// voice and voice-chat stream is in one, heard at its category's volume
+// times the master volume.
+enum class SoundCategory : std::uint8_t {
+    own_train,        // the train the player drives: its cars, its cab
+    other_trains,     // every other train
+    weather,          // rain, snow
+    surroundings,     // the world's sounds: .ws sources, crossings, loading
+    voice_general,    // the voice chat on the radio
+    voice_dispatcher, // the voice chat: the dispatcher's
+    voice_nearby,     // the voice chat: a player heard directly, aloud or a radio next to us
+};
+inline constexpr std::size_t sound_category_count = 7;
+// The category of a script's sounds by whom it plays for (the trains' are
+// set by the caller: which one is the player's changes).
+[[nodiscard]] SoundCategory sound_category_of(formats::SoundOwner owner) noexcept;
+
 // Where sound scripts send their voices: the miniaudio engine, or a recorder
 // in tests. Positions are in scene coordinates.
 class VoiceSink {
@@ -55,6 +73,11 @@ public:
     [[nodiscard]] virtual std::optional<std::uint64_t> cursor(VoiceId voice) const {
         (void)voice;
         return std::nullopt;
+    }
+    // The mixer's category the voice is heard in (SoundCategory).
+    virtual void set_category(VoiceId voice, SoundCategory category) {
+        (void)voice;
+        (void)category;
     }
     // The voice rides with the listener (SoundInputs::with_listener): no
     // Doppler shift for it.
@@ -169,6 +192,10 @@ public:
     // one-shots, releases and jumps, the group going on and off) to stderr,
     // each line starting with `label` (OPENRTS_SOUND_TRACE in the viewer).
     void set_trace(std::string label) { trace_ = std::move(label); }
+    // The mixer's category of its voices (at first by its owner,
+    // sound_category_of): those playing move to it at the next update.
+    void set_category(SoundCategory category) noexcept { category_ = category; }
+    [[nodiscard]] SoundCategory category() const noexcept { return category_; }
 
     [[nodiscard]] bool active() const noexcept { return active_; }
     // The whole state as a network sends it (RTS 0x463A): per stream the
@@ -283,6 +310,8 @@ private:
     bool random_loop_phase_ = false;
     std::uint64_t loop_phase_car_ = 0; // set_random_loop_phase's car
     std::string trace_; // set_trace: empty, none
+    SoundCategory category_ = SoundCategory::surroundings;
+    SoundCategory voices_category_ = SoundCategory::surroundings; // the one its playing voices were put in
     float clock_ = 0.0f; // s of updates, for the trace
     void note(std::size_t stream, const std::string& what) const;
 };

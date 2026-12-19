@@ -183,7 +183,7 @@ formats::WagonOverrides StockRules::apply(const formats::WagonDefinition& car, c
             if (const auto named = formats::draft_gear_from(value)) {
                 gear = *named;
             } else if (impl_->messages.find(value) == std::string::npos) {
-                impl_->messages += "stock rules: " + s.name + ": draft_gear \"" + value + "\" is not Ш-1-ТМ or none\n";
+                impl_->messages += "stock rules: " + s.name + ": draft_gear \"" + value + "\" is not Ш-1-ТМ, Р-2П, Р-5П, passenger or none\n";
             }
         } else if (lua_isnil(t, -1)) {
             gear = formats::DraftGear::file;

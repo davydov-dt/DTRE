@@ -52,10 +52,15 @@ public:
     // '|'; testers 2026-12-10: a dispatcher with half the map rang all the
     // time).
     bool approach(const net::ConsoleApproach& approach);
+    // A radio call heard (net::v2::RadioCall, the chat window's; 2026-12-13):
+    // a notice of its own among them, "Calling: …" (`text`), the caller's
+    // train as the map has it (0 none: a dispatcher, on foot).
+    void radio_call(const std::string& text, std::uint64_t view_train);
     // The notices: small ones in the game's bottom right corner, 4 at most,
-    // each 15 s; a click on one centres the map on its home signal (the
-    // camera stays: the map's Ctrl+T takes it there), its cross shuts it.
-    void notices(TrackControl* map, const simulation::SignalSystem* signals);
+    // each 15 s (a call's 12 s); a click on one centres the map on its home
+    // signal (the camera stays: the map's Ctrl+T takes it there), a call's
+    // on the caller's train; its cross shuts it.
+    void notices(TrackControl* map, const simulation::SignalSystem* signals, TrainView* trains = nullptr);
 
 private:
     // "Станционные маршруты" (the server window's, rts_server.exe's
@@ -94,6 +99,8 @@ private:
         std::uint32_t item{};
         double shown_at = -1.0; // ImGui time, -1 not drawn yet
         std::uint64_t id{};
+        bool call = false;       // a radio call's (radio_call), not a bell's
+        std::uint64_t train{};   // a call's: the caller's train on the map, 0 none
     };
     std::vector<Notice> notices_;
     std::uint64_t next_notice_ = 1;

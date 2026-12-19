@@ -7,7 +7,7 @@ accepted.
 
 ## Before you start
 
-- Questions, ideas and bugs go to [Discord](https://discord.gg/NGTU7mKJXZ).
+- Questions, ideas and bugs go to [Discord](https://discord.openrts.dev).
   For a bug, say what you did, what you expected and what happened, and
   attach `openrts.log`. It is in `%LOCALAPPDATA%\openRTS`, next to
   `openrts.1.log` and `openrts.2.log` from the two runs before.

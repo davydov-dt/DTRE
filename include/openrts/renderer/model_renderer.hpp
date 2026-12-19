@@ -195,6 +195,30 @@ struct ModelRainGlass {
     std::array<float, rain_grid_columns * rain_grid_rows> wiped{};
 };
 
+// A large translucent primitive's triangle (the model's space, y up) and
+// whether its texture lets the view through anywhere on it
+// (formats::shows_through at rain_glass_opaque_alpha).
+struct LabelTriangle {
+    glm::vec3 a{}, b{}, c{};
+    bool shows_through = true;
+};
+// The drops stay off a texel over this alpha (model/interface.wgsl's
+// rain_on_glass: drawn opaque there).
+inline constexpr float rain_glass_opaque_alpha = 0.9f;
+// Whether a large translucent primitive is labels laid over an opaque
+// surface of its model (lettering on a desk or a wall), not glass: no
+// raindrops or snow on it (ModelRainGlass). From up to 32 of its triangles
+// the drops could be on, spread over it, a segment 3 cm each way along the
+// normal from the middle; most of them (6 in 10) meeting one of `opaque`
+// (three corners a triangle), it lies on a surface. A window has nothing
+// behind it but its frame at its edges. Only the triangles showing through
+// and not facing up or down take part (rain_on_glass draws none on the
+// others), all of them when none is such: the ЧМЭ3's lettering on its
+// walls shares its primitive with small boxes opaque in its texture, whose
+// sides stand free, and was taken for glass, snow on its plates (testers
+// 2026-12-12).
+[[nodiscard]] bool lies_on_surface(std::span<const LabelTriangle> own, std::span<const glm::vec3> opaque);
+
 struct ModelLighting {
     glm::vec4 sun_diffuse{1.0f};
     glm::vec4 sun_ambient{0.5f, 0.5f, 0.5f, 1.0f};
@@ -268,6 +292,7 @@ struct ModelFrameContext {
     glm::mat4 view_projection{1.0f};
     glm::vec3 camera_position{};
     ModelLighting lighting{};
+    bool cull_ranges = false;
 };
 
 using ModelTransform = glm::mat4;
@@ -303,6 +328,12 @@ struct GpuTexture;
 struct TextureOverride {
     std::uint32_t image{};
     std::shared_ptr<const GpuTexture> texture;
+    // The primitives with this image drawn unlit too (RTS prim_state flag
+    // 0x100 on the instance, rts1.exe 0x4AC17C): a cab TextureChange whose
+    // Change is 1 or 2 while it is on (0x51514C). The lit variant (gauges
+    // backlit, a КЛУБ keyboard, a cab's night textures) shows at its own
+    // brightness instead of in the cab's light.
+    bool unlit = false;
 };
 
 struct NodeAdjustment {
@@ -365,6 +396,12 @@ public:
     [[nodiscard]] explicit operator bool() const noexcept;
     [[nodiscard]] ModelBounds bounds() const noexcept;
     [[nodiscard]] const core::VirtualPath& source() const noexcept;
+    // Made with the experimental path's maps and ray data
+    // (ModelRenderer::experimental_resources() was on).
+    [[nodiscard]] bool made_for_experimental() const noexcept;
+    // Made with the meshes the inspector and the editor choose by
+    // (ModelRenderer::editor_resources() was on): ray_hit finds nothing else.
+    [[nodiscard]] bool made_for_editor() const noexcept;
     // Keys of the files this generation was built from (shape, .sd, texture
     // candidates), for hot reload.
     [[nodiscard]] std::vector<std::string> dependency_keys() const;
@@ -420,6 +457,15 @@ public:
 
     [[nodiscard]] bool ready() const noexcept;
     void set_shading_path(ShadingPath path) noexcept;
+    // The experimental path was chosen in this run: models made from then on
+    // have its maps and ray data (on the RTS path alone they are not made;
+    // ModelLibrary makes its models again when this turns on).
+    [[nodiscard]] bool experimental_resources() const noexcept;
+    // The inspector or the editor wants to choose models by their meshes:
+    // models made from then on keep them (in memory, ray_hit), and
+    // ModelLibrary makes the ones without them again. Stays on for the run.
+    void want_editor_resources() noexcept;
+    [[nodiscard]] bool editor_resources() const noexcept;
     [[nodiscard]] ShadingPath shading_path() const noexcept;
     // Back faces culled as RTS draws shapes (on by default); off draws both
     // sides, for comparison.
@@ -440,6 +486,29 @@ public:
     // Uploads a model; textures already uploaded for the same virtual path are
     // shared.
     [[nodiscard]] RenderModel create_model(StreamedModelAsset&& asset);
+    // The last create_model on this thread, by its parts (the perf log's
+    // "perf models" line: where the render thread's making goes on OpenGL).
+    struct MakingSplit {
+        double geometry_ms{}; // vertices, indices, tangents into buffers
+        double textures_ms{}; // its textures found or uploaded
+        double draws_ms{};    // its draws, materials and bind groups
+        // Of draws_ms: its material maps found or uploaded, its labels
+        // marked (mark_labels), its bind groups.
+        double maps_ms{};
+        double labels_ms{};
+        double bindings_ms{};
+        // Its texels looked at (how opaque each draw is, a cut-out's kept
+        // share) and, of that, a train's cut-outs' far levels (mip_cut).
+        double texels_ms{};
+        double mip_cut_ms{};
+    };
+    [[nodiscard]] static MakingSplit last_making_split() noexcept;
+    // The CPU half of create_model's textures, for a model made later on
+    // another thread (OpenGL makes them on the render thread): each raw
+    // texture not on the GPU yet encoded as create_model would (BC7, from
+    // the disk cache when there; a train's DXT1 smoothed) and kept as its
+    // image's blocks, which create_model then takes as they are. Any thread.
+    void prepare_textures(StreamedModelAsset& asset) const;
 
     // Hot reload. replace_texture() uploads a new generation of a texture into
     // the cache (models created afterwards use it) and returns a handle that
@@ -491,6 +560,10 @@ public:
     // A texture for overrides: the ACE decoded and uploaded the first time
     // (null when it does not read); kept while something holds it.
     [[nodiscard]] std::shared_ptr<const GpuTexture> texture(const core::Vfs& vfs, const core::VirtualPath& path);
+    // A texture drawn by someone else (a train's display, RmlUi:
+    // viewer/src/train_displays.cpp), for a TextureOverride: its view (RGBA8
+    // Unorm, display-encoded colour), held while the texture is.
+    [[nodiscard]] std::shared_ptr<const GpuTexture> wrap_texture(WGPUTextureView view) const;
     void submit(RenderModel& model);
     // The world object behind the instance submitted last: its StaticFlags
     // (.w) and whether it is a transfer, which decide its RTS object pass

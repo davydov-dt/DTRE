@@ -44,6 +44,11 @@ struct CabBrakeNumbers {
     // With the peak: the УР fills from that space through its 1.6 mm hole
     // at (space - УР) / this (s), held at the charge by the reducer.
     float running_hole{};
+    // With the peak, > 0: the УР fills at one rate all the way instead, from
+    // empty to the charge in this many seconds (the hole choked under the
+    // space's peak; testers 2026-12-10, the diagram of the 395's processes:
+    // a straight line, 0 to 5 in 40 s). running_hole then unused.
+    float running_time{};
     // With the peak: MR in that formula for the УР's filling, the main
     // reservoir the reducer's opening was set at (0: the main reservoir's
     // own). The reducer feeds by the УР's shortfall, not by the main
@@ -137,8 +142,12 @@ struct CabBrakeControls {
     // (testers 2026-11-23: the ВЛ10's УР charged in I / II, the 367 shut).
     bool unfed = false;
     // The pipe opened at the engine: the combined valve in emergency, ЭТ, a
-    // stop valve, the ЭПК tripped.
+    // stop valve, Brakes.dll's ЭПК tripped.
     bool emergency = false;
+    // openRTS's ЭПК tripped (its КЛУБ, КОН, УКБМ): its exhaust opens the pipe,
+    // the valve feeding on (EngineDemands::epk_vent); the ЭПТ's demand goes
+    // and the vent's sound plays as in an emergency.
+    bool epk = false;
     // The train's DLL keeps the УР where it was this step (var + 32 0x4000).
     bool keep_equalising = false;
     // The independent brake valves (the higher one counts), the 4ВК.
@@ -146,12 +155,29 @@ struct CabBrakeControls {
     std::optional<Vk4Position> vk4;
     bool buffer_kvt = false;          // BR_BUFERKVT
     bool release_train_brake = false; // ОТ (BR_OTID) on
-    // The ЭПТ: switched on; its buttons (BR_EPTAPL, BR_EPTREL); the train's
-    // DLL's hold and apply (var + 32 0x10, 0x20).
+    // The ЭПТ: switched on; its buttons (BR_EPTAPL, BR_EPTREL); the КПТ
+    // commanding it by itself (the ЭП2Д's, its ППТ at 0: hold, or hold and
+    // apply); the train's DLL's hold and apply (var + 32 0x10, 0x20).
     bool ep_on = false;
     bool ep_apply_button = false, ep_release_button = false;
+    bool ep_hold_controller = false, ep_apply_controller = false;
     bool ep_hold_asked = false, ep_apply_asked = false;
-    bool multiple_unit = false; // BR_MODE 1: the П lamp in III .. VI
+    // The driver's valve's handle commands the ЭПТ (III, IV hold; VЭ, V
+    // apply): the 395's controller does (Крылов 1983, §25, pp. 108-110).
+    // False for a 394, which has no controller: its Va, V, III, IV work the
+    // pipe alone (§24, pp. 98-103); and where the cab has a КПТ (BR_KPTID),
+    // as Brakes.dll gives the ЭПТ to the КПТ alone there
+    // (docs/reverse/brakes-dll.md §10). The ЭПТ then goes by the КПТ, the
+    // buttons and the train's DLL, and the lamps and gauges show what it is
+    // commanded. The 334's own (valve334) is not affected.
+    bool valve_ep = true;
+    // BR_MODE 1 (a multiple unit): the П lamp in III .. VI. Each car's
+    // Brakes.dll builds its own EP pressure: the cab's devices command
+    // every car, the train's DLL's requests only the car they are made on
+    // (docs/reverse/brakes-dll.md §10). The line's command (ep_value,
+    // ep_command) is then the devices' alone; this car's own ЭПТ, the
+    // requests on top, is CabBrakeOutput::ep_own_*.
+    bool multiple_unit = false;
     bool sensor418 = false;     // the 418 switched on (BR_418PID)
     // The train's wagons, not engines (RTSGetInteger 2): the ТМ needle's fall.
     std::uint32_t wagons{};
@@ -194,11 +220,15 @@ struct CabBrakeAir {
     // no 418 out. A locomotive DLL may report it on for an engine without
     // it (testers 2026-12-09: a freight ВЛ10у's lamp ТМ never lit).
     bool ep_fitted = true;
+    // The УР's own leaks, atm/min at 5 atm (the brakes' condition; Train:
+    // EngineInputs::equalising_leak): made up in I and II only.
+    float equalising_leak{};
 };
 
 // What the devices keep between steps.
 struct CabBrakeState {
     ValveState valve;          // the УР (ep_target: the ЭПТ's level for RTS's cars)
+    float ep_own{};            // BR_MODE 1: this car's own ЭПТ level (CabBrakeOutput::ep_own_value)
     float independent{};       // the independent brake's target
     float cylinder_needle{}, pipe_needle{};
     float sensor418_time{};
@@ -215,7 +245,8 @@ struct CabBrakeOutput {
     float equalising = -1.0f;
     float equalising_kept{};
     bool emergency = false; // the pipe opened at the engine
-    bool braking = false;   // the 395 in a braking position (V, VЭ), for the train's DLL
+    bool epk = false;       // the ЭПК's exhaust open (CabBrakeControls::epk)
+    bool braking = false;  // the 395 in a braking position (V, VЭ), for the train's DLL
     bool feed = true;       // the relay may feed the pipe (not in III)
     bool direct = false;    // I: the main reservoir straight into the pipe (ValveOutput::direct)
     float running = -1.0f;  // I: the УР II's relay would follow now (ValveOutput::running)
@@ -223,6 +254,11 @@ struct CabBrakeOutput {
     // BrakeSystemsEngaged.
     float ep_value = -1.0f;
     EpCommand ep_command = EpCommand::target;
+    // BR_MODE 1 (CabBrakeControls::multiple_unit): this car's own ЭПТ, the
+    // line's with its train DLL's requests on top: its level (>= 0 while
+    // the line's is) and command; its sounds go by them. Else the line's.
+    float ep_own_value = -1.0f;
+    EpCommand ep_own_command = EpCommand::target;
     std::uint16_t systems = 1;
     float independent_brake{};        // the independent brake's target, atm
     bool release_train_brake = false; // the engine's own train brake let off

@@ -1,0 +1,7 @@
+add_executable(openrts_pneumatics_tool src/main.cpp)
+set_target_properties(openrts_pneumatics_tool PROPERTIES OUTPUT_NAME openrts-pneumatics)
+openrts_configure_target(openrts_pneumatics_tool)
+target_link_libraries(openrts_pneumatics_tool PRIVATE openrts_simulation openrts_formats openrts_core)
+if(WIN32)
+    target_link_libraries(openrts_pneumatics_tool PRIVATE shell32)
+endif()

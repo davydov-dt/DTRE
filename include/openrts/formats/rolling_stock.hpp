@@ -53,13 +53,18 @@ enum class BrakeDistributor : std::uint8_t {
 // The draft gear (поглощающий аппарат) behind a car's automatic coupler
 // under openRTS's couplers (simulation/draft_gear.hpp, docs/train.md
 // "Couplers"): file, the RTS spring of the file's Coupling blocks; sh1tm,
-// the СА-3's Ш-1-ТМ. ORTSDraftGear ( name ) in the file or its companion,
-// else the stock rules (freight cars and locomotives: Ш-1-ТМ).
-enum class DraftGear : std::uint8_t { file, sh1tm };
-// "Ш-1-ТМ" / "SH-1-TM" / "sh1tm" in any case, "none" / "file": the file's;
-// anything else: nothing.
+// the СА-3's Ш-1-ТМ; r2p and r5p, the passenger cars' rubber gears Р-2П and
+// Р-5П (experimental, estimated curves); passenger, a passenger car's or a
+// multiple unit's: Р-2П, Р-5П or the file's by the Train window's setting.
+// ORTSDraftGear ( name ) in the file or its companion, else the stock rules
+// (freight cars and locomotives: Ш-1-ТМ; passenger cars and multiple
+// units: passenger).
+enum class DraftGear : std::uint8_t { file, sh1tm, r2p, r5p, passenger };
+// "Ш-1-ТМ" / "SH-1-TM" / "sh1tm", "Р-2П" / "R-2P", "Р-5П" / "R-5P",
+// "passenger" in any case, "none" / "file": the file's; anything else:
+// nothing.
 [[nodiscard]] std::optional<DraftGear> draft_gear_from(std::string_view name);
-// Its name as written: "Ш-1-ТМ", "none".
+// Its name as written: "Ш-1-ТМ", "Р-2П", "Р-5П", "passenger", "none".
 [[nodiscard]] const char* draft_gear_name(DraftGear gear) noexcept;
 
 // ---- consists ---------------------------------------------------------------

@@ -6,7 +6,9 @@ add_library(openrts_server STATIC
     src/console.cpp
     src/game_server.cpp
     src/industry_stats.cpp
+    src/packet_dump.cpp
     src/session.cpp
+    src/server_log.cpp
     src/server_route.cpp
     src/tcp_server.cpp
     src/voice_recorder.cpp)
@@ -20,6 +22,11 @@ endif()
 
 add_executable(openrts_server_app src/main.cpp)
 openrts_configure_target(openrts_server_app)
+if(MSVC)
+    # A .pdb beside the exe in every configuration: the crash report in the
+    # server's journal names the functions from it (core/src/crash_report.cpp).
+    target_link_options(openrts_server_app PRIVATE /DEBUG /OPT:REF /OPT:ICF)
+endif()
 openrts_add_icon(openrts_server_app)
 set_target_properties(openrts_server_app PROPERTIES OUTPUT_NAME openrts-server)
 target_link_libraries(openrts_server_app PRIVATE openrts_server)

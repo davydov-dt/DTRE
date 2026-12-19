@@ -3,6 +3,7 @@
 #include <openrts/core/profile.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -39,6 +40,7 @@ struct Stream {
     std::uint32_t rate{};
     std::size_t prime{};
     float volume = 1.0f; // as set (set_stream_volume)
+    SoundCategory category = SoundCategory::voice_general;
     std::atomic<bool> playing{false};
     std::atomic<bool> ending{false};
 };
@@ -96,7 +98,20 @@ struct AudioEngine::Impl {
         double distance_time = 0.0;
         float receding = 0.0f;
         bool with_listener = false; // VoiceSink::set_with_listener: no Doppler
+        SoundCategory category = SoundCategory::surroundings;
+        float gain = 0.0f; // its own, before its category's volume (set)
     };
+    // The mixer: each category's volume (set_category_volume), the others
+    // than the voices' lowered while a voice is heard (set_ducking).
+    std::array<float, sound_category_count> mix{};
+    float ducking = 1.0f;
+    [[nodiscard]] static bool voice_category(const SoundCategory category) {
+        return category == SoundCategory::voice_general || category == SoundCategory::voice_dispatcher ||
+               category == SoundCategory::voice_nearby;
+    }
+    [[nodiscard]] float mix_of(const SoundCategory category) const {
+        return mix[static_cast<std::size_t>(category)] * (voice_category(category) ? 1.0f : ducking);
+    }
     // The listener in miniaudio's axes (X mirrored), and its right.
     glm::vec3 listener{0.0f};
     glm::vec3 right{1.0f, 0.0f, 0.0f};
@@ -154,6 +169,7 @@ struct AudioEngine::Impl {
 };
 
 AudioEngine::AudioEngine(const AudioEngineOptions& options) : impl_(std::make_unique<Impl>()) {
+    impl_->mix.fill(1.0f);
     impl_->max_voices = options.max_voices;
     impl_->max_held_voices = (std::max)(options.max_held_voices, options.max_voices);
     auto config = ma_engine_config_init();
@@ -317,7 +333,7 @@ void AudioEngine::end_stream(const StreamId id, const bool ending) {
 void AudioEngine::set_stream_volume(const StreamId id, const float volume) {
     if (const auto it = impl_->streams.find(id); it != impl_->streams.end()) {
         it->second->volume = (std::max)(volume, 0.0f);
-        ma_sound_set_volume(&it->second->sound, it->second->volume);
+        ma_sound_set_volume(&it->second->sound, it->second->volume * impl_->mix_of(it->second->category));
     }
 }
 
@@ -332,8 +348,47 @@ void AudioEngine::set_stream_place(const StreamId id, const std::optional<glm::v
         const float distance = glm::length(away);
         if (distance > 1e-3f) pan = std::clamp(glm::dot(away / distance, impl_->right) * pan_depth, -1.0f, 1.0f);
     }
-    ma_sound_set_volume(&s.sound, s.volume);
+    ma_sound_set_volume(&s.sound, s.volume * impl_->mix_of(s.category));
     ma_sound_set_pan(&s.sound, pan);
+}
+
+void AudioEngine::set_stream_category(const StreamId id, const SoundCategory category) {
+    if (const auto it = impl_->streams.find(id); it != impl_->streams.end()) {
+        it->second->category = category;
+        ma_sound_set_volume(&it->second->sound, it->second->volume * impl_->mix_of(category));
+    }
+}
+
+void AudioEngine::set_category(const VoiceId id, const SoundCategory category) {
+    if (const auto it = impl_->voices.find(id); it != impl_->voices.end()) {
+        it->second->category = category;
+        ma_sound_set_volume(&it->second->sound, it->second->gain * impl_->mix_of(category));
+    }
+}
+
+void AudioEngine::set_category_volume(const SoundCategory category, const float volume) {
+    const auto index = static_cast<std::size_t>(category);
+    if (index >= sound_category_count) return;
+    impl_->mix[index] = (std::max)(volume, 0.0f);
+    for (auto& [_, voice] : impl_->voices)
+        if (voice->category == category) ma_sound_set_volume(&voice->sound, voice->gain * impl_->mix_of(category));
+    for (auto& [_, stream] : impl_->streams)
+        if (stream->category == category) ma_sound_set_volume(&stream->sound, stream->volume * impl_->mix_of(category));
+}
+
+void AudioEngine::set_ducking(const float factor) {
+    const float value = std::clamp(factor, 0.0f, 1.0f);
+    if (std::abs(value - impl_->ducking) < 1e-4f) return;
+    impl_->ducking = value;
+    for (auto& [_, voice] : impl_->voices)
+        if (!Impl::voice_category(voice->category)) ma_sound_set_volume(&voice->sound, voice->gain * impl_->mix_of(voice->category));
+    for (auto& [_, stream] : impl_->streams)
+        if (!Impl::voice_category(stream->category)) ma_sound_set_volume(&stream->sound, stream->volume * impl_->mix_of(stream->category));
+}
+
+float AudioEngine::category_volume(const SoundCategory category) const noexcept {
+    const auto index = static_cast<std::size_t>(category);
+    return index < sound_category_count ? impl_->mix[index] : 1.0f;
 }
 
 std::size_t AudioEngine::stream_queued(const StreamId id) const {
@@ -462,7 +517,8 @@ void AudioEngine::set(const VoiceId id, const float volume, const float pitch, c
             gain *= positional_reference_distance / distance;
         }
     }
-    ma_sound_set_volume(&sound, gain);
+    voice.gain = gain;
+    ma_sound_set_volume(&sound, gain * impl_->mix_of(voice.category));
     ma_sound_set_pan(&sound, pan);
     ma_sound_set_pitch(&sound, pitch * doppler);
 }

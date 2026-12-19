@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include <openrts/formats/route_database.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/formats/signal_script.hpp>
@@ -49,6 +50,11 @@ struct SignalHead {
 
     [[nodiscard]] formats::SignalAspect aspect() const noexcept;
 };
+
+// A head that lights nothing now: no draw state, or one without lights (a
+// mast's heads of the other ways at STOP on the "-new" types, "No"). The
+// map and the line profile show it dark (2026-12-13).
+[[nodiscard]] bool head_dark(const SignalHead& head);
 
 // RTS SignalOverride (an activity outcome; later the dispatcher console),
 // head +120: replaces what the head's script gives (0x499948). Unset fields
@@ -286,5 +292,57 @@ private:
 // geometry alone is read, safe beside a thread changing the junctions.
 [[nodiscard]] std::optional<TrackPoint> rts_moved_place(const TrackNetwork& network, std::uint32_t node_index, const formats::TrackItem& item,
                                                        TrackNetwork* walk_on = nullptr);
+
+// rts_server.exe's signal objects (0x402F80; docs/reverse/dispatcher.md,
+// "Signal modes on the server") from the TDB alone, as SignalSystem's units
+// are made (set_dispatched): per vector node in TDB order, per signal item in
+// its TrItemRefs order, one for the first item of each place (offset) and
+// direction, holding every signal item of the node there facing that way.
+// The route database's SignalUnits are written in this order. A mast with
+// heads of both ways (a shunting signal and the white marker of the other
+// way on one post) is two objects.
+struct RtsSignalObject {
+    std::vector<std::uint32_t> items; // its TDB signal items, in TrItemRefs order
+    std::uint32_t node{};             // its vector node (TrackNode index)
+    // Its first item is the first one at a place facing the other way from
+    // an object begun before it there: 0x402F80 keeps it 20 m along the
+    // track (rts_moved_place), and the console writes that place.
+    bool moved = false;
+};
+[[nodiscard]] std::vector<RtsSignalObject> rts_signal_objects(const formats::TrackDatabase& database);
+// Where rts_server.exe keeps an object (0x41F418 reads it): its first item's
+// place, moved 20 m when `moved` (`walk_on` as rts_moved_place takes it);
+// nothing when that is not found.
+[[nodiscard]] std::optional<TrackPoint> rts_object_place(const TrackNetwork& network, const RtsSignalObject& object,
+                                                        TrackNetwork* walk_on = nullptr);
+// 0x449C68: the route database's SignalUnits on the objects (`places` by
+// object, as rts_object_place gives them): the file's units in order (as
+// many as there are objects), each to the object of its own index when that
+// has as many items (NumSigItems) and stands at its Position (tile and x, y,
+// z within 0.2 m), else to the first object standing there; a later unit
+// taking an object replaces the earlier. By object: the unit's index, -1 none.
+[[nodiscard]] std::vector<std::int32_t> rts_signal_records(const std::vector<RtsSignalObject>& objects,
+                                                           const std::vector<std::optional<TrackPoint>>& places,
+                                                           const formats::RouteDatabase& database);
+// The signals' names ("литеры") as rts_server.exe's console has them: each
+// named SignalUnit on its object (rts_signal_records), then openRTS's own,
+// a named unit still without one on the nearest object without a unit whose
+// place is within 3 m of its Position (a place computed a little off). By
+// SignalUnit (the database's index): its object's TDB signal items, the
+// name belonging to every one of them; empty for a unit without a name or
+// an object. Until 2026-12-13 the names went by the TDB items' own places
+// and else the nearest item within 30 m: a moved object's name (20 m off
+// its signal) went to the signal nearer to it (testers: on Uspensk М26
+// shown at М28, М28 at М30, М3 of a mast with the other way's marker lost).
+[[nodiscard]] std::vector<std::vector<std::uint32_t>> rts_signal_name_items(const TrackNetwork& network, const formats::RouteDatabase& database,
+                                                                           TrackNetwork* walk_on = nullptr);
+// The same by TDB signal item: the name of the unit it belongs to.
+[[nodiscard]] std::map<std::uint32_t, std::string> rts_signal_names(const TrackNetwork& network, const formats::RouteDatabase& database,
+                                                                   TrackNetwork* walk_on = nullptr);
+// A world signal's name from its heads' (`item_names` by TDB item, as
+// rts_signal_names gives them): the different ones in head order joined by
+// " / " (a gantry over several tracks, a mast named both ways); empty when
+// no head has one.
+[[nodiscard]] std::string signal_object_name(const SignalSystem& signals, std::uint32_t object, const std::map<std::uint32_t, std::string>& item_names);
 
 } // namespace openrts::simulation

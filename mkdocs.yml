@@ -1,0 +1,66 @@
+# The documentation site (docs.openrts.dev): MkDocs Material over docs/.
+# Build: pip install -r tools/docs-site/requirements.txt && mkdocs build
+# (the site goes to build/docs-site). Published by .github/workflows/docs.yml.
+site_name: openRTS
+site_url: https://docs.openrts.dev/
+site_description: openRTS documentation / документация openRTS
+repo_url: https://github.com/SmileDoge/openRTS
+repo_name: SmileDoge/openRTS
+edit_uri: edit/master/docs/
+docs_dir: docs
+site_dir: build/docs-site
+
+theme:
+  name: material
+  language: ru
+  font: false
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle: {icon: material/weather-night, name: Тёмная тема}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle: {icon: material/weather-sunny, name: Светлая тема}
+
+extra:
+  alternate:
+    - {name: Русский, link: /ru/, lang: ru}
+    - {name: English, link: /, lang: en}
+  social:
+    - {icon: fontawesome/brands/github, link: "https://github.openrts.dev", name: GitHub}
+    - {icon: fontawesome/brands/discord, link: "https://discord.openrts.dev", name: Discord}
+
+plugins:
+  - search:
+      lang: [ru, en]
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.details
+
+hooks:
+  - tools/docs-site/hooks.py
+
+validation:
+  links:
+    not_found: warn
+    absolute_links: warn
+    unrecognized_links: warn
+    anchors: warn

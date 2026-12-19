@@ -113,4 +113,13 @@ CargoTypes (
 		LoadingType ( PILE )
 		Texture ( oRTSCargo_sinter )
 	)
+	Cargo (
+		ID ( OILCAKE )
+		Name ( "Oilcake" )
+		RussianName ( "Жмых" )
+		Density ( 600 )
+		Pile ( 0.5 )
+		LoadingType ( PILE )
+		Texture ( oRTSCargo_oilcake )
+	)
 )

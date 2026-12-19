@@ -61,6 +61,17 @@ public:
     void set_listener(const glm::vec3& position, const glm::vec3& forward);
     void set_volume(float volume);
     [[nodiscard]] float volume() const noexcept; // as set, without the background's factor
+    // The mixer (openRTS): a category's volume, a factor on its voices and
+    // streams under the master volume (set_volume); 1 as they are, up to 4
+    // (the voice chat's over a loud cab).
+    void set_category_volume(SoundCategory category, float volume);
+    [[nodiscard]] float category_volume(SoundCategory category) const noexcept;
+    // Every category but the voice chat's at this factor (1: as they are):
+    // the train, the weather, the world lowered while someone talks (the
+    // voice chat sets it, smoothed; testers 2026-12-12: the dispatcher at
+    // 300 % still lost under a diesel).
+    void set_ducking(float factor);
+    void set_category(VoiceId voice, SoundCategory category) override;
     // A factor on the volume while the game's window is in the background
     // (the viewer's "Sound in the background"): 1 plays on as in front.
     void set_background_gain(float gain);
@@ -100,6 +111,8 @@ public:
     bool push_stream(StreamId stream, const float* samples, std::size_t count);
     void end_stream(StreamId stream, bool ending);
     void set_stream_volume(StreamId stream, float volume);
+    // Its category in the mixer: voice_general until set.
+    void set_stream_category(StreamId stream, SoundCategory category);
     // A stream placed in space (a voice heard directly, not by radio; call
     // after set_stream_volume and as the listener moves): panned by its
     // side; none: flat. Its loudness is the caller's (the chat's goes by the

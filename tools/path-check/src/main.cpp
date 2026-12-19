@@ -41,6 +41,7 @@
 #include <openrts/simulation/dispatcher.hpp>
 #include <openrts/simulation/milepost.hpp>
 #include <openrts/simulation/signals.hpp>
+#include <openrts/simulation/savpe_timetable.hpp>
 #include <openrts/simulation/speed_limits.hpp>
 #include <openrts/simulation/train.hpp>
 #include <openrts/simulation/train_route.hpp>
@@ -199,6 +200,11 @@ int main(int argc, char** argv) {
         std::printf("  route database: %zu signal units, %zu named, %zu at their TDB signal as RTS matches, %zu with the "
                     "nearest within 30 m\n",
                     database.signal_units.size(), named, exact, matched);
+        // As the names go now: on rts_server.exe's signal objects (0x449C68,
+        // the second way's of a mast 20 m off), openRTS's 3 m after.
+        std::size_t on_objects = 0;
+        for (const auto& items : simulation::rts_signal_name_items(*network, database, network.get())) on_objects += items.empty() ? 0 : 1;
+        std::printf("  named units on rts_server.exe's signal objects: %zu of %zu\n", on_objects, named);
     }
 
     // --between <a> <b>: the junctions joining vector nodes a and b, with
@@ -489,6 +495,33 @@ int main(int argc, char** argv) {
                 std::printf("  %-28s %-7s at %8.0f m, platform %4.0f m, km %7.2f  name [%s] approach [%s] arrival [%s]\n",
                             s.name.c_str(), s.station ? "station" : "halt", s.far, s.length, s.km, base(s.voice).c_str(),
                             join(s.approach).c_str(), join(s.arrival).c_str());
+            }
+            // The timetable maker's times (stage 4) for a 130 m train at
+            // most 120 km/h stopping everywhere from 0:00, strict and easy.
+            if (stops.size() >= 2) {
+                std::vector<double> leg_start;
+                double start = 0.0;
+                for (const auto& leg : built.legs) {
+                    leg_start.push_back(start);
+                    start += leg.length();
+                }
+                std::vector<double> along;
+                for (const auto& s : stops) along.push_back((s.leg < leg_start.size() ? leg_start[s.leg] : 0.0) + s.far);
+                const auto route_limits = simulation::savpe_route_limits(*network, limits, built, simulation::TrainCategory::passenger);
+                auto strict = simulation::savpe_new_timetable(stops);
+                auto easy = strict;
+                easy.strict = false;
+                simulation::savpe_make_times(strict, along, route_limits, 130.0, 120.0f / 3.6f);
+                simulation::savpe_make_times(easy, along, route_limits, 130.0, 120.0f / 3.6f);
+                std::printf("  timetable: %zu limit steps, %zu switches off the straight; strict %.1f min, easy %.1f min (130 m, 120 km/h, every stop)\n",
+                            route_limits.posts.size(), route_limits.turns.size(), strict.stops.back().arrival / 60.0,
+                            easy.stops.back().arrival / 60.0);
+                for (std::size_t i = 0; i < stops.size(); ++i)
+                    std::printf("    %-28s strict %s - %s  easy %s - %s\n", stops[i].name.c_str(),
+                                simulation::savpe_clock_text(strict.stops[i].arrival).c_str(),
+                                simulation::savpe_clock_text(strict.stops[i].departure).c_str(),
+                                simulation::savpe_clock_text(easy.stops[i].arrival).c_str(),
+                                simulation::savpe_clock_text(easy.stops[i].departure).c_str());
             }
         }
         return 0;

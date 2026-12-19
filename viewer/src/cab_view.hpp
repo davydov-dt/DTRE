@@ -44,9 +44,14 @@ namespace openrts::viewer {
 // doors), by matrix index.
 class CabCollision {
 public:
-    [[nodiscard]] static CabCollision build(const assets::Model& model);
-    // A shape file's surfaces (null when it does not read).
-    [[nodiscard]] static std::shared_ptr<CabCollision> load(const core::Vfs& vfs, const core::VirtualPath& shape);
+    // `leave_out`: by draw (Model::draws), 1 for a draw that is no surface.
+    [[nodiscard]] static CabCollision build(const assets::Model& model, const std::vector<std::uint8_t>& leave_out = {});
+    // A shape file's surfaces (null when it does not read). `walking`: a
+    // world object's for the engineer on foot (TrainView), its see-through
+    // primitives left out (see_through_for_walking, walk_rules.hpp: trees'
+    // and bushes' crossed cards, grass, nets, glass), their textures read.
+    [[nodiscard]] static std::shared_ptr<CabCollision> load(const core::Vfs& vfs, const core::VirtualPath& shape,
+                                                            bool walking = false);
     [[nodiscard]] bool empty() const noexcept { return triangles_.empty(); }
     // The box around every surface, in shape coordinates.
     [[nodiscard]] glm::vec3 lower() const noexcept { return lower_; }

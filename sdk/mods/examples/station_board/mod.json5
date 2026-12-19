@@ -1,0 +1,19 @@
+// An example mod for docs/mods-api.md: a window with the stations'
+// statistics that station_stats sends. Client only: it has no server/
+// folder. A draft of the PLANNED API: nothing here runs yet. The
+// manifest's form is proposed.
+//
+// On a server that runs both mods, the players download this one's client/
+// and locale/ with station_stats's shared/. It could as well be
+// station_stats's own client/ folder; it is a mod of its own here to show a
+// dependency and another mod's module through require.
+{
+  id: "station_board",
+  name: "Окно статистики станций",
+  version: "1.0.0",
+  api: "1.0",
+  description: "Окно со статистикой станций от мода «Статистика станций».",
+  license: "GPL-3.0-or-later",
+  dependencies: { station_stats: "1.0.0" }, // the lowest version it works with
+  permissions: [],
+}

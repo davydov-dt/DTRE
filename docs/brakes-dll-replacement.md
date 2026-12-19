@@ -192,7 +192,11 @@ openRTS around a running Brakes.dll, as now, is what this replaces.
      `var + 32` bits before Brakes.dll's `Run` reach them (protocol 14,
      `AuxExchange`); the cab's gauges and lamps (`BR_MAN*`, `BR_LAMP*`)
      show theirs; Brakes.dll's ЭПК trip opens the pipe. The springs and
-     the air sounds: "The rest", stage 1 (2026-11-20).
+     the air sounds: "The rest", stage 1 (2026-11-20). Since 2026-12-11
+     the gauges' values are also written into the cab's displays after
+     Brakes.dll's `Run`, or in its place when it is not loaded: a train's
+     DLL draws a needle of its own from them (the 2ЭС6's ТЦ1 from its
+     ТЦ2; without Brakes.dll it stood at 0).
    - 2.4 (done): the harness (`--brakes openrts [--numbers books]`) and
      `tools/reverse/golden_compare.py` against the golden runs. The ЭД9М
      and the ЭП20 match them in the УР, the independent brake and the
@@ -416,6 +420,20 @@ scenarios run with Brakes.dll and with openRTS side by side
      (`LegacyConsist::RecorderCar`). Test
      `openrts.content.recorder_vl10_no_brakes_dll`. Of the installation's
      cars with Brakes.dll, 2648 are all openRTS's.
+     2026-12-12 (testers: a 2ТЭ116 and a 2ТЭ10Л in a depot with no signal
+     ahead showed К, Б by the ВК went back to К a few seconds on, then the
+     whistle and the ЭПК):
+     - Brakes.dll's `_ALSN` before that delay too, where its library has
+       the `ALSN` AuxCall: no code (0, 8) is Б, unless the last code was
+       КЖ (the red stays); the cab's lights show the accepted aspect, as
+       Brakes.dll's Run leaves the cab;
+     - the delay reads the cab's aspect as the train's DLL left it
+       (`CarOutput::run_aspect`, the host's protocol 25): the ВК's 2, which
+       the recorder writes into the cab's aspect for the rest of its step
+       as Brakes.dll does, came back as the track's code, and past the
+       delay that "better" code took the ВК off.
+     Test `openrts.content.recorder_vk_white` (Brakes.dll's) and `_own`, on
+     one script.
    - 2026-11-24, the rest of the recorders (`simulation/recorder.hpp`):
      - the КПД-3 (`SL_KPDSPD1`): its screen (the speed, in tenths under 10
        km/h; the clock; the acceleration with its sign) or its two screens
@@ -437,7 +455,16 @@ scenarios run with Brakes.dll and with openRTS side by side
      - a cab not driven (another section's, `LocoFlags` without 1) shows its
        car's pipe, main reservoir and cylinder on its gauges, its УР at 0,
        as Brakes.dll's there (2026-11-26; before, every needle stood at 0:
-       testers, the ВЛ10's second cab "воздух по нулям").
+       testers, the ВЛ10's second cab "воздух по нулям");
+     - a multiple unit's ЭПТ (`BR_MODE` 1, 2026-12-12): the driven cab's
+       devices command every car, the train's DLL's requests (`var + 32`
+       0x10, 0x20) only the car whose `BRAKES` they are on, as each car's
+       Brakes.dll builds its own EP pressure (`EngineDemands::ep_hold_own`);
+       each car's DLL is shown its own ЭВР's pressure as its independent
+       brake (`CarState::ep_pressure`). Before, the driven car's requests
+       went to the whole line and every DLL was shown the line's level:
+       an ЭП2Д braking by its trailer cars braked its motor cars too, and
+       they dropped the electric brake (testers).
 
      Every one of the installation's 3187 cars with Brakes.dll can run
      without it ("Brakes.dll не загружать", from the next train). Tests:
@@ -450,6 +477,25 @@ scenarios run with Brakes.dll and with openRTS side by side
      reads and no longer keeps it. `openrts-train-check <root>
      --brakes-survey` lists every family and why "without Brakes.dll"
      leaves it loaded (`trainplugin::brakes_dll_kept_reason`).
+   - 2026-12-13: the driver's valve's handle commands the ЭПТ (III, IV
+     hold; VЭ, V hold and apply) only as a 395's controller does
+     (`CabBrakeControls::valve_ep`). A valve whose cab hint names the 394
+     and not the 395 (`trainplugin::valve_is_394`: the ЭП2Д's «394 кран
+     машиниста:», the 2ТЭ10М's, 2ТЭ10У's and 3ТЭ10М's «Тормоз поезда усл.
+     394») has no controller (Крылов 1983, §24, pp. 98–103; §25, pp.
+     108–110): its Va only lowers the УР at 0.03 atm/s, its V, IV and III
+     work the pipe alone. And in a cab with a КПТ (`BR_KPTID`) the handle
+     commands none of it, the КПТ does, as in Brakes.dll
+     (`docs/reverse/brakes-dll.md` §10). The buttons, the КПТ and the
+     train's DLL still command the ЭПТ; the lamps and the voltmeter and
+     ammeter then show what it is commanded. Testers: the ЭП2Д's 394 in Va
+     with the ЭПТ on filled every cylinder to 3.8 in 6 s (in RTS it does
+     not); now the cylinders fill only as the ВР answer the pipe
+     (`openrts.content.ep2d_394_va`). The 395's VЭ and V still apply the
+     ЭПТ. On the 2ТЭ10М, 2ТЭ10У and 3ТЭ10М (no КПТ in the cab)
+     Brakes.dll's handle gives the ЭПТ its commands by the rule above, so
+     under RTS their 394 in Va applies it (not measured); openRTS's brakes
+     follow the 394 there too.
    - Every other parameter the installation gives Brakes.dll is read by
      openRTS's devices (the brakes' `understood()` rules over every
      `.eng`).
@@ -497,11 +543,11 @@ where those fall within what the books give, else the books'. Sources:
 | V: the УР down | 0.22 atm/s | 0.5 → 0.4 MPa in 4–6 s, 0.17–0.25 (p. 102) | 0.22 |
 | VЭ (Va): the УР down | 0.03 atm/s | 0.5 → 0.45 MPa in 15–20 s, 0.025–0.033 (p. 103) | 0.03 |
 | II: the stabiliser | 0.002 atm/s | 6.0 → 5.8 in 80–120 s, 0.0017–0.0025 (air-brakes-real, 9) | 0.002 |
-| II: the УР up | 0.25 atm/s at most | from the space over the equalising piston through the 1.6 mm hole (p. 100); the peak gone in 30–40 s (Крылов 1980, p. 77) | (space − УР) / 15 s: from empty at 5.0 in about 30 s |
+| II: the УР up | 0.25 atm/s at most | from the space over the equalising piston through the 1.6 mm hole (p. 100); the peak gone in 30–40 s (Крылов 1980, p. 77); a straight line, 0 to 5 in about 40 s (the 395's diagram of its processes, testers) | one rate, from empty to the charge in 40 s (5.0: 0.125 atm/s) |
 | 254: III, VI | 1, 4 atm | 1.0–1.3, 3.8–4.0 atm (p. 115) | 1, 4 |
 | I: the УР up | 0.18 atm/s at most | through a 1.6 mm hole, no time given (p. 99) | 0.18 |
 | III: the УР after the pipe | 0.1 atm/s | through the 1.6 mm hole, down only (p. 100) | 0.1 |
-| VI: the УР out | 0.4 atm/s | through wide channels, no time given (p. 103) | 0.4 |
+| VI: the УР out | 0.4 atm/s | through wide channels, no time given (p. 103); 5 to 0 in 40–45 s, a straight line (testers 2026-12-10) | 0.12 |
 
 **II: the pipe ahead of the УР (2026-12-03, testers).** The reducer's air
 goes into the space over the equalising piston first and into the УР
@@ -522,8 +568,12 @@ the pipe after it, stand over the charging pressure until the УР is there
 (the diagrams of the 394 and the 395-3, Крылов 1980 p. 77, Асадченко 2002
 p. 58). The space is max(T, УР + (8.7 − УР) × g / (1 + g)), g the УР's
 shortfall in atm, and no higher than the main reservoir; the УР fills
-from it at (space − УР) / 15 s and is held at the charge by the reducer
-once there. 8.7 is the main reservoir the reducer's opening was set at:
+from it at one rate, from empty to the charge in 40 s (the hole choked
+under the space; until 2026-12-10 at (space − УР) / 20 s, which took it
+to 4 in some 12 s and then crept on: testers, a straight line on the
+395's diagram), and is held at the charge by the reducer once there; back
+after a step of 0.5 in some 4 s, after a full service in some 12. 8.7 is
+the main reservoir the reducer's opening was set at:
 the reducer feeds by the УР's shortfall, so the УР fills at one rate
 whatever the main reservoir holds (testers 2026-12-05; until then MR stood
 in the formula, the УР from 3.5 to 4.9 in 41 s at MR 6 and 15 s at 8.5,
@@ -638,7 +688,7 @@ Their recordings (the approach to a signal, К282) are not posted yet.
 | The МП key on З or Ж: the shunting mode, no Б needed first | on Б only. openRTS's since 2026-12-05: on Б, Ж and З, standing |
 | The КЛУБ block's подтяг, отпр, ОС and К20 keys work as the САУТ block's | `KLUB_BSPID`, `KLUB_BSOID`, `KLUB_BSKID` as САУТ's подтяг, отпр, К20; its ОС did nothing. openRTS's since 2026-12-05: all four (`KLUB_BSCID` the ОС) |
 | The acceleration with its sign, + speeding up the way the cab faces | openRTS's showed it towards the train's front: after a cab change speeding up read "-" (fixed 2026-12-05) |
-| К on the cab signal only once the train passes the signal (even on a white shunting aspect), or on the КЛУБ at a change of the codes' frequency | К as soon as the signal that gave КЖ opens without codes (a shunting aspect), before the train passes it. openRTS's since 2026-12-02 (`KlubState::kzh_distance`): that signal keeps giving КЖ until the train is past it (`klub_kzh_until_passed()`, off in the shadow against Brakes.dll); no frequency logic |
+| К on the cab signal only once the train passes the signal (even on a white shunting aspect), or on the КЛУБ at a change of the codes' frequency | К as soon as the signal that gave КЖ opens without codes (a shunting aspect), before the train passes it. openRTS's since 2026-12-02 (`KlubState::kzh_distance`): that signal keeps giving КЖ until the train is past it (`klub_kzh_until_passed()`, off in the shadow against Brakes.dll), since 2026-12-13 also opened white on its train head (code Б: the dispatcher's shunting order sets RESTRICTING there), standing or running; no frequency logic |
 | К282 | not in Brakes.dll |
 | К799: on white only once the speed on white is entered and confirmed | on white at once, at the speed before, while the speed is entered |
 
@@ -720,7 +770,8 @@ Brakes.dll's way above.
   (a side track's way out made the throat a "line" of its number: with 6
   entered at Деревянковка the distance stood at 548 m), along MainRoute
   from each end up to the next station's track, 40 km at most (not on
-  where a side track joins: its number stops there; a node led onto by two
+  where a side track joins: its number stops there; nor through another
+  station's or a block post's switches, below; a node led onto by two
   numbers, a single line, gets none). The front on one of another number
   than the entered, not in a station with the entered track nor left off
   its way, takes the entered one's next train signal abreast (within
@@ -750,7 +801,9 @@ Brakes.dll's way above.
   map's: at each station with the routes' table by the route the train
   runs (Ч… even, Н… odd), so it changes where the line's numbering does
   (Бахметьево-1 → Бахметьево-2); none known yet, the sign as entered.
-  The ЭК does not take the sign yet.
+  The ЭК does not take the sign yet. The number is shown with its sign
+  also "без ЭК", a number the map has nothing for too (testers
+  2026-12-13: it was shown bare); 0, no track, stays bare.
 - **The next object line** (2026-11-21, the testers: checking the ЭК they
   could not see which signal it took): the Train window's "КЛУБ:
   platforms, crossings and limits in the next object line", off by
@@ -793,6 +846,9 @@ Brakes.dll's way above.
   a train on track 2 with track 4 entered is brought down to 43 at the
   switch from 2 to 4. A switch's limit holds from the head over it; the
   КЛУБ lifts it once the entered length has run past (0: at the head).
+  That length is the entered car count in conventional 14 m cars
+  (условные полувагоны) for every train, with ЭПТ or without; until
+  2026-12-13 25 m a car with ЭПТ (24 on the screen's ДИСТ.).
   The route's data give a switch no speed of its own; it is taken from
   its shape's side branch (tsection.dat, `switch_speed`): radius under
   600 m 43, from 600 m 83 (1/18), from 1100 m 123 (1/22): each + 3 km/h,
@@ -923,7 +979,14 @@ Brakes.dll's way above.
   - **A signal's name** in the КЛУБ line as the route names it ("8",
     "8-I", "2II", "НД"): nothing added (testers 2026-12-09: a block
     signal of a double-track line without its line track in the route
-    is shown without it).
+    is shown without it). Its Roman numerals in Arabic since 2026-12-12
+    (testers: the screen's font has no Latin I or V): a run of Latin
+    I/V/X or Cyrillic І that reads as a number from 1 to 39 is that
+    number, a hyphen put between it and a digit beside it ("2-II" 2-2,
+    "ЧII" Ч2, "НМIIIВ" НМ3В, "1II" 1-2; "НIIII" left).
+    `simulation::klub_arabic_numerals`; in station and platform names
+    only a run standing alone ("ПАВЛОВСК-I" ПАВЛОВСК-1, "Iловайськ"
+    left: a Ukrainian І).
   - **A line's long node with a station track's end on it** (testers
     2026-12-09, Novokuznetsk, v0.66.0: approaching Зеньково on line 2 with
     1 entered the ЭК showed Ч, not ЧД). The line tracks take their number
@@ -955,6 +1018,35 @@ Brakes.dll's way above.
     б/п 343 км, an even train with 1 entered: ЧД, then Ч1 along 1 (was:
     Ч2, the route along 2 taken, the one along 1 ending at a wrong
     track's signal).
+  - **Another station's switches stop a line's number** (testers
+    2026-12-13, Uspensk): a number carried along MainRoute from a
+    station's main track stops where it would run on through the
+    switches of another station's routes (their ways from the entry to a
+    track and from a track out) or a block post's (a station of no
+    numbered tracks whose routes all run from the line to the line).
+    Uspensk's Пост 890 км joins the single line from Песчаная Балка to
+    Федосово's double one: track II had Федосово's 2 and, through the
+    post's switch, Песчаная Балка's 1, so none (with 1 entered the ЭК
+    took II's signals, with 2 "без ЭК"); now the single line keeps
+    Песчаная Балка's 1, I and II Федосово's 1 and 2. Kievskij_hod's
+    Солнечная's 2 no longer runs on through Внуково's throat either. The
+    test goes over every route of the installation: no line node gets
+    two numbers through a third station's switches. Left as they are and
+    only listed: a single line straight between two stations whose main
+    tracks there are 1 and 2 (Chernyshevsk's разъезды, Novokuznetsk,
+    Pavlovsk, Stepy), and two tracks of one station meeting in its throat
+    (Малохитовка 1/2, Ильичёвск-II, Таганрог-II).
+  - **The wrong track's block signals with their backs, on the routes
+    too** (testers 2026-12-13, Uspensk): past the last route of the chain
+    planned, on a line track the train runs against the way of (its
+    signals' way known), that way's block signals with their backs to
+    the train, then the next station's entry facing it, as on the line;
+    the train itself on such a track, its routes left behind, the same
+    (`ElectronicMap::against_line`). Out of Малохитовка's 4 with 1
+    entered on the way out, the ЭК showed Федосово's ЧД 3.3 km on up to
+    the route's end and line 1's «1» only then; on the wrong track 1
+    itself ЧД all the way. Now «1» at once. No station's signal with its
+    back to the train.
   - The way's signals are the chain's, its limits the switches its routes
     take off the straight (43 km/h, as above), then 1.5 km on along
     MainRoute; with 1 or 2 entered no switch limits at all (testers
@@ -979,7 +1071,10 @@ Brakes.dll's way above.
   Ейский: out of 3 with 3, then 1 and 3 again on the routes out and
   past them; Novokuznetsk's б/п 343 км: an even train along 1 with 1
   entered and along 2 with 2, on to Зеньково along 2 with 1 (ЧД), the
-  …УКСПС units on their heads),
+  …УКСПС units on their heads; Uspensk's Пост 890 км: II, I and the single
+  line numbered 2, 1, 1; out of Малохитовка's 4 onto line 2 and onto the
+  wrong track 1 with 1 entered on the way: «1» with its back; every
+  route: no line number through a third station's switches),
   `tests/klub_test.cpp` (`test_electronic_map`).
 
 ## Open

@@ -8,6 +8,7 @@
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/geometric.hpp>
 
+#include <openrts/core/load_budget.hpp>
 #include <openrts/assets/route_content.hpp>
 #include <openrts/assets/model_loader.hpp>
 #include <openrts/formats/track_database.hpp>
@@ -16,6 +17,8 @@
 #include <openrts/simulation/track_geometry.hpp>
 
 #include "crossing_view.hpp"
+#include "key_layout.hpp"
+#include "road_crossing.hpp"
 #include "ui_text.hpp"
 
 namespace openrts::viewer {
@@ -131,7 +134,7 @@ const formats::WorldObjectPlacement* RoadTraffic::world_object(const Key& key) {
         if (job == loading_.end()) {
             const auto file = route_.resolve(std::string_view("WORLD")).value_or(route_).resolve(world_file_name(tile.first, tile.second));
             if (!file) return nullptr;
-            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { return *assets::RouteContent::for_world_file(*vfs, path)->world_tile(path); }));
+            loading_.emplace(tile, std::async(std::launch::async, [vfs = vfs_, path = *file] { const core::LoadSlot load_slot; return assets::RouteContent::world_tile_copy(*vfs, path); }));
             return nullptr;
         }
         if (job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
@@ -215,7 +218,7 @@ void RoadTraffic::request_model(const std::size_t type, renderer::ModelLibrary& 
     if (!model.shape) return;
     if (!model.requested && !library.find(*model.shape)) {
         model.requested = true;
-        model.loading = std::async(std::launch::async, [vfs = vfs_, path = *model.shape] { return renderer::load_model_asset(*vfs, path, {}); });
+        model.loading = std::async(std::launch::async, [vfs = vfs_, path = *model.shape] { const core::LoadSlot load_slot; return renderer::load_model_asset(*vfs, path, {}); });
     }
     if (model.loading.valid() && model.loading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         auto asset = model.loading.get();
@@ -264,88 +267,52 @@ void RoadTraffic::send(Spawner& spawner, renderer::ModelLibrary& library) {
 }
 
 // 0x49396C and 0x493FB8: each car keeps behind the one ahead, slows for
-// curves and stops before a closed crossing, then moves on.
+// curves and stops at a level crossing by the selected mode, then moves on.
 void RoadTraffic::move(Spawner& spawner, const float elapsed, const CrossingView* crossings) {
     const auto& types = types_.types;
     for (std::size_t k = 0; k < spawner.cars.size(); ++k) {
         auto& car = spawner.cars[k];
-        float target = car.target;
-        float free = 100.0f;
-        float strongest = 0.0f; // the hardest braking asked so far
+        const auto& type = types[car.type];
+        RoadCarObstacle obstacle{.target = car.target};
         if (k > 0) {
             const auto& ahead = spawner.cars[k - 1];
             const float gap = static_cast<float>(ahead.along - ahead.length - car.along) - 2.0f;
-            if (gap < free) {
-                target = ahead.speed;
-                free = gap;
-                strongest = (car.speed - target) / (std::max)(gap, 0.001f);
+            if (gap < obstacle.free) {
+                obstacle.target = ahead.speed;
+                obstacle.free = gap;
+                obstacle.strongest = (car.speed - obstacle.target) / (std::max)(gap, 0.001f);
             }
         }
         if (crossings) {
+            // RTS (0x49396C) holds a car at any lit crossing; openRTS's
+            // approach mode lets one through that could not stop when the
+            // lights came on (road_crossing.hpp).
+            const bool rts = crossing_mode() == simulation::CrossingMode::rts;
+            const RoadCrossingCar view{.along = car.along, .length = car.length, .speed = car.speed, .deceleration = type.deceleration};
             for (const auto& crossing : spawner.crossings) {
-                // 1 is the lights' warning: the barriers are still up, so
-                // the cars may still pass. 2 is the closed crossing.
-                if (crossings->road_state(crossing.item) < 2) continue;
-                const float half = (std::max)(crossings->crossing_half_width(crossing.item), 5.0f);
-                const double entry = crossing.at - half;
-                const double exit = crossing.at + half;
-                // A car already on the crossing clears it: never stop on the
-                // rails because the barriers came down around it. The car
-                // occupies [along - length, along].
-                const double rear = car.along - car.length;
-                if (rear < exit && car.along > entry) continue;
-                // Fully past the crossing: nothing to stop for.
-                if (rear >= exit) continue;
-                // The stop line is 10 m before the crossing edge. A car that
-                // has already passed it brakes to the edge itself, not
-                // through it: only a car on the crossing may go on.
-                const double stop = entry - 10.0;
-                const bool past_stop = car.along > stop;
-                const double hold = past_stop ? entry - 1.0 : stop;
-                const float gap = static_cast<float>(hold - car.along);
-                if (gap <= 0.0f) {
-                    target = 0.0f;
-                    free = 0.0f;
-                    strongest = 1.0e9f;
-                } else if (gap < free) {
-                    const float braking = car.speed / (std::max)(gap, 0.5f);
-                    if (braking > strongest) {
-                        target = 0.0f;
-                        // Between the stop line and the edge stop at once: a
-                        // late stop must not carry the car under the bar.
-                        free = past_stop ? 0.0f : gap;
-                        strongest = braking;
-                    }
-                }
+                const auto hold = road_crossing_hold(view, car.crossing,
+                                                     {.item = crossing.item,
+                                                      .at = crossing.at,
+                                                      .half_width = crossings->crossing_half_width(crossing.item),
+                                                      .state = crossings->road_state(crossing.item)},
+                                                     rts);
+                weigh_crossing_hold(obstacle, hold, car.speed, rts);
             }
         }
         for (const auto& curve : spawner.curves) {
             if (car.along >= curve.start && car.along <= curve.end) {
-                target = (std::min)(target, curve.limit);
+                obstacle.target = (std::min)(obstacle.target, curve.limit);
                 continue;
             }
             const float distance = static_cast<float>(curve.start - car.along);
-            if (distance < 0.01f || distance > free) continue;
-            if ((car.speed - curve.limit) / distance > strongest) {
-                target = curve.limit;
-                free = distance;
-                strongest = (car.speed - curve.limit) / distance;
+            if (distance < 0.01f || distance > obstacle.free) continue;
+            if ((car.speed - curve.limit) / distance > obstacle.strongest) {
+                obstacle.target = curve.limit;
+                obstacle.free = distance;
+                obstacle.strongest = (car.speed - curve.limit) / distance;
             }
         }
-        const auto& type = types[car.type];
-        if (target > car.speed) {
-            car.speed = (std::min)(target, car.speed + type.acceleration * elapsed);
-        } else if (target < car.speed) {
-            if (free > 0.0f) {
-                const float time = (car.speed - target) / type.deceleration;
-                const float stopping = car.speed * time - type.deceleration * time * time * 0.5f;
-                if (stopping >= free) car.speed = (std::max)(target, car.speed - type.deceleration * elapsed);
-            } else {
-                car.speed = target;
-            }
-        }
-        // Standing still at a stop line, not creeping up to it.
-        if (target <= 0.0f && car.speed < 0.3f) car.speed = 0.0f;
+        car.speed = road_car_speed(car.speed, obstacle, type.acceleration, type.deceleration, elapsed);
         car.along += static_cast<double>(car.speed) * elapsed;
         car.wheels = std::fmod(car.wheels + car.speed * elapsed * 10.0f, 20.0f);
     }
@@ -353,11 +320,13 @@ void RoadTraffic::move(Spawner& spawner, const float elapsed, const CrossingView
     std::erase_if(spawner.cars, [&](const Car& car) { return car.along - car.length > spawner.end; });
 }
 
-void RoadTraffic::update(const float elapsed, const std::vector<renderer::StreamedInstance>& visible, const CrossingView* crossings,
-                         renderer::ModelLibrary& library) {
+void RoadTraffic::update(const float elapsed, const std::vector<renderer::StreamedInstance>& visible,
+                         const std::span<const SceneLists::Entry> entries, const CrossingView* crossings, renderer::ModelLibrary& library) {
     if (!ready()) return;
     for (auto& [_, spawner] : spawners_) spawner.seen = false;
-    for (const auto& instance : visible) {
+    for (const auto& entry : entries) {
+        if (entry.index >= visible.size()) break;
+        const auto& instance = visible[entry.index];
         if (instance.kind != formats::WorldObjectKind::car_spawner) continue;
         const Key key{instance.world_tile_x, instance.world_tile_z, instance.uid};
         auto found = spawners_.find(key);

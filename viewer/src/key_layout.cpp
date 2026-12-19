@@ -27,6 +27,7 @@ bool lock = false;
 float head = default_head_motion;
 simulation::RailJointLayout joints = simulation::RailJointLayout::openrts;
 simulation::BodyMotionModel bodies = simulation::BodyMotionModel::openrts;
+simulation::CrossingMode crossing_logic = simulation::CrossingMode::approach;
 float throws = 1.0f;
 BackgroundSound background = BackgroundSound::play;
 
@@ -128,6 +129,14 @@ void set_switch_throws(const float factor) noexcept { throws = factor < 0.0f ? 0
 
 simulation::BodyMotionModel parse_body_motion_model(const char* text) noexcept {
     return text && std::strcmp(text, "rts") == 0 ? simulation::BodyMotionModel::rts : simulation::BodyMotionModel::openrts;
+}
+
+simulation::CrossingMode crossing_mode() noexcept { return crossing_logic; }
+
+void set_crossing_mode(const simulation::CrossingMode mode) noexcept { crossing_logic = mode; }
+
+simulation::CrossingMode parse_crossing_mode(const char* text) noexcept {
+    return text && std::strcmp(text, "rts") == 0 ? simulation::CrossingMode::rts : simulation::CrossingMode::approach;
 }
 
 const char* window_key_name() { return current == KeyLayout::rts ? "Num0" : tr("'-'"); }

@@ -1,6 +1,6 @@
 // openrts-route-convert: an RTS route made an openRTS project (docs/editor.md, 2.5).
 //
-//   openrts-route-convert --root <installation> --route <name> --project <folder> [--id <id>] [--with-mods] [--build]
+//   openrts-route-convert --root <installation> --route <name> --project <folder> [--id <id>] [--with-mods] [--native-terrain] [--build]
 //
 // The original is only read. --build then builds the project into
 // <installation>/ROUTES_OPENRTS/<id> (shown in the game as ROUTES/<id>).
@@ -82,13 +82,14 @@ int main(int argc, char* argv[]) {
         else if (a == "--id" && has_value) options.id = args[++i];
         else if (a == "--build") build = true;
         else if (a == "--with-mods") options.with_mods = true;
+        else if (a == "--native-terrain") options.native_terrain = true;
         else {
-            std::cerr << "usage: openrts-route-convert --root <installation> --route <name> --project <folder> [--id <id>] [--with-mods] [--build]\n";
+            std::cerr << "usage: openrts-route-convert --root <installation> --route <name> --project <folder> [--id <id>] [--with-mods] [--native-terrain] [--build]\n";
             return 64;
         }
     }
     if (options.root.empty() || options.route.empty() || options.project.empty()) {
-        std::cerr << "usage: openrts-route-convert --root <installation> --route <name> --project <folder> [--id <id>] [--with-mods] [--build]\n";
+        std::cerr << "usage: openrts-route-convert --root <installation> --route <name> --project <folder> [--id <id>] [--with-mods] [--native-terrain] [--build]\n";
         return 64;
     }
     std::size_t shown = 0;
@@ -102,6 +103,10 @@ int main(int argc, char* argv[]) {
     }
     std::cout << report.tiles << " tiles (" << report.objects << " objects) made scenes, " << report.copied << " files carried"
               << (report.route_made ? ", the .trk made the route's scene" : "") << "\n";
+    if (options.native_terrain) {
+        for (const auto& t : report.terrain_failed) std::cerr << "terrain tile left MSTS's: " << t << "\n";
+        std::cout << report.terrain_tiles << " terrain tiles made openRTS's own\n";
+    }
     if (!build) return 0;
 
     std::string error;

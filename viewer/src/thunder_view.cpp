@@ -132,6 +132,7 @@ void ThunderView::update(const double time, const float gain, audio::AudioEngine
             const auto pick = (it->seed / 1000u) % set.size();
             const auto voice = audio->play(set[pick], audio::VoicePlayback::once, audio::VoiceSpace::panned);
             if (voice != 0) {
+                audio->set_category(voice, audio::SoundCategory::weather);
                 audio->set(voice, volume * gain * std::clamp(thunder_volume(), 0.0f, 2.0f), pitch, it->at);
                 playing_.push_back({voice, volume, it->at, pitch});
             }

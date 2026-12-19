@@ -63,6 +63,9 @@ struct ValveInputs {
     // VЭ without the ЭПТ: as Va, a slow service (the УР down 0.03 atm/s,
     // MaDaDev's Brakes.dll); otherwise a lap without feed (the ЭР9Т's).
     bool slow_service = false;
+    // The realistic air: the УР's own leaks, atm/min at 5 atm (EngineInputs);
+    // made up in I and II only.
+    float equalising_leak{};
 };
 
 struct ValveOutput {

@@ -1,4 +1,5 @@
 #include <openrts/assets/route_content.hpp>
+#include <openrts/core/guarded_job.hpp>
 
 #include <openrts/assets/container.hpp>
 #include <openrts/assets/world_scene.hpp>
@@ -188,7 +189,7 @@ struct RouteContent::Impl {
         if (world) {
             for (const auto& entry : vfs->list(*world)) {
                 if (entry.directory) continue;
-                if (const auto key = formats::parse_world_tile_name(entry.path.filename())) files.emplace(*key, entry.path);
+                if (const auto key = formats::parse_world_file_name(entry.path.filename())) files.emplace(*key, entry.path);
             }
         }
         // A scene's tile under its WORLD name (no such file: the readers
@@ -233,6 +234,15 @@ std::shared_ptr<RouteContent> RouteContent::open(const core::Vfs& vfs, const cor
 std::shared_ptr<RouteContent> RouteContent::for_world_file(const core::Vfs& vfs, const core::VirtualPath& file) {
     // ROUTES/<name>/WORLD/<file>.
     return open(vfs, file.parent().parent());
+}
+
+formats::WorldTile RouteContent::world_tile_copy(const core::Vfs& vfs, const core::VirtualPath& file) {
+    return core::guarded_job([&] { return *for_world_file(vfs, file)->world_tile(file); },
+                             [](const std::string& what) {
+                                 formats::WorldTile failed;
+                                 failed.error = "exception: " + what;
+                                 return failed;
+                             });
 }
 
 const core::VirtualPath& RouteContent::route() const noexcept { return impl_->route; }

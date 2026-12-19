@@ -882,7 +882,11 @@ summer rain gives a sun of 0.61 at 5:50, 2.8° under the horizon, its sky
 track. Now they are whole until the sun is up and fade by 6:30 (8°). The
 drops and flakes in a beam take the same strength (`SceneInput::
 lamp_strength`, the last frame's): by day they are no longer lit where the
-ground is not.
+ground is not. Since 2026-12-12 each lamp takes its own strength
+(`effects_lamp_by_day`): the player's flashlight (flag 128) keeps its
+night strength (`reverse/shape-rendering.md`); 2ТЭ10Л's cab at noon, the
+flashlight on against off: 47 pixels changed by 20 levels or more before,
+3503 now.
 
 ### Lamp shadows
 

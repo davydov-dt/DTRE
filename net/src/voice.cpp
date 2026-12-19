@@ -111,4 +111,87 @@ VoiceLevel dispatcher_voice_level() {
     return {.gain = voice_dispatcher_gain, .signal = 1.0f};
 }
 
+namespace {
+
+void write_zone(WireWriter& w, const RadioZone& zone) {
+    const auto count = (std::min)(zone.circles.size(), radio_zone_circles);
+    w.u8(static_cast<std::uint8_t>(count));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& c = zone.circles[i];
+        w.i16(c.tile_x);
+        w.i16(c.tile_z);
+        w.f32(c.x);
+        w.f32(c.z);
+        w.f32(c.radius);
+    }
+}
+
+std::optional<RadioZone> read_zone(WireReader& r) {
+    RadioZone zone;
+    const auto count = r.u8();
+    if (!r.ok() || count > radio_zone_circles) return std::nullopt;
+    for (std::uint8_t i = 0; i < count; ++i) {
+        RadioCircle c;
+        c.tile_x = r.i16();
+        c.tile_z = r.i16();
+        c.x = r.f32();
+        c.z = r.f32();
+        c.radius = r.f32();
+        if (!r.ok() || !std::isfinite(c.x) || !std::isfinite(c.z) || !std::isfinite(c.radius)) return std::nullopt;
+        c.radius = std::clamp(c.radius, radio_zone_smallest, radio_zone_largest);
+        zone.circles.push_back(c);
+    }
+    return zone;
+}
+
+} // namespace
+
+Bytes encode_radio_zone(const RadioZone& zone) {
+    WireWriter w;
+    write_zone(w, zone);
+    return w.take();
+}
+
+std::optional<RadioZone> decode_radio_zone(const ByteView body) {
+    WireReader r(body);
+    return read_zone(r);
+}
+
+Bytes encode_radio_zones(const std::vector<DispatcherZone>& zones) {
+    WireWriter w;
+    const auto count = (std::min)(zones.size(), std::size_t{256});
+    w.u16(static_cast<std::uint16_t>(count));
+    for (std::size_t i = 0; i < count; ++i) {
+        w.text_u16(cut(zones[i].nick, 64));
+        write_zone(w, zones[i].zone);
+    }
+    return w.take();
+}
+
+std::optional<std::vector<DispatcherZone>> decode_radio_zones(const ByteView body) {
+    WireReader r(body);
+    const auto count = r.u16();
+    if (!r.ok() || count > 256) return std::nullopt;
+    std::vector<DispatcherZone> zones;
+    for (std::uint16_t i = 0; i < count; ++i) {
+        DispatcherZone d;
+        d.nick = r.text_u16();
+        auto zone = read_zone(r);
+        if (!r.ok() || !zone) return std::nullopt;
+        d.zone = std::move(*zone);
+        zones.push_back(std::move(d));
+    }
+    return zones;
+}
+
+bool in_radio_zone(const RadioZone& zone, const std::int32_t tile_x, const std::int32_t tile_z, const double x, const double z) {
+    if (zone.circles.empty()) return true;
+    for (const auto& c : zone.circles) {
+        const double dx = (tile_x - c.tile_x) * 2048.0 + x - c.x;
+        const double dz = (tile_z - c.tile_z) * 2048.0 + z - c.z;
+        if (dx * dx + dz * dz <= static_cast<double>(c.radius) * c.radius) return true;
+    }
+    return false;
+}
+
 } // namespace openrts::net

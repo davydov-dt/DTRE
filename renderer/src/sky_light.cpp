@@ -90,6 +90,7 @@ glm::vec2 split_sum_brdf(const float n_dot_v_in, const float roughness_in, const
 
 #include <glm/gtc/packing.hpp>
 
+#include <openrts/renderer/depth.hpp>
 #include <openrts/renderer/gpu_pass_timer.hpp>
 #include "shader_code.hpp"
 
@@ -340,6 +341,9 @@ struct SkyLight::Impl {
 SkyLight::SkyLight(const WGPUDevice device) : impl_(std::make_unique<Impl>()) {
     auto& impl = *impl_;
     impl.device = device;
+    // The experimental path's alone (frame_sky_light): nothing made without
+    // it (OpenGL, where its cube written as a 2D array would not be one).
+    if (!experimental_path_possible()) return;
     const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = text(detail::shader_code("sky/sky_light"))};
     const WGPUShaderModuleDescriptor shader{.nextInChain = &source.chain};
     impl.shader = wgpuDeviceCreateShaderModule(device, &shader);

@@ -224,6 +224,20 @@ float kept_inside(const std::span<const float> uvs, const std::uint32_t width, c
     return triangles > 0 ? static_cast<float>(sum / static_cast<double>(triangles)) : 1.0f;
 }
 
+bool shows_through(const std::span<const float> uv, const std::uint32_t width, const std::uint32_t height,
+                   const std::span<const std::uint8_t> rgba, const std::uint8_t cutoff) {
+    if (width == 0 || height == 0 || rgba.size() < static_cast<std::size_t>(width) * height * 4) return true;
+    bool clear = false, seen = false;
+    spread_points(
+        uv.first((std::min)(uv.size(), std::size_t{6})), width, height,
+        [&](const float u, const float v) {
+            seen = true;
+            if (!clear && !alpha_passes(alpha_at(rgba, width, height, u, v), cutoff)) clear = true;
+        },
+        [] {});
+    return clear || !seen;
+}
+
 std::array<std::uint8_t, 8> mip_cut_factors(const std::span<const float> uvs, const std::uint32_t width, const std::uint32_t height,
                                             const std::span<const std::uint8_t> rgba,
                                             const std::span<const std::vector<std::uint8_t>> mips, const std::uint8_t cutoff) {

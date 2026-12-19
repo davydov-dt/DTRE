@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <tuple>
 
 #include <openrts/core/core.hpp>
 #include <openrts/simulation/track_traveller.hpp>
@@ -1215,54 +1216,32 @@ const std::vector<std::uint32_t> no_list;
 
 } // namespace
 
+bool head_dark(const SignalHead& head) {
+    if (!head.type || head.draw_state < 0.0f) return true;
+    const auto draw = static_cast<std::uint32_t>(head.draw_state);
+    for (const auto& state : head.type->draw_states)
+        if (state.index == draw) return state.lights.empty() && state.semaphore_position < 0.0f;
+    return true;
+}
+
 // 0x402F80: per vector node in TDB order, per signal item in TrItemRefs
 // order, a unit for the first item of each place (offset) and direction,
-// holding every item of the node at that place and direction.
+// holding every item of the node at that place and direction
+// (rts_signal_objects).
 void SignalSystem::build_units() {
     auto& impl = *impl_;
     auto& d = impl.dispatch;
-    const auto& db = impl.network->database();
     d.items.clear();
     d.heads.clear();
     d.unit_of_item.clear();
     d.unit_node.clear();
     d.moved.clear();
-    for (std::uint32_t n = 0; n < db.nodes.size(); ++n) {
-        const auto& node = db.nodes[n];
-        if (node.kind != formats::TrackNodeKind::vector) continue;
-        const auto& refs = node.items;
-        const auto signal = [&](const std::uint32_t item) {
-            return item < db.items.size() && db.items[item].kind == formats::TrackItemKind::signal;
-        };
-        const auto same = [&](const std::uint32_t a, const std::uint32_t b) {
-            return db.items[a].distance == db.items[b].distance && db.items[a].signal_direction == db.items[b].signal_direction;
-        };
-        for (std::size_t k = 0; k < refs.size(); ++k) {
-            if (!signal(refs[k])) continue;
-            bool first = true;
-            for (std::size_t j = 0; j < k && first; ++j) {
-                if (signal(refs[j]) && same(refs[j], refs[k])) first = false;
-            }
-            if (!first) continue;
-            const auto unit = static_cast<std::uint32_t>(d.items.size());
-            auto& items = d.items.emplace_back();
-            d.unit_node.push_back(node.index);
-            for (std::size_t m = k; m < refs.size(); ++m) {
-                if (signal(refs[m]) && same(refs[m], refs[k]) && !d.unit_of_item.contains(refs[m])) {
-                    items.push_back(refs[m]);
-                    d.unit_of_item[refs[m]] = unit;
-                }
-            }
-            // The first item after it at this place facing the other way is
-            // moved 20 m along the track (0x402F80).
-            for (std::size_t m = k + 1; m < refs.size(); ++m) {
-                if (signal(refs[m]) && db.items[refs[m]].distance == db.items[refs[k]].distance &&
-                    db.items[refs[m]].signal_direction != db.items[refs[k]].signal_direction) {
-                    d.moved.insert(refs[m]);
-                    break;
-                }
-            }
-        }
+    for (auto& object : rts_signal_objects(impl.network->database())) {
+        const auto unit = static_cast<std::uint32_t>(d.items.size());
+        for (const auto item : object.items) d.unit_of_item[item] = unit;
+        if (object.moved) d.moved.insert(object.items.front());
+        d.unit_node.push_back(object.node);
+        d.items.push_back(std::move(object.items));
     }
     d.heads.assign(d.items.size(), {});
     d.unit_of_head.assign(heads_.size(), no_index);
@@ -1538,6 +1517,152 @@ std::optional<TrackPoint> rts_moved_place(const TrackNetwork& network, const std
     return walk.pose();
 }
 
+std::vector<RtsSignalObject> rts_signal_objects(const formats::TrackDatabase& db) {
+    std::vector<RtsSignalObject> objects;
+    std::set<std::uint32_t> owned; // items already in an object
+    std::set<std::uint32_t> moved; // items 0x402F80 moves
+    const auto signal = [&](const std::uint32_t item) { return item < db.items.size() && db.items[item].kind == formats::TrackItemKind::signal; };
+    const auto same = [&](const std::uint32_t a, const std::uint32_t b) {
+        return db.items[a].distance == db.items[b].distance && db.items[a].signal_direction == db.items[b].signal_direction;
+    };
+    for (const auto& node : db.nodes) {
+        if (node.kind != formats::TrackNodeKind::vector) continue;
+        const auto& refs = node.items;
+        for (std::size_t k = 0; k < refs.size(); ++k) {
+            if (!signal(refs[k])) continue;
+            bool first = true;
+            for (std::size_t j = 0; j < k && first; ++j) {
+                if (signal(refs[j]) && same(refs[j], refs[k])) first = false;
+            }
+            if (!first) continue;
+            auto& object = objects.emplace_back();
+            object.node = node.index;
+            for (std::size_t m = k; m < refs.size(); ++m) {
+                if (signal(refs[m]) && same(refs[m], refs[k]) && owned.insert(refs[m]).second) object.items.push_back(refs[m]);
+            }
+            // The first item after it at this place facing the other way is
+            // moved 20 m along the track (0x402F80).
+            for (std::size_t m = k + 1; m < refs.size(); ++m) {
+                if (signal(refs[m]) && db.items[refs[m]].distance == db.items[refs[k]].distance &&
+                    db.items[refs[m]].signal_direction != db.items[refs[k]].signal_direction) {
+                    moved.insert(refs[m]);
+                    break;
+                }
+            }
+        }
+    }
+    for (auto& object : objects) object.moved = !object.items.empty() && moved.contains(object.items.front());
+    return objects;
+}
+
+std::optional<TrackPoint> rts_object_place(const TrackNetwork& network, const RtsSignalObject& object, TrackNetwork* const walk_on) {
+    if (object.items.empty()) return std::nullopt;
+    const auto& db = network.database();
+    const auto first = object.items.front();
+    if (first >= db.items.size() || !db.items[first].has_position) return std::nullopt;
+    const auto& item = db.items[first];
+    if (!object.moved) return TrackPoint{.tile_x = item.tile_x, .tile_z = item.tile_z, .x = item.x, .y = item.y, .z = item.z};
+    return rts_moved_place(network, object.node, item, walk_on);
+}
+
+namespace {
+
+// 0x41F418: the place within 0.2 m of the unit's Position in x, y and z, on its tile.
+bool stands_at(const TrackPoint& p, const formats::RouteSignalUnit& unit) {
+    return p.tile_x == unit.position.tile_x && p.tile_z == unit.position.tile_z && std::abs(p.x - unit.position.x) <= 0.2 &&
+           std::abs(p.y - unit.position.y) <= 0.2 && std::abs(p.z - unit.position.z) <= 0.2;
+}
+
+double metres_between(const TrackPoint& p, const formats::RouteSignalUnit& unit) {
+    const double dx = (p.tile_x - unit.position.tile_x) * 2048.0 + p.x - unit.position.x;
+    const double dz = (p.tile_z - unit.position.tile_z) * 2048.0 + p.z - unit.position.z;
+    const double dy = p.y - unit.position.y;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+} // namespace
+
+std::vector<std::int32_t> rts_signal_records(const std::vector<RtsSignalObject>& objects, const std::vector<std::optional<TrackPoint>>& places,
+                                             const formats::RouteDatabase& database) {
+    std::vector<std::int32_t> records(objects.size(), -1);
+    const auto at = [&](const std::size_t object, const formats::RouteSignalUnit& unit) {
+        return object < places.size() && places[object] && stands_at(*places[object], unit);
+    };
+    const auto count = (std::min)(database.signal_units.size(), objects.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& unit = database.signal_units[i];
+        std::optional<std::size_t> object;
+        if (objects[i].items.size() == unit.items && at(i, unit)) object = i;
+        for (std::size_t o = 0; !object && o < objects.size(); ++o) {
+            if (o != i && at(o, unit)) object = o;
+        }
+        if (object) records[*object] = static_cast<std::int32_t>(i);
+    }
+    return records;
+}
+
+std::vector<std::vector<std::uint32_t>> rts_signal_name_items(const TrackNetwork& network, const formats::RouteDatabase& database,
+                                                              TrackNetwork* const walk_on) {
+    const auto objects = rts_signal_objects(network.database());
+    std::vector<std::optional<TrackPoint>> places(objects.size());
+    for (std::size_t o = 0; o < objects.size(); ++o) places[o] = rts_object_place(network, objects[o], walk_on);
+    const auto records = rts_signal_records(objects, places, database);
+    std::vector<std::vector<std::uint32_t>> out(database.signal_units.size());
+    std::vector<char> done(database.signal_units.size(), 0);
+    for (std::size_t o = 0; o < objects.size(); ++o) {
+        const auto r = records[o];
+        if (r < 0 || static_cast<std::size_t>(r) >= out.size()) continue;
+        done[static_cast<std::size_t>(r)] = 1;
+        if (!database.signal_units[static_cast<std::size_t>(r)].name.empty()) out[static_cast<std::size_t>(r)] = objects[o].items;
+    }
+    // openRTS: a named unit still without an object (its place computed a
+    // little off RTS's, or past the objects' count) takes the nearest object
+    // no unit has whose place is within 3 m: never a neighbour's, the other
+    // way's object of a mast standing 20 m off.
+    std::vector<std::tuple<double, std::size_t, std::size_t>> candidates; // metres, unit, object
+    for (std::size_t u = 0; u < database.signal_units.size(); ++u) {
+        if (done[u] || database.signal_units[u].name.empty()) continue;
+        for (std::size_t o = 0; o < objects.size(); ++o) {
+            if (records[o] >= 0 || !places[o] || objects[o].items.empty()) continue;
+            if (const double d = metres_between(*places[o], database.signal_units[u]); d <= 3.0) candidates.emplace_back(d, u, o);
+        }
+    }
+    std::sort(candidates.begin(), candidates.end());
+    std::vector<char> taken(objects.size(), 0);
+    for (const auto& [d, u, o] : candidates) {
+        if (done[u] || taken[o]) continue;
+        done[u] = 1;
+        taken[o] = 1;
+        out[u] = objects[o].items;
+    }
+    return out;
+}
+
+std::map<std::uint32_t, std::string> rts_signal_names(const TrackNetwork& network, const formats::RouteDatabase& database, TrackNetwork* const walk_on) {
+    std::map<std::uint32_t, std::string> names;
+    const auto items = rts_signal_name_items(network, database, walk_on);
+    for (std::size_t u = 0; u < items.size(); ++u) {
+        for (const auto item : items[u]) names[item] = database.signal_units[u].name;
+    }
+    return names;
+}
+
+std::string signal_object_name(const SignalSystem& signals, const std::uint32_t object, const std::map<std::uint32_t, std::string>& item_names) {
+    if (object >= signals.objects().size()) return {};
+    std::vector<const std::string*> seen;
+    std::string name;
+    for (const auto h : signals.objects()[object].heads) {
+        if (h >= signals.heads().size()) continue;
+        const auto it = item_names.find(signals.heads()[h].track_item);
+        if (it == item_names.end() || it->second.empty()) continue;
+        if (std::any_of(seen.begin(), seen.end(), [&](const std::string* s) { return *s == it->second; })) continue;
+        seen.push_back(&it->second);
+        if (!name.empty()) name += " / ";
+        name += it->second;
+    }
+    return name;
+}
+
 const std::vector<std::uint32_t>& SignalSystem::unit_items(const std::uint32_t unit) const {
     const auto& d = impl_->dispatch;
     return unit < d.items.size() ? d.items[unit] : no_list;
@@ -1584,8 +1709,7 @@ void SignalSystem::hold_aspect(const std::uint32_t unit, const formats::SignalAs
     if (!dispatched_ || unit >= d.mode.size()) return;
     d.mode[unit] = UnitMode::manual;
     run_unit(unit);
-    const int wanted = static_cast<int>(aspect);
-    d.aspect[unit] = wanted;
+    int wanted = static_cast<int>(aspect);
     d.pinned[unit] = pinned ? 1 : 0;
     d.changed[unit] = 1;
     // The head of the unit's lowest function whose type has it, on the way
@@ -1597,21 +1721,40 @@ void SignalSystem::hold_aspect(const std::uint32_t unit, const formats::SignalAs
     // Pavlovsk's station signals a shunting order's white went to a head of
     // another way, dark or red (testers).
     const Walker walker{*impl_->network, heads_, impl_->node_heads, impl_->occupancy};
-    std::optional<std::uint32_t> chosen, first;
-    int chosen_links = -1;
+    std::optional<std::uint32_t> chosen, first, on_way;
+    int chosen_links = -1, way_links = -1;
     for (const auto h : d.heads[unit]) {
         const auto& head = heads_[h];
-        if (!head.type || static_cast<int>(head.type->function) != d.lowest[unit] || !type_has(*head.type, wanted)) continue;
-        if (!first) first = h;
+        if (!head.type || static_cast<int>(head.type->function) != d.lowest[unit]) continue;
         const int set = walker.route_set(head, 0);
-        if (set <= 0) continue;
         const int links = head.links.empty() ? 0 : set;
+        if (set > 0 && links > way_links) {
+            on_way = h;
+            way_links = links;
+        }
+        if (!type_has(*head.type, wanted)) continue;
+        if (!first) first = h;
+        if (set <= 0) continue;
         if (links > chosen_links) {
             chosen = h;
             chosen_links = links;
         }
     }
+    // A train aspect (above RESTRICTING) the head of the way set has not,
+    // another way's has: the set head's nearest more restrictive one, not
+    // the other way's lit (testers 2026-12-12: CLEAR_2 asked, the main
+    // track's head went green and the side track's set route went dark). A
+    // shunting white still goes to the first head that has it.
+    if (!chosen && first && on_way && wanted > static_cast<int>(formats::SignalAspect::restricting)) {
+        for (int a = wanted - 1; a >= 0; --a) {
+            if (!type_has(*heads_[*on_way].type, a)) continue;
+            chosen = on_way;
+            wanted = a;
+            break;
+        }
+    }
     if (!chosen) chosen = first;
+    d.aspect[unit] = wanted;
     if (chosen) {
         auto& head = heads_[*chosen];
         const auto [draw, speed] = aspect_entry(*head.type, wanted);

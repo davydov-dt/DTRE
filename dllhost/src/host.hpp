@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -91,9 +92,17 @@ struct CarMirror {
     std::uint32_t train{};        // which of the host's trains (0: the player's)
     bool has_engine = false;      // a DLL module is bound
     bool initialised = false;     // Init returned true
+    // Turned in its train (the game's Flags bit 0). The DLLs see the turn
+    // relative to an engine (Host::show_turns), whose turn is frame_turned;
+    // the host's own speeds, signals and track items go by the real one.
+    bool turned = false;
+    bool frame_turned = false;
     Module* module = nullptr;
 
     abi::Cabin cabin{};
+    // Cabin::Signal.Aspect[0] once the train's DLL ran, before the libraries'
+    // writes after their Run (CarOutput::run_aspect).
+    std::uint32_t run_aspect = 8;
     std::vector<abi::ActSwitch> switches;
     // A switch the player drags (or left where a drag put it): its frame is
     // theirs until its SetState changes otherwise (RTS: the node driven by
@@ -130,6 +139,17 @@ struct CarMirror {
     std::vector<float> engine_voltage, engine_current, engine_force;
     std::vector<abi::Locomotive*> slaves;
     std::vector<abi::AuxLibrary> aux;
+    // The displays' variables its DLLs set (openrts_ts.h): each one's last
+    // value, sent every step (CarOutput::display_variables).
+    std::vector<DisplayVariable> display_variables;
+    // A drawing its DLL is making (OpenRTS_CanvasBegin .. End), those it
+    // finished this step (CarOutput::display_canvases).
+    std::optional<DisplayCanvas> canvas_open;
+    std::vector<DisplayCanvas> canvases_done;
+    // The player's clicks on its displays' buttons this step, the next one
+    // OpenRTS_NextDisplayEvent gives first.
+    std::vector<DisplayEventInput> display_events;
+    std::size_t display_event_next = 0;
     std::vector<AuxMirror> aux_info;
     abi::AuxLibStack aux_stack{};
 
@@ -197,6 +217,22 @@ public:
     CarMirror* car_of_aux(const abi::AuxLibrary* aux);
     int get_integer(const abi::Locomotive* loco, std::uint32_t code, int index);
     int set_integer(const abi::Locomotive* loco, std::uint32_t code, int value);
+    // openRTS's extension of ts.h (include/openrts/dllhost/openrts_ts.h): a
+    // display's variable, by the DLL's Locomotive (or its library's
+    // AuxLibrary, or its Cabin); 1 taken, 0 not.
+    // `kind` a DisplayVariable's (display_text ...), `index` a list's item
+    // (-1 none) and `field` its field.
+    int set_display_variable(const void* object, int scope, std::string display, std::string variable, std::string text,
+                             double number, std::uint8_t kind, std::int32_t index = -1, std::string field = {});
+    // A drawing on a display (OpenRTS_CanvasBegin, OpenRTS_CanvasCommand,
+    // OpenRTS_CanvasEnd); 1 taken, 0 not.
+    int canvas_begin(const void* object, int scope, std::string display);
+    int canvas_command(const void* object, int op, const float* values, int count, const char* utf8);
+    int canvas_end(const void* object);
+    // The next click on a display's button of the DLL's car (or, scope 1,
+    // of its train's): 1 and the event, 0 none left this step.
+    int next_display_event(const void* object, int scope, std::string& display, std::string& event, std::string& value, double& number,
+                           int& car);
     void* loco_object(const Module* caller, const abi::Locomotive* loco, int code, int index, int sub);
     void* loco_object_by_name(const Module* caller, const abi::Locomotive* loco, int code, const wchar_t* name, int sub);
     void* cab_object(const Module* caller, const abi::Cabin* cab, int code, int index, int sub);
@@ -244,6 +280,11 @@ private:
     void regroup();
     void regroup(CarMirror& master, bool player);
     void write_inputs(const std::vector<CarInput>& inputs);
+    // The cars' Flags bit 0 as the DLLs see it: turned relative to the
+    // master of their multiple-unit group, the rest of the player's train
+    // relative to his engine (RTS makes his train up from his engine, which
+    // stands the right way in it).
+    void show_turns();
     // StepRequest::aux_parameters (at once) and aux_writes (kept for the
     // library's Run, apply_aux_writes: those before it, or those after it).
     void write_aux(const StepRequest& request);
