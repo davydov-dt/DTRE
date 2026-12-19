@@ -603,7 +603,7 @@ private:
 class PresentationSurface {
 public:
     PresentationSurface(const renderer::WgpuDeviceContext& context, GLFWwindow* window, const bool copy_source = false)
-        : device_(context.device()) {
+        : device_(context.device()), instance_(context.instance()) {
         const WGPUSurfaceSourceWindowsHWND source{
             .chain = {.sType = WGPUSType_SurfaceSourceWindowsHWND},
             .hinstance = GetModuleHandle(nullptr),
@@ -733,6 +733,11 @@ public:
             wgpuTextureAddRef(offscreen_);
             return offscreen_;
         }
+        // The lost callback is delivered on process-events / poll: do it
+        // before the next surface call, which itself aborts in wgpu-native
+        // once the parent device is gone.
+        wgpuDevicePoll(device_, false, nullptr);
+        wgpuInstanceProcessEvents(instance_);
         // Lost, the surface's calls abort in wgpu-native: nothing drawn.
         if (renderer::device_lost()) return nullptr;
         WGPUSurfaceTexture frame{};
@@ -833,6 +838,7 @@ private:
     bool offscreen_capture_ = false;
     bool depth_export_ = false;
     WGPUDevice device_ = nullptr;
+    WGPUInstance instance_ = nullptr;
     WGPUSurface surface_ = nullptr;
     WGPUSurfaceConfiguration config_{};
     bool configured_ = false;
@@ -5309,6 +5315,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
 #endif
     while (!glfwWindowShouldClose(window.get())) {
         hang_watch.frame_step("the frame: input and the scene's update");
+        // Deliver a device-lost callback before any surface call of this span
+        // (wgpu-native panics inside the call once the device is gone).
+        wgpuDevicePoll(device, false, nullptr);
+        wgpuInstanceProcessEvents(context.context.instance());
         // The device lost (renderer::device_lost: the driver reset it, as a
         // full screen switch did on Vulkan with DLSS, testers 2026-11-28):
         // the game ends here with its own code, the menu says why, instead

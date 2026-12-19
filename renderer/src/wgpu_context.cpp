@@ -583,7 +583,7 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
             .requiredFeatureCount = features.size(),
             .requiredFeatures = features.empty() ? nullptr : features.data(),
             .requiredLimits = &required,
-            .deviceLostCallbackInfo = {.mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_device_lost},
+            .deviceLostCallbackInfo = {.mode = WGPUCallbackMode_AllowProcessEvents, .callback = on_device_lost},
             .uncapturedErrorCallbackInfo = {.callback = on_uncaptured_error},
         };
         wgpuAdapterRequestDevice(context.adapter_, &device_descriptor, device_callback);
@@ -606,10 +606,10 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
                      result.error.c_str(), 10);
         std::fflush(stderr);
     }
-    // Automatic: Vulkan, else Direct3D 12, else OpenGL. A software adapter
-    // (Windows' Microsoft Basic Render Driver: Direct3D 12 drawn by the CPU,
-    // about a frame a second) only when no API has the video card: a card
-    // without Vulkan and Direct3D 12 drivers may have OpenGL's (testers
+    // Automatic: DirectX 12 on Windows, else Vulkan, else OpenGL. A software
+    // adapter (Windows' Microsoft Basic Render Driver: Direct3D 12 drawn by
+    // the CPU, about a frame a second) only when no API has the video card: a
+    // card without Vulkan and Direct3D 12 drivers may have OpenGL's (testers
     // 2026-12-13: a Radeon HD 7520G, an APU of 2012, ended on the software
     // Direct3D 12 and OpenGL was never tried).
     std::string error = "No WebGPU adapter.";
@@ -627,7 +627,12 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
         wgpuAdapterInfoFreeMembers(info);
         return cpu;
     };
-    for (const auto single : {GraphicsBackend::vulkan, GraphicsBackend::d3d12, GraphicsBackend::opengl}) {
+#ifdef _WIN32
+    constexpr GraphicsBackend automatic_order[] = {GraphicsBackend::d3d12, GraphicsBackend::vulkan, GraphicsBackend::opengl};
+#else
+    constexpr GraphicsBackend automatic_order[] = {GraphicsBackend::vulkan, GraphicsBackend::d3d12, GraphicsBackend::opengl};
+#endif
+    for (const auto single : automatic_order) {
         if (single == backend) continue;
         auto result = try_backend(single);
         if (result.ok() && !adapter_is_software(result.context)) return result;

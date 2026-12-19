@@ -935,7 +935,7 @@ std::vector<Row> screen_rows(GameMenuFrame& frame, GameMenuResult& result) {
         row.label = tr("Graphics API");
         row.levels = {tr("Automatic"), "Vulkan", "DirectX 12", "OpenGL"};
         row.level = std::clamp(s.backend, 0, 3);
-        row.about = {tr("Vulkan, else DirectX 12, else OpenGL."), tr("Vulkan."), tr("If the game does not start or the screen stays black."),
+        row.about = {tr("DirectX 12, else Vulkan, else OpenGL."), tr("Vulkan."), tr("If the game does not start or the screen stays black."),
                      tr("For old video cards; openRTS's renderer may not work there.")};
         row.note = trf("From the next start; now %s.", s.backend_now.c_str());
         row.apply = [&s, changed](const Row& r) {

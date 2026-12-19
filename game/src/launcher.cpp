@@ -3093,7 +3093,7 @@ void Launcher::State::draw_graphics(const float height) {
             group_row(tr("Graphics API"), Load::unknown, Load::unknown);
             if (ImGui::Combo("##backend", &backend, backends, 4))
                 remember("backend", renderer::graphics_backend_key(static_cast<renderer::GraphicsBackend>(backend)));
-            row_note(tr("Automatic: Vulkan, else DirectX 12. Try DirectX 12 if the game does not start or the screen stays black; OpenGL is for old cards, the experimental renderer may not work there."));
+            row_note(tr("Automatic: DirectX 12, else Vulkan. Try Vulkan if the game does not start or the screen stays black; OpenGL is for old cards, the experimental renderer may not work there."));
             {
                 int mode = static_cast<int>(window_mode);
                 const char* modes[] = {viewer::window_mode_name(viewer::WindowMode::windowed),
