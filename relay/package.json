@@ -1,0 +1,15 @@
+{
+  "name": "openrts-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Relay and room registry for user-hosted openRTS multiplayer rooms",
+  "main": "src/main.mjs",
+  "scripts": {
+    "start": "node src/main.mjs",
+    "test": "node --test test/rooms.test.mjs test/relay.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
