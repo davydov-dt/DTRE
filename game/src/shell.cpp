@@ -601,6 +601,7 @@ viewer::SceneEnvironment GameShell::environment() const {
 
 void GameShell::draw_background(WGPURenderPassEncoder pass, const viewer::FrameView& frame) {
     if (state_->session) state_->session->draw_background(pass, frame);
+    else state_->menu.draw_background(pass, frame);
 }
 
 void GameShell::submit(renderer::ModelRenderer& renderer, const viewer::FrameView& frame) {
@@ -839,8 +840,9 @@ void GameShell::draw_pause_overlay() const {
     const auto pad = 30.0f * scale;
     viewer::hud::text(draw, ui::hud_label_font(), 11.0f * scale, {min.x + pad, min.y + 24.0f * scale}, viewer::hud::dim_colour,
                       "ПАУЗА", 1.6f);
+    const bool networked = s.session && s.session->networked();
     viewer::hud::text(draw, ui::hud_title_font(), 28.0f * scale, {min.x + pad, min.y + 44.0f * scale}, viewer::hud::text_colour,
-                      viewer::hud::upper(s.pause_settings ? "Настройки" : "Одиночная игра"), 0.6f);
+                      viewer::hud::upper(s.pause_settings ? "Настройки" : networked ? "Сетевая игра" : "Одиночная игра"), 0.6f);
 
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         if (s.pause_settings) {

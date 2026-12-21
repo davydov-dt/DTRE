@@ -10,51 +10,69 @@
 
 namespace openrts::viewer::menu {
 
-// The menu's look, pushed around its window only: rounded frames, more air,
-// a calm dark background, blue for what is chosen and green for Start.
+// The menu's look, pushed around its window only: the home page's dark cards
+// with their light hairline and big rounded corners, white accents, no blue.
 class MenuStyle {
 public:
     MenuStyle() {
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {22.0f, 16.0f});
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {9.0f, 5.0f});
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {9.0f, 7.0f});
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 4.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, 4.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {6.0f, 4.0f});
-        ImGui::PushStyleVar(ImGuiStyleVar_TabRounding, 5.0f);
-        colour(ImGuiCol_WindowBg, {0.085f, 0.095f, 0.115f, 1.0f});
-        colour(ImGuiCol_ChildBg, {0.115f, 0.125f, 0.150f, 1.0f});
-        colour(ImGuiCol_PopupBg, {0.115f, 0.125f, 0.150f, 0.98f});
-        colour(ImGuiCol_Border, {0.22f, 0.24f, 0.29f, 1.0f});
-        colour(ImGuiCol_FrameBg, {0.17f, 0.19f, 0.23f, 1.0f});
-        colour(ImGuiCol_FrameBgHovered, {0.21f, 0.24f, 0.29f, 1.0f});
-        colour(ImGuiCol_FrameBgActive, {0.24f, 0.28f, 0.34f, 1.0f});
-        colour(ImGuiCol_Header, {0.20f, 0.40f, 0.68f, 0.85f});
-        colour(ImGuiCol_HeaderHovered, {0.24f, 0.46f, 0.76f, 0.70f});
-        colour(ImGuiCol_HeaderActive, {0.26f, 0.50f, 0.82f, 1.0f});
-        colour(ImGuiCol_Button, {0.19f, 0.22f, 0.27f, 1.0f});
-        colour(ImGuiCol_ButtonHovered, {0.24f, 0.29f, 0.36f, 1.0f});
-        colour(ImGuiCol_ButtonActive, {0.28f, 0.34f, 0.42f, 1.0f});
-        colour(ImGuiCol_CheckMark, {0.42f, 0.66f, 0.98f, 1.0f});
-        colour(ImGuiCol_SliderGrab, {0.36f, 0.58f, 0.90f, 1.0f});
-        colour(ImGuiCol_SliderGrabActive, {0.46f, 0.68f, 1.0f, 1.0f});
-        colour(ImGuiCol_TableHeaderBg, {0.15f, 0.17f, 0.21f, 1.0f});
-        colour(ImGuiCol_Separator, {0.24f, 0.27f, 0.32f, 1.0f});
-        colour(ImGuiCol_Text, {0.90f, 0.92f, 0.95f, 1.0f});
-        colour(ImGuiCol_TextDisabled, {0.55f, 0.58f, 0.64f, 1.0f});
-        colour(ImGuiCol_Tab, {0.13f, 0.145f, 0.175f, 1.0f});
-        colour(ImGuiCol_TabHovered, {0.24f, 0.46f, 0.76f, 0.80f});
-        colour(ImGuiCol_TabSelected, {0.20f, 0.40f, 0.68f, 1.0f});
-        colour(ImGuiCol_TabSelectedOverline, {0.46f, 0.68f, 1.0f, 1.0f});
-        colour(ImGuiCol_TabDimmed, {0.13f, 0.145f, 0.175f, 1.0f});
-        colour(ImGuiCol_TabDimmedSelected, {0.20f, 0.40f, 0.68f, 1.0f});
-        colour(ImGuiCol_TabDimmedSelectedOverline, {0.46f, 0.68f, 1.0f, 1.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {24.0f, 18.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {12.0f, 7.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {10.0f, 8.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 22.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 18.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, 8.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarRounding, 10.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {10.0f, 7.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_TabRounding, 10.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 22.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
+        colour(ImGuiCol_WindowBg, {0.039f, 0.047f, 0.063f, 1.0f});
+        colour(ImGuiCol_ChildBg, {0.090f, 0.094f, 0.110f, 1.0f});
+        colour(ImGuiCol_PopupBg, {0.090f, 0.094f, 0.110f, 0.99f});
+        colour(ImGuiCol_TitleBg, {0.090f, 0.094f, 0.110f, 1.0f});
+        colour(ImGuiCol_TitleBgActive, {0.118f, 0.125f, 0.145f, 1.0f});
+        colour(ImGuiCol_Border, {1.0f, 1.0f, 1.0f, 0.12f});
+        colour(ImGuiCol_FrameBg, {1.0f, 1.0f, 1.0f, 0.05f});
+        colour(ImGuiCol_FrameBgHovered, {1.0f, 1.0f, 1.0f, 0.09f});
+        colour(ImGuiCol_FrameBgActive, {1.0f, 1.0f, 1.0f, 0.13f});
+        colour(ImGuiCol_Header, {1.0f, 1.0f, 1.0f, 0.10f});
+        colour(ImGuiCol_HeaderHovered, {1.0f, 1.0f, 1.0f, 0.14f});
+        colour(ImGuiCol_HeaderActive, {1.0f, 1.0f, 1.0f, 0.18f});
+        colour(ImGuiCol_Button, {1.0f, 1.0f, 1.0f, 0.08f});
+        colour(ImGuiCol_ButtonHovered, {1.0f, 1.0f, 1.0f, 0.14f});
+        colour(ImGuiCol_ButtonActive, {1.0f, 1.0f, 1.0f, 0.20f});
+        colour(ImGuiCol_CheckMark, {0.96f, 0.97f, 0.98f, 1.0f});
+        colour(ImGuiCol_SliderGrab, {0.82f, 0.84f, 0.88f, 1.0f});
+        colour(ImGuiCol_SliderGrabActive, {1.0f, 1.0f, 1.0f, 1.0f});
+        colour(ImGuiCol_TableHeaderBg, {0.10f, 0.105f, 0.12f, 1.0f});
+        colour(ImGuiCol_TableRowBg, {0.0f, 0.0f, 0.0f, 0.0f});
+        colour(ImGuiCol_TableRowBgAlt, {1.0f, 1.0f, 1.0f, 0.03f});
+        colour(ImGuiCol_Separator, {1.0f, 1.0f, 1.0f, 0.09f});
+        colour(ImGuiCol_Text, {0.961f, 0.969f, 0.980f, 1.0f});
+        colour(ImGuiCol_TextDisabled, {0.620f, 0.643f, 0.690f, 1.0f});
+        colour(ImGuiCol_Tab, {0.08f, 0.085f, 0.10f, 1.0f});
+        colour(ImGuiCol_TabHovered, {1.0f, 1.0f, 1.0f, 0.10f});
+        colour(ImGuiCol_TabSelected, {1.0f, 1.0f, 1.0f, 0.14f});
+        colour(ImGuiCol_TabSelectedOverline, {0.96f, 0.97f, 0.98f, 1.0f});
+        colour(ImGuiCol_TabDimmed, {0.08f, 0.085f, 0.10f, 1.0f});
+        colour(ImGuiCol_TabDimmedSelected, {1.0f, 1.0f, 1.0f, 0.14f});
+        colour(ImGuiCol_TabDimmedSelectedOverline, {0.96f, 0.97f, 0.98f, 1.0f});
+        colour(ImGuiCol_TextSelectedBg, {1.0f, 1.0f, 1.0f, 0.25f});
+        colour(ImGuiCol_NavCursor, {1.0f, 1.0f, 1.0f, 0.85f});
+        colour(ImGuiCol_ScrollbarBg, {0.0f, 0.0f, 0.0f, 0.18f});
+        colour(ImGuiCol_ScrollbarGrab, {1.0f, 1.0f, 1.0f, 0.18f});
+        colour(ImGuiCol_ScrollbarGrabHovered, {1.0f, 1.0f, 1.0f, 0.28f});
+        colour(ImGuiCol_ScrollbarGrabActive, {1.0f, 1.0f, 1.0f, 0.38f});
+        colour(ImGuiCol_PlotHistogram, {0.96f, 0.97f, 0.98f, 1.0f});
+        colour(ImGuiCol_DragDropTarget, {0.96f, 0.97f, 0.98f, 0.90f});
+        colour(ImGuiCol_ModalWindowDimBg, {0.02f, 0.025f, 0.035f, 0.78f});
     }
     ~MenuStyle() {
         ImGui::PopStyleColor(colours_);
-        ImGui::PopStyleVar(9);
+        ImGui::PopStyleVar(14);
     }
     MenuStyle(const MenuStyle&) = delete;
     MenuStyle& operator=(const MenuStyle&) = delete;

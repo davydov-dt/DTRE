@@ -30,6 +30,11 @@
 
 #ifdef OPENRTS_HAS_IMGUI
 #include <imgui.h>
+#include <imgui_internal.h>
+#endif
+
+#ifdef OPENRTS_HAS_WGPU
+#include <webgpu/webgpu.h>
 #endif
 
 #include <openrts/core/core.hpp>
@@ -74,6 +79,101 @@
 
 namespace openrts::game {
 namespace {
+
+#ifdef OPENRTS_HAS_WGPU
+// The menu's backdrop where no screenshot is shown: the radial gradient from
+// the mockup (centre #292929, edges #060606, glowing right of the middle).
+struct RadialBackdrop {
+    WGPURenderPipeline gamma = nullptr;
+    WGPURenderPipeline linear = nullptr;
+
+    ~RadialBackdrop() { release(); }
+
+    void release() {
+        if (gamma) wgpuRenderPipelineRelease(gamma);
+        if (linear) wgpuRenderPipelineRelease(linear);
+        gamma = nullptr;
+        linear = nullptr;
+    }
+
+    void create(const WGPUDevice device, const WGPUTextureFormat format) {
+        release();
+        constexpr const char* wgsl = R"(
+override linear: f32 = 0.0;
+struct Out {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+};
+@vertex fn vs_main(@builtin(vertex_index) index: u32) -> Out {
+    var corners = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+    let p = corners[index];
+    var out: Out;
+    out.position = vec4f(p, 0.0, 1.0);
+    out.uv = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+@fragment fn fs_main(input: Out) -> @location(0) vec4f {
+    let centre = vec2f(1242.35 / 1920.0, 0.5);
+    let radius = vec2f(1129.41 / 1920.0, 0.5);
+    let d = (input.uv - centre) / radius;
+    let t = clamp(length(d), 0.0, 1.0);
+    var c = mix(vec3f(41.0 / 255.0), vec3f(6.0 / 255.0), t);
+    if (linear > 0.5) {
+        c = pow(c, vec3f(2.2));
+    }
+    return vec4f(c, 1.0);
+}
+)";
+        const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL},
+                                          .code = {.data = wgsl, .length = WGPU_STRLEN}};
+        const WGPUShaderModuleDescriptor shader_descriptor{.nextInChain = &source.chain};
+        const auto shader = wgpuDeviceCreateShaderModule(device, &shader_descriptor);
+        const WGPUPipelineLayoutDescriptor layout_descriptor{.bindGroupLayoutCount = 0, .bindGroupLayouts = nullptr};
+        const auto layout = wgpuDeviceCreatePipelineLayout(device, &layout_descriptor);
+        constexpr WGPUStencilFaceState keep{.compare = WGPUCompareFunction_Always,
+                                            .failOp = WGPUStencilOperation_Keep,
+                                            .depthFailOp = WGPUStencilOperation_Keep,
+                                            .passOp = WGPUStencilOperation_Keep};
+        const WGPUDepthStencilState depth{.format = renderer::depth_format,
+                                          .depthWriteEnabled = WGPUOptionalBool_False,
+                                          .depthCompare = WGPUCompareFunction_Always,
+                                          .stencilFront = keep,
+                                          .stencilBack = keep,
+                                          .stencilReadMask = ~0u,
+                                          .stencilWriteMask = ~0u};
+        const WGPUColorTargetState target{.format = format, .writeMask = WGPUColorWriteMask_All};
+        const auto make = [&](const double linear_value) {
+            const WGPUConstantEntry entry{.key = {.data = "linear", .length = WGPU_STRLEN}, .value = linear_value};
+            const WGPUFragmentState fragment{.module = shader,
+                                             .entryPoint = {.data = "fs_main", .length = WGPU_STRLEN},
+                                             .constantCount = 1,
+                                             .constants = &entry,
+                                             .targetCount = 1,
+                                             .targets = &target};
+            const WGPURenderPipelineDescriptor descriptor{
+                .layout = layout,
+                .vertex = {.module = shader, .entryPoint = {.data = "vs_main", .length = WGPU_STRLEN}},
+                .primitive = {.topology = WGPUPrimitiveTopology_TriangleList, .cullMode = WGPUCullMode_None},
+                .depthStencil = &depth,
+                .multisample = renderer::scene_multisample(),
+                .fragment = &fragment,
+            };
+            return wgpuDeviceCreateRenderPipeline(device, &descriptor);
+        };
+        gamma = make(0.0);
+        linear = make(1.0);
+        wgpuPipelineLayoutRelease(layout);
+        wgpuShaderModuleRelease(shader);
+    }
+
+    void draw(const WGPURenderPassEncoder pass, const bool linear_frame) const {
+        const auto pipeline = linear_frame ? linear : gamma;
+        if (!pipeline) return;
+        wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+        wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+    }
+};
+#endif
 
 #ifdef _WIN32
 // MVer = 1 in RTS's registry key (core::registry_mver) by reg.exe with an
@@ -228,9 +328,6 @@ constexpr int tab_count = static_cast<int>(std::size(tab_keys));
 // openrts.log (viewer/src/main.cpp, report_status).
 enum class NetStep { none, connecting, waiting, loading, playing, failed };
 
-// Where the player is when the dispatcher assigns his train: in the cab
-// (--spawn cab), or as before (the camera follows the train from above).
-constexpr const char* net_spawn_names[] = {"In the cab", "Above the train"};
 // Who joins: a driver, or the dispatcher's console (an openRTS server).
 constexpr const char* net_role_names[] = {"Driver", "Dispatcher (console)"};
 constexpr const char* net_role_keys[] = {"driver", "dispatcher"};
@@ -239,58 +336,74 @@ constexpr int net_role_dispatcher = 1;
 // rts_server.exe with its own console (the user's call, 2026-11-09): the
 // choice is hidden, the viewer keeps --mp-console.
 constexpr bool console_role_shown = false;
-constexpr const char* net_spawn_keys[] = {"cab", "above"};
-constexpr int net_spawn_cab = 0;
 
 constexpr std::size_t nick_limit = 15;  // RTS takes a nick of 1 to 15 characters (docs/net.md)
 constexpr std::size_t servers_kept = 8; // the servers joined before
 
 #ifdef OPENRTS_HAS_IMGUI
-// The menu's look, pushed around its window only: rounded frames, more air,
-// a calm dark background, blue for what is chosen and green for Start.
+// The menu's look, pushed around its window only: the home page's dark cards
+// with their light hairline and big rounded corners, white accents, no blue.
 class MenuStyle {
 public:
     MenuStyle() {
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {22.0f, 16.0f});
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {9.0f, 5.0f});
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {9.0f, 7.0f});
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 4.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, 4.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {6.0f, 4.0f});
-        ImGui::PushStyleVar(ImGuiStyleVar_TabRounding, 5.0f);
-        colour(ImGuiCol_WindowBg, {0.085f, 0.095f, 0.115f, 1.0f});
-        colour(ImGuiCol_ChildBg, {0.075f, 0.085f, 0.105f, 0.94f});
-        colour(ImGuiCol_PopupBg, {0.09f, 0.10f, 0.12f, 0.98f});
-        colour(ImGuiCol_Border, {0.17f, 0.18f, 0.21f, 1.0f});
-        colour(ImGuiCol_FrameBg, {0.11f, 0.12f, 0.145f, 1.0f});
-        colour(ImGuiCol_FrameBgHovered, {0.15f, 0.16f, 0.19f, 1.0f});
-        colour(ImGuiCol_FrameBgActive, {0.19f, 0.21f, 0.25f, 1.0f});
-        colour(ImGuiCol_Header, {0.95f, 0.95f, 0.96f, 0.10f});
-        colour(ImGuiCol_HeaderHovered, {0.95f, 0.95f, 0.96f, 0.15f});
-        colour(ImGuiCol_HeaderActive, {0.95f, 0.95f, 0.96f, 0.20f});
-        colour(ImGuiCol_Button, {0.14f, 0.15f, 0.18f, 1.0f});
-        colour(ImGuiCol_ButtonHovered, {0.20f, 0.22f, 0.27f, 1.0f});
-        colour(ImGuiCol_ButtonActive, {0.25f, 0.27f, 0.32f, 1.0f});
-        colour(ImGuiCol_CheckMark, {0.95f, 0.96f, 0.98f, 1.0f});
-        colour(ImGuiCol_SliderGrab, {0.80f, 0.82f, 0.86f, 1.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {24.0f, 18.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {12.0f, 7.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {10.0f, 8.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 22.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 18.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, 8.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarRounding, 10.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {10.0f, 7.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_TabRounding, 10.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 22.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
+        colour(ImGuiCol_WindowBg, {0.039f, 0.047f, 0.063f, 1.0f});
+        colour(ImGuiCol_ChildBg, {0.090f, 0.094f, 0.110f, 1.0f});
+        colour(ImGuiCol_PopupBg, {0.090f, 0.094f, 0.110f, 0.99f});
+        colour(ImGuiCol_TitleBg, {0.090f, 0.094f, 0.110f, 1.0f});
+        colour(ImGuiCol_TitleBgActive, {0.118f, 0.125f, 0.145f, 1.0f});
+        colour(ImGuiCol_Border, {1.0f, 1.0f, 1.0f, 0.12f});
+        colour(ImGuiCol_FrameBg, {1.0f, 1.0f, 1.0f, 0.05f});
+        colour(ImGuiCol_FrameBgHovered, {1.0f, 1.0f, 1.0f, 0.09f});
+        colour(ImGuiCol_FrameBgActive, {1.0f, 1.0f, 1.0f, 0.13f});
+        colour(ImGuiCol_Header, {1.0f, 1.0f, 1.0f, 0.10f});
+        colour(ImGuiCol_HeaderHovered, {1.0f, 1.0f, 1.0f, 0.14f});
+        colour(ImGuiCol_HeaderActive, {1.0f, 1.0f, 1.0f, 0.18f});
+        colour(ImGuiCol_Button, {1.0f, 1.0f, 1.0f, 0.08f});
+        colour(ImGuiCol_ButtonHovered, {1.0f, 1.0f, 1.0f, 0.14f});
+        colour(ImGuiCol_ButtonActive, {1.0f, 1.0f, 1.0f, 0.20f});
+        colour(ImGuiCol_CheckMark, {0.96f, 0.97f, 0.98f, 1.0f});
+        colour(ImGuiCol_SliderGrab, {0.82f, 0.84f, 0.88f, 1.0f});
         colour(ImGuiCol_SliderGrabActive, {1.0f, 1.0f, 1.0f, 1.0f});
-        colour(ImGuiCol_TableHeaderBg, {0.10f, 0.11f, 0.13f, 1.0f});
-        colour(ImGuiCol_Separator, {0.18f, 0.19f, 0.22f, 1.0f});
-        colour(ImGuiCol_Text, {0.90f, 0.92f, 0.95f, 1.0f});
-        colour(ImGuiCol_TextDisabled, {0.55f, 0.57f, 0.62f, 1.0f});
-        colour(ImGuiCol_Tab, {0.09f, 0.10f, 0.12f, 1.0f});
-        colour(ImGuiCol_TabHovered, {0.20f, 0.22f, 0.26f, 0.90f});
-        colour(ImGuiCol_TabSelected, {0.16f, 0.17f, 0.20f, 1.0f});
-        colour(ImGuiCol_TabSelectedOverline, {0.95f, 0.96f, 0.98f, 1.0f});
-        colour(ImGuiCol_TabDimmed, {0.09f, 0.10f, 0.12f, 1.0f});
-        colour(ImGuiCol_TabDimmedSelected, {0.16f, 0.17f, 0.20f, 1.0f});
-        colour(ImGuiCol_TabDimmedSelectedOverline, {0.95f, 0.96f, 0.98f, 1.0f});
+        colour(ImGuiCol_TableHeaderBg, {0.10f, 0.105f, 0.12f, 1.0f});
+        colour(ImGuiCol_TableRowBg, {0.0f, 0.0f, 0.0f, 0.0f});
+        colour(ImGuiCol_TableRowBgAlt, {1.0f, 1.0f, 1.0f, 0.03f});
+        colour(ImGuiCol_Separator, {1.0f, 1.0f, 1.0f, 0.09f});
+        colour(ImGuiCol_Text, {0.961f, 0.969f, 0.980f, 1.0f});
+        colour(ImGuiCol_TextDisabled, {0.620f, 0.643f, 0.690f, 1.0f});
+        colour(ImGuiCol_Tab, {0.08f, 0.085f, 0.10f, 1.0f});
+        colour(ImGuiCol_TabHovered, {1.0f, 1.0f, 1.0f, 0.10f});
+        colour(ImGuiCol_TabSelected, {1.0f, 1.0f, 1.0f, 0.14f});
+        colour(ImGuiCol_TabSelectedOverline, {0.96f, 0.97f, 0.98f, 1.0f});
+        colour(ImGuiCol_TabDimmed, {0.08f, 0.085f, 0.10f, 1.0f});
+        colour(ImGuiCol_TabDimmedSelected, {1.0f, 1.0f, 1.0f, 0.14f});
+        colour(ImGuiCol_TabDimmedSelectedOverline, {0.96f, 0.97f, 0.98f, 1.0f});
+        colour(ImGuiCol_TextSelectedBg, {1.0f, 1.0f, 1.0f, 0.25f});
+        colour(ImGuiCol_NavCursor, {1.0f, 1.0f, 1.0f, 0.85f});
+        colour(ImGuiCol_ScrollbarBg, {0.0f, 0.0f, 0.0f, 0.18f});
+        colour(ImGuiCol_ScrollbarGrab, {1.0f, 1.0f, 1.0f, 0.18f});
+        colour(ImGuiCol_ScrollbarGrabHovered, {1.0f, 1.0f, 1.0f, 0.28f});
+        colour(ImGuiCol_ScrollbarGrabActive, {1.0f, 1.0f, 1.0f, 0.38f});
+        colour(ImGuiCol_PlotHistogram, {0.96f, 0.97f, 0.98f, 1.0f});
+        colour(ImGuiCol_DragDropTarget, {0.96f, 0.97f, 0.98f, 0.90f});
+        colour(ImGuiCol_ModalWindowDimBg, {0.02f, 0.025f, 0.035f, 0.78f});
     }
     ~MenuStyle() {
         ImGui::PopStyleColor(colours_);
-        ImGui::PopStyleVar(9);
+        ImGui::PopStyleVar(14);
     }
     MenuStyle(const MenuStyle&) = delete;
     MenuStyle& operator=(const MenuStyle&) = delete;
@@ -328,11 +441,22 @@ void hint(const char* text) {
     ImGui::PopStyleColor();
 }
 
-// Something to fix before going on (amber, wrapped).
+// Something to fix before going on (white and bold, wrapped).
 void warning(const char* text) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0.95f, 0.80f, 0.45f, 1.0f});
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0.961f, 0.969f, 0.980f, 1.0f});
+    auto* font = ui::bold_text_font() ? ui::bold_text_font() : ui::button_font();
+    if (font) ImGui::PushFont(font);
     ImGui::TextWrapped("%s", text);
+    if (font) ImGui::PopFont();
     ImGui::PopStyleColor();
+}
+
+// A section heading in the home cards' Montserrat face.
+void section_title(const char* text) {
+    auto* font = ui::button_font();
+    if (font) ImGui::PushFont(font);
+    ImGui::SeparatorText(text);
+    if (font) ImGui::PopFont();
 }
 
 constexpr auto panel_flags = ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding;
@@ -349,7 +473,6 @@ constexpr ImU32 card_line_hover = rgb(255, 255, 255, 60);
 constexpr ImU32 white = rgb(245, 247, 250);
 constexpr ImU32 grey = rgb(158, 164, 176);
 constexpr ImU32 dim = rgb(116, 122, 134);
-constexpr ImU32 accent = rgb(82, 132, 255);
 
 struct Rect {
     ImVec2 min, max;
@@ -382,6 +505,57 @@ void label_centered(ImDrawList* draw, ImFont* font, const float size, const ImVe
                     const std::string& text) {
     const auto measured = label_size(font, size, text);
     draw->AddText(font, size, {centre.x - measured.x * 0.5f, centre.y - measured.y * 0.5f}, colour, text.c_str());
+}
+
+// The menu's dropdown: one rounded frame with a thin chevron, not ImGui's
+// separate square arrow button with its chunky filled triangle.
+[[nodiscard]] bool begin_menu_combo(const char* label, const char* preview) {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float width = ImGui::CalcItemWidth();
+    const float height = ImGui::GetFrameHeight();
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const bool open = ImGui::BeginCombo(label, "", ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_CustomPreview);
+    const bool hot = ImGui::IsItemHovered();
+    const Rect box{pos, {pos.x + width, pos.y + height}};
+    const float font_size = ImGui::GetFontSize();
+    const float arrow_room = font_size * 0.9f;
+    const float arrow_x = box.max.x - style.FramePadding.x - arrow_room * 0.5f;
+    const float arrow_y = box.centre().y;
+    const float half = font_size * 0.22f;
+    const float depth = font_size * 0.16f;
+    const ImU32 text_colour = ImGui::GetColorU32(ImGuiCol_Text);
+    const ImU32 arrow_colour = ImGui::GetColorU32(ImGuiCol_Text, open || hot ? 1.0f : 0.65f);
+    if (preview && preview[0] != '\0') {
+        const float text_x = box.min.x + style.FramePadding.x;
+        const float clip_right = arrow_x - half - style.FramePadding.x * 0.5f;
+        draw->PushClipRect({text_x, box.min.y}, {clip_right, box.max.y}, true);
+        draw->AddText(ImGui::GetFont(), font_size, {text_x, box.min.y + style.FramePadding.y}, text_colour, preview);
+        draw->PopClipRect();
+    }
+    const ImVec2 points[3] = {{arrow_x - half, arrow_y + (open ? depth : -depth)},
+                              {arrow_x, arrow_y + (open ? -depth : depth)},
+                              {arrow_x + half, arrow_y + (open ? depth : -depth)}};
+    draw->AddPolyline(points, 3, arrow_colour, ImDrawFlags_None, (std::max)(1.25f, font_size * 0.085f));
+    return open;
+}
+
+[[nodiscard]] bool menu_combo(const char* label, int* current, const char* const items[], const int count) {
+    const char* preview = current && *current >= 0 && *current < count ? items[*current] : "";
+    if (!begin_menu_combo(label, preview)) return false;
+    bool changed = false;
+    for (int i = 0; i < count; ++i) {
+        ImGui::PushID(i);
+        const bool selected = current && *current == i;
+        if (ImGui::Selectable(items[i], selected)) {
+            if (current) *current = i;
+            changed = true;
+        }
+        if (selected) ImGui::SetItemDefaultFocus();
+        ImGui::PopID();
+    }
+    ImGui::EndCombo();
+    return changed;
 }
 
 
@@ -535,7 +709,7 @@ void soon_badge(ImDrawList* draw, const ImVec2 at, const float scale, const floa
         const ImVec2 inside_min{box.min.x + 2.0f, box.min.y + 2.0f};
         const ImVec2 inside_max{box.max.x - 2.0f, box.max.y - 2.0f};
         if (chosen) {
-            draw->AddRectFilled(inside_min, inside_max, rgb(82, 132, 255, 235), 8.0f);
+            draw->AddRectFilled(inside_min, inside_max, rgb(247, 248, 250), 8.0f);
         } else if (hover[i] > 0.01f) {
             draw->AddRectFilled(inside_min, inside_max, rgb(255, 255, 255, static_cast<int>(8.0f + 12.0f * hover[i])), 8.0f);
         }
@@ -543,7 +717,7 @@ void soon_badge(ImDrawList* draw, const ImVec2 at, const float scale, const floa
         const auto measured = label_size(ui::button_font(), 13.0f, text);
         label(draw, ui::button_font(), 13.0f,
               {box.centre().x - measured.x * 0.5f, box.centre().y - measured.y * 0.5f},
-              chosen || hover[i] > 0.5f ? white : grey, text);
+              chosen ? rgb(19, 21, 25) : hover[i] > 0.5f ? white : grey, text);
     }
     return clicked;
 }
@@ -626,6 +800,9 @@ struct Launcher::State {
     HardwareInfo hardware;
     float start_hover = 0.0f;
     std::unique_ptr<menu::ImageCache> images;
+#ifdef OPENRTS_HAS_WGPU
+    RadialBackdrop backdrop;
+#endif
     std::string image_dir;
     enum class EditorPage { consist, scenario };
     EditorPage editor_page = EditorPage::consist;
@@ -694,7 +871,6 @@ struct Launcher::State {
     std::array<char, 256> address{};
     std::array<char, 64> nick{};
     std::vector<std::string> servers;
-    int net_spawn = 1; // net_spawn_names
     int net_role = 0;  // net_role_names
     // An own server: only its settings' place, the server is not there yet
     // (docs/roadmap.md, stage 3).
@@ -845,10 +1021,6 @@ struct Launcher::State {
         set_text(address, remembered("mp_address").value_or("mp.dark-team.ru"));
         set_text(nick, remembered("mp_nick").value_or(""));
         servers = split_list(remembered("mp_servers").value_or(""));
-        if (const auto value = remembered("mp_spawn")) {
-            for (int i = 0; i < 2; ++i)
-                if (*value == net_spawn_keys[i]) net_spawn = i;
-        }
         if (const auto value = remembered("mp_role"); value && console_role_shown) {
             for (int i = 0; i < 2; ++i)
                 if (*value == net_role_keys[i]) net_role = i;
@@ -903,7 +1075,6 @@ struct Launcher::State {
         remember("mp_address", address_text());
         remember("mp_nick", nick_text());
         remember("mp_servers", join_list(servers));
-        remember("mp_spawn", net_spawn_keys[net_spawn]);
         remember("mp_role", net_role_keys[net_role]);
     }
 
@@ -1157,7 +1328,8 @@ struct Launcher::State {
         request.address = address_text();
         request.nick = nick_text();
         request.console = net_role == net_role_dispatcher;
-        request.start_view = !request.console && net_spawn == net_spawn_cab ? 1 : 0;
+        // A player sits in the assigned train's cab; the console has no train.
+        request.start_view = request.console ? 0 : 1;
         request.sound = sound;
         request.volume = volume;
         request.title = request.address;
@@ -1238,7 +1410,7 @@ struct Launcher::State {
             args.insert(args.end(), {"--mp-connect", address_text(), "--mp-nick", nick_text(), "--root", utf8(root)});
             if (net_role == net_role_dispatcher) {
                 args.push_back("--mp-console");
-            } else if (net_spawn == net_spawn_cab) {
+            } else {
                 args.insert(args.end(), {"--spawn", "cab"});
             }
         } else {
@@ -1788,8 +1960,10 @@ void Launcher::State::draw_solo() {
     const auto top = 128.0f * scale;
     const auto bottom = display.y - 116.0f * scale;
     ImGui::SetCursorScreenPos({margin, top});
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{0.0f, 0.0f, 0.0f, 0.0f});
     ImGui::BeginChild("##solo_setup", {display.x - margin * 2.0f, bottom - top}, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
-    draw_single(bottom - top - 4.0f * scale);
+    ImGui::PopStyleColor();
+    draw_single(ImGui::GetContentRegionAvail().y);
     ImGui::EndChild();
 
     const auto button = Rect{{display.x - margin - 250.0f * scale, bottom + 14.0f * scale}, {display.x - margin, bottom + 58.0f * scale}};
@@ -1815,7 +1989,6 @@ void Launcher::State::draw_solo() {
 }
 
 void Launcher::State::draw_settings_page() {
-    MenuStyle style;
     auto* draw = ImGui::GetWindowDrawList();
     const auto display = ImGui::GetIO().DisplaySize;
     const auto scale = menu_scale();
@@ -1839,8 +2012,8 @@ void Launcher::State::draw_settings_page() {
     const auto bottom = display.y - 80.0f * scale;
     const auto side_width = 260.0f * scale;
     const Rect side{{margin, top}, {margin + side_width, bottom}};
-    draw->AddRectFilled(side.min, side.max, rgb(20, 22, 27, 230), 18.0f * scale);
-    draw->AddRect(side.min, side.max, card_line, 18.0f * scale);
+    draw->AddRectFilled(side.min, side.max, card_fill, 22.0f * scale);
+    draw->AddRect(side.min, side.max, card_line, 22.0f * scale, 0, 1.0f);
     constexpr const char* sections[] = {"Игра", "Графика", "Управление", "Звук", "Улучшения"};
     for (int i = 0; i < 5; ++i) {
         const Rect row{{side.min.x + 10.0f * scale, side.min.y + 12.0f * scale + static_cast<float>(i) * 46.0f * scale},
@@ -1858,20 +2031,19 @@ void Launcher::State::draw_settings_page() {
     }
 
     const auto content_left = side.max.x + 24.0f * scale;
+    const auto content_height = bottom - top;
     ImGui::SetCursorScreenPos({content_left, top});
     ImGui::PushFont(ui::body_font());
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{0.075f, 0.085f, 0.105f, 0.94f});
-    ImGui::BeginChild("##settings_content", {display.x - margin - content_left, bottom - top}, ImGuiChildFlags_Borders,
-                      ImGuiWindowFlags_AlwaysVerticalScrollbar);
     switch (settings_section) {
-    case 1: draw_graphics(bottom - top - 24.0f * scale); break;
-    case 2: draw_info(bottom - top - 24.0f * scale); break;
-    case 3: draw_sound_settings(bottom - top - 24.0f * scale); break;
-    case 4: draw_ace_settings(); break;
-    default: draw_settings(bottom - top - 24.0f * scale); break;
+    case 1: draw_graphics(content_height); break;
+    case 2: draw_info(content_height); break;
+    case 3: draw_sound_settings(content_height); break;
+    case 4:
+        if (ImGui::BeginChild("##ace_card", {0.0f, content_height}, panel_flags)) draw_ace_settings();
+        ImGui::EndChild();
+        break;
+    default: draw_settings(content_height); break;
     }
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
     ImGui::PopFont();
 }
 
@@ -1997,8 +2169,13 @@ void Launcher::State::draw_ban() {
     label(draw, ui::body_font(), 15.0f * scale, {box.centre().x - reason_size.x * 0.5f, box.min.y + 124.0f * scale},
           rgb(235, 110, 110, 255), reason);
     ImGui::PushFont(ui::body_font());
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.97f, 0.98f, 0.99f, 1.0f});
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{1.0f, 1.0f, 1.0f, 1.0f});
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{0.86f, 0.88f, 0.92f, 1.0f});
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0.075f, 0.082f, 0.098f, 1.0f});
     ImGui::SetCursorScreenPos({box.centre().x - 110.0f * scale, box.min.y + 210.0f * scale});
     if (ImGui::Button("Проверить снова", {220.0f * scale, 42.0f * scale})) start_ban_check();
+    ImGui::PopStyleColor(4);
     ImGui::PopFont();
 }
 
@@ -2042,16 +2219,11 @@ void Launcher::State::draw_multiplayer() {
     const auto display = ImGui::GetIO().DisplaySize;
     const auto scale = menu_scale();
     const auto margin = 72.0f * scale;
-    const auto background = fs::path(image_dir) / "station.png";
-    auto* cache = images.get();
-    picture(draw, cache ? cache->load(background) : nullptr, cache ? cache->size(background) : std::pair{0, 0}, {{0, 0}, display},
-            0.0f);
-    draw->AddRectFilled({0, 0}, display, rgb(10, 12, 16, 242));
 
     const auto [clock, date] = header_clock();
     const Rect header{{margin, 26.0f * scale}, {display.x - margin, 94.0f * scale}};
     bool back = false, account_clicked = false;
-    page_heading(draw, header, "Мультиплеер", "Расписание событий и общий сервер mp.dark-team.ru", scale, clock, date, account_name,
+    page_heading(draw, header, "Мультиплеер", "Официальные и пользовательские мультиплееры", scale, clock, date, account_name,
                  account_hover, back, account_clicked);
     if (back) page = Page::home;
     if (account_clicked) page = Page::account;
@@ -2078,9 +2250,9 @@ void Launcher::State::draw_multiplayer() {
     const auto content_width = display.x - margin * 2.0f;
     const auto left_width = content_width - gap - right_width;
     const auto available = bottom - top;
-    const auto h1 = (std::min)(470.0f * scale, available * 0.42f);
-    const auto h2 = 230.0f * scale;
     const auto h3 = 96.0f * scale;
+    const auto h1 = (std::min)(520.0f * scale, available * 0.50f);
+    const auto h2 = (std::max)(120.0f * scale, available - h1 - h3 - 2.0f * gap);
     const auto total = h1 + h2 + h3 + 2.0f * gap;
     const auto row1 = top + (std::max)(0.0f, (available - total) * 0.5f);
     const auto row2 = row1 + h1 + gap;
@@ -2134,7 +2306,7 @@ void Launcher::State::draw_multiplayer() {
     const auto quiet_width = [&](const char* text) { return label_size(ui::button_font(), 15.0f * scale, text).x + 30.0f * scale; };
 
     // The event: what and when, in the size the menu gives its headings.
-    caption(event_box, "БЛИЖАЙШИЙ МУЛЬТИПЛЕЕР", event_box.min.y + 18.0f * scale);
+    caption(event_box, "БЛИЖАЙШИЙ ОФИЦИАЛЬНЫЙ МУЛЬТИПЛЕЕР", event_box.min.y + 18.0f * scale);
     float y = event_box.min.y + 46.0f * scale;
     const auto x = event_box.min.x + pad;
     ImGui::PushTextWrapPos(event_box.max.x - pad);
@@ -2151,7 +2323,7 @@ void Launcher::State::draw_multiplayer() {
         }
     } else if (mp_result.no_event) {
         ImGui::SetCursorScreenPos({x, y});
-        hint("Сейчас событие не назначено. Загляните позже: расписание появится здесь.");
+        hint("Сейчас официальный мультиплеер не назначен. Загляните позже: расписание появится здесь.");
     } else {
         const auto& event = mp_result.event;
         const auto shrink = [](std::string text) {
@@ -2447,10 +2619,9 @@ void Launcher::State::draw_tabs() {    ImGui::PushStyleVar(ImGuiStyleVar_FramePa
 // Single player: route, consist (with its search) and path on the left, the
 // trip on the right.
 void Launcher::State::draw_single(const float height) {
-    MenuStyle style;
     if (!vfs) {
         if (ImGui::BeginChild("##single_empty", {0.0f, height}, panel_flags)) {
-            ImGui::TextWrapped("%s", tr("The routes and consists are read from the RTS folder: give it in Settings."));
+            ImGui::TextWrapped("%s", tr("The routes and locomotives are read from the RTS folder: give it in Settings."));
             ImGui::Spacing();
             if (ImGui::Button(tr("Go to Settings"))) {
                 tab = Tab::settings;
@@ -2465,7 +2636,7 @@ void Launcher::State::draw_single(const float height) {
     const float options_width = std::clamp(ImGui::GetIO().DisplaySize.x * 0.36f, 430.0f, 540.0f);
     const float lists_width = ImGui::GetContentRegionAvail().x - options_width - spacing;
 
-    if (ImGui::BeginChild("##lists", {lists_width, height})) {
+    if (ImGui::BeginChild("##lists", {lists_width, height}, panel_flags)) {
         constexpr auto table_flags = ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame;
         const ImVec2 lists_avail = ImGui::GetContentRegionAvail();
         const float table_height = lists_avail.y;
@@ -2474,7 +2645,7 @@ void Launcher::State::draw_single(const float height) {
         const float list_height = (std::max)(80.0f, table_height - 48.0f);
         if (ImGui::BeginTable("##choice", 3, table_flags, {lists_avail.x, table_height})) {
             const auto route_header = std::string(tr("Route")) + "  " + std::to_string(routes.size()) + "###route";
-            const auto consist_header = std::string(tr("Consist")) + "  " + std::to_string(consists.size()) + "###consist";
+            const auto consist_header = std::string(tr("Locomotive")) + "  " + std::to_string(consists.size()) + "###consist";
             const auto path_header = std::string(tr("Train path")) + "  " + std::to_string(paths.size()) + "###path";
             ImGui::TableSetupColumn(route_header.c_str());
             ImGui::TableSetupColumn(consist_header.c_str());
@@ -2499,7 +2670,8 @@ void Launcher::State::draw_single(const float height) {
             ImGui::SetNextItemWidth(-FLT_MIN);
             ImGui::InputTextWithHint("##filter", tr("search"), filter.data(), filter.size());
             const auto wanted = viewer::search_form(filter.data());
-            if (ImGui::BeginListBox("##consists", {-FLT_MIN, list_height - 30.0f})) {
+            const float search_height = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+            if (ImGui::BeginListBox("##consists", {-FLT_MIN, (std::max)(60.0f, list_height - search_height)})) {
                 for (std::size_t i = 0; i < consists.size(); ++i) {
                     if (!wanted.empty() && i < consist_search.size() && consist_search[i].find(wanted) == std::string::npos) continue;
                     if (ImGui::Selectable(consists[i].c_str(), consist == static_cast<int>(i))) consist = static_cast<int>(i);
@@ -2529,7 +2701,7 @@ void Launcher::State::draw_single(const float height) {
 
     if (ImGui::BeginChild("##trip_panel", {options_width, height}, panel_flags)) {
         const float label_width = std::clamp(options_width * 0.48f, 190.0f, 240.0f);
-        ImGui::SeparatorText(tr("Trip"));
+        section_title(tr("Trip"));
         const auto* scenario = chosen_activity();
         if (begin_form("##saved_game_form", label_width)) {
             // A saved game (as RTS's Load): it sets everything below.
@@ -2537,7 +2709,7 @@ void Launcher::State::draw_single(const float height) {
             const auto fresh = std::string(tr("(a new game)"));
             const auto& shown = save >= 0 && save < static_cast<int>(saves.size()) ? saves[static_cast<std::size_t>(save)] : fresh;
             ImGui::BeginDisabled(saves.empty());
-            if (ImGui::BeginCombo("##saved_game", shown.c_str())) {
+            if (begin_menu_combo("##saved_game", shown.c_str())) {
                 if (ImGui::Selectable(fresh.c_str(), save < 0)) save = -1;
                 for (int i = 0; i < static_cast<int>(saves.size()); ++i)
                     if (ImGui::Selectable(saves[static_cast<std::size_t>(i)].c_str(), save == i)) save = i;
@@ -2555,7 +2727,7 @@ void Launcher::State::draw_single(const float height) {
             const auto shown = scenario ? (scenario->activity.name.empty() ? scenario->file : scenario->activity.name) : none;
             ImGui::BeginDisabled(activities.empty());
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::BeginCombo("##activity", shown.c_str())) {
+            if (begin_menu_combo("##activity", shown.c_str())) {
                 if (ImGui::Selectable(none.c_str(), activity < 0)) activity = -1;
                 for (int i = 0; i < static_cast<int>(activities.size()); ++i) {
                     const auto& file = activities[static_cast<std::size_t>(i)];
@@ -2599,15 +2771,15 @@ void Launcher::State::draw_single(const float height) {
             const char* seasons[4];
             for (int i = 0; i < 4; ++i) seasons[i] = tr(season_names[i]);
             form_row(tr("Season"));
-            ImGui::Combo("##season", &season, seasons, 4);
+            menu_combo("##season", &season, seasons, 4);
             const char* weathers[4];
             for (int i = 0; i < 4; ++i) weathers[i] = tr(weather_names[i]);
             form_row(tr("Weather"));
-            ImGui::Combo("##weather", &weather, weathers, 4);
+            menu_combo("##weather", &weather, weathers, 4);
             const char* starts[3];
             for (int i = 0; i < 3; ++i) starts[i] = tr(start_names[i]);
             form_row(tr("Train start"));
-            ImGui::Combo("##start", &start, starts, 3);
+            menu_combo("##start", &start, starts, 3);
             form_row(tr("Chocks"));
             ImGui::Checkbox(tr("at the front and rear##chocks"), &chocks);
             if (chocks) {
@@ -2619,12 +2791,12 @@ void Launcher::State::draw_single(const float height) {
             const char* spawns[4];
             for (int i = 0; i < 4; ++i) spawns[i] = tr(spawn_names[i]);
             form_row(tr("Start at"));
-            ImGui::Combo("##spawn", &spawn, spawns, 4);
+            menu_combo("##spawn", &spawn, spawns, 4);
             form_row(tr("Situation"));
             const auto none = std::string(tr("none"));
             const auto& shown = situation >= 0 ? situations[static_cast<std::size_t>(situation)] : none;
             ImGui::BeginDisabled(situations.empty());
-            if (ImGui::BeginCombo("##situation", shown.c_str())) {
+            if (begin_menu_combo("##situation", shown.c_str())) {
                 if (ImGui::Selectable(none.c_str(), situation < 0)) situation = -1;
                 for (int i = 0; i < static_cast<int>(situations.size()); ++i) {
                     if (ImGui::Selectable(situations[static_cast<std::size_t>(i)].c_str(), situation == i)) situation = i;
@@ -2661,7 +2833,7 @@ void Launcher::State::draw_network(const float height) {
 
     if (ImGui::BeginChild("##join", {join_width, height}, panel_flags)) {
         const float label_width = std::clamp(join_width * 0.30f, 170.0f, 240.0f);
-        ImGui::SeparatorText(tr("Join a server"));
+        section_title(tr("Join a server"));
         if (begin_form("##join_form", label_width)) {
             form_row(tr("Server address"));
             ImGui::InputTextWithHint("##address", "127.0.0.1:800", address.data(), address.size());
@@ -2671,13 +2843,7 @@ void Launcher::State::draw_network(const float height) {
                 const char* roles[2];
                 for (int i = 0; i < 2; ++i) roles[i] = tr(net_role_names[i]);
                 form_row(tr("Join as"));
-                ImGui::Combo("##net_role", &net_role, roles, 2);
-            }
-            if (net_role != net_role_dispatcher) {
-                const char* spawns[2];
-                for (int i = 0; i < 2; ++i) spawns[i] = tr(net_spawn_names[i]);
-                form_row(tr("Start at"));
-                ImGui::Combo("##net_spawn", &net_spawn, spawns, 2);
+                menu_combo("##net_role", &net_role, roles, 2);
             }
             ImGui::EndTable();
         }
@@ -2685,8 +2851,7 @@ void Launcher::State::draw_network(const float height) {
             hint(tr("The dispatcher's console of an openRTS server: the route's map and the console's window (trains, players, routes, signals, time). "
                     "The server lets in a console from its own computer with any nick, from elsewhere the nicks given to it with --dispatcher."));
         } else {
-            hint(net_spawn == net_spawn_cab ? tr("When the dispatcher assigns your train, you sit at its desk.")
-                                            : tr("When the dispatcher assigns your train, the camera follows it from above."));
+            hint(tr("When the dispatcher assigns your train, you sit at its desk."));
         }
         hint(tr("The port is 800 when none is given. The nick is how the other players and the dispatcher see you."));
         const auto length = characters(nick_text());
@@ -2697,7 +2862,7 @@ void Launcher::State::draw_network(const float height) {
         }
         if (!vfs) warning(tr("Give the RTS folder in Settings: the server's route is opened from it."));
         ImGui::Spacing();
-        ImGui::SeparatorText(tr("Servers joined before"));
+        section_title(tr("Servers joined before"));
         if (servers.empty()) {
             disabled_note(tr("none yet"));
         } else {
@@ -2712,7 +2877,7 @@ void Launcher::State::draw_network(const float height) {
             }
         }
         ImGui::Spacing();
-        ImGui::SeparatorText(tr("In the game"));
+        section_title(tr("In the game"));
         hint(tr("The server gives the route, the season, the weather and the time. Your train is assigned by the dispatcher on the console; until then the game waits, and this menu says so."));
         hint(tr("An RTS server (rts_server.exe) takes openRTS and RTS (rts1.exe) players together."));
     }
@@ -2721,7 +2886,7 @@ void Launcher::State::draw_network(const float height) {
 
     if (ImGui::BeginChild("##host", {host_width, height}, panel_flags)) {
         const float label_width = std::clamp(host_width * 0.40f, 150.0f, 210.0f);
-        ImGui::SeparatorText(tr("Own server"));
+        section_title(tr("Own server"));
         hint(tr("Not there yet: an openRTS server is the next stage. For now start an RTS server (rts_server.exe) and join it."));
         ImGui::Spacing();
         ImGui::BeginDisabled(true);
@@ -2730,7 +2895,7 @@ void Launcher::State::draw_network(const float height) {
             ImGui::InputInt("##host_port", &host_port, 0, 0);
             form_row(tr("Players"));
             const char* kinds[] = {tr("RTS and openRTS (Legacy)"), tr("openRTS only")};
-            ImGui::Combo("##host_players", &host_players, kinds, 2);
+            menu_combo("##host_players", &host_players, kinds, 2);
             ImGui::EndTable();
         }
         hint(host_players == 0 ? tr("Legacy: rts1.exe joins too; the simulation follows RTS for everyone.")
@@ -2750,7 +2915,7 @@ void Launcher::State::draw_settings(const float height) {
     const float label_width = std::clamp(half * 0.38f, 170.0f, 260.0f);
 
     if (ImGui::BeginChild("##settings_game", {half, height}, panel_flags)) {
-        ImGui::SeparatorText(tr("Game"));
+        section_title(tr("Game"));
         if (begin_form("##game_form", label_width)) {
             form_row(tr("Build folder"));
             const char* read = tr("Read");
@@ -2805,14 +2970,14 @@ void Launcher::State::draw_settings(const float height) {
             int language = viewer::ui_language() == viewer::UiLanguage::russian ? 0 : 1;
             const char* languages[] = {"Русский", "English"};
             form_row("Язык / Language");
-            if (ImGui::Combo("##language", &language, languages, 2)) {
+            if (menu_combo("##language", &language, languages, 2)) {
                 viewer::set_ui_language(language == 0 ? viewer::UiLanguage::russian : viewer::UiLanguage::english);
                 remember("language", language == 0 ? "ru" : "en");
             }
             int layout = viewer::key_layout() == viewer::KeyLayout::rts ? 0 : 1;
             const char* layouts[] = {tr("RTS (Num0 / Num1)"), tr("openRTS (no numeric keypad)")};
             form_row(tr("Keys"));
-            if (ImGui::Combo("##keys", &layout, layouts, 2)) {
+            if (menu_combo("##keys", &layout, layouts, 2)) {
                 viewer::set_key_layout(layout == 0 ? viewer::KeyLayout::rts : viewer::KeyLayout::openrts);
                 remember("key_layout", layout == 0 ? "rts" : "openrts");
             }
@@ -2852,7 +3017,7 @@ void Launcher::State::draw_settings(const float height) {
     if (ImGui::BeginChild("##settings_files", {0.0f, height}, panel_flags)) {
 #ifdef _WIN32
         // The settings and the game's log (openrts.log, for a bug report).
-        ImGui::SeparatorText(tr("Settings and log"));
+        section_title(tr("Settings and log"));
         if (ImGui::Button(tr("Open the settings and log folder"), {-FLT_MIN, 0.0f}))
             ShellExecuteW(nullptr, L"open", viewer::user_data_directory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         hint(utf8(viewer::user_data_directory()).c_str());
@@ -2871,7 +3036,7 @@ void Launcher::State::draw_settings(const float height) {
         ImGui::Spacing();
 #endif
         // For developers (viewer_state.hpp): F12 in the game too.
-        ImGui::SeparatorText(tr("For developers"));
+        section_title(tr("For developers"));
         if (begin_form("##developer_form", label_width)) {
             form_row(tr("Settings for developers (F12)"));
             bool developer = viewer::developer_mode();
@@ -2890,7 +3055,7 @@ void Launcher::State::draw_sound_settings(const float height) {
         const float spacing = ImGui::GetStyle().ItemSpacing.x;
         const float half = (ImGui::GetContentRegionAvail().x - spacing) * 0.5f;
         const float label_width = std::clamp(half * 0.38f, 170.0f, 260.0f);
-        ImGui::SeparatorText(tr("Sound"));
+        section_title(tr("Sound"));
         if (begin_form("##sound_form", label_width)) {
             form_row(tr("Sound"));
             ImGui::Checkbox("##sound", &sound);
@@ -2901,7 +3066,7 @@ void Launcher::State::draw_sound_settings(const float height) {
             int quiet = static_cast<int>(viewer::background_sound());
             const char* choices[] = {tr("plays as in front"), tr("quieter"), tr("silent")};
             ImGui::SetNextItemWidth(220.0f);
-            if (ImGui::Combo("##background_sound", &quiet, choices, 3)) {
+            if (menu_combo("##background_sound", &quiet, choices, 3)) {
                 viewer::set_background_sound(static_cast<viewer::BackgroundSound>(quiet));
                 remember("background_sound", viewer::background_sound_key(viewer::background_sound()));
             }
@@ -2914,7 +3079,7 @@ void Launcher::State::draw_sound_settings(const float height) {
             int joints = viewer::rail_joint_layout() == simulation::RailJointLayout::rts ? 1 : 0;
             const char* joint_layouts[] = {"DTRE", "RTS"};
             ImGui::SetNextItemWidth(220.0f);
-            if (ImGui::Combo("##rail_joints", &joints, joint_layouts, 2)) {
+            if (menu_combo("##rail_joints", &joints, joint_layouts, 2)) {
                 viewer::set_rail_joint_layout(joints == 1 ? simulation::RailJointLayout::rts : simulation::RailJointLayout::openrts);
                 remember("rail_joints", joints == 1 ? "rts" : "openrts");
             }
@@ -2924,7 +3089,7 @@ void Launcher::State::draw_sound_settings(const float height) {
             int bodies = viewer::body_motion_model() == simulation::BodyMotionModel::rts ? 1 : 0;
             const char* body_models[] = {"DTRE", "RTS"};
             ImGui::SetNextItemWidth(220.0f);
-            if (ImGui::Combo("##body_motion", &bodies, body_models, 2)) {
+            if (menu_combo("##body_motion", &bodies, body_models, 2)) {
                 viewer::set_body_motion_model(bodies == 1 ? simulation::BodyMotionModel::rts : simulation::BodyMotionModel::openrts);
                 remember("body_motion", bodies == 1 ? "rts" : "openrts");
             }
@@ -2938,7 +3103,7 @@ void Launcher::State::draw_sound_settings(const float height) {
 
 // ACE textures: openrts-ace, and opening .ace with it.
 void Launcher::State::draw_ace_settings() {
-    ImGui::SeparatorText(tr("ACE textures"));
+    section_title(tr("ACE textures"));
     hint(tr("openrts-ace turns ACE textures into PNG and back (DXT1, RGB, RGB + mask, RGBA). Registered, a double click on an .ace shows it as PNG, and PNG files and folders get \"to ACE (openRTS)\" in their menu (this Windows user only)."));
     if (ace_tool().empty()) {
         warning(tr("openrts-ace is not found beside the game."));
@@ -3040,15 +3205,16 @@ void Launcher::State::draw_graphics(const float height) {
     if (ImGui::BeginChild("##graphics", {0.0f, height}, panel_flags)) {
         const float label_width = std::clamp(ImGui::GetContentRegionAvail().x * 0.30f, 220.0f, 360.0f);
 
-        ImGui::SeparatorText(tr("Preset"));
+        section_title(tr("Preset"));
         const auto preset = viewer::matching_graphics_preset(g);
         for (int i = 0; i < viewer::graphics_preset_count; ++i) {
             const auto which = static_cast<viewer::GraphicsPreset>(i);
             const bool chosen = preset && *preset == which;
             if (chosen) {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.16f, 0.52f, 0.30f, 1.0f});
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{0.20f, 0.62f, 0.36f, 1.0f});
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{0.14f, 0.45f, 0.26f, 1.0f});
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.97f, 0.98f, 0.99f, 1.0f});
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{1.0f, 1.0f, 1.0f, 1.0f});
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{0.88f, 0.90f, 0.93f, 1.0f});
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0.075f, 0.082f, 0.098f, 1.0f});
             }
             // The last, everything at its most: its name bold and red.
             const bool warns = viewer::graphics_preset_warns(which);
@@ -3061,20 +3227,25 @@ void Launcher::State::draw_graphics(const float height) {
                 if (viewer::bold_font()) ImGui::PopFont();
                 ImGui::PopStyleColor();
             }
-            if (chosen) ImGui::PopStyleColor(3);
+            if (chosen) ImGui::PopStyleColor(4);
             ImGui::SameLine();
         }
         ImGui::AlignTextToFramePadding();
         if (preset) {
             ImGui::TextUnformatted("");
         } else {
-            ImGui::TextColored(ImVec4{0.95f, 0.80f, 0.45f, 1.0f}, "%s", tr("Custom (changed by hand)"));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0.961f, 0.969f, 0.980f, 1.0f});
+            auto* font = ui::bold_text_font() ? ui::bold_text_font() : ui::button_font();
+            if (font) ImGui::PushFont(font);
+            ImGui::TextUnformatted(tr("Custom (changed by hand)"));
+            if (font) ImGui::PopFont();
+            ImGui::PopStyleColor();
         }
         hint(preset ? tr(viewer::graphics_preset_note(*preset))
                     : tr("A preset sets the costly settings together: the shadows (by rays too), the ambient occlusion, the lamp and cloud shadows, how "
                          "far the world, the grass and the relief are drawn. Anti-aliasing and the look (HDR, exposure, the lamps' strength, the sky "
                          "and the water) stay as they are."));
-        ImGui::SeparatorText(tr("Your presets (to share with other players)"));
+        section_title(tr("Your presets (to share with other players)"));
         viewer::draw_own_graphics_presets(own_presets, g, 260.0f);
         ImGui::Spacing();
         // The load's scale, in its colours.
@@ -3084,14 +3255,14 @@ void Launcher::State::draw_graphics(const float height) {
             ImGui::TextColored(load_colour(load), "%s", tr(load_name(load)));
         }
 
-        ImGui::SeparatorText(tr("Screen"));
+        section_title(tr("Screen"));
         if (begin_group("##screen", label_width)) {
             int backend = 0;
             if (const auto key = remembered("backend"))
                 backend = static_cast<int>(renderer::parse_graphics_backend(*key).value_or(renderer::GraphicsBackend::automatic));
             const char* backends[] = {tr("Automatic"), "Vulkan", "DirectX 12", "OpenGL"};
             group_row(tr("Graphics API"), Load::unknown, Load::unknown);
-            if (ImGui::Combo("##backend", &backend, backends, 4))
+            if (menu_combo("##backend", &backend, backends, 4))
                 remember("backend", renderer::graphics_backend_key(static_cast<renderer::GraphicsBackend>(backend)));
             row_note(tr("Automatic: DirectX 12, else Vulkan. Try Vulkan if the game does not start or the screen stays black; OpenGL is for old cards, the experimental renderer may not work there."));
             {
@@ -3100,7 +3271,7 @@ void Launcher::State::draw_graphics(const float height) {
                                        viewer::window_mode_name(viewer::WindowMode::borderless),
                                        viewer::window_mode_name(viewer::WindowMode::fullscreen)};
                 group_row(tr("Window mode"), Load::none, Load::none);
-                if (ImGui::Combo("##window_mode", &mode, modes, viewer::window_mode_count)) {
+                if (menu_combo("##window_mode", &mode, modes, viewer::window_mode_count)) {
                     window_mode = static_cast<viewer::WindowMode>(mode);
                     remember("window_mode", viewer::window_mode_key(window_mode));
                 }
@@ -3142,7 +3313,7 @@ void Launcher::State::draw_graphics(const float height) {
                     if (counts[i] == g.msaa) index = i;
                 }
                 group_row(tr("Anti-aliasing (MSAA)"), Load::none, g.msaa >= 8 ? Load::high : Load::above_medium);
-                if (ImGui::Combo("##msaa", &index, names, 4)) g.msaa = counts[index];
+                if (menu_combo("##msaa", &index, names, 4)) g.msaa = counts[index];
                 if (g.msaa <= 1)
                     row_note(tr("Without it RTS's content loses its alpha to coverage: glass and see-through overlays hide what is drawn behind them, thin wires break up."));
                 else if (g.msaa != 4)
@@ -3158,7 +3329,7 @@ void Launcher::State::draw_graphics(const float height) {
                                            tr("FSR 3: Quality (67 %)"), tr("FSR 3: Balanced (58 %)"),
                                            tr("FSR 3: Performance (50 %)"), tr("FSR 3: Ultra Performance (33 %)")};
                 group_row(tr("AMD FSR (upscaling)"), Load::none, fsr_mode == 0 ? Load::none : Load::medium);
-                if (ImGui::Combo("##fsr", &fsr_mode, fsr_modes, static_cast<int>(std::size(fsr_modes)))) {
+                if (menu_combo("##fsr", &fsr_mode, fsr_modes, static_cast<int>(std::size(fsr_modes)))) {
                     remember("effect_fsr", std::to_string(fsr_mode));
                     if (fsr_mode != 0) {
                         g.experimental = true;
@@ -3180,7 +3351,7 @@ void Launcher::State::draw_graphics(const float height) {
         }
         hint(tr("Window mode: full screen takes the monitor in its own mode; a borderless window covers it and Alt+Tab is quicker. In the game Alt+Enter switches between the window and full screen."));
 
-        ImGui::SeparatorText(tr("Renderer"));
+        section_title(tr("Renderer"));
         if (begin_group("##renderer", label_width)) {
             group_row(tr("Experimental renderer"), Load::negligible, Load::medium);
             ImGui::Checkbox("##experimental", &g.experimental);
@@ -3193,7 +3364,7 @@ void Launcher::State::draw_graphics(const float height) {
                 const char* curves[] = {tr("none (as RTS)"), "Khronos PBR Neutral", "AgX (punchy)", "ACES", tr("auto: Khronos by day, AgX by night"),
                                         tr("auto: ACES by day, AgX by night")};
                 group_row(tr("Tone curve"), Load::none, Load::none);
-                ImGui::Combo("##tone", &g.tone_curve, curves, 6);
+                menu_combo("##tone", &g.tone_curve, curves, 6);
                 group_row(tr("Exposure"), Load::none, Load::none);
                 viewer::slider_with_input("##exposure", &g.exposure, 0.25f, 4.0f, "%.2f", "%.2f", ImGuiSliderFlags_Logarithmic);
                 group_row(tr("Auto exposure"), Load::none, Load::negligible);
@@ -3227,7 +3398,7 @@ void Launcher::State::draw_graphics(const float height) {
         // The experimental renderer's own.
         if (!g.experimental) warning(tr("The shadows, the ambient occlusion and the lamps below work with the experimental renderer only."));
         ImGui::BeginDisabled(!g.experimental);
-        ImGui::SeparatorText(tr("Shadows"));
+        section_title(tr("Shadows"));
         if (begin_group("##shadows", label_width)) {
             group_row(tr("Sun shadows"), Load::above_medium, Load::high);
             ImGui::Checkbox("##shadows", &e.shadows);
@@ -3240,7 +3411,7 @@ void Launcher::State::draw_graphics(const float height) {
                 int quality = e.shadow_map_size <= 1024 ? 0 : e.shadow_map_size >= 4096 ? 2 : 1;
                 const Load loads[] = {Load::medium, Load::above_medium, Load::high};
                 group_row(tr("Shadow quality"), Load::none, loads[quality]);
-                if (ImGui::Combo("##shadow_quality", &quality, sizes, 3)) e.shadow_map_size = 1024u << quality;
+                if (menu_combo("##shadow_quality", &quality, sizes, 3)) e.shadow_map_size = 1024u << quality;
                 row_note(tr("Texels a side of each cascade's map: sharper shadows, more video memory (4096: 64 MB a cascade)."));
             }
             {
@@ -3265,7 +3436,7 @@ void Launcher::State::draw_graphics(const float height) {
             ImGui::EndTable();
         }
 
-        ImGui::SeparatorText(tr("Ambient occlusion"));
+        section_title(tr("Ambient occlusion"));
         if (begin_group("##occlusion", label_width)) {
             group_row(tr("Ambient occlusion, GTAO"), Load::medium, e.occlusion_low ? Load::high : Load::extreme);
             ImGui::Checkbox("##ao", &e.ambient_occlusion);
@@ -3311,7 +3482,7 @@ void Launcher::State::draw_graphics(const float height) {
             ImGui::EndTable();
         }
 
-        ImGui::SeparatorText("Bloom");
+        section_title("Bloom");
         if (begin_group("##bloom", label_width)) {
             group_row(tr("Bloom: light spreads round lamps, signals and the sun (HDR)"), Load::negligible, Load::negligible);
             ImGui::Checkbox("##bloom", &e.bloom);
@@ -3334,7 +3505,7 @@ void Launcher::State::draw_graphics(const float height) {
             ImGui::EndTable();
         }
 
-        ImGui::SeparatorText(tr("Lamps"));
+        section_title(tr("Lamps"));
         if (begin_group("##lamps", label_width)) {
             group_row(tr("Every lamp, clustered"), Load::negligible, Load::medium);
             ImGui::Checkbox("##clusters", &e.clustered_lights);
@@ -3377,7 +3548,7 @@ void Launcher::State::draw_graphics(const float height) {
         }
         ImGui::EndDisabled();
 
-        ImGui::SeparatorText(tr("Sky and water"));
+        section_title(tr("Sky and water"));
         if (begin_group("##sky", label_width)) {
             group_row(tr("openRTS sky: atmosphere, volumetric clouds (not as in RTS)"), Load::negligible, Load::above_medium);
             ImGui::Checkbox("##native_sky", &g.native_sky);
@@ -3409,7 +3580,7 @@ void Launcher::State::draw_graphics(const float height) {
             ImGui::EndTable();
         }
 
-        ImGui::SeparatorText(tr("World"));
+        section_title(tr("World"));
         if (begin_group("##world", label_width)) {
             // The effects the game's World tab has as well: the viewer reads
             // them from these keys when a game starts.
@@ -3435,7 +3606,7 @@ void Launcher::State::draw_graphics(const float height) {
                 const char* levels[] = {tr("off##snow_dust"), tr("little##snow_dust"), tr("normal##snow_dust")};
                 group_row(tr("Snow thrown up from under the wheels"), Load::none, Load::negligible);
                 ImGui::SetNextItemWidth(200.0f);
-                if (ImGui::Combo("##world_snow_dust", &dust, levels, 3)) remember("world_snow_dust", std::to_string(dust));
+                if (menu_combo("##world_snow_dust", &dust, levels, 3)) remember("world_snow_dust", std::to_string(dust));
             }            {
                 bool rain_glass = remembered("world_rain_glass").value_or("1") != "0";
                 group_row(tr("Raindrops on the cab's glass"), Load::none, Load::negligible);
@@ -3460,7 +3631,7 @@ void Launcher::State::draw_graphics(const float height) {
                 const char* strengths[] = {tr("as the weather"), tr("drizzle"), tr("rain##strength"), tr("downpour"), tr("my own##strength"), tr("blizzard")};
                 group_row(tr("Rain and snow strength"), Load::none, Load::none);
                 ImGui::SetNextItemWidth(200.0f);
-                if (ImGui::Combo("##world_precipitation_strength", &strength, strengths, 6))
+                if (menu_combo("##world_precipitation_strength", &strength, strengths, 6))
                     remember("world_precipitation_strength", std::to_string(strength));
                 if (strength == 4) {
                     group_row(tr("Its strength"), Load::none, Load::none);
@@ -3512,7 +3683,7 @@ void Launcher::State::draw_graphics(const float height) {
             {
                 const char* modes[] = {tr("Don't compress (as in RTS)"), tr("Compress, not kept on disk"), tr("Compress and keep on disk")};
                 ImGui::SetNextItemWidth(-1.0f);
-                ImGui::Combo("##compress_textures", &g.compress_textures, modes, 3);
+                menu_combo("##compress_textures", &g.compress_textures, modes, 3);
             }
             row_note(tr("Compressed: a quarter of their video memory, barely seen; for cards with 8 GB and less. Kept on disk: the first load of a route or train longer, then read from the cache. Not kept: every load longer, nothing written."));
             {
@@ -3560,7 +3731,7 @@ namespace {
 void Launcher::State::draw_info(const float height) {
     if (ImGui::BeginChild("##info", {0.0f, height}, panel_flags)) {
         ImGui::TextUnformatted(core::version_text().c_str());
-        ImGui::SeparatorText(tr("Controls"));
+        section_title(tr("Controls"));
         viewer::draw_controls_help();
     }
     ImGui::EndChild();
@@ -3580,7 +3751,7 @@ void Launcher::State::draw_bar(const float button_width, const float button_heig
         ImGui::Text("%s  ·  %s", server.empty() ? tr("no server address") : server.c_str(), who.empty() ? tr("no nick") : who.c_str());
         disabled_note(tr("The route, the time and the train come from the server."));
     } else if (!ready()) {
-        disabled_note(tr("Choose a route and a consist."));
+        disabled_note(tr("Choose a route and a locomotive."));
     } else if (!consist_used()) {
         const auto what = situation >= 0 ? viewer::trf("situation %s", situations[static_cast<std::size_t>(situation)].c_str())
                                          : std::string(tr("no train"));
@@ -3609,12 +3780,13 @@ void Launcher::State::draw_bar(const float button_width, const float button_heig
     } else {
         const bool busy = running();
         ImGui::BeginDisabled(busy || !ready_for(tab));
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.16f, 0.52f, 0.30f, 1.0f});
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{0.20f, 0.62f, 0.36f, 1.0f});
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{0.14f, 0.45f, 0.26f, 1.0f});
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.97f, 0.98f, 0.99f, 1.0f});
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{1.0f, 1.0f, 1.0f, 1.0f});
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{0.86f, 0.88f, 0.92f, 1.0f});
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0.075f, 0.082f, 0.098f, 1.0f});
         const char* label = busy ? tr("The game is running") : tab == Tab::network ? tr("Connect") : tr("Start");
         if (ImGui::Button(label, {button_width, button_height})) launch(tab);
-        ImGui::PopStyleColor(3);
+        ImGui::PopStyleColor(4);
         ImGui::EndDisabled();
     }
     if (large) ImGui::PopFont();
@@ -3656,6 +3828,9 @@ Launcher::Launcher(std::filesystem::path exe_dir) : state_(std::make_unique<Stat
 }
 
 std::string Launcher::attach(const viewer::SceneGpu& gpu, viewer::ViewerCamera&) {
+#ifdef OPENRTS_HAS_WGPU
+    state_->backdrop.create(gpu.device, gpu.target_format);
+#endif
 #ifdef OPENRTS_HAS_IMGUI
     if (!state_->images) state_->images = std::make_unique<menu::ImageCache>();
     state_->images->set_device(gpu.device);
@@ -3669,6 +3844,9 @@ void Launcher::detach() {
     state_->editor.detach();
     if (state_->images) state_->images->clear();
     state_->editor.detach();
+#ifdef OPENRTS_HAS_WGPU
+    state_->backdrop.release();
+#endif
 }
 
 std::optional<SessionRequest> Launcher::take_session_request() {
@@ -3812,6 +3990,14 @@ viewer::SceneEnvironment Launcher::environment() const {
     return environment;
 }
 
+void Launcher::draw_background(WGPURenderPassEncoder pass, const viewer::FrameView&) {
+#ifdef OPENRTS_HAS_WGPU
+    state_->backdrop.draw(pass, renderer::frame_linear());
+#else
+    (void)pass;
+#endif
+}
+
 void Launcher::submit(renderer::ModelRenderer& renderer, const viewer::FrameView& frame) {
     if (state_->page == State::Page::editor && state_->editor_page == State::EditorPage::consist)
         state_->editor.submit(renderer, frame);
@@ -3831,14 +4017,13 @@ void Launcher::draw_overlay(const viewer::ViewerCamera&) const {
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.0f, 0.0f, 0.0f, 0.0f});
     ImGui::Begin("##launcher", nullptr, flags);
 
+    {
+    MenuStyle style;
+    auto* body = ui::body_font();
+    if (body) ImGui::PushFont(body);
     if (s.account_banned) {
         s.draw_ban();
-        ImGui::End();
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar(2);
-        return;
-    }
-
+    } else {
     switch (s.page) {
     case State::Page::home: s.draw_home(); break;
     case State::Page::solo: s.draw_solo(); break;
@@ -3880,7 +4065,7 @@ void Launcher::draw_overlay(const viewer::ViewerCamera&) const {
         const bool consist_page = s.editor_page == State::EditorPage::consist;
         const std::string title = consist_page ? "Редактор составов" : "Редактор сценариев";
         const float tabs_x = 74.0f + label_size(ui::heading_font(), 29.0f, title).x + 28.0f;
-        const Rect tabs{{tabs_x, 22.0f}, {tabs_x + 196.0f, 56.0f}};
+        const Rect tabs{{tabs_x, 23.0f}, {tabs_x + 196.0f, 57.0f}};
         float hovers[2] = {s.editor_switch_hover, s.editor_switch_hover2};
         const int tab = header_tabs(ImGui::GetWindowDrawList(), "##editor_tabs", tabs, "Составы", "Сценарии",
                                     consist_page ? 0 : 1, hovers);
@@ -3896,6 +4081,9 @@ void Launcher::draw_overlay(const viewer::ViewerCamera&) const {
         }
         break;
     }
+    }
+    }
+    if (body) ImGui::PopFont();
     }
     ImGui::End();
     ImGui::PopStyleColor();

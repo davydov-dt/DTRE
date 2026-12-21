@@ -55,6 +55,10 @@ ImFont*& button_font() {
     static ImFont* font = nullptr;
     return font;
 }
+ImFont*& bold_text_font() {
+    static ImFont* font = nullptr;
+    return font;
+}
 ImFont*& body_font() {
     static ImFont* font = nullptr;
     return font;
@@ -152,6 +156,7 @@ void load_fonts() {
     heading_font() = add(folder / "Montserrat-SemiBold.ttf", 32.0f, ranges);
     clock_font() = add(folder / "Montserrat-Bold.ttf", 30.0f, ranges);
     button_font() = add(folder / "Montserrat-Medium.ttf", 15.0f, ranges);
+    bold_text_font() = add(folder / "Montserrat-SemiBold.ttf", 15.0f, ranges);
     body_font() = add(folder / "Onest-Regular.ttf", 15.0f, ranges);
     small_font() = add(folder / "Onest-Regular.ttf", 13.0f, ranges);
     // The driver's summary (F4): the same faces at the panel's own sizes.
@@ -170,6 +175,7 @@ void load_fonts() {
     if (!heading_font()) heading_font() = large_font();
     if (!clock_font()) clock_font() = title_font();
     if (!button_font()) button_font() = large_font();
+    if (!bold_text_font()) bold_text_font() = bold_font() ? bold_font() : button_font();
     if (!body_font()) body_font() = small_font() ? small_font() : large_font();
     if (!small_font()) small_font() = body_font();
 }

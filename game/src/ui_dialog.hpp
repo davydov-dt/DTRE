@@ -21,7 +21,7 @@ inline bool begin_dialogue(const char* id, const char* title, const ImVec2 size,
     constexpr ImU32 line_colour = IM_COL32(255, 255, 255, 24);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetWindowPos();
-    draw->AddRectFilled(origin, ImVec2{origin.x + size.x, origin.y + header}, IM_COL32(30, 34, 41, 255),
+    draw->AddRectFilled(origin, ImVec2{origin.x + size.x, origin.y + header}, IM_COL32(23, 24, 28, 255),
                         ImGui::GetStyle().WindowRounding, ImDrawFlags_RoundCornersTop);
     draw->AddLine(ImVec2{origin.x, origin.y + header}, ImVec2{origin.x + size.x, origin.y + header}, line_colour);
     draw->AddText(ui::heading_font(), 18.0f, ImVec2{origin.x + 24.0f, origin.y + 15.0f}, title_colour, title);

@@ -16,6 +16,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/rolling_stock.hpp>
@@ -38,12 +39,40 @@ constexpr ImU32 colour(const int r, const int g, const int b, const int a = 255)
 constexpr ImU32 white = colour(245, 247, 250);
 constexpr ImU32 grey = colour(158, 164, 176);
 constexpr ImU32 dim = colour(116, 122, 134);
-constexpr ImU32 accent = colour(82, 132, 255);
-constexpr ImU32 panel = colour(20, 22, 26, 238);
-constexpr ImU32 panel_line = colour(255, 255, 255, 28);
-constexpr ImU32 row_hover = colour(32, 35, 42, 255);
+constexpr ImU32 accent = colour(245, 247, 250);
+constexpr ImU32 panel = colour(23, 24, 28, 242);
+constexpr ImU32 panel_line = colour(255, 255, 255, 22);
+constexpr ImU32 row_hover = colour(38, 40, 46, 255);
 constexpr ImU32 danger = colour(255, 112, 112);
 constexpr ImU32 good = colour(126, 214, 148);
+
+constexpr float editor_edge = 24.0f;
+constexpr float editor_panel_top = 108.0f;
+constexpr float editor_left_width = 360.0f;
+constexpr float editor_right_width = 424.0f;
+constexpr float editor_centre_x = 400.0f;
+constexpr float editor_centre_gap = 16.0f;
+constexpr float editor_properties_height = 156.0f;
+constexpr float editor_bottom_height = 186.0f;
+const glm::vec3 consist_centre{0.0f, 2.0f, 0.0f};
+
+struct PreviewRect {
+    float left = 0.0f;
+    float top = 0.0f;
+    float right = 0.0f;
+    float bottom = 0.0f;
+};
+
+[[nodiscard]] PreviewRect preview_rect(const ImVec2 display) {
+    return {editor_centre_x,
+            editor_panel_top + editor_properties_height,
+            display.x - editor_right_width - editor_edge - editor_centre_gap,
+            display.y - editor_bottom_height - editor_edge};
+}
+
+[[nodiscard]] float camera_fov(const viewer::ViewerCamera& camera) {
+    return camera.frame_fov > 0.01f ? camera.frame_fov : glm::radians(48.7f);
+}
 
 std::string lower(const std::string_view text) { return core::fold_case(text); }
 
@@ -60,13 +89,64 @@ ImVec2 text_size(ImFont* font, const float size, const std::string_view text) {
     return font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.data(), text.data() + text.size());
 }
 
-// A panel in the menu's language: dark fill, thin light border, rounded.
-bool panel_begin(const char* id, const ImVec2 size, const float radius = 16.0f) {
+// The menu's dropdown: one rounded frame with a thin chevron.
+[[nodiscard]] bool begin_menu_combo(const char* label, const char* preview) {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float width = ImGui::CalcItemWidth();
+    const float height = ImGui::GetFrameHeight();
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const bool open = ImGui::BeginCombo(label, "", ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_CustomPreview);
+    const bool hot = ImGui::IsItemHovered();
+    const ImVec2 min = pos;
+    const ImVec2 max{pos.x + width, pos.y + height};
+    const float font_size = ImGui::GetFontSize();
+    const float arrow_room = font_size * 0.9f;
+    const float arrow_x = max.x - style.FramePadding.x - arrow_room * 0.5f;
+    const float arrow_y = (min.y + max.y) * 0.5f;
+    const float half = font_size * 0.22f;
+    const float depth = font_size * 0.16f;
+    const ImU32 text_colour = ImGui::GetColorU32(ImGuiCol_Text);
+    const ImU32 arrow_colour = ImGui::GetColorU32(ImGuiCol_Text, open || hot ? 1.0f : 0.65f);
+    if (preview && preview[0] != '\0') {
+        const float text_x = min.x + style.FramePadding.x;
+        const float clip_right = arrow_x - half - style.FramePadding.x * 0.5f;
+        draw->PushClipRect({text_x, min.y}, {clip_right, max.y}, true);
+        draw->AddText(ImGui::GetFont(), font_size, {text_x, min.y + style.FramePadding.y}, text_colour, preview);
+        draw->PopClipRect();
+    }
+    const ImVec2 points[3] = {{arrow_x - half, arrow_y + (open ? depth : -depth)},
+                              {arrow_x, arrow_y + (open ? -depth : depth)},
+                              {arrow_x + half, arrow_y + (open ? depth : -depth)}};
+    draw->AddPolyline(points, 3, arrow_colour, ImDrawFlags_None, (std::max)(1.25f, font_size * 0.085f));
+    return open;
+}
+
+[[nodiscard]] bool menu_combo(const char* label, int* current, const char* const items[], const int count) {
+    const char* preview = current && *current >= 0 && *current < count ? items[*current] : "";
+    if (!begin_menu_combo(label, preview)) return false;
+    bool changed = false;
+    for (int i = 0; i < count; ++i) {
+        ImGui::PushID(i);
+        const bool selected = current && *current == i;
+        if (ImGui::Selectable(items[i], selected)) {
+            if (current) *current = i;
+            changed = true;
+        }
+        if (selected) ImGui::SetItemDefaultFocus();
+        ImGui::PopID();
+    }
+    ImGui::EndCombo();
+    return changed;
+}
+
+// A panel in the home cards' language: dark fill, thin light border, big rounded corners.
+bool panel_begin(const char* id, const ImVec2 size, const float radius = 22.0f) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, panel);
     ImGui::PushStyleColor(ImGuiCol_Border, panel_line);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, radius);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f, 18.0f));
     return ImGui::BeginChild(id, size, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 }
@@ -78,13 +158,16 @@ void panel_end() {
 }
 
 bool menu_button(const char* label, const ImVec2 size = ImVec2(0, 0), const bool primary = false) {
-    ImGui::PushStyleColor(ImGuiCol_Button, primary ? accent : colour(34, 37, 45));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, primary ? colour(103, 148, 255) : colour(45, 49, 59));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, primary ? colour(67, 113, 221) : colour(27, 30, 37));
-    ImGui::PushStyleColor(ImGuiCol_Text, primary ? colour(255, 255, 255) : white);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
+    ImGui::PushStyleColor(ImGuiCol_Button, primary ? colour(247, 248, 250) : colour(42, 44, 50));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, primary ? colour(255, 255, 255) : colour(54, 57, 65));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, primary ? colour(220, 223, 229) : colour(64, 68, 78));
+    ImGui::PushStyleColor(ImGuiCol_Text, primary ? colour(19, 21, 25) : white);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Border, colour(255, 255, 255, 34));
     const bool pressed = ImGui::Button(label, size);
-    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(4);
     return pressed;
 }
@@ -221,7 +304,6 @@ struct ConsistEditor::Impl {
     std::string status;
     bool status_error = false;
     bool doc_name_editing = false;
-    bool vmax_editing = false;
     bool confirm_delete = false;
     bool confirm_discard = false;
     bool back_pending = false;
@@ -742,15 +824,18 @@ struct ConsistEditor::Impl {
         if (!active) return;
         poll_shapes();
         if (library) library->update();
+        const ImVec2 display = ImGui::GetCurrentContext() ? ImGui::GetIO().DisplaySize : ImVec2{1280.0f, 720.0f};
+        const PreviewRect preview = preview_rect(display);
         if (focus_camera) {
             focus_camera = false;
             float total = 0.0f;
             for (const auto& car : cars) total += car.length + 0.15f;
-            camera.target = {0.0f, 1.6f, 0.0f};
-            camera.distance = std::clamp(total * 0.75f + 8.0f, 18.0f, 400.0f);
             camera.yaw = 0.9f;
             camera.pitch = 0.22f;
+            camera.target = consist_centre;
+            camera.distance = fit_camera(camera, display, preview, total);
         }
+        if (!camera.fly) aim_camera(camera, display, preview);
         if (!ImGui::GetCurrentContext()) return;
         const ImGuiIO& io = ImGui::GetIO();
         if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
@@ -761,9 +846,57 @@ struct ConsistEditor::Impl {
         if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) camera.rotate(io.MouseDelta.x, io.MouseDelta.y);
     }
 
+    // Keep the train centred in the free rectangle between the panels, not in
+    // the middle of the whole window (where the panels cut it off).
+    void aim_camera(viewer::ViewerCamera& camera, const ImVec2 display, const PreviewRect& preview) const {
+        const float tan_half = std::tan(camera_fov(camera) * 0.5f);
+        const float aspect = camera.aspect > 0.01f ? camera.aspect : display.x / display.y;
+        const float dx = (preview.left + preview.right - display.x) / display.x;
+        const float dy = (display.y - preview.top - preview.bottom) / display.y;
+        const float cp = std::cos(camera.pitch);
+        const float sp = std::sin(camera.pitch);
+        const glm::vec3 forward{-cp * std::sin(camera.yaw), -sp, -cp * std::cos(camera.yaw)};
+        const glm::vec3 right = glm::normalize(glm::cross(forward, {0.0f, 1.0f, 0.0f}));
+        const glm::vec3 up = glm::cross(right, forward);
+        const float side = -dx * camera.distance * tan_half * aspect;
+        const float rise = dy * camera.distance * tan_half;
+        camera.target = consist_centre - right * side - up * rise;
+    }
+
+    // Distance that fits the consist's box into the visible centre rectangle.
+    [[nodiscard]] float fit_camera(const viewer::ViewerCamera& camera, const ImVec2 display, const PreviewRect& preview,
+                                   const float total) const {
+        if (total <= 0.01f) return 18.0f;
+        const float tan_half = std::tan(camera_fov(camera) * 0.5f);
+        const float aspect = camera.aspect > 0.01f ? camera.aspect : display.x / display.y;
+        const float avail_x = (std::max)(preview.right - preview.left, 80.0f) / display.x * 0.92f;
+        const float avail_y = (std::max)(preview.bottom - preview.top, 80.0f) / display.y * 0.92f;
+        const float cp = std::cos(camera.pitch);
+        const float sp = std::sin(camera.pitch);
+        const glm::vec3 forward{-cp * std::sin(camera.yaw), -sp, -cp * std::cos(camera.yaw)};
+        const glm::vec3 right = glm::normalize(glm::cross(forward, {0.0f, 1.0f, 0.0f}));
+        const glm::vec3 up = glm::cross(right, forward);
+        const float hx = total * 0.5f;
+        const float hy = 2.5f;
+        const float hz = 1.8f;
+        float distance = 6.0f;
+        for (const float sx : {-1.0f, 1.0f}) {
+            for (const float sy : {-1.0f, 1.0f}) {
+                for (const float sz : {-1.0f, 1.0f}) {
+                    const glm::vec3 corner{sx * hx, sy * hy, sz * hz};
+                    const float depth = glm::dot(corner, forward);
+                    distance = (std::max)(distance, std::abs(glm::dot(corner, right)) / (avail_x * tan_half * aspect) - depth);
+                    distance = (std::max)(distance, std::abs(glm::dot(corner, up)) / (avail_y * tan_half) - depth);
+                }
+            }
+        }
+        return std::clamp(distance, 6.0f, 500.0f);
+    }
+
     void set_orbit_region(const ImVec2 display) {
-        orbit_region.min = {400.0f, 252.0f};
-        orbit_region.max = {display.x - 448.0f, display.y - 220.0f};
+        const PreviewRect preview = preview_rect(display);
+        orbit_region.min = {preview.left, preview.top};
+        orbit_region.max = {preview.right, preview.bottom};
         if (orbit_region.max.x < orbit_region.min.x + 80.0f) orbit_region.max.x = orbit_region.min.x + 80.0f;
         if (orbit_region.max.y < orbit_region.min.y + 80.0f) orbit_region.max.y = orbit_region.min.y + 80.0f;
     }
@@ -806,10 +939,11 @@ struct ConsistEditor::Impl {
 
 void ConsistEditor::Impl::draw_header(const ImVec2 display) {
     auto* draw = ImGui::GetWindowDrawList();
-    const float right = display.x - 24.0f;
     ImGui::SetCursorScreenPos({24.0f, 22.0f});
     if (menu_button("<", {36.0f, 36.0f})) request_back();
-    text_at(draw, ui::heading_font(), 29.0f, {74.0f, 22.0f}, white, "Редактор составов");
+
+    const float right = display.x - 24.0f;
+    text_at(draw, ui::heading_font(), 29.0f, {74.0f, 23.0f}, white, "Редактор составов");
 
     struct Action {
         const char* label;
@@ -927,7 +1061,7 @@ void ConsistEditor::Impl::draw_vehicle_list(const ImVec2 min, const ImVec2 size)
     ImGui::Dummy({0.0f, 4.0f});
     ImGui::SetNextItemWidth(-1.0f);
     const char* kinds[] = {"Все", "Локомотивы", "Пассажирские", "Грузовые", "Вагоны", "Прочие"};
-    if (ImGui::Combo("##kind", &vehicle_kind, kinds, 6)) filter_vehicles();
+    if (menu_combo("##kind", &vehicle_kind, kinds, 6)) filter_vehicles();
     ImGui::Dummy({0.0f, 6.0f});
     const float list_height = std::max(80.0f, ImGui::GetContentRegionAvail().y - 44.0f);
     ImGui::BeginChild("##vehicle_scroll", {0.0f, list_height}, ImGuiChildFlags_None);
@@ -970,9 +1104,10 @@ void ConsistEditor::Impl::draw_car_strip(const ImVec2 min, const ImVec2 size) {
         return;
     }
     text_at(ImGui::GetWindowDrawList(), ui::button_font(), 16.0f, ImGui::GetCursorScreenPos(), white, "Порядок вагонов");
-    text_at(ImGui::GetWindowDrawList(), ui::small_font(), 12.0f, ImGui::GetCursorScreenPos() + ImVec2{170.0f, 2.0f}, dim,
-            "двойной щелчок — развернуть, стрелки — порядок");
-    ImGui::Dummy({0.0f, 26.0f});
+    ImGui::Dummy({0.0f, 20.0f});
+    text_at(ImGui::GetWindowDrawList(), ui::small_font(), 11.5f, ImGui::GetCursorScreenPos(), dim,
+            "двойной щелчок — развернуть · стрелки — порядок");
+    ImGui::Dummy({0.0f, 16.0f});
     ImGui::BeginChild("##car_scroll", {0.0f, 0.0f}, ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
     for (int i = 0; i < static_cast<int>(cars.size()); ++i) {
         ImGui::PushID(i);
@@ -984,13 +1119,16 @@ void ConsistEditor::Impl::draw_car_strip(const ImVec2 min, const ImVec2 size) {
         const bool selected = selected_car == i;
         auto* draw = ImGui::GetWindowDrawList();
         const ImVec2 p = ImGui::GetItemRectMin();
-        draw->AddRectFilled(p, p + card_size, selected ? colour(34, 44, 66) : colour(25, 27, 32), 10.0f);
-        draw->AddRect(p, p + card_size, selected ? accent : panel_line, 10.0f);
-        text_at(draw, ui::small_font(), 11.5f, p + ImVec2{10.0f, 7.0f}, dim, std::to_string(i + 1));
-        text_at(draw, ui::body_font(), 14.0f, p + ImVec2{10.0f, 25.0f}, car.missing ? danger : white, car.title);
-        text_at(draw, ui::small_font(), 11.5f, p + ImVec2{10.0f, 46.0f}, grey, car.subtitle);
+        draw->AddRectFilled(p, p + card_size, selected ? colour(38, 40, 47) : colour(25, 26, 30), 12.0f);
+        draw->AddRect(p, p + card_size, selected ? accent : panel_line, 12.0f, 0, 1.0f);
+        const std::string number = std::to_string(i + 1);
+        text_at(draw, ui::small_font(), 12.0f, p + ImVec2{10.0f, 12.0f}, dim, number);
+        const float number_width = text_size(ui::small_font(), 12.0f, number).x;
+        text_at(draw, ui::body_font(), 14.0f, p + ImVec2{10.0f + number_width + 8.0f, 11.0f}, car.missing ? danger : white,
+                car.title);
+        text_at(draw, ui::small_font(), 11.5f, p + ImVec2{10.0f, 34.0f}, grey, car.subtitle);
         const std::string subtype = document.entries[i].engine ? (document.entries[i].cold ? "холодный" : "локомотив") : "вагон";
-        text_at(draw, ui::small_font(), 11.5f, p + ImVec2{10.0f, 60.0f}, document.entries[i].flipped ? accent : dim,
+        text_at(draw, ui::small_font(), 11.5f, p + ImVec2{10.0f, 53.0f}, document.entries[i].flipped ? accent : dim,
                 subtype + (document.entries[i].flipped ? " · развёрнут" : ""));
         ImGui::EndGroup();
         ImGui::SameLine();
@@ -1011,7 +1149,10 @@ void ConsistEditor::Impl::draw_properties(const ImVec2 min, const ImVec2 size) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Состав");
     ImGui::SameLine(74.0f);
-    ImGui::SetNextItemWidth(std::clamp(row_width - 74.0f - 92.0f - 80.0f, 100.0f, 260.0f));
+    const bool show_uid = row_width > 300.0f;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float uid_width = show_uid ? 68.0f : 0.0f;
+    ImGui::SetNextItemWidth(std::clamp(row_width - 74.0f - (show_uid ? uid_width + gap : 0.0f), 120.0f, 420.0f));
     char name_buffer[160];
     std::snprintf(name_buffer, sizeof(name_buffer), "%s", doc_name);
     if (ImGui::InputText("##doc_name", name_buffer, sizeof(name_buffer))) {
@@ -1024,21 +1165,9 @@ void ConsistEditor::Impl::draw_properties(const ImVec2 min, const ImVec2 size) {
         dirty = true;
     }
     if (ImGui::IsItemDeactivated()) doc_name_editing = false;
-    ImGui::SameLine();
-    float kmh = document.max_velocity * 3.6f;
-    ImGui::SetNextItemWidth(92.0f);
-    if (ImGui::DragFloat("##vmax", &kmh, 0.5f, 1.0f, 400.0f, "%.0f км/ч")) {
-        if (!vmax_editing) {
-            push_undo();
-            vmax_editing = true;
-        }
-        document.max_velocity = kmh / 3.6f;
-        dirty = true;
-    }
-    if (ImGui::IsItemDeactivated()) vmax_editing = false;
-    if (row_width > 380.0f) {
+    if (show_uid) {
         ImGui::SameLine();
-        text_at(draw, ui::small_font(), 11.0f, {ImGui::GetCursorScreenPos().x + 6.0f, ImGui::GetCursorScreenPos().y + 6.0f}, dim,
+        text_at(draw, ui::small_font(), 11.0f, {ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + 6.0f}, dim,
                 "UID " + std::to_string(document.next_uid.value_or(1)));
     }
     ImGui::Dummy({0.0f, 4.0f});
@@ -1065,7 +1194,6 @@ void ConsistEditor::Impl::draw_properties(const ImVec2 min, const ImVec2 size) {
     if (menu_button(entry.flipped ? "Вернуть" : "Развернуть", {100.0f, 26.0f})) flip_car(selected_car);
     ImGui::SameLine();
     if (menu_button("Удалить", {82.0f, 26.0f})) remove_car(selected_car);
-    ImGui::Dummy({0.0f, 6.0f});
     if (!car.error.empty()) {
         text_at(draw, ui::small_font(), 12.0f, ImGui::GetCursorScreenPos(), danger, car.error);
     } else {
@@ -1174,45 +1302,47 @@ void ConsistEditor::Impl::draw_modals() {
 void ConsistEditor::Impl::draw() {
     active = true;
     ImGui::PushFont(ui::body_font());
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 14.0f);
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, colour(30, 33, 40));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, colour(38, 42, 50));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, colour(44, 48, 58));
-    ImGui::PushStyleColor(ImGuiCol_Header, colour(38, 42, 50));
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, colour(48, 53, 64));
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, colour(56, 62, 74));
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, colour(22, 24, 29, 252));
-    ImGui::PushStyleColor(ImGuiCol_TitleBg, colour(22, 24, 29));
-    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, colour(30, 34, 41));
-    ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, colour(5, 6, 8, 190));
-    ImGui::PushStyleColor(ImGuiCol_Border, colour(255, 255, 255, 34));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 22.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 22.0f);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, colour(255, 255, 255, 13));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, colour(255, 255, 255, 23));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, colour(255, 255, 255, 33));
+    ImGui::PushStyleColor(ImGuiCol_Header, colour(255, 255, 255, 26));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, colour(255, 255, 255, 36));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, colour(255, 255, 255, 46));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, colour(23, 24, 28, 252));
+    ImGui::PushStyleColor(ImGuiCol_TitleBg, colour(23, 24, 28));
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, colour(30, 32, 37));
+    ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, colour(5, 6, 9, 199));
+    ImGui::PushStyleColor(ImGuiCol_Border, colour(255, 255, 255, 31));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    const float panel_top = 108.0f;
-    const float left_width = 360.0f;
-    const float right_width = 424.0f;
-    const float bottom_height = 186.0f;
-    const float centre = 400.0f;
-    const float right_x = display.x - right_width - 24.0f;
+    const float panel_top = editor_panel_top;
+    const float left_width = editor_left_width;
+    const float right_width = editor_right_width;
+    const float bottom_height = editor_bottom_height;
+    const float centre = editor_centre_x;
+    const float right_x = display.x - right_width - editor_edge;
     set_orbit_region(display);
 
     auto* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilledMultiColor({0, 0}, display, colour(14, 16, 20, 55), colour(14, 16, 20, 55),
-                                  colour(8, 9, 12, 120), colour(8, 9, 12, 120));
     draw_header(display);
 
-    draw_consist_list({24.0f, panel_top}, {left_width, display.y - panel_top - 24.0f});
-    draw_vehicle_list({right_x, panel_top}, {right_width, display.y - panel_top - 24.0f});
-    const float centre_width = right_x - centre - 16.0f;
-    draw_properties({centre, panel_top}, {centre_width, 140.0f});
-    draw_car_strip({centre, display.y - bottom_height - 24.0f}, {centre_width, bottom_height});
+    draw_consist_list({editor_edge, panel_top}, {left_width, display.y - panel_top - editor_edge});
+    draw_vehicle_list({right_x, panel_top}, {right_width, display.y - panel_top - editor_edge});
+    const float centre_width = right_x - centre - editor_centre_gap;
+    const float properties_height = editor_properties_height;
+    const float strip_top = display.y - bottom_height - editor_edge;
+    draw_properties({centre, panel_top}, {centre_width, properties_height});
+    draw_car_strip({centre, strip_top}, {centre_width, bottom_height});
 
     if (cars.empty()) {
+        const PreviewRect preview = preview_rect(display);
         const auto size = text_size(ui::heading_font(), 22.0f, "Добавьте подвижной состав");
-        text_at(draw, ui::heading_font(), 22.0f, {(centre + right_x) * 0.5f - size.x * 0.5f, display.y * 0.46f}, grey,
+        text_at(draw, ui::heading_font(), 22.0f,
+                {(preview.left + preview.right - size.x) * 0.5f, (preview.top + preview.bottom - size.y) * 0.5f}, grey,
                 "Добавьте подвижной состав");
     }
     if (!cars.empty()) {
@@ -1234,20 +1364,17 @@ void ConsistEditor::Impl::draw() {
             }
         }
         if (loading > 0) {
-            text_at(draw, ui::small_font(), 12.0f, {centre, display.y - bottom_height - 66.0f}, dim,
+            text_at(draw, ui::small_font(), 12.0f, {centre, strip_top - 76.0f}, dim,
                     "3D: загрузка моделей — " + std::to_string(loading));
         } else if (failed > 0) {
-            text_at(draw, ui::small_font(), 12.0f, {centre, display.y - bottom_height - 66.0f}, danger,
+            text_at(draw, ui::small_font(), 12.0f, {centre, strip_top - 76.0f}, danger,
                     "3D: " + std::to_string(failed) + " без модели — " + first_error);
         }
     }
     // Success is visible in the document itself; only a real error needs a
     // message. This also keeps the blue save/load toast off the canvas.
     if (!status.empty() && status_error) {
-        text_at(draw, ui::small_font(), 13.0f, {centre, display.y - bottom_height - 46.0f}, danger, status);
-    } else {
-        text_at(draw, ui::small_font(), 12.0f, {centre, display.y - bottom_height - 46.0f}, dim,
-                "Левая кнопка мыши — поворот, колесо — приближение, двойной щелчок по карточке — развернуть вагон.");
+        text_at(draw, ui::small_font(), 13.0f, {centre, strip_top - 76.0f}, danger, status);
     }
 
     ImGuiIO& io = ImGui::GetIO();

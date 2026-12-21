@@ -23,7 +23,7 @@ bool begin_section(const char* title, const char* id) {
     ImGui::SeparatorText(tr(title));
     constexpr auto flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp;
     if (!ImGui::BeginTable(id, 2, flags)) return false;
-    ImGui::TableSetupColumn("##keys", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 9.5f);
+    ImGui::TableSetupColumn("##keys", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 14.5f);
     ImGui::TableSetupColumn("##action", ImGuiTableColumnFlags_WidthStretch);
     return true;
 }
@@ -32,7 +32,7 @@ bool begin_section(const char* title, const char* id) {
 void row(const char* keys, const char* action) {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
-    ImGui::TextUnformatted(tr(keys));
+    ImGui::TextWrapped("%s", tr(keys));
     ImGui::TableSetColumnIndex(1);
     ImGui::TextWrapped("%s", tr(action));
 }
@@ -53,9 +53,12 @@ void draw_controls_help() {
 
     if (begin_section("Camera and world", "##controls_camera")) {
         row("RMB + mouse", "look around");
+        row("Caps Lock / side button (back)", "mouse lock: the cursor hides and the view turns with the mouse; the dot in the middle clicks the cab's controls; again: off");
+        row("Mouse wheel (hold)", "Zoom while held (let go: back)");
         row("W A S D", "move the free camera");
         row("Q / E", "down / up");
         row("Shift", "faster");
+        row("Wheel", "the free camera's speed");
         row("F", "free / orbit camera");
         row("Ctrl+F", "from the cab (or on foot) to the free camera; again: back into the cab (without one, or the dispatcher: on foot where the camera is)");
         row("V", "the camera follows the train");
@@ -86,12 +89,16 @@ void draw_controls_help() {
 
     if (begin_section("Engineer and cab", "##controls_cab")) {
         row("Enter", "in the chair: rise at the desk and sit back / sit down / open a door / climb up");
+        row("E / Shift+E (openRTS layout)", "on foot: E does what Enter does (a door, the window, the chair, a switch at hand); Shift+E what Ctrl+Enter does (climb in, go out, go through, a ladder)");
         row("Ctrl+Enter", "get up from the chair, step into the gangway; at a door outside: climb up");
         row("Arrows, Shift, End", "walk, run, slower");
+        row("W A S D", "Walk on W A S D while standing (seated: the cab's keys)");
         row("C (hold)", "crouch (on foot)");
+        row(walk_collision_key_name(), "on foot outside: collide with objects / walk through them");
         row(window_key_name(), "open the window");
         row(head_out_key_name(), "lean out");
         row(car_menu_key_name(), "the car menu at the coupling or bogie under the cursor (outside)");
+        row(key_layout() == KeyLayout::rts ? "Ctrl+Num3" : "Alt+`", "Unload a pickup (the car menu)");
         row(flashlight_key_name(), "the flashlight on / off");
         row(clock_key_name(), "the time of day on the screen / off (shown anyway while time runs faster)");
         row(tape_key_name(), "the tape (RTS_TAPES, read by RTS's lenta.xls): start on the locomotive driven / stop");
@@ -112,6 +119,9 @@ void draw_controls_help() {
     if (begin_section("Information (as in RTS)", "##controls_info")) {
         row("Esc", "the menu: saves, settings, the track map, the exit");
         row("Shift+Esc", "the openRTS panel and the DLL cab window: show / hide");
+        row("F2", "quick save");
+        row("Ctrl+F2", "Console: the game's messages, warnings and errors");
+        row("F4", "the driver's summary: moving or standing, speed and limit, pressures, the next signal and platform, the time");
         row("F5", "the train's cars; again: the next page");
         row("Shift+F5", "the train as a whole");
         row("Ctrl+F5", "speed limits and the kilometre");
@@ -121,9 +131,11 @@ void draw_controls_help() {
         row("F7", "platform and siding names");
         row("Ctrl+F7", "signal names");
         row("Ctrl+Alt+F7", "the Track control window");
+        row("Ctrl+T", "Track control: teleport to the cursor");
         row("F11", "the scenario's window: its messages");
         row("F8", "the scenario's menu: reports");
         row("Ctrl+F9", "the speed recorder tape: the tapes drawn as on a 3SL-2M's paper (openRTS)");
+        row("Ctrl+R", "Registration cassette: insert / extract");
         row("Ctrl+F6", "save the view for a bug report");
         ImGui::EndTable();
     }

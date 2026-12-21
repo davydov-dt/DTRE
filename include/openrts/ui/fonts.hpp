@@ -24,6 +24,7 @@ ImFont*& brand_font();     // DARK TEAM RAILWAY ENGINE, about 33 px
 ImFont*& heading_font();   // card titles, about 32 px
 ImFont*& clock_font();     // the menu's clock, about 30 px
 ImFont*& button_font();    // buttons and rows, about 15 px
+ImFont*& bold_text_font(); // bold rows and warnings, about 15 px
 ImFont*& body_font();      // descriptions, about 15 px
 ImFont*& small_font();     // captions, about 13 px
 
