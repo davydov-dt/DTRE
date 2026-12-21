@@ -26,6 +26,7 @@
 #ifdef OPENRTS_SERVER_WINDOW
 #include "server_window.hpp"
 #endif
+#include "relay_bridge.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -80,6 +81,12 @@ constexpr const char* usage =
     "                      (the talks' times); the players are told\n"
     "  --autosave  every train saved as the placement autosave so often (2 minutes by default, 0 never)\n"
     "              and at the stop; the last run's kept as autosave-previous\n"
+    "                      [--relay <host:port> <room> <secret> <streams>] [--local] [--no-consoles]\n"
+    "                      [--host-nick <nick> --host-token <token>]\n"
+    "  --relay      a user-hosted room's outbound stream pool to the relay (docs/relay.md)\n"
+    "  --local      listen on 127.0.0.1 only (a room hosted by this computer)\n"
+    "  --no-consoles  take no dispatcher consoles (a user-hosted room's guests all come from 127.0.0.1)\n"
+    "  --host-nick / --host-token  the room host's player: its dispatcher powers, logged in with the token\n"
     "  --run      stop after so many seconds (tests); --command runs a console line at start\n"
     "  players get their trains from the dispatcher at the server's console\n"
     "  the journal: <data>/server_logs/server_<date>_<time>.log, a crash's report in it and crash_<date>_<time>.dmp beside it\n"
@@ -203,6 +210,14 @@ int main(int argc, char** argv) {
     std::string public_address;
     std::uint32_t max_players = 0;
     double autosave_minutes = 2.0;
+    bool local_only = false;
+    bool consoles = true;
+    std::string host_nick;
+    std::string host_token;
+    std::string relay_address;
+    std::string relay_room;
+    std::string relay_secret;
+    int relay_streams = 8;
     double run_for = -1.0;
     std::vector<std::string> commands;
     bool no_window = false;
@@ -215,6 +230,19 @@ int main(int argc, char** argv) {
         const bool has_value = i + 1 < args.size();
         if (a == "--route" && has_value) {
             route_name = args[++i];
+        } else if (a == "--local") {
+            local_only = true;
+        } else if (a == "--no-consoles") {
+            consoles = false;
+        } else if (a == "--host-nick" && has_value) {
+            host_nick = args[++i];
+        } else if (a == "--host-token" && has_value) {
+            host_token = args[++i];
+        } else if (a == "--relay" && i + 4 < args.size()) {
+            relay_address = args[++i];
+            relay_room = args[++i];
+            relay_secret = args[++i];
+            relay_streams = std::clamp(std::stoi(args[++i]), 1, 32);
         } else if (a == "--root" && has_value) {
             const auto& text = args[++i];
             root = fs::path(std::u8string(text.begin(), text.end()));
@@ -305,7 +333,8 @@ int main(int argc, char** argv) {
         }
     }
     server::SessionSettings settings{.root = root, .route = route_name, .data = data, .port = port, .season = season,
-                                     .weather = weather, .time_of_day = time_of_day, .admit = admit,
+                                     .weather = weather, .time_of_day = time_of_day, .admit = admit, .local = local_only,
+                                     .consoles = consoles, .host_nick = host_nick, .host_token = host_token,
                                      .dispatcher_password = dispatcher_password, .discord_join = discord_join,
                                      .public_address = public_address, .max_players = max_players,
                                      .fast_positions = fast_positions, .udp_positions = udp_positions, .server_runs_trains = server_runs_trains, .physical_air = physical_air,
@@ -346,6 +375,22 @@ int main(int argc, char** argv) {
     }
     std::cout << tr("type \"help\" for the dispatcher's commands") << std::endl;
 
+    std::unique_ptr<server::RelayBridge> relay_bridge;
+    if (!relay_address.empty()) {
+        relay_bridge = std::make_unique<server::RelayBridge>();
+        relay_bridge->start({.relay_address = relay_address,
+                             .room = relay_room,
+                             .secret = relay_secret,
+                             .local_port = session->port(),
+                             .streams = relay_streams},
+                            [](const std::string& line) {
+                                std::cout << line << std::endl;
+                                server::server_log(line);
+                            });
+        std::cout << trf("relay: %d streams to %s for room %s", relay_streams, relay_address.c_str(), relay_room.c_str()) << std::endl;
+        server::server_log(trf("relay: %d streams to %s for room %s", relay_streams, relay_address.c_str(), relay_room.c_str()));
+    }
+
     std::signal(SIGINT, on_signal);
     std::mutex lines_mutex;
     std::vector<std::string> typed_lines(commands.begin(), commands.end());
@@ -380,6 +425,7 @@ int main(int argc, char** argv) {
         for (const auto& line : session->game().take_log()) std::cout << stamp() << ' ' << line << std::endl;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
+    if (relay_bridge) relay_bridge->stop();
     session.reset();
     std::cout << tr("server stopped") << std::endl;
     return 0;

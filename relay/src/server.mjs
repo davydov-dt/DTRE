@@ -18,6 +18,7 @@
 
 import { createHash } from 'node:crypto';
 import https from 'node:https';
+import net from 'node:net';
 import tls from 'node:tls';
 
 import { RelayError, RoomRegistry } from './rooms.mjs';
@@ -25,6 +26,26 @@ import { RelayError, RoomRegistry } from './rooms.mjs';
 const HANDSHAKE_LINE_LIMIT = 512;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const JSON_BODY_LIMIT = 8 * 1024;
+
+// The site's answer to validate-token: {valid, user: {username, email,
+// role, position}} (older answers had the fields at the top level). The
+// username is how the relay names the room's host.
+export function accountFromSiteAnswer(body) {
+    if (!body || typeof body !== 'object' || body.valid !== true) return null;
+    const nested = body.user && typeof body.user === 'object' && !Array.isArray(body.user) ? body.user : null;
+    const pick = (...keys) => {
+        for (const source of [nested, body]) {
+            if (!source) continue;
+            for (const key of keys) {
+                if (typeof source[key] === 'string' && source[key]) return source[key];
+            }
+        }
+        return '';
+    };
+    const username = pick('username', 'nickname', 'name');
+    if (!username) return null;
+    return { username, email: pick('email'), role: pick('role'), position: pick('position') };
+}
 
 export function makeSiteValidator(options = {}) {
     const siteBaseUrl = (options.siteBaseUrl ?? 'https://dark-team.ru').replace(/\/+$/, '');
@@ -51,13 +72,7 @@ export function makeSiteValidator(options = {}) {
             } catch {
                 return null;
             }
-            if (!body || body.valid !== true || typeof body.username !== 'string' || !body.username) return null;
-            return {
-                username: body.username,
-                email: typeof body.email === 'string' ? body.email : '',
-                role: typeof body.role === 'string' ? body.role : '',
-                position: typeof body.position === 'string' ? body.position : '',
-            };
+            return accountFromSiteAnswer(body);
         } catch (error) {
             if (error && error.unavailable) throw error;
             const wrapped = new Error(`site is unreachable: ${error?.message ?? 'error'}`);
@@ -166,6 +181,10 @@ export function createRelay(options) {
     const publicHost = options.publicHost;
     const bindAddress = options.bindAddress ?? '0.0.0.0';
     const configuredDataPort = options.dataPort;
+    // The native game speaks plain TCP to the relay (docs/net.md has no TLS
+    // stack of its own): the same byte protocol on its own port, TLS stays
+    // for clients that can use it.
+    const configuredNativeDataPort = options.nativeDataPort ?? 0;
     const apiPort = options.apiPort ?? 0;
     const log = options.log ?? ((line) => console.log(`${new Date().toISOString()} ${line}`));
     const pairTimeoutMs = options.pairTimeoutMs ?? 5_000;
@@ -181,6 +200,12 @@ export function createRelay(options) {
     function dataPort() {
         const address = dataServer.address();
         return address && typeof address === 'object' ? address.port : configuredDataPort;
+    }
+
+    function nativeDataPort() {
+        if (!nativeDataServer) return 0;
+        const address = nativeDataServer.address();
+        return address && typeof address === 'object' ? address.port : configuredNativeDataPort;
     }
 
     async function authenticate(token) {
@@ -245,6 +270,7 @@ export function createRelay(options) {
                     expiresAt: room.expiresAt,
                     dataHost: publicHost,
                     dataPort: dataPort(),
+                    nativeDataPort: nativeDataPort(),
                 });
                 return;
             }
@@ -263,6 +289,7 @@ export function createRelay(options) {
                     expiresAt,
                     dataHost: publicHost,
                     dataPort: dataPort(),
+                    nativeDataPort: nativeDataPort(),
                 });
                 return;
             }
@@ -489,6 +516,11 @@ export function createRelay(options) {
     const dataServer = tls.createServer(tlsOptions, (socket) => {
         onDataConnection(socket).catch(() => socket.destroy());
     });
+    const nativeDataServer = configuredNativeDataPort
+        ? net.createServer((socket) => {
+              onDataConnection(socket).catch(() => socket.destroy());
+          })
+        : null;
 
     const sweeper = setInterval(() => {
         for (const roomId of registry.sweep()) closeRoomRuntime(roomId);
@@ -506,18 +538,27 @@ export function createRelay(options) {
         get dataPort() {
             return dataPort();
         },
+        get nativeDataPort() {
+            return nativeDataPort();
+        },
         listen() {
             return new Promise((resolve, reject) => {
                 const onError = (error) => reject(error);
                 apiServer.once('error', onError);
                 dataServer.once('error', onError);
+                const finish = () => {
+                    apiServer.off('error', onError);
+                    dataServer.off('error', onError);
+                    nativeDataServer?.off('error', onError);
+                    resolve({ apiPort: this.apiPort, dataPort: this.dataPort, nativeDataPort: this.nativeDataPort });
+                };
                 apiServer.listen(apiPort, bindAddress, () => {
                     dataServer.listen(configuredDataPort, bindAddress, () => {
-                        apiServer.off('error', onError);
-                        dataServer.off('error', onError);
-                        resolve({ apiPort: this.apiPort, dataPort: this.dataPort });
+                        if (nativeDataServer) nativeDataServer.listen(configuredNativeDataPort, bindAddress, finish);
+                        else finish();
                     });
                 });
+                nativeDataServer?.once('error', onError);
             });
         },
         async close() {
@@ -525,9 +566,11 @@ export function createRelay(options) {
             for (const roomId of [...runtimes.keys()]) closeRoomRuntime(roomId);
             for (const socket of dataSockets) socket.destroy();
             apiServer.closeAllConnections?.();
+            if (nativeDataServer) nativeDataServer.closeAllConnections?.();
             await Promise.all([
                 new Promise((resolve) => apiServer.close(() => resolve())),
                 new Promise((resolve) => dataServer.close(() => resolve())),
+                nativeDataServer ? new Promise((resolve) => nativeDataServer.close(() => resolve())) : Promise.resolve(),
             ]);
         },
     };

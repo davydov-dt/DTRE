@@ -133,6 +133,9 @@ public:
         // the players' nicks, one added or taken off.
         std::function<std::vector<std::string>()> player_nicks;
         std::function<void(std::uint64_t train, const std::string& nick, bool add)> set_owner;
+        // Giving a train to a player with none (the console's "assign"): a
+        // host's Track control assigns waiting players too.
+        std::function<void(std::uint64_t train, const std::string& nick)> assign_train;
         // The console's Electrification panel (2026-11-29): an electrosection's
         // source (by its id: >= 0 that one, -1 as the route has it, -2 off)
         // and a substation switched, by the server for everyone; what the

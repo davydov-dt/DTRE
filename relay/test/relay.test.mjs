@@ -6,7 +6,7 @@ import tls from 'node:tls';
 import test from 'node:test';
 
 import { RoomRegistry } from '../src/rooms.mjs';
-import { createRelay } from '../src/server.mjs';
+import { accountFromSiteAnswer, createRelay } from '../src/server.mjs';
 
 const fixtures = new URL('./fixtures/', import.meta.url);
 const cert = readFileSync(fileURLToPath(new URL('localhost-cert.pem', fixtures)));
@@ -362,6 +362,25 @@ test('data: bad handshakes, no host timeout and host gone', async () => {
         for (const socket of sockets) socket.destroy();
         await relay.close();
     }
+});
+
+test('site answer: validate-token nested user and flat shapes', () => {
+    assert.equal(accountFromSiteAnswer({ valid: false }), null);
+    assert.equal(accountFromSiteAnswer({ valid: true }), null);
+    assert.equal(accountFromSiteAnswer({ valid: true, user: { email: 'x@example.com' } }), null);
+    assert.deepEqual(
+        accountFromSiteAnswer({
+            valid: true,
+            user: { id: 7, username: 'Davydov', email: 'd@example.com', role: 'manager', position: 'Инженер' },
+        }),
+        { username: 'Davydov', email: 'd@example.com', role: 'manager', position: 'Инженер' },
+    );
+    assert.deepEqual(accountFromSiteAnswer({ valid: true, username: 'Old', role: 'player' }), {
+        username: 'Old',
+        email: '',
+        role: 'player',
+        position: '',
+    });
 });
 
 test('api: validator outages are 503 and never leak a token', async () => {

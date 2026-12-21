@@ -6,6 +6,7 @@ if(TARGET openrts_viewer_core)
         src/launcher.cpp
         src/account.cpp
         src/mp_schedule.cpp
+        src/mp_rooms.cpp
         src/shell.cpp
         src/consist_editor.cpp
         src/scenario_editor.cpp
@@ -40,6 +41,12 @@ if(TARGET openrts_viewer_core)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:openrts_viewer>" "$<TARGET_FILE_DIR:openrts_game>/openrts_viewer.exe"
         COMMENT "Copying the viewer next to the menu")
+    # The shipped name: openrts_game.exe stays for the updater and the CI
+    # archives, DTRE.exe is the same program beside it.
+    add_custom_command(TARGET openrts_game POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:openrts_game>" "$<TARGET_FILE_DIR:openrts_game>/DTRE.exe"
+        COMMENT "Copying the game as DTRE.exe")
 else()
     add_executable(openrts_game src/main.cpp)
     openrts_configure_target(openrts_game)

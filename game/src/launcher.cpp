@@ -1,5 +1,6 @@
 ﻿#include "launcher.hpp"
 #include "mp_schedule.hpp"
+#include "mp_rooms.hpp"
 #include "update.hpp"
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <ctime>
 #include <future>
+#include <random>
 #include <thread>
 #include <optional>
 #include <set>
@@ -24,6 +26,8 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
 #endif
@@ -247,6 +251,62 @@ using viewer::trf;
         return fallback;
     }
 }
+
+#ifdef _WIN32
+[[nodiscard]] std::wstring wide_text(const std::string& text) {
+    if (text.empty()) return {};
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring out(static_cast<std::size_t>(std::max(size, 0)), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
+    return out;
+}
+
+// A free port on 127.0.0.1 for the room's local server (the relay carries
+// the guests; nothing listens outside this computer).
+[[nodiscard]] std::uint16_t free_local_port() {
+    static bool started = false;
+    if (!started) {
+        WSADATA data{};
+        started = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    }
+    const SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return 0;
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    std::uint16_t port = 0;
+    if (::bind(s, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0) {
+        sockaddr_in chosen{};
+        int length = sizeof chosen;
+        if (::getsockname(s, reinterpret_cast<sockaddr*>(&chosen), &length) == 0) port = ntohs(chosen.sin_port);
+    }
+    closesocket(s);
+    return port;
+}
+
+[[nodiscard]] bool local_port_open(const std::uint16_t port) {
+    if (port == 0) return false;
+    const SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return false;
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(port);
+    const bool open = ::connect(s, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0;
+    closesocket(s);
+    return open;
+}
+
+[[nodiscard]] std::string random_host_token() {
+    std::random_device random;
+    std::uint8_t bytes[16]{};
+    for (auto& byte : bytes) byte = static_cast<std::uint8_t>(random() & 0xFFu);
+    char text[33]{};
+    for (std::size_t i = 0; i < sizeof bytes; ++i) std::snprintf(text + i * 2, sizeof text - i * 2, "%02x", bytes[i]);
+    return text;
+}
+#endif
 
 // A command-line argument for CreateProcess (the C runtime's parsing).
 [[nodiscard]] std::string quoted(const std::string& argument) {
@@ -788,6 +848,46 @@ struct Launcher::State {
     mp::Result mp_result;
     std::chrono::steady_clock::time_point mp_fetched{};
     bool mp_fetched_once = false;
+    // The multiplayer page's inner tabs: the event and shared server, or the
+    // public rooms of the relay (and a room of one's own beside them).
+    int mp_tab = 0;
+    float mp_tab_hover[2]{};
+    // User-hosted rooms (mp_rooms.hpp, relay/README.md): public rooms of the
+    // relay, a room prepared by this menu's lobby and the worker calls.
+    std::future<mp::RoomList> rooms_future;
+    mp::RoomList rooms_result;
+    std::chrono::steady_clock::time_point rooms_fetched{};
+    bool rooms_fetched_once = false;
+    std::string rooms_error;
+    std::array<char, 24> room_code{};
+    int room_visibility = 0; // 0 private, 1 public
+    int room_route = -1;
+    int room_error_status = 0;
+    std::string room_error;
+    std::string room_status;
+    std::future<mp::RoomCreated> room_create_future;
+    std::future<mp::RoomJoin> room_join_future;
+    std::future<mp::RoomHeartbeat> room_heartbeat_future;
+    bool room_joining = false;
+    bool room_creating = false;
+    bool room_create_public = false;
+    struct HostRoom {
+        bool preparing = false; // server started, waiting for its local port
+        bool ready = false;     // the server answers; the relay streams live
+        bool active = false;    // the host is in its game
+        bool is_public = false;
+        std::string roomId, hostSecret, dataHost, relayAddress, password, nick, route, error;
+        int localPort = 0;
+        int nativeDataPort = 0;
+        int players = 0;
+        int maxPlayers = 9;
+        long long expiresAt = 0;
+#ifdef _WIN32
+        HANDLE server_process = nullptr;
+#endif
+        std::chrono::steady_clock::time_point next_heartbeat{};
+        std::chrono::steady_clock::time_point next_port_check{};
+    } host_room;
     std::string account_email_text;
     std::string account_role;
     std::string account_position;
@@ -1687,6 +1787,7 @@ struct Launcher::State {
 
     void account_logout_clicked() {
         if (account_busy) return;
+        if (!host_room.roomId.empty()) close_host_room(true);
         const std::string token = account_token;
         account_token.clear();
         account_name.clear();
@@ -1698,8 +1799,320 @@ struct Launcher::State {
         if (!token.empty()) std::thread([token] { account_logout(token); }).detach();
     }
 
+    // The player's nick from the account: RTS takes 15 characters, the site
+    // and the server know the player by it.
+    [[nodiscard]] std::string account_nick() const {
+        std::string name = account_name;
+        std::size_t chars = 0, at = 0;
+        while (at < name.size() && chars < 15) {
+            const unsigned char c = static_cast<unsigned char>(name[at]);
+            at += c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : 4;
+            ++chars;
+        }
+        name.resize((std::min)(at, name.size()));
+        return name;
+    }
+
+    // openrts-server.exe: beside the game in a release, in build/server in a
+    // build folder.
+    [[nodiscard]] fs::path server_exe() const {
+        std::error_code error;
+        for (const auto& candidate : {exe_dir / "openrts-server.exe",
+                                      exe_dir.parent_path() / "server" / "openrts-server.exe",
+                                      exe_dir.parent_path().parent_path() / "server" / exe_dir.filename() / "openrts-server.exe"}) {
+            if (fs::is_regular_file(candidate, error)) return candidate;
+        }
+        return {};
+    }
+
+    void stop_host_server() {
+#ifdef _WIN32
+        if (!host_room.server_process) return;
+        TerminateProcess(host_room.server_process, 0);
+        WaitForSingleObject(host_room.server_process, 3000);
+        CloseHandle(host_room.server_process);
+        host_room.server_process = nullptr;
+#endif
+    }
+
+    // Closes the prepared room: kills its local server at once and asks the
+    // relay to remove the room (without waiting for the answer).
+    void close_host_room(const bool tell_relay) {
+        if (tell_relay && !account_token.empty() && !host_room.roomId.empty()) {
+            const std::string token = account_token;
+            const std::string room = host_room.roomId;
+            std::thread([token, room] { (void)mp::close_room(token, room); }).detach();
+        }
+        stop_host_server();
+        host_room = HostRoom{};
+    }
+
+    [[nodiscard]] bool host_room_busy() const noexcept {
+        return host_room.preparing || host_room.ready || host_room.active || room_creating;
+    }
+
+    void start_host_room() {
+        if (host_room_busy() || room_joining || pending_session || running()) return;
+        if (account_token.empty()) {
+            room_error = "Войдите в аккаунт dark-team.ru.";
+            return;
+        }
+        if (room_route < 0 || room_route >= static_cast<int>(routes.size())) {
+            room_error = "Выберите маршрут комнаты.";
+            return;
+        }
+        if (server_exe().empty()) {
+            room_error = "openrts-server.exe не найден рядом с игрой.";
+            return;
+        }
+        room_error.clear();
+        room_error_status = 0;
+        room_status = "Создаю комнату...";
+        room_creating = true;
+        room_create_public = room_visibility == 1;
+        const std::string token = account_token;
+        const std::string visibility = room_create_public ? "public" : "private";
+        const std::string route = routes[static_cast<std::size_t>(room_route)];
+        const std::string title = (account_nick().empty() ? std::string("Комната") : account_nick()) + ": " + route;
+        room_create_future = std::async(std::launch::async, [token, visibility, title, route] {
+            // The relay counts the guests; with the host a room holds 10 people.
+            return mp::create_room(token, visibility, title, route, 9);
+        });
+    }
+
+    void spawn_host_server() {
+#ifdef _WIN32
+        const auto server = server_exe();
+        const auto port = free_local_port();
+        if (server.empty() || port == 0) {
+            const std::string error = server.empty() ? "openrts-server.exe не найден рядом с игрой." : "Не удалось выбрать локальный порт.";
+            close_host_room(true);
+            room_error = error;
+            return;
+        }
+        host_room.localPort = port;
+        host_room.password = random_host_token();
+        host_room.nick = account_nick();
+        host_room.relayAddress = mp::relay_data_address(host_room.dataHost, host_room.nativeDataPort, 0);
+        std::vector<std::string> args{utf8(server),
+                                      "--root",
+                                      utf8(root),
+                                      "--route",
+                                      host_room.route,
+                                      "--port",
+                                      std::to_string(port),
+                                      "--local",
+                                      "--no-consoles",
+                                      "--no-window",
+                                      "--autosave",
+                                      "0",
+                                      "--host-nick",
+                                      host_room.nick,
+                                      "--host-token",
+                                      host_room.password,
+                                      "--max-players",
+                                      "10",
+                                      "--relay",
+                                      host_room.relayAddress,
+                                      host_room.roomId,
+                                      host_room.hostSecret,
+                                      "8"};
+        std::string command;
+        for (const auto& arg : args) command += (command.empty() ? "" : " ") + quoted(arg);
+        auto wide = wide_text(command);
+        const auto log_path = viewer::user_data_directory() / L"mp_host_server.log";
+        SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+        HANDLE log = CreateFileW(log_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+        STARTUPINFOW startup{};
+        startup.cb = sizeof startup;
+        if (log != INVALID_HANDLE_VALUE) {
+            startup.dwFlags = STARTF_USESTDHANDLES;
+            startup.hStdOutput = log;
+            startup.hStdError = log;
+            startup.hStdInput = nullptr;
+        }
+        PROCESS_INFORMATION info{};
+        const BOOL ok = CreateProcessW(nullptr, wide.data(), nullptr, nullptr, log != INVALID_HANDLE_VALUE, CREATE_NO_WINDOW, nullptr,
+                                       nullptr, &startup, &info);
+        if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
+        if (!ok) {
+            const std::string error = trf("Сервер комнаты не запустился (ошибка %lu).", static_cast<unsigned long>(GetLastError()));
+            close_host_room(true);
+            room_error = error;
+            return;
+        }
+        CloseHandle(info.hThread);
+        host_room.server_process = info.hProcess;
+        host_room.preparing = true;
+        host_room.next_port_check = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+#else
+        close_host_room(true);
+        room_error = "Комнаты доступны только в Windows.";
+#endif
+    }
+
+    void start_join_room(std::string code) {
+        if (host_room_busy() || room_joining || pending_session || running()) return;
+        if (account_token.empty()) {
+            room_error = "Войдите в аккаунт dark-team.ru.";
+            return;
+        }
+        std::string normalized;
+        for (const char c : code) {
+            if (std::isspace(static_cast<unsigned char>(c))) continue;
+            normalized.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+        }
+        if (normalized.size() != 8) {
+            room_error = "Код комнаты — 8 знаков.";
+            return;
+        }
+        room_error.clear();
+        room_error_status = 0;
+        room_status = "Вхожу в комнату " + normalized + "...";
+        room_joining = true;
+        const std::string token = account_token;
+        room_join_future = std::async(std::launch::async, [token, normalized] { return mp::join_room(token, normalized); });
+    }
+
+    void begin_host_game() {
+        if (!host_room.ready || host_room.active || pending_session || running()) return;
+        SessionRequest request;
+        request.root = root;
+        request.network = true;
+        request.address = "127.0.0.1:" + std::to_string(host_room.localPort);
+        request.nick = host_room.nick;
+        request.console = false;
+        request.host = true;
+        request.password = host_room.password;
+        request.start_view = 1;
+        request.sound = sound;
+        request.volume = volume;
+        request.title = "Комната " + host_room.roomId;
+        pending_session = request;
+        host_room.active = true;
+        network_game = true;
+        cancelled = false;
+        net_address = "комната " + host_room.roomId;
+        net_nick = request.nick;
+        net_step = NetStep::connecting;
+        net_reason.clear();
+        net_detail.clear();
+        net_error.clear();
+        room_status = "Комната " + host_room.roomId + ": запускаю игру.";
+    }
+
+    // The workers of the multiplayer page: the public rooms, a created room,
+    // a join ticket, the host's heartbeat and the local server's readiness.
+    void poll_rooms() {
+        const auto now = std::chrono::steady_clock::now();
+        if (rooms_future.valid() && rooms_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            rooms_result = rooms_future.get();
+            rooms_fetched = now;
+            rooms_fetched_once = true;
+            rooms_error = rooms_result.ok ? std::string() : rooms_result.error;
+        }
+        if (room_create_future.valid() && room_create_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            const auto result = room_create_future.get();
+            room_creating = false;
+            room_status.clear();
+            if (!result.ok) {
+                room_error = result.error;
+                room_error_status = result.status;
+            } else {
+                host_room = HostRoom{};
+                host_room.roomId = result.roomId;
+                host_room.hostSecret = result.hostSecret;
+                host_room.dataHost = result.dataHost;
+                host_room.nativeDataPort = result.nativeDataPort > 0 ? result.nativeDataPort : result.dataPort;
+                host_room.route = room_route >= 0 && room_route < static_cast<int>(routes.size()) ? routes[static_cast<std::size_t>(room_route)] : std::string();
+                host_room.is_public = room_create_public;
+                host_room.maxPlayers = 9;
+                host_room.expiresAt = result.expiresAt;
+                spawn_host_server();
+            }
+        }
+        if (room_join_future.valid() && room_join_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            const auto result = room_join_future.get();
+            room_joining = false;
+            room_status.clear();
+            if (!result.ok) {
+                room_error = result.error;
+                room_error_status = result.status;
+            } else if (!pending_session && !running()) {
+                SessionRequest request;
+                request.root = root;
+                request.network = true;
+                request.address = mp::relay_data_address(result.dataHost, result.nativeDataPort, result.dataPort);
+                request.nick = account_nick();
+                request.console = false;
+                request.host = false;
+                request.relay_room = result.roomId;
+                request.relay_ticket = result.ticket;
+                request.start_view = 1;
+                request.sound = sound;
+                request.volume = volume;
+                request.title = "Комната " + result.roomId;
+                pending_session = request;
+                network_game = true;
+                cancelled = false;
+                net_address = result.roomId;
+                net_nick = request.nick;
+                net_step = NetStep::connecting;
+                net_reason.clear();
+                net_detail.clear();
+                net_error.clear();
+                status = "Комната " + result.roomId + ": подключаюсь.";
+            }
+        }
+        if (room_heartbeat_future.valid() && room_heartbeat_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            const auto beat = room_heartbeat_future.get();
+            if (beat.ok) {
+                host_room.players = beat.players;
+                host_room.maxPlayers = beat.maxPlayers;
+                host_room.expiresAt = beat.expiresAt;
+            } else if (!host_room.active && !host_room.error.empty()) {
+                // Keep the first error; the room will expire on the relay.
+            }
+        }
+        if (host_room.preparing) {
+            if (now < host_room.next_port_check) return;
+            host_room.next_port_check = now + std::chrono::milliseconds(100);
+#ifdef _WIN32
+            if (host_room.server_process && WaitForSingleObject(host_room.server_process, 0) == WAIT_OBJECT_0) {
+                DWORD code = 0;
+                GetExitCodeProcess(host_room.server_process, &code);
+                CloseHandle(host_room.server_process);
+                host_room.server_process = nullptr;
+                const std::string error = trf("Сервер комнаты завершился (код %lu): см. mp_host_server.log.", static_cast<unsigned long>(code));
+                close_host_room(true);
+                room_error = error;
+                return;
+            }
+#endif
+            if (host_room.localPort > 0 && local_port_open(static_cast<std::uint16_t>(host_room.localPort))) {
+                host_room.preparing = false;
+                host_room.ready = true;
+                host_room.next_heartbeat = now;
+                room_status.clear();
+                status = "Комната " + host_room.roomId + " готова.";
+                rooms_fetched_once = false;
+            }
+            return;
+        }
+        if (host_room.ready || host_room.active) {
+            if (now >= host_room.next_heartbeat && !room_heartbeat_future.valid()) {
+                host_room.next_heartbeat = now + std::chrono::seconds(10);
+                const std::string token = account_token;
+                const std::string room = host_room.roomId;
+                room_heartbeat_future = std::async(std::launch::async, [token, room] { return mp::heartbeat_room(token, room); });
+            }
+        }
+    }
+
     void poll() {
         poll_account();
+        poll_rooms();
         if (const auto now = std::chrono::steady_clock::now(); now >= next_situation_scan) {
             next_situation_scan = now + std::chrono::milliseconds(1500);
             refresh_situations();
@@ -2228,8 +2641,38 @@ void Launcher::State::draw_multiplayer() {
     if (back) page = Page::home;
     if (account_clicked) page = Page::account;
 
-    // One request at a time; the answer is refreshed every minute and from
-    // the page's own button.
+    // The page's inner tabs: the official multiplayer of the site and the
+    // shared server, or the user multiplayer rooms of the relay.
+    {
+        const float tab_width = 600.0f * scale;
+        const Rect area{{margin, 104.0f * scale}, {margin + tab_width, 144.0f * scale}};
+        draw->AddRectFilled(area.min, area.max, rgb(255, 255, 255, 9), 12.0f * scale);
+        draw->AddRect(area.min, area.max, rgb(255, 255, 255, 32), 12.0f * scale);
+        const char* names[2] = {"Официальные мультиплееры", "Пользовательские мультиплееры"};
+        const float half = area.width() * 0.5f;
+        for (int i = 0; i < 2; ++i) {
+            const Rect box{{area.min.x + half * static_cast<float>(i), area.min.y},
+                           {area.min.x + half * static_cast<float>(i + 1), area.max.y}};
+            const float target = ImGui::IsMouseHoveringRect(box.min, box.max) ? 1.0f : 0.0f;
+            mp_tab_hover[i] += (target - mp_tab_hover[i]) * (std::min)(1.0f, ImGui::GetIO().DeltaTime * 14.0f);
+            ImGui::SetCursorScreenPos(box.min);
+            ImGui::PushID(910 + i);
+            if (ImGui::InvisibleButton("##mp_page_tab", {box.width(), box.height()})) mp_tab = i;
+            ImGui::PopID();
+            const ImVec2 inside_min{box.min.x + 2.0f * scale, box.min.y + 2.0f * scale};
+            const ImVec2 inside_max{box.max.x - 2.0f * scale, box.max.y - 2.0f * scale};
+            if (mp_tab == i)
+                draw->AddRectFilled(inside_min, inside_max, rgb(247, 248, 250), 10.0f * scale);
+            else if (mp_tab_hover[i] > 0.01f)
+                draw->AddRectFilled(inside_min, inside_max, rgb(255, 255, 255, static_cast<int>(8.0f + 12.0f * mp_tab_hover[i])),
+                                    10.0f * scale);
+            const auto text_size = label_size(ui::button_font(), 14.0f * scale, names[i]);
+            label(draw, ui::button_font(), 14.0f * scale, {box.centre().x - text_size.x * 0.5f, box.centre().y - text_size.y * 0.5f},
+                  mp_tab == i ? rgb(19, 21, 25) : mp_tab_hover[i] > 0.5f ? white : grey, names[i]);
+        }
+    }
+
+    // One request at a time; the answer is refreshed every minute.
     const auto now = std::chrono::steady_clock::now();
     if (mp_future.valid() && mp_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         mp_result = mp_future.get();
@@ -2241,8 +2684,16 @@ void Launcher::State::draw_multiplayer() {
         const std::string token = account_token;
         mp_future = std::async(std::launch::async, [token] { return mp::fetch_current(token); });
     }
+    // The public rooms of the relay: refreshed while their tab is open.
+    if (mp_tab != 1) {
+        rooms_fetched_once = false;
+    } else if (!account_token.empty() && !rooms_future.valid() &&
+               (!rooms_fetched_once || now - rooms_fetched > std::chrono::seconds(15))) {
+        const std::string token = account_token;
+        rooms_future = std::async(std::launch::async, [token] { return mp::list_rooms(token); });
+    }
 
-    const auto top = 128.0f * scale;
+    const auto top = 164.0f * scale;
     const auto bottom = display.y - 64.0f * scale;
     const auto gap = 22.0f * scale;
     const auto pad = 26.0f * scale;
@@ -2258,22 +2709,36 @@ void Launcher::State::draw_multiplayer() {
     const auto row2 = row1 + h1 + gap;
     const auto row3 = row2 + h2 + gap;
 
-    const Rect event_box{{margin, row1}, {margin + left_width, row1 + h1}};
-    const Rect outfits_box{{margin, row2}, {margin + left_width, row2 + h2}};
-    const Rect server_box{{margin + left_width + gap, row1}, {display.x - margin, row1 + h1}};
-    const Rect how_box{{margin + left_width + gap, row2}, {display.x - margin, row2 + h2}};
-    const Rect cta_box{{margin, row3}, {display.x - margin, row3 + h3}};
+    Rect event_box{}, outfits_box{}, server_box{}, how_box{}, cta_box{};
+    Rect public_box{}, side_box{};
+    if (mp_tab == 0) {
+        event_box = {{margin, row1}, {margin + left_width, row1 + h1}};
+        outfits_box = {{margin, row2}, {margin + left_width, row2 + h2}};
+        server_box = {{margin + left_width + gap, row1}, {display.x - margin, row1 + h1}};
+        how_box = {{margin + left_width + gap, row2}, {display.x - margin, row2 + h2}};
+        cta_box = {{margin, row3}, {display.x - margin, row3 + h3}};
+    } else {
+        const auto side_width = right_width;
+        const auto public_width = content_width - gap - side_width;
+        public_box = {{margin, top}, {margin + public_width, bottom}};
+        side_box = {{margin + public_width + gap, top}, {display.x - margin, bottom}};
+    }
 
     // The menu's card look: a dark plate with a hairline and rounded corners.
     const auto card = [&](const Rect& box) {
         draw->AddRectFilled(box.min, box.max, card_fill, 22.0f * scale);
         draw->AddRect(box.min, box.max, card_line, 22.0f * scale, 0, 1.0f);
     };
-    card(event_box);
-    card(outfits_box);
-    card(server_box);
-    card(how_box);
-    card(cta_box);
+    if (mp_tab == 0) {
+        card(event_box);
+        card(outfits_box);
+        card(server_box);
+        card(how_box);
+        card(cta_box);
+    } else {
+        card(public_box);
+        card(side_box);
+    }
 
     const auto caption = [&](const Rect& box, const char* text, const float y) {
         if (auto* small = ui::small_font()) ImGui::PushFont(small);
@@ -2305,9 +2770,11 @@ void Launcher::State::draw_multiplayer() {
 
     const auto quiet_width = [&](const char* text) { return label_size(ui::button_font(), 15.0f * scale, text).x + 30.0f * scale; };
 
+    float y = 0.0f;
+    if (mp_tab == 0) {
     // The event: what and when, in the size the menu gives its headings.
     caption(event_box, "БЛИЖАЙШИЙ ОФИЦИАЛЬНЫЙ МУЛЬТИПЛЕЕР", event_box.min.y + 18.0f * scale);
-    float y = event_box.min.y + 46.0f * scale;
+    y = event_box.min.y + 46.0f * scale;
     const auto x = event_box.min.x + pad;
     ImGui::PushTextWrapPos(event_box.max.x - pad);
     if (!mp_fetched_once && busy) {
@@ -2473,113 +2940,353 @@ void Launcher::State::draw_multiplayer() {
     }
     ImGui::PopTextWrapPos();
 
-    // The server: the one address, the nick and the way in.
-    caption(server_box, "СЕРВЕР", server_box.min.y + 18.0f * scale);
-    y = server_box.min.y + 48.0f * scale;
-    const auto sx = server_box.min.x + pad;
-    const auto server_width = right_width - pad * 2.0f;
-    if (auto* heading = ui::heading_font()) ImGui::PushFont(heading);
-    ImGui::SetCursorScreenPos({sx, y});
-    ImGui::TextUnformatted("mp.dark-team.ru");
-    y = ImGui::GetItemRectMax().y + 6.0f * scale;
-    if (ui::heading_font()) ImGui::PopFont();
-    ImGui::SetCursorScreenPos({sx, y});
-    ImGui::PushTextWrapPos(sx + server_width);
-    hint("Порт 800 подставляется сам. Маршрут, время и погоду задаёт сервер.");
-    ImGui::PopTextWrapPos();
-    y = ImGui::GetItemRectMax().y + 18.0f * scale;
+    } // mp_tab == 0: event and outfits
 
-    // The nick comes from the account: the site and RTS both know the player
-    // by it, so there is nothing to type here; RTS takes 15 characters.
-    if (!account_name.empty()) {
-        std::string name = account_name;
-        std::size_t chars = 0, at = 0;
-        while (at < name.size() && chars < 15) {
-            const unsigned char c = static_cast<unsigned char>(name[at]);
-            at += c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : 4;
-            ++chars;
-        }
-        name.resize((std::min)(at, name.size()));
-        set_text(nick, name);
-    }
-    caption(server_box, "НИКНЕЙМ", y);
-    y += 24.0f * scale;
-    const Rect nick_box{{sx, y}, {sx + server_width, y + 40.0f * scale}};
-    draw->AddRectFilled(nick_box.min, nick_box.max, rgb(255, 255, 255, 15), 10.0f * scale);
-    draw->AddRect(nick_box.min, nick_box.max, card_line, 10.0f * scale);
-    const auto shown_nick = nick_text().empty() ? std::string("—") : nick_text();
-    label(draw, ui::body_font(), 15.0f * scale, {nick_box.min.x + 12.0f * scale, nick_box.centre().y - 8.0f * scale},
-          shown_nick == "—" ? dim : white, shown_nick);
-    y = nick_box.max.y + 6.0f * scale;
-
-    y += 6.0f * scale;
-    const bool can_join = vfs != nullptr && nick_fits() && !running() && !pending_session && !account_token.empty();
-    const Rect join{{sx, y}, {sx + server_width, y + 48.0f * scale}};
-    if (plate("##mp_join", join, "Подключиться", can_join, false)) {
-        set_text(address, "mp.dark-team.ru");
-        begin_network_session();
-    }
-    y = join.max.y + 10.0f * scale;
-    if (!vfs) {
-        ImGui::SetCursorScreenPos({sx, y});
-        ImGui::PushTextWrapPos(sx + server_width);
-        warning("Сначала укажите папку сборки в настройках.");
-        ImGui::PopTextWrapPos();
-        y = ImGui::GetItemRectMax().y + 8.0f * scale;
-    } else if (running()) {
-        ImGui::SetCursorScreenPos({sx, y});
-        ImGui::PushTextWrapPos(sx + server_width);
-        hint("Игра уже запущена: подключение из второго окна недоступно.");
-        ImGui::PopTextWrapPos();
-        y = ImGui::GetItemRectMax().y + 8.0f * scale;
-    } else if (account_token.empty()) {
-        ImGui::SetCursorScreenPos({sx, y});
-        ImGui::PushTextWrapPos(sx + server_width);
-        warning("Для подключения войдите в аккаунт dark-team.ru.");
-        ImGui::PopTextWrapPos();
-        y = ImGui::GetItemRectMax().y + 8.0f * scale;
-        const Rect login{{sx, y}, {sx + quiet_width("Войти в аккаунт"), y + 34.0f * scale}};
-        if (plate("##mp_login", login, "Войти в аккаунт", true, true)) page = Page::account;
-        y = login.max.y + 8.0f * scale;
-    }
-
-    const float refresh_y = y;
-    const Rect refresh{{sx, refresh_y}, {sx + quiet_width("Обновить расписание"), refresh_y + 34.0f * scale}};
-    if (plate("##mp_refresh", refresh, "Обновить расписание", !busy, true)) {
-        mp_fetched_once = false;
-        mp_fetched = {};
-    }
-    if (mp_fetched_once) {
-        const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - mp_fetched).count();
+    const bool room_blocked = running() || pending_session.has_value() || room_joining || room_creating || host_room_busy();
+    const auto small_line = [&](const float sx, float& line_y, const float width, const char* text, const ImU32 colour) {
         if (auto* small = ui::small_font()) ImGui::PushFont(small);
-        ImGui::SetCursorScreenPos({sx, refresh.max.y + 6.0f * scale});
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0.44f, 0.46f, 0.50f, 1.0f});
-        ImGui::Text("Обновлено %lld с назад.", static_cast<long long>(age));
+        ImGui::SetCursorScreenPos({sx, line_y});
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(colour));
+        ImGui::TextUnformatted(text);
         ImGui::PopStyleColor();
         if (ui::small_font()) ImGui::PopFont();
-    }
-    if (!net_error.empty()) {
-        ImGui::SetCursorScreenPos({sx, refresh.max.y + 28.0f * scale});
+        (void)width;
+        line_y = ImGui::GetItemRectMax().y + 6.0f * scale;
+    };
+
+    if (mp_tab == 0) {
+        // The shared server: its address, the player's nick from the account
+        // and the way in.
+        caption(server_box, "ОБЩИЙ СЕРВЕР", server_box.min.y + 18.0f * scale);
+        y = server_box.min.y + 48.0f * scale;
+        const auto sx = server_box.min.x + pad;
+        const auto server_width = server_box.width() - pad * 2.0f;
+        if (auto* heading = ui::heading_font()) ImGui::PushFont(heading);
+        ImGui::SetCursorScreenPos({sx, y});
+        ImGui::TextUnformatted("mp.dark-team.ru");
+        y = ImGui::GetItemRectMax().y + 6.0f * scale;
+        if (ui::heading_font()) ImGui::PopFont();
+        ImGui::SetCursorScreenPos({sx, y});
         ImGui::PushTextWrapPos(sx + server_width);
-        warning(net_error.c_str());
+        hint("Подключение происходит автоматически, если ваша заявка была одобрена организаторами.");
         ImGui::PopTextWrapPos();
+        y = ImGui::GetItemRectMax().y + 12.0f * scale;
+
+        caption(server_box, "НИКНЕЙМ", y);
+        y += 24.0f * scale;
+        const Rect nick_box{{sx, y}, {sx + server_width, y + 40.0f * scale}};
+        draw->AddRectFilled(nick_box.min, nick_box.max, rgb(255, 255, 255, 15), 10.0f * scale);
+        draw->AddRect(nick_box.min, nick_box.max, card_line, 10.0f * scale);
+        const auto shown_nick = account_nick().empty() ? std::string("—") : account_nick();
+        label(draw, ui::body_font(), 15.0f * scale, {nick_box.min.x + 12.0f * scale, nick_box.centre().y - 8.0f * scale},
+              shown_nick == "—" ? dim : white, shown_nick);
+        y = nick_box.max.y + 8.0f * scale;
+
+        const bool can_join_official = vfs != nullptr && nick_fits() && !room_blocked && !account_token.empty();
+        const Rect join{{sx, y}, {sx + server_width, y + 46.0f * scale}};
+        if (plate("##mp_join", join, "Подключиться", can_join_official, false)) {
+            set_text(address, "mp.dark-team.ru");
+            begin_network_session();
+        }
+        y = join.max.y + 8.0f * scale;
+        if (!vfs) {
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::PushTextWrapPos(sx + server_width);
+            warning("Сначала укажите папку сборки в настройках.");
+            ImGui::PopTextWrapPos();
+            y = ImGui::GetItemRectMax().y + 4.0f * scale;
+        } else if (running()) {
+            ImGui::SetCursorScreenPos({sx, y});
+            hint("Игра уже запущена: подключение из второго окна недоступно.");
+            y = ImGui::GetItemRectMax().y + 4.0f * scale;
+        } else if (account_token.empty()) {
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::PushTextWrapPos(sx + server_width);
+            warning("Войдите в аккаунт dark-team.ru.");
+            ImGui::PopTextWrapPos();
+            y = ImGui::GetItemRectMax().y + 8.0f * scale;
+            const Rect login{{sx, y}, {sx + server_width, y + 40.0f * scale}};
+            if (plate("##mp_login", login, "Войти в аккаунт", true, true)) page = Page::account;
+            y = login.max.y + 4.0f * scale;
+        }
+        if (!net_error.empty()) {
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::PushTextWrapPos(sx + server_width);
+            warning(net_error.c_str());
+            ImGui::PopTextWrapPos();
+            y = ImGui::GetItemRectMax().y + 4.0f * scale;
+        }
+
+        // How to get onto the shared server, in the menu's quiet list.
+        caption(how_box, "ПЕРЕД ПОЕЗДКОЙ", how_box.min.y + 18.0f * scale);
+        y = how_box.min.y + 44.0f * scale;
+        auto* how_font = ui::small_font();
+        if (how_font) ImGui::PushFont(how_font);
+        for (const char* line : {"Подайте заявку на dark-team.ru/multiplayer: наряд закрепят за вашим никнеймом.",
+                                 "Никнейм ставится из аккаунта dark-team.ru (до 15 знаков).",
+                                 "Вход в аккаунт обязателен: без него сервер не пустит.",
+                                 "Маршрут, время и погоду выдаёт сервер при подключении."}) {
+            ImGui::SetCursorScreenPos({how_box.min.x + pad, y});
+            ImGui::PushTextWrapPos(how_box.max.x - pad);
+            ImGui::TextWrapped("• %s", line);
+            ImGui::PopTextWrapPos();
+            y = ImGui::GetItemRectMax().y + 4.0f * scale;
+        }
+        if (how_font) ImGui::PopFont();
+    } else {
+        // ---- Пользовательские мультиплееры: the relay's list on the left ----
+        const auto px = public_box.min.x + pad;
+        const auto public_width = public_box.width() - pad * 2.0f;
+        caption(public_box, "КОМНАТЫ", public_box.min.y + 18.0f * scale);
+        float header_y = public_box.min.y + 44.0f * scale;
+        if (auto* heading = ui::heading_font()) ImGui::PushFont(heading);
+        ImGui::SetCursorScreenPos({px, header_y});
+        ImGui::TextUnformatted("Пользовательские мультиплееры");
+        header_y = ImGui::GetItemRectMax().y + 4.0f * scale;
+        if (ui::heading_font()) ImGui::PopFont();
+        float list_y = header_y + 8.0f * scale;
+        ImGui::SetCursorScreenPos({px, list_y});
+        ImGui::PushTextWrapPos(px + public_width * 0.72f);
+        hint("Комнаты, которые открыли игроки. Хост — компьютер одного из игроков; вход по нажатию на комнату или по коду справа.");
+        ImGui::PopTextWrapPos();
+        list_y = ImGui::GetItemRectMax().y + 14.0f * scale;
+
+        const Rect list_box{{px, list_y}, {public_box.max.x - pad, public_box.max.y - pad}};
+        draw->AddRectFilled(list_box.min, list_box.max, rgb(255, 255, 255, 6), 12.0f * scale);
+        draw->AddRect(list_box.min, list_box.max, card_line, 12.0f * scale, 0, 1.0f);
+        const float row_h = 60.0f * scale;
+        if (account_token.empty()) {
+            ImGui::SetCursorScreenPos({list_box.min.x + 22.0f * scale, list_box.min.y + 22.0f * scale});
+            warning("Войдите в аккаунт dark-team.ru, чтобы видеть комнаты и входить в них.");
+            const Rect login{{list_box.min.x + 22.0f * scale, list_box.min.y + 62.0f * scale},
+                             {list_box.min.x + 22.0f * scale + quiet_width("Войти в аккаунт"), list_box.min.y + 100.0f * scale}};
+            if (plate("##rooms_login", login, "Войти в аккаунт", true, true)) page = Page::account;
+        } else if (!rooms_fetched_once && !rooms_error.empty()) {
+            ImGui::SetCursorScreenPos({list_box.min.x + 22.0f * scale, list_box.min.y + 22.0f * scale});
+            ImGui::PushTextWrapPos(list_box.max.x - 22.0f * scale);
+            warning(rooms_error.c_str());
+            ImGui::PopTextWrapPos();
+            if (rooms_result.status == 401 || rooms_result.status == 503) {
+                const Rect login{{list_box.min.x + 22.0f * scale, list_box.min.y + 62.0f * scale},
+                                 {list_box.min.x + 22.0f * scale + quiet_width("Войти в аккаунт"), list_box.min.y + 100.0f * scale}};
+                if (plate("##rooms_login_error", login, "Войти в аккаунт", true, true)) page = Page::account;
+            }
+        } else if (!rooms_fetched_once) {
+            ImGui::SetCursorScreenPos({list_box.min.x + 22.0f * scale, list_box.min.y + 22.0f * scale});
+            hint("Загружаю комнаты...");
+        } else if (rooms_result.rooms.empty()) {
+            ImGui::SetCursorScreenPos({list_box.min.x + 22.0f * scale, list_box.min.y + 22.0f * scale});
+            hint("Сейчас пользовательских мультиплееров нет. Создайте свой справа — он появится здесь.");
+        } else {
+            const int fit_rows = (std::max)(1, static_cast<int>((list_box.height() - 12.0f * scale) / row_h));
+            int shown = 0;
+            float row_y = list_box.min.y + 6.0f * scale;
+            for (const auto& room : rooms_result.rooms) {
+                if (shown >= fit_rows) break;
+                const Rect row{{list_box.min.x + 6.0f * scale, row_y},
+                               {list_box.max.x - 6.0f * scale, row_y + row_h - 6.0f * scale}};
+                ImGui::SetCursorScreenPos(row.min);
+                ImGui::PushID(room.id.c_str());
+                const bool clicked = ImGui::InvisibleButton("##room_row", {row.width(), row.height()});
+                const bool hovered = ImGui::IsItemHovered();
+                ImGui::PopID();
+                if (hovered) {
+                    draw->AddRectFilled(row.min, row.max, rgb(255, 255, 255, 16), 8.0f * scale);
+                    draw->AddRect(row.min, row.max, card_line_hover, 8.0f * scale, 0, 1.0f);
+                }
+                const auto title = room.title.empty() ? room.id : room.title;
+                const auto measured = label_size(ui::body_font(), 16.0f * scale, title);
+                (void)measured;
+                draw->PushClipRect(row.min, {row.max.x - 136.0f * scale, row.max.y}, true);
+                label(draw, ui::body_font(), 16.0f * scale, {row.min.x + 16.0f * scale, row.min.y + 8.0f * scale},
+                      hovered ? white : rgb(235, 238, 244), title);
+                std::string meta = "Хост: " + room.host + "  ·  Маршрут: " + room.route + "  ·  " +
+                                   std::to_string(room.players + 1) + "/" + std::to_string(room.maxPlayers + 1);
+                label(draw, ui::small_font(), 12.0f * scale, {row.min.x + 16.0f * scale, row.min.y + 32.0f * scale}, dim, meta);
+                draw->PopClipRect();
+                const Rect go{{row.max.x - 112.0f * scale, row.centre().y - 15.0f * scale},
+                              {row.max.x - 12.0f * scale, row.centre().y + 15.0f * scale}};
+                draw->AddRectFilled(go.min, go.max, hovered ? rgb(255, 255, 255) : rgb(255, 255, 255, 16), 8.0f * scale);
+                const auto go_size = label_size(ui::button_font(), 13.0f * scale, "Войти");
+                label(draw, ui::button_font(), 13.0f * scale, {go.centre().x - go_size.x * 0.5f, go.centre().y - go_size.y * 0.5f},
+                      hovered ? rgb(19, 21, 25) : white, "Войти");
+                if (clicked && !room_blocked && !account_token.empty()) start_join_room(room.id);
+                row_y += row_h;
+                ++shown;
+            }
+            if (rooms_result.rooms.size() > static_cast<std::size_t>(shown)) {
+                const std::string more = "И ещё " + std::to_string(rooms_result.rooms.size() - static_cast<std::size_t>(shown)) +
+                                         " — обновите список позже.";
+                if (auto* small = ui::small_font()) ImGui::PushFont(small);
+                ImGui::SetCursorScreenPos({list_box.min.x + 16.0f * scale, list_box.max.y - 22.0f * scale});
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0.44f, 0.46f, 0.50f, 1.0f});
+                ImGui::TextUnformatted(more.c_str());
+                ImGui::PopStyleColor();
+                if (ui::small_font()) ImGui::PopFont();
+            }
+        }
+
+        // ---- The side card: join by code, create a room, or the lobby ----
+        const auto sx = side_box.min.x + pad;
+        const auto panel_width = side_box.width() - pad * 2.0f;
+        y = side_box.min.y + 18.0f * scale;
+        if (host_room.preparing || host_room.ready || host_room.active) {
+            caption(side_box, "СВОЯ КОМНАТА", y);
+            y += 30.0f * scale;
+            if (auto* heading = ui::heading_font()) ImGui::PushFont(heading);
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::Text("Комната %s", host_room.roomId.c_str());
+            y = ImGui::GetItemRectMax().y + 6.0f * scale;
+            if (ui::heading_font()) ImGui::PopFont();
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::PushTextWrapPos(sx + panel_width);
+            if (host_room.preparing) {
+                hint("Запускаю сервер комнаты на этом компьютере...");
+            } else if (host_room.active) {
+                hint("Игра идёт на этом компьютере. Закройте комнату после игры.");
+            } else {
+                hint(host_room.is_public ? "Комната видна в списке публичных комнат; вход также по коду."
+                                         : "Комната приватная: её нет в списке, вход только по коду.");
+            }
+            ImGui::PopTextWrapPos();
+            y = ImGui::GetItemRectMax().y + 14.0f * scale;
+            if (host_room.ready || host_room.active) {
+                const std::string counts = "В комнате: " + std::to_string(host_room.players + 1) + " из " +
+                                           std::to_string(host_room.maxPlayers + 1) + " (хост и гости).";
+                ImGui::SetCursorScreenPos({sx, y});
+                hint(counts.c_str());
+                y = ImGui::GetItemRectMax().y + 16.0f * scale;
+                const float half = (panel_width - 10.0f * scale) * 0.5f;
+                const Rect play_btn{{sx, y}, {sx + half, y + 44.0f * scale}};
+                const Rect close_btn{{sx + half + 10.0f * scale, y}, {sx + panel_width, y + 44.0f * scale}};
+                if (plate("##room_play", play_btn, "Войти в игру", host_room.ready && !host_room.active && !running() && !pending_session, false))
+                    begin_host_game();
+                if (plate("##room_close", close_btn, "Закрыть комнату", true, true)) close_host_room(true);
+                y = play_btn.max.y + 12.0f * scale;
+            }
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::PushTextWrapPos(sx + panel_width);
+            hint("Сервер комнаты работает на этом компьютере; игровой трафик идёт через наш релей. Пока комната открыта, меню шлёт heartbeat.");
+            ImGui::PopTextWrapPos();
+            y = ImGui::GetItemRectMax().y + 8.0f * scale;
+        } else {
+            caption(side_box, "ВОЙТИ ПО КОДУ", y);
+            y += 28.0f * scale;
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::PushTextWrapPos(sx + panel_width);
+            hint("Код комнаты — 8 знаков. Приватная комната доступна только по нему.");
+            ImGui::PopTextWrapPos();
+            y = ImGui::GetItemRectMax().y + 10.0f * scale;
+
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f * scale);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {10.0f * scale, 8.0f * scale});
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4{1.0f, 1.0f, 1.0f, 0.06f});
+            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4{1.0f, 1.0f, 1.0f, 0.10f});
+            ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4{1.0f, 1.0f, 1.0f, 0.12f});
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4{1.0f, 1.0f, 1.0f, 0.14f});
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+            const float join_width = 106.0f * scale;
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::SetNextItemWidth(panel_width - join_width - 8.0f * scale);
+            if (auto* body = ui::body_font()) ImGui::PushFont(body);
+            const bool enter_pressed = ImGui::InputTextWithHint("##room_code", "8 знаков, например 7K2M9Q4A", room_code.data(),
+                                                                 room_code.size(), ImGuiInputTextFlags_CharsUppercase);
+            if (auto* body = ui::body_font()) ImGui::PopFont();
+            const float input_bottom = ImGui::GetItemRectMax().y;
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(4);
+            const bool can_join_code = !room_blocked && !account_token.empty() && room_code[0] != '\0';
+            const float field_height = input_bottom - y;
+            const Rect code_btn{{sx + panel_width - join_width, y}, {sx + panel_width, input_bottom}};
+            const bool join_clicked = plate("##room_join_btn", code_btn, "Войти", can_join_code, false);
+            ImGui::PopStyleVar(2);
+            if ((join_clicked || (enter_pressed && can_join_code)) && can_join_code) start_join_room(room_code.data());
+            y = (std::max)(input_bottom, code_btn.max.y) + 14.0f * scale;
+            (void)field_height;
+
+            draw->AddLine({sx, y}, {sx + panel_width, y}, card_line, 1.0f);
+            y += 14.0f * scale;
+
+            caption(side_box, "СОЗДАТЬ КОМНАТУ", y);
+            y += 28.0f * scale;
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::PushTextWrapPos(sx + panel_width);
+            hint("Комната на этом компьютере: сервер поднимется здесь, гости зайдут через релей.");
+            ImGui::PopTextWrapPos();
+            y = ImGui::GetItemRectMax().y + 10.0f * scale;
+
+            if (room_route < 0 && route >= 0) room_route = route;
+            if (room_route >= static_cast<int>(routes.size())) room_route = -1;
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f * scale);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8.0f * scale, 6.0f * scale});
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4{1.0f, 1.0f, 1.0f, 0.06f});
+            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4{1.0f, 1.0f, 1.0f, 0.10f});
+            ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4{1.0f, 1.0f, 1.0f, 0.12f});
+            const char* visibility_items[] = {"Приватная", "Публичная"};
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::SetNextItemWidth(132.0f * scale);
+            menu_combo("##room_visibility", &room_visibility, visibility_items, 2);
+            ImGui::SameLine(0.0f, 8.0f * scale);
+            const std::string route_preview = room_route >= 0 && room_route < static_cast<int>(routes.size())
+                                                  ? (room_route < static_cast<int>(route_names.size()) &&
+                                                             !route_names[static_cast<std::size_t>(room_route)].empty()
+                                                         ? route_names[static_cast<std::size_t>(room_route)]
+                                                         : routes[static_cast<std::size_t>(room_route)])
+                                                  : std::string("Маршрут не выбран");
+            ImGui::SetNextItemWidth(panel_width - 132.0f * scale - 8.0f * scale);
+            if (begin_menu_combo("##room_route", route_preview.c_str())) {
+                for (int i = 0; i < static_cast<int>(routes.size()); ++i) {
+                    const std::string shown = i < static_cast<int>(route_names.size()) &&
+                                                      !route_names[static_cast<std::size_t>(i)].empty()
+                                                  ? route_names[static_cast<std::size_t>(i)]
+                                                  : routes[static_cast<std::size_t>(i)];
+                    if (ImGui::Selectable(shown.c_str(), i == room_route)) room_route = i;
+                }
+                ImGui::EndCombo();
+            }
+            const float combo_bottom = ImGui::GetItemRectMax().y;
+            ImGui::PopStyleColor(3);
+            ImGui::PopStyleVar(2);
+            y = combo_bottom + 10.0f * scale;
+            const Rect create_btn{{sx, y}, {sx + panel_width, y + 44.0f * scale}};
+            if (plate("##room_create", create_btn, room_creating ? "Создаю комнату..." : "Создать комнату",
+                      !room_blocked && !account_token.empty() && room_route >= 0, false))
+                start_host_room();
+            y = create_btn.max.y + 12.0f * scale;
+
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::PushTextWrapPos(sx + panel_width);
+            hint("Публичная комната появится в списке слева. Приватную видно только по коду — передайте его друзьям.");
+            ImGui::PopTextWrapPos();
+            y = ImGui::GetItemRectMax().y + 8.0f * scale;
+        }
     }
 
-    // How to get onto the server, in the menu's quiet list.
-    caption(how_box, "ПЕРЕД ПОЕЗДКОЙ", how_box.min.y + 18.0f * scale);
-    y = how_box.min.y + 48.0f * scale;
-    for (const char* line : {"Подайте заявку на dark-team.ru/multiplayer: наряд закрепят за вашим никнеймом.",
-                             "Никнейм ставится из аккаунта dark-team.ru (до 15 знаков).",
-                             "Вход в аккаунт обязателен: без него сервер не пустит.",
-                             "Маршрут, время и погоду выдаёт сервер при подключении."}) {
-        ImGui::SetCursorScreenPos({how_box.min.x + pad, y});
-        ImGui::PushTextWrapPos(how_box.max.x - pad);
-        ImGui::TextWrapped("• %s", line);
-        ImGui::PopTextWrapPos();
-        y = ImGui::GetItemRectMax().y + 6.0f * scale;
+    if (mp_tab == 1) {
+        const auto sx = side_box.min.x + pad;
+        const auto w = side_box.width() - pad * 2.0f;
+        if (!room_status.empty()) {
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::PushTextWrapPos(sx + w);
+            hint(room_status.c_str());
+            ImGui::PopTextWrapPos();
+            y = ImGui::GetItemRectMax().y + 8.0f * scale;
+        }
+        if (!room_error.empty()) {
+            ImGui::SetCursorScreenPos({sx, y});
+            ImGui::PushTextWrapPos(sx + w);
+            warning(room_error.c_str());
+            ImGui::PopTextWrapPos();
+            y = ImGui::GetItemRectMax().y + 8.0f * scale;
+            if (room_error_status == 401 || room_error_status == 503) {
+                const Rect login{{sx, y}, {sx + quiet_width("Войти в аккаунт"), y + 38.0f * scale}};
+                if (plate("##room_login_error", login, "Войти в аккаунт", true, true)) page = Page::account;
+            }
+        }
     }
+
     // The call to action under the cards: the application lives on the site.
-    if (h3 > 40.0f * scale) {
+    if (mp_tab == 0 && h3 > 40.0f * scale) {
         ImGui::SetCursorScreenPos({cta_box.min.x + pad, cta_box.centre().y - 10.0f * scale});
         ImGui::TextUnformatted("Заявка подаётся на сайте dark-team.ru, подключение — с этой страницы.");
         const Rect apply{{cta_box.max.x - pad - 250.0f * scale, cta_box.centre().y - 23.0f * scale},
@@ -3856,6 +4563,7 @@ std::optional<SessionRequest> Launcher::take_session_request() {
 }
 
 void Launcher::session_finished(const std::string& note) {
+    if (state_->host_room.active) state_->close_host_room(true);
     const bool networked = state_->network_game;
     state_->network_game = false;
     state_->net_step = NetStep::none;
@@ -3876,6 +4584,7 @@ void Launcher::session_finished(const std::string& note) {
 }
 
 void Launcher::session_failed(const std::string& error) {
+    if (state_->host_room.active) state_->close_host_room(true);
     const bool networked = state_->network_game;
     state_->network_game = false;
     state_->net_step = NetStep::none;
@@ -3965,6 +4674,7 @@ std::string Launcher::summary() const {
 
 Launcher::~Launcher() {
 #ifdef _WIN32
+    if (state_ && !state_->host_room.roomId.empty()) state_->close_host_room(false);
     if (state_->process) CloseHandle(state_->process);
 #endif
 }

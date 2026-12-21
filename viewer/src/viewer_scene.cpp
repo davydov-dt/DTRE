@@ -96,6 +96,7 @@
 
 #ifdef OPENRTS_HAS_IMGUI
 #include <imgui.h>
+#include <openrts/ui/fonts.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
 #endif
@@ -325,6 +326,7 @@ public:
     [[nodiscard]] const std::filesystem::path& root() const noexcept { return content_.root; }
     [[nodiscard]] bool track_control() const noexcept { return content_.track_control; }
     [[nodiscard]] bool console() const noexcept { return content_.console; }
+    [[nodiscard]] bool host() const noexcept { return content_.host; }
     // RTS's config.ini text (read once from the installation folder).
     [[nodiscard]] const std::string& rts_config() const {
         if (!rts_config_read_) {
@@ -579,8 +581,8 @@ public:
             // is the map; a player's is a view only (the trains, junctions
             // and signals, their info, "Teleport here"; 2026-11-30).
             track_control_ = std::make_unique<TrackControl>(track_->network(), origin_);
-            if (content_.connection() && !content_.console()) track_control_->set_read_only(true);
-            if (content_.track_control() || content_.console()) track_control_->open();
+            if (content_.connection() && !content_.console() && !content_.host()) track_control_->set_read_only(true);
+            if (content_.track_control() || content_.console() || content_.host()) track_control_->open();
             if (signals_ && track_control_) {
                 track_control_->set_signal_names([signals = signals_.get()](const std::uint32_t object) {
                     return signals->object_name(object);
@@ -609,7 +611,8 @@ public:
                 if (content_.connection()) {
                     // Watching a live game: the session puts the trains on
                     // the track and keeps the world as the server says.
-                    net_ = std::make_unique<NetSession>(content_.connection(), *snapshot, content_.take_early(), content_.console());
+                    net_ = std::make_unique<NetSession>(content_.connection(), *snapshot, content_.take_early(), content_.console(),
+                                                        content_.host());
                     train_->set_network(true);
                     train_->set_console(content_.console());
                     track_->network().set_switches_stay(true);
@@ -811,6 +814,10 @@ public:
                             .set_owner = [net = net_.get()](const std::uint64_t train, const std::string& nick, const bool add) {
                                 if (const auto id = net->server_train(train))
                                     net->send_command("owner " + std::to_string(id) + " \"" + nick + "\"" + (add ? "" : " off"));
+                            },
+                            .assign_train = [net = net_.get()](const std::uint64_t train, const std::string& nick) {
+                                if (const auto id = net->server_train(train))
+                                    net->send_command("assign " + std::to_string(id) + " \"" + nick + "\"");
                             },
                         });
                         // The line: the dispatcher's console sets it on the server.
@@ -2927,22 +2934,33 @@ public:
             if (signals_)
                 for (const auto& p : signals_->take_danger_passes()) net_->signal_passed(p.train, p.item, p.aspect);
             draw_state_offer(*net_, *train_);
-            // No train and nobody to help: what to do (2026-11-28: a player
-            // joined as the helper "flew" about, not knowing).
-            if (net_->without_train()) {
-                ImGui::SetNextWindowPos(ui::game_view().offset(ui::game_view().size.x * 0.5f, 40.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-                ImGui::SetNextWindowBgAlpha(0.7f);
-                if (ImGui::Begin("##no_train", nullptr,
-                                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
-                                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs)) {
-                    ImGui::TextUnformatted(tr("You have no train: the dispatcher gives you one (\"Give to the player\")."));
-                    // A server with owners (stage 2): in by a door, no asking.
-                    ImGui::TextUnformatted(net_ && net_->owners_server()
-                                               ? tr("To ride in another's train: walk up to its door, Enter (its passenger doors open, or his \"doors\" right).")
-                                               : tr("To ride as an engineer's helper: Shift+Esc, \"Players\", \"Ask to be the helper\" by his name."));
-                }
-                ImGui::End();
+        }
+        // A guest waits for the host to assign a train, flying freely around
+        // the map; the plate is in the F4 panel's style. The host assigns
+        // trains rather than waiting for one.
+        if (net_ && !net_->console() && !net_->host() && net_->without_train()) {
+            const auto view = ui::game_view();
+            const std::string label = tr("Waiting for assignment");
+            auto* face = ui::hud_title_font();
+            const float size = 20.0f;
+            const float text_width = hud::text_width(face, size, label);
+            const ImVec2 plate_size{text_width + 52.0f, size * 1.25f + 22.0f};
+            ImGui::SetNextWindowPos(view.offset(view.size.x * 0.5f, 24.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+            ImGui::SetNextWindowSize(plate_size, ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0.0f, 0.0f});
+            ImGui::SetNextWindowBgAlpha(0.0f);
+            if (ImGui::Begin("###waiting_assignment", nullptr,
+                             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
+                                 ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs |
+                                 ImGuiWindowFlags_NoBackground)) {
+                const auto pos = ImGui::GetWindowPos();
+                const auto window_size = ImGui::GetWindowSize();
+                hud::plate(ImGui::GetWindowDrawList(), pos, window_size);
+                hud::centred_baseline(ImGui::GetWindowDrawList(), face, size, pos.x + window_size.x * 0.5f,
+                                      pos.y + window_size.y * 0.5f + size * 0.34f, hud::text_colour, label);
             }
+            ImGui::End();
+            ImGui::PopStyleVar();
         }
         {
             // The tape window: the file rolling now, and the RTS installation's tapes.
@@ -2998,17 +3016,37 @@ private:
         constexpr double wait = 15.0;
         const double left = wait - (now - *server_gone_at_);
         if (left <= 0.0) leave_ = true;
-        ImGui::SetNextWindowPos(ui::game_view().at(0.5f, 0.4f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        const auto view = ui::game_view();
+        const float width = std::clamp(view.size.x * 0.38f, 420.0f, 560.0f);
+        ImGui::SetNextWindowPos(view.at(0.5f, 0.42f), ImGuiCond_Always, ImVec2{0.5f, 0.5f});
+        ImGui::SetNextWindowSizeConstraints(ImVec2{width, 0.0f}, ImVec2{width, view.size.y * 0.8f});
+        hud::push_window_style(24.0f, 20.0f);
+        ImGui::SetNextWindowBgAlpha(0.0f);
         ui::keep_in_game_view("###server_gone"); // in the map editor: inside the game's picture
-        ImGui::Begin(tr("The server is gone###server_gone"), nullptr,
-                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-        ImGui::TextUnformatted(tr("The connection to the server is lost: it stopped, or the network broke."));
-        ImGui::TextUnformatted(tr("The network game is over."));
-        ImGui::Spacing();
-        if (ImGui::Button(trf("To the menu (in %.0f s)", (std::max)(0.0, std::ceil(left))).c_str())) leave_ = true;
-        ImGui::SameLine();
-        if (ImGui::Button(tr("Stay and look round"))) stay_ = true;
+        if (ImGui::Begin("###server_gone", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                             ImGuiWindowFlags_NoBackground)) {
+            hud::push_window_font();
+            hud::plate(ImGui::GetWindowDrawList(), ImGui::GetWindowPos(), ImGui::GetWindowSize());
+            hud::heading(tr("The server is gone"), 22.0f);
+            ImGui::Separator();
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(tr("The connection to the server is lost: it stopped, or the network broke."));
+            ImGui::TextUnformatted(tr("The network game is over."));
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float button_width = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
+            if (ImGui::Button(trf("To the menu (in %.0f s)", (std::max)(0.0, std::ceil(left))).c_str(),
+                              ImVec2{button_width, 34.0f}))
+                leave_ = true;
+            ImGui::SameLine();
+            if (ImGui::Button(tr("Stay and look round"), ImVec2{button_width, 34.0f})) stay_ = true;
+            hud::pop_window_font();
+        }
         ImGui::End();
+        hud::pop_window_style();
     }
 #endif
     mutable std::optional<double> server_gone_at_;

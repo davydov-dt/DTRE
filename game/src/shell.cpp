@@ -142,12 +142,13 @@ BuildResult build_session(const SessionRequest& request, std::atomic<int>& stage
         if (request.network) {
             connection = std::make_shared<net::RtsConnection>();
             std::string error;
-            const auto reply = viewer::login_server(*connection, request.address, request.nick, request.console, &error);
+            const auto reply = viewer::login_server(*connection, request.address, request.nick, request.console, &error,
+                                                    request.password, request.relay_room, request.relay_ticket);
             if (!reply) return {nullptr, error.empty() ? std::string(viewer::tr("The server did not answer.")) : error};
             progress = 0.25f;
             const auto server_route = net::to_utf8(reply->route);
             const auto bytes = viewer::wait_for_world(*connection, request.address, request.nick, server_route, early,
-                                                       request.console, &error, &cancel);
+                                                       request.console, &error, &cancel, request.host, !request.relay_room.empty());
             if (!bytes) {
                 connection->close();
                 return {nullptr, error.empty() ? std::string(viewer::tr("The server did not send the world.")) : error};
@@ -224,6 +225,7 @@ BuildResult build_session(const SessionRequest& request, std::atomic<int>& stage
         content.connection = connection;
         content.early = std::move(early);
         content.console = request.console;
+        content.host = request.host;
 
         auto loaded = viewer::load_route_scene(std::move(content), *route);
         if (!loaded.error.empty()) return {nullptr, loaded.error};

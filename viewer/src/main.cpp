@@ -254,6 +254,12 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     std::string mp_connect;          // --mp-connect host:port
     std::string mp_nick = "DTRE"; // --mp-nick
     bool mp_console = false;         // --mp-console: as the dispatcher's console
+    // A user-hosted room (relay/README.md): the host enters with its token
+    // and gets Track control; a guest joins the relay room with its ticket.
+    bool mp_host = false;            // --mp-host
+    std::string mp_password;         // --mp-password / OPENRTS_MP_PASSWORD
+    std::string mp_relay_room;       // --mp-relay-room
+    std::string mp_relay_ticket;     // --mp-relay-ticket
     std::filesystem::path mp_save;   // --mp-save-snapshot: the snapshot the server sent
     bool time_given = false;         // --time wins over a snapshot's time
     bool fps_given = false;          // --fps-limit wins over the remembered one (not remembered)
@@ -352,6 +358,14 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             mp_nick = std::string(flags[++i]);
         } else if (flags[i] == "--mp-console") {
             mp_console = true;
+        } else if (flags[i] == "--mp-host") {
+            mp_host = true;
+        } else if (flags[i] == "--mp-password" && has_value) {
+            mp_password = std::string(flags[++i]);
+        } else if (flags[i] == "--mp-relay-room" && has_value) {
+            mp_relay_room = std::string(flags[++i]);
+        } else if (flags[i] == "--mp-relay-ticket" && has_value) {
+            mp_relay_ticket = std::string(flags[++i]);
         } else if (flags[i] == "--mp-snapshot" && has_value) {
             const auto value = flags[++i];
             mp_snapshot = std::filesystem::path(std::u8string(value.begin(), value.end()));
@@ -674,7 +688,8 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     std::string server_route;
     if (!mp_connect.empty()) {
         connection = std::make_shared<openrts::net::RtsConnection>();
-        const auto reply = login_server(*connection, mp_connect, mp_nick, mp_console);
+        const auto reply = login_server(*connection, mp_connect, mp_nick, mp_console, nullptr, mp_password, mp_relay_room,
+                                        mp_relay_ticket);
         if (!reply) return exit_code::network_failed;
         server_route = openrts::net::to_utf8(reply->route);
         if (!season_given && reply->season < 4) options.season = static_cast<openrts::renderer::rts::Season>(reply->season);
@@ -873,7 +888,8 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             report_status("no-route " + server_route);
             return exit_code::content_failed;
         }
-        snapshot_bytes = wait_for_world(*connection, mp_connect, mp_nick, server_route, early, mp_console);
+        snapshot_bytes = wait_for_world(*connection, mp_connect, mp_nick, server_route, early, mp_console, nullptr, nullptr, mp_host,
+                                        !mp_relay_room.empty());
         if (!snapshot_bytes) return exit_code::network_failed;
         snapshot_source = mp_connect;
         // The world as the server sent it, kept for opening it again without
@@ -945,7 +961,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
         .start_state = start_state, .start_chocks = start_chocks, .situation = situation, .start_view = start_view, .realistic_air = realistic_air,
         .physical_air = physical_air,
         .save_situation = save_situation, .root = target->root, .snapshot = snapshot, .connection = connection,
-        .early = std::move(early), .console = mp_console, .activity = activity, .activity_folder = activity_folder,
+        .early = std::move(early), .console = mp_console, .host = mp_host, .activity = activity, .activity_folder = activity_folder,
         .load_game = load_game, .activity_name = activity_name};
     auto loaded = mode == "--shape" ? openrts::viewer::load_shape_scene(content, target->path)
                                     : openrts::viewer::load_route_scene(content, target->path);

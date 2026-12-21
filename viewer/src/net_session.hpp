@@ -61,8 +61,10 @@ public:
     }
     // `early`: packages that came with the snapshot, after its end.
     // `console`: logged in as the dispatcher's console (--mp-console).
+    // `host`: the room's host, a player whose Track control and console
+    // window have the dispatcher's powers (user-hosted rooms).
     NetSession(std::shared_ptr<net::RtsConnection> connection, net::Snapshot snapshot,
-               std::vector<net::ReceivedPackage> early, bool console = false);
+               std::vector<net::ReceivedPackage> early, bool console = false, bool host = false);
 
     // The first call puts the snapshot's trains on the track; every call
     // applies what the server sent and moves the trains.
@@ -84,6 +86,8 @@ public:
 
     // The dispatcher's console (openRTS's server, docs/server.md).
     [[nodiscard]] bool console() const noexcept { return console_; }
+    // The host of a user-hosted room: a player with the dispatcher's powers.
+    [[nodiscard]] bool host() const noexcept { return host_; }
     // A command line for the server, as typed at its console.
     void send_command(std::string_view line);
     // A consist put on the track by its cars (console_place).
@@ -547,6 +551,7 @@ private:
     double range_at_ = 0.0;                              // the next check of the remote trains' distance
     std::optional<formats::RoutePosition> sent_camera_; // the last one sent
     bool console_ = false;
+    bool host_ = false;
     // Players and helpers.
     bool hello_sent_ = false;
     bool openrts_server_ = false;

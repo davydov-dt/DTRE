@@ -73,8 +73,12 @@ public:
     // dispatcher console (0x4500; an openRTS server answers it as a player),
     // with the server's dispatcher password after the nick (openRTS's own:
     // needed from another computer, docs/server.md).
+    // `relay_room`/`relay_ticket`: the address is the relay's data port; before
+    // the protocol's own login the connection says JOIN <room> <ticket>\n and
+    // waits for the relay's OK (user-hosted rooms, relay/README.md).
     LoginResult connect(const std::string& address, std::u16string_view nick, int timeout_ms = 10000, bool console = false,
-                        std::u16string_view password = {}, Protocol protocol = Protocol::automatic);
+                        std::u16string_view password = {}, Protocol protocol = Protocol::automatic,
+                        std::string_view relay_room = {}, std::string_view relay_ticket = {});
     // Sends one package (any thread): queued for the connection's writer
     // thread, so a slow or dead link never stalls the caller (2026-11-28:
     // a frame waited in send() as the link choked, 80 fps down to 10, then

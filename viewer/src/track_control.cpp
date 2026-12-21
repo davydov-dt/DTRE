@@ -1215,6 +1215,18 @@ void TrackControl::draw_menu(TrainView& trains, simulation::SignalSystem* signal
                 message_ = tr("asked the server to lift it off the track");
             }
             // Another owner: in his own cab, equal (train-owners.md).
+            if (network_actions_.assign_train && network_actions_.player_nicks && ImGui::BeginMenu(tr("Give to the player"))) {
+                const auto nicks = network_actions_.player_nicks();
+                if (nicks.empty()) ImGui::TextDisabled("%s", tr("no players in the game"));
+                for (const auto& nick : nicks) {
+                    if (ImGui::MenuItem(nick.c_str())) {
+                        network_actions_.assign_train(id, nick);
+                        message_ = tr("asked the server to change it");
+                        ImGui::CloseCurrentPopup();
+                    }
+                }
+                ImGui::EndMenu();
+            }
             if (network_actions_.set_owner && network_actions_.player_nicks && ImGui::BeginMenu(tr("Add an owner (a player)"))) {
                 const auto nicks = network_actions_.player_nicks();
                 if (nicks.empty()) ImGui::TextDisabled("%s", tr("no players in the game"));

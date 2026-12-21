@@ -62,8 +62,10 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     options.counts = counts;
     options.time_of_day = settings.time_of_day;
     options.admit = settings.admit;
-    options.consoles = true;
+    options.consoles = settings.consoles;
     options.dispatcher_password = settings.dispatcher_password;
+    options.host_nick = settings.host_nick;
+    options.host_token = settings.host_token;
     options.discord_join = settings.discord_join;
     options.public_address = settings.public_address;
     options.max_players = settings.max_players;

@@ -23,7 +23,8 @@ async function main() {
     const publicHost = process.env.RELAY_PUBLIC_HOST;
     if (!publicHost) throw new Error('RELAY_PUBLIC_HOST is required');
     const apiPort = integer('RELAY_API_PORT', 18444, 1, 65535);
-    const dataPort = integer('RELAY_DATA_PORT', 18445, 1, 65535);
+    const dataPort = integer('RELAY_DATA_PORT', 18445, 0, 65535);
+    const nativeDataPort = integer('RELAY_NATIVE_DATA_PORT', 18446, 0, 65535);
     const siteBaseUrl = process.env.SITE_BASE_URL ?? 'https://dark-team.ru';
 
     const [cert, key] = await Promise.all([readFile(certPath), readFile(keyPath)]);
@@ -42,6 +43,7 @@ async function main() {
         bindAddress: process.env.RELAY_BIND ?? '0.0.0.0',
         apiPort,
         dataPort,
+        nativeDataPort,
         validator: makeSiteValidator({ siteBaseUrl, timeoutMs: integer('RELAY_SITE_TIMEOUT_MS', 8_000, 1_000, 60_000) }),
         registry,
         pairTimeoutMs: integer('RELAY_PAIR_TIMEOUT_MS', 5_000, 500, 120_000),
@@ -50,7 +52,7 @@ async function main() {
     });
 
     const ports = await relay.listen();
-    console.log(`openrts-relay listening: api ${ports.apiPort}, data ${ports.dataPort}, public host ${publicHost}`);
+    console.log(`openrts-relay listening: api ${ports.apiPort}, data ${ports.dataPort}, native ${ports.nativeDataPort}, public host ${publicHost}`);
     console.log(`room TTL ${registry.roomTtlMs} ms, ticket TTL ${registry.ticketTtlMs} ms, max rooms ${registry.maxRooms}`);
 
     let stopping = false;

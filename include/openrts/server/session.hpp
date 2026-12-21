@@ -27,6 +27,15 @@ struct SessionSettings {
     double time_of_day = 12.0 * 3600.0;
     bool admit = true;
     bool local = false;          // listens on 127.0.0.1 alone (tests: no firewall prompt)
+    // Dispatcher consoles (0x4500) are taken. A user-hosted room turns them
+    // off: its host is a player with dispatcher powers, and every relayed
+    // guest comes from 127.0.0.1.
+    bool consoles = true;
+    // The host of a user-hosted room: the player with host_nick, logging in
+    // with host_token as its password, has the dispatcher's powers and plays
+    // as a player.
+    std::string host_nick;
+    std::string host_token;
     // The dispatcher's console from another computer logs in with it (empty:
     // only from this one; ServerOptions::dispatcher_password).
     std::string dispatcher_password;

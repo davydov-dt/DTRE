@@ -43,6 +43,13 @@ struct SessionRequest {
     std::string address;
     std::string nick;
     bool console = false;
+    // A user-hosted room (relay/README.md): the room's host joins its own
+    // server with its host token and has Track control; a guest joins the
+    // relay room with a one-time ticket before the server login.
+    bool host = false;
+    std::string password;
+    std::string relay_room;
+    std::string relay_ticket;
     std::string route;
     std::string consist;
     std::string path;

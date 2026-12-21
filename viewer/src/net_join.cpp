@@ -15,10 +15,13 @@ namespace openrts::viewer {
 void report_status(const std::string_view what) { std::cout << "status: " << what << std::endl; }
 
 std::optional<openrts::net::LoginReply> login_server(openrts::net::RtsConnection& connection, const std::string& address,
-                                                     const std::string& nick, const bool console, std::string* error) {
+                                                     const std::string& nick, const bool console, std::string* error,
+                                                     const std::string& password, const std::string& relay_room,
+                                                     const std::string& relay_ticket) {
     namespace net = openrts::net;
     report_status("connecting " + address);
-    const auto login = connection.connect(address, net::from_utf8(nick), 10000, console);
+    const auto login = connection.connect(address, net::from_utf8(nick), 10000, console, net::from_utf8(password),
+                                          net::Protocol::automatic, relay_room, relay_ticket);
     if (!login.ok()) {
         std::cerr << trf("Server %s: %s", address.c_str(), login.error.c_str());
         std::string why = "unreachable";
@@ -73,12 +76,15 @@ std::optional<openrts::net::LoginReply> login_server(openrts::net::RtsConnection
 std::optional<openrts::net::Bytes> wait_for_world(openrts::net::RtsConnection& connection, const std::string& address,
                                                   const std::string& nick, const std::string& route,
                                                   std::vector<openrts::net::ReceivedPackage>& early, const bool console,
-                                                  std::string* error, const std::atomic<bool>* cancel) {
+                                                  std::string* error, const std::atomic<bool>* cancel, const bool host,
+                                                  const bool enter_without_train) {
     namespace net = openrts::net;
     bool asked = false;
     // As RTS: an openRTS player waits for the dispatcher's train unless the
-    // command line asked otherwise (--mp-no-train); our menu does not pass it.
-    const bool without_train = false;
+    // command line asked otherwise (--mp-no-train); the room's host does not
+    // wait: its game is the dispatcher too. A guest of a user-hosted room
+    // enters the world at once and waits for the assignment there.
+    const bool without_train = host || enter_without_train;
     if (console) {
         // The dispatcher's console needs no train: the world at once.
         std::cout << tr("net: the dispatcher's console; asking for the world") << std::endl;

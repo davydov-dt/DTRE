@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -133,7 +135,7 @@ struct HttpResponse {
     std::string error;
 };
 
-[[nodiscard]] HttpResponse post_json(const std::string& url, const std::string& body, const std::string& bearer = {}) {
+[[nodiscard]] HttpResponse post_json_once(const std::string& url, const std::string& body, const std::string& bearer) {
     HttpResponse response;
     const auto address = wide(url);
     URL_COMPONENTS parts{};
@@ -157,7 +159,7 @@ struct HttpResponse {
         response.error = "Нет доступа к WinHTTP.";
         return response;
     }
-    WinHttpSetTimeouts(session.handle, 5000, 5000, 10000, 15000);
+    WinHttpSetTimeouts(session.handle, 8000, 8000, 10000, 20000);
     InternetHandle connection;
     connection.handle = WinHttpConnect(session.handle, host.c_str(), parts.nPort, 0);
     if (!connection.handle) {
@@ -176,11 +178,11 @@ struct HttpResponse {
     if (!bearer.empty()) headers += L"Authorization: Bearer " + wide(bearer) + L"\r\n";
     if (!WinHttpSendRequest(request.handle, headers.c_str(), static_cast<DWORD>(-1), const_cast<char*>(body.data()),
                             static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0)) {
-        response.error = "Сайт не ответил.";
+        response.error = "Сайт не ответил — проверьте интернет и попробуйте ещё раз.";
         return response;
     }
     if (!WinHttpReceiveResponse(request.handle, nullptr)) {
-        response.error = "Сайт не ответил.";
+        response.error = "Сайт не ответил — проверьте интернет и попробуйте ещё раз.";
         return response;
     }
     DWORD status = 0, length = sizeof(status);
@@ -193,6 +195,17 @@ struct HttpResponse {
         DWORD read = 0;
         if (!WinHttpReadData(request.handle, chunk.data(), available, &read) || read == 0) break;
         response.body.append(chunk.data(), read);
+    }
+    return response;
+}
+
+// The site occasionally drops a connection; one short retry hides that
+// without repeating an answer that already came.
+[[nodiscard]] HttpResponse post_json(const std::string& url, const std::string& body, const std::string& bearer = {}) {
+    auto response = post_json_once(url, body, bearer);
+    for (int attempt = 1; attempt < 3 && response.status == 0 && !response.error.empty(); ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(350 * attempt));
+        response = post_json_once(url, body, bearer);
     }
     return response;
 }

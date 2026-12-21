@@ -85,6 +85,12 @@ struct ServerOptions {
     // when new players are not taken; one coming back under his nick is not.
     // 0: no limit.
     std::uint32_t max_players = 0;
+    // A user-hosted room's host (relay/README.md): the player with this
+    // nick, logging in with host_token as its password, has the dispatcher's
+    // powers (Track control and the console window) and plays as a player.
+    // Empty: an ordinary server without a host player.
+    std::string host_nick;
+    std::string host_token;
     // Fast positions (openRTS's, 2026-11-26): the hello's answer tells
     // openRTS players to send their trains' motion 10 times a second
     // (openrts_train_motion), relayed to the others, who draw them a fifth

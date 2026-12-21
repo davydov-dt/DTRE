@@ -235,6 +235,8 @@ struct GameServer::User {
     std::u16string nick;
     std::string address;
     bool console = false;      // logged in as the dispatcher's console (0x4500)
+    bool host = false;         // the host of a user-hosted room: a player with dispatcher powers
+    [[nodiscard]] bool dispatches() const noexcept { return console || host; }
     net::RadioZone radio_zone; // a dispatcher's, his console's (net/voice.hpp); none: the whole route
     ConnectionId connection{}; // 0: not connected
     bool playing = false;      // has the snapshot
@@ -1600,6 +1602,8 @@ struct GameServer::Impl {
     std::vector<std::string> log;
     // The chat's last lines to everyone (chat_kept), for those who come later.
     std::deque<net::Bytes> chat_history;
+    // A user-hosted room's join notices for the host, until its chat is ready.
+    std::vector<net::Bytes> host_notices;
     // The talks recorded (ServerOptions::voice_records).
     VoiceRecorder recorder;
 
@@ -1984,6 +1988,12 @@ void GameServer::login(const ConnectionId connection, const std::string& address
     // that are not read yet). From this computer any; from another with
     // the dispatcher password (and a nick allowed, when nicks are given).
     if (ask.console && !options_.consoles) return refuse(P(Package::not_admitted), RefuseReason::consoles_off, tr("a dispatcher console: not taken"));
+    // The host of a user-hosted room: a player with its own token, no
+    // console login (which the room's server does not take at all).
+    const bool host_login = !ask.console && !options_.host_nick.empty() && ask.nick == net::from_utf8(options_.host_nick);
+    if (host_login && utf8(ask.password) != options_.host_token) {
+        return refuse(P(Package::not_admitted), RefuseReason::not_admitted, tr("the host's token is wrong"));
+    }
     if (ask.console) {
         const bool local = address.rfind("127.", 0) == 0 || address.rfind("::1", 0) == 0 || address.rfind("::ffff:127.", 0) == 0;
         if (!local) {
@@ -2024,6 +2034,7 @@ void GameServer::login(const ConnectionId connection, const std::string& address
     user->playing = false;
     user->away_told = 0;
     user->console = ask.console;
+    user->host = host_login;
     user->radio_zone = {};
     user->v2 = ask.v2;
     user->revision = ask.v2 ? ask.revision : 0;
@@ -2286,7 +2297,7 @@ void GameServer::publish_structures() {
     auto& impl = *impl_;
     const auto to_v2 = [&](const net::v2::MessageType type, const net::Bytes& body) {
         for (const auto& [uid, user] : impl.users) {
-            if (user.v2 && user.connection && (user.playing || user.console)) transport_.send_message(user.connection, static_cast<std::uint32_t>(type), body);
+            if (user.v2 && user.connection && (user.playing || user.console || user.host)) transport_.send_message(user.connection, static_cast<std::uint32_t>(type), body);
         }
     };
     for (auto& [tid, t] : impl.trains) {
@@ -2511,6 +2522,9 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
             for (const auto& line : impl.chat_history) send_to(*user, line);
             if (options_.voice && impl.recorder.on()) send_to(*user, recording_notice());
         }
+        if (user->host) {
+            for (const auto& line : std::exchange(impl.host_notices, {})) send_to(*user, line);
+        }
         // Its trains' own states, for its openRTS to put back (0x45FB).
         for (const auto& [tid, t] : impl.trains) {
             if (t.owner != user->id || t.own_state.empty()) continue;
@@ -2576,7 +2590,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
                                             static_cast<unsigned>(t->number), utf8(user->nick).c_str(), name.c_str());
         impl.note(text);
         for (auto& [_, other] : impl.users)
-            if (other.console && other.connection)
+            if (other.dispatches() && other.connection)
                 transport_.send(other.connection, package(P(Package::console_reply), [&](net::WireWriter& w) { w.text_u32(net::from_utf8(text)); }));
         return;
     }
@@ -2769,18 +2783,34 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
         }
         // A console gets every signal unit's 0x4618 and every segment's
         // 0x450B (rts_server.exe 0x41733C).
-        if (user->console && impl.signals && impl.signals->dispatched()) {
+        if (user->dispatches() && impl.signals && impl.signals->dispatched()) {
             for (std::uint32_t u = 0; u < impl.signals->unit_count(); ++u) {
                 send_to(*user, framed(P(Package::signal_control), net::encode_signal_control(impl.control_of(u))));
             }
         }
-        if (user->console) {
+        if (user->dispatches()) {
             for (std::size_t i = 0; i < impl.segments.size(); ++i) {
                 send_to(*user, framed(P(Package::route_segment), net::encode_route_segment(segment_record(i))));
             }
         }
         user->playing = true;
         user->played = true;
+        // A guest of a user-hosted room walks in without a train: the host
+        // hears in the chat that he connected and waits for an assignment.
+        if (!user->host && !user->console && !owns && !options_.host_nick.empty()) {
+            const auto notice_text = trf("Player %s connected and is waiting for assignment", utf8(user->nick).c_str());
+            const auto notice = framed(P(Package::openrts_chat),
+                                       net::encode_chat({.kind = net::ChatKind::server, .text = net::from_utf8(notice_text)}));
+            bool host_ready = false;
+            for (auto& [_, other] : impl.users) {
+                if (!other.host || !other.connection) continue;
+                if (other.chats()) {
+                    transport_.send(other.connection, notice);
+                    host_ready = true;
+                }
+            }
+            if (!host_ready) impl.host_notices.push_back(notice);
+        }
         // Protocol v2: every train's structure after the world it came in.
         if (user->v2) send_all_structures(*user);
         impl.note(trf("user %s got the world: %zu trains", utf8(user->nick).c_str(), s.trains.size()));
@@ -2789,7 +2819,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
     if (!user->playing) return;
 
     if (id == P(Package::console_command)) {
-        if (!user->console) return;
+        if (!user->dispatches()) return;
         net::WireReader r(body);
         const auto line = utf8(r.text_u32());
         if (!r.ok()) return;
@@ -2804,7 +2834,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
 
     // A console's train form: the train's name and notes (0x461A; RTS's
     // console sends them so, the server to everyone).
-    if (user->console && id == P(Package::train_names)) {
+    if (user->dispatches() && id == P(Package::train_names)) {
         net::WireReader r(body);
         const auto train = r.u32();
         auto name = r.text_u32();
@@ -2819,7 +2849,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
     // направление" (0x4506), "Разрешить прицепку" (0x4509); and "Задать
     // скорость" (0x4508: train, f32 speed, top speed, acceleration,
     // deceleration; the first is not a target, rts_server.exe's capture).
-    if (user->console && (id == P(Package::train_go) || id == P(Package::train_reverse) || id == P(Package::train_allow_coupling))) {
+    if (user->dispatches() && (id == P(Package::train_go) || id == P(Package::train_reverse) || id == P(Package::train_allow_coupling))) {
         net::WireReader r(body);
         const auto train = r.u32();
         const auto value = r.u8();
@@ -2835,7 +2865,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
         if (!done) impl.note(utf8(user->nick) + ": " + error);
         return;
     }
-    if (user->console && id == P(Package::train_speed)) {
+    if (user->dispatches() && id == P(Package::train_speed)) {
         net::WireReader r(body);
         const auto train = r.u32();
         (void)r.f32();
@@ -2848,14 +2878,14 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
         return;
     }
     // A console's hand on the line (RTS's console's own packages).
-    if (user->console && id == P(Package::substation)) {
+    if (user->dispatches() && id == P(Package::substation)) {
         if (const auto s = net::decode_substation(body)) {
             std::string result;
             if (!set_substation(s->id, (s->flags & 1u) != 0, s->voltage, result)) impl.note(utf8(user->nick) + ": " + result);
         }
         return;
     }
-    if (user->console && id == P(Package::section_source)) {
+    if (user->dispatches() && id == P(Package::section_source)) {
         if (const auto s = net::decode_section_source(body)) {
             std::string result;
             if (!set_section_source(s->section, s->source, result)) impl.note(utf8(user->nick) + ": " + result);
@@ -2864,7 +2894,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
     }
     // A console's hand on a track retarder (RTS: from dispatchers only).
     if (id == P(Package::track_object_value)) {
-        if (!user->console) return;
+        if (!user->dispatches()) return;
         if (const auto v = net::decode_track_object_value(body)) {
             std::string result;
             if (!set_retarder(v->object, static_cast<int>(v->index), v->value, result)) impl.note(utf8(user->nick) + ": " + result);
@@ -2872,7 +2902,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
         return;
     }
     // A console's RTS packages (Legacy): its hand route and its junctions.
-    if (user->console && id == P(Package::route_left)) {
+    if (user->dispatches() && id == P(Package::route_left)) {
         net::WireReader r(body);
         const auto train = r.u32();
         const auto length = r.f32();
@@ -2891,7 +2921,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
     // A console's signal control (0x4618, rts_server.exe 0x40FB90): the unit
     // takes the mode; manual holds the aspect given, the dispatcher's when
     // the flag is set. The change goes to everyone with the next step.
-    if (user->console && id == P(Package::signal_control)) {
+    if (user->dispatches() && id == P(Package::signal_control)) {
         const auto control = net::decode_signal_control(body);
         if (!control) return;
         std::string error;
@@ -2904,7 +2934,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
     // A console's segment (0x450B, rts_server.exe 0x454194 / 0x469804): its
     // station route by ID, checked against the route database by its
     // station and its start point's tile; the answer is 0x450C.
-    if (user->console && id == P(Package::route_segment)) {
+    if (user->dispatches() && id == P(Package::route_segment)) {
         const auto segment = net::decode_route_segment(body);
         if (!segment) return;
         std::string error;
@@ -2936,7 +2966,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
     }
     // openRTS's console asks what a train can take next (the window's
     // "Станционные маршруты"): the answer is console_next_reply.
-    if (user->console && id == P(Package::console_next)) {
+    if (user->dispatches() && id == P(Package::console_next)) {
         const auto ask = net::decode_console_next_ask(body);
         if (!ask) return;
         send_to(*user, framed(P(Package::console_next_reply), net::encode_console_next(next_routes(ask->train, ask->back))));
@@ -2944,7 +2974,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
     }
     // openRTS's console sets a route on its map as the server's own map does
     // (preview, set, fetch the request to edit): console_route_reply.
-    if (user->console && id == P(Package::console_route)) {
+    if (user->dispatches() && id == P(Package::console_route)) {
         const auto ask = net::decode_console_route_ask(body);
         if (!ask) return;
         const auto spot = [](const net::ConsoleRouteSpot& s) { return simulation::TrackLocation{.node = s.node, .offset = s.offset}; };
@@ -3003,7 +3033,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
         return;
     }
     // Its cancel (0x450D, 0x469C68): the answer is 0x450C.
-    if (user->console && id == P(Package::route_segment_cancel)) {
+    if (user->dispatches() && id == P(Package::route_segment_cancel)) {
         net::WireReader r(body);
         const auto segment = r.u32();
         if (!r.ok()) return;
@@ -3016,7 +3046,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
                                                                .text = ok ? std::u16string{} : net::from_utf8(error)})));
         return;
     }
-    if (user->console && id == P(Package::junction)) {
+    if (user->dispatches() && id == P(Package::junction)) {
         net::WireReader r(body);
         const auto index = r.u32();
         const auto branch = r.u32();
@@ -3029,7 +3059,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
     }
 
     if (id == P(Package::console_place)) {
-        if (!user->console) return;
+        if (!user->dispatches()) return;
         const auto place = net::decode_console_place(body);
         if (!place) return;
         impl.note(trf("%s> place %s (%zu cars)", utf8(user->nick).c_str(), utf8(place->consist).c_str(), place->cars.size()));
@@ -3473,7 +3503,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
         impl.loads[(std::uint64_t{load->substation} << 32) | load->phase][user->id] = {.power = load->energy / load->window, .at = impl.now};
         const auto bytes = framed(id, body);
         for (auto& [uid, other] : impl.users)
-            if (other.console && other.connection) transport_.send(other.connection, bytes);
+            if (other.dispatches() && other.connection) transport_.send(other.connection, bytes);
         return;
     }
     // A player's train changes the server keeps for its consoles alone
@@ -3556,7 +3586,7 @@ bool GameServer::set_substation(const std::uint32_t id, const bool off, const fl
     impl.electro->set_substation(id, off, v);
     const auto bytes = framed(P(Package::substation), net::encode_substation({.id = id, .flags = off ? 1u : 0u, .voltage = v > 0.0f ? v : sub->voltage}));
     for (auto& [_, user] : impl.users)
-        if ((user.playing || user.console) && user.connection) transport_.send(user.connection, bytes);
+        if ((user.playing || user.console || user.host) && user.connection) transport_.send(user.connection, bytes);
     const int volts = static_cast<int>(v > 0.0f ? v : sub->voltage);
     impl.note(off ? trf("substation %u %s: off, %d V", id, sub->name.c_str(), volts) : trf("substation %u %s: on, %d V", id, sub->name.c_str(), volts));
     return true;
@@ -3583,7 +3613,7 @@ bool GameServer::set_section_source(const std::uint32_t section_id, const int so
     impl.electro->set_section_source(section_id, source);
     const auto bytes = framed(P(Package::section_source), net::encode_section_source({.section = section_id, .source = static_cast<std::int16_t>(source)}));
     for (auto& [_, user] : impl.users)
-        if ((user.playing || user.console) && user.connection) transport_.send(user.connection, bytes);
+        if ((user.playing || user.console || user.host) && user.connection) transport_.send(user.connection, bytes);
     impl.note(source >= 0    ? trf("electrosection %u %s: source %d", section_id, it->name.c_str(), source)
               : source == -1 ? trf("electrosection %u %s: its own source", section_id, it->name.c_str())
                              : trf("electrosection %u %s: off", section_id, it->name.c_str()));
@@ -3614,7 +3644,7 @@ bool GameServer::set_retarder(const std::uint32_t retarder, const int point, con
         impl.retarder_changed[{retarder, k}] = impl.now;
         const auto bytes = framed(P(Package::track_object_value), net::encode_track_object_value({.object = retarder, .index = k, .value = value}));
         for (auto& [_, user] : impl.users)
-            if ((user.playing || user.console) && user.connection) transport_.send(user.connection, bytes);
+            if ((user.playing || user.console || user.host) && user.connection) transport_.send(user.connection, bytes);
     }
     return true;
 }
@@ -3656,7 +3686,7 @@ void GameServer::tick(const double now) {
             }
             const auto body = net::v2::encode(digest);
             for (const auto& [uid, user] : impl.users) {
-                if (user.v2 && user.connection && (user.playing || user.console))
+                if (user.v2 && user.connection && (user.playing || user.console || user.host))
                     transport_.send_message(user.connection, static_cast<std::uint32_t>(MessageType::structure_digest), body);
             }
         }
@@ -3737,7 +3767,7 @@ void GameServer::tick(const double now) {
             return first;
         };
         for (const auto& [uid, user] : impl.users) {
-            any = any || (user.console && user.playing && user.connection);
+            any = any || ((user.console || user.host) && user.playing && user.connection);
             net::ConsoleUser u{.id = uid, .nick = user.nick, .connected = user.connection != 0, .playing = user.playing, .console = user.console};
             for (const auto& [tid, t] : impl.trains) {
                 if (driver(tid, t) == uid) u.trains.push_back(tid);
@@ -3840,7 +3870,7 @@ void GameServer::tick(const double now) {
             }
             const auto waits_bytes = framed(P(Package::openrts_console_segment_waits), net::encode_console_segment_waits(segment_waits));
             for (const auto& [_, user] : impl.users) {
-                if (!user.console || !user.playing || !user.connection) continue;
+                if (!(user.console || user.host) || !user.playing || !user.connection) continue;
                 transport_.send(user.connection, bytes);
                 transport_.send(user.connection, head_bytes);
                 transport_.send(user.connection, waiting_bytes);
@@ -4155,7 +4185,7 @@ void GameServer::tick(const double now) {
                     sent = now_control;
                     const auto bytes = framed(P(Package::signal_control), net::encode_signal_control(now_control));
                     for (const auto& [_, user] : impl.users) {
-                        if (user.console && user.connection) transport_.send(user.connection, bytes);
+                        if (user.dispatches() && user.connection) transport_.send(user.connection, bytes);
                     }
                 }
             }
@@ -4622,7 +4652,7 @@ void GameServer::ring_approaches() {
                                                                 .station = net::from_utf8(station),
                                                                 .item = item}));
         for (const auto& [_, user] : impl.users) {
-            if (user.console && user.connection) transport_.send(user.connection, bytes);
+            if (user.dispatches() && user.connection) transport_.send(user.connection, bytes);
         }
     }
     std::erase_if(impl.approach_seen, [&](const auto& entry) { return !alive.contains(entry.first); });
@@ -5611,7 +5641,7 @@ bool GameServer::state_asked(const std::uint32_t train) const { return impl_->st
 void GameServer::tell_consoles(const std::string& text) {
     const auto bytes = package(P(Package::console_reply), [&](net::WireWriter& w) { w.text_u32(net::from_utf8(text)); });
     for (auto& [_, user] : impl_->users) {
-        if (user.console && user.connection) transport_.send(user.connection, bytes);
+        if (user.dispatches() && user.connection) transport_.send(user.connection, bytes);
     }
 }
 
@@ -5737,7 +5767,7 @@ void GameServer::tell_traffic_flag(const std::uint32_t train, const std::uint16_
         w.u8(value);
     });
     for (auto& [uid, user] : impl.users)
-        if (uid != except && user.console && user.connection) transport_.send(user.connection, bytes);
+        if (uid != except && user.dispatches() && user.connection) transport_.send(user.connection, bytes);
 }
 
 bool GameServer::traffic_go(const std::uint32_t train, const bool go, std::string& error) {
@@ -5812,7 +5842,7 @@ bool GameServer::traffic_speed(const std::uint32_t train, const float top_speed,
         w.f32(t->record.value_88);
     });
     for (auto& [_, user] : impl.users)
-        if ((user.playing || user.console) && user.connection) transport_.send(user.connection, bytes);
+        if ((user.playing || user.console || user.host) && user.connection) transport_.send(user.connection, bytes);
     impl.note(top_speed > 0.0f ? trf("train %u: top speed %.0f km/h, speeding up %.2f, slowing down %.2f m/s2 (0: its own)",
                                      static_cast<unsigned>(train), top_speed * 3.6, acceleration, deceleration)
                                : trf("train %u: its own top speed, speeding up %.2f, slowing down %.2f m/s2 (0: its own)",
@@ -8656,7 +8686,7 @@ void GameServer::send_segment(const std::size_t index, const std::uint16_t packa
     }
     const auto bytes = framed(package_id, body);
     for (const auto& [_, user] : impl.users) {
-        if (user.console && user.connection) transport_.send(user.connection, bytes);
+        if (user.dispatches() && user.connection) transport_.send(user.connection, bytes);
     }
 }
 

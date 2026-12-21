@@ -139,8 +139,9 @@ simulation::TrainCategory category_of(const std::uint16_t subtype) {
 } // namespace
 
 NetSession::NetSession(std::shared_ptr<net::RtsConnection> connection, net::Snapshot snapshot,
-                       std::vector<net::ReceivedPackage> early, const bool console)
-    : connection_(std::move(connection)), snapshot_(std::move(snapshot)), early_(std::move(early)), console_(console) {
+                       std::vector<net::ReceivedPackage> early, const bool console, const bool host)
+    : connection_(std::move(connection)), snapshot_(std::move(snapshot)), early_(std::move(early)), console_(console),
+      host_(host) {
     if (snapshot_.time) time_of_day_ = *snapshot_.time;
     for (const auto& train : snapshot_.trains) {
         if (train.route_left && train.route_left->first >= 0.0f) routes_[train.id] = {train.route_left->first, (train.route_left->second & 1) != 0};

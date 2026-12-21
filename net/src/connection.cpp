@@ -164,6 +164,30 @@ RtsConnection::~RtsConnection() { close(); }
 
 namespace {
 
+// A user-hosted room's way through the relay: JOIN <room> <ticket> and the
+// relay's OK line before the game protocol starts.
+bool relay_handshake(const Socket s, const std::string_view room, const std::string_view ticket, const int timeout_ms, std::string& error) {
+    if (room.empty()) return true;
+    const std::string line = "JOIN " + std::string(room) + " " + std::string(ticket) + "\n";
+    if (!write_all(s, reinterpret_cast<const std::uint8_t*>(line.data()), line.size())) {
+        error = "the relay closed the connection";
+        return false;
+    }
+    std::string reply;
+    for (std::size_t i = 0; i < 128; ++i) {
+        std::uint8_t c = 0;
+        if (!read_exact(s, &c, 1, timeout_ms)) {
+            error = "the relay did not answer";
+            return false;
+        }
+        if (c == '\n') break;
+        if (c != '\r') reply.push_back(static_cast<char>(c));
+    }
+    if (reply == "OK") return true;
+    error = "the relay refused the room: " + (reply.empty() ? std::string("no answer") : reply);
+    return false;
+}
+
 // Resolves and connects (TCP_NODELAY on); no_socket and `error` when not.
 Socket open_tcp(const ServerAddress& where, const std::string& address, std::string& error) {
     addrinfo hints{};
@@ -212,7 +236,8 @@ std::uint16_t refusal_code(const v2::RefuseReason reason) {
 } // namespace
 
 LoginResult RtsConnection::connect(const std::string& address, const std::u16string_view nick, const int timeout_ms, const bool console,
-                                   const std::u16string_view password, const Protocol protocol) {
+                                   const std::u16string_view password, const Protocol protocol, const std::string_view relay_room,
+                                   const std::string_view relay_ticket) {
     LoginResult result;
     close();
     if (!network_ready()) {
@@ -246,6 +271,10 @@ LoginResult RtsConnection::connect(const std::string& address, const std::u16str
     if (protocol != Protocol::rts) {
         Socket s = open_tcp(*where, address, result.error);
         if (s == no_socket) return result;
+        if (!relay_handshake(s, relay_room, relay_ticket, timeout_ms, result.error)) {
+            close_socket(s);
+            return result;
+        }
         std::uint8_t head[2]{};
         const bool answered = write_all(s, v2::preamble.data(), v2::preamble.size()) && read_exact(s, head, 2, timeout_ms);
         const bool rts_only = answered && head[0] == v2::legacy_refusal[0] && head[1] == v2::legacy_refusal[1];
@@ -333,6 +362,10 @@ LoginResult RtsConnection::connect(const std::string& address, const std::u16str
 
     Socket s = open_tcp(*where, address, result.error);
     if (s == no_socket) return result;
+    if (!relay_handshake(s, relay_room, relay_ticket, timeout_ms, result.error)) {
+        close_socket(s);
+        return result;
+    }
 
     // The login: 0x4600 (a console 0x4500), length 12 + 2n, version 101, n,
     // the nick and a zero; a console then its password (openRTS's server).

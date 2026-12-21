@@ -628,6 +628,9 @@ struct SceneContent {
     // Route scenes: logged in to an openRTS server as the dispatcher's
     // console (--mp-console): Track control and the console's window.
     bool console = false;
+    // Route scenes: the host of a user-hosted room: a player with the
+    // dispatcher's Track control and console window.
+    bool host = false;
     // Route scenes: an RTS scenario to start (--activity,
     // docs/activities.md) and the folder of its own files (RTS_ACT/<name>).
     std::shared_ptr<const formats::Activity> activity;
