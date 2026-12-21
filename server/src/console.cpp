@@ -579,6 +579,12 @@ std::string place_cars(GameServer& server, ServerRoute& route, const net::Consol
     // The cars' lasting numbers a placement kept (add_train gives new ones
     // where another car has them).
     for (std::size_t i = 0; i < train->records.size() && i < place.cars.size(); ++i) train->records[i].lasting = place.cars[i].lasting;
+    // What the placement kept set for a car alone (its "data" line).
+    for (std::size_t i = 0; i < train->records.size() && i < place.cars.size(); ++i) {
+        if (place.cars[i].data.empty()) continue;
+        train->data.resize(train->records.size());
+        train->data[i] = place.cars[i].data;
+    }
     train->name = place.name;
     train->kind = place.kind <= 3 ? place.kind : 0;
     train->state = place.state <= 2 ? place.state : 0;
@@ -609,6 +615,7 @@ net::PlacementTrain placement_of(const StandingTrain& t) {
         p.cars.push_back({.flags = car.flags & 0x303u, .handbrake = car.handbrake, .file = car.file, .id = car.lasting});
         // Its loads (2026-12-12): a train put again, saved or lifted keeps them.
         if (i < t.cargo.size()) p.cars.back().cargo = t.cargo[i];
+        if (i < t.data.size()) p.cars.back().data = t.data[i];
     }
     p.owner = net::to_utf8(t.owner);
     p.own_state = t.own_state;
@@ -1810,6 +1817,7 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
             const auto start = named.front();
             named.erase(named.begin());
             std::string result;
+            const GameServer::RouteOrigin origin(server, tr("the server's console"));
             const auto number = server.set_free_route(start, named, kind, result);
             return number ? result : std::string(tr("error: ")) + result;
         }
@@ -1858,6 +1866,7 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
             stops.push_back(std::move(items));
         }
         std::string result;
+        const GameServer::RouteOrigin origin(server, tr("the server's console"));
         const bool ok = server.set_route(*train, stops, result, kind);
         return ok ? result : std::string(tr("error: ")) + result;
     }

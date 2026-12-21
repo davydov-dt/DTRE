@@ -145,8 +145,14 @@ void cap_lean(CarState& car) {
 [[nodiscard]] float bogie_full_force(const CarState& car, const std::size_t bogie, const TrainSettings& settings) {
     const auto& brakes = car.definition->brakes;
     const bool own = brakes.realistic_brake_force > 0.0f;
-    float full = 0.5f * (own ? brakes.realistic_brake_force : brakes.max_brake_force);
-    if (settings.limit_brake_force && !own) full = (std::min)(full, shoe_force_limit(shoe_in_use(car, bogie, settings)) * 0.5f * mass_of(car) * gravity);
+    const auto shoe = shoe_in_use(car, bogie, settings);
+    // The content's force is its own shoes'; others on the same rigging
+    // grip as they do (the auto mode's composite shoes are the freight
+    // cars' own).
+    const bool auto_mode = settings.freight_auto_mode && car.definition->kind == formats::WagonKind::freight;
+    const auto fitted_for = auto_mode ? formats::BrakeShoe::composite : shoe_of(*car.definition);
+    float full = 0.5f * (own ? brakes.realistic_brake_force : brakes.max_brake_force) * shoe_swap_factor(fitted_for, shoe);
+    if (settings.limit_brake_force && !own) full = (std::min)(full, shoe_force_limit(shoe) * 0.5f * mass_of(car) * gravity);
     return full * car.wear.rigging * settings.brake_force_factor * TrainSettings::brake_force_base;
 }
 
@@ -189,9 +195,15 @@ void cap_lean(CarState& car) {
                       std::all_of(engine.line_voltages.begin(), engine.line_voltages.end(),
                                   [](const formats::LineVoltageRange& r) { return r.max_frequency > 0.0f; })));
     const float rails = sanded ? rails_grip + 0.5f * (1.25f - rails_grip) : rails_grip;
-    const float mu = (ac                                          ? ac_locomotive_adhesion(speed_kmh)
-                      : engine.kind == formats::EngineKind::diesel ? diesel_locomotive_adhesion(speed_kmh)
-                                                                   : wheel_rail_adhesion(speed_kmh)) *
+    // One adhesion at every speed, the curves' at 20 km/h (testers
+    // 2026-12-18: standing too, starting the same as running; till then by
+    // the speed, 0.33 / 0.36 / 0.30 standing). The brakes' slide keeps the
+    // speed's (adhesion.cpp).
+    (void)speed_kmh;
+    constexpr float traction_kmh = 20.0f;
+    const float mu = (ac                                          ? ac_locomotive_adhesion(traction_kmh)
+                      : engine.kind == formats::EngineKind::diesel ? diesel_locomotive_adhesion(traction_kmh)
+                                                                   : wheel_rail_adhesion(traction_kmh)) *
                      rails;
     std::size_t axles = engine.num_axles > 0 ? engine.num_axles : definition.wheels >= 2 && definition.wheels <= 12 ? definition.wheels : 4;
     axles = (std::min)(axles, car.slip_ratio.size());
@@ -544,9 +556,20 @@ float compressor_rate(bool& running, const EngineInputs& inputs) {
     if (engine) {
         // Its delivery (m³ of free air a minute) into the real main reservoir
         // volume: the .eng's or the stock rules' ORTSCompressorCapacity, else
-        // a КТ-6's 5.3 (0.088 m³·atm/s). Until 2026-11-17 a КТ-6 everywhere:
+        // by the kind of engine: an electric multiple unit's car (an electric
+        // engine with seats) an ЭК-7В's 0.37, as the stock rules give the
+        // series they name; any other (a locomotive, a diesel train's car) a
+        // КТ-6's 5.3 (0.088 m³·atm/s). Until 2026-11-17 a КТ-6 everywhere:
         // an ЭД4М's head car went from 7 to 8 atm in 4 s (testers: 55).
-        const float capacity = engine->compressor_capacity > 0.0f ? engine->compressor_capacity / 60.0f : 0.088f;
+        // Until 2026-12-17 a multiple unit the stock rules did not reach (a
+        // program without its PACKS, a series they do not name: the ЭП2Д)
+        // still had the КТ-6: its cars of 1 ft³ took 3 atm a second, a cold
+        // ЭД4М's main reservoirs 0 to 8 atm in 40 s, not the minutes of life
+        // (testers: "3 атм за пол секунды").
+        const bool multiple_unit = engine->kind == formats::EngineKind::electric && inputs.definition->passenger_capacity > 0.0f;
+        const float capacity = engine->compressor_capacity > 0.0f ? engine->compressor_capacity / 60.0f
+                             : multiple_unit                       ? 0.37f / 60.0f
+                                                                   : 0.088f;
         return capacity / detail::main_reservoir_volume(*engine);
     }
     return 0.05f;
@@ -1113,6 +1136,14 @@ void Train::set_brake_condition(const int condition, const std::uint32_t seed) {
         w.pace = std::clamp(1.0f - 0.35f * own * (unit(random) - 0.25f) - 0.03f * (unit(random) - 0.5f), 0.6f, 1.15f);
         w.sensitivity = std::clamp(1.0f + 0.6f * own * (unit(random) - 0.25f) + 0.05f * (unit(random) - 0.5f), 0.8f, 1.6f);
         w.rigging = std::clamp(1.0f - 0.35f * own * (0.2f + 0.8f * unit(random)) - 0.02f * unit(random), 0.55f, 1.0f);
+    }
+    // The ЗР's leak (testers 2026-12-18): at 5 atm 0.01 atm in 5 min at 10,
+    // 0.1 at 1, linear between; each car's about the train's, by its own
+    // stream (the draws above stay as they were).
+    std::mt19937 auxiliary(seed ^ 0x68e31da4u);
+    for (auto& car : cars_) {
+        const float own = std::clamp(wear + spread * (2.0f * unit(auxiliary) - 1.0f), 0.0f, 1.0f) * (0.6f + 0.8f * unit(auxiliary));
+        car.wear.auxiliary_leak = 0.002f + 0.018f * own;
     }
 }
 
@@ -1701,6 +1732,7 @@ void Train::save_state(StateWriter& out) const {
         out.put(p + "fuel", c.fuel_left);
         out.put(p + "wear", c.wear.pipe_leak, c.wear.reservoir_leak, c.wear.cylinder_leak, c.wear.pace, c.wear.sensitivity, c.wear.rigging);
         out.put(p + "play", c.coupler_slack);
+        out.put(p + "wear_auxiliary", c.wear.auxiliary_leak);
     }
     // The physical air writes the realistic air's keys too (its own state).
     if (settings_.physical_air) impl.physical.save(out);
@@ -1763,6 +1795,7 @@ void Train::restore_state(const StateReader& in, const bool place) {
         in.get(p + "sand", c.sand_left, c.sand_travel);
         in.get(p + "fuel", c.fuel_left);
         in.get(p + "wear", c.wear.pipe_leak, c.wear.reservoir_leak, c.wear.cylinder_leak, c.wear.pace, c.wear.sensitivity, c.wear.rigging);
+        in.get(p + "wear_auxiliary", c.wear.auxiliary_leak);
         if (!place) continue;
         in.get(p + "play", c.coupler_slack);
         c.acceleration = 0.0f;
@@ -2202,8 +2235,18 @@ void Train::step() {
                 car.cylinder = (std::max)(from - car.definition->brakes.max_release_rate * dt, 0.0f);
                 car.release_hold = car.cylinder;
             } else if (held[i] >= 0.0f) {
-                if (car.distributor_channel < 0.05f) {
-                    car.release_hold = -1.0f; // the distributor let its air out: the 254 follows it again
+                // The distributor let its air out, or it starts an
+                // application anew, so it released in between (its side
+                // empties here at a cylinder's pace and may still stand
+                // above 0.05 then): the 254 follows it again, and the new
+                // application brakes the engine from where it was held.
+                // Until 2026-12-17 only the former: a 483 that released
+                // and applied again within those seconds (a new step soon
+                // after II, its head's pipe falling back after a short I)
+                // kept the engine let off for good, and no step braked it
+                // again (testers, a ВЛ80с after the 254's I).
+                if (car.distributor_channel < 0.05f || car.distributor_discharge) {
+                    car.release_hold = -1.0f;
                     car.cylinder = (std::min)(car.cylinder, held[i]);
                 } else {
                     car.cylinder = held[i];

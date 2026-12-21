@@ -262,8 +262,10 @@ whenever the display is redrawn (at its `Rate`). Its globals:
   on a button of its document (it draws nothing there; `Draw` does).
 
 The script runs sandboxed (no files, no `require`; Luau's `os` only tells
-the time), 20 ms at most a call; one that errs or runs over stops, and the
-journal tells why. Its variables are kept between calls (a counter, a
+the time) under the displays' budget of operations: 200 000 a call of
+`Draw` or `Event`, counted and so the same on every computer (a display
+with a scale of 80 ticks takes about 600; `scripting.md`, "Budgets"). One
+that errs or runs over stops, and the journal tells why. Its variables are kept between calls (a counter, a
 ticker's place).
 
 A ticker and a button's counter:

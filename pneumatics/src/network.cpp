@@ -942,4 +942,86 @@ bool Network::set_state(const std::span<const double> state) {
     return true;
 }
 
+Network::Mark Network::mark() const noexcept {
+    return {static_cast<std::uint32_t>(nodes_.size()), static_cast<std::uint32_t>(links_.size()), static_cast<std::uint32_t>(pistons_.size()),
+            static_cast<std::uint32_t>(selectors_.size())};
+}
+
+std::vector<double> Network::part_state(const Mark& from, const Mark& to) const {
+    std::vector<double> out;
+    if (to.nodes > nodes_.size() || to.links > links_.size() || to.pistons > pistons_.size() || to.selectors > selectors_.size() ||
+        from.nodes > to.nodes || from.links > to.links || from.pistons > to.pistons || from.selectors > to.selectors)
+        return out;
+    out.reserve((to.nodes - from.nodes) * 3 + (to.links - from.links) * 2 + (to.pistons - from.pistons) * 3 + (to.selectors - from.selectors));
+    for (auto i = from.nodes; i < to.nodes; ++i) {
+        const auto& node = nodes_[i];
+        out.push_back(node.boundary ? node.boundary_pressure : node.mass);
+        out.push_back(node.temperature);
+        out.push_back(node.volume);
+    }
+    for (auto i = from.links; i < to.links; ++i) {
+        out.push_back(links_[i].flow);
+        out.push_back(links_[i].opening);
+    }
+    for (auto i = from.pistons; i < to.pistons; ++i) {
+        out.push_back(pistons_[i].x);
+        out.push_back(pistons_[i].v);
+        out.push_back(pistons_[i].moving ? 1.0 : 0.0);
+    }
+    for (auto i = from.selectors; i < to.selectors; ++i) out.push_back(static_cast<double>(selectors_[i].position));
+    return out;
+}
+
+bool Network::set_part_state(const Mark& from, const Mark& to, const std::span<const double> state, const std::size_t cells, const bool turned) {
+    if (to.nodes > nodes_.size() || to.links > links_.size() || to.pistons > pistons_.size() || to.selectors > selectors_.size() ||
+        from.nodes > to.nodes || from.links > to.links || from.pistons > to.pistons || from.selectors > to.selectors)
+        return false;
+    const std::size_t nodes = to.nodes - from.nodes, links = to.links - from.links, pistons = to.pistons - from.pistons,
+                      selectors = to.selectors - from.selectors;
+    if (state.size() != nodes * 3 + links * 2 + pistons * 3 + selectors || cells > nodes || (cells > 0 && cells - 1 > links)) return false;
+    for (std::size_t i = 0; i < nodes; ++i) {
+        auto& node = nodes_[from.nodes + i];
+        // A turned pipe's cell takes the one from the other end.
+        const std::size_t source = turned && i < cells ? cells - 1 - i : i;
+        const double value = state[source * 3], temperature = state[source * 3 + 1], volume = state[source * 3 + 2];
+        if (node.boundary) {
+            node.boundary_pressure = value;
+            node.temperature = temperature;
+            continue;
+        }
+        node.temperature = temperature;
+        if (i < cells) {
+            // Its own volume, the air at the pressure it had.
+            node.mass = volume > 0.0 ? value * node.volume / volume : value;
+        } else {
+            node.mass = value;
+            node.volume = volume;
+        }
+        node.rt_v = gas_.r * node.temperature / node.volume;
+    }
+    const std::size_t link_base = nodes * 3;
+    const std::size_t faces = cells > 0 ? cells - 1 : 0;
+    for (std::size_t i = 0; i < links; ++i) {
+        auto& link = links_[from.links + i];
+        const std::size_t source = turned && i < faces ? faces - 1 - i : i;
+        const double flow = state[link_base + source * 2];
+        link.flow = turned && i < faces ? -flow : flow;
+        link.opening = state[link_base + source * 2 + 1];
+    }
+    std::size_t at = link_base + links * 2;
+    for (std::size_t i = 0; i < pistons; ++i) {
+        auto& piston = pistons_[from.pistons + i];
+        piston.x = state[at++];
+        piston.v = state[at++];
+        piston.moving = state[at++] != 0.0;
+    }
+    for (std::size_t i = 0; i < selectors; ++i) {
+        auto& selector = selectors_[from.selectors + i];
+        selector.position = (std::min)(static_cast<std::uint32_t>(state[at++]), selector.positions - 1);
+    }
+    // Awake: what was given back moves on from here.
+    asleep_ = false;
+    return true;
+}
+
 } // namespace openrts::pneumatics

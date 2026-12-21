@@ -165,6 +165,10 @@ void put(Rml::Variant& variant, const DisplayValue& value) {
     return std::array<float, 3>{t, u, v};
 }
 
+// The RmlUi instances made, the one alive and ready (TrainDisplays::live_generation).
+std::uint64_t displays_made = 0;
+std::uint64_t live_displays = 0;
+
 // The names a document's elements give its data model: data-event-*'s
 // handlers ("done" of data-event-click="done(1)") and data-for's lists
 // ("Stations" of data-for="s : Stations").
@@ -232,6 +236,26 @@ public:
     // A document's links from its folder in the game's files (a "/" first:
     // from the game's root).
     void JoinPath(Rml::String& translated, const Rml::String& document_path, const Rml::String& path) override {
+        // A script mod's document ("~mods/<n>/client/ui/x.rml", mod_ui.cpp;
+        // no "scheme:", which RmlUi would take for a URL's): "/openrts/..."
+        // the game's own, another "/x" from the mod's root, the rest beside
+        // the document, never out of the mod.
+        if (document_path.rfind("~mods/", 0) == 0) {
+            const auto first = document_path.find('/', 6);
+            const Rml::String root = first == Rml::String::npos ? document_path + '/' : document_path.substr(0, first + 1);
+            if (path.rfind("/openrts/", 0) == 0) {
+                translated = path.substr(1);
+                return;
+            }
+            const auto inner = document_path.substr(root.size());
+            const auto slash = inner.find_last_of('/');
+            const auto folder = core::VirtualPath::parse(slash == Rml::String::npos ? Rml::String{} : inner.substr(0, slash));
+            const bool rooted = !path.empty() && (path[0] == '/' || path[0] == '\\');
+            const auto joined = rooted || !folder || folder->str().empty() ? core::VirtualPath::parse(rooted ? path.substr(1) : path)
+                                                                           : folder->resolve(path);
+            translated = root + (joined ? joined->str() : Rml::String{});
+            return;
+        }
         if (system_path(path)) {
             translated = path;
             return;
@@ -262,6 +286,13 @@ public:
 
     Rml::FileHandle Open(const Rml::String& path) override {
         auto file = std::make_unique<File>();
+        if (mods) {
+            if (auto text = mods(path)) {
+                file->data = std::move(*text);
+                return reinterpret_cast<Rml::FileHandle>(file.release());
+            }
+            if (path.rfind("~mods/", 0) == 0) return 0;
+        }
         if (system_path(path)) {
             std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
             if (!in) return 0;
@@ -293,6 +324,8 @@ public:
     }
     size_t Tell(const Rml::FileHandle handle) override { return reinterpret_cast<File*>(handle)->at; }
     size_t Length(const Rml::FileHandle handle) override { return reinterpret_cast<File*>(handle)->data.size(); }
+    // The script mods' files (TrainDisplays::set_mod_hooks).
+    TrainDisplays::ModFiles mods;
 
 private:
     struct File {
@@ -631,6 +664,12 @@ struct TrainDisplays::Impl {
     int told_scripts = 0;
     std::uint32_t next_context = 1;
     bool watch = false;
+    // The script mods' (set_mod_hooks), this RmlUi's number.
+    TrainDisplays::ModFiles mod_files;
+    TrainDisplays::ModScreens mod_screens;
+    TrainDisplays::ModObjectScreens mod_object_screens;
+    std::function<bool()> any_mod_screens;
+    std::uint64_t generation = 0;
     bool reload_due = false; // read anew before the next frame's displays (this frame's images still drawn)
     double watched_at = 0.0;
     std::size_t watched_signature = 0;
@@ -1006,8 +1045,23 @@ struct TrainDisplays::Impl {
 TrainDisplays::TrainDisplays(const WGPUDevice device, const core::Vfs& vfs) : impl_(std::make_unique<Impl>(vfs)) {
     auto& impl = *impl_;
     const core::Vfs* files = &vfs;
-    impl.render = std::make_unique<RmlRender>(device, [files](const std::string& source, std::uint32_t& width, std::uint32_t& height,
-                                                              std::vector<std::uint8_t>& rgba) {
+    impl.generation = ++displays_made;
+    Impl* self = &impl;
+    impl.render = std::make_unique<RmlRender>(device, [files, self](const std::string& source, std::uint32_t& width, std::uint32_t& height,
+                                                                    std::vector<std::uint8_t>& rgba) {
+        // A script mod's picture (PNG, BMP, TGA).
+        if (self->mod_files) {
+            if (const auto bytes = self->mod_files(source)) {
+                const auto dot = source.find_last_of('.');
+                auto image = assets::import_image(*bytes, dot == std::string::npos ? std::string_view{} : std::string_view(source).substr(dot));
+                if (!image.ok() || image.image.pixels.empty()) return false;
+                width = image.image.width;
+                height = image.image.height;
+                rgba = std::move(image.image.pixels);
+                return true;
+            }
+            if (source.rfind("~mods/", 0) == 0) return false;
+        }
         const auto path = core::VirtualPath::parse(source);
         if (!path) return false;
         auto decoded = assets::load_texture_image(*files, *path);
@@ -1038,14 +1092,96 @@ TrainDisplays::TrainDisplays(const WGPUDevice device, const core::Vfs& vfs) : im
                                                      "Segoe UI", "segoeuib.ttf", "Segoe UI Bold", "times.ttf", "Times New Roman", "timesbd.ttf",
                                                      "Times New Roman Bold", "DejaVuSans.ttf", "DejaVuSans-Bold.ttf"}))
         impl.load_font(file, impl.fonts_loaded.empty());
+    live_displays = impl.generation;
 }
 
-TrainDisplays::~TrainDisplays() = default;
+TrainDisplays::~TrainDisplays() {
+    if (impl_ && live_displays == impl_->generation) live_displays = 0;
+}
+
+std::uint64_t TrainDisplays::live_generation() noexcept {
+    return live_displays;
+}
+
+void TrainDisplays::set_mod_hooks(ModFiles files, ModScreens screens, std::function<bool()> any_screens) {
+    auto& impl = *impl_;
+    impl.mod_files = files;
+    if (impl.files) impl.files->mods = std::move(files);
+    impl.mod_screens = std::move(screens);
+    impl.any_mod_screens = std::move(any_screens);
+}
+
+void TrainDisplays::set_mod_object_screens(ModObjectScreens screens) {
+    impl_->mod_object_screens = std::move(screens);
+}
+
+void TrainDisplays::mod_object_overrides(const std::uint64_t object, const renderer::RenderModel& model, renderer::ModelRenderer& renderer,
+                                         std::vector<renderer::TextureOverride>& out) {
+    if (ready() && impl_->mod_object_screens) impl_->mod_object_screens(object, model, renderer, out);
+}
+
+namespace {
+
+// The canvas moved by (x, y): a window's document stands there in its context.
+class ShiftedPainter final : public CanvasPainter {
+public:
+    ShiftedPainter(CanvasPainter& inner, const float x, const float y) : inner_(inner), x_(x), y_(y) {}
+    void fill(const std::span<const CanvasVertex> vertices, const std::span<const int> indices, const std::string& material) override {
+        if (x_ == 0.0f && y_ == 0.0f) {
+            inner_.fill(vertices, indices, material);
+            return;
+        }
+        std::vector<CanvasVertex> moved(vertices.begin(), vertices.end());
+        for (auto& v : moved) {
+            v.x += x_;
+            v.y += y_;
+        }
+        inner_.fill(moved, indices, material);
+    }
+    void text(const CanvasFont& font, const float x, const float y, const CanvasColour colour, const std::string_view text) override {
+        inner_.text(font, x + x_, y + y_, colour, text);
+    }
+    float text_width(const CanvasFont& font, const std::string_view text) override { return inner_.text_width(font, text); }
+    float line_height(const CanvasFont& font) override { return inner_.line_height(font); }
+    void scissor(const std::optional<CanvasRect>& rect) override {
+        if (!rect) {
+            inner_.scissor(std::nullopt);
+            return;
+        }
+        inner_.scissor(CanvasRect{rect->x + x_, rect->y + y_, rect->w, rect->h});
+    }
+
+private:
+    CanvasPainter& inner_;
+    float x_, y_;
+};
+
+} // namespace
+
+std::size_t TrainDisplays::draw_mod_canvas(Rml::Context& context, const std::span<const formats::CanvasCommand> commands, const float x,
+                                           const float y, const float width, const float height, const std::string& folder) {
+    if (commands.empty()) return 0;
+    RmlPainter painter(context.GetRenderManager(), folder);
+    ShiftedPainter shifted(painter, x, y);
+    context.GetRenderManager().ResetState();
+    const auto drawn = run_canvas(commands, shifted, width, height);
+    context.GetRenderManager().ResetState();
+    return drawn;
+}
+
+RmlRender* TrainDisplays::rml_render() noexcept {
+    return ready() ? impl_->render.get() : nullptr;
+}
+
+std::uint64_t TrainDisplays::generation() const noexcept {
+    return impl_->generation;
+}
 
 bool TrainDisplays::ready() const noexcept { return impl_->initialised && impl_->render && impl_->render->ready(); }
 
 bool TrainDisplays::has_displays(const core::VirtualPath& shape) {
     if (!ready()) return false;
+    if (impl_->any_mod_screens && impl_->any_mod_screens()) return true;
     if (impl_->reload_due) impl_->read_anew();
     return !impl_->displays_of(shape).displays.empty();
 }
@@ -1055,6 +1191,7 @@ void TrainDisplays::add_overrides(const std::uint32_t car, const core::VirtualPa
                                   const DisplayPlacing& placing) {
     if (!ready()) return;
     auto& impl = *impl_;
+    if (impl.mod_screens) impl.mod_screens(car, model, renderer, out);
     if (impl.reload_due) impl.read_anew();
     const auto& found = impl.displays_of(shape);
     if (found.displays.empty()) return;

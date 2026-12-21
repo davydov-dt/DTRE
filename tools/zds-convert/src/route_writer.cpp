@@ -31,96 +31,24 @@ constexpr std::uint32_t none = 0xFFFFFFFFu;
 
 [[nodiscard]] double cross(const glm::dvec2 a, const glm::dvec2 b) { return a.x * b.y - a.y * b.x; }
 
+// The arcs, the sections and their places: track/sections.hpp (moved
+// there for the track scene's building, docs/editor.md stage 4).
+using track::arc_to;
+using track::biarc;
+using track::circle_tangent;
+using track::PlanPiece;
+using track::qdirection;
+using track::SectionTable;
+using track::TilePlace;
+
 // ZDS plan heading (x right, y along) as MSTS's: clockwise from +y.
-[[nodiscard]] double heading_of(const glm::dvec2 t) { return std::atan2(t.x, t.y); }
-
-// An arc (or a straight) from `from` along `tangent` to `to`, in ZDS's plan.
-struct PlanPiece {
-    bool curved = false;
-    double length{}, radius{}, angle{}; // angle + to the right (MSTS)
-    glm::dvec2 from{}, tangent{};
-};
-
-[[nodiscard]] PlanPiece arc_to(const glm::dvec2 from, const glm::dvec2 tangent, const glm::dvec2 to) {
-    PlanPiece piece{.from = from, .tangent = tangent};
-    const auto chord = to - from;
-    const double c = glm::length(chord);
-    const double phi = std::atan2(cross(tangent, chord), glm::dot(tangent, chord)); // + to the left
-    // A straight when the arc would stand off the chord by under a
-    // millimetre (or its radius would be huge).
-    const double sagitta = c * 0.5 * std::abs(std::tan(phi * 0.5));
-    if (std::abs(phi) < 1e-12 || sagitta < 0.001) {
-        piece.length = c;
-        return piece;
-    }
-    piece.curved = true;
-    piece.radius = c / (2.0 * std::abs(std::sin(phi)));
-    piece.angle = -2.0 * phi;
-    piece.length = piece.radius * std::abs(piece.angle);
-    return piece;
-}
-
-// The tangent at `b` of the circle through a, b, c (|c|^2 a + |a|^2 c of
-// the chords a = b - a and c = c - b).
-[[nodiscard]] glm::dvec2 circle_tangent(const glm::dvec2 a, const glm::dvec2 b, const glm::dvec2 c) {
-    const auto in = b - a, out = c - b;
-    const auto v = glm::dot(out, out) * in + glm::dot(in, in) * out;
-    return glm::length(v) > 1e-12 ? glm::normalize(v) : glm::normalize(out);
-}
-
-// The biarc from (p0, t0) to (p1, t1): one piece when one arc (or a
-// straight) does it, else two meeting halfway with equal tangent lengths.
-[[nodiscard]] std::vector<PlanPiece> biarc(const glm::dvec2 p0, const glm::dvec2 t0, const glm::dvec2 p1, const glm::dvec2 t1) {
-    const auto single = arc_to(p0, t0, p1);
-    // Where the one arc ends heading: within 1e-6 rad of t1, it is enough.
-    const double end_heading = heading_of(t0) + single.angle;
-    double miss = std::remainder(end_heading - heading_of(t1), 2.0 * pi);
-    if (std::abs(miss) < 1e-6) return {single};
-    const auto v = p1 - p0;
-    const double vt = glm::dot(v, t0 + t1);
-    const double denom = 2.0 * (1.0 - glm::dot(t0, t1));
-    double d{};
-    if (denom < 1e-12) {
-        const double along = glm::dot(v, t0);
-        if (std::abs(along) < 1e-9) return {single};
-        d = glm::dot(v, v) / (4.0 * along);
-    } else {
-        d = (-vt + std::sqrt(vt * vt + denom * glm::dot(v, v))) / denom;
-    }
-    const auto q1 = p0 + d * t0;
-    const auto q2 = p1 - d * t1;
-    const auto middle = (q1 + q2) * 0.5;
-    const auto q = q2 - q1;
-    if (glm::length(q) < 1e-12) return {single};
-    const auto tm = glm::normalize(q);
-    auto first = arc_to(p0, t0, middle);
-    auto second = arc_to(middle, tm, p1);
-    second.tangent = tm;
-    // Two arcs of one curvature: the single arc.
-    const auto curvature = [](const PlanPiece& piece) { return piece.curved ? piece.angle / piece.length : 0.0; };
-    if (std::abs(curvature(first) - curvature(second)) < 1e-7) return {single};
-    return {first, second};
-}
+[[nodiscard]] double heading_of(const glm::dvec2 t) { return track::plan_heading(t); }
 
 [[nodiscard]] glm::dvec2 plan(const glm::dvec3 p) { return {p.x, p.y}; }
 
 // The position `s` metres into a section, as openRTS's evaluate_section
 // (simulation/track_geometry.cpp) and RTS take it.
-[[nodiscard]] LinePoint evaluate(const FittedSection& section, const double s_in) {
-    const double s = std::clamp(s_in, 0.0, section.length);
-    double forward = s, lateral = 0.0, turn = 0.0;
-    if (section.curved && section.radius > 0.0) {
-        turn = section.angle * (section.length > 0.0 ? s / section.length : 0.0);
-        forward = section.radius * std::sin(std::abs(turn));
-        lateral = section.radius * (1.0 - std::cos(turn)) * (turn > 0.0 ? 1.0 : -1.0);
-    }
-    const double h = section.heading;
-    LinePoint point{.at = section.start, .heading = h + turn};
-    point.at.x += std::sin(h) * forward + std::cos(h) * lateral;
-    point.at.z += std::cos(h) * forward - std::sin(h) * lateral;
-    point.at.y -= std::sin(section.pitch) * forward;
-    return point;
-}
+[[nodiscard]] LinePoint evaluate(const FittedSection& section, const double s) { return track::section_point(section, s); }
 
 // --- writing -----------------------------------------------------------------
 
@@ -128,45 +56,9 @@ struct PlanPiece {
 
 // A position in MSTS axes from the origin tile's centre as a tile and the
 // place in it.
-struct TilePlace {
-    std::int32_t tile_x{}, tile_z{};
-    double x{}, y{}, z{};
-};
-
 [[nodiscard]] TilePlace place(const glm::dvec3 p, const RouteWriteOptions& options) {
-    const auto offset = [](const double v) { return static_cast<std::int32_t>(std::floor((v + tile_size * 0.5) / tile_size)); };
-    const auto dx = offset(p.x), dz = offset(p.z);
-    return {options.origin_tile_x + dx, options.origin_tile_z + dz, p.x - dx * tile_size, p.y, p.z - dz * tile_size};
+    return track::tile_place(p, options.origin_tile_x, options.origin_tile_z);
 }
-
-// MSTS's QDirection of an object heading `h` and pitched down `p` (checked on
-// Kuban_RTS's track objects: the conjugate openRTS applies, route_space.cpp,
-// turns +z to (cos p sin h, -sin p, cos p cos h)).
-[[nodiscard]] std::array<double, 4> qdirection(const double h, const double p) {
-    const double sp = std::sin(p * 0.5), cp = std::cos(p * 0.5), sh = std::sin(h * 0.5), ch = std::cos(h * 0.5);
-    return {-sp * ch, -cp * sh, sp * sh, cp * ch};
-}
-
-// The route's own sections, one number for each distinct one.
-struct SectionTable {
-    std::uint32_t next{};
-    std::map<std::tuple<bool, std::int64_t, std::int64_t>, std::uint32_t> numbers;
-    std::string text;
-    std::size_t count{};
-
-    std::uint32_t number(const FittedSection& s) {
-        // Straights by length (0.1 mm), arcs by angle (1e-9 rad) and radius (0.1 mm).
-        const auto key = s.curved ? std::tuple{true, std::llround(s.angle * 1e9), std::llround(s.radius * 1e4)}
-                                  : std::tuple{false, std::llround(s.length * 1e4), std::int64_t{0}};
-        if (const auto it = numbers.find(key); it != numbers.end()) return it->second;
-        const auto n = next++;
-        numbers.emplace(key, n);
-        ++count;
-        text += s.curved ? format("\tTrackSection ( SectionCurve ( 1 ) %u %.9g %.4f )\r\n", n, std::get<1>(key) * 1e-9, std::get<2>(key) * 1e-4)
-                         : format("\tTrackSection ( SectionCurve ( 0 ) %u %.4f 0 )\r\n", n, std::get<1>(key) * 1e-4);
-        return n;
-    }
-};
 
 // A world file being filled.
 struct WorldFile {
@@ -178,8 +70,6 @@ struct WorldFile {
 [[nodiscard]] std::string world_name(const std::int32_t x, const std::int32_t z) { return format("w%+07d%+07d.w", x, z); }
 
 } // namespace
-
-double FittedSection::forward() const { return curved && radius > 0.0 ? radius * std::sin(std::abs(angle)) : length; }
 
 ElementKind element_kind(const std::string& command) {
     if (command.empty() || command == "m:" || command == "---") return ElementKind::straight;
@@ -376,13 +266,13 @@ WrittenRoute write_route(const formats::ZdsRoute& route, const Layout& layout, c
                 if (best) {
                     left_out[*best] = 1;
                     plan.at_model = true;
-                    plan.position = (*options.scenery)[*best].position;
+                    plan.position = (*options.scenery)[*best].position + glm::dvec3{0.0, style->lift, 0.0};
                     plan.along = std::clamp(plan.along + (t == 0 ? best_along : -best_along), 0.0, line_length(t));
                 } else {
                     // Its side, then its config's offset (right, along the way
                     // its trains run, up).
                     plan.position = point.at + glm::dvec3{right.x, 0.0, right.y} * (style->side + style->offset_x) +
-                                    glm::dvec3{forward.x, 0.0, forward.y} * style->offset_y + glm::dvec3{0.0, style->offset_z, 0.0};
+                                    glm::dvec3{forward.x, 0.0, forward.y} * style->offset_y + glm::dvec3{0.0, style->offset_z + style->lift, 0.0};
                 }
                 // RTS's signal shapes show their lenses down their own -z, so
                 // the object heads the way its trains run (checked by eye on
@@ -663,6 +553,26 @@ WrittenRoute write_route(const formats::ZdsRoute& route, const Layout& layout, c
         const auto where = place(point.at, options);
         return format("\t\t\tTrItemRData ( %.4f %.4f %.4f %d %d )\r\n", where.x, where.y, where.z, where.tile_x, where.tile_z);
     };
+    // A part of a signal of the converter's own shape (signal_set.hpp: its
+    // liter's plates, a sign on its mast): a Static where the signal
+    // stands, turned as it.
+    const auto signal_part = [&](const std::string& shape, const glm::dvec3& position, const double heading, const double pitch) {
+        const auto where = place(position, options);
+        auto& world = worlds[{where.tile_x, where.tile_z}];
+        const auto q = qdirection(heading, pitch);
+        world.objects += "\tStatic (\r\n" + format("\t\tUiD ( %u )\r\n", world.next_uid++) + "\t\tFileName ( " + shape + " )\r\n" +
+                         format("\t\tPosition ( %.4f %.4f %.4f )\r\n", where.x, where.y, where.z) +
+                         format("\t\tQDirection ( %.9g %.9g %.9g %.9g )\r\n", q[0], q[1], q[2], q[3]) + "\t\tVDbId ( 4294967295 )\r\n\t)\r\n";
+        ++world.count;
+    };
+    const auto liter_plates = [&](const std::optional<SignalPlate>& plate, const std::string& liter, const glm::dvec3& position, const double heading,
+                                  const double pitch) {
+        if (!plate || liter.empty() || !options.signals || options.signals->liter_image.empty()) return;
+        const auto shape = liter_plate_shape(*plate, liter, options.signals->full_liters);
+        result.plates.try_emplace(shape, LiterPlate{.plate = *plate, .liter = liter});
+        signal_part(shape, position, heading, pitch);
+        ++result.liter_plates;
+    };
     // The signals: a SignalItem a head, the object in the world file.
     for (const auto& plan : signal_plans) {
         const auto at = item_place(plan.track, plan.along);
@@ -696,6 +606,13 @@ WrittenRoute write_route(const formats::ZdsRoute& route, const Layout& layout, c
         ++world.count;
         ++result.signals;
         if (plan.at_model) ++result.signals_at_models;
+        liter_plates(plan.style->plate, plan.liter, plan.position, plan.facing, 0.0);
+        if (plan.style->sign) {
+            const auto shape = signal_sign_shape(*plan.style->sign);
+            result.sign_shapes.try_emplace(shape, *plan.style->sign);
+            signal_part(shape, plan.position, plan.facing, 0.0);
+            ++result.signs;
+        }
     }
     // The scenery's signal models (the side tracks' and shunting ones):
     // closed, an INFO head each whose item stands on no node (no train sees
@@ -723,6 +640,8 @@ WrittenRoute write_route(const formats::ZdsRoute& route, const Layout& layout, c
                          format("\t\t\tSignalUnit ( 0\r\n\t\t\t\tTrItemId ( 0 %u )\r\n\t\t\t)\r\n", id) + "\t\t)\r\n\t)\r\n";
         ++world.count;
         ++result.closed_signals;
+        if (const auto plate = options.signals->record_plates.find(object.source); plate != options.signals->record_plates.end())
+            liter_plates(plate->second, object.caption, object.position, object.heading, object.pitch);
     }
     // The speeds: a limit post where each of speeds1/2.dat's stretches
     // begins (as its trains come to it), its sign turned to them

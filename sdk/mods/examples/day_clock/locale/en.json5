@@ -1,0 +1,4 @@
+{
+  "clock.hour": "It is {1}",
+  "clock.refused": "the clock's pace {1} not set: {2}",
+}

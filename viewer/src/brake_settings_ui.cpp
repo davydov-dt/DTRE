@@ -296,7 +296,8 @@ bool draw_brake_settings(BrakeSettings& s, const BrakeSettingsStatus* status, co
             choice("##own_savpe", s.own_savpe, {{"openRTS", 1}, {tr("installed (Usavp.dll)"), 0}});
             note(s.own_savpe == 1 ? tr("Announces the stops of the train's path by its place; the cab's screen and keys are openRTS's, "
                                      "a timetable is made in the Train window. "
-                                     "Trains with an ИТП (ЭД4М, ЭД9М, ЭР9) keep the installed one: openRTS has no ИТП yet. From the next train.")
+                                     "Trains with an ИТП (ЭД4М, ЭД9М, ЭР9) keep the installed Usavp.dll for the ИТП, openRTS's САВПЭ works beside it. "
+                                     "From the next train.")
                                   : tr("From the next train."));
             row(tr("Couplers"));
             choice("##own_couplers", s.own_couplers, {{tr("openRTS (СА-3, Ш-1-ТМ)"), 1}, {tr("standard (RTS)"), 0}});

@@ -19,6 +19,7 @@ namespace openrts::simulation {
 
 class TrackNetwork;
 class Train;
+struct RouteLeg;
 
 struct LineSupply {
     float voltage{};   // V, 0: no voltage
@@ -129,6 +130,23 @@ public:
     // section, -1 the section's choice, -2 / -3 none; a dead piece fed from
     // a neighbour, 1 the piece before, 2 the piece after.
     void set_piece_supply(std::uint32_t node, std::uint32_t piece, int source);
+    // A piece's own supply as set (set_piece_supply, supply_route); -1 none.
+    [[nodiscard]] int piece_supply(std::uint32_t node, std::uint32_t piece) const;
+    // «Ток по маршруту» (RTS's dispatcher at a station of two kinds of
+    // current, testers 2026-12-18): a route laid for a train gives the
+    // pieces of track it runs over (leg distances `from`..`to`) in sections
+    // with several sources their own supply (as 0x4645): the source the
+    // train's electric engines work on, the first in the leading engine's
+    // WorksOnLineVoltages order. They keep it till a route of a train on
+    // another kind of current is laid over them. Nothing changes for a train
+    // without electric engines, for a section whose every source its engines
+    // work on (a dual-system engine), or none. Returns the pieces changed.
+    struct PieceSupplyChange {
+        std::uint32_t node{};
+        std::uint32_t piece{};
+        int source{};
+    };
+    std::vector<PieceSupplyChange> supply_route(const RouteLeg& leg, double from, double to, const Train& train);
     // Off: pantographs never burn the wire (an openRTS option; on as RTS).
     bool wire_burning = true;
 

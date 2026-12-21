@@ -1,0 +1,203 @@
+// Sheet 33 of the plan (docs/images/signalling/33-auto-preview.png): what the
+// automation does in the next 15 minutes: the actions as cards in time with
+// «Пропустить», «Сделать сейчас», «Забрать у автоматики»; the card under the
+// cursor previewed on the diagram; the trains and who sets their routes.
+{
+  base: "dsp-base.json5",
+  sheet: "33",
+  title: "Что сделает автоматика",
+  caption: "четыре действия на 15 мин для поручённых поездов: 12:46 Н → 3П для 2403, 12:52 Ч → 4П для 2410 мешает автодействие НII → Липовая, 12:55 ЧII для 6812 ждёт перегон",
+
+  commands: [
+    { label: "Поездной маршрут", sub: "F1" },
+    { label: "Маневровый", sub: "F2" },
+    { label: "Отмена маршрута", sub: "F3" },
+    { label: "Пригласительный", sub: "ответственная", responsible: true },
+    { label: "Стрелки", sub: "F5" },
+    { label: "Закрыть путь", sub: "F7" },
+    { label: "Смена направления", sub: "F8" },
+    { label: "Автодействие", sub: "вкл: 1 маршрут · F9" },
+    { label: "Автоматика", sub: "окно открыто · F10", chosen: true },
+  ],
+  command: "",
+  mode: "Автоматика: что будет сделано",
+  mode_hint: "карточка под курсором — её маршрут на схеме справа",
+
+  tabs: [{ title: "Станция Берёзово", id: "station" }],
+  state: {
+    routes: ["НII-Липовая"],
+    trains: [
+      { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 27 },
+      { number: "ТЭМ2", section: "7П", dir: -1, kind: "shunt", x: 52.6, side: "below" },
+    ],
+    signals: { "НII": "G", "1": "Y", "2": "G", "3": "G", "4": "Y" },
+  },
+
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Поручено автоматике: 3 поезда" },
+    { text: "Автоматика: работает", tone: "ok", right: true },
+    { text: "Время игры 12:42:07 · ×1", right: true },
+  ],
+
+  dock: {
+    split: "up", size: 58,
+    a: { windows: ["commands"], no_tab_bar: true },
+    b: {
+      split: "right", size: 820,
+      a: { split: "down", size: 380, a: ["trains_auto", "journal"], b: ["card_preview", "station"] },
+      b: ["next15", "auto_rules", "automation"],
+    },
+  },
+  front: ["next15", "card_preview", "trains_auto"],
+
+  windows: [
+    // ---- the cards of the next 15 minutes
+    {
+      id: "next15",
+      title: "Ближайшие 15 мин",
+      blocks: [
+        { title: "Что сделает автоматика в ближайшие 15 минут", chip: { text: "поручено: 2403, 2410, 6812", tone: "ok" } },
+        { row: [
+            { radio: "Все", on: true },
+            { radio: "Нечётные", on: false },
+            { radio: "Чётные", on: false },
+            { gap: 12 },
+            { check: "Показывать пропущенные", on: false },
+            "->",
+            { text: "прогноз пересчитан 12:42:00", dim: true },
+        ] },
+        // the time ruler 12:42 … 12:57
+        { kind: "time_axis", from: 42, to: 57, ticks: 1, major: 3,
+          labels: [
+            { at: 42, text: "12:42" }, { at: 45, text: "12:45" }, { at: 48, text: "12:48" },
+            { at: 51, text: "12:51" }, { at: 54, text: "12:54" }, { at: 57, text: "12:57" },
+          ],
+          flags: [{ at: 42.13, text: "сейчас 12:42:08", tone: "error", side: "above" }],
+          marks: [
+            { at: 46, n: 1, tone: "info" }, { at: 48, n: 2, tone: "info" },
+            { at: 52, n: 3, tone: "warn" }, { at: 55, n: 4, tone: "info" },
+          ],
+        },
+
+        { card: [
+            { row: [
+                { mark: 1, tone: "info", size: 22 },
+                { text: "12:46", font: "title" },
+                { text: "Задать Н → 3П", font: "bold" },
+                { train: { number: "2403", kind: "freight", dir: 1, delay: "+1" } },
+                { chip: "поручен", tone: "info" },
+                "->",
+                { countdown: 0.26, text: "3:52", tone: "info", size: 22 },
+            ] },
+            { text: "Приём на 3П по плану (стоянка 12:48–12:50): за 2 мин до прибытия по прогнозу 12:48 или раньше, если 2403 займёт участок приближения к Н. Сейчас 2403 на 2-м блок-участке от Сосновки.", indent: 30 },
+            { row: [{ gap: 22 }, { chip: "по времени", tone: "info" }, { text: "будет задан в 12:46:00; стрелки 1, 9, 11 и путь 3П свободны, враждебных нет", wrap: true }] },
+            { row: [{ gap: 22 }, { button: "Пропустить" }, { button: "Сделать сейчас" }, { button: "Забрать 2403 у автоматики" }] },
+          ], tone: "info", selected: true },
+
+        { card: [
+            { row: [
+                { mark: 2, tone: "info", size: 22 },
+                { text: "12:48", font: "title" },
+                { text: "Задать Н3 → Липовая", font: "bold" },
+                { train: { number: "2403", kind: "freight", dir: 1, delay: "+1" } },
+                { chip: "поручен", tone: "info" },
+            ] },
+            { text: "Отправление по плану 12:50: за 2 мин, если 2403 стоит на 3П и I путь перегона Берёзово — Липовая свободен.", indent: 30 },
+            { row: [{ gap: 22 }, { chip: "ждёт", tone: "neutral" }, { text: "2403 ещё не прибыл на 3П", wrap: true }] },
+            { row: [{ gap: 22 }, { button: "Пропустить" }, { button: "Сделать сейчас", disabled: true }, { button: "Забрать 2403 у автоматики" }] },
+          ], tone: "info" },
+
+        { card: [
+            { row: [
+                { mark: 3, tone: "info", size: 22 },
+                { text: "12:52", font: "title" },
+                { text: "Задать Ч → 4П", font: "bold" },
+                { train: { number: "2410", kind: "freight", dir: -1, delay: "+2" } },
+                { chip: "поручен", tone: "info" },
+            ] },
+            { text: "Приём на 4П по правилу 4 «Грузовые чётные» (в плане путь не указан): за 2 мин до прибытия по прогнозу, если 4П и стрелки 4, 6, 8 свободны.", indent: 30 },
+            { row: [{ gap: 22 }, { icon: "warn", tone: "warn" }, { text: "НII → Липовая задан с автодействием и держит стрелки 4 и 6. Автоматика маршрутов не отменяет: снять автодействие можете только вы.", tone: "warn", wrap: true }] },
+            { row: [{ gap: 22 }, { chip: "мешает", tone: "warn" }, { text: "стрелки 4, 6 замкнуты маршрутом НII → Липовая", wrap: true }] },
+            { row: [
+                { gap: 22 },
+                { button: "Пропустить" },
+                { button: "Сделать сейчас", disabled: true },
+                { button: "Забрать 2410 у автоматики" },
+                { button: "Снять автодействие НII → Липовая", tone: "warn" },
+            ] },
+          ], tone: "info" },
+
+        { card: [
+            { row: [
+                { mark: 4, tone: "info", size: 22 },
+                { text: "12:55", font: "title" },
+                { text: "Задать ЧII → Сосновка", font: "bold" },
+                { train: { number: "6812", kind: "suburb", dir: -1 } },
+                { chip: "поручен", tone: "info" },
+            ] },
+            { text: "Отправление по плану 12:57 после 6814 (порядок плана). Перегон Берёзово — Сосновка: 6814 на 2-м блок-участке, по прогнозу освободится около 12:53.", indent: 30 },
+            { row: [{ gap: 22 }, { chip: "ждёт", tone: "neutral" }, { text: "занят перегон: 6814 (прогноз освобождения 12:53)", wrap: true }] },
+            { row: [{ gap: 22 }, { button: "Пропустить" }, { button: "Сделать сейчас", disabled: true }, { button: "Забрать 6812 у автоматики" }] },
+          ], tone: "info" },
+
+        { text: "«Сделать сейчас» шлёт серверу ту же команду, что и ДСП; «Пропустить» — только это действие; «Забрать у автоматики» — все его маршруты дальше задаёте вы.", dim: true },
+        { heading: "Уже сделано за 15 мин" },
+        { table: {
+            columns: [{ title: "Время", width: 86 }, { title: "Кто", width: 132 }, "Что"],
+            rows: [
+              ["12:28:40", "Автоматика", "Ч → IIП для 6812 задан (поручен с 12:20); 6812 принят на IIП в 12:33"],
+              ["12:36:40", "Централизация", { text: "НII → Липовая открыт снова после 6813 — это автодействие, не автоматика", dim: true }],
+            ],
+        } },
+      ],
+    },
+    { id: "auto_rules", title: "Правила", blocks: [{ text: "Правила автоматики сервера — лист 31 плана.", dim: true }] },
+    { id: "journal", title: "Журнал", blocks: [{ text: "Журнал событий — лист 37 плана.", dim: true }] },
+
+    // ---- the card under the cursor on the diagram
+    {
+      id: "card_preview",
+      title: "Схема: карточка 1",
+      no_scroll: true,
+      blocks: [
+        { row: [{ text: "Предпросмотр: Н → 3П в 12:46 для 2403", font: "bold" }, "->", { chip: "ещё не задан", tone: "info" }] },
+        { text: "2403 ещё на перегоне: 2-й блок-участок от Сосновки, прибытие по прогнозу 12:48", dim: true },
+        { diagram: {
+            view: [-2.9, -5.6, 30, 7.0],
+            yscale: 1.25,
+            platforms: false,
+            state: { preview: ["Н-3П"], signals: { "Н": "R", "1": "Y", "2": "G" } },
+          },
+          height: -28,
+        },
+        { legend: [["dash", "preview", "маршрут карточки (ещё не задан)"], ["line", "track", "свободно"]] },
+      ],
+    },
+
+    // ---- the trains and the automation
+    {
+      id: "trains_auto",
+      title: "Поезда и автоматика",
+      no_scroll: true,
+      blocks: [
+        { table: {
+            columns: [{ title: "Поезд", width: 96 }, { title: "Автоматика", width: 150 }, "Почему так"],
+            rows: [
+              [{ train: { number: "2403", kind: "freight", dir: 1, delay: "+1" } }, { chip: "поручен", tone: "ok" }, "с 12:20; маршруты по плану"],
+              [{ train: { number: "2410", kind: "freight", dir: -1, delay: "+2" } }, { chip: "поручен", tone: "ok" }, "с 12:20; приём по правилу 4"],
+              [{ train: { number: "6812", kind: "suburb", dir: -1 } }, { chip: "поручен", tone: "ok" }, "с 12:20; отправление по плану после 6814"],
+              [{ train: { number: "ТЭМ2", kind: "shunt", dir: -1 } }, { chip: "снят", tone: "neutral" }, "маневровый: маршруты всегда задаёт ДСП"],
+              [{ train: { number: "2406", kind: "freight", dir: -1, delay: "+6" } }, { chip: "задаёт ДСП", tone: "warn" }, "забран в 12:31: «приму на 6П сам»"],
+            ],
+          },
+          height: -54,
+        },
+        { text: "Ваш маршрут поручённому поезду забирает его у автоматики.", dim: true },
+        { row: [{ button: "Поручить ТЭМ2 автоматике", disabled: true }, { text: "нельзя: маневровый", dim: true }] },
+      ],
+    },
+  ],
+}

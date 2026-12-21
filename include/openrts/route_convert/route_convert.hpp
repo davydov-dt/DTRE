@@ -6,7 +6,10 @@
 // other file of the route goes into Content/ as it is: SHAPES, TEXTURES,
 // TERRTEX, ENVFILES, SOUND and MATERIALS as sources, the terrain, the TDB,
 // tsection.dat, sigcfg/sigscr, PATHS, ACTIVITIES, the .trk and the other
-// .dat files carried until their stages. The original is only read.
+// .dat files carried until their stages. The track besides becomes the
+// track scene, Scenes/track.scene.json5 (docs/editor.md stage 4,
+// track/convert.hpp); the TDB still drives the game till the track is
+// built from it. The original is only read.
 
 #include <cstdint>
 #include <filesystem>
@@ -42,6 +45,21 @@ struct Report {
     bool route_made = false;
     // .w files that did not parse: carried as they are (the game reads them).
     std::vector<std::string> carried_tiles;
+    // The track scene (Scenes/track.scene.json5): made, or why not ("" no TDB).
+    bool track_made = false;
+    std::string track_error;
+    std::size_t track_pieces = 0, track_alignments = 0, track_joints = 0, track_free_ends = 0;
+    // TDB sections not on their objects (missing, unknown shape, off them:
+    // made alignments) and TDB links not joined.
+    std::size_t track_missing_objects = 0, track_unknown_shapes = 0, track_off_objects = 0, track_links_left = 0;
+    // The signals put on the track scene's objects (docs/editor.md stage
+    // 5), their heads there and those kept as the TDB has them.
+    std::size_t track_signals = 0, track_signal_heads = 0, track_signal_heads_kept = 0, track_signal_ways = 0, track_signal_links_not_ahead = 0;
+    std::size_t track_speed_posts = 0, track_speed_post_items = 0, track_speed_post_items_kept = 0;
+    // The platforms, sidings (those kept as the TDB has them) and level
+    // crossings (their items there, kept) of the track scene.
+    std::size_t track_platforms = 0, track_sidings = 0, track_spans_kept = 0;
+    std::size_t track_crossings = 0, track_crossing_items = 0, track_crossing_items_kept = 0;
     std::string error;
     [[nodiscard]] bool ok() const noexcept { return error.empty(); }
 };

@@ -1,7 +1,7 @@
 <!-- The dispatcher's panel of station_auto: a form the server opens
      (docs/mods-api.md, "ui"). No code here: the button's event goes back to
      the server's mod, which checks it. Labels say what each thing is, no
-     tooltips; a long line wraps. A draft of the PLANNED API. -->
+     tooltips; a long line wraps. Built 2026-12-18 (stage 3). -->
 <rml>
 <head>
 	<link type="text/rcss" href="/openrts/theme.rcss"/>

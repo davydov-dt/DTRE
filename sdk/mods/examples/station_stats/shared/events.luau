@@ -3,7 +3,8 @@
 -- loads on the server and at every player). Another mod reaches them by
 --     require("@station_stats/shared/events")
 -- when station_stats is among its dependencies (the window of
--- station_board does). A draft of the PLANNED API (docs/mods-api.md, "net").
+-- station_board does). net is built (stage 2, 2026-12-18; docs/mods-api.md,
+-- "net").
 --
 -- An event's name is the mod's own: "update" here is
 -- "station_stats/update" on the wire, so mods never clash.

@@ -1,0 +1,496 @@
+// Sheet 46 of the plan (docs/images/signalling/46-dsp-big-station.png): a big
+// station whole on one screen, Краснодар-1 of the route Kuban (151 x 33 cells,
+// 146 switches, 129 signals; arm/demo/krasnodar1.layout.json5). The parks'
+// tabs, the search (Ctrl+F) with what it found flashing, the overview strip,
+// a park close up with every label. On the whole station the labels follow
+// the zoom: track numbers and signal names only, each where it touches no
+// line, lamp or other label; the ones that find no place are hidden and
+// counted (the counts on the scheme are the program's own).
+//
+// The moment: a train route Ч → ЧМII → ЧМ4АП for 2404 on the approach, a
+// shunting route ЧМ12 → the lead 56, НМ15 → НI for 2409 in the queue.
+{
+  base: "dsp-base.json5",
+  sheet: "46",
+  title: "АРМ ДСП: большая станция",
+  caption: "Краснодар-1 целиком (151×33 клетки): пути и литеры по масштабу (106 из 129 литер), поиск НМ9, полоса обзора, парк прибытия крупно со всеми подписями",
+
+  station: "krasnodar1.layout.json5",
+  window_title: "openRTS · АРМ ДСП — Краснодар-1",
+  area: "участок Краснодар-1 — Тимашевская",
+  commands: [
+    { label: "Поездной маршрут", sub: "F1 · выбран" },
+    { label: "Маневровый", sub: "F2" },
+    { label: "Отмена маршрута", sub: "F3" },
+    { label: "Пригласительный", sub: "ответственная", responsible: true },
+    { label: "Стрелки", sub: "F5" },
+    { label: "Искусственное размыкание", sub: "ответственная", responsible: true },
+    { label: "Закрыть путь", sub: "F7" },
+    { label: "Смена направления", sub: "F8" },
+    { label: "Автодействие", sub: "выкл · F9" },
+  ],
+
+  layout: "panels",
+  dock: {
+    split: "up", size: 58,
+    a: { windows: ["commands"], no_tab_bar: true },
+    b: {
+      split: "down", size: 318,
+      a: {
+        split: "right", size: 560,
+        a: ["object", "found", "queue", "journal"],
+        b: ["park_arrival", "park_departure", "throat_ch"],
+      },
+      b: ["whole", "tab_passenger", "tab_arrival", "tab_departure", "tab_sorting", "tab_ranging", "tab_depot", "tab_leads", "tab_throat"],
+    },
+  },
+  front: ["whole", "park_arrival", "object"],
+
+  windows: [
+    // ------------------------------------------------------------ the whole station
+    {
+      id: "whole",
+      title: "Вся станция",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { text: "Найти (Ctrl+F):" },
+            { input: "НМ9", width: 132 },
+            { text: "найдено 1 из 1:", font: "bold", tone: "info" },
+            { text: "светофор НМ9 — выход с пути 9 (парк прибытия) · Enter — следующий, Esc — закрыть" },
+            "->",
+            { chip: "Подписи по масштабу: литер 106 из 129", tone: "warn" },
+            { combo: "Масштаб: по окну (вся станция)", options: ["Масштаб: по окну (вся станция)", "Масштаб: 200 %", "Масштаб: 300 %"], width: 300 },
+        ] },
+        { kind: "scheme", id: "whole_scheme", mode: "whole", view: [0, 0, 151, 32], found: "НМ9",
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+          // In the scheme's empty corners: its legend, and what the zoom hides.
+          boxes: [
+            { from: [0, 5.35], to: [41, -0.3],
+              blocks: [
+                { columns: [
+                    [
+                      { legend: [["line", "track", "свободно"]] },
+                      { legend: [["line", "route", "поездной маршрут"]] },
+                      { legend: [["dots", "queued", "маршрут в очереди"]] },
+                    ],
+                    [
+                      { legend: [["line", "occupied", "занято"]] },
+                      { legend: [["line", "shunt_route", "маневровый"]] },
+                      { legend: [["ring", "selected", "найдено (мигает)"]] },
+                    ],
+                ] },
+              ] },
+            { from: [10, 31.7], to: [44, 26.3], tone: "warn",
+              blocks: [
+                { text: "Литеры скрыты: {hidden} из {signals} (тесно)", font: "bold", tone: "warn" },
+                { text: "Лампа без подписи — литера скрыта. Видна при Ctrl+колесо, в виде парка внизу, по поиску и у выбранного светофора." },
+              ] },
+          ],
+        },
+      ],
+    },
+    {
+      id: "tab_passenger",
+      title: "Пассажирский 1–6",
+      no_scroll: true,
+      blocks: [
+        { kind: "scheme", mode: "park", view: [30, 18, 72, 25.5],
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+        },
+      ],
+    },
+    {
+      id: "tab_arrival",
+      title: "Прибытия 7–12",
+      no_scroll: true,
+      blocks: [
+        { kind: "scheme", mode: "park", view: [18.4, 11.0, 54.6, 18.95],
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+        },
+      ],
+    },
+    {
+      id: "tab_departure",
+      title: "Отправления 13–18",
+      no_scroll: true,
+      blocks: [
+        { kind: "scheme", mode: "park", view: [26, 6, 62, 13],
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+        },
+      ],
+    },
+    {
+      id: "tab_sorting",
+      title: "Сортировочный 19–24",
+      no_scroll: true,
+      blocks: [
+        { kind: "scheme", mode: "park", view: [30, 0, 70, 7],
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+        },
+      ],
+    },
+    {
+      id: "tab_ranging",
+      title: "Ранжирный 25–32",
+      no_scroll: true,
+      blocks: [
+        { kind: "scheme", mode: "park", view: [120, 1, 151, 10],
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+        },
+      ],
+    },
+    {
+      id: "tab_depot",
+      title: "Депо и экипировка",
+      no_scroll: true,
+      blocks: [
+        { kind: "scheme", mode: "park", view: [58, 24, 112, 32.5],
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+        },
+      ],
+    },
+    {
+      id: "tab_leads",
+      title: "Вытяжки, горка, склады",
+      no_scroll: true,
+      blocks: [
+        { kind: "scheme", mode: "park", view: [0, 4, 34, 22],
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+        },
+      ],
+    },
+    {
+      id: "tab_throat",
+      title: "Горловина Ч (Краснодар-2)",
+      no_scroll: true,
+      blocks: [
+        { kind: "scheme", mode: "park", view: [108, 8, 151, 28],
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+        },
+      ],
+    },
+    // ------------------------------------------------------------ the park, close up
+    {
+      id: "park_arrival",
+      title: "Парк: Прибытия 7–12 · масштаб 300 %",
+      no_scroll: true,
+      blocks: [
+        { columns: [
+            [
+              { text: "Полоса обзора" },
+              { text: "тащите рамку", dim: true },
+            ],
+            [
+              { kind: "scheme", mode: "strip", view: [0, 0, 151, 32], frame: [18.4, 11.0, 54.6, 18.95], height: 42,
+                state: {
+                  routes: ["Ч-ЧМ4АП"],
+                  shunt: ["ЧМ12-56"],
+                  queued: ["НМ15-НI"],
+                  occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+                  trains: [
+                    { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+                    { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+                    { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+                    { number: "2405", section: "9П", dir: 1, kind: "freight" },
+                    { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+                    { number: "2409", section: "15П", dir: 1, kind: "freight" },
+                    { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+                  ],
+                },
+              },
+            ],
+          ],
+          widths: [124, 1],
+        },
+        { kind: "scheme", id: "park_scheme", mode: "park", view: [18.4, 11.0, 54.6, 18.95], found: "НМ9",
+          // The park's own sections; the rest of the station is dimmed and not named.
+          keep: ["7П", "8П", "9П", "10П", "11П", "12П", "35СП", "37-43СП", "170-178СП", "К1569", "К1579", "К1562"],
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+        },
+      ],
+    },
+    {
+      id: "park_departure",
+      title: "Парк: Отправления 13–18",
+      no_scroll: true,
+      blocks: [
+        { kind: "scheme", mode: "park", view: [26, 6, 62, 13],
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+        },
+      ],
+    },
+    {
+      id: "throat_ch",
+      title: "Горловина Ч",
+      no_scroll: true,
+      blocks: [
+        { kind: "scheme", mode: "park", view: [108, 8, 151, 28],
+          state: {
+            routes: ["Ч-ЧМ4АП"],
+            shunt: ["ЧМ12-56"],
+            queued: ["НМ15-НI"],
+            occupied: ["ЧП", "19П", "21П", "22П", "26П", "28П", "29П", "5ДП", "7ДП", "53П"],
+            trains: [
+              { number: "2404", section: "ЧП", dir: -1, kind: "freight", side: "above" },
+              { number: "6812", section: "8П", dir: -1, kind: "suburb" },
+              { number: "6814", section: "11П", dir: -1, kind: "suburb" },
+              { number: "2405", section: "9П", dir: 1, kind: "freight" },
+              { number: "ТЭМ2", section: "12П", dir: -1, kind: "shunt" },
+              { number: "2409", section: "15П", dir: 1, kind: "freight" },
+              { number: "6102", section: "1АП", dir: -1, kind: "suburb" },
+            ],
+            route_signals: ["ЧМII", "ЧМ4АП", "ЧМ12", "НМ15", "НI"],
+            signals: { "ПЧМ2": "Y", "ЧМII": "Y", "ЧМ4БП": "Y", "ЧМ12": "W", "М25": "W", "Ч26": "W" },
+          },
+        },
+      ],
+    },
+    // ------------------------------------------------------------ what was found
+    {
+      id: "object",
+      title: "Объект",
+      blocks: [
+        { title: "Светофор НМ9", chip: { text: "найден поиском · мигает", tone: "info" } },
+        { props: [
+            ["Где", "парк прибытия, конец пути 9 к горловине Ч; на пути поезд 2405"],
+            ["Огонь", "красный — закрыт", "error"],
+            ["Маршруты", "НМ9 → I, НМ9 → II, НМ9 → Краснодар-2 (из базы RTS)"],
+          ], label_width: 96 },
+        { heading: "Подписи на виде «Вся станция»" },
+        { table: {
+            columns: ["Что", { title: "Видно", width: 108 }, { title: "Скрыто, почему", width: 186 }],
+            rows: [
+              ["Номера путей", "69 из 70", "1: тесно"],
+              ["Литеры светофоров", "106 из 129", { text: "23: тесно", tone: "warn" }],
+              ["Номера поездов", "7 из 7", "—"],
+              ["Имена секций, № стрелок", "нет", { text: "все: мелко (с 200 %)", dim: true }],
+            ],
+        } },
+      ],
+    },
+    {
+      id: "found",
+      title: "Найдено 1",
+      blocks: [
+        { table: {
+            columns: [{ title: "Что", width: 110 }, { title: "Имя", width: 70 }, "Где"],
+            rows: [
+              { cells: ["светофор", "НМ9", "выход с пути 9 (парк прибытия)"], selected: true },
+            ],
+        } },
+      ],
+    },
+    {
+      id: "queue",
+      title: "Очередь 1",
+      blocks: [
+        { table: {
+            columns: [{ title: "№", width: 30, align: "m" }, { title: "Маршрут", width: 110 }, { title: "Поезд", width: 80 }, { title: "Состояние", width: 90 }, "Почему ждёт"],
+            rows: [
+              ["1", "НМ15 → НI", { train: { number: "2409", kind: "freight", dir: 1 } }, { chip: "ждёт", tone: "info" }, "горловина Ч занята маршрутом Ч → ЧМ4АП (поезд 2404)"],
+            ],
+        } },
+      ],
+    },
+    {
+      id: "journal",
+      title: "Журнал",
+      blocks: [
+        { table: {
+            columns: [{ title: "Время", width: 84 }, "Событие"],
+            rows: [
+              ["12:41:40", "Маршрут Ч → ЧМII → ЧМ4АП задан: приём 2404 на 4-й путь"],
+              ["12:41:52", "Маневровый ЧМ12 → вытяжка 56 задан"],
+              ["12:42:02", { text: "Маршрут НМ15 → НI: поставлен в очередь", tone: "info" }],
+            ],
+        } },
+      ],
+    },
+  ],
+
+  status: [
+    { text: "Сервер: связь есть · пинг 41 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Краснодар-1" },
+    { text: "Управление: ДСП (автономное), все парки", tone: "info" },
+    { text: "Правила сервера: Игровые" },
+    { text: "Поезд 2404 на входе Ч — маршрут на 4П задан", tone: "warn", right: true },
+    { text: "Время игры 12:42:07 · ×1", right: true },
+  ],
+}

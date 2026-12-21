@@ -479,22 +479,77 @@ int main(int argc, char** argv) {
             const auto built = simulation::build_route(*network, *plan);
             if (!built.ok()) continue;
             auto stops = simulation::savpe_stops(*network, built);
-            const int line = simulation::match_savpe_voices(stops, lines);
+            // The installed САВПЭ's voices and the route's own (as the game finds them).
+            const auto voicing = simulation::savpe_voice_stops(stops, lines, script_path ? std::optional(script_path->parent()) : std::nullopt, vfs,
+                                                               route_name);
+            const int line = voicing.line;
             std::size_t voiced = 0;
-            for (const auto& s : stops) voiced += s.arrival.empty() ? 0 : 1;
+            for (const auto& s : stops) voiced += s.voiced() ? 1 : 0;
             std::printf("%s %s: %zu stops, %zu voiced (line %d)\n", path.id.c_str(), path.file.c_str(), stops.size(), voiced,
                         line >= 0 ? static_cast<int>(lines[static_cast<std::size_t>(line)].route) : -1);
+            if (voicing.own_files > 0)
+                std::printf("  own voices: %zu files, %zu stops voiced by them\n", voicing.own_files, voicing.own);
+            const auto base = [](const std::string& f) {
+                auto at = f.find_last_of('/');
+                // A numbered phrase with its train's folder: "6409_6410_moscow_nara/10.wav".
+                if (at != std::string::npos && at > 0 && at + 1 < f.size() && f[at + 1] >= '0' && f[at + 1] <= '9')
+                    if (const auto up = f.find_last_of('/', at - 1); up != std::string::npos) at = up;
+                return f.substr(at + 1);
+            };
             for (const auto& s : stops)
             {
-                const auto base = [](const std::string& f) { return f.substr(f.find_last_of('/') + 1); };
                 const auto join = [&](const std::vector<std::string>& files) {
                     std::string out;
                     for (const auto& f : files) out += (out.empty() ? "" : " + ") + base(f);
                     return out;
                 };
-                std::printf("  %-28s %-7s at %8.0f m, platform %4.0f m, km %7.2f  name [%s] approach [%s] arrival [%s]\n",
+                std::printf("  %-28s %-7s at %8.0f m, platform %4.0f m, km %7.2f  name [%s] approach [%s] arrival [%s]%s\n",
                             s.name.c_str(), s.station ? "station" : "halt", s.far, s.length, s.km, base(s.voice).c_str(),
-                            join(s.approach).c_str(), join(s.arrival).c_str());
+                            join(s.approach).c_str(), join(s.arrival).c_str(), s.own ? " own" : "");
+            }
+            // The device along the path, as the game drives it: standing 20 s
+            // at each stop, 15 m/s between them. What it says, and whether
+            // every file is there.
+            if (stops.size() >= 2) {
+                std::vector<double> leg_start;
+                double start = 0.0;
+                for (const auto& leg : built.legs) {
+                    leg_start.push_back(start);
+                    start += leg.length();
+                }
+                std::vector<double> along;
+                for (const auto& s : stops) along.push_back((s.leg < leg_start.size() ? leg_start[s.leg] : 0.0) + s.far);
+                simulation::SavpeDevice device(stops, along, voicing.phrases);
+                std::size_t said = 0, silent = 0, missing = 0;
+                std::string first_words;
+                const auto hear = [&](const std::vector<simulation::SavpeAnnouncement>& heard) {
+                    for (const auto& a : heard) {
+                        if (a.files.empty()) {
+                            // A stop without a phrase (a line without a welcome is not one).
+                            if (a.kind != simulation::SavpeAnnouncement::Kind::welcome) ++silent;
+                            continue;
+                        }
+                        ++said;
+                        std::string words;
+                        for (const auto& f : a.files) {
+                            const auto file = core::VirtualPath::parse(f);
+                            if (!file || !vfs.exists(*file)) {
+                                ++missing;
+                                std::printf("  САВПЭ heard a missing file: %s\n", f.c_str());
+                            }
+                            words += (words.empty() ? "" : " + ") + base(f);
+                        }
+                        if (first_words.empty()) first_words = words;
+                    }
+                };
+                double at = along.front() - 10.0;
+                for (std::size_t i = 0; i < along.size(); ++i) {
+                    for (double t = 0.0; t < 20.0; t += 0.5) hear(device.update(at, 0.0f, 0.5f));
+                    if (i + 1 == along.size()) break;
+                    for (; at < along[i + 1] - 10.0; at = (std::min)(along[i + 1] - 10.0, at + 7.5)) hear(device.update(at, 15.0f, 0.5f));
+                }
+                std::printf("  САВПЭ heard: %zu announcements, %zu silent, %zu files missing; the first: %s\n", said, silent, missing,
+                            first_words.c_str());
             }
             // The timetable maker's times (stage 4) for a 130 m train at
             // most 120 km/h stopping everywhere from 0:00, strict and easy.

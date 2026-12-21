@@ -1,0 +1,180 @@
+// Sheet 12 of the plan (docs/images/signalling/12-dsp-offline.png): the
+// connection is lost. 1: no connection for 0:12: the diagram in «нет данных»
+// with the last known state pale, no command is sent, the panels are not
+// available. 2 (the window at the right): the connection is there but the
+// client noticed missed updates and waits for a snapshot: the throat Ч in
+// «нет данных» until it comes, the rest of the station as usual.
+{
+  base: "dsp-base.json5",
+  sheet: "12",
+  title: "АРМ ДСП: нет связи и пропуск обновлений",
+  caption: "1 — связи нет 0:12: схема в «нет данных» с последним известным бледно, команды недоступны; 2 — связь есть, пропуск обновлений: горловина Ч в «нет данных» до снимка",
+
+  commands: [
+    { label: "Поездной маршрут", sub: "нет связи" },
+    { label: "Маневровый", sub: "нет связи" },
+    { label: "Отмена маршрута", sub: "нет связи" },
+    { label: "Пригласительный", sub: "нет связи", responsible: true },
+    { label: "Стрелки", sub: "нет связи" },
+    { label: "Искусственное размыкание", sub: "нет связи", responsible: true },
+    { label: "Закрыть путь", sub: "нет связи" },
+    { label: "Смена направления", sub: "нет связи" },
+    { label: "Автодействие", sub: "нет связи" },
+  ],
+  command: "",
+  commands_disabled: true,
+  mode: "Команды не отправляются",
+  mode_tone: "error",
+  mode_hint: "нет связи с сервером — ждите переподключения",
+
+  control: null,
+  chips: [{ text: "нет данных с 12:42:07", tone: "nodata" }],
+  hint: {
+    lead: "Нет связи с сервером 0:12 — команды не отправляются; переподключение…",
+    text: "",
+    tone: "error",
+    items: [
+      { countdown: 0.2, tone: "error", size: 22 },
+      { text: "попытка 3 · следующая через 2 с", dim: true },
+      { button: "Переподключиться сейчас", width: 230 },
+    ],
+  },
+
+  // The last known state on «нет данных»: no switch in motion (its throw is not known now), nothing chosen.
+  state: {
+    routes: ["Н-3П", "Н5-7П"],
+    trains: [
+      { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+      { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 30 },
+      { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 34 },
+    ],
+    signals: { "Н": "YY", "Н5": "W", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+    nodata_all: true,
+  },
+  // The stretches' lamps are not known either: their cells are not shown.
+  cells: [],
+  legend: [
+    ["line", "nodata", "нет данных"],
+    ["line", "occupied", "занято (последнее известное)"],
+    ["line", "route", "маршрут (последнее известное)"],
+    ["unknown", "nodata", "огонь неизвестен"],
+  ],
+
+  // The panels as they were, dim, each with why it is not available.
+  windows: [
+    {
+      id: "object",
+      title: "Объект",
+      blocks: [
+        { title: "Светофор Н", chip: { text: "открыт: два жёлтых", tone: "dim" }, dim: true, disabled: true },
+        { props: [["Тип", "входной, нечётный"], ["Маршрут", "Н → 3П, поездной"], ["Приближение", "занято: поезд 2403"]], dim: true, disabled: true },
+        { spacer: 36 },
+        { banner: "недоступно: нет связи", tone: "nodata" },
+      ],
+    },
+    {
+      id: "queue",
+      title: "Очередь маршрутов 2",
+      blocks: [
+        { row: [
+            { radio: "Все", on: true }, { radio: "Мои" }, { radio: "Автоматика" }, { gap: 10 }, { check: "Только ждущие" },
+            "->", { text: "порядок в списке — очерёдность", dim: true },
+          ], disabled: true },
+        { table: {
+            columns: [
+              { title: "№", width: 26, align: "m" },
+              { title: "Маршрут", width: 122 },
+              { title: "Поезд", width: 76 },
+              { title: "Состояние", width: 156 },
+              "Что делается / почему ждёт",
+              { title: "Поставил", width: 96 },
+            ],
+            rows: [
+              { cells: [
+                  "1", "Ч → 4П", { train: { number: "2406", kind: "freight", dir: -1 }, dim: true }, { chip: "устанавливается", tone: "dim" },
+                  "стрелка 6 переводится в «−»", "ДСП",
+                ], dim: true },
+              { cells: [
+                  "2", "ЧII → Сосновка", { train: { number: "6812", kind: "suburb", dir: -1 }, dim: true }, { chip: "ждёт", tone: "dim" },
+                  "занят перегон Берёзово — Сосновка", "ДСП",
+                ], dim: true },
+            ],
+          }, disabled: true },
+        { spacer: 36 },
+        { banner: "очередь — на 12:42:07, команды не отправляются", tone: "nodata" },
+      ],
+    },
+    {
+      id: "journal",
+      title: "Протокол",
+      blocks: [
+        { row: [
+            { combo: "Сообщения: все", width: 190 },
+            { input: "", hint: "поиск по протоколу…", width: 462 },
+          ], disabled: true },
+        { table: {
+            columns: [{ title: "Дата и время", width: 172 }, "Сообщение"],
+            rows: [
+              { cells: ["14.12.2026 12:42:05", "Маршрут Ч → 4П принят: устанавливается"], dim: true },
+              { cells: ["14.12.2026 12:42:06", "Стрелка 6: перевод в «−» начат"], dim: true },
+              [{ text: "14.12.2026 12:42:07", dim: true }, { text: "Клиент: Связь с сервером потеряна", tone: "error" }],
+            ],
+          }, disabled: true },
+        { spacer: 36 },
+        { banner: "журнал — до 12:42:07", tone: "nodata" },
+      ],
+    },
+  ],
+  status: [
+    { text: "Сервер: нет связи · пинг —", tone: "error" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: нет данных", tone: "nodata" },
+    { text: "Нечёт: — · Чёт: —" },
+    { text: "Переподключение: попытка 3", tone: "warn", right: true },
+    { text: "Время игры 12:42:07 — последнее от сервера", right: true },
+  ],
+
+  // State 2: the connection is there, updates were missed. The window stands clear of the legend line of the
+  // station (its last item ends at about x 1350).
+  floats: [
+    {
+      id: "inset",
+      close: false,
+      collapse: true,
+      title: "Состояние 2 · связь есть, пропущены обновления",
+      rect: [1360, 490, 546, 514],
+      blocks: [
+        { row: [
+            { chip: "Сервер: связь есть · пинг 41 мс", tone: "ok" },
+            { chip: "Горловина Ч: нет данных до снимка", tone: "nodata" },
+        ] },
+        { banner: "", lead: "Пропуск обновлений: синхронизация… (тик 184 302 → снимок)", tone: "nodata", icon: "clock" },
+        { text: "Пришли изменения после тика 184 305, а применён 184 302: клиент перестал применять их, запросил снимок у сервера и до снимка показывает горловину Ч как «нет данных»; команды по ней не отправляются. Остальная станция — как обычно.", dim: true },
+        { height: -28, diagram: {
+            view: [38.6, -5.9, 63.2, 7.5],
+            yscale: 1.0,
+            stretches: false,
+            platforms: false,
+            frame: true,
+            state: {
+              routes: ["Н-3П", "Н5-7П"],
+              trains: [
+                { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 40.3 },
+                { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 40.3 },
+              ],
+              signals: { "Н": "YY", "Н5": "W", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+              nodata: ["6СП", "8СП", "10СП", "12СП", "14СП", "7П", "4СП", "2СП", "ЧП", "Пр-I-1", "Пр-II-1", "Пр-II-2"],
+            },
+        } },
+        { legend: [
+            ["line", "nodata", "нет данных до снимка"],
+            ["line", "track", "получено, как обычно"],
+        ] },
+      ],
+    },
+  ],
+  marks: [
+    { n: 1, at: [20, 147] },
+    { n: 2, block: "float:inset", corner: "tl", dx: -4, dy: -4 },
+  ],
+}

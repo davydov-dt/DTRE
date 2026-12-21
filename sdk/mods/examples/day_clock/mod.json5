@@ -1,0 +1,23 @@
+// An example mod for docs/mods-api.md that needs only stage 1, "the base",
+// with its hot reload (MOD.Save, MOD.Load): it runs now (openrts-server
+// --mod day_clock, the mod in MODS_OPENRTS/day_clock). At night the game's
+// clock runs faster, by day at its own pace; each game hour is told in the
+// server's journal.
+{
+  id: "day_clock",
+  name: "Быстрая ночь",
+  version: "1.0.0",
+  api: "1.0",
+  description: "Ночью (с 22:00 до 6:00) часы игры идут быстрее, днём — как обычно; каждый час пишется в журнал сервера.",
+  license: "GPL-3.0-or-later",
+
+  // Shown to the server's admin before the mod runs.
+  //   time: the time and the pause (time.SetSpeed)
+  permissions: ["time"],
+
+  // MOD.Settings.NightSpeed, MOD.Settings.Announce in Luau.
+  settings: {
+    night_speed: { default: 10, label: "Скорость часов ночью", min: 1, max: 60 },
+    announce: { default: true, label: "Писать в журнал каждый час" },
+  },
+}

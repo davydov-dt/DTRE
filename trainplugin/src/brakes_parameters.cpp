@@ -1,6 +1,6 @@
 // MaDaDev's Brakes.dll parameters as openRTS's cab brake devices take them
 // (legacy_consist.hpp, BrakesParameters; docs/brakes-dll-replacement.md,
-// step 2; the parameters: docs/reverse/brakes-dll.md §2, §10).
+// step 2; the parameters: docs/reverse/brakes-dll.md §2).
 #include <openrts/trainplugin/legacy_consist.hpp>
 
 #include <algorithm>
@@ -123,7 +123,7 @@ BrakesParameters brakes_parameters(const formats::EngineDefinition& engine) {
         }
         if (base == "br_kid") continue; // the speed recorder's
         if (std::find(std::begin(never_read), std::end(never_read), base) != std::end(never_read)) continue;
-        // The engine's own 292 (docs/reverse/brakes-dll.md §10): on
+        // The engine's own 292 (BR_292CUSTOM): on
         // openRTS's air the car's distributor is a real one already, a 292
         // as its type gives it; nothing more to take over.
         if (name == "br_292custom") {
@@ -244,7 +244,7 @@ simulation::CabBrakeControls cab_brake_controls(const BrakesParameters& p, const
     c.ep_hold_asked = (exchange.before & 0x10u) != 0;
     c.ep_apply_asked = (exchange.before & 0x20u) != 0;
     // The ЭП2Д's ППТ at 0 with the ЭПТ on: its КПТ commands the ЭПТ by
-    // itself (docs/reverse/brakes-dll.md, the КПТ): VI, V, VЭ hold and
+    // itself (docs/brakes-dll-replacement.md, the КПТ): VI, V, VЭ hold and
     // apply, IV and III hold. A device of the cab: with BR_MODE 1 every car
     // of the unit takes it (CabBrakeControls::multiple_unit).
     if (ids.controller >= 0 && ids.ppt >= 0 && state(ids.ppt) == 0 && c.ep_on && state(ids.controller) >= 0) {

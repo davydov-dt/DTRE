@@ -1,6 +1,8 @@
 #include <openrts/formats/track_database.hpp>
 
 #include <cmath>
+#include <cstdio>
+#include <string>
 
 #include <algorithm>
 
@@ -375,6 +377,121 @@ TrackDatabase parse_track_database(const std::string_view bytes) {
     }
     if (!found) database.error = "No TrackDB block.";
     return database;
+}
+
+namespace {
+
+// A number as the writer gives it: enough digits to read back the float.
+void put(std::string& out, const char* pattern, const auto... values) {
+    char buffer[160];
+    const int n = std::snprintf(buffer, sizeof buffer, pattern, values...);
+    if (n > 0) out.append(buffer, static_cast<std::size_t>((std::min)(n, static_cast<int>(sizeof buffer) - 1)));
+}
+
+std::string quoted(std::string text) {
+    std::replace(text.begin(), text.end(), '"', '\'');
+    return "\"" + text + "\"";
+}
+
+void put_uid(std::string& out, const TrackNodeUid& u) {
+    put(out, "\t\t\tUiD ( %d %d %u 1 %d %d %.9g %.9g %.9g %.9g %.9g %.9g )\r\n", u.world_tile_x, u.world_tile_z, u.world_uid, u.tile_x, u.tile_z,
+        u.x, u.y, u.z, u.pitch, u.heading, u.roll);
+}
+
+void put_pins(std::string& out, const TrackNode& node) {
+    put(out, "\t\t\tTrPins ( %u %u\r\n", node.in_pin_count, node.out_pin_count);
+    for (const auto& pin : node.pins) put(out, "\t\t\t\tTrPin ( %u %u )\r\n", pin.node, pin.direction);
+    out += "\t\t\t)\r\n";
+}
+
+void put_item(std::string& out, const TrackItem& item) {
+    out += "\t\t" + (item.keyword.empty() ? std::string("EmptyItem") : item.keyword) + " (\r\n";
+    put(out, "\t\t\tTrItemId ( %u )\r\n", item.id);
+    put(out, "\t\t\tTrItemSData ( %.9g %08x )\r\n", item.distance, item.data_flags);
+    if (item.has_rdata)
+        put(out, "\t\t\tTrItemRData ( %.9g %.9g %.9g %d %d )\r\n", item.rdata[0], item.rdata[1], item.rdata[2], item.rdata_tile[0], item.rdata_tile[1]);
+    if (item.has_pdata) put(out, "\t\t\tTrItemPData ( %.9g %.9g %d %d )\r\n", item.pdata[0], item.pdata[1], item.pdata_tile[0], item.pdata_tile[1]);
+    switch (item.kind) {
+    case TrackItemKind::signal:
+        put(out, "\t\t\tTrSignalType ( %08x %u %.9g ", item.signal_flags, item.signal_direction, item.signal_angle);
+        out += quoted(item.name) + " )\r\n";
+        if (!item.signal_directions.empty()) {
+            put(out, "\t\t\tTrSignalDirs ( %zu\r\n", item.signal_directions.size());
+            for (const auto& d : item.signal_directions)
+                put(out, "\t\t\t\tTrSignalDir ( %u %u %u %u )\r\n", d.junction, d.values[0], d.values[1], d.values[2]);
+            out += "\t\t\t)\r\n";
+        }
+        break;
+    case TrackItemKind::speed_post:
+        out += "\t\t\tSpeedpostTrItemData (";
+        for (const auto v : item.speed_post_data) put(out, " %.9g", v);
+        out += " )\r\n";
+        break;
+    case TrackItemKind::platform:
+        put(out, "\t\t\tPlatformTrItemData ( %08x %u )\r\n", item.item_flags, item.linked);
+        out += "\t\t\tPlatformName ( " + quoted(item.name) + " )\r\n";
+        out += "\t\t\tStation ( " + quoted(item.station) + " )\r\n";
+        put(out, "\t\t\tPlatformMinWaitingTime ( %u )\r\n", item.min_wait);
+        put(out, "\t\t\tPlatformNumPassengersWaiting ( %u )\r\n", item.passengers);
+        break;
+    case TrackItemKind::siding:
+        put(out, "\t\t\tSidingTrItemData ( %08x %u )\r\n", item.item_flags, item.linked);
+        out += "\t\t\tSidingName ( " + quoted(item.name) + " )\r\n";
+        break;
+    case TrackItemKind::crossover: put(out, "\t\t\tCrossoverTrItemData ( %u %u )\r\n", item.crossover[0], item.crossover[1]); break;
+    case TrackItemKind::pickup: put(out, "\t\t\tPickupTrItemData ( %.9g %08x )\r\n", item.pickup_amount, item.pickup_flags); break;
+    default: break;
+    }
+    out += "\t\t)\r\n";
+}
+
+} // namespace
+
+std::string write_track_database(const TrackDatabase& database) {
+    std::string out = "TrackDB (\r\n";
+    put(out, "\tSerial ( %u )\r\n", database.serial);
+    const std::size_t count = database.nodes.empty() ? 0 : database.nodes.size() - 1;
+    put(out, "\tTrackNodes ( %zu\r\n", count);
+    for (const auto& node : database.nodes) {
+        if (node.index == 0) continue;
+        put(out, "\t\tTrackNode ( %u\r\n", node.index);
+        switch (node.kind) {
+        case TrackNodeKind::vector: {
+            put(out, "\t\t\tTrVectorNode (\r\n\t\t\t\tTrVectorSections ( %zu", node.sections.size());
+            for (const auto& s : node.sections)
+                put(out, " %u %u %d %d %u %u %u 00 %d %d %.9g %.9g %.9g %.9g %.9g %.9g", s.section, s.shape, s.world_tile_x, s.world_tile_z, s.world_uid,
+                    s.flags1, s.flags2, s.tile_x, s.tile_z, s.x, s.y, s.z, s.pitch, s.heading, s.roll);
+            out += " )\r\n";
+            if (!node.items.empty()) {
+                put(out, "\t\t\t\tTrItemRefs ( %zu\r\n", node.items.size());
+                for (const auto id : node.items) put(out, "\t\t\t\t\tTrItemRef ( %u )\r\n", id);
+                out += "\t\t\t\t)\r\n";
+            }
+            out += "\t\t\t)\r\n";
+            break;
+        }
+        case TrackNodeKind::junction:
+            put(out, "\t\t\tTrJunctionNode ( %u %u %u )\r\n", node.junction_first, node.junction_shape, node.junction_last);
+            if (node.uid) put_uid(out, *node.uid);
+            break;
+        case TrackNodeKind::end:
+            out += "\t\t\tTrEndNode ( 0 )\r\n";
+            if (node.uid) put_uid(out, *node.uid);
+            break;
+        }
+        put_pins(out, node);
+        out += "\t\t)\r\n";
+    }
+    out += "\t)\r\n";
+    put(out, "\tTrItemTable ( %zu\r\n", database.items.size());
+    for (std::size_t i = 0; i < database.items.size(); ++i) {
+        const auto& item = database.items[i];
+        // A hole in the table (no item of that id): left out.
+        if (item.id != i || (item.keyword.empty() && item.kind == TrackItemKind::empty && i != 0)) continue;
+        put_item(out, item);
+    }
+    out += "\t)\r\n)\r\n";
+    return out;
 }
 
 TrackDatabase load_track_database(const core::Vfs& vfs, const core::VirtualPath& route) {

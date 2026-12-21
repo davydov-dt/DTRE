@@ -228,7 +228,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     let unlit = shader == 1 || shader == 3 || shader == 6 || material == -8 || material == -16;
     // Debug view 10 (the editor's "lighting only"): a mid grey for every
     // base colour, the light alone seen.
-    let base = select(to_linear(texel.xyz) * draw.base_color.xyz, vec3<f32>(0.18), effects.views.x > 9.5 && effects.views.x < 13.5);
+    let base = select(to_linear(texel.xyz) * draw.base_color.xyz * mod_tint(input.alpha_cut), vec3<f32>(0.18),
+                      effects.views.x > 9.5 && effects.views.x < 13.5);
     var colour = base;
     if (effects.views.x > 0.5 && effects.views.x < 1.5) {
         // Debug view: the base colour (the texture times the factor).
@@ -521,6 +522,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         }
         colour = colour + glow;
     }
+    // A script mod's emission (render.MaterialParam), lit or not.
+    colour = colour + mod_emission(input.alpha_cut);
     if (effects.views.x > 5.5 && effects.views.x < 6.5) {
         // Debug view: the emission.
         return debug_view(colour * select(0.0, 1.0, any(draw.emissive.xyz > vec3<f32>(0.0))), coverage);

@@ -1,0 +1,5 @@
+// The mod's texts (tr, trf: {1}, {2} the arguments), Russian first.
+{
+  "clock.hour": "На часах {1}",
+  "clock.refused": "скорость часов {1} не задана: {2}",
+}

@@ -298,6 +298,11 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             options.fps_background = true;
             continue;
         }
+        if (flags[i] == "--capture-scripts") {
+            options.capture_scripts = true;
+            options.capture_ui = true;
+            continue;
+        }
         if (flags[i] == "--capture-air-inspector" && has_value) {
             const int car = std::atoi(std::string(flags[++i]).c_str());
             if (car >= 1) options.capture_air_inspector = static_cast<std::size_t>(car - 1);
@@ -846,16 +851,9 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     std::cout << trf("content: %s -> %s (%zu sources, %zu files)", openrts::core::path_text(target->root).c_str(), target->path.str().c_str(), stats.sources,
                      stats.files)
               << '\n';
-    // MVer = 1 in RTS's registry key (core/installation.hpp), where the
-    // rights let it be set.
-    if (openrts::core::registry_mver() == false) {
-        if (openrts::core::set_registry_mver()) {
-            std::cout << tr("RTS's registry: MVer set to 1 (without it traction motors trip on some trains)") << '\n';
-        } else {
-            std::cout << tr("RTS's registry: MVer is not 1 and cannot be set without an administrator's rights: traction motors may trip on some trains. The launcher's Settings set it (Windows asks for the rights).")
-                      << '\n';
-        }
-    }
+    // MVer = 1 in RTS's registry key (core/installation.hpp): only told, not
+    // set; the check is the content's own.
+    if (openrts::core::registry_mver() == false) std::cout << tr("RTS's registry key has no MVer = 1: some trains' DLLs then cut traction, keep the main breaker off or stop the diesel. That is their content's own check, and openRTS does not change it: start the game once from the launcher of the build those trains came with.") << '\n';
     for (const auto& source : vfs->sources()) {
         // The layer's name as the log's language has it.
         const char* layer = openrts::core::to_string(source.layer);
@@ -961,6 +959,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
         .start_state = start_state, .start_chocks = start_chocks, .situation = situation, .start_view = start_view, .realistic_air = realistic_air,
         .physical_air = physical_air,
         .save_situation = save_situation, .root = target->root, .snapshot = snapshot, .connection = connection,
+        .server_address = mp_connect,
         .early = std::move(early), .console = mp_console, .host = mp_host, .activity = activity, .activity_folder = activity_folder,
         .load_game = load_game, .activity_name = activity_name};
     auto loaded = mode == "--shape" ? openrts::viewer::load_shape_scene(content, target->path)

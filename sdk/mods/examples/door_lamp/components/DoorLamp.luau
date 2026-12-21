@@ -1,16 +1,19 @@
 --!strict
 -- A car component: the door warning lamp. While any door of the car is open
 -- (or still moving), a lamp on each side of the car blinks.
--- An example of the PLANNED mods API (docs/mods-api.md, "Components");
--- nothing runs yet.
+-- An example of the mods API (docs/mods-api.md, "Components"). Built
+-- 2026-12-18: the component on the cars, its server part, Lit replicated
+-- (stage 5); the engine's Doors read and the lamps' render.Light (stage 6).
+-- Not yet: a node of the car's shape shown and hidden (Visual:Node, planned
+-- with the renderer's own for mods), so the lamp is a light without glass.
 --
 -- The server decides, the client shows:
--- - on the server the component lives in the car's train (its island). Its
---   Tick runs in the trains' phase of the tick, after the car's modules,
---   and reads only its own car. It is the island's own code, so it writes
---   its own field at once (a server mod's slot would make a command of it).
---   It writes one field, Lit: a state, never a "switched on", so a change
---   lost on the way cannot stick;
+-- - on the server its Tick runs in the mods' slot (built) and reads only its
+--   own car; with protocol v2's step 4 it moves into its train's island and
+--   writes its own field at once. Today the write is a command applied in
+--   phase 1 (its own class's field: no permission needed). It writes one
+--   field, Lit: a state, never a "switched on", so a change lost on the way
+--   cannot stick;
 -- - Lit is replicated to the players near the car. On the client the same
 --   file blinks two lights by Lit; nothing of the blinking goes over the
 --   network.
@@ -32,26 +35,16 @@ COMPONENT.Fields = {
 	-- the editor's inspector.
 	Offset = { Default = vector.create(1.45, 3.1, 0), Label = "Место лампы", Unit = "м" },
 	Blink = { Default = 1.0, Label = "Частота мигания (0 — горит ровно)", Unit = "Гц", Min = 0, Max = 4 },
-	-- A node of the car's shape drawn only while the lamp is lit (its glass);
-	-- empty: the shape has none.
-	Node = { Default = "", Label = "Узел модели со стеклом лампы" },
 }
 
 if SERVER then
 	function COMPONENT:Tick(_dt: number)
-		-- The car's doors: the engine's component (C++ CarDoors), read only
-		-- for a mod. Each door is open from 0 (shut) to 1. The list is walked,
-		-- never indexed: a door's place in the shape is not in the API.
+		-- The car's doors: the engine's component, read only for a mod (a
+		-- frozen table; nil on a car without doors). Open: a side's doors
+		-- open. At a player Doors also lists each door, open from 0 (shut)
+		-- to 1; the server keeps only the sides, so the server reads Open.
 		local doors = self.Car:Get("Doors")
-		local open = false
-		if doors then
-			for _, door in doors.Doors do
-				if door.Open > 0.01 then
-					open = true
-					break
-				end
-			end
-		end
+		local open = doors ~= nil and doors.Open
 		if self.Lit ~= open then
 			self.Lit = open -- marked changed, sent in the outputs phase
 		end
@@ -84,9 +77,6 @@ if CLIENT then
 		end
 		for _, light in self.Lamps do
 			light.Enabled = on
-		end
-		if self.Node ~= "" then
-			self.Car.Visual:Node(self.Node).Visible = on
 		end
 	end
 

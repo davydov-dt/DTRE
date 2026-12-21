@@ -151,6 +151,8 @@ struct ModelPortal {
     float door_half_across{}, door_half_up{};
 };
 inline constexpr std::size_t max_portals = 2;
+// Instances a frame with a script mod's colours (ModelRenderer::set_material).
+inline constexpr std::size_t mod_material_slots = 64;
 // The cab's or salon's lamps lit at once (RTS LightsInt): RTS takes
 // config.ini's Shader.NumLightsInt (64 without it, at most 1024; the MDD
 // build's 16); openRTS's frame holds 64. Until 2026-11-15 8: the 2ES6's
@@ -572,6 +574,12 @@ public:
     // A tag of the instance submitted last (0: none), the one its lamps carry
     // as ModelExtraLight::owner.
     void set_owner(std::uint32_t owner);
+    // The instance submitted last with its colours changed by a script mod
+    // (render.MaterialParam): its base colour times `tint`, `emission` (in
+    // linear light) added, lit or not; the ray-traced passes see it as
+    // authored. At most mod_material_slots instances a frame; the rest are
+    // drawn as they are.
+    void set_material(const glm::vec3& tint, const glm::vec3& emission);
     // The instance submitted last seen through a portal of the frame
     // (ModelLighting::portals): +k only through portal k - 1, -k everywhere
     // but through it beyond its far cut, 8 + k only through it between its

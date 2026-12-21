@@ -72,6 +72,7 @@ private:
         std::optional<core::VirtualPath> texture;
         std::string text;
         std::vector<std::array<float, 4>> signs;
+        std::vector<std::string> texts; // a two-sided post's, one per sign (none: `text` on each)
         std::array<float, 3> size{};
     };
     const formats::WorldObjectPlacement* world_object(const Key& key);

@@ -46,7 +46,7 @@ std::shared_ptr<StockRules> StockRules::load(const core::Vfs& vfs, std::string& 
             messages += "stock rules: " + error + "\n";
             continue;
         }
-        auto vm = std::make_unique<script::Vm>();
+        auto vm = std::make_unique<script::Vm>(script::Kind::stock_rules);
         if (!vm->run(*chunk, error)) {
             messages += "stock rules: " + error + "\n";
             continue;
@@ -89,6 +89,95 @@ const char* engine_type_name(const formats::EngineKind kind) {
     case formats::EngineKind::diesel: return "diesel";
     case formats::EngineKind::steam: return "steam";
     default: return nullptr;
+    }
+}
+
+} // namespace
+
+namespace {
+
+// A field's value as a car's file writes it: a number, text, true/false, "x y z".
+std::optional<std::string> field_text(lua_State* t, const int index) {
+    switch (lua_type(t, index)) {
+    case LUA_TBOOLEAN: return std::string(lua_toboolean(t, index) ? "true" : "false");
+    case LUA_TNUMBER: {
+        char buffer[32];
+        std::snprintf(buffer, sizeof buffer, "%.17g", lua_tonumber(t, index));
+        return std::string(buffer);
+    }
+    case LUA_TSTRING: return std::string(lua_tostring(t, index));
+    case LUA_TVECTOR: {
+        const float* v = lua_tovector(t, index);
+        char buffer[96];
+        std::snprintf(buffer, sizeof buffer, "%.9g %.9g %.9g", v[0], v[1], v[2]);
+        return std::string(buffer);
+    }
+    default: return std::nullopt;
+    }
+}
+
+// c.components as the scripts leave it (docs/mods-api.md §6.4): "type", or
+// { Type = "type", Field = value, ... }, or { Type = "type", Remove = true }.
+std::vector<formats::CarComponentEntry> read_components(lua_State* t, const int car, std::string& problem) {
+    std::vector<formats::CarComponentEntry> out;
+    lua_getfield(t, car, "components");
+    if (lua_istable(t, -1)) {
+        const int list = lua_gettop(t);
+        const int n = lua_objlen(t, list);
+        for (int i = 1; i <= n; ++i) {
+            lua_rawgeti(t, list, i);
+            formats::CarComponentEntry e;
+            if (lua_type(t, -1) == LUA_TSTRING) {
+                e.type = lua_tostring(t, -1);
+            } else if (lua_istable(t, -1)) {
+                const int entry = lua_gettop(t);
+                lua_pushnil(t);
+                while (lua_next(t, entry) != 0) {
+                    if (lua_type(t, -2) == LUA_TSTRING) {
+                        const std::string key = lua_tostring(t, -2);
+                        if (key == "Type") {
+                            if (lua_type(t, -1) == LUA_TSTRING) e.type = lua_tostring(t, -1);
+                        } else if (key == "Remove") {
+                            if (lua_toboolean(t, -1)) e.act = formats::CarComponentEntry::Act::remove;
+                        } else if (const auto value = field_text(t, -1)) {
+                            e.fields.emplace_back(key, *value);
+                        }
+                    }
+                    lua_pop(t, 1);
+                }
+            }
+            lua_pop(t, 1);
+            if (e.type.empty()) {
+                problem = "components: entry " + std::to_string(i) + " is neither a type's name nor { Type = \"mod/Name\", ... }";
+                continue;
+            }
+            out.push_back(std::move(e));
+        }
+    }
+    lua_pop(t, 1);
+    return out;
+}
+
+void push_components(lua_State* t, const std::vector<formats::CarComponentEntry>& list) {
+    lua_createtable(t, static_cast<int>(list.size()), 0);
+    int n = 0;
+    for (const auto& e : list) {
+        if (e.act == formats::CarComponentEntry::Act::add && e.fields.empty()) {
+            lua_pushlstring(t, e.type.data(), e.type.size());
+        } else {
+            lua_createtable(t, 0, static_cast<int>(e.fields.size()) + 2);
+            lua_pushlstring(t, e.type.data(), e.type.size());
+            lua_setfield(t, -2, "Type");
+            if (e.act == formats::CarComponentEntry::Act::remove) {
+                lua_pushboolean(t, 1);
+                lua_setfield(t, -2, "Remove");
+            }
+            for (const auto& [name, value] : e.fields) {
+                lua_pushlstring(t, value.data(), value.size());
+                lua_setfield(t, -2, name.c_str());
+            }
+        }
+        lua_rawseti(t, -2, ++n);
     }
 }
 
@@ -138,6 +227,9 @@ formats::WagonOverrides StockRules::apply(const formats::WagonDefinition& car, c
         if (off > 0.0f) number("compressor_off", off);
         if (capacity > 0.0f) number("compressor_capacity", capacity);
         if (gear != formats::DraftGear::file) text("draft_gear", formats::draft_gear_name(gear));
+        // The mods' components the rules before gave (level 1, docs/mods-api.md §6.4).
+        push_components(t, out.components);
+        lua_setfield(t, -2, "components");
         lua_pushvalue(t, -1);
         const int table = lua_ref(t, -1);
         lua_pop(t, 1);
@@ -189,6 +281,10 @@ formats::WagonOverrides StockRules::apply(const formats::WagonDefinition& car, c
             gear = formats::DraftGear::file;
         }
         lua_pop(t, 1);
+        std::string problem;
+        out.components = read_components(t, lua_gettop(t), problem);
+        if (!problem.empty() && impl_->messages.find(s.name + ": " + problem) == std::string::npos)
+            impl_->messages += "stock rules: " + s.name + ": " + problem + "\n";
         lua_pop(t, 1);
     }
     // What the last script left (one may take back what one before gave).

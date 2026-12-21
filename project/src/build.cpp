@@ -19,8 +19,10 @@
 #include <openrts/assets/texture.hpp>
 #include <openrts/core/json5.hpp>
 #include <openrts/core/zip_archive.hpp>
+#include <openrts/formats/route_world.hpp>
 #include <openrts/formats/shape_description.hpp>
 #include <openrts/formats/shape_file.hpp>
+#include <openrts/track/components.hpp>
 
 namespace openrts::project {
 
@@ -341,6 +343,91 @@ std::optional<RouteManifest> read_manifest(const std::string_view bytes, std::st
     return m;
 }
 
+TrackInputs read_track_inputs(const Project& project, const fs::path& installation, const fs::path& output) {
+    TrackInputs in;
+    std::error_code ec;
+    core::HashBuilder key;
+    key.add(std::uint64_t{track_rule_version});
+    // GLOBAL's tsection.dat.
+    fs::path global;
+    for (const auto& root : {installation, output.empty() ? fs::path() : output.parent_path().parent_path()})
+        if (!root.empty() && fs::exists(root / "GLOBAL" / "tsection.dat", ec)) {
+            global = root / "GLOBAL" / "tsection.dat";
+            break;
+        }
+    const auto global_bytes = global.empty() ? std::nullopt : read_file(global);
+    if (!global_bytes) {
+        in.error = "GLOBAL/tsection.dat not found: the track is built over it";
+        return in;
+    }
+    key.add(core::hash128(*global_bytes));
+    auto library = formats::parse_track_sections(*global_bytes);
+    if (!library.ok()) {
+        in.error = utf8(global) + ": " + library.error;
+        return in;
+    }
+    // Content's: its tsection.dat, its .tdb (the route's own name first).
+    const auto content = project.content();
+    if (const auto bytes = fs::exists(content / "tsection.dat", ec) ? read_file(content / "tsection.dat") : std::nullopt) {
+        in.route_sections = *bytes;
+        auto own = formats::parse_track_sections(*bytes);
+        if (!own.ok()) {
+            in.error = "tsection.dat: " + own.error;
+            return in;
+        }
+        library.merge(std::move(own));
+    }
+    key.add(core::hash128(in.route_sections));
+    in.sections = std::make_shared<const formats::TrackSectionLibrary>(std::move(library));
+    fs::path tdb;
+    for (const auto& entry : fs::directory_iterator(content, ec))
+        if (entry.is_regular_file(ec) && lower(utf8(entry.path().extension())) == ".tdb")
+            if (tdb.empty() || lower(utf8(entry.path().stem())) == lower(utf8(fs::path(project.converted_from).filename()))) tdb = entry.path();
+    in.database_name = tdb.empty() ? project.id + ".tdb" : utf8(tdb.filename());
+    if (!tdb.empty()) {
+        const auto bytes = read_file(tdb);
+        auto parsed = bytes ? formats::parse_track_database(*bytes) : formats::TrackDatabase{.error = "cannot be read"};
+        if (!parsed.ok()) {
+            in.error = in.database_name + ": " + parsed.error;
+            return in;
+        }
+        key.add(core::hash128(*bytes));
+        in.stood_for = track::track_database_objects(parsed);
+        in.original = std::make_shared<const formats::TrackDatabase>(std::move(parsed));
+    }
+    // The own pieces (a file that does not read is a piece not known: the
+    // build tells where it is laid).
+    {
+        const auto files = track::read_piece_files(content);
+        for (const auto& f : files) {
+            key.add(f.path);
+            key.add(core::hash128(f.bytes));
+        }
+        in.pieces = std::make_shared<const track::OwnPieces>(track::own_pieces(files));
+    }
+    // The numbers of the last build.
+    if (const auto bytes = read_file(project.scenes() / track::track_ids_file_name)) {
+        std::string error;
+        auto ids = track::load_track_ids(*bytes, error);
+        if (!ids) {
+            in.error = std::string("Scenes/") + track::track_ids_file_name + ": " + error;
+            return in;
+        }
+        in.ids = std::move(*ids);
+    }
+    in.key = key.digest();
+    return in;
+}
+
+track::BuiltTrack build_project_track(const scene::Scene& track_scene, const TrackInputs& inputs) {
+    if (!inputs.ok()) return {.error = inputs.error};
+    return track::build_track({.scene = &track_scene,
+                               .pieces = track::library_piece_source(inputs.sections, inputs.pieces),
+                               .sections = inputs.sections.get(),
+                               .original = inputs.original.get(),
+                               .ids = inputs.ids});
+}
+
 BuildReport build_project(const Project& project, const BuildOptions& options) {
     BuildReport report;
     const auto content = project.content();
@@ -373,6 +460,16 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
     if (db.output != utf8(report.output)) db.entries.clear();
     db.output = utf8(report.output);
 
+    // The track built of the track scene: Content's .tdb and tsection.dat
+    // are what it is built with, not carried over.
+    const bool builds_track = fs::exists(project.scenes() / "track.scene.json5", ec);
+    std::optional<TrackInputs> track_inputs;
+    if (builds_track) track_inputs = read_track_inputs(project, options.installation, report.output);
+    const auto track_source = [&](const std::string& relative) {
+        const auto name = lower(relative);
+        return builds_track && name.find('/') == std::string::npos && (name == "tsection.dat" || ends_with(name, ".tdb"));
+    };
+
     // The sources, and the import settings beside them.
     std::vector<Job> jobs;
     std::map<std::string, std::string> settings_text; // by the source they belong to (lower case)
@@ -399,6 +496,7 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
             }
             continue;
         }
+        if (prefix.empty() && track_source(relative)) continue;
         present.insert(relative);
         jobs.push_back({relative, it->path(), rule});
     }
@@ -490,6 +588,10 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
                 .add(std::uint64_t{assets::texture_container_version});
         } else if (job.rule == Rule::scene) {
             key.add(std::uint64_t{scene_rule_version});
+            // The track scene: what the track is built with. A tile's: the
+            // world objects the track scene stands for.
+            if (track_inputs && lower(job.source) == "scenes/track.scene.json5") key.add(track_inputs->key);
+            else if (track_inputs && lower(job.source).starts_with("scenes/tiles/") && !track_inputs->stood_for.empty()) key.add(track_inputs->key);
         } else if (job.rule == Rule::terrain) {
             key.add(std::uint64_t{terrain_rule_version})
                 .add(std::uint64_t{assets::terrain_importer_version})
@@ -622,6 +724,58 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
             }
             // What only the editor reads stays in the project.
             scene::strip_editor_only(*loaded.scene);
+            const bool track_scene = track_inputs && lower(job.source) == "scenes/track.scene.json5";
+            // A tile's TrackObj and Dyntrack the track scene stands for: left out.
+            if (track_inputs && !track_inputs->stood_for.empty() && lower(job.source).starts_with("scenes/tiles/")) {
+                std::vector<scene::Object*> gone;
+                for (auto* object : loaded.scene->ordered()) {
+                    const auto* msts = object->get<assets::MstsObject>();
+                    const auto* link = object->get<scene::MstsLink>();
+                    if (msts && link && !object->parent()
+                        && (msts->kind == formats::WorldObjectKind::track || msts->kind == formats::WorldObjectKind::dynamic_track)
+                        && track_inputs->stood_for.contains({link->tile_x, link->tile_z, link->uid}))
+                        gone.push_back(object);
+                }
+                for (auto* object : gone) loaded.scene->destroy(*object);
+            }
+            // The track: the route's .tdb and tsection.dat.
+            if (track_scene) {
+                if (!track_inputs->ok()) {
+                    r.state.state = SourceState::State::failed;
+                    r.state.message = "the track: " + track_inputs->error;
+                    return r;
+                }
+                const auto track = build_project_track(*loaded.scene, *track_inputs);
+                if (!track.ok()) {
+                    r.state.state = SourceState::State::failed;
+                    r.state.message = "the track: " + track.error;
+                    return r;
+                }
+                // The items' numbers the build gave: in the built scene, so
+                // the signals' placements name them.
+                track::number_track_items(*loaded.scene, track);
+                const auto files = track::route_track_files(track, track_inputs->route_sections);
+                for (const auto& [name, text] : {std::pair{track_inputs->database_name, &files.database}, std::pair{std::string("tsection.dat"), &files.sections}}) {
+                    if (!write_file_atomically(report.output / from_utf8(name), *text)) {
+                        r.state.state = SourceState::State::failed;
+                        r.state.message = name + ": cannot be written";
+                        return r;
+                    }
+                    more_outputs.push_back(name);
+                }
+                // The numbers, for the next build (the project's: kept with
+                // it; not part of the key, they follow from the scene).
+                if (track.ids != track_inputs->ids) {
+                    const auto ids_file = project.scenes() / track::track_ids_file_name;
+                    if (!write_file_atomically(ids_file, track::save_track_ids(track.ids))) {
+                        r.state.state = SourceState::State::failed;
+                        r.state.message = utf8(ids_file) + ": cannot be written";
+                        return r;
+                    }
+                }
+                if (!track.issues.empty())
+                    r.state.message = std::to_string(track.issues.size()) + " track issues, the first: " + track::track_build_issue_message(track.issues.front());
+            }
             const auto built = scene::build_scene(*loaded.scene);
             assets::Container c;
             c.type = assets::AssetType::scene;

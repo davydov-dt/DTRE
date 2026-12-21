@@ -1,0 +1,360 @@
+// Sheet 47 of the plan (docs/images/signalling/47-dsp-views.png): one station
+// (Берёзово) in two views side by side. Left, the «Игровой вид»: the possible
+// ends lit, a card with what to click next, a refusal with «Показать
+// мешающее», the legend always shown. Right, the «Профессиональный вид»:
+// dense, no hints, the real signs only, commands from the keyboard with the
+// server's answer. The view is each person's own; the rules are the server's,
+// so the status bar says «Правила сервера: Игровые» for both. Below: the
+// settings that choose all this, and the same window at 150 % of the interface
+// scale in the «Компактный» layout (the diagram and the command bar only).
+{
+  base: "dsp-base.json5",
+  sheet: "47",
+  title: "АРМ ДСП: игровой и профессиональный вид",
+  caption: "одна станция в двух видах (вид у каждого свой, правила сервера одни — «Игровые»); внизу — масштаб 150 % и раскладка «Компактный»",
+
+  stations: { "berezovo-lipovaya": "berezovo-lipovaya.layout.json5" },
+  layout: "panels",
+  // Each half is a program window of its own: its OS title, menu and status line are its own blocks.
+  no_menu: true,
+  no_status: true,
+  dock: {
+    split: "down", size: 384,
+    a: { split: "left", size: 712, a: ["settings"], b: { windows: ["compact"], no_tab_bar: true } },
+    b: {
+      split: "left", ratio: 0.5,
+      a: {
+        split: "up", size: 202,
+        a: { windows: ["game_bar"], no_tab_bar: true },
+        b: ["game_station", "game_park", "game_stretches"],
+      },
+      b: {
+        split: "up", size: 154,
+        a: { windows: ["pro_bar"], no_tab_bar: true },
+        b: {
+          split: "down", size: 250,
+          a: ["pro_protocol", "pro_queue", "pro_responsible"],
+          b: ["pro_station", "pro_park", "pro_stretches"],
+        },
+      },
+    },
+  },
+  front: ["game_station", "pro_station", "pro_protocol", "settings", "compact"],
+
+  windows: [
+    // ------------------------------------------------------------ the game view
+    {
+      id: "game_bar",
+      title: "Игровой вид",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { text: "Игровой вид", font: "heading", tone: "preview" },
+            { text: "подсказки: возможные концы, что нажать дальше, «Показать мешающее», легенда, крупные номера путей", dim: true, wrap: true },
+        ] },
+        { os_title: "openRTS — АРМ ДСП · станция Берёзово" },
+        { menu_bar: ["Файл", "Вид", "Пульт", "Станция", "Справка"], right: "Вид пульта: Игровой", tone: "preview" },
+        { columns: [
+            [
+              { row: [
+                  { button: "Поездной маршрут", sub: "F1 · выбран", chosen: true },
+                  { button: "Маневровый", sub: "F2" },
+                  { button: "Отмена маршрута", sub: "F3" },
+                  { button: "Пригласительный", sub: "ответственная", responsible: true },
+                  { button: "Стрелки", sub: "F5" },
+              ] },
+              { row: [
+                  { button: "Искусственное размыкание", sub: "ответственная", responsible: true },
+                  { button: "Закрыть путь", sub: "F7" },
+                  { button: "Смена направления", sub: "F8" },
+                  { button: "Автодействие", sub: "выкл · F9" },
+              ] },
+            ],
+            [
+              { text: "Поездной маршрут: начало Н", font: "bold" },
+              { text: "теперь нажмите конец — подсвеченный зелёным путь; Esc — отмена", dim: true },
+            ],
+          ],
+          widths: [648, 1],
+        },
+      ],
+    },
+    {
+      id: "game_station",
+      title: "Станция Берёзово",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { toggle: "Подсказки на схеме", on: true },
+            { toggle: "Имена секций", on: false },
+            { button: "Легенда: всегда", chosen: true },
+            { combo: "Масштаб: по окну", options: ["Масштаб: по окну", "Масштаб: 100 %", "Масштаб: 150 %"], width: 170 },
+        ] },
+        { id: "game",
+          diagram: {
+            view: [-2.9, -12.4, 63.2, 9.2],
+            yscale: 1.0,
+            section_names: false,
+            state: {
+              trains: [
+                { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+                { number: "6812", section: "6П", dir: -1, kind: "suburb", x: 30 },
+                { number: "ТЭМ2", section: "7П", dir: -1, kind: "shunt", x: 52.6, side: "below" },
+              ],
+              signals: { "Н": "R", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+              candidates: { signals: ["Н3", "Н4", "НI", "НII", "Н5"], tracks: ["3П", "4П", "IП", "IIП", "5П"] },
+              selected: [["signal", "Н"]],
+            },
+            overlays: [
+              // What to click next: a card in the free band under the station.
+              { note: "Что нажать дальше", at: [-0.5, -5.55], anchor: "lt", tone: "preview",
+                lines: [
+                  ["1. Начало — светофор Н: выбран", "ok"],
+                  ["2. Конец — путь, подсвеченный зелёным:", "preview"],
+                  ["   3, 5, I, II или 4 (ЛКМ по пути)", "preview"],
+                  ["Esc — отмена · Shift+ЛКМ — через точку", "dim"],
+                ] },
+              // The refusal of the click on track 6: what is in the way.
+              { frame: ["train", "6812"], tone: "error", pad: 4, width: 2.4 },
+              { frame: ["section", "6П"], tone: "error", dash: true, pad: 2 },
+              { label: "мешает: путь 6 занят (6812)", at: ["train", "6812"], corner: "tr", dx: 16, dy: -16, tone: "error", anchor: "lb" },
+            ],
+          },
+          height: -78,
+        },
+        { legend: [
+            ["line", "track", "свободно"],
+            ["line", "occupied", "занято"],
+            ["frame", "selected", "начало маршрута"],
+        ] },
+        { legend: [
+            ["frame", "candidate", "можно выбрать концом"],
+            ["frame", "error", "мешает (по кнопке)"],
+            ["lamp", ["lamp_red"], "огни как на месте"],
+        ] },
+        { status_line: [{ text: "Связь есть · 38 мс", tone: "ok" }, "ДСП Берёзово", { text: "Правила сервера: Игровые", tone: "info" }, "->", "Время игры 12:42:03 · ×1"] },
+      ],
+    },
+    {
+      id: "game_park",
+      title: "Парк Б (пути 3, 5, 7)",
+      no_scroll: true,
+      blocks: [{ diagram: { view: [8, -5.6, 58, -0.8], section_names: false } }],
+    },
+    {
+      id: "game_stretches",
+      title: "Перегоны",
+      no_scroll: true,
+      blocks: [{ diagram: { station: "berezovo-lipovaya", stretch_arrows: false } }],
+    },
+
+    // ------------------------------------------------------------ the professional view
+    {
+      id: "pro_bar",
+      title: "Профессиональный вид",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { text: "Профессиональный вид", font: "heading" },
+            { text: "как настоящий АРМ: плотно, без подсказок, только настоящие знаки, команды с клавиатуры", dim: true, wrap: true },
+        ] },
+        { os_title: "openRTS — АРМ ДСП · станция Берёзово" },
+        { menu_bar: ["Файл", "Вид", "Пульт", "Станция", "Справка"], right: "Вид пульта: Профессиональный" },
+        { columns: [
+            [
+              { row: [
+                  { button: "Поездной маршрут", key: "F1", chosen: true },
+                  { button: "Маневровый", key: "F2" },
+                  { button: "Отмена маршрута", key: "F3" },
+                  { button: "Пригласительный", key: "F4", responsible: true },
+                  { button: "Стрелки", key: "F5" },
+              ] },
+              { row: [
+                  { button: "Искусственное размыкание", key: "F6", responsible: true },
+                  { button: "Закрыть путь", key: "F7" },
+                  { button: "Смена направления", key: "F8" },
+                  { button: "Автодействие: выкл", key: "F9" },
+              ] },
+            ],
+            [
+              { text: "Режим: поездной", font: "bold" },
+            ],
+          ],
+          widths: [808, 1],
+        },
+      ],
+    },
+    {
+      id: "pro_station",
+      title: "Станция Берёзово",
+      no_scroll: true,
+      blocks: [
+        { diagram: {
+            yscale: 1.22,
+            state: {
+              routes: ["Н-3П"],
+              trains: [
+                { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+                { number: "6812", section: "6П", dir: -1, kind: "suburb", x: 30 },
+                { number: "ТЭМ2", section: "7П", dir: -1, kind: "shunt", x: 52.6, side: "below" },
+              ],
+              signals: { "Н": "YY", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+            },
+        } },
+      ],
+    },
+    {
+      id: "pro_park",
+      title: "Парк Б (пути 3, 5, 7)",
+      no_scroll: true,
+      blocks: [{ diagram: { view: [8, -5.6, 58, -0.8], state: { routes: ["Н-3П"] } } }],
+    },
+    {
+      id: "pro_stretches",
+      title: "Перегоны",
+      no_scroll: true,
+      blocks: [{ diagram: { station: "berezovo-lipovaya", stretch_arrows: false } }],
+    },
+    {
+      id: "pro_protocol",
+      title: "Протокол",
+      no_scroll: true,
+      blocks: [
+        { table: {
+            columns: [{ title: "Время", width: 76 }, { title: "Кто", width: 64 }, "Сообщение"],
+            header: false,
+            borders: false,
+            rows: [
+              [{ text: "12:35:02", dim: true }, { text: "ДСП", dim: true }, { text: "> М4 7П", font: "bold" }],
+              [{ text: "12:35:04", dim: true }, { text: "Сервер", dim: true }, "М4 7П: задан, М4 — лунно-белый"],
+              [{ text: "12:40:31", dim: true }, { text: "Сервер", dim: true }, "М4 → 7П: маневровый закончен, ТЭМ2 на 7П"],
+              { cells: ["12:40:58", "Сервер", "2403 вступил на приближение к Н — звонок"], tone: "warn" },
+              [{ text: "12:41:56", dim: true }, { text: "ДСП", dim: true }, { text: "> Н 6П", font: "bold" }],
+              { cells: ["12:41:56", "Сервер", "Н 6П: отказ — 6П занят (6812)"], tone: "error" },
+              [{ text: "12:42:01", dim: true }, { text: "ДСП", dim: true }, { text: "> Н 3П", font: "bold" }],
+              [{ text: "12:42:01", dim: true }, { text: "Сервер", dim: true }, "Н 3П: принято, стрелки 9, 11 → «−»"],
+            ],
+          },
+          height: -58,
+        },
+        { row: [
+            { text: "Команда:", font: "bold" },
+            { input: "Н 3П", width: 150 },
+            { button: "Enter", chosen: true },
+            { text: "12:42:03 Сервер: Н 3П задан · Н — два жёлтых", tone: "ok" },
+        ] },
+        { status_line: [{ text: "Связь есть · 38 мс", tone: "ok" }, "ДСП Берёзово", { text: "Правила сервера: Игровые", tone: "info" }, "->", "Время игры 12:42:03 · ×1"] },
+      ],
+    },
+    {
+      id: "pro_queue",
+      title: "Очередь 0",
+      blocks: [
+        { table: {
+            columns: [{ title: "№", width: 30 }, { title: "Маршрут", width: 134 }, { title: "Поезд", width: 88 }, { title: "Состояние", width: 150 }, "Что делается / почему ждёт"],
+            rows: [],
+        } },
+      ],
+    },
+    {
+      id: "pro_responsible",
+      title: "Ответственные",
+      blocks: [
+        { table: {
+            columns: [{ title: "Время", width: 84 }, { title: "№", width: 34 }, "Событие"],
+            rows: [],
+        } },
+      ],
+    },
+
+    // ------------------------------------------------------------ the settings
+    {
+      id: "settings",
+      title: "Настройки — Пульт ДСП",
+      close: true,
+      blocks: [
+        { row: [
+            { text: "Свои настройки", font: "heading", tone: "info" },
+            { text: "вид, масштаб, раскладка — у каждого свои; правила — сервера", dim: true, wrap: true },
+        ] },
+        { heading: "Вид пульта — ваш, другие ДСП не видят" },
+        { row: [{ radio: "Игровой — подсказки на схеме, легенда, крупные номера путей", on: true }] },
+        { row: [{ radio: "Профессиональный — плотно, без подсказок, команды с клавиатуры" }] },
+        { heading: "Размеры" },
+        { row: [{ text: "Масштаб интерфейса", width: 196 }, { slider: "150 %", fraction: 0.6, width: 300, label: "75–200 %, по монитору" }] },
+        { row: [{ text: "Размер шрифта", width: 196 }, { slider: "обычный", fraction: 0.25, width: 300 }] },
+        { row: [{ text: "Раскладка окон", width: 196 }, { combo: "Компактный — только схема и командная строка",
+                 options: ["Компактный — только схема и командная строка", "Один монитор", "Два монитора", "Три монитора"], width: 470 }] },
+        { row: [{ gap: 196 }, { text: "ещё: Один монитор · Два монитора · Три монитора", dim: true }] },
+        { heading: "Правила — сервера, одни на всех" },
+        { row: [{ text: "Правила сервера", width: 196 }, { combo: "Игровые", options: ["Игровые", "Профессиональные"], width: 150, disabled: true },
+                { text: "меняет администратор сервера", dim: true }] },
+        { text: "Игровые: стрелка 1 с, очередь вручную, ответственная команда — с причиной. Профессиональные: стрелка 3 с (спаренная 6 с), маршрут около 40 с, ответственные — в два шага со счётчиком.", dim: true },
+      ],
+    },
+
+    // ------------------------------------------------------------ 150 %, «Компактный»
+    {
+      id: "compact",
+      title: "openRTS — АРМ ДСП · станция Берёзово",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { text: "То же окно: масштаб интерфейса 150 %, раскладка «Компактный»", font: "heading", tone: "info" },
+            { text: "только схема и командная строка", dim: true },
+        ] },
+        { os_title: "openRTS — АРМ ДСП · станция Берёзово", scale: 1.5 },
+        { kind: "big_buttons", button_height: 60,
+          buttons: [
+            { label: "Поездной маршрут", sub: "F1 · выбран", chosen: true },
+            { label: "Маневровый", sub: "F2" },
+            { label: "Отмена маршрута", sub: "F3" },
+            { label: "Пригласительный", sub: "ответственная", responsible: true },
+            { label: "Стрелки", sub: "F5" },
+            { label: "Ещё ↓", sub: "4 команды" },
+          ],
+        },
+        { diagram: {
+            yscale: 1.0,
+            section_names: false,
+            state: {
+              trains: [
+                { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+                { number: "6812", section: "6П", dir: -1, kind: "suburb", x: 30 },
+                { number: "ТЭМ2", section: "7П", dir: -1, kind: "shunt", x: 52.6, side: "below" },
+              ],
+              signals: { "Н": "R", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+              candidates: { signals: ["Н3", "Н4", "НI", "НII", "Н5"], tracks: ["3П", "4П", "IП", "IIП", "5П"] },
+              selected: [["signal", "Н"]],
+            },
+        } },
+      ],
+    },
+  ],
+
+  // The refusal of the click on track 6, over the game view's diagram.
+  floats: [
+    {
+      id: "toast",
+      no_title: true,
+      at: { block: "game", corner: "br", dx: -10, dy: -8, anchor: "rb" },
+      width: 392,
+      blocks: [
+        { card: [
+            { row: [
+                { icon: "fail", tone: "error" },
+                { text: "Маршрут Н → 6П не задан", font: "bold" },
+                "->",
+                { text: "12:41:56", font: "small", dim: true },
+            ] },
+            { text: "путь 6 занят: на нём поезд 6812" },
+            { row: [
+                { button: "Показать мешающее · показано", chosen: true },
+                { button: "Закрыть" },
+            ] },
+          ], tone: "error" },
+      ],
+    },
+  ],
+
+}

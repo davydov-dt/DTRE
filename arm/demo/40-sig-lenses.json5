@@ -1,0 +1,194 @@
+// Sheet 40 of the plan (docs/images/signalling/40-sig-lenses.png): the lenses of an RTS signal
+// model: at the left the head from the front with its lenses (the lights of the sigcfg heads
+// merged by place), at the right the table «a lens of the model → its letter and colour»; the
+// warning «two yellow ones are named Ж1 and Ж2»; under it the models of the route, one with
+// the edit «merge».
+{
+  base: "editor-base.json5",
+  sheet: "40",
+  title: "Линзы модели",
+  caption: "огни трёх голов sigcfg сведены по месту в 5 линз Y1, G, R, Y2, W → буквы Ж1, З, К, Ж2, Б; две жёлтые названы Ж1 и Ж2; у YG_RY-new правка merge",
+
+  status: [
+    { text: "Выбрано: линза Y2 модели T_Signal_Head_YG_RY_I-new" },
+    { text: "Модель стоит у: Н, Ч" },
+    { text: "Огней 3 голов: 9 → линз: 5" },
+    { text: "MCP: выкл", right: true },
+    { text: "Собрано 12:31", right: true },
+  ],
+
+  windows: [
+    { id: "bar", title: "Главная панель", no_scroll: true, blocks: [
+      { kind: "editor_bar",
+        buttons: [
+          { icon: "play", text: "Играть", key: "Ctrl+P" },
+          { icon: "pause", text: "Пауза", disabled: true },
+          { icon: "stop", text: "Стоп", disabled: true },
+        ],
+        launch: "Запуск: ТЭМ2 · «отсюда» · 12:40 · лето · ясно",
+        after: [{ text: "Собрать маршрут", key: "Ctrl+B" }],
+        mode: "Режим: Правка · правок сигнализации: 2 (горячая перезагрузка: вкл)" },
+    ] },
+
+    { id: "hierarchy", title: "Иерархия", blocks: [
+      { row: [{ input: "", hint: "поиск по иерархии…", width: 262 }] },
+      { tree: [
+        { text: "Участок Сосновка — Кедровая", children: [
+          { text: "Мир", open: false, children: ["Тайл −4493, 14580"] },
+          { text: "Сигнализация (родная)", children: [
+            { text: "Станция Берёзово", open: false, children: ["Входные", "Выходные (12)", "Маневровые (4)", "Проходные (4)", "Маршруты (23)"] },
+            { text: "Модели светофоров (9)", children: [
+              { text: "YG_RY_I-new  — Н, Ч", selected: true },
+              "YG_RY-new  — merge",
+              "YG_R-new",
+              "Yx_RY-new",
+              "GR_YW-new",
+              "WB-new",
+              "WR-new",
+              "Head_I-new",
+              "PS45_Left_YGR_YGW",
+            ] },
+            { text: "Перегон Берёзово — Липовая", open: false, children: ["Проходные"] },
+          ] },
+        ] },
+      ] },
+    ] },
+
+    // The chosen lens.
+    { id: "inspector", title: "Инспектор", blocks: [
+      { text: "Линза Y2 модели YG_RY_I-new", font: "bold" },
+      { row: [{ text: "Буква", dim: true, width: 104 }, { combo: "Ж2", width: 110, options: ["Ж1", "Ж2", "З", "К", "Б"] }] },
+      { row: [{ chip: "выведено: вторая жёлтая сверху", tone: "info" }] },
+      { props: [
+          ["Цвет", "жёлтый (yellow, LightsTab)"],
+          ["Место", "x 0,00 · y 6,00 · z 0,07 м"],
+          ["Стекло", "найдено в LOD0, 4 мм от огня"],
+          ["Размер", "Radius 0,40 (это спрайт)"],
+          ["Огни голов", "Yx_RY_I: Y2; Yx_xY: Y2"],
+          ["Роль", "нижний жёлтый в «ЖЖ»"],
+          ["Мигание", "нет: мигает только Ж1"],
+        ], label_width: 104 },
+      { heading: "Правки линз — на модель" },
+      { text: "Правка здесь меняет все светофоры с этой моделью: сейчас Н и Ч. Для одного светофора — вкладка «Свойства».", dim: true },
+      { buttons: [
+          { button: "Поменять Ж1 и Ж2 местами" },
+          { button: "Свести с соседней линзой (merge)…" },
+          { button: "Разделить огни (split)…", disabled: true },
+        ], per_row: 1 },
+      { text: "нельзя: у линзы огни одного цвета в одной точке", dim: true },
+    ] },
+
+    { id: "log", title: "Журнал", blocks: [
+      { table: {
+          columns: [{ title: "Время", width: 86 }, { title: "Откуда", width: 128 }, "Сообщение"],
+          rows: [
+            ["12:38:50", "Сигнализация", "YG_RY_I-new: 9 огней 3 голов sigcfg → 5 линз (допуск 3 см по x и y, 12 см по z)"],
+            ["12:38:50", "Геометрия", "YG_RY_I-new: 5 стёкол найдено в LOD0, огонь от стекла 1–9 мм"],
+            ["12:38:50", "Сигнализация", { text: "YG_RY-new: огни Y и R двух голов разошлись на 5 см — 6 линз вместо 4", tone: "warn" }],
+            ["12:39:40", "Сигнализация", { text: "YG_RY-new: правка merge (Y 7,46 + 7,41 → Y1; R 6,34 + 6,29 → R)", tone: "warn" }],
+          ],
+      } },
+    ] },
+    { id: "assets", title: "Ассеты", blocks: [{ text: "Ассеты маршрута: окно редактора карт, на этом листе не показано.", dim: true }] },
+    { id: "edit", title: "Правка", blocks: [{ text: "Правка: 3D-вид редактора карт, на этом листе закрыт вкладкой светофора.", dim: true }] },
+    { id: "game", title: "Игра", blocks: [{ text: "Игра: запуск маршрута из редактора, на этом листе не идёт.", dim: true }] },
+
+    { id: "doc", title: "Светофор Ч", blocks: [
+      { active: 2, tabs: [
+        { title: "Свойства и предпросмотр", blocks: [{ text: "Свойства и предпросмотр светофора Ч — лист 38 плана.", dim: true }] },
+        { title: "Таблица показаний", blocks: [{ text: "Таблица показаний светофора Ч — лист 39 плана.", dim: true }] },
+        { title: "Линзы модели", blocks: [
+          { row: [
+              { text: "Линзы модели · T_Signal_Head_YG_RY_I-new.s", font: "title" },
+              "->",
+              { chip: "модель стоит у Н и Ч", tone: "info" },
+          ] },
+          { columns: [
+            // ---- the head from the front
+            [
+              { heading: "Вид спереди: огни голов, сведённые в линзы" },
+              { row: [
+                  { radio: "все головы", on: true },
+                  { radio: "одна:" },
+                  { combo: "YG_R-new", width: 150, options: ["YG_R-new", "Yx_RY_I-new", "Yx_xY-new"] },
+              ] },
+              { kind: "lens_view", height: 488, top: 7.75, bottom: 4.95, axis: "y, м",
+                ticks: ["5,0", "5,5", "6,0", "6,5", "7,0", "7,5"],
+                mast: 7.55, housings: [[7.41, 7.12], [6.29, 6.00], [5.24, 5.24]],
+                lenses: [
+                  { name: "Y1", colour: "yellow", y: 7.41, lights: 3, title: "Y1 · 7,41", sub: "огней 3: YG_R, Yx_RY_I, Yx_xY" },
+                  { name: "G", colour: "green", y: 7.12, lights: 1, title: "G · 7,12", sub: "огней 1: YG_R" },
+                  { name: "R", colour: "red", y: 6.29, lights: 2, title: "R · 6,29", sub: "огней 2: YG_R, Yx_RY_I" },
+                  { name: "Y2", colour: "yellow", y: 6.00, lights: 2, title: "Y2 · 6,00", sub: "огней 2: Yx_RY_I, Yx_xY", selected: true },
+                  { name: "W", colour: "white", y: 5.24, lights: 1, title: "W · 5,24", sub: "огней 1: Yx_RY_I" },
+                ] },
+              { kind: "author_legend", items: [
+                  ["light", "yellow", "огонь одной головы sigcfg"],
+                  ["lens", "", "выбранная линза"],
+              ] },
+              { text: "Огни берутся у всех голов фигуры в sigcfg, а не только поставленных в мире: так не пропадёт линза, которую поставленные головы не зажигают.", dim: true },
+            ],
+            // ---- the lenses' table
+            [
+              { heading: "Линза модели → буква и цвет" },
+              { table: {
+                  columns: [
+                    { title: "Линза", width: 60 },
+                    { title: "y, м", width: 56 },
+                    { title: "Огней", width: 56 },
+                    { title: "Буква", width: 100 },
+                    { title: "Цвет", width: 138 },
+                    "Роль",
+                    { title: "Откуда", width: 112 },
+                  ],
+                  rows: [
+                    ["Y1", "7,41", "3", { combo: "Ж1", width: 92, options: ["Ж1", "Ж2", "З", "К", "Б"] }, [{ lamp: "yellow" }, "жёлтый"],
+                      "поездные; верхний в «ЖЖ»", { chip: "выведено", tone: "info" }],
+                    ["G", "7,12", "1", { combo: "З", width: 92, options: ["Ж1", "Ж2", "З", "К", "Б"] }, [{ lamp: "green" }, "зелёный"],
+                      "поездные", { chip: "выведено", tone: "info" }],
+                    ["R", "6,29", "2", { combo: "К", width: 92, options: ["Ж1", "Ж2", "З", "К", "Б"] }, [{ lamp: "red" }, "красный"],
+                      "запрещающий", { chip: "выведено", tone: "info" }],
+                    { selected: true, cells: ["Y2", "6,00", "2", { combo: "Ж2", width: 92, options: ["Ж1", "Ж2", "З", "К", "Б"] }, [{ lamp: "yellow" }, "жёлтый"],
+                      "нижний в «ЖЖ»", { chip: "выведено", tone: "info" }] },
+                    ["W", "5,24", "1", { combo: "Б", width: 92, options: ["Ж1", "Ж2", "З", "К", "Б"] }, [{ lamp: "white" }, "лунно-белый"],
+                      "пригласит., маневровый", { chip: "выведено", tone: "info" }],
+                  ],
+              } },
+              { card: [
+                  { row: [{ icon: "warn", tone: "warn" }, { text: "Две жёлтые — названы Ж1 и Ж2 (сверху вниз)", font: "bold", tone: "warn" }] },
+                  { text: "В шаблоне cis.entry «Ж» — это Ж1, «ЖЖ» — Ж1 и Ж2, «Ж мигающий + Ж» мигает Ж1. Если на этой модели жёлтый для «Ж» — нижний, поменяйте буквы местами.", indent: 24 },
+                  { row: [{ gap: 24 }, { button: "Поменять Ж1 и Ж2" }, { button: "Верно, скрыть предупреждение" }] },
+                ], tone: "warn" },
+              { heading: "Сведение огней по месту" },
+              { row: [
+                  { text: "Допуск x и y", dim: true, width: 110 },
+                  { input: "3 см", width: 80 },
+                  { text: "по z", dim: true },
+                  { input: "12 см", width: 80 },
+                  { chip: "выведено: умолчание плана, проверено на 7 маршрутах", tone: "info" },
+              ] },
+              { row: [{ check: "Привязывать линзу к центру стекла (поиск круглого диска в LOD0)", on: true }] },
+              { heading: "Модели светофоров участка" },
+              { table: {
+                  columns: [
+                    { title: "Модель", width: 158 },
+                    { title: "Где стоит", width: 100 },
+                    "Линзы",
+                    { title: "Состояние", width: 216 },
+                  ],
+                  rows: [
+                    ["YG_RY_I-new", "Н, Ч", "Y1, G, R, Y2, W", { chip: "выведено", tone: "info" }],
+                    ["YG_RY-new", "1П-1, 2П-5", "6 мест огней → 4 линзы: Y 7,46 и 7,41 → Y1; R 6,34 и 6,29 → R", { chip: "правка merge · было: 6", tone: "warn" }],
+                    ["GR_YW-new", "Н4 … Н10", "G, R | Y, W — два столбца, x 0,28", { chip: "выведено", tone: "info" }],
+                    ["WB-new", "М1 … М4", "W, B — маневровый по цвету линз", { chip: "выведено", tone: "info" }],
+                    ["Head_I-new", "Н (рядом)", "W 5,29 — отдельный столбик пригласительного, сведён с мачтой Н", { chip: "выведено", tone: "info" }],
+                    ["PS45_Left_YGR_YGW", "1П-4 повт.", "2 линзы ПС-45: в одной точке огни разных цветов — так и задумано", { chip: "выведено", tone: "info" }],
+                  ],
+              } },
+            ],
+          ], widths: [440, 1], borders: true },
+        ] },
+      ] },
+    ] },
+  ],
+}

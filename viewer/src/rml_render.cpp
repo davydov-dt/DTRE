@@ -164,6 +164,7 @@ struct RmlRender::Impl {
     struct Pass {
         std::uint32_t target = 0;
         std::vector<Command> commands;
+        int x = 0, y = 0; // the context's point at the image's corner
     };
 
     WGPUDevice device = nullptr;
@@ -603,9 +604,9 @@ bool RmlRender::set_canvas(const std::uint32_t id, const std::uint32_t width, co
     return true;
 }
 
-void RmlRender::begin(const std::uint32_t id) {
+void RmlRender::begin(const std::uint32_t id, const int x, const int y) {
     auto& impl = *impl_;
-    impl.passes.push_back({.target = id});
+    impl.passes.push_back({.target = id, .x = x, .y = y});
     impl.current = &impl.passes.back();
     impl.scissor = false;
     impl.transformed = false;
@@ -687,10 +688,11 @@ void RmlRender::encode(const WGPUCommandEncoder encoder) {
             wgpuRenderPassEncoderSetBindGroup(encoded, 0, impl.uniform_group, 1, &offset);
             wgpuRenderPassEncoderSetBindGroup(encoded, 1, (command.texture ? command.texture : impl.white)->group, 0, nullptr);
             if (command.scissor) {
-                const int x0 = std::clamp(command.rect.Left(), 0, static_cast<int>(image.width));
-                const int y0 = std::clamp(command.rect.Top(), 0, static_cast<int>(image.height));
-                const int x1 = std::clamp(command.rect.Left() + command.rect.Width(), x0, static_cast<int>(image.width));
-                const int y1 = std::clamp(command.rect.Top() + command.rect.Height(), y0, static_cast<int>(image.height));
+                const int left = command.rect.Left() - pass.x, top = command.rect.Top() - pass.y;
+                const int x0 = std::clamp(left, 0, static_cast<int>(image.width));
+                const int y0 = std::clamp(top, 0, static_cast<int>(image.height));
+                const int x1 = std::clamp(left + command.rect.Width(), x0, static_cast<int>(image.width));
+                const int y1 = std::clamp(top + command.rect.Height(), y0, static_cast<int>(image.height));
                 if (x1 <= x0 || y1 <= y0) continue;
                 wgpuRenderPassEncoderSetScissorRect(encoded, static_cast<std::uint32_t>(x0), static_cast<std::uint32_t>(y0),
                                                     static_cast<std::uint32_t>(x1 - x0), static_cast<std::uint32_t>(y1 - y0));
@@ -751,8 +753,9 @@ void RmlRender::RenderGeometry(const Rml::CompiledGeometryHandle geometry, const
     if (!impl.current || geometry == 0 || impl.current->target >= impl.targets.size()) return;
     const auto& target = impl.targets[impl.current->target].image;
     if (!target.texture) return;
-    // The image's projection: x right, y down in its pixels.
-    const auto projection = Rml::Matrix4f::ProjectOrtho(0.0f, static_cast<float>(target.width), static_cast<float>(target.height), 0.0f,
+    // The image's projection: x right, y down in its pixels (from the pass's corner).
+    const float x = static_cast<float>(impl.current->x), y = static_cast<float>(impl.current->y);
+    const auto projection = Rml::Matrix4f::ProjectOrtho(x, x + static_cast<float>(target.width), y + static_cast<float>(target.height), y,
                                                          -10000.0f, 10000.0f);
     Rml::Matrix4f matrix = projection;
     if (impl.transformed) {

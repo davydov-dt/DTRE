@@ -10,9 +10,11 @@ add_library(openrts_net STATIC
     src/snapshot.cpp
     src/voice.cpp
     src/wire.cpp
+    src/v2/clock.cpp
     src/v2/codec.cpp
     src/v2/frames.cpp
-    src/v2/messages.cpp)
+    src/v2/messages.cpp
+    src/v2/signalling.cpp)
 openrts_configure_target(openrts_net)
 if(WIN32)
     target_link_libraries(openrts_net PUBLIC ws2_32)

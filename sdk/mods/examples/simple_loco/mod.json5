@@ -1,20 +1,21 @@
-// An example mod for docs/mods-api.md: a minimal train plugin in Luau, in
-// the style of the locomotive DLLs' ts.h (Cab, Engine, Loco). A draft of the
-// PLANNED API (stage 5 of docs/scripting.md): nothing here runs yet. The
-// manifest's form is proposed.
+// An example mod for docs/mods-api.md: a teaching train plugin in Luau
+// (stage 5, built 2026-12-18), in the style of the locomotive DLLs' ts.h
+// (Cab, Engine, Loco). Its force, brake and compressor are fixed numbers,
+// not a model of any locomotive.
 //
-// The plugin is not started by the manifest: the locomotive's .eng names it,
-// as it names a native plugin now (docs/train-systems.md, "Native plugins"):
+// The plugin is not started by the manifest: a locomotive's .eng names it,
+// as it names a native plugin (docs/train-systems.md, "Native plugins"):
 //     EngExtended ( ORTSTrainPlugin ( "logic.luau" ) )
-// The file joins the VFS with the mod's TRAINS/ folder, so the .eng of
-// TRAINS/TRAINSET/openRTS_SimpleLoco finds logic.luau beside it. A mod may
-// bring that .eng too, or replace another locomotive's by the same path.
+// The mod's TRAINS/ folder joins the VFS, so the plugin lies in
+// TRAINS/TRAINSET/openRTS_SimpleLoco. The mod brings no .eng and changes no
+// train: copy a locomotive into a folder of your own and name the plugin in
+// the copy's .eng (logic.luau says how).
 {
   id: "simple_loco",
-  name: "Простой электровоз (пример плагина)",
-  version: "1.0.0",
+  name: "Учебный электровоз (пример плагина)",
+  version: "1.1.0",
   api: "1.0",
-  description: "Пример логики локомотива на Luau: ГВ, токоприёмник, контроллер, реверсор, амперметр.",
+  description: "Учебная логика локомотива на Luau: ГВ, токоприёмник, контроллер, реверсор, тормоз в два положения. Не модель настоящего локомотива.",
   license: "GPL-3.0-or-later",
   permissions: [],
 }

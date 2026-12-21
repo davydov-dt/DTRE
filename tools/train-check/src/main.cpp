@@ -138,9 +138,35 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
     // --i-ii: from empty, the pipe at the head second by second in I held
     // 20 s, then from empty again in II (testers 2026-12-09: II must not
     // charge the pipe faster than I), then nothing else.
+    // --release-i <step, atm>: charged in II, a service step of that much by
+    // the УР, 30 s in IV, then I held 20 s: the УР and the pipe at the head,
+    // the middle and the tail every half second (testers 2026-12-18 on the
+    // pipe's rise in I).
+    float release_i = 0.0f;
+    if (const auto flag = std::find(args.begin(), args.end(), "--release-i"); flag != args.end() && flag + 1 != args.end()) {
+        release_i = static_cast<float>(std::atof((flag + 1)->c_str()));
+        args.erase(flag, flag + 2);
+    }
+    // --i-hold <s>: I held so long, then 40 s in II (the pipe's fall after
+    // I; testers 2026-12-18).
+    float i_hold = -1.0f;
+    if (const auto flag = std::find(args.begin(), args.end(), "--i-hold"); flag != args.end() && flag + 1 != args.end()) {
+        i_hold = static_cast<float>(std::atof((flag + 1)->c_str()));
+        args.erase(flag, flag + 2);
+    }
     const auto i_ii_flag = std::find(args.begin(), args.end(), "--i-ii");
     const bool i_ii = i_ii_flag != args.end();
     if (i_ii) args.erase(i_ii_flag);
+    // --step-profile: the service step's wagons' cylinders along the train
+    // (seven of them, head to tail) at 5, 10, 20 and 60 s; --step-iv: the
+    // handle in IV after V instead of III (testers 2026-12-18: the head
+    // cars brake harder than the tail ones).
+    const auto profile_flag = std::find(args.begin(), args.end(), "--step-profile");
+    const bool step_profile = profile_flag != args.end();
+    if (step_profile) args.erase(profile_flag);
+    const auto iv_flag = std::find(args.begin(), args.end(), "--step-iv");
+    const bool step_iv = iv_flag != args.end();
+    if (step_iv) args.erase(iv_flag);
     // --seed <n>: the condition's seed (each car's leak and tempo).
     unsigned seed = 1;
     if (const auto flag = std::find(args.begin(), args.end(), "--seed"); flag != args.end() && flag + 1 != args.end()) {
@@ -247,6 +273,30 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
         train.set_air(k, {.pipe = 0.0f, .charging_pipe = 0.0f, .cylinder = 0.0f, .auxiliary = 0.0f, .control = 0.0f,
                           .main_reservoir = c.main_reservoir});
     }
+    if (release_i > 0.0f) {
+        driver->brake = simulation::DriverHandles::BrakeHandle::running;
+        for (int k = 0; k < static_cast<int>(900.0 / simulation::train_step); ++k) train.step();
+        const float charged = driver->equalising;
+        driver->brake = simulation::DriverHandles::BrakeHandle::service;
+        while (driver->equalising > charged - release_i) train.step();
+        driver->brake = simulation::DriverHandles::BrakeHandle::lap_feed;
+        for (int k = 0; k < static_cast<int>(30.0 / simulation::train_step); ++k) train.step();
+        std::printf("a step of %.2f, 30 s in IV, then I (MR %.2f): s  УР  pipe head/middle/tail  cylinder engine/head/tail\n", release_i,
+                    train.cars().front().main_reservoir);
+        driver->brake = simulation::DriverHandles::BrakeHandle::charge;
+        const int halves = i_hold >= 0.0f ? static_cast<int>(i_hold * 2.0f + 0.5f) + 80 : 40;
+        for (int half = 0; half <= halves; ++half) {
+            if (i_hold >= 0.0f && half == static_cast<int>(i_hold * 2.0f + 0.5f)) {
+                driver->brake = simulation::DriverHandles::BrakeHandle::running;
+                std::printf("  II\n");
+            }
+            const auto& c = train.cars();
+            std::printf("  %4.1f  %.2f  %.2f/%.2f/%.2f  %.2f/%.2f/%.2f\n", half * 0.5, driver->equalising, c.front().pipe, c[n / 2].pipe,
+                        c.back().pipe, c.front().cylinder, c[n - count].cylinder, c.back().cylinder);
+            for (int k = 0; k < static_cast<int>(0.5 / simulation::train_step + 0.5); ++k) train.step();
+        }
+        return 0;
+    }
     if (i_ii) {
         const auto empty = [&] {
             for (std::size_t k = 0; k < n; ++k) {
@@ -314,13 +364,24 @@ int charge_test(const core::Vfs& vfs, std::vector<std::string> args) {
     double time = 0.0;
     while (time < 60.0) {
         if (time >= 1.6 && driver->brake == simulation::DriverHandles::BrakeHandle::service) {
-            driver->brake = simulation::DriverHandles::BrakeHandle::lap;
+            driver->brake = step_iv ? simulation::DriverHandles::BrakeHandle::lap_feed : simulation::DriverHandles::BrakeHandle::lap;
         }
         train.step();
         time += simulation::train_step;
         for (std::size_t k = 0; k < n; ++k) {
             if (applied[k] < 0.0 && train.cars()[k].cylinder > 0.1f) applied[k] = time;
             if (filling[k] < 0.0 && train.cars()[k].cylinder > 0.05f) filling[k] = time;
+        }
+        if (step_profile) {
+            for (const double at : {5.0, 10.0, 20.0, 60.0}) {
+                if (std::abs(time - at) >= simulation::train_step / 2) continue;
+                std::printf("  step %s, %2.0f s: ТЦ/ТМ", step_iv ? "IV" : "III", at);
+                for (int s = 0; s <= 6; ++s) {
+                    const auto k = (n - count) + static_cast<std::size_t>(s) * (count - 1) / 6;
+                    std::printf(" %.2f/%.2f", train.cars()[k].cylinder, train.cars()[k].pipe);
+                }
+                std::printf("\n");
+            }
         }
     }
     const std::size_t first = n - count, last = n - 1;

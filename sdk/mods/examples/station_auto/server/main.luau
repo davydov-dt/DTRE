@@ -1,6 +1,8 @@
 --!strict
 -- The station dispatcher's (ДСП's) automation for one station.
--- An example of the PLANNED mods API (docs/mods-api.md); nothing runs yet.
+-- An example of the mods API (docs/mods-api.md), stages 2 and 3 (built
+-- 2026-12-18); openrts.mods runs it ("station auto": its panel and its
+-- button).
 --
 -- Every 2 s of game time it looks at the trains coming up to the station
 -- and queues each one segment, as the dispatcher's «Собрать маршрут» does:
@@ -163,13 +165,18 @@ local function open_panel(player: Player)
 	if player.Role ~= "dispatcher" or panels[player] then
 		return
 	end
-	local form = ui.ShowTo(player, "ui/panel.rml", {
+	local form, why = ui.ShowTo(player, "ui/panel.rml", {
 		Station = settings.Station,
 		Enabled = enabled,
 		Last = last_line,
-	})
+	}, { Title = `Автоматика станции {settings.Station}` })
+	if not form then
+		-- An older openRTS, or 32 forms open at him: he goes without it.
+		util.Log.Info(`панель не открыта у {player.Nick}: {why}`)
+		return
+	end
 	panels[player] = form
-	form.OnEvent:Connect(function(name: string, _values)
+	form.OnEvent:Connect(function(name: string, _values, _value)
 		-- A form's events come from a player: check who sends them.
 		if name == "toggle" and player.Role == "dispatcher" then
 			enabled = not enabled

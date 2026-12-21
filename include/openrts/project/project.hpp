@@ -24,6 +24,27 @@ namespace openrts::project {
 
 inline constexpr const char* project_file_name = "project.json5";
 
+// The track's limits the editor's checks hold it to (docs/editor.md stage
+// 4, part 5; track/check.hpp); under them a warning. The main tracks'
+// radius from a railwayman (300 m in the mountains up to 2000 m on a
+// high-speed line); the rest our assumptions: station tracks' radius,
+// their grade 1.5 per mille (2.5 in hard conditions), cant's run-out
+// 1 mm a metre usually and 3 at most (told past 3). project.json5 has
+// them only when changed. The Problems list hides what is past them till
+// its kind is ticked (`listed`, kept in the project): railwaymen found
+// the radius hints needless.
+struct TrackLimits {
+    double min_radius_main = 300.0;    // m: main tracks
+    double min_radius_station = 200.0; // m: station tracks (an assumption)
+    double max_grade_main = 30.0;      // per mille
+    double max_grade_station = 1.5;    // per mille (2.5 in hard conditions)
+    double max_cant = 150.0;           // mm
+    double max_cant_ramp = 3.0;        // mm per metre
+    double transition_radius = 3000.0; // m: a sharper curve meets a straight through a transition curve
+    bool listed = false;               // the Problems list shows the issues past them
+    bool operator==(const TrackLimits&) const = default;
+};
+
 struct Project {
     std::filesystem::path root; // the project's folder
     std::string name;
@@ -35,6 +56,7 @@ struct Project {
     // Where files dropped in go, by kind: models, textures, sounds, scripts,
     // other (relative to the project).
     std::map<std::string, std::string> drop_folders;
+    TrackLimits track_limits;
 
     [[nodiscard]] std::filesystem::path content() const { return root / "Content"; }
     [[nodiscard]] std::filesystem::path scenes() const { return root / "Scenes"; }

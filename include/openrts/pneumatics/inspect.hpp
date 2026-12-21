@@ -62,6 +62,7 @@ inline constexpr const char* release_valve = "release valve (WC to the air)";
 inline constexpr const char* release_valve_292 = "release valve (AR to the air)";
 inline constexpr const char* epk = "EPK exhaust";
 inline constexpr const char* accelerator = "accelerator (292, 305)"; // the old model's 292 on the pipe of parts
+inline constexpr const char* independent = "254: the independent brake's cylinder pressure"; // an engine's, the old model's
 } // namespace part
 
 // Every name above and the devices' (the translation test's list).

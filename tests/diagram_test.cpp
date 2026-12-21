@@ -2,7 +2,10 @@
 // a route setting its switches, and the drawing reporting a click on a
 // signal through ImGui's own events, with no window (no backend: the frame
 // is built, not shown).
+// And where a train's number stands in a switch section: on the way the
+// switch is set to.
 
+#include <openrts/diagram/builder.hpp>
 #include <openrts/diagram/draw.hpp>
 #include <openrts/diagram/layout.hpp>
 #include <openrts/ui/text.hpp>
@@ -10,7 +13,9 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <cmath>
 #include <cstdio>
+#include <optional>
 #include <string>
 
 namespace {
@@ -95,7 +100,79 @@ int main() {
         ImGui::Render();
     }
     check(clicked == Pick{PickKind::signal, "Н"}, "a click on Н picks it");
+
+    // A train's number in a switch section stands on the way the switch is
+    // set to (the testers, 2026-12-18: 2404 received onto track 6 was written
+    // on 8СП's branch to track 4, beside 2402 standing there). 8СП: switch 8
+    // at (47, 4), plus up the diagonal to track 6, minus level to track 4.
+    const auto number_at = [&](const SwitchPosition position, const std::optional<double> x = std::nullopt) {
+        LiveState live;
+        live.switches["8"].position = position;
+        TrainTag tag;
+        tag.number = "2404";
+        tag.section = "8СП";
+        tag.dir = -1;
+        tag.kind = TrainKind::freight;
+        tag.x = x;
+        live.trains.push_back(tag);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0.0f, 0.0f});
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("diagram", nullptr, ImGuiWindowFlags_NoDecoration);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const ImVec2 size = ImGui::GetContentRegionAvail();
+        const auto g = draw(ImGui::GetWindowDrawList(), ImRect{p, {p.x + size.x, p.y + size.y}}, layout, live, DrawOptions{});
+        ImGui::End();
+        ImGui::Render();
+        const auto it = g.train_boxes.find("2404");
+        check(it != g.train_boxes.end(), "the train in 8СП has a number drawn");
+        // Back in grid units.
+        const ImVec2 c = it != g.train_boxes.end() ? it->second.GetCenter() : ImVec2{};
+        return Point{(c.x - g.origin.x) / g.unit, (g.origin.y - c.y) / g.unit_y};
+    };
+    const auto near_point = [](const Point p, const double x, const double y) { return std::abs(p.x - x) < 0.3 && std::abs(p.y - y) < 0.3; };
+    const auto text_of = [](const Point p) { return "(" + std::to_string(p.x) + ", " + std::to_string(p.y) + ")"; };
+    {
+        // To track 6: on the level piece by Н6, (42, 6)-(45, 6); never on the branch to track 4 (row 4).
+        const Point p = number_at(SwitchPosition::plus);
+        check(near_point(p, 43.5, 6.0), "switch 8 in «+»: the number of a train in 8СП is on the way to track 6, got " + text_of(p));
+        check(std::abs(p.y - 4.0) > 1.0, "switch 8 in «+»: the number is not on the branch to track 4");
+    }
+    {
+        // To track 4: on that branch, (42, 4)-(47, 4).
+        const Point p = number_at(SwitchPosition::minus);
+        check(near_point(p, 44.5, 4.0), "switch 8 in «−»: the number of a train in 8СП is on the branch to track 4, got " + text_of(p));
+    }
+    {
+        // No control of the switch: both ways are lit, the number at the section's middle as before.
+        const Point p = number_at(SwitchPosition::no_control);
+        const auto middle = layout.section_middle("8СП");
+        check(middle && near_point(p, middle->x, middle->y), "switch 8 without control: the number is at the section's middle, got " + text_of(p));
+    }
+    {
+        // A scene's own x keeps the row it was drawn for.
+        const Point p = number_at(SwitchPosition::plus, 44.0);
+        const auto middle = layout.section_middle("8СП");
+        check(middle && near_point(p, 44.0, middle->y), "a number with its own x keeps the middle's row, got " + text_of(p));
+    }
     ImGui::DestroyContext();
+
+    // The trainer's hand-made stations in the diagram's part of a 1920 × 1080 console: no text lies
+    // over another or over a signal's lamps.
+    for (const char* file : {"berezovo.layout.json5", "sim-passing.layout.json5", "klenovaya.layout.json5"}) {
+        const auto station = load_layout(std::string(OPENRTS_SOURCE_DIR "/arm/demo/") + file);
+        check(station.ok(), std::string(file) + " reads: " + station.error);
+        if (!station.ok()) continue;
+        LabelView window;
+        window.width = 1470.0;
+        window.height = 500.0;
+        window.switch_numbers = true;
+        const auto count = count_labels(*station.layout, window);
+        std::printf("diagram: %s in the console: %.1f px a column, %zu texts, %zu overlapping pairs, %zu over lamps\n", file, count.unit, count.labels,
+                    count.overlaps, count.over_lamps);
+        for (const auto& p : count.pairs) std::printf("  overlap: %s\n", p.c_str());
+        check(count.overlaps == 0 && count.over_lamps == 0, std::string(file) + ": its texts are clear of one another and of the lamps");
+    }
 
     if (failures == 0) std::puts("diagram: ok");
     return failures == 0 ? 0 : 1;

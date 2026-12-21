@@ -259,6 +259,25 @@ public:
     [[nodiscard]] std::vector<double> state() const;
     bool set_state(std::span<const double> state);
 
+    // A part of the network: what was added between two marks (a car's own
+    // pipe, volumes, devices). Its state as plain numbers, and given back
+    // to the same part of another network: a train's scheme built again
+    // around a car (a coupling, a cut) finds the car's air and pistons as
+    // they stood. False: the part is not made of as many nodes, links,
+    // pistons and selectors.
+    //
+    // `cells`: the part's first that many nodes are a pipe's cells (and its
+    // first `cells - 1` links the lines between them). They keep the
+    // volumes this network gave them, their air at the saved pressure (an
+    // end cell gains and loses the hoses' share with its joint). `turned`:
+    // the pipe is taken end for end (the car turned in its train).
+    struct Mark {
+        std::uint32_t nodes{}, links{}, pistons{}, selectors{};
+    };
+    [[nodiscard]] Mark mark() const noexcept;
+    [[nodiscard]] std::vector<double> part_state(const Mark& from, const Mark& to) const;
+    bool set_part_state(const Mark& from, const Mark& to, std::span<const double> state, std::size_t cells = 0, bool turned = false);
+
 private:
     enum class LinkKind : std::uint8_t { orifice, line };
     enum class Driver : std::uint8_t { none, piston, selector, check };

@@ -277,6 +277,7 @@ struct TcpServer::Impl {
     }
 
     void push(NetEvent event) {
+        if (event.at_us == 0) event.at_us = steady_microseconds();
         std::lock_guard lock(mutex);
         events.push_back(std::move(event));
     }

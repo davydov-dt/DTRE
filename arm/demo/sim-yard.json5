@@ -1,0 +1,72 @@
+// The trainer's second line (openrts-arm, «Файл» → «Учебная линия»): the made-up
+// section Ольховая — Кленовая — Ивовая with a district station (участковая
+// станция) for shunting work in its middle. Кленовая: klenovaya.layout.json5;
+// its neighbours are the small stations of the first line. The keys are those
+// of sim-line.json5.
+//
+// The scenario is a morning at Кленовая. Freight trains stop there for a
+// quarter of an hour (a track of the receiving yard: 3, 4, 5, 6), passenger
+// and suburban trains stop at the main tracks, 2003 stands formed on the
+// sorting track 9 and leaves when its exit signal Н9 is opened. Three shunting units wait for their
+// dispatcher: М51 on the headshunt 13, М52 with cars in the goods yard (track
+// 15), М53 in the locomotive dead end 8. A move from one lower track to
+// another goes by the headshunt: Ч7 → 13, then М7 → 9.
+//
+// The cars are counted where the file says `cars`: 2003 has 41 behind its
+// locomotive, М52 has 7, and 8 more stand with no locomotive in the goods
+// yard (В1 on track 17). Cars are left standing and coupled to in «Тренажёр»
+// → «Поезда» → «Вагоны».
+//
+// `tasks` is what the person is asked to do this morning («Тренажёр» →
+// «Задания»). A task is done when everything it names holds at one moment:
+// `cars: {on, count}` — so many cars with no locomotive stand on the section;
+// `gone` — the train has left the line; `free` — the section is free;
+// `train: {number, on}` — the train stands on the section; `by` — the clock it
+// is to be done by; `after` — it counts only once the task of that number is
+// done.
+{
+  name: "Ольховая — Ивовая",
+  about: "участковая станция Кленовая (парки, вытяжка, тупики)",  // for the menu «Учебная линия»
+  stations: [
+    {name: "Ольховая", km: 0.0, layout: "sim-passing.layout.json5", axis: 22},
+    {name: "Кленовая", km: 8.2, layout: "klenovaya.layout.json5", axis: 38},
+    {name: "Ивовая", km: 17.0, layout: "sim-passing.layout.json5", axis: 22},
+  ],
+  stretches: [
+    {name: "подход к Ольховой", b: "Ольховая", block_m: 1200},
+    {name: "Ольховая — Кленовая", a: "Ольховая", b: "Кленовая", middle: 1, running: {passenger: 360, freight: 480, suburban: 420}},
+    {name: "Кленовая — Ивовая", a: "Кленовая", b: "Ивовая", middle: 2, running: {passenger: 360, freight: 540, suburban: 480}},
+    {name: "подход к Ивовой", a: "Ивовая", block_m: 1200},
+  ],
+  scenario: {
+    start: "08:00",
+    seed: 1,
+    rules: "game",
+    dnc: false,
+    controls: {"Кленовая": "dsp"},
+    trains: [
+      {number: "М51", kind: "shunting", dir: +1, at: 0, where: "Кленовая:13П", length: 40, speed: 40},
+      {number: "М52", kind: "shunting", dir: -1, at: 0, where: "Кленовая:15П", length: 120, speed: 25, cars: 7},
+      {number: "В1", kind: "shunting", dir: -1, at: 0, where: "Кленовая:17П", length: 112, speed: 25, cars: 8, loco: false},
+      {number: "М53", kind: "shunting", dir: +1, at: 0, where: "Кленовая:8П", length: 35, speed: 40},
+      {number: "2003", kind: "freight", dir: +1, at: 0, where: "Кленовая:9П", length: 600, speed: 70, cars: 41},
+      {number: "2001", kind: "freight", dir: +1, at: 20, stops: {"Кленовая": 900}, length: 650, speed: 70},
+      {number: "6001", kind: "suburban", dir: +1, at: 300, stops: {"Ольховая": 30, "Кленовая": 60, "Ивовая": 30}, length: 200, speed: 80},
+      {number: "302", kind: "passenger", dir: -1, at: 480, stops: {"Кленовая": 120}, length: 350, speed: 100},
+      {number: "2002", kind: "freight", dir: -1, at: 780, stops: {"Кленовая": 600}, length: 650, speed: 70},
+      {number: "301", kind: "passenger", dir: +1, at: 1260, stops: {"Кленовая": 120}, length: 350, speed: 100},
+      {number: "6002", kind: "suburban", dir: -1, at: 1560, stops: {"Ивовая": 30, "Кленовая": 60, "Ольховая": 30}, length: 200, speed: 80},
+      {number: "2004", kind: "freight", dir: -1, at: 1860, length: 650, speed: 70},
+      {number: "2005", kind: "freight", dir: +1, at: 2160, stops: {"Кленовая": 900}, length: 650, speed: 70},
+      {number: "6003", kind: "suburban", dir: +1, at: 2700, stops: {"Ольховая": 30, "Кленовая": 60, "Ивовая": 30}, length: 200, speed: 80},
+      {number: "304", kind: "passenger", dir: -1, at: 3060, stops: {"Кленовая": 120}, length: 350, speed: 100},
+    ],
+    tasks: [
+      {text: "Отправить поезд 2003 с 9 пути, оставив на станции 10 его хвостовых вагонов", gone: "2003"},
+      {text: "Переставить эти 10 вагонов на 11 путь через вытяжку, 9 путь освободить", cars: {on: "Кленовая:11П", count: 10}, free: "Кленовая:9П", by: "08:40"},
+      {text: "Вернуть М51 на вытяжку, когда вагоны переставлены", train: {number: "М51", on: "Кленовая:13П"}, after: 2},
+      {text: "Убрать 8 вагонов с 17 пути грузового двора на 7 путь", cars: {on: "Кленовая:7П", count: 8}, free: "Кленовая:17П"},
+      {text: "Пропустить все поезда утра по расписанию (последний — 304)", gone: "304"},
+    ],
+  },
+}

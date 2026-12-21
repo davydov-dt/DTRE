@@ -160,6 +160,10 @@ public:
     // min/max tree updated by the editor).
     void update_heights(std::shared_ptr<const assets::TerrainTile> tile, std::uint32_t row0, std::uint32_t column0, std::uint32_t rows,
                         std::uint32_t columns);
+    // The same for their layers' weights and the holes (an edit that
+    // painted or cut; new layers or new weights: the tile in again).
+    void update_cells(std::shared_ptr<const assets::TerrainTile> tile, std::uint32_t row0, std::uint32_t column0, std::uint32_t rows,
+                      std::uint32_t columns);
     [[nodiscard]] bool has(TileKey key) const noexcept;
     [[nodiscard]] std::shared_ptr<const assets::TerrainTile> tile(TileKey key) const;
     [[nodiscard]] std::size_t tile_count() const noexcept;

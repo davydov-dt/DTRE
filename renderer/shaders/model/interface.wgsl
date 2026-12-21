@@ -26,6 +26,10 @@ struct Frame {
     rain_wiped: array<vec4<f32>, 2048>, // each cell's last wipe (128 x 64, four a vec4)
     // view_projection from the eye: clip = this x (world - eye) (placement()).
     view_projection_eye: mat4x4<f32>,
+    // A script mod's colours of an instance (ModelRenderer::set_material),
+    // by its slot (the instance's flags bits 8-15, minus 1): half floats,
+    // the tint's r g, b and the emission's r, g b.
+    mod_materials: array<vec4<u32>, 64>,
 };
 
 // openRTS: raindrops on the cab's glass (ModelRainGlass). The blended
@@ -428,7 +432,29 @@ override blended: bool = false;
 // frame.temporal.x is 2. Bit 2: the cab's (flags bit 4), its thin cuts kept
 // open (mip_alpha).
 fn instance_alpha_cut(flags: i32) -> u32 {
-    return select(0u, 1u, frame.temporal.x > 1.5 && (flags & 2) != 0) | select(0u, 2u, (flags & 4) != 0);
+    // Bits 8-15 carried on: a script mod's colours (mod_tint, mod_emission).
+    return select(0u, 1u, frame.temporal.x > 1.5 && (flags & 2) != 0) | select(0u, 2u, (flags & 4) != 0)
+           | (u32(flags) & 0xFF00u);
+}
+
+// A script mod's tint of the drawn instance (1: none), from its alpha_cut.
+fn mod_tint(input_cut: u32) -> vec3<f32> {
+    let slot = (input_cut >> 8u) & 0xFFu;
+    if (slot == 0u || slot > 64u) {
+        return vec3<f32>(1.0);
+    }
+    let m = frame.mod_materials[slot - 1u];
+    return vec3<f32>(unpack2x16float(m.x), unpack2x16float(m.y).x);
+}
+
+// ... and its emission in linear light (0: none).
+fn mod_emission(input_cut: u32) -> vec3<f32> {
+    let slot = (input_cut >> 8u) & 0xFFu;
+    if (slot == 0u || slot > 64u) {
+        return vec3<f32>(0.0);
+    }
+    let m = frame.mod_materials[slot - 1u];
+    return vec3<f32>(unpack2x16float(m.y).y, unpack2x16float(m.z));
 }
 
 fn stochastic_alpha(input_cut: u32) -> bool {

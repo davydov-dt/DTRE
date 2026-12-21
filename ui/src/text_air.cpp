@@ -105,6 +105,7 @@ constexpr TextPair texts[] = {
     {"release valve (WC to the air)", "отпускной клапан (РК в атмосферу)"},
     {"EPK exhaust", "выпуск ЭПК"},
     {"accelerator (292, 305)", "ускоритель (292, 305)"},
+    {"254: the independent brake's cylinder pressure", "254: давление в ТЦ от вспомогательного тормоза"},
     {"release valve (AR to the air)", "отпускной клапан (ЗР в атмосферу)"},
     // The ВР 483.
     {"MC: magistral chamber", "МК: магистральная камера"},

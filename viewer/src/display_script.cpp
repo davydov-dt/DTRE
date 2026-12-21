@@ -309,7 +309,7 @@ constexpr Function surface_functions[] = {
 } // namespace
 
 struct DisplayScript::Impl {
-    script::Vm vm;
+    script::Vm vm{script::Kind::display};
     State state;
     int display_ref = 0;
 };
@@ -365,7 +365,6 @@ std::unique_ptr<DisplayScript> DisplayScript::load(const std::string_view source
         error = name + ": no function Draw(display)";
         return nullptr;
     }
-    impl.vm.set_time_limit(std::chrono::milliseconds(20));
     return result;
 }
 

@@ -9,9 +9,21 @@ add_library(openrts_editor STATIC
     src/undo.cpp
     src/world.cpp
     src/field_ui.cpp
-    src/objects.cpp)
+    src/objects.cpp
+    src/terrain_edit.cpp
+    src/terrain_tools.cpp
+    src/track_tools.cpp
+    src/track_object_tools.cpp
+    src/track_speed_posts.cpp
+    src/track_spans.cpp
+    src/track_turnouts.cpp
+    src/track_issues.cpp
+    src/track_built.cpp
+    src/track_map_window.cpp
+    src/overlays.cpp
+    src/overlay_tools.cpp)
 openrts_configure_target(openrts_editor)
-target_link_libraries(openrts_editor PUBLIC openrts_ui openrts_mcp openrts_project openrts_route_convert openrts_assets openrts_scene openrts_core)
+target_link_libraries(openrts_editor PUBLIC openrts_ui openrts_mcp openrts_project openrts_route_convert openrts_track openrts_trackmap openrts_simulation openrts_assets openrts_scene openrts_platform openrts_core)
 if(WIN32)
     target_link_libraries(openrts_editor PRIVATE shell32)
 endif()

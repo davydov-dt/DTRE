@@ -6,8 +6,9 @@
 // Garry's Mod's surface library (surface.SetDrawColor, surface.DrawRect,
 // surface.DrawText ...), which become the display's canvas
 // (formats::CanvasCommand), drawn over its document. It runs on the game's
-// side only, in a sandboxed state of its own (script::Vm) under a time
-// limit: it may read the display's variables and set its own, nothing more.
+// side only, in a sandboxed state of its own (script::Vm) under the
+// displays' budget of operations (script::Kind::display): it may read the
+// display's variables and set its own, nothing more.
 
 #include <cstdint>
 #include <functional>

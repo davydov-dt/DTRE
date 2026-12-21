@@ -11,6 +11,7 @@
 // live in %LOCALAPPDATA%\openRTS anyway.
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -84,12 +85,60 @@ struct Release {
 // (.github/scripts/release-notes.sh puts the CHANGELOG section there).
 [[nodiscard]] std::string release_summary(std::string_view body);
 
+// A disk short of room for an update: `needed` bytes on `drive` ("C:", a
+// mounted folder's or a network share's path), `available` there.
+struct DiskRoom {
+    std::string drive;
+    std::uint64_t needed = 0, available = 0;
+};
+// Each disk keeps this much free besides what the update writes (the
+// system's own files, the clusters' rounding).
+inline constexpr std::uint64_t disk_reserve = 64ull << 20;
+// The disk short of room, else nullopt: `archive` bytes still to be written
+// into `work`, `unpacked` into `folder` (the new files lie beside the old
+// ones until the next start); one disk for both needs their sum. A disk
+// whose free space cannot be read is taken to have room.
+[[nodiscard]] std::optional<DiskRoom> short_of_room(const std::filesystem::path& work, std::uint64_t archive,
+                                                    const std::filesystem::path& folder, std::uint64_t unpacked);
+// "N MB needed on drive C:, M MB free" in the interface's language (tr).
+[[nodiscard]] std::string room_text(const DiskRoom& room);
+
+// Why `file` could not be written, in the interface's language (tr): its
+// disk full ("no room left on drive C:"), else the system's `reason`; the
+// file named either way.
+[[nodiscard]] std::string cannot_write(const std::filesystem::path& file, bool disk_full, const std::string& reason);
+
+// A file the update writes (the archive, an unpacked file). The first
+// failure stops it; failure() then says why (cannot_write: a full disk is
+// told by the system's error, ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL /
+// ENOSPC, not taken for a cancel).
+class FileWriter {
+public:
+    explicit FileWriter(const std::filesystem::path& file);
+    ~FileWriter();
+    FileWriter(const FileWriter&) = delete;
+    FileWriter& operator=(const FileWriter&) = delete;
+    // False once anything failed.
+    bool write(const char* data, std::size_t size);
+    // Closes the file; false when that or anything before failed.
+    bool finish();
+    [[nodiscard]] const std::string& failure() const noexcept { return failure_; }
+
+private:
+    void fail(bool disk_full, const std::string& reason);
+    std::filesystem::path file_;
+    void* handle_ = nullptr; // Windows: its HANDLE; elsewhere a std::FILE*
+    std::string failure_;
+};
+
 // Lays the archive over `folder`. CI's archive has one folder inside it; its
 // files are taken relative to it. Every file is unpacked next to its place
 // first (<name>.new, its CRC checked), and only then are the old ones renamed
 // to <name>.old and the new ones put in; on a failure the old ones go back.
 // The .old files are added to `old_list` (one path a line, UTF-8). An archive
-// without openrts_game.exe, or with a path leaving the folder, is refused.
+// without openrts_game.exe, or with a path leaving the folder, is refused; so
+// is one whose files do not fit on the folder's disk (short_of_room), before
+// anything is unpacked.
 [[nodiscard]] bool install_archive(const std::filesystem::path& archive, const std::filesystem::path& folder,
                                    const std::filesystem::path& old_list, std::string& error);
 // Deletes the files `old_list` names; those still in use stay listed.
@@ -103,7 +152,8 @@ void remove_old_files(const std::filesystem::path& old_list);
 // The network (Windows: WinHTTP, the system's proxy; elsewhere they fail).
 // HTTPS only; redirects are followed.
 [[nodiscard]] std::optional<std::string> http_get(const std::string& url, std::string& error);
-// `done` counts the bytes written; `cancel` stops it (the file removed).
+// `done` counts the bytes written; `cancel` stops it (the file removed). A
+// file not written is told as such (FileWriter), never as a cancel.
 [[nodiscard]] bool download(const std::string& url, const std::filesystem::path& file, std::atomic<std::uint64_t>& done,
                             const std::atomic<bool>& cancel, std::string& error);
 // Lowercase hex; empty when the file cannot be read.
@@ -129,7 +179,9 @@ public:
         Stage stage = Stage::idle;
         std::optional<Release> release;
         std::string error;  // failed: what failed, in English (the menu's tr() key)
-        std::string detail; // and why (the system's message, an HTTP code, a file)
+        // And why: the system's message, an HTTP code; a file not written or
+        // a disk short of room already in the interface's language.
+        std::string detail;
         std::uint64_t done = 0, total = 0; // downloading
     };
 
@@ -141,7 +193,9 @@ public:
     // Asks GitHub for the latest release, against `current` (core::version()).
     void check(std::string current);
     // Downloads release() into `work` (a folder of its own), checks it and
-    // lays it over `folder`; the .old files go to `old_list`.
+    // lays it over `folder`; the .old files go to `old_list`. First the room
+    // (short_of_room): the archive, and twice its size unpacked (its files'
+    // own sizes once it is downloaded); short of it, failed at once.
     void install(std::filesystem::path folder, std::filesystem::path work, std::filesystem::path old_list);
     void cancel() noexcept { cancel_ = true; }
     [[nodiscard]] Status status() const;

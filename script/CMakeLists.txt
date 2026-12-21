@@ -3,4 +3,5 @@
 add_library(openrts_script STATIC
     src/luau.cpp)
 openrts_configure_target(openrts_script)
-target_link_libraries(openrts_script PUBLIC Luau.VM PRIVATE Luau.Compiler)
+# Luau.CodeGen: native code for every chunk (luau.hpp, NativeMode).
+target_link_libraries(openrts_script PUBLIC Luau.VM PRIVATE Luau.Compiler Luau.CodeGen)

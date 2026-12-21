@@ -61,12 +61,24 @@ struct TerrainTile {
     // spreads them. Patches with flag bits 0xC0 are water (0x49B088,
     // 0x4A2144).
     std::optional<std::array<float, 4>> water_heights;
+    // terrain_samples_fbuffer (token 145, <name>_f.raw): a byte per quad,
+    // kept at its north-west sample (row-major, row 0 north); empty when the
+    // tile names none. Bit 0x04 hides the quad: a hole (docs/editor.md 3.5;
+    // on the installed routes at tunnel mouths and a depot's pits, the only
+    // bit set).
+    std::vector<std::uint8_t> flags;
     std::string error;
 
     [[nodiscard]] bool ok() const noexcept { return error.empty(); }
     // Height in metres of sample (row, column).
     [[nodiscard]] float height(std::uint32_t row, std::uint32_t column) const {
         return sample_floor + sample_scale * heights[static_cast<std::size_t>(row) * sample_count + column];
+    }
+    // The quad from sample (row, column) to the next row and column hidden.
+    static constexpr std::uint8_t hidden_flag = 0x04;
+    [[nodiscard]] bool hidden(std::uint32_t row, std::uint32_t column) const {
+        const auto i = static_cast<std::size_t>(row) * sample_count + column;
+        return i < flags.size() && (flags[i] & hidden_flag) != 0;
     }
     // The water's height (m) at a point of the tile: `east` 0 at its west
     // edge .. 1 at its east edge, `south` 0 at its north edge .. 1 at its

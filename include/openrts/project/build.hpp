@@ -15,17 +15,32 @@
 // The files are built in parallel, each written atomically; the outputs of
 // sources that are gone are deleted; the manifest (route.orc) is written
 // last.
+//
+// The track (docs/editor.md stage 4, part 6): with a track scene
+// (Scenes/track.scene.json5) the route's <route>.tdb and tsection.dat are
+// built of it (track/build.hpp) instead of carried over: Content's .tdb (a
+// converted route's) gives the numbers and the items, Content's
+// tsection.dat goes first in the built one, Scenes/track_ids.json5 keeps
+// the numbers (the build writes it). The tiles' copies of the TrackObj and
+// Dyntrack the converted TDB lies on are left out of the built tile scenes:
+// the track scene stands for them.
 
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <openrts/core/hash.hpp>
+#include <openrts/formats/track_database.hpp>
+#include <openrts/formats/track_sections.hpp>
 #include <openrts/project/project.hpp>
+#include <openrts/track/build.hpp>
+#include <openrts/track/library.hpp>
 
 namespace openrts::project {
 
@@ -36,6 +51,8 @@ inline constexpr std::uint32_t copy_rule_version = 1;
 // 2: the editor's own components (EditorState) left out.
 inline constexpr std::uint32_t scene_rule_version = 2;
 inline constexpr std::uint32_t terrain_rule_version = 1;
+// The track built of the track scene (stage 4, part 6).
+inline constexpr std::uint32_t track_rule_version = 1;
 inline constexpr std::uint32_t manifest_version = 1;
 
 // scene: Scenes/**/*.scene.json5, built into the route's Scenes/ (a tile's
@@ -101,6 +118,28 @@ struct BuildReport {
 };
 
 [[nodiscard]] BuildReport build_project(const Project& project, const BuildOptions& options);
+
+// What a project's track is built with (above): GLOBAL's tsection.dat (the
+// installation's, else the one two folders above `output`) with Content's
+// over it, Content's .tdb, its own pieces (.trackpiece.json5 anywhere in
+// Content, track/library.hpp), the numbers kept. `error` when GLOBAL's is
+// not found or a file does not read.
+struct TrackInputs {
+    std::shared_ptr<const formats::TrackSectionLibrary> sections;
+    std::shared_ptr<const track::OwnPieces> pieces;
+    std::string route_sections;                            // Content/tsection.dat's bytes (may be empty)
+    std::shared_ptr<const formats::TrackDatabase> original; // Content's .tdb (none: a route of the editor's own)
+    std::string database_name;                             // the built .tdb's: the original's, else <id>.tdb
+    std::set<track::WorldKey> stood_for;                   // the original's world objects (track_database_objects)
+    track::TrackIds ids;
+    core::Hash128 key{}; // of the files' bytes (not the numbers': they follow from the scene)
+    std::string error;
+    [[nodiscard]] bool ok() const noexcept { return error.empty(); }
+};
+[[nodiscard]] TrackInputs read_track_inputs(const Project& project, const std::filesystem::path& installation,
+                                            const std::filesystem::path& output = {});
+// The project's track scene built with them (the numbers kept in `inputs`).
+[[nodiscard]] track::BuiltTrack build_project_track(const scene::Scene& track_scene, const TrackInputs& inputs);
 
 // The manifest of a built route (route.orc at its root).
 struct RouteManifest {

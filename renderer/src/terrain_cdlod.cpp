@@ -573,6 +573,9 @@ struct CdlodTerrain::Impl {
         CdlodExact exact{};                // its leaves' coarsest exact levels
         std::uint32_t first_entry = 0;     // its first depth entry
         bool holes = false;
+        // The floor and the step its heights were sent with (the editor
+        // changes its tile in place: compared with these, not the tile's).
+        double sent_floor = 0.0, sent_step = 0.0;
         bool patches = false; // MSTS's patch layer drawn (1 to 16 a side, a power of two)
         std::uint32_t patches_per_side = 0;
     };
@@ -707,8 +710,10 @@ struct CdlodTerrain::Impl {
         wgpuQueueRelease(queue);
     }
 
-    void upload_heights(const Record& record) {
+    void upload_heights(Record& record) {
         const auto& tile = *record.tile;
+        record.sent_floor = tile.floor;
+        record.sent_step = tile.step;
         write_layer(heights, record.slot, 0, 0, 0, assets::terrain_samples, assets::terrain_samples, 2, tile.heights.data(), assets::terrain_samples * 2);
     }
 
@@ -765,7 +770,7 @@ struct CdlodTerrain::Impl {
         holes = make_buffer(device, WGPUBufferUsage_Storage, std::uint64_t{grown} * holes_words * 4, "terrain own holes");
         capacity = grown;
         slot_used.resize(grown, false);
-        for (const auto& [_, record] : records) {
+        for (auto& [_, record] : records) {
             upload_heights(record);
             upload_holes(record);
             upload_patches(record);
@@ -1169,10 +1174,11 @@ void CdlodTerrain::update_heights(std::shared_ptr<const assets::TerrainTile> til
         return;
     }
     auto& record = found->second;
-    const bool same_scale = record.tile && record.tile->floor == tile->floor && record.tile->step == tile->step;
+    const bool same_scale = record.sent_floor == tile->floor && record.sent_step == tile->step;
     record.tile = std::move(tile);
     if (!same_scale) {
         // Another floor or step: every sample's number changed.
+        record.exact = cdlod_exact_levels(*record.tile);
         impl.upload_heights(record);
         impl.tables_stale = true;
         return;
@@ -1188,6 +1194,49 @@ void CdlodTerrain::update_heights(std::shared_ptr<const assets::TerrainTile> til
                     record.tile->heights.data() + static_cast<std::size_t>(r0 + r) * assets::terrain_samples + c0, width * 2);
     }
     impl.write_layer(impl.heights, record.slot, 0, c0, r0, width, height, 2, part.data(), width * 2);
+}
+
+void CdlodTerrain::update_cells(std::shared_ptr<const assets::TerrainTile> tile, const std::uint32_t row0, const std::uint32_t column0,
+                                const std::uint32_t rows, const std::uint32_t columns) {
+    if (!tile) return;
+    auto& impl = *impl_;
+    const auto found = impl.records.find({tile->tile_x, tile->tile_z});
+    if (found == impl.records.end()) {
+        add_tile(std::move(tile));
+        return;
+    }
+    auto& record = found->second;
+    // Weights where it had none, or other layers: the tile in again (its
+    // weights' slot, its palette).
+    const bool weighted = !tile->layers.empty() && (!tile->weights[0].empty() || !tile->weights[1].empty());
+    if ((weighted && record.weight_slot < 0) || record.palette.size() != tile->layers.size()) {
+        add_tile(std::move(tile));
+        return;
+    }
+    record.tile = std::move(tile);
+    const auto& own = *record.tile;
+    const bool holes = !own.holes.empty() && std::any_of(own.holes.begin(), own.holes.end(), [](const std::uint8_t b) { return b != 0; });
+    if (holes != record.holes) impl.tables_stale = true;
+    record.holes = holes;
+    impl.upload_holes(record);
+    if (record.weight_slot < 0) return;
+    const auto c0 = (std::min)(column0, assets::terrain_cells - 1), r0 = (std::min)(row0, assets::terrain_cells - 1);
+    const auto c1 = (std::min)(column0 + columns, assets::terrain_cells), r1 = (std::min)(row0 + rows, assets::terrain_cells);
+    if (c1 <= c0 || r1 <= r0) return;
+    const auto width = c1 - c0, height = r1 - r0;
+    std::vector<std::uint8_t> part(static_cast<std::size_t>(width) * height * 4, 0);
+    for (std::uint32_t k = 0; k < 2; ++k) {
+        const auto& map = own.weights[k];
+        const bool present = map.size() == static_cast<std::size_t>(assets::terrain_cells) * assets::terrain_cells * 4;
+        for (std::uint32_t r = 0; r < height; ++r) {
+            if (present)
+                std::memcpy(part.data() + static_cast<std::size_t>(r) * width * 4,
+                            map.data() + (static_cast<std::size_t>(r0 + r) * assets::terrain_cells + c0) * 4, static_cast<std::size_t>(width) * 4);
+            else
+                std::memset(part.data() + static_cast<std::size_t>(r) * width * 4, 0, static_cast<std::size_t>(width) * 4);
+        }
+        impl.write_layer(impl.splat, static_cast<std::uint32_t>(record.weight_slot) * 2 + k, 0, c0, r0, width, height, 4, part.data(), width * 4);
+    }
 }
 
 bool CdlodTerrain::has(const TileKey key) const noexcept {

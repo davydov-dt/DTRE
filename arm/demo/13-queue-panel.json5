@@ -1,0 +1,209 @@
+// Sheet 13 of the plan (docs/images/signalling/13-queue-panel.png): the route
+// queue large, a card per request in every state: being set (the switch's
+// progress), being cancelled (the delay's timer), set, waiting (why and the
+// estimate), held by the ДСП, refused; who put it, the order's arrows,
+// «Держать», the cancel. Above it the station: the queued routes dotted, the
+// route Н → 3П releasing.
+{
+  base: "dsp-base.json5",
+  sheet: "13",
+  title: "Очередь маршрутов: панель крупно",
+  caption: "карточки во всех состояниях — устанавливается, отменяется, задан, ждёт (почему и оценка), держит ДСП, отказано; кто поставил, приоритет, «Держать», отмена",
+
+  layout: "panels",
+  dock: {
+    split: "up", size: 400,
+    a: ["station", "park", "stretch_left", "stretch_right"],
+    b: ["queue", "automation", "journal"],
+  },
+  front: ["queue", "station"],
+
+  windows: [
+    {
+      id: "station",
+      title: "Станция Берёзово",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { toggle: "Номера поездов", on: true },
+            { toggle: "Маршруты из очереди", on: true },
+            { combo: "Масштаб: по окну", options: ["Масштаб: по окну", "Масштаб: 100 %", "Масштаб: 150 %"], width: 176 },
+            "->",
+            { chip: "Выбрана заявка 1: Ч → 4П", tone: "info" },
+        ] },
+        { diagram: {
+            state: {
+              routes: ["Н-3П", "Н5-7П"],
+              // Н → 3П is being cancelled: its sections release in 2:41 (one timer on the route's ends is enough).
+              release: {
+                "1СП": { left: "2:41", fraction: 0.9, at: [8.6, 0] },
+                "3П": { left: "2:41", fraction: 0.9, at: [30, -2] },
+                "9СП": { left: "", fraction: 0.9, timer: false },
+                "11СП": { left: "", fraction: 0.9, timer: false },
+              },
+              trains: [
+                { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+                { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 30 },
+                { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 34 },
+                { number: "2406", section: "Пр-II-2", dir: -1, kind: "freight", x: 61.0, side: "below" },
+              ],
+              switches: { "6": "moving" },
+              signals: { "Н": "R", "Н5": "W", "1": "Y", "2": "Y", "3": "G", "4": "Y" },
+              queued: ["Ч-4П", "Н-IП", "М4-5П", "ЧII-Сосновка"],
+              selected: [["signal", "Ч"]],
+            },
+          },
+          height: -30,
+        },
+        { legend: [
+            ["line", "track", "свободно"],
+            ["line", "route", "поездной маршрут"],
+            ["line", "shunt_route", "маневровый"],
+            ["line", "occupied", "занято"],
+            ["release", "", "разделка (таймер)"],
+            ["dots", "queued", "маршрут в очереди"],
+            ["swmoving", "track", "стрелка переводится"],
+        ] },
+      ],
+    },
+    {
+      id: "queue",
+      title: "Очередь маршрутов 8",
+      blocks: [
+        { row: [
+            { text: "Показать:", dim: true },
+            { radio: "Мои" },
+            { radio: "Все", on: true },
+            { radio: "Автоматика" },
+            { gap: 10 },
+            { check: "Только ждущие" },
+            { gap: 10 },
+            { toggle: "Мигать началом и концом ждущих", on: true },
+            "->",
+            { text: "порядок сверху вниз — очерёдность; ↑ ↓ меняют её у ждущих", dim: true },
+        ] },
+        { card: [
+            { row: [
+                { text: "1", font: "bold", dim: true }, { text: "Ч → 4П", font: "bold" }, { chip: "поездной" },
+                { train: { number: "2406", kind: "freight", dir: -1 } }, { chip: "устанавливается", tone: "warn" },
+                "->", { text: "поставил: ДСП · 12:42:05", dim: true },
+            ] },
+            { row: [
+                { progress: 0.6, text: "стрелка 6: 0,6 с из 1,0 с", tone: "moving", width: 250 },
+                { text: "стрелка 6 переводится в «−»; 4 и 8 уже на месте; затем откроется Ч", wrap: true },
+                "->", { button: "Отменить маршрут" },
+            ] },
+          ], tone: "warn", selected: true },
+        { card: [
+            { row: [
+                { text: "2", font: "bold", dim: true }, { text: "Н → 3П", font: "bold" }, { chip: "поездной" },
+                { train: { number: "2403", kind: "freight", dir: 1 } }, { chip: "отменяется", tone: "release" },
+                "->", { text: "поставил: ДСП · 12:41:05", dim: true },
+            ] },
+            { row: [
+                { countdown: 0.89, text: "2:41", tone: "release", size: 19 },
+                { text: "приближение к Н занято поездом 2403: секции НП, 1СП, 9СП, 11СП, 3П разомкнутся через 2:41; Н закрыт", wrap: true },
+                "->", { text: "отмена идёт — выдержка 3:00", dim: true },
+            ] },
+          ], tone: "release" },
+        { card: [
+            { row: [
+                { text: "3", font: "bold", dim: true }, { text: "Н5 → 7П", font: "bold" }, { chip: "маневровый", tone: "shunt" },
+                { train: { number: "ТЭМ2", kind: "shunt", dir: 1 } }, { chip: "задан", tone: "ok" },
+                "->", { text: "поставил: ДСП · 12:41:29", dim: true },
+            ] },
+            { row: [
+                { icon: "ok", tone: "ok" },
+                { text: "задан 12:41:30: Н5 — лунно-белый; ТЭМ2 на 5П, ещё не тронулся", wrap: true },
+                "->", { button: "Отменить маршрут" },
+            ] },
+          ], tone: "ok" },
+        { card: [
+            { row: [
+                { text: "4", font: "bold", dim: true }, { text: "Н → IП", font: "bold" }, { chip: "поездной" },
+                { train: { number: "2403", kind: "freight", dir: 1 } }, { chip: "ждёт", tone: "info" },
+                "->", { text: "поставил: ДСП · 12:41:52", dim: true },
+            ] },
+            { row: [
+                { icon: "clock", tone: "info" },
+                { text: "стрелки 1, 9 и секции 1СП, 9СП, 11СП замкнуты маршрутом Н → 3П (отменяется) — оценка 2:41", wrap: true },
+                "->", { text: "1-я из ждущих", dim: true }, { button: "↓ ниже" }, { toggle: "Держать", on: false },
+                { button: "Убрать из очереди" }, { button: "Почему ждёт?" },
+            ] },
+          ], tone: "info" },
+        { card: [
+            { row: [
+                { text: "5", font: "bold", dim: true }, { text: "М4 → 5П", font: "bold" }, { chip: "маневровый", tone: "shunt" },
+                { train: { number: "ТЭМ2", kind: "shunt", dir: -1 } }, { chip: "ждёт", tone: "info" },
+                "->", { text: "поставил: ДСП · 12:41:35", dim: true },
+            ] },
+            { row: [
+                { icon: "clock", tone: "info" },
+                { text: "стрелка 14 и секция 14СП замкнуты маршрутом Н5 → 7П — освободятся после прохода ТЭМ2", wrap: true },
+                "->", { button: "↑ выше" }, { button: "↓ ниже" }, { toggle: "Держать", on: false },
+                { button: "Убрать из очереди" }, { button: "Почему ждёт?" },
+            ] },
+          ], tone: "info" },
+        { card: [
+            { row: [
+                { text: "6", font: "bold", dim: true }, { text: "ЧII → Сосновка", font: "bold" }, { chip: "поездной" },
+                { train: { number: "6812", kind: "suburb", dir: -1 } }, { chip: "ждёт", tone: "info" },
+                "->", { text: "поставил: ДСП · 12:40:12", dim: true },
+            ] },
+            { row: [
+                { icon: "clock", tone: "info" },
+                { text: "занят перегон Берёзово — Сосновка: поезд 6814 на 2-м блок-участке — оценка 3:40", wrap: true },
+                "->", { button: "↑ выше" }, { button: "↓ ниже" }, { toggle: "Держать", on: false },
+                { button: "Убрать из очереди" }, { button: "Почему ждёт?" },
+            ] },
+          ], tone: "info" },
+        { card: [
+            { row: [
+                { text: "7", font: "bold", dim: true }, { text: "НI → Липовая", font: "bold" }, { chip: "поездной" },
+                { train: { number: "2403", kind: "freight", dir: 1 } }, { chip: "приостановлен ДСП", tone: "neutral" },
+                "->", { text: "поставил: ДСП · 12:41:02", dim: true },
+            ] },
+            { row: [
+                { icon: "lock", tone: "neutral" },
+                { text: "держит ДСП с 12:41:40: не задаётся, пока «Держать» включено; по плану ГИД отправление 2403 в 12:50", wrap: true },
+                "->", { button: "↑ выше" }, { text: "последняя", dim: true }, { toggle: "Держать", on: true },
+                { button: "Убрать из очереди" },
+            ] },
+          ], tone: "neutral" },
+        { card: [
+            { row: [
+                { text: "8", font: "bold", dim: true }, { text: "Ч → 3П", font: "bold" }, { chip: "поездной" },
+                { train: { number: "2410", kind: "freight", dir: -1 } }, { chip: "отказано", tone: "error" },
+                "->", { text: "поставил: ДНЦ участка · 12:41:58", dim: true },
+            ] },
+            { row: [
+                { icon: "fail", tone: "error" },
+                { text: "12:41:58: нет пути из Ч в 3П — от входного Ч пути только на II, 4 и 6", tone: "error", wrap: true },
+                "->", { button: "Задать заново…" }, { button: "Убрать" },
+            ] },
+          ], tone: "error" },
+      ],
+    },
+    {
+      id: "journal",
+      title: "Журнал",
+      blocks: [
+        { table: {
+            columns: [{ title: "Время", width: 84 }, { title: "Кто", width: 110 }, "Событие"],
+            rows: [
+              ["12:41:58", "ДНЦ участка", { text: "Маршрут Ч → 3П: отказано — нет пути из Ч в 3П", tone: "error" }],
+              ["12:42:05", "ДСП", "Маршрут Ч → 4П: команда принята, стрелка 6 переводится в «−»"],
+            ],
+        } },
+      ],
+    },
+  ],
+
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Звонок приближения: к Н, поезд 2403", tone: "warn", right: true },
+    { text: "Время игры 12:42:06 · ×1", right: true },
+  ],
+}

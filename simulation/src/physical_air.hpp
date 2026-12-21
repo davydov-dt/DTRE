@@ -81,18 +81,34 @@ public:
         float extra = -1.0f, chamber_40 = -1.0f, ep_working = -1.0f;
         bool posed_292 = false;
         double pose_292[6]{}; // Distributor292Pose, then Evr305Pose
+        // The car's own part of the network as it stood when the network
+        // was last taken apart (pneumatics::Network::part_state; a cut, a
+        // coupling, a car's makeup changed): every cell of its pipe, every
+        // chamber and piston of its devices. The network built next gives
+        // it back to a car made of the same parts, so a brake held through
+        // a coupling or a cut stays as it was (the 483's quick service
+        // chamber, the chamber under cuff 26 and all). Else the scalars
+        // above. It lives one rebuild; a game saved meanwhile (before the
+        // next step) holds it ("pa3.part", "pa3.partof"), so the loaded
+        // game goes on as the unsaved one would.
+        std::vector<double> part;
+        std::uint32_t part_makeup{}; // what the car was built of (Built::Car::makeup)
+        bool part_turned = false;    // the car turned since: its pipe end for end
     };
 
 private:
     struct Built;
     void build(const std::vector<CarState>& cars, const AirInputs& inputs);
+    // Before the built network goes: each car's part into its record.
+    void keep_parts();
     void read_back(std::vector<CarState>& cars, float dt);
 
     std::vector<Record> records_;
     double clock_ = 0.0;           // s of steps (AirInspection::time)
     std::unique_ptr<Built> built_; // null: built at the next step
     // A saved network's whole state (Network::state): the network built at
-    // the next step takes it back, so a restored game runs on as saved.
+    // the next step takes it back, so a restored game runs on as saved (and
+    // a game saved again before that step holds it as it came).
     std::vector<double> pending_;
     std::vector<Train::EmergencyStart> starts_;
     std::vector<std::size_t> fired_;

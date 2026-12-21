@@ -30,6 +30,7 @@ public:
         float max_speed{};                        // m/s, 0: none of its own
         double clock{};                           // the game's time of day, s
         int line = -1;                            // the voices' line, -1 none
+        std::string voices;                       // where the voices come from, the stops without one (SavpeVoice::voices_text)
         std::filesystem::path file;               // the route's timetables
     };
     // Opened on the path's stops: the timetable the train goes by, if it

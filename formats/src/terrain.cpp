@@ -18,6 +18,7 @@ constexpr std::uint32_t token_sample_count = 140;
 constexpr std::uint32_t token_sample_floor = 142;
 constexpr std::uint32_t token_sample_scale = 143;
 constexpr std::uint32_t token_sample_size = 144;
+constexpr std::uint32_t token_sample_fbuffer = 145;
 constexpr std::uint32_t token_sample_ybuffer = 146;
 constexpr std::uint32_t token_shaders = 151;
 constexpr std::uint32_t token_shader = 152;
@@ -131,7 +132,7 @@ std::optional<Block> Reader::block() {
     return Block{*token, Reader(bytes_, contents_begin, block_end)};
 }
 
-void read_samples(Reader reader, TerrainTile& tile, std::string& ybuffer) {
+void read_samples(Reader reader, TerrainTile& tile, std::string& ybuffer, std::string& fbuffer) {
     while (!reader.done()) {
         auto child = reader.block();
         if (!child) return;
@@ -151,6 +152,9 @@ void read_samples(Reader reader, TerrainTile& tile, std::string& ybuffer) {
             break;
         case token_sample_ybuffer:
             ybuffer = contents.string().value_or(std::string{});
+            break;
+        case token_sample_fbuffer:
+            fbuffer = contents.string().value_or(std::string{});
             break;
         default:
             break;
@@ -331,6 +335,7 @@ template <typename ReadFile>
     }
 
     std::string ybuffer = stem + "_y.raw";
+    std::string fbuffer; // only when the tile names one
     Reader file(*bytes, 32, bytes->size());
     auto terrain = file.block();
     if (!terrain || terrain->token != token_terrain) {
@@ -341,7 +346,7 @@ template <typename ReadFile>
         auto child = terrain->contents.block();
         if (!child) break;
         if (child->token == token_samples) {
-            read_samples(child->contents, tile, ybuffer);
+            read_samples(child->contents, tile, ybuffer, fbuffer);
         } else if (child->token == token_shaders) {
             read_shaders(child->contents, tile);
         } else if (child->token == token_patches) {
@@ -374,6 +379,11 @@ template <typename ReadFile>
     for (std::size_t i = 0; i < tile.heights.size(); ++i) {
         tile.heights[i] = static_cast<std::uint16_t>(static_cast<unsigned char>((*heights)[2 * i])
                                                      | (static_cast<unsigned char>((*heights)[2 * i + 1]) << 8));
+    }
+    // The quads' flags: kept whole or not at all (a short file is ignored).
+    if (!fbuffer.empty()) {
+        if (const auto flags = read_tile_file(fbuffer); flags && flags->size() >= tile.heights.size())
+            tile.flags.assign(flags->begin(), flags->begin() + static_cast<std::ptrdiff_t>(tile.heights.size()));
     }
     if (tile.patches.size() != static_cast<std::size_t>(tile.patches_per_side) * tile.patches_per_side) {
         tile.error = "Terrain patch count does not match the patch grid.";

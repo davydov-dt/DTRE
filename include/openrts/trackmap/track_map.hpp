@@ -154,6 +154,8 @@ public:
     [[nodiscard]] double centre_z() const noexcept { return centre_z_; }
     [[nodiscard]] double scale() const noexcept { return scale_; }
     void centre(double x, double z) noexcept;
+    // Pixels per metre (a view kept when the map is made again).
+    void set_scale(double scale) noexcept { scale_ = scale; }
     // Centred on a point, zoomed in to at least `min_scale`.
     void centre_on(const simulation::TrackPoint& point, double min_scale = 0.0);
     // Every one of `points` on the map: unchanged when they all are,

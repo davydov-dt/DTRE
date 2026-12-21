@@ -1,0 +1,141 @@
+#pragma once
+
+// The interlocking as one object (docs/native-signalling-implementation.md,
+// "The world and its phase", "The interlocking"): the infrastructure, the
+// state and the tick that changes it. The server holds one; the simulator
+// (sim/simulator.hpp) holds one behind the same session a console uses with
+// a server.
+//
+// A tick, in this order: the field (occupancy from the trains' extents, the
+// switches' control), progress (signals closed behind trains, sectional
+// release, switches arriving, the timers), the routes that wait, the
+// commands in the order they came, the signals, then the change list. No
+// clock but the tick; the only randomness is the confirmation tokens', from
+// a seed.
+
+#include <openrts/core/json5.hpp>
+#include <openrts/signalling/commands.hpp>
+#include <openrts/signalling/infrastructure.hpp>
+#include <openrts/signalling/state.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace openrts::signalling {
+
+// The interlocking's times, in ticks (docs: "The interlocking", Settings).
+struct Settings {
+    std::uint32_t switch_throw = 10;       // «Игровые»: 1 s; «Профессиональные»: 3 s (a crossover's two in turn)
+    std::uint32_t cancel_free = 40;        // a cancel with the approach free
+    std::uint32_t cancel_train = 1800;     // 3 min: a train route, the approach occupied
+    std::uint32_t cancel_shunting = 600;   // 1 min
+    std::uint32_t release_train = 1800;    // an artificial release, by the route's kind
+    std::uint32_t release_shunting = 600;
+    std::uint32_t invitation_beat = 5;     // the console's hold repeats; none for that long: out
+    std::uint32_t direction_change = 60;   // 6 s: the lamps flash
+    std::uint32_t confirm = 300;           // a confirmation's life, 30 s
+    // «Выезд за входной» (commands.hpp, ShuntBeyond): it needs two consents,
+    // of the ДСП of the station the stretch leads to and of the ДНЦ (the
+    // dispatchers among the testers, 2026-12-18); where nobody sits the
+    // server gives them, with a line in the journal. Off: no consent is
+    // asked. The key-staff is not a setting: the stretch's track says
+    // whether it is needed (BeyondKind).
+    bool beyond_consent = true;
+    friend bool operator==(const Settings&, const Settings&) = default;
+};
+[[nodiscard]] Settings game_settings();         // «Игровые»
+[[nodiscard]] Settings professional_settings(); // «Профессиональные»
+
+// Where a train is, for the occupancy: its edges, and what the consoles show of it.
+struct TrainExtent {
+    TrainId train = TrainId::none; // none: an occupancy with no train (a faulty track circuit)
+    std::string number;
+    std::uint8_t kind = 0;
+    std::int8_t dir = 0;
+    bool standing = false;
+    std::vector<std::uint32_t> edges; // the head's first
+    bool certain = true;              // false: its sections become unknown
+};
+
+// What the field reports this tick besides the trains.
+struct Field {
+    std::vector<TrainExtent> extents;
+    std::vector<SwitchId> no_control;                         // switches whose position is not reported
+    std::vector<SwitchId> run_through;                        // trailed against their position this tick
+    // Points moved in the field, not by the interlocking (a hand throw, a
+    // wheel): where they lie now. A signal over such a switch closes by the
+    // usual check. The simulator's line has none; the game's track has
+    // (the server's adapter).
+    std::vector<std::pair<SwitchId, bool>> thrown;            // the switch, in minus
+    std::vector<std::pair<SignalId, LampFault>> lamp_faults;  // every signal with a failed lamp
+};
+
+enum class JournalKind : std::uint8_t { event, command, refusal, alarm, responsible, bell };
+
+struct JournalEntry {
+    Tick tick = 0;
+    JournalKind kind = JournalKind::event;
+    StationId station = StationId::none; // whose messages window; none: the line's
+    Role role = Role::server;            // who did it (a ДСП's own lines carry no name)
+    std::uint32_t user = 0;
+    std::string text;
+};
+
+struct TickOutput {
+    ChangeLog changes;
+    std::vector<Reply> replies;
+    std::vector<JournalEntry> journal;
+};
+
+class World {
+public:
+    World(std::shared_ptr<const Infrastructure> infra, const Settings& settings, std::uint64_t seed);
+    ~World();
+    World(const World&) = delete;
+    World& operator=(const World&) = delete;
+
+    [[nodiscard]] const Infrastructure& infrastructure() const;
+    [[nodiscard]] std::shared_ptr<const Infrastructure> infrastructure_ptr() const;
+    [[nodiscard]] const State& state() const;
+    [[nodiscard]] const Settings& settings() const;
+
+    // Queued; applied in the next tick, in the order submitted.
+    void submit(Command command);
+    // One tick. `out` is cleared first.
+    void tick(const Field& field, TickOutput& out);
+
+    // What would answer a SetRoute now, nothing changed: the route found and
+    // what blocks it (empty: it would lock).
+    struct Preview {
+        RouteId route = RouteId::none;
+        std::vector<Reason> reasons;
+    };
+    [[nodiscard]] Preview preview(const SetRoute& request) const;
+    // The routes from a signal of a kind (what the console lights as possible ends).
+    [[nodiscard]] std::vector<RouteId> routes_from(SignalId start, RouteKind kind) const;
+
+    // Outside the commands: the rules' set (the server's setting), for which
+    // stations a ДНЦ answers (the whole line, or one station: its dispatch
+    // section's ДНЦ came or went), who holds a station at the start.
+    void set_rules(bool professional);
+    void set_dnc_present(bool present);
+    void set_dnc(StationId station, bool present);
+    void set_control(StationId station, Control control, std::uint32_t user);
+    // Where a switch's points lie when the world starts on a track that has
+    // them already (the game's): no throw, no journal.
+    void set_switch(SwitchId sw, bool minus);
+
+    // The whole of it in the canonical form (canonical.hpp) and back; load
+    // returns nothing on success, else what is wrong.
+    [[nodiscard]] core::json5::Value save() const;
+    [[nodiscard]] std::string load(const core::json5::Value& value);
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace openrts::signalling

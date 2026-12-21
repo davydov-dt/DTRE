@@ -136,6 +136,10 @@ std::uint64_t steady_us() {
 // taken for gone (the connection shut).
 constexpr long long ping_period_ms = 2000;
 constexpr long long silence_limit_ms = 15000;
+// The server's clock (revision 3) from the start: the first ping at once,
+// then a few a quarter of a second apart before the 2 s.
+constexpr std::uint64_t quick_pings = 5;
+constexpr long long quick_ping_ms = 250;
 
 } // namespace
 
@@ -257,6 +261,8 @@ LoginResult RtsConnection::connect(const std::string& address, const std::u16str
     frames_ = v2::FrameReader(v2::default_largest_frame);
     messages_.clear();
     bye_.reset();
+    clock_ = {};
+    world_.reset();
     round_trip_us_ = -1;
     v2_ = false;
     revision_ = 0;
@@ -424,7 +430,7 @@ void RtsConnection::start_threads(const std::uintptr_t socket) {
         out_idle_ = true;
     }
     tcp_heard_ms_ = steady_ms();
-    ping_at_ms_ = steady_ms();
+    ping_at_ms_ = steady_ms() - ping_period_ms; // the first at once
     ping_sequence_ = 0;
     writer_ = std::thread([this] { write_loop(); });
     connected_ = true;
@@ -453,10 +459,35 @@ void RtsConnection::read_loop_v2() {
                 }
                 break;
             case MessageType::pong:
-                if (const auto pong = v2::decode_pong(frame->body); pong && pong->sequence == ping_sequence_) {
-                    round_trip_us_ = static_cast<long long>(steady_us() - pong->sent_us);
+                if (const auto pong = v2::decode_pong(frame->body)) {
+                    const auto back = steady_us();
+                    if (pong->sequence == ping_sequence_) round_trip_us_ = static_cast<long long>(back - pong->sent_us);
+                    // Every pong a sample of the server's clock (an older
+                    // one too: it says as much).
+                    if (pong->answered_us != 0) {
+                        std::lock_guard lock(queue_mutex_);
+                        (void)clock_.sample(pong->sent_us, pong->answered_us, back);
+                    }
                 }
                 break;
+            case MessageType::world: {
+                // The world as one message: its parts handed on as if they
+                // had come one by one (the packages, the structures, the
+                // looks), so the game takes it as before.
+                const auto world = v2::decode_world(frame->body);
+                if (!world) return false;
+                std::lock_guard lock(queue_mutex_);
+                for (const auto& p : world->packages) queue_.push_back({p.id, Bytes(p.body.begin(), p.body.end())});
+                for (const auto& st : world->structures)
+                    messages_.push_back({static_cast<std::uint32_t>(MessageType::train_structure), v2::encode(st)});
+                for (const auto& l : world->looks) queue_.push_back({l.id, Bytes(l.body.begin(), l.body.end())});
+                world_ = WorldTaken{.bytes = frame->body.size(),
+                                    .packages = world->packages.size(),
+                                    .structures = world->structures.size(),
+                                    .looks = world->looks.size(),
+                                    .server_us = world->server_us};
+                break;
+            }
             case MessageType::bye: {
                 std::lock_guard lock(queue_mutex_);
                 bye_ = v2::decode_bye(frame->body).value_or(v2::Bye{});
@@ -579,6 +610,16 @@ std::optional<v2::Bye> RtsConnection::bye() const {
     return bye_;
 }
 
+v2::ClockReading RtsConnection::server_clock() const {
+    std::lock_guard lock(queue_mutex_);
+    return clock_.reading();
+}
+
+std::optional<RtsConnection::WorldTaken> RtsConnection::world_taken() const {
+    std::lock_guard lock(queue_mutex_);
+    return world_;
+}
+
 std::size_t RtsConnection::queued_bytes() const {
     std::lock_guard lock(out_mutex_);
     return out_bytes_;
@@ -592,7 +633,9 @@ void RtsConnection::write_loop() {
         // In v2 it wakes at least every half second for the pings and the
         // server's silence.
         if (v2_) {
-            out_wake_.wait_for(lock, std::chrono::milliseconds(500), [&] { return !out_.empty() || out_stop_; });
+            const auto period = ping_sequence_ < quick_pings ? quick_ping_ms : ping_period_ms;
+            const auto until_ping = std::clamp(ping_at_ms_ + period - steady_ms(), 1LL, 500LL);
+            out_wake_.wait_for(lock, std::chrono::milliseconds(until_ping), [&] { return !out_.empty() || out_stop_; });
             const auto now = steady_ms();
             if (!out_stop_ && now - tcp_heard_ms_ > silence_limit_ms) {
                 // Gone: the reader ends on the shut socket and says server_down.
@@ -603,7 +646,7 @@ void RtsConnection::write_loop() {
 #endif
                 tcp_heard_ms_ = now;
             }
-            if (!out_stop_ && now - ping_at_ms_ >= ping_period_ms) {
+            if (!out_stop_ && now - ping_at_ms_ >= period) {
                 ping_at_ms_ = now;
                 const v2::Ping ping{.sequence = ++ping_sequence_, .sent_us = steady_us()};
                 auto bytes = v2::frame_of(v2::MessageType::ping, ping);

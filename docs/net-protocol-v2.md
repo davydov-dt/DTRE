@@ -246,7 +246,72 @@ user's PC).
    bots over the real protocol (16), the measure of every step after. The
    state's owners laid out for threads moved to step 3.
 2. The server's whole state for joiners, and the clock (4–5); interest
-   management from here on.
+   management from here on. *Done 2026-12-18 for the first two* (revision 3,
+   `net.md`, "The world and the clock"):
+   - the whole state for a joiner in one consistent cut - *done*: the
+     server publishes every train's structure and sends the world as one
+     `world` message: the snapshot's packages, every train's structure with
+     its version, and the looks it keeps of every train (each car's whole
+     view, pantographs and engine, sound, doors; from the owners' packages
+     as they pass and from the trains it runs, forgotten when the cars
+     change). An ask for a look is answered by the server while it keeps the
+     train's looks whole, never by asking the owner; the owner is asked only
+     for what the server lacks (an RTS owner's lights, a player's train
+     whose cars just changed, till each car's view has come again);
+   - one clock - *done*: the clients estimate the server's clock by the
+     pongs (the best of the last 8, eased 0.5 ms a second, no jump; the
+     first ping at once and four quick ones); every motion carries the
+     server's time (its own trains' at their step, a player's put on its
+     clock as it came), and the viewer draws every remote train on that one
+     time line. The server computes every train it runs, so it judges
+     contacts at one moment already (decision 5);
+   - measured: on one computer the clock within 5 ms over the loopback, and
+     the 16 bots of `openrts.server` through 30–50 ms each with the world as
+     one message and the clock; Kuban with 6 trains of 10 cars, 32 bots
+     through 40 ± 20 ms (`openrts-bots --delay 40 --jitter 20`): every bot
+     the world as one message, 0.12 s from the ask (0.16 the worst), 79 KB
+     (84 KB with the 144 looks of 6 trains the server runs), the clock known
+     to within 54–62 ms (half the best round trip) and off by 8 ms at most;
+     the game joining it draws a moving train 0.28–0.44 s behind from the
+     start (on the loopback);
+   - interest management - *put off* (the user, 2026-12-18): the world
+     carries every train's looks; the relays stay within 3 km as before.
+
+   **Put off from step 2** (the user's decisions of 2026-12-18):
+   - *Interest management*: not now. When it comes, the trains' data is
+     split in two: what dispatching needs of every train (place, speed,
+     number, route, occupancy: small, to everyone, the consoles too) and
+     the detailed replication of the trains near a player (looks, cars'
+     motion, sounds), by distance.
+   - *Looks across couplings and cuts*: for now a train whose cars changed
+     has its looks asked from its owner again, whole within 5 s. Later the
+     server keeps each car's looks by its lasting car id (step 3's
+     `CarId`), so a coupling or a cut carries them over at once and nobody
+     is asked.
+   - The defaults kept: 2 s between asks to an owner (and between the
+     server's answers of one train to one player), four quick pings at the
+     start, the drawn delay at most 1 s. The clock is kept the whole
+     session: a ping every 2 s, every pong a sample (`openrts.net_v2`
+     follows three hours of clocks drifting 100 µs a second).
+
+   **Also in revision 3** (the user, 2026-12-18: not a revision of their
+   own, since revision 3 is not released yet): the script mods' messages,
+   types 25–35 (`net.md`, "The script mods' messages"; `mods-api.md`
+   §1.11, §1.12): a mod's `net` events, reliable in the ordered stream and
+   unreliable (the latest of a name wins); the server's mods' client parts,
+   listed by hash and downloaded by the players piece by piece; forms, a
+   document in RML with a data model the server opens at a player and the
+   player's replies. A form is opened by a server mod or by the server
+   itself, so the dispatcher's blanks (ДУ-46 and the others,
+   `native-signalling-implementation.md`, "Forms") will need no message of
+   their own. Measured (`openrts.mods`, "misbehaving mods"): a server mod
+   opening 300 forms and setting their models every tick keeps 256 open,
+   one model message a form a tick, no tick over 5 ms. Stage 4 of the mods
+   (2026-12-18) added `world_objects` (35): each player's share of the
+   server's mods' world objects after the tick, whole when new to him, then
+   their changes; 512 KB a second a player. Stage 5 (2026-12-18) put the
+   cars' mod components in the same message (a record names its car), no
+   new message or revision.
 3. All motion on the server: the driver's client sends its hands, moves
    them at once and draws its own train smoothly from the server's state;
    couplings, contacts, nobody's cars and handovers on the server (6–8). It
@@ -345,6 +410,42 @@ user's PC).
    between sources, the latest within one), each checked for rights,
    staleness (the snapshot's versions) and conflicts (`mods-api.md`
    §2.4–2.5, decided 2026-12-14).
+   Also part of step 4 (added 2026-12-19, accepted by the user; *proposed*
+   in the details):
+   - **Worker pool, not a thread per train.** The islands are jobs on a
+     pool of worker threads (by default the cores less one, a setting); a
+     train never has a system thread of its own.
+   - **A train's VM through couplings and cuts.** The VM belongs to the
+     island; a plugin's state belongs to its car (by `WagonId`). On a
+     coupling the islands merge and the train that is kept takes the other's
+     cars; on a cut the new train gets a new VM. A car's plugin crosses with
+     its `OnSave()` / `OnLoad(data)` (as for a saved game and a hot reload),
+     its timers with the time left. Coroutines do not cross: they end, and
+     `OnLoad` says why (`"coupled"`, `"cut"`). Subscriptions are made again
+     by `OnLoad`.
+   - **An event for a changed train.** A plugin learns that cars came or
+     went, that the leading car changed, or that train wires were joined or
+     broken (`OnConsistChanged(change)`), in the step after the serial
+     phase that changed it.
+   - **A budget for all the scripts together.** Each plugin keeps its own
+     limit, but with 500 trains the sum decides the tick: when the trains'
+     scripts go over a total per tick (a setting), the far and sleeping
+     trains' scripts step less often first, the players' trains last. The
+     server's window lists the scripts by their time.
+   - **Commands applied the same on any number of cores.** The islands
+     write their wishes into their own queues; the serial phase applies
+     them in a fixed order (by the island's lowest `WagonId`, then each
+     island's own order), never in the order the jobs finished. Random
+     numbers come per island from the server's seed, the tick and the
+     `WagonId`. The shuffle test runs with 1, 2 and 8 workers and wants the
+     same hashes.
+   - **Parallel mods come after step 4** (*proposed*): a mod that declares
+     itself parallel gets its own VM on the same pool, reads the tick's
+     snapshot and sends commands, applied in the mods' load order; mods in
+     different VMs talk by messages, not by calling each other's modules.
+     A mod may also hand a pure function with a copy of its data to a
+     worker VM and get the answer as an event (pathfinding, timetables,
+     generation). Ordinary mods stay in the one VM of their side.
 5. Switches, logins, roles, checks, transport, tooling (9–13, 15), in the
    order the games show they are needed.
 

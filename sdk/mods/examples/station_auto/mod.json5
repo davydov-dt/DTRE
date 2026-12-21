@@ -1,6 +1,6 @@
 // An example mod for docs/mods-api.md: the station dispatcher's (ДСП's)
-// automation at one station. A draft of the PLANNED API: nothing here runs
-// yet. The manifest's form is proposed (docs/mods-api.md, "The manifest").
+// automation at one station. Stages 2 and 3 of the API (built 2026-12-18);
+// openrts.mods runs it. The manifest as docs/mods-api.md §1.2.
 {
   id: "station_auto",
   name: "Автоматика станции",

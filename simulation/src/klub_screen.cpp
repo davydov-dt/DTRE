@@ -6,8 +6,8 @@
 #include <cstdio>
 #include <iterator>
 
-// updateKLUB's drawing for the КЛУБ-У (docs/reverse/brakes-dll.md §11,
-// "Its screen"), in its order; the strings as it formats them.
+// The КЛУБ-У's screen as the installed one shows it; the strings as it
+// formats them.
 namespace openrts::simulation {
 
 namespace {
@@ -362,7 +362,7 @@ void draw_klub(const KlubState& s, const KlubSettings& k, const KlubScreenInputs
     }
     if (!redraw) return;
     // The redraw (the КЛУБ-У's objects; the БЛОК's not drawn). The speed as
-    // updateKLUB has it this step (whole km/h; + 20 a second of slip).
+    // The КЛУБ has it this step (whole km/h; + 20 a second of slip).
     std::uint32_t shown = whole(std::abs(static_cast<double>(in.speed) * 3.6));
     if (in.wheelslip) shown = static_cast<std::uint32_t>(static_cast<std::int64_t>(static_cast<float>(shown) + 20.0f * s.slip_time));
     // The БЛОК keeps lines 21 / 22 and shows the message in 6 and 8.

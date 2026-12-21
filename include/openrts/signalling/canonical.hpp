@@ -1,0 +1,139 @@
+#pragma once
+
+// The canonical form of the interlocking's state and commands
+// (docs/signalling-recordings.md): JSON5 with the objects named by their keys
+// and written in the infrastructure's order, only the fields that differ
+// from a fresh state, whole numbers only. No addresses, no container order,
+// no clock, nothing of the interface. Two states that are the same give the
+// same text byte for byte, however they were reached; a snapshot is this
+// text, and a state's hash is the hash of it.
+
+#include <openrts/core/json5.hpp>
+#include <openrts/signalling/commands.hpp>
+#include <openrts/signalling/routes.hpp>
+#include <openrts/signalling/state.hpp>
+#include <openrts/signalling/world.hpp>
+
+#include <memory>
+#include <string>
+#include <string_view>
+
+namespace openrts::signalling {
+
+// The format of snapshots and recordings, and the version of the model's
+// rules: a change of the rules that changes what a recording ends in gets a
+// new number, and the recordings kept as tests are blessed again on purpose.
+// Rules 2 (2026-12-18): a train makes its timetable's stop on the receiving
+// track only (rules 1: on the first section of the station that is a track
+// by its kind, which the one behind an entry signal is too).
+// Rules 3 (2026-12-18): a route asked again while its instance waits in the
+// queue is refused (rules 1 and 2 put it into the queue a second time).
+// Rules 4 (2026-12-18): a shunting train goes only where a shunting route
+// leads it and never past the station's boundary (rules 1 to 3: past a
+// lunar white signal it ran on until a signal that faced it, out onto the
+// stretch where the route's end had none).
+// Rules 5 (2026-12-18): toward a stretch a shunting route ends behind the
+// shunting signal of the throat's boundary and is asked for by that signal;
+// the section before the entry signal is no route's end, and where no such
+// signal stands there is no route (rules 1 to 4: a shunting route was set
+// to that section itself, a signal there or not).
+// Rules 6 (2026-12-18): a shunting train at the end of its route stands
+// with its whole length in the route's last section where it fits there,
+// up to 2 m from the joint ahead (rules 1 to 5: always 15 m before that
+// joint, so behind a signal with a short section its tail stayed before
+// the signal and no route from it could be set).
+// Rules 7 (2026-12-18), the aspects by РУ-56-2018 (the pages are the
+// document's): a departure onto the wrong track, run by the cab signal,
+// shows the lunar white beside its yellow or green (3.2.4, p. 7; pp. 14, 21);
+// an exit signal of a side track shows one yellow or the green also over a
+// switch's minus (pp. 13, 21; rules 1 to 6: two yellows); a signal whose
+// next one is open with two yellows shows the yellow flashing (an entry
+// signal and the block signal before an entry signal, p. 13; rules 1 to 6:
+// the green); no invitation for a departure onto the wrong track (3.2.4,
+// p. 7; 9.2, p. 11). And the simulator's shunting move that ends its way
+// behind a shunting signal facing back stands right behind that signal, its
+// tail 3 m past the joint (rules 6: 15 m before the section's far joint);
+// held («Стоять») across that signal it first pulls its tail clear (before:
+// it stood at once, its tail before the signal, and no route from the
+// signal could be set).
+// 8 (2026-12-19): an exit signal's invitation is given only onto a
+// double-track stretch with an automatic block, with masts or by the cab
+// signal alone (РУ-56-2018, 9.2, p. 11); onto a single track or a stretch
+// with no block's border between the stations it is refused (rules 7: asked
+// anywhere but onto the wrong track).
+// 9 (2026-12-19): a shunting route locks its last section too, the track
+// or the place behind a shunting signal it leads to, when that section is
+// free, and lets it go when the move has left the throat for it or the
+// route is cancelled (rules 8: only the throat was locked, the section the
+// move was sent onto never).
+// 10 (2026-12-19): it locks that section when it is occupied too (a move
+// sent onto an occupied track): let go the same way, the section staying
+// occupied (rules 9: an occupied one was left unlocked). And a departure
+// route is not locked while the first block section past its exit signal
+// is occupied: refused, or kept in the queue of the «Игровые» rules (rules
+// 9: locked, its signal closed until the block section was free).
+// Rules 11 (2026-12-19): a route asked from a console (a ДСП's, a ДНЦ's)
+// that cannot be locked at once is refused with its reason under both sets
+// of rules; the queue is left to the commands nobody gives by hand: the
+// server's own (its trains' ways, a player's from his map, a mod's, its
+// console's), a station's automation and auto working, and «Выезд за
+// входной» waiting for its consents (rules 1 to 10: under the «Игровые»
+// rules a console's route waited in the queue too, and under the
+// «Профессиональные» ones the server's was refused).
+// Rules 12 (2026-12-19): the trainer's trains have cars. A train stands 10 m
+// before another train or cars standing on its way (rules 1 to 11: it ran
+// through them, the model had no bodies); cars can be left standing and
+// coupled to (format 2 of the recordings and snapshots: the actions
+// `uncouple` and `couple`, a train's `cars`). The interlocking's own rules
+// are those of 11.
+//
+// Format 3 (2026-12-19), the rules still 12: a scenario may run its trains as
+// trains (`dynamics`: each by its own strength, the line's speed limits and
+// grades: sim/simulator.cpp, timetables/running.hpp) and give them their
+// timetable's times (a stop's `arrive`, `depart`, `pass`, `end`). A scenario
+// without `dynamics`, as every one before, moves its trains as rules 12 did,
+// so the rules' version stands: no recording made before changes its end.
+inline constexpr int format_version = 3;
+inline constexpr int rules_version = 12;
+
+[[nodiscard]] core::json5::Value state_value(const State& state, const Infrastructure& infra);
+// Empty on success, else what is wrong.
+[[nodiscard]] std::string state_from(const core::json5::Value& value, const Infrastructure& infra, State& state);
+
+// The infrastructure as a value for a console that has no files to build it from (a real
+// route's line, sim/line.hpp): everything but the routes and the links found with them, and
+// the search's limits they are found by again where it is read.
+[[nodiscard]] core::json5::Value infrastructure_value(const Infrastructure& infra, const RouteSearch& search);
+// Reads it, finds the routes and finishes it (its hash is then the sender's, or the two
+// programs differ). The error; empty when `out` is the infrastructure.
+[[nodiscard]] std::string infrastructure_from(const core::json5::Value& value, std::shared_ptr<Infrastructure>& out);
+
+// The text of a canonical value: one object a line where objects hold objects.
+[[nodiscard]] std::string canonical_text(const core::json5::Value& value);
+// xxh3-128 of a text, 32 hex digits.
+[[nodiscard]] std::string hash_text(std::string_view text);
+[[nodiscard]] std::string state_hash(const State& state, const Infrastructure& infra);
+
+// A command as a recording's line holds it: its objects by key.
+[[nodiscard]] core::json5::Value command_value(const Command& command, const Infrastructure& infra);
+[[nodiscard]] std::string command_from(const core::json5::Value& value, const Infrastructure& infra, Command& command);
+
+[[nodiscard]] core::json5::Value settings_value(const Settings& settings);
+[[nodiscard]] std::string settings_from(const core::json5::Value& value, Settings& settings);
+
+// Pieces the simulator's own canonical form is written with.
+namespace canon {
+[[nodiscard]] core::json5::Value number(double value);
+[[nodiscard]] core::json5::Value text(std::string value);
+[[nodiscard]] core::json5::Value boolean(bool value);
+[[nodiscard]] core::json5::Value object();
+[[nodiscard]] core::json5::Value array();
+[[nodiscard]] core::json5::Value hex(std::uint64_t value); // a 64-bit number as a string
+[[nodiscard]] bool read_hex(const core::json5::Value* value, std::uint64_t& out);
+void put(core::json5::Value& object, std::string_view key, core::json5::Value value);
+[[nodiscard]] std::int64_t integer(const core::json5::Value* value, std::int64_t fallback = 0);
+[[nodiscard]] std::string string(const core::json5::Value* value, std::string_view fallback = {});
+[[nodiscard]] bool flag(const core::json5::Value* value, bool fallback = false);
+} // namespace canon
+
+} // namespace openrts::signalling

@@ -1,5 +1,10 @@
 ﻿#include "viewer_scene.hpp"
 
+#ifdef OPENRTS_HAS_IMGUI
+#include <openrts/editor/host.hpp>
+#endif
+#include <openrts/assets/terrain_tile.hpp>
+
 #include <openrts/core/load_budget.hpp>
 #include <openrts/assets/height_field.hpp>
 #include <openrts/assets/route_content.hpp>
@@ -76,6 +81,7 @@
 #include "speed_post_view.hpp"
 #include "particle_effects.hpp"
 #include "road_traffic.hpp"
+#include "mod_objects_view.hpp"
 #include "signal_view.hpp"
 #include "viewer_state.hpp"
 #include "track_control.hpp"
@@ -86,8 +92,10 @@
 #include "console_bell.hpp"
 #include "radio_call.hpp"
 #include "console_panel.hpp"
+#include "arm_console.hpp"
 #include "activity_view.hpp"
 #include "train_view.hpp"
+#include "game_mods_world.hpp"
 #include "train_displays.hpp"
 #include "thunder_view.hpp"
 #include "weather_cycle.hpp"
@@ -317,6 +325,7 @@ public:
     [[nodiscard]] const std::string& save_situation() const noexcept { return content_.save_situation; }
     [[nodiscard]] const std::shared_ptr<const net::Snapshot>& snapshot() const noexcept { return content_.snapshot; }
     [[nodiscard]] const std::shared_ptr<net::RtsConnection>& connection() const noexcept { return content_.connection; }
+    [[nodiscard]] const std::string& server_address() const noexcept { return content_.server_address; }
     [[nodiscard]] std::vector<net::ReceivedPackage> take_early() { return std::exchange(content_.early, {}); }
     [[nodiscard]] const std::string& path() const noexcept { return content_.path; }
     [[nodiscard]] const std::shared_ptr<const formats::Activity>& activity() const noexcept { return content_.activity; }
@@ -473,6 +482,8 @@ public:
           origin_(origin),
           environments_(std::move(environments)) {
         if (network) track_.emplace(std::move(network), origin_);
+        // A console's game: its window docks the АРМ's windows and has its fonts (arm_console.hpp).
+        if (content_.console()) ArmConsole::set_mode(true);
     }
 
     [[nodiscard]] std::string_view title() const override { return "Route props"; }
@@ -563,6 +574,9 @@ public:
         camera.fly = true;
         if (track_) {
             train_ = std::make_unique<TrainView>(content_.vfs(), route_, origin_, track_->network());
+            // The cars' data before a train is built (the server's steps,
+            // mods/train_spawn.hpp; single player's trains.Spawning).
+            train_->set_car_spawning([this](const mods::SpawnTrain& draft, const mods::SpawnBuild& build) { return mod_world()->spawn(draft, build); });
 #ifdef OPENRTS_HAS_RMLUI
             train_->set_displays(displays_.get());
 #endif
@@ -1354,6 +1368,7 @@ public:
         if (const auto changed = content_.forward_changes(*library_); !changed.empty()) {
             if (terrain_) terrain_->notify_changes(changed);
             if (train_) train_->forget_ground();
+            terrain_files_changed_ = true;
         }
         // Behind the loading screen uploads for up to 20 ms a frame: nobody
         // watches it.
@@ -1417,7 +1432,7 @@ public:
             // Night as the night textures have it (the environment's sunset to sunrise).
             const auto night = sky_state_ ? std::optional<bool>(sky_state_->night) : std::nullopt;
             // The listener where the camera is this frame (the Doppler shift).
-            audio_->set_listener(camera.eye(), camera.forward());
+            audio_->set_listener(camera.eye(), camera.forward(), train_ ? train_->listener_velocity() : glm::vec3{0.0f});
             world_sounds_->update(clock.elapsed, camera.eye(), audio::SoundCamera::external, *audio_, outside_gain, night);
         }
         if (crossings_) {
@@ -1818,6 +1833,14 @@ public:
             renderer.set_train(false);
         }
         if (cargo_) cargo_->submit(renderer, *library_);
+        if (mod_objects_) {
+            if (auto* displays = displays_.get())
+                mod_objects_->set_screens([displays](const std::uint64_t object, const renderer::RenderModel& model, renderer::ModelRenderer& r,
+                                                     std::vector<renderer::TextureOverride>& out) { displays->mod_object_overrides(object, model, r, out); });
+            else
+                mod_objects_->set_screens(nullptr);
+            mod_objects_->submit(renderer, *library_, origin_, culling_ ? &frustum : nullptr, frame.eye, culling_ ? draw_distance_now() : 0.0f);
+        }
         if (roads_ && effects_.traffic) roads_->submit(renderer, *library_, culling_ ? &frustum : nullptr, frame.eye, culling_ ? draw_distance_now() : 0.0f);
         renderer.set_moving(false);
         // The lists as the visible instances are now (an editor's change
@@ -2324,8 +2347,9 @@ public:
         // Snow in the wind's eddies: the flakes moved before they are drawn.
         if (precipitation_) precipitation_->simulate(encoder);
 #ifdef OPENRTS_HAS_RMLUI
-        // The trains' displays seen this frame, into their images.
-        if (displays_ && train_) displays_->render(encoder);
+        // The trains' displays seen this frame, into their images (the
+        // script mods' documents too, with no train).
+        if (displays_) displays_->render(encoder);
 #endif
         if (screens_ && train_ && screen_work()) {
             set_screens();
@@ -2380,6 +2404,114 @@ public:
     // "@@ <part>" lines: the junctions, the trains (TrainView::save_game),
     // the scenario (ActivityView::save).
     [[nodiscard]] bool networked() const override { return net_ != nullptr; }
+    // The script mods' world (game_mods_world.hpp), made on its first use;
+    // its parts asked anew each time (the signals come as they load).
+    [[nodiscard]] GameModWorld* mod_world() override {
+        if (!mod_world_) {
+            mod_world_ = std::make_unique<GameModWorld>(GameModWorld::Sources{
+                .trains = [this]() -> const TrainView* { return train_.get(); },
+                .network = [this]() -> simulation::TrackNetwork* { return track_ ? &track_->network() : nullptr; },
+                .signals = [this]() -> const simulation::SignalSystem* { return signals_ ? signals_->system() : nullptr; },
+                .signal_names = [this]() -> const std::map<std::uint32_t, std::string>* { return signals_ ? &signals_->item_names() : nullptr; },
+                .origin = origin_,
+                .route = std::string(route_.filename()),
+                .networked = net_ != nullptr,
+                .server_trains = [this] {
+                    std::vector<GameModWorld::Sources::ServerTrain> out;
+                    if (!net_) return out;
+                    for (const auto& [number, s] : net_->structures()) {
+                        GameModWorld::Sources::ServerTrain t{.number = number, .local = net_->local_train(number), .his = net_->drives(number)};
+                        for (const auto& car : s.cars) t.cars.push_back(net::v2::value(car.id));
+                        out.push_back(std::move(t));
+                    }
+                    return out;
+                },
+                .train_to_change = [this](const std::uint64_t id) -> simulation::Train* { return train_ ? train_->find_train(id) : nullptr; },
+                .spawning = [this](mods::TrainDraft& draft) {
+                    if (train_spawning_) train_spawning_(mod_world_.get(), net_ != nullptr, draft);
+                },
+            });
+        }
+        // The car's inspector shows what is set for it over its file's values.
+        if (train_ && car_overrides_given_ != train_.get()) {
+            car_overrides_given_ = train_.get();
+            train_->set_car_overrides([this](const simulation::Train& train, const std::size_t car) {
+                return mod_world_ ? mod_world_->car_overrides(train, car) : std::vector<simulation::CarDataStore::Row>{};
+            });
+        }
+        return mod_world_.get();
+    }
+    [[nodiscard]] TrainDisplays* mod_displays() override {
+#ifdef OPENRTS_HAS_RMLUI
+        return displays_.get();
+#else
+        return nullptr;
+#endif
+    }
+    [[nodiscard]] std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> take_mods_messages() override {
+        return net_ ? net_->take_mods_messages() : std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>>{};
+    }
+    bool send_mods_message(const std::uint32_t type, const std::vector<std::uint8_t>& body) override {
+        return net_ && net_->send_mods_message(type, body);
+    }
+    [[nodiscard]] std::vector<std::pair<std::string, std::string>> cab_keys() const override {
+        return train_ ? train_->cab_assigned_keys() : std::vector<std::pair<std::string, std::string>>{};
+    }
+    void set_mod_lights(std::vector<mods::DrawnLight> lights) override { mod_lights_ = std::move(lights); }
+    void set_mod_cars(std::vector<mods::DrawnCar> cars) override {
+        mod_car_nodes_.clear();
+        mod_car_colours_.clear();
+        if (!train_) return;
+        // A network game: the mods' cars by their lasting numbers, here the
+        // local trains' cars of the same place.
+        std::map<std::uint64_t, std::uint64_t> here;
+        if (net_ && !cars.empty()) {
+            const auto trains = train_->trains();
+            for (const auto& [number, s] : net_->structures()) {
+                const auto local = net_->local_train(number);
+                for (const auto* t : trains) {
+                    if (t->id() != local || t->cars().size() != s.cars.size()) continue;
+                    for (std::size_t k = 0; k < s.cars.size(); ++k) here[net::v2::value(s.cars[k].id)] = t->cars()[k].id.value;
+                }
+            }
+        }
+        for (auto& c : cars) {
+            auto id = c.car;
+            if (net_) {
+                const auto it = here.find(c.car);
+                if (it == here.end()) continue;
+                id = it->second;
+            }
+            if (!c.nodes.empty()) {
+                auto& nodes = mod_car_nodes_[id];
+                nodes.insert(nodes.end(), std::make_move_iterator(c.nodes.begin()), std::make_move_iterator(c.nodes.end()));
+            }
+            if (c.tint != std::array<float, 3>{1, 1, 1} || c.emission != std::array<float, 3>{0, 0, 0}) {
+                auto [it, made] = mod_car_colours_.try_emplace(id, std::pair{glm::vec3{1.0f}, glm::vec3{0.0f}});
+                it->second.first *= glm::vec3{c.tint[0], c.tint[1], c.tint[2]};
+                it->second.second += glm::vec3{c.emission[0], c.emission[1], c.emission[2]};
+            }
+        }
+        if (mod_car_nodes_.empty()) {
+            train_->set_mod_nodes(nullptr);
+        } else {
+            train_->set_mod_nodes([this](const std::uint64_t car, const renderer::RenderModel& model, std::vector<renderer::NodeAdjustment>& out) {
+                if (const auto it = mod_car_nodes_.find(car); it != mod_car_nodes_.end()) append_mod_nodes(model, it->second, out);
+            });
+        }
+        if (mod_car_colours_.empty()) {
+            train_->set_mod_colours(nullptr);
+        } else {
+            train_->set_mod_colours([this](const std::uint64_t car, renderer::ModelRenderer& renderer) {
+                if (const auto it = mod_car_colours_.find(car); it != mod_car_colours_.end()) renderer.set_material(it->second.first, it->second.second);
+            });
+        }
+    }
+    void set_mod_objects(std::vector<mods::DrawnObject> objects) override {
+        if (!mod_objects_ && objects.empty()) return;
+        if (!mod_objects_) mod_objects_ = std::make_unique<ModObjectsView>(content_.vfs());
+        mod_objects_->set(std::move(objects));
+    }
     [[nodiscard]] std::optional<ServerClock> server_clock() const override {
         if (!net_) return std::nullopt;
         ServerClock out;
@@ -2659,7 +2791,11 @@ public:
     }
     [[nodiscard]] std::string car_menu_report() const override { return train_ ? train_->car_menu_report() : std::string{}; }
     [[nodiscard]] bool escape_taken() const override {
-        return (train_ && train_->car_menu_open()) || (track_control_ && track_control_->is_open() && track_control_->placing());
+        return (train_ && train_->car_menu_open()) || (track_control_ && track_control_->is_open() && track_control_->placing())
+#ifdef OPENRTS_HAS_IMGUI
+               || arm_console_.takes_escape()
+#endif
+            ;
     }
     [[nodiscard]] std::string inspector_report() const override { return inspector_.report(inspector_world()); }
     [[nodiscard]] std::string tape_report() const override { return tape_view_.report(); }
@@ -2906,6 +3042,8 @@ public:
             chat_.frame(*net_, audio_, origin_);
         }
         if (net_ && net_->console() && train_) console_panel_.draw(*net_, *train_, track_control_.get(), *content_.vfs());
+        // The interlocking's АРМ of a console: its button and its window (after the game's own, which stay as they are).
+        if (net_ && net_->console()) arm_console_.draw(*net_, content_.server_address());
         // The approach bell (0x45DC): once a frame however many came. The
         // content's SOUND/OPENRTS/CONSOLE/approach_bell.wav (a mod's) when
         // there, else console_bell.cpp's.
@@ -3323,6 +3461,50 @@ private:
         model_cache_generation_ = ~std::uint64_t{0};
     }
 
+#ifdef OPENRTS_HAS_IMGUI
+    // The map editor's ground (3.3): drawn by the terrain's own renderer
+    // (its heights, or its weights and holes, by the rectangle; the whole
+    // tile at a stroke's end), stood on through the trains' ground.
+    void apply_editor_terrain(const editor::TerrainUpdate& update) override {
+        const std::pair key{update.tile_x, update.tile_z};
+        if (!update.tile) {
+            if (terrain_) terrain_->reload_tile(update.tile_x, update.tile_z);
+            edited_ground_.erase(key);
+            if (train_) train_->set_ground_tile(update.tile_x, update.tile_z, nullptr);
+            return;
+        }
+        const auto& tile = *update.tile;
+        if (terrain_) {
+            if (update.whole) {
+                terrain_->set_own_tile(update.tile);
+            } else {
+                if (update.heights) terrain_->update_own_heights(update.tile, update.row0, update.column0, update.rows, update.columns);
+                if (update.cells) terrain_->update_own_cells(update.tile, update.row0, update.column0, update.rows, update.columns);
+            }
+        }
+        auto& grid = edited_ground_[key];
+        if (update.whole || !grid || grid->heights.size() != tile.heights.size()) {
+            grid = std::make_shared<assets::HeightGrid>(assets::height_grid(tile));
+            if (train_) train_->set_ground_tile(update.tile_x, update.tile_z, grid);
+            return;
+        }
+        // In place (the trains' ground holds the same grid): the rectangle's
+        // samples, the holes.
+        if (update.heights) {
+            const auto samples = assets::terrain_samples;
+            const auto r1 = (std::min)(update.row0 + update.rows, assets::terrain_cells), c1 = (std::min)(update.column0 + update.columns, assets::terrain_cells);
+            for (auto r = update.row0; r <= r1; ++r)
+                for (auto c = update.column0; c <= c1; ++c) grid->heights[static_cast<std::size_t>(r) * samples + c] = tile.height(r, c);
+        }
+        if (update.cells) grid->holes = tile.holes;
+    }
+    [[nodiscard]] bool take_terrain_files_changed() override { return std::exchange(terrain_files_changed_, false); }
+    std::map<std::pair<std::int32_t, std::int32_t>, std::shared_ptr<assets::HeightGrid>> edited_ground_;
+#else
+    [[nodiscard]] bool take_terrain_files_changed() override { return std::exchange(terrain_files_changed_, false); }
+#endif
+    bool terrain_files_changed_ = false;
+
     [[nodiscard]] std::vector<EditorObjectId> editor_object_ids() const override {
         std::vector<EditorObjectId> ids;
         if (!streamer_) return ids;
@@ -3532,6 +3714,32 @@ private:
         return light;
     }
 
+    // The mods' lights (render.Light, stage 6): spheres of their range at
+    // their places, no shadow, as a scenery lamp's sphere is lit.
+    void add_mod_lights() {
+        constexpr double tile = formats::route_tile_size;
+        for (const auto& m : mod_lights_) {
+            formats::WorldObjectPlacement p;
+            p.position.tile_x = static_cast<std::int32_t>(std::floor((m.position.x + tile / 2.0) / tile));
+            p.position.tile_z = static_cast<std::int32_t>(std::floor((m.position.z + tile / 2.0) / tile));
+            p.position.x = m.position.x - p.position.tile_x * tile;
+            p.position.y = m.position.y;
+            p.position.z = m.position.z - p.position.tile_z * tile;
+            const auto world = renderer::placement_transform(p, origin_);
+            renderer::ModelExtraLight light;
+            light.kind = 2.0f + 64.0f;
+            light.size = glm::vec4{m.range, m.range, m.range, 0.05f};
+            light.to_light = glm::inverse(world);
+            light.direction = glm::vec3{0.0f, -1.0f, 0.0f};
+            // Round: no RTS attenuation along its z (0), the fade's start and
+            // length for the physical path (reach = Range).
+            light.attenuation = glm::vec4{0.0f, 0.6f, 0.4f, 0.0f};
+            light.diffuse = glm::vec4{m.colour[0], m.colour[1], m.colour[2], 1.0f};
+            light.shadow_priority = 0;
+            light_rings_.add(light, glm::vec3{world[3]}, m.range);
+        }
+    }
+
     // Whether a scenery lamp burns (rts1.exe 0x4B0284): RUNNING burns;
     // NIGHT_AUTO burns at night or, with AutoWhenWorldLit, while the world is
     // at most that lit (SkyState::world_lit); NIGHT_ONLY never by day; a lamp
@@ -3653,6 +3861,7 @@ private:
                 light_rings_.add(beam, glm::vec3{glm::inverse(beam.to_light)[3]}, (std::max)(beam.size.z, 1.0f));
             }
         }
+        add_mod_lights();
         const bool night = sky_state_ && sky_state_->night;
         const float world_lit = sky_state_ ? sky_state_->world_lit : 1.0f;
         // RTS's frame step in milliseconds, as its main loop clamps it.
@@ -3816,7 +4025,7 @@ private:
         std::size_t let_go = 0;
         for (const auto& path : released) {
             const auto key = path.key();
-            if (trains.contains(key) || (roads_ && roads_->holds_shape(key))) continue;
+            if (trains.contains(key) || (roads_ && roads_->holds_shape(key)) || (mod_objects_ && mod_objects_->holds_shape(key))) continue;
             // The visible tiles may stay the same while a model is released.
             // Invalidate borrowed pointers before destroying their owner.
             if (let_go == 0) {
@@ -4067,6 +4276,7 @@ private:
 public:
     // A street or a station's tracks keep most of the sky (no echo), a
     // cutting or a platform's roof about half, a tunnel all of it.
+    [[nodiscard]] glm::vec3 listener_velocity() const override { return train_ ? train_->listener_velocity() : glm::vec3{0.0f}; }
     [[nodiscard]] float echo_amount() const override {
         if (!renderer::frame_sky_light()) return 0.0f;
         const float t = std::clamp((enclosure_ - 0.3f) / 0.55f, 0.0f, 1.0f);
@@ -4316,11 +4526,14 @@ private:
     std::unique_ptr<ActivityView> activity_; // a scenario (--activity)
     std::set<std::int32_t> reported_;        // --capture-report: the menus picked from
     std::unique_ptr<NetSession> net_; // --mp-connect: the server's game
+    std::unique_ptr<GameModWorld> mod_world_; // the script mods' (mod_world)
+    const TrainView* car_overrides_given_ = nullptr; // this train_ knows where to ask what is set for a car
     SceneClock last_clock_;                // the last update's (a save takes it)
     bool start_game_loaded_ = false;        // --load's save put back
     std::optional<SavedClock> saved_clock_; // a loaded game's, for the window's clock
 #ifdef OPENRTS_HAS_IMGUI
     mutable ConsolePanel console_panel_; // --mp-console: the dispatcher's window
+    mutable ArmConsole arm_console_;     // ... and the interlocking's АРМ in it (after net_: it goes first)
     mutable ChatWindow chat_;            // a network game's chat and radio
 #endif
     std::unique_ptr<TrackControl> track_control_;
@@ -4350,6 +4563,10 @@ private:
     std::unique_ptr<renderer::ScreenQuadRenderer> post_digits_;
     std::unordered_map<std::string, std::uint32_t> post_textures_; // ACE path key -> texture (0: failed)
     std::unique_ptr<RoadTraffic> roads_;
+    std::unique_ptr<ModObjectsView> mod_objects_; // the script mods' world objects (stage 4)
+    std::vector<mods::DrawnLight> mod_lights_;    // and their lights (stage 6)
+    std::map<std::uint64_t, std::vector<mods::DrawnNode>> mod_car_nodes_; // the cars' posed nodes, by simulation car id
+    std::map<std::uint64_t, std::pair<glm::vec3, glm::vec3>> mod_car_colours_; // their colours: tint, emission
     std::unique_ptr<PrecipitationView> precipitation_;
     bool precipitation_late_ = false; // set_precipitation_late: drawn over DLAA's output
     bool screens_late_ = false;       // set_screens_late: the cab screens over DLAA's or the TAA's output

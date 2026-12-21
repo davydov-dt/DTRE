@@ -78,6 +78,10 @@ constexpr TextPair texts[] = {
     {"DLSS: no shared fence: the CPU waits", "DLSS: общего fence нет: процессор ждёт видеокарту"},
     {"DLSS: slSetTagForFrame failed (%d)", "DLSS: сбой slSetTagForFrame (%d)"},
     {"DLSS: slEvaluateFeature failed (%d)", "DLSS: сбой slEvaluateFeature (%d)"},
+    {"DLSS: %d frames in a row failed; off until the mode is chosen again",
+     "DLSS: %d кадров подряд со сбоем; выключен, пока режим не выберут заново"},
+    {"DLSS: the video memory budget is spent (Streamline's warning); DLSS goes on",
+     "DLSS: бюджет видеопамяти исчерпан (предупреждение Streamline); DLSS продолжает работать"},
     // The start: the server's login, the command line, the content (main.cpp).
     {"Server %s: %s", "Сервер %s: вход не выполнен: %s"},
     {" (the nickname is in use)", " (ник уже занят)"},
@@ -121,10 +125,6 @@ constexpr TextPair texts[] = {
     {"content: ROUTES/%s mounted onto %s", "контент: ROUTES/%s подключён к %s"},
     {"content: ROUTES/%s mounted onto %s failed: %s", "контент: не удалось подключить ROUTES/%s к %s: %s"},
     {"content: %s -> %s (%zu sources, %zu files)", "контент: %s -> %s (источников: %zu, файлов: %zu)"},
-    {"RTS's registry: MVer set to 1 (without it traction motors trip on some trains)",
-     "реестр RTS: поставлен MVer = 1 (без него на некоторых поездах выбивает ТД)"},
-    {"RTS's registry: MVer is not 1 and cannot be set without an administrator's rights: traction motors may trip on some trains. The launcher's Settings set it (Windows asks for the rights).",
-     "реестр RTS: MVer не 1, а без прав администратора его не поставить: на некоторых поездах может выбивать ТД. Его ставят настройки лаунчера (Windows спросит права)."},
     {"  %s: %s (%zu files)", "  %s: %s (файлов: %zu)"},
     // The content's layers (core::VfsLayer).
     {"base", "основа"},

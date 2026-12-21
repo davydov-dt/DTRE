@@ -29,7 +29,7 @@ namespace openrts::viewer {
 
 class ViewerScene;
 
-enum class GameMenuPage : std::uint8_t { main, saves, graphics, screen, sound, game, brakes, controls, exit };
+enum class GameMenuPage : std::uint8_t { main, saves, graphics, screen, sound, game, brakes, controls, exit, environment };
 
 // The Screen page's settings: the window's own (window_viewer's panel
 // keeps them); the menu changes the copy, the window applies it.
@@ -62,7 +62,7 @@ struct GameMenuState {
     bool open = false;
     GameMenuPage page = GameMenuPage::main;
     // The row each settings page shows in its box (last touched).
-    std::array<int, 9> focus{};
+    std::array<int, 10> focus{};
     int keys_section = 0;
     std::array<char, 64> find{};
     std::array<char, 96> save_name{};
@@ -78,6 +78,18 @@ struct GameMenuState {
 };
 
 // What the window gives the menu this frame.
+// The Environment page's (a tester asked how to change the time in the new
+// menu, 2026-12-18): the game's clock and weather as window_viewer's clock
+// keeps them; the menu changes the copy, the window applies it.
+struct MenuEnvironment {
+    double time_of_day = 12.0 * 3600.0; // s from midnight
+    float speed = 1.0f;                 // the time of day's pace: 0 stands
+    int season = 1;                     // RTS's order: spring, summer, autumn, winter
+    int weather = 0;                    // RTS's order: clear, snow, rain; then 3, a thunderstorm
+    bool networked = false;             // the server sets them: shown, not changed
+    bool fixed_light = false;           // the route has no environment: the time changes no light
+};
+
 struct GameMenuFrame {
     bool pauses = false;  // the world stands while it is open
     std::string status;   // the last save's or load's outcome, while shown
@@ -85,17 +97,20 @@ struct GameMenuFrame {
     bool renderer_choice = true; // openRTS's renderer can be chosen (not on OpenGL)
     MenuScreen screen;
     audio::AudioEngine* sound = nullptr; // null: the game runs without sound
+    MenuEnvironment environment;
 };
 
 // What the player asked for this frame.
 struct GameMenuResult {
     bool graphics = false; // frame.graphics changed: apply and remember
     bool screen = false;   // frame.screen changed
+    bool environment = false; // frame.environment changed
     std::optional<BrakeSettings> brakes; // for the driven train (remembered already)
     std::string save;      // a name to save as
     std::optional<std::filesystem::path> load;
     bool track_control = false; // open it (the menu closed)
     bool panel = false;         // the old panel (the menu closed)
+    bool train_panel = false;   // the old panel on its Train tab (the menu closed)
     enum class Exit : std::uint8_t { none, to_menu, save_and_menu, quit } exit = Exit::none;
 };
 

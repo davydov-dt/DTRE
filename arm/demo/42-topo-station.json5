@@ -1,0 +1,182 @@
+// Sheet 42 of the plan (docs/images/signalling/42-topo-station.png): the topology's editor,
+// the station and its parks. The station's properties (name, ЕСР code, the border by the
+// entry signals), the tracks (number, useful length, purpose) and the parks as tables; on the
+// diagram the parks as coloured frames and the station's borders as dashed lines.
+{
+  base: "editor-base.json5",
+  sheet: "42",
+  title: "Станция и парки",
+  caption: "Берёзово: имя и псевдонимы выведены, код ЕСР — правка; граница по входным Н и Ч; парки А и Б рамками на схеме; у 5П полезная длина 720 м — правка (было 764)",
+
+  status: [
+    { text: "Выбрано: путь 5П" },
+    { text: "Станция Берёзово · ЕСР 511207" },
+    { text: "Парков 2 · путей 7" },
+    { text: "MCP: выкл", right: true },
+    { text: "Собрано 12:31", right: true },
+  ],
+
+  windows: [
+    { id: "bar", title: "Главная панель", no_scroll: true, blocks: [
+      { kind: "editor_bar",
+        buttons: [
+          { icon: "play", text: "Играть", key: "Ctrl+P" },
+          { icon: "pause", text: "Пауза", disabled: true },
+          { icon: "stop", text: "Стоп", disabled: true },
+        ],
+        launch: "Запуск: ТЭМ2 · «отсюда» · 12:40 · лето · ясно",
+        after: [{ text: "Собрать маршрут", key: "Ctrl+B" }],
+        mode: "Режим: Правка · правок топологии: 3 (горячая перезагрузка: вкл)" },
+    ] },
+
+    { id: "hierarchy", title: "Иерархия", blocks: [
+      { row: [{ input: "", hint: "поиск по иерархии…", width: 262 }] },
+      { tree: [
+        { text: "Участок Сосновка — Кедровая", children: [
+          { text: "Мир", open: false, children: ["Тайл −4493, 14580"] },
+          { text: "Топология (родная)", children: [
+            { text: "Станция Берёзово", children: [
+              "Секции (25)",
+              { text: "Парки (2)", selected: true },
+              "Схема ДСП",
+              "Маршруты (23)",
+            ] },
+            "Перегон Сосновка — Берёзово",
+            "Перегон Берёзово — Липовая",
+            { text: "Станция Липовая", open: false, children: ["Секции", "Парки", "Схема ДСП", "Маршруты"] },
+            { text: "Станция Сосновка", open: false, children: ["Секции", "Парки", "Схема ДСП", "Маршруты"] },
+          ] },
+          { text: "Сигнализация (родная)", open: false, children: ["Станция Берёзово", "Перегон Сосновка — Берёзово", "Перегон Берёзово — Липовая", "Станция Липовая", "Модели светофоров (9)"] },
+          { text: "Трафик", open: false, children: ["Поезда"] },
+        ] },
+      ] },
+    ] },
+
+    // The chosen track.
+    { id: "inspector", title: "Инспектор", blocks: [
+      { row: [{ text: "Путь 5П · станция Берёзово", font: "bold" }, "->", { chip: "1 правка", tone: "warn" }] },
+      { row: [{ text: "Номер", dim: true, width: 132 }, { input: "5П", width: 80 }] },
+      { row: [{ gap: 130 }, { chip: "выведено: TDB «Берёзово п.5»", tone: "info" }] },
+      { row: [{ text: "Парк", dim: true, width: 132 }, { combo: "Б — нечётный", width: 206, options: ["А — чётный", "Б — нечётный", "— вне парков"] }] },
+      { row: [{ text: "Специализация", dim: true, width: 132 }, { combo: "приёмо-отправочный", width: 206, options: ["главный", "приёмо-отправочный", "выставочный", "тупик"] }] },
+      { row: [{ text: "Поезда", dim: true, width: 132 }, { combo: "грузовые", width: 206, options: ["любые", "грузовые", "пассажирские"] }] },
+      { row: [{ text: "Полезная длина", dim: true, width: 132 }, { input: "720 м", width: 90 }] },
+      { row: [{ gap: 130 }, { chip: "правка · было: 764 м", tone: "warn" }] },
+      { text: "выведено было до изостыка у Н5; правка — до предельного столбика стрелки 14", dim: true, indent: 138 },
+      { props: [
+          ["Полная длина", "868 м (TDB)"],
+          ["Границы", "Ч5 — Н5; горловины Н и Ч"],
+          ["Приём", "с Сосновки и с Липовой"],
+          ["Контактная сеть", "есть (~25 кВ)"],
+          ["Платформа", "нет"],
+        ], label_width: 132 },
+      { heading: "Кто читает длину" },
+      { row: [{ icon: "info", tone: "info" }, { text: "автоматика сервера: правило 4 — поезду длиннее 720 м путь 5П не даст", wrap: true }] },
+      { row: [{ icon: "info", tone: "info" }, { text: "ГИД: «не помещается» при приёме", wrap: true }] },
+    ] },
+
+    { id: "log", title: "Журнал", blocks: [
+      { table: {
+          columns: [{ title: "Время", width: 86 }, { title: "Откуда", width: 128 }, "Сообщение"],
+          rows: [
+            ["12:31:02", "Топология", "Берёзово: 7 путей, полезные длины от светофоров и предельных столбиков — выведено"],
+            ["12:33:40", "Топология", { text: "Правка: код ЕСР 511207 (было: нет — в данных RTS кода нет)", tone: "warn" }],
+            ["12:35:12", "Топология", { text: "Правка: 5П, полезная длина 720 м (было: 764 м — до изостыка, а не до столбика)", tone: "warn" }],
+          ],
+      } },
+    ] },
+    { id: "assets", title: "Ассеты", blocks: [{ text: "Ассеты маршрута: окно редактора карт, на этом листе не показано.", dim: true }] },
+    { id: "edit", title: "Правка", blocks: [{ text: "Правка: 3D-вид редактора карт, на этом листе закрыт вкладкой топологии.", dim: true }] },
+    { id: "game", title: "Игра", blocks: [{ text: "Игра: запуск маршрута из редактора, на этом листе не идёт.", dim: true }] },
+
+    { id: "doc", title: "Топология: Берёзово", blocks: [
+      { active: 1, tabs: [
+        { title: "Секции и изостыки", blocks: [{ text: "Секции и изостыки — лист 41 плана.", dim: true }] },
+        { title: "Станция и парки", blocks: [
+          { row: [
+              { text: "Станция и парки · Берёзово", font: "title" },
+              "->",
+              { chip: "промежуточная · 2 парка · 7 путей", tone: "info" },
+          ] },
+          // The whole station: the parks' frames (А blue, Б amber), the station's borders at the entry signals.
+          { diagram: {
+              state: { selected: [["section", "5П"]] },
+              view: [-2.9, -6.0, 63.2, 7.6],
+              yscale: 1.25,
+              section_names: false,
+              platforms: false,
+              stretch_arrows: false,
+              frame: true,
+              overlays: [
+                { frame: [[19.4, 7.0], [40.6, 1.3]], tone: "info", pad: 0 },
+                { frame: [[19.4, 0.7], [40.6, -4.9]], tone: "warn", pad: 0 },
+                { line: [[2.5, 2.8], [2.5, -5.0]], tone: "info", dash: true, width: 1.6 },
+                { line: [[57.5, 2.8], [57.5, -5.0]], tone: "info", dash: true, width: 1.6 },
+                { label: "Парк А — чётный: 6П, 4П, IIП", at: [26.0, 7.0], anchor: "lm", tone: "info" },
+                { label: "Парк Б — нечётный: IП, 3П, 5П", at: [26.0, 0.7], anchor: "lm", tone: "warn" },
+                { text: "граница станции: Н", at: [2.5, -5.5], dx: 6, anchor: "lb", tone: "info" },
+                { text: "граница станции: Ч", at: [57.5, -5.5], dx: -6, anchor: "rb", tone: "info" },
+                { text: "7П — вне парков", at: [52.5, -4.25], anchor: "mt", font: "small", tone: "dim" },
+              ],
+            }, height: 320 },
+          { columns: [
+            // ---- the station's properties
+            [
+              { heading: "Свойства станции" },
+              { row: [{ text: "Имя", dim: true, width: 120 }, { input: "Берёзово", width: 130 }, { chip: "выведено: подписи TDB", tone: "info" }] },
+              { row: [{ text: "Код ЕСР", dim: true, width: 120 }, { input: "511207", width: 100 }, { chip: "правка · было: нет", tone: "warn" }] },
+              { row: [
+                  { text: "Псевдонимы", dim: true, width: 120 },
+                  { chip: "Берёзово п.1 ×", tone: "neutral" },
+                  { chip: "Березово ×", tone: "neutral" },
+                  { button: "+ добавить" },
+              ] },
+              { row: [{ gap: 118 }, { chip: "выведено: имена из .rtsdb и TDB", tone: "info" }] },
+              { row: [{ text: "Тип", dim: true, width: 120 }, { combo: "промежуточная, двухпутная линия", width: 340, options: ["промежуточная, двухпутная линия", "участковая", "разъезд", "обгонный пункт"] }] },
+              { row: [{ text: "Граница", dim: true, width: 120 }, "входные Н (нечётный) и Ч (чётный)"] },
+              { row: [{ gap: 118 }, { chip: "выведено: функция «входной» у светофоров", tone: "info" }] },
+              { row: [{ text: "Соседи", dim: true, width: 120 }, "Сосновка (АБ, 2 пути) · Липовая (АБ-3)"] },
+              { row: [{ text: "Управляет", dim: true, width: 120 }, { combo: "ДСП Берёзово (местное)", width: 340, options: ["ДСП Берёзово (местное)", "ДНЦ (диспетчерское)", "автоматика сервера"] }] },
+            ],
+            // ---- the tracks and the parks
+            [
+              { heading: "Пути" },
+              { table: {
+                  columns: [
+                    { title: "Путь", width: 40 },
+                    { title: "Парк", width: 44 },
+                    "Специализация",
+                    { title: "Поезда", width: 108 },
+                    { title: "Полезная", width: 72 },
+                    { title: "Светофоры", width: 84 },
+                    { title: "Откуда", width: 190 },
+                  ],
+                  rows: [
+                    ["6П", [{ text: "А", width: 14 }, { lamp: "info" }], "приёмо-отправочный", "грузовые", "850 м", "Н6 — Ч6", "выведено"],
+                    ["4П", [{ text: "А", width: 14 }, { lamp: "info" }], "приёмо-отправочный", "грузовые", "850 м", "Н4 — Ч4", "выведено"],
+                    ["IIП", [{ text: "А", width: 14 }, { lamp: "info" }], "главный чётный", "любые", "1 050 м", "НII — ЧII", "выведено"],
+                    ["IП", [{ text: "Б", width: 14 }, { lamp: "warn" }], "главный нечётный", "любые", "1 050 м", "НI — ЧI", "выведено"],
+                    ["3П", [{ text: "Б", width: 14 }, { lamp: "warn" }], "приёмо-отправочный", "пассажирские", "920 м", "Н3 — Ч3", "выведено"],
+                    { selected: true, cells: ["5П", [{ text: "Б", width: 14 }, { lamp: "warn" }], "приёмо-отправочный", "грузовые", "720 м", "Н5 — Ч5",
+                        { chip: "правка · было: 764 м", tone: "warn" }] },
+                    ["7П", "—", "выставочный тупик", "—", "310 м", "М4 — упор", "выведено"],
+                  ],
+              } },
+              { heading: "Парки" },
+              { table: {
+                  columns: [{ title: "Парк", width: 150 }, "Назначение", { title: "Пути", width: 130 }, { title: "Откуда", width: 186 }],
+                  rows: [
+                    [[{ lamp: "info" }, "А — чётный"], "приём и отправление чётных", "6П, 4П, IIП", { chip: "правка: создан", tone: "warn" }],
+                    [[{ lamp: "warn" }, "Б — нечётный"], "приём и отправление нечётных", "IП, 3П, 5П", { chip: "правка: создан", tone: "warn" }],
+                  ],
+              } },
+            ],
+          ], widths: [486, 1], borders: true },
+        ] },
+        { title: "Раскладка схемы", blocks: [{ text: "Раскладка схемы ДСП — лист 43 плана.", dim: true }] },
+        { title: "Маршруты", blocks: [{ text: "Маршруты станции — лист 44 плана.", dim: true }] },
+        { title: "Перегоны", blocks: [{ text: "Перегон Берёзово — Липовая — лист 45 плана.", dim: true }] },
+      ] },
+    ] },
+  ],
+}

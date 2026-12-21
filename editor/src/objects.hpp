@@ -77,6 +77,12 @@ public:
     // Ctrl+S: the changed scenes written; `then` (the host's build) after.
     bool save(std::string& error);
     void set_saved_callback(std::function<void()> then) { saved_ = std::move(then); }
+    // Saved with the scenes (the ground's tiles, 3.3), and how many of it
+    // are not saved.
+    void set_also_save(std::function<bool(std::string&)> save, std::function<std::size_t()> unsaved) {
+        also_save_ = std::move(save);
+        also_unsaved_ = std::move(unsaved);
+    }
 
     // The MCP tools on the objects (docs/editor.md, "MCP").
     void add_tools(mcp::Endpoint& endpoint);
@@ -94,6 +100,8 @@ private:
     std::string tried_project_;
     bool has_mouse_ = false;
     std::function<void()> saved_;
+    std::function<bool(std::string&)> also_save_;
+    std::function<std::size_t()> also_unsaved_;
 
     // The Hierarchy.
     char filter_[128]{};

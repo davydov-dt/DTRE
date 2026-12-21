@@ -25,6 +25,7 @@ float sensitivity = 1.0f;
 float smoothing = default_mouse_smoothing;
 bool lock = false;
 float head = default_head_motion;
+float curve_lean = default_head_curve_lean;
 simulation::RailJointLayout joints = simulation::RailJointLayout::openrts;
 simulation::BodyMotionModel bodies = simulation::BodyMotionModel::openrts;
 simulation::CrossingMode crossing_logic = simulation::CrossingMode::approach;
@@ -109,6 +110,20 @@ float parse_head_motion(const char* text) noexcept {
     const float value = std::strtof(text, &end);
     if (end == text || !(value >= 0.0f)) return default_head_motion;
     return value < max_head_motion ? value : max_head_motion;
+}
+
+float head_curve_lean() noexcept { return curve_lean; }
+
+void set_head_curve_lean(const float share) noexcept {
+    curve_lean = share > 0.0f ? (share < max_head_curve_lean ? share : max_head_curve_lean) : 0.0f;
+}
+
+float parse_head_curve_lean(const char* text) noexcept {
+    if (!text) return default_head_curve_lean;
+    char* end = nullptr;
+    const float value = std::strtof(text, &end);
+    if (end == text || !(value >= 0.0f)) return default_head_curve_lean;
+    return value < max_head_curve_lean ? value : max_head_curve_lean;
 }
 
 simulation::RailJointLayout rail_joint_layout() noexcept { return joints; }

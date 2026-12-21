@@ -1,0 +1,140 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+// The interlocking on the server's own route (--signalling-route;
+// docs/native-signalling-implementation.md, stage 1; docs/server.md, "The
+// interlocking on the route"): the route's track and stations become the
+// interlocking's line (signalling/route_line.hpp) and a World runs on it
+// beside the game.
+//
+// Each of the server's steps:
+// 1. the field: every train on the server's track becomes the edges under
+//    it (OccupancyBuilder), a player's train that went silent on the move
+//    an uncertain one; a switch the game has other than the interlocking
+//    set it is a train's run-through (the train is on the way it now leads
+//    to), a throw asked of the interlocking as a command (the switch is
+//    free), or is put back (a train is on it);
+// 2. the World's ticks, ten a second of the server's game time (the game's
+//    speed and its pause are the line's: no console runs this clock);
+// 3. the game follows: a switch the interlocking has thrown is set on the
+//    server's track and told to the players, a switch it holds is locked in
+//    the game, a signal it opens is opened the RTS way (a manual unit open:
+//    its own scripts light it; the shunting white and the invitation held),
+//    one it closes is closed.
+//
+// The dispatchers' consoles (part 3): the line goes to them as texts (the
+// infrastructure and each station's diagram under its names, route_line.hpp,
+// console_files), a room keeps their seats and sessions as on a trainer's
+// line (signalling/sim/room.hpp) with the trains and the time the game's. A
+// seat waits 60 s for a console that went; the server's console frees one
+// (`signalling free <name>`). A station nobody holds keeps what was set;
+// `signalling auto` lets the automation set its routes.
+//
+// The RTS signals stay their units' (SignalSystem); the automatic block's
+// and the units the route database leaves automatic are not touched. The
+// server's older routes (the console's `route`, the map's, the .rtsdb
+// segments) go on beside it until they move here too (the stage's last
+// part): a switch they throw is a throw asked like any other.
+namespace openrts::simulation {
+class SignalSystem;
+class TrackNetwork;
+} // namespace openrts::simulation
+namespace openrts::formats {
+struct RouteDatabase;
+}
+namespace openrts::signalling {
+class World;
+struct RouteLine;
+namespace sim {
+class Room;
+}
+} // namespace openrts::signalling
+
+namespace openrts::server {
+
+class GameServer;
+
+class SignallingRouteHost {
+public:
+    // Null and `error` when the route gives no line (no station with a
+    // track): the server runs on without the interlocking.
+    [[nodiscard]] static std::unique_ptr<SignallingRouteHost> start(GameServer& game, simulation::TrackNetwork& network,
+                                                                   simulation::SignalSystem* signals, const formats::RouteDatabase& database,
+                                                                   const std::string& route, const std::filesystem::path& data,
+                                                                   std::string& error, std::vector<std::string>& lines);
+    ~SignallingRouteHost();
+    SignallingRouteHost(const SignallingRouteHost&) = delete;
+    SignallingRouteHost& operator=(const SignallingRouteHost&) = delete;
+
+    // After the game's tick.
+    void step(double real_seconds);
+    // The server's own console: "signalling", "signalling stations|trains|routes|route|cancel|switch|snapshot …".
+    [[nodiscard]] std::string command(const std::vector<std::string>& words);
+
+    [[nodiscard]] const signalling::RouteLine& line() const noexcept;
+    [[nodiscard]] const signalling::World& world() const noexcept;
+    // The consoles' room on the line: the seats, each console's session.
+    [[nodiscard]] signalling::sim::Room& room() noexcept;
+    // How long the line took to build at the start, in all.
+    [[nodiscard]] double build_ms() const noexcept;
+    // A switch's junction on the game's track and its branches for the plus
+    // and the minus (by SwitchId's number); nothing: not bound to one.
+    struct Junction {
+        std::uint32_t node = 0, plus = 0, minus = 0;
+    };
+    [[nodiscard]] std::optional<Junction> junction_of(std::uint32_t sw) const;
+    // A signal's unit of the route's signals (by SignalId's number); nothing:
+    // the automatic block's, or a border made here.
+    [[nodiscard]] std::optional<std::uint32_t> unit_of(std::uint32_t signal) const;
+    // The server's map console: what the interlocking offers at a signal of the game (by its item
+    // of the track database) and at a junction. Its choices are the commands the consoles give,
+    // asked as the server; the answer is for the window's log. Nothing: not the interlocking's.
+    struct MapRoute {
+        std::string label; // «Ч → IIП»
+        std::uint32_t route = 0;
+        bool shunting = false;
+    };
+    struct MapSignal {
+        std::string title;   // «Брюховецкая, Ч: закрыт»
+        std::string set;     // the route set from it now (empty: none)
+        std::vector<MapRoute> routes;
+    };
+    [[nodiscard]] std::optional<MapSignal> map_signal(std::uint32_t item) const;
+    [[nodiscard]] std::string map_route(std::uint32_t route);
+    [[nodiscard]] std::string map_cancel(std::uint32_t item);
+    struct MapSwitch {
+        std::string title; // «Брюховецкая, стрелка 5: плюс, замкнута в маршруте Ч → IIП»
+        bool minus = false;
+    };
+    [[nodiscard]] std::optional<MapSwitch> map_switch(std::uint32_t node) const;
+    [[nodiscard]] std::string map_throw(std::uint32_t node, bool minus);
+    // A console that is not of the game's network (the tests'): `out` gets what the server sends
+    // it, console_says is what it sends. While it is attached it counts as connected; detached,
+    // its seat waits for it as any lost console's does.
+    void attach_console(std::uint32_t user, const std::string& name, std::function<void(std::uint32_t type, std::string text)> out);
+    void console_says(std::uint32_t user, std::uint32_t type, const std::string& text);
+    void detach_console(std::uint32_t user);
+    [[nodiscard]] std::size_t switches_bound() const noexcept;
+    [[nodiscard]] std::size_t signals_bound() const noexcept;
+    // A step's time: the mean and the longest, ms.
+    [[nodiscard]] std::pair<double, double> step_ms() const noexcept;
+
+    struct Impl;
+
+private:
+    SignallingRouteHost();
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace openrts::server

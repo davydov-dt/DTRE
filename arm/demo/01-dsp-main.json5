@@ -42,8 +42,8 @@
     routes: ["Н-3П", "Н5-7П"],
     queued: ["Ч-4П"],
     trains: [
-      { number: "2403", section: "Л-I-1", dir: 1, kind: "pass", side: "above", x: 1.25 },
-      { number: "6812", section: "IIП", dir: -1, kind: "freight", x: 30 },
+      { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+      { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 30 },
       { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 34 },
     ],
     switches: { "6": "moving" },
@@ -114,14 +114,14 @@
     },
     {
       route: "ЧII → Сосновка",
-      train: { number: "6812", kind: "freight", dir: -1 },
+      train: { number: "6812", kind: "suburb", dir: -1 },
       state: { text: "ждёт", tone: "info" },
       why: "занят перегон Берёзово — Сосновка: поезд 6814 на 2-м блок-участке",
       by: "ДСП",
     },
     {
       route: "Н3 → Липовая",
-      train: { number: "2403", kind: "pass", dir: 1 },
+      train: { number: "2403", kind: "freight", dir: 1 },
       state: { text: "ждёт", tone: "info" },
       why: "поезд 2403 ещё не прибыл на 3П (он на приближении к Н)",
       by: "ДСП",

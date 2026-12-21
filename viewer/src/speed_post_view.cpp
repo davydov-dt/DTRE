@@ -129,13 +129,18 @@ std::vector<SpeedPostView::Batch> SpeedPostView::collect(const std::vector<rende
             Post post;
             post.texture = texture_path(object->speed_digit_texture);
             post.text = post_text(*network_, object->rail_items);
-            for (const auto& sign : object->speed_signs)
-                if (sign[1] > -50.0f) post.signs.push_back(sign);
+            // A two-sided post (openRTS's track scene): each plate its own.
+            const bool sided = object->speed_sign_texts.size() == object->speed_signs.size() && !object->speed_sign_texts.empty();
+            for (std::size_t s = 0; s < object->speed_signs.size(); ++s)
+                if (object->speed_signs[s][1] > -50.0f) {
+                    post.signs.push_back(object->speed_signs[s]);
+                    if (sided) post.texts.push_back(object->speed_sign_texts[s]);
+                }
             post.size = object->speed_text_size;
             found = posts_.emplace(key, std::move(post)).first;
         }
         const auto& post = found->second;
-        if (!post.texture || post.text.empty() || post.signs.empty()) continue;
+        if (!post.texture || (post.text.empty() && post.texts.empty()) || post.signs.empty()) continue;
         Batch* batch = nullptr;
         for (auto& b : batches)
             if (b.texture == *post.texture) batch = &b;
@@ -144,8 +149,9 @@ std::vector<SpeedPostView::Batch> SpeedPostView::collect(const std::vector<rende
             batch = &batches.back();
         }
         const glm::mat4 to_scene = instance.transform;
-        for (const auto& sign : post.signs) {
-            for (auto v : post_digit_quads(post.text, sign, post.size)) {
+        for (std::size_t s = 0; s < post.signs.size(); ++s) {
+            const auto& sign = post.signs[s];
+            for (auto v : post_digit_quads(s < post.texts.size() ? post.texts[s] : post.text, sign, post.size)) {
                 v.position = glm::vec3{to_scene * glm::vec4{v.position, 1.0f}};
                 batch->vertices.push_back(v);
             }

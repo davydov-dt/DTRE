@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -283,6 +284,8 @@ struct BotSwarm::Bot {
     std::uint32_t driving = 0;
     double next_watch = 0.0, next_hand = 0.0;
     std::uint64_t hands = 0, cabs = 0, own_places = 0;
+    // When it asked for the world and how long it took to have it (s, -1 not yet).
+    double asked_time = 0.0, join_s = -1.0;
     std::string problem;
 };
 
@@ -331,11 +334,15 @@ void BotSwarm::step() {
             if (b.state == Bot::State::waiting_hello && p.id == id(Package::openrts_hello)) {
                 b.connection.send(id(Package::snapshot), {});
                 b.state = Bot::State::asked;
+                b.asked_time = now;
                 continue;
             }
             if (b.state == Bot::State::asked) {
                 if (p.id == id(Package::login) && p.body.empty()) b.collecting = true;
-                if (b.collecting && p.id == id(Package::snapshot)) b.state = Bot::State::in_world;
+                if (b.collecting && p.id == id(Package::snapshot)) {
+                    b.state = Bot::State::in_world;
+                    b.join_s = seconds_now() - b.asked_time;
+                }
             }
             if (!options_.drive) continue;
             // At the controls of a train the server runs (the note with
@@ -415,7 +422,7 @@ void BotSwarm::step() {
 
 BotReport BotSwarm::report() const {
     BotReport r;
-    std::vector<double> pings;
+    std::vector<double> pings, joins;
     for (const auto& bot : bots_) {
         const auto& b = *bot;
         r.packages += b.packages;
@@ -436,11 +443,26 @@ BotReport BotSwarm::report() const {
         if (b.driving != 0) ++r.driving;
         r.structures += b.structures.size();
         if (const auto ping = b.connection.round_trip_ms(); ping >= 0.0) pings.push_back(ping);
+        if (b.join_s >= 0.0) joins.push_back(b.join_s);
+        if (const auto w = b.connection.world_taken()) {
+            ++r.by_world;
+            r.world_bytes = std::max(r.world_bytes, w->bytes);
+        }
+        if (const auto clock = b.connection.server_clock(); clock.ready) {
+            ++r.clock_ready;
+            r.clock_error_worst_ms = std::max(r.clock_error_worst_ms, clock.error_us / 1000.0);
+            r.clock_offset_worst_ms = std::max(r.clock_offset_worst_ms, std::abs(static_cast<double>(clock.offset_us)) / 1000.0);
+        }
     }
     if (!pings.empty()) {
         std::sort(pings.begin(), pings.end());
         r.ping_median_ms = pings[pings.size() / 2];
         r.ping_worst_ms = pings.back();
+    }
+    if (!joins.empty()) {
+        std::sort(joins.begin(), joins.end());
+        r.join_median_s = joins[joins.size() / 2];
+        r.join_worst_s = joins.back();
     }
     return r;
 }

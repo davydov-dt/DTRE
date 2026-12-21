@@ -40,9 +40,14 @@ namespace {
     if (neighbour->cells == grid->cells && neighbour->spacing == grid->spacing)
         return neighbour->heights[static_cast<std::size_t>(r * samples + c)];
     // A neighbour of another grid (MSTS's beside openRTS's): its own
-    // triangles' height at the same place.
+    // triangles' height at the same place, just inside it (its north or
+    // east edge is the next tile's by HeightField::height: from there that
+    // tile's edge sample asked for this one's, back and forth for ever when
+    // an own tile lay south of an MSTS one; the map editor's, 2026-12-18).
     const double half = static_cast<double>(grid->cells) * grid->spacing * 0.5;
-    return field.height(x, z, static_cast<double>(c) * grid->spacing - half, half - static_cast<double>(r) * grid->spacing);
+    const double inside = half - 1e-6;
+    return field.height(x, z, std::clamp(static_cast<double>(c) * grid->spacing - half, -half, inside),
+                        std::clamp(half - static_cast<double>(r) * grid->spacing, -half, inside));
 }
 
 // The cell (r0, c0) holding a point of a tile and the point's place in it.
@@ -93,6 +98,18 @@ HeightGrid height_grid(const formats::TerrainTile& msts) {
     grid.heights.resize(static_cast<std::size_t>(grid.samples) * grid.samples);
     for (std::uint32_t r = 0; r < grid.samples; ++r) {
         for (std::uint32_t c = 0; c < grid.samples; ++c) grid.heights[static_cast<std::size_t>(r) * grid.samples + c] = msts.height(r, c);
+    }
+    // Hidden quads (_f.raw's bit 0x04): no ground there, as the renderer
+    // cuts them (a cell is the quad from its sample on).
+    if (!msts.flags.empty()) {
+        for (std::uint32_t r = 0; r < grid.cells; ++r) {
+            for (std::uint32_t c = 0; c < grid.cells; ++c) {
+                if (!msts.hidden(r, c)) continue;
+                if (grid.holes.empty()) grid.holes.assign((static_cast<std::size_t>(grid.cells) * grid.cells + 7) / 8, 0);
+                const auto at = static_cast<std::size_t>(r) * grid.cells + c;
+                grid.holes[at / 8] = static_cast<std::uint8_t>(grid.holes[at / 8] | (1u << (at % 8)));
+            }
+        }
     }
     return grid;
 }
@@ -148,7 +165,15 @@ std::shared_ptr<const HeightGrid> HeightField::load(const std::int32_t tile_x, c
     return cache_.emplace(key, std::move(grid)).first->second;
 }
 
-std::optional<float> HeightField::height(std::int32_t tile_x, std::int32_t tile_z, double x, double z) const {
+std::optional<float> HeightField::height(const std::int32_t tile_x, const std::int32_t tile_z, const double x, const double z) const {
+    return sample(tile_x, tile_z, x, z, true);
+}
+
+std::optional<float> HeightField::surface(const std::int32_t tile_x, const std::int32_t tile_z, const double x, const double z) const {
+    return sample(tile_x, tile_z, x, z, false);
+}
+
+std::optional<float> HeightField::sample(std::int32_t tile_x, std::int32_t tile_z, double x, double z, const bool cut) const {
     auto grid = load(tile_x, tile_z);
     if (!grid) return std::nullopt;
     bool moved = false;
@@ -158,7 +183,7 @@ std::optional<float> HeightField::height(std::int32_t tile_x, std::int32_t tile_
         if (!grid) return std::nullopt;
     }
     const auto cell = cell_of(*grid, x, z);
-    if (hole_at(*grid, cell)) return std::nullopt;
+    if (cut && hole_at(*grid, cell)) return std::nullopt;
     const auto loader = [this](const std::int32_t tx, const std::int32_t tz) { return load(tx, tz); };
     const auto at = [&](const std::int64_t r, const std::int64_t c) { return sample_of(*this, grid, tile_x, tile_z, r, c, loader); };
     const auto a = at(cell.r0, cell.c0);
@@ -290,7 +315,16 @@ TerrainTile terrain_tile_from_msts(const HeightField& msts_field, const formats:
             // hold it; a neighbour may be missing).
             const double x = std::clamp(static_cast<double>(c) * terrain_spacing - half, -half + 1e-6, half - 1e-6);
             const double z = std::clamp(half - static_cast<double>(r) * terrain_spacing, -half + 1e-6, half - 1e-6);
-            auto h = msts_field.height(msts.tile_x, msts.tile_z, x, z);
+            // The ground under a hole too (its edges are its neighbours').
+            auto h = msts_field.surface(msts.tile_x, msts.tile_z, x, z);
+            if (!h) {
+                // No neighbour east or south (its last quads need its
+                // samples): the tile's own last column and row carried on,
+                // on their triangles (no nearest sample: 18 cm off on a
+                // slope of Kievskij hod).
+                const double last = half - static_cast<double>(msts.sample_size) - 1e-6;
+                h = msts_field.surface(msts.tile_x, msts.tile_z, (std::min)(x, last), (std::max)(z, -last));
+            }
             if (!h) {
                 const auto row = (std::min)(r / 4, 255u), column = (std::min)(c / 4, 255u);
                 h = msts.height(row, column);
@@ -302,6 +336,18 @@ TerrainTile terrain_tile_from_msts(const HeightField& msts_field, const formats:
     own.patch_shaders = msts.shaders;
     own.patches_per_side = msts.patches_per_side;
     own.patches = msts.patches;
+    // Hidden quads (_f.raw's bit 0x04) as holes: an 8 m quad is 4 x 4 cells.
+    if (!msts.flags.empty()) {
+        constexpr std::uint32_t quad_cells = terrain_cells / 256;
+        for (std::uint32_t r = 0; r < 256; ++r) {
+            for (std::uint32_t c = 0; c < 256; ++c) {
+                if (!msts.hidden(r, c)) continue;
+                if (own.holes.empty()) own.holes.assign(static_cast<std::size_t>(terrain_cells) * terrain_cells / 8, 0);
+                for (std::uint32_t cr = r * quad_cells; cr < (r + 1) * quad_cells; ++cr)
+                    for (std::uint32_t cc = c * quad_cells; cc < (c + 1) * quad_cells; ++cc) set_cell_bit(own.holes, cr, cc, true);
+            }
+        }
+    }
     bool any_water = false;
     TerrainWater water;
     water.mask.assign(static_cast<std::size_t>(terrain_cells) * terrain_cells / 8, 0);

@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include <openrts/net/v2/clock.hpp>
 #include <openrts/net/v2/frames.hpp>
 #include <openrts/net/v2/messages.hpp>
 #include <openrts/net/wire.hpp>
@@ -28,6 +29,10 @@
 // again the old way. In v2 the packages go both ways in legacy envelopes
 // (send() and receive() as before), the pings are answered and sent by the
 // connection's threads, and the messages of v2's own come by messages().
+// Revision 3 (step 2 of docs/net-protocol-v2.md): the world comes as one
+// message (v2::World), handed on as its parts (receive() its packages and
+// then its looks, messages() its structures); the pongs give the server's
+// clock (v2::ServerClock): a ping at once, a few quick ones, then every 2 s.
 namespace openrts::net {
 
 // The server's reply to a login (no length field on the wire).
@@ -109,6 +114,18 @@ public:
     [[nodiscard]] std::vector<v2::Message> messages();
     [[nodiscard]] double round_trip_ms() const noexcept { return round_trip_us_ < 0 ? -1.0 : static_cast<double>(round_trip_us_) / 1000.0; }
     [[nodiscard]] std::optional<v2::Bye> bye() const;
+    // The server's clock as the pongs give it (v2::ServerClock; RTS's
+    // protocol: never ready). Ours is std::chrono::steady_clock's in µs
+    // since its epoch.
+    [[nodiscard]] v2::ClockReading server_clock() const;
+    // The last world taken as one message (revision 3): its size, how many
+    // packages, structures and looks it held, the server's clock at its cut;
+    // none before one came.
+    struct WorldTaken {
+        std::size_t bytes{}, packages{}, structures{}, looks{};
+        std::uint64_t server_us{};
+    };
+    [[nodiscard]] std::optional<WorldTaken> world_taken() const;
 
     // openRTS's positions by UDP (net/datagram.hpp, experimental): a UDP
     // socket to the server's host on `port`, saying hello with `token` once
@@ -168,6 +185,9 @@ private:
     std::atomic<long long> tcp_heard_ms_ = 0;
     std::optional<v2::Bye> bye_;
     std::string program_ = "openRTS";
+    // Revision 3: the server's clock (under queue_mutex_), the last world.
+    v2::ServerClock clock_;
+    std::optional<WorldTaken> world_;
 };
 
 // Splits "host:port"; the port defaults to 800 (RTS's).

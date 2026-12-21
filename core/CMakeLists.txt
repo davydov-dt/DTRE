@@ -4,10 +4,12 @@
     src/crypto.cpp
     src/directory_watcher.cpp
     src/hash.cpp
+    src/sha256.cpp
     src/installation.cpp
     src/json5.cpp
     src/load_budget.cpp
     src/system_fonts.cpp
+    src/thread_time.cpp
     src/user_data.cpp
     src/vfs.cpp
     src/virtual_path.cpp

@@ -48,6 +48,9 @@ struct NetEvent {
     // package: a per-car package's stamp from its v2 envelope (none: 0).
     std::uint32_t stamp_train{};
     std::uint64_t stamp_version{};
+    // When it came off the socket: the server's steady clock, µs (the one
+    // its pongs answer by: protocol v2's one clock, net/v2/clock.hpp).
+    std::uint64_t at_us{};
     std::string address; // connected: "a.b.c.d:port"
     std::string why;     // closed: why (the other side, an error, a package over the limit); note: the note
 };

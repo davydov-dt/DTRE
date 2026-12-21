@@ -38,7 +38,8 @@
     src/zds_route.cpp
     src/zds_scenery.cpp
     src/bmp_tga.cpp
-    src/jpeg_file.cpp)
+    src/jpeg_file.cpp
+    src/msts_geo.cpp)
 openrts_configure_target(openrts_formats)
 target_link_libraries(openrts_formats PUBLIC openrts_core)
 target_link_libraries(openrts_formats PRIVATE ZLIB::ZLIB openrts_stb)

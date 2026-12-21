@@ -344,7 +344,8 @@ namespace {
     float length = 20.0f, subdivision = 5.0f;
     if (result.model.description.dyntrack_length > 0.0f) length = result.model.description.dyntrack_length;
     if (result.model.description.dyntrack_subdivision > 0.0f) subdivision = result.model.description.dyntrack_subdivision;
-    result.model = bend_dynamic_track(result.model, object.sections, length, subdivision);
+    result.model = object.curve ? bend_track_curve(result.model, *object.curve, length, subdivision)
+                                : bend_dynamic_track(result.model, object.sections, length, subdivision);
     if (!result.model.error.empty()) result.error = result.model.error;
     // Said in the log: a track that is not drawn is not something to guess at.
     if (!result.error.empty()) std::fprintf(stderr, "dynamic track %s: %s\n", path.str().c_str(), result.error.c_str());

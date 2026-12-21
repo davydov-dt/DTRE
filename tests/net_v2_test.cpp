@@ -1,12 +1,17 @@
 // Protocol v2's message format, frames and messages (docs/net.md, "Protocol
 // v2"): varints, tagged fields read in any order with unknown ones skipped,
 // frames cut from a stream fed byte by byte, every message there and back,
-// and the revision both sides speak.
+// and the revision both sides speak; revision 3's world in one message and
+// the one clock (the server's as a client sees it by the pongs, a sender's
+// put on the server's).
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <string>
 
+#include <openrts/net/play.hpp>
+#include <openrts/net/v2/clock.hpp>
 #include <openrts/net/v2/codec.hpp>
 #include <openrts/net/v2/frames.hpp>
 #include <openrts/net/v2/messages.hpp>
@@ -270,7 +275,185 @@ void counter() {
     check(loaded.take() == static_cast<TrainId>(50) && loaded.next() == 51, "going on from a save");
 }
 
+// Revision 3 (step 2): the world for a joiner as one message, there and
+// back, its parts in order; a broken part breaks it all.
+void world() {
+    check(revision == 3 && world_revision == 3 && message_name(static_cast<std::uint32_t>(MessageType::world)) == "world", "revision 3, the world");
+    const Bytes empty_login;
+    const Bytes snapshot = {0x01, 0x02, 0x03};
+    const Bytes view = {0x07, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01};
+    World w{.server_us = 0x1234'5678'9ABCull};
+    w.packages = {{.id = 0x4600, .body = empty_login}, {.id = 0x4608, .body = snapshot}};
+    w.structures.push_back({.train = static_cast<TrainId>(7), .version = 3, .cars = {{static_cast<CarId>(11), 0x40001, false}, {static_cast<CarId>(12), 0x40002, true}}});
+    w.looks = {{.id = 0x45E8, .body = view}};
+    const auto bytes = encode(w);
+    const auto back = decode_world(bytes);
+    check(back && back->server_us == w.server_us && back->packages.size() == 2 && back->structures.size() == 1 && back->looks.size() == 1, "the world there and back");
+    if (back && back->packages.size() == 2 && back->structures.size() == 1 && back->looks.size() == 1) {
+        check(back->packages[0].id == 0x4600 && back->packages[0].body.empty() && back->packages[1].id == 0x4608 &&
+                  Bytes(back->packages[1].body.begin(), back->packages[1].body.end()) == snapshot,
+              "the world's packages in order");
+        check(back->structures[0].train == static_cast<TrainId>(7) && back->structures[0].version == 3 && back->structures[0].cars.size() == 2 &&
+                  back->structures[0].cars[1].flipped,
+              "the world's structures with their versions");
+        check(back->looks[0].id == 0x45E8 && Bytes(back->looks[0].body.begin(), back->looks[0].body.end()) == view, "the world's looks");
+    }
+    // A field a newer server adds is skipped; a package without its id breaks it.
+    auto newer = bytes;
+    {
+        Writer extra;
+        extra.text(99, "later");
+        newer.insert(newer.end(), extra.data().begin(), extra.data().end());
+    }
+    check(decode_world(newer).has_value(), "a world with a field not known yet reads");
+    Writer broken;
+    broken.bytes(2, Bytes{});
+    check(!decode_world(broken.data()), "a world with a package without its id does not read");
+    check(decode_world(Bytes{}).has_value(), "an empty world reads (nothing in it)");
+}
+
+// The one clock (item 5): the server's clock as the pongs give it, within
+// half the best round trip, eased; a player's motion put on the server's
+// clock by its earliest arrivals, its spacing kept.
+void clocks() {
+    constexpr std::int64_t truth = 5'000'000'000ll; // the server's clock ahead of ours by 5000 s
+    const auto server_at = [&](const std::uint64_t ours) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(ours) + truth); };
+    ServerClock clock;
+    check(!clock.ready() && !clock.reading().ready, "no pong yet: not ready");
+    std::uint64_t t = 1'000'000'000ull;
+    // The first pong held up on its way back (200 ms behind the world):
+    // the offset 90 ms off, within its own half round trip.
+    check(clock.sample(t, server_at(t + 20'000), t + 220'000), "the first pong");
+    check(clock.ready() && clock.offset_us() == truth - 90'000 && clock.error_us() == 110'000, "the first pong's offset at once, its error half its round trip");
+    // Then quick ones, 20 ms each way: into what they allow at once (20 ms
+    // either side of the truth), then 0.5 ms a second towards it.
+    t += 2'000'000;
+    check(clock.sample(t, server_at(t + 20'000), t + 40'000), "a quick pong");
+    // 20 ms off at once, then 1.82 s since the last at 0.5 ms a second.
+    check(clock.offset_us() == truth - 19'090 && clock.error_us() == 20'000, "into the best pong's bounds at once, then eased");
+    for (int i = 0; i < 8; ++i) {
+        t += 2'000'000;
+        (void)clock.sample(t, server_at(t + 20'000), t + 40'000);
+    }
+    check(clock.offset_us() == truth - 11'090, "eased 1 ms each 2 s, no jump");
+    check(clock.samples() == ServerClock::window, "the last few kept");
+    // Uneven ways (2 to 30 ms, sometimes 400 ms held up) a minute long:
+    // always within the bound it says, and eased to within a few ms.
+    std::uint32_t seed = 12345;
+    const auto jitter = [&](const std::uint32_t most) {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<std::uint64_t>((seed >> 8) % most);
+    };
+    bool within = true;
+    for (int i = 0; i < 300; ++i) {
+        t += 2'000'000;
+        const auto up = 2'000 + jitter(28'000);
+        const auto down = 2'000 + jitter(28'000) + (i % 7 == 3 ? 400'000 : 0);
+        (void)clock.sample(t, server_at(t + up), t + up + down);
+        within = within && std::llabs(clock.offset_us() - truth) <= 2 * static_cast<long long>(clock.error_us());
+    }
+    check(within, "the offset always within the best round trip of the truth");
+    check(std::llabs(clock.offset_us() - truth) < 5'000 && clock.error_us() < 15'000, "uneven ways: the truth within 5 ms");
+    // The whole session (the user, 2026-12-18): pings every 2 s for three
+    // hours while the two clocks drift apart 100 µs a second (a PC's crystal
+    // can be that far off); the estimate follows within its bound all along.
+    {
+        ServerClock long_run;
+        std::uint64_t at = 1'000'000'000ull;
+        double drift = 0.0;
+        bool kept = true;
+        for (int i = 0; i < 3 * 3600 / 2; ++i) {
+            at += 2'000'000;
+            drift += 200.0; // 100 µs/s over 2 s
+            const auto up = 2'000 + jitter(18'000), down = 2'000 + jitter(18'000);
+            const auto server_now = static_cast<std::uint64_t>(static_cast<std::int64_t>(at + up) + truth + static_cast<std::int64_t>(drift));
+            (void)long_run.sample(at, server_now, at + up + down);
+            const auto true_offset = truth + static_cast<std::int64_t>(drift);
+            if (i > 10) kept = kept && std::llabs(long_run.offset_us() - true_offset) <= 2 * static_cast<long long>(long_run.error_us()) + 1'000;
+        }
+        check(kept && long_run.ready(), "a three-hour session with the clocks drifting 100 µs/s: followed within its bound all along");
+    }
+    check(!clock.sample(t + 10, server_at(t), t), "a pong back before its ping left: no sample");
+    check(!clock.sample(t, server_at(t), t + 11'000'000), "a pong 11 s late: no sample");
+    const auto back = clock.to_ours(clock.to_server(t));
+    check(back == t, "ours to the server's and back");
+
+    // A sender's clock (its ms, wrapping past 2^32) put on the server's: the
+    // first sample's arrival, then the earliest arrivals (the least delay of
+    // the way, 30 ms here), the spacing always the sender's within 0.2 ms.
+    SenderClock sender;
+    const std::uint32_t first_ms = 0xFFFFFFFFu - 2'000u; // wraps after 2 s
+    const std::uint64_t true0 = 7'000'000'000ull;     // the sender's first sample on the server's clock
+    std::uint64_t last = 0;
+    bool spaced = true;
+    for (int i = 0; i < 300; ++i) {
+        const auto sent_ms = static_cast<std::uint32_t>(first_ms + static_cast<std::uint32_t>(i) * 100u);
+        const auto truth_us = true0 + static_cast<std::uint64_t>(i) * 100'000ull;
+        const auto placed = sender.place(sent_ms, truth_us + 30'000 + (i == 0 ? 25'000 : jitter(20'000)));
+        if (i > 0) spaced = spaced && std::llabs(static_cast<long long>(placed - last) - 100'000) <= 200;
+        last = placed;
+    }
+    const auto truth_last = true0 + 299ull * 100'000ull;
+    check(spaced, "a sender's samples as far apart as it sent them (past its clock's wrap)");
+    check(last >= truth_last + 29'000 && last <= truth_last + 36'000, "a sender's samples at their earliest arrival's delay");
+    // By UDP an older one after the last: put before it, the estimate kept.
+    const auto base = sender.base_us();
+    const auto older = sender.place(static_cast<std::uint32_t>(first_ms + 298u * 100u), truth_last + 80'000);
+    check(older + 100'000 == last && sender.base_us() == base, "an older one put before the last, nothing moved");
+    // After a pause its clock is taken anew.
+    const auto again = sender.place(12345u, truth_last + 30'000'000);
+    check(again == truth_last + 30'000'000, "after a pause: from its first arrival again");
+
+    // The motion's server time: absent from a client's, told by the server's.
+    OpenrtsMotion m{.train = 1, .sent_ms = 5, .node = 2, .offset = 3.0f, .speed = 1.0f};
+    check(encode_openrts_motion(m).size() == 28, "a client's motion: 28 bytes, no server time");
+    m.server_us = 0x0123'4567'89AB'CDEFull;
+    const auto stamped = encode_openrts_motion(m);
+    const auto read = decode_openrts_motion(stamped);
+    check(stamped.size() == 36 && read && read->server_us == m.server_us && read->cab_car == 0xFFFF, "the server's motion: its time read back");
+}
+
 } // namespace
+
+// Revision 3's script mods: their events, the client parts' bundles and forms.
+void mods_messages() {
+    const std::string packed("\x01\x00\xff\x7f", 4);
+    const auto e = decode_mod_event(encode(ModEvent{.name = "station_stats/update", .body = packed}));
+    check(e && e->name == "station_stats/update" && e->body == packed, "a mod's event, its binary body whole");
+    check(!decode_mod_event(encode(ModEvent{})), "a mod's event without a name");
+    const auto l = decode_mod_list(encode(ModList{.mods = {{.id = "a", .version = "1.0.0", .name = "Мод", .hash = "00ff", .size = 10},
+                                                           {.id = "b", .hash = "11"}}}));
+    check(l && l->mods.size() == 2 && l->mods[0].name == "Мод" && l->mods[0].size == 10 && l->mods[1].id == "b" && l->mods[1].version.empty(),
+          "the server's mods' list");
+    const auto a = decode_mod_ask(encode(ModAsk{.id = "a", .hash = "00ff", .offset = 65536}));
+    check(a && a->id == "a" && a->hash == "00ff" && a->offset == 65536, "an ask for a piece");
+    std::string data(1000, '\0');
+    for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<char>(i * 7);
+    const auto p = decode_mod_part(encode(ModPart{.id = "a", .hash = "00ff", .offset = 0, .total = 1000, .data = data}));
+    check(p && p->data == data && p->total == 1000 && p->error.empty(), "a piece, its bytes whole");
+    const auto pe = decode_mod_part(encode(ModPart{.id = "a", .hash = "00ff", .error = "changed"}));
+    check(pe && pe->error == "changed" && pe->data.empty(), "a piece refused, why");
+    const auto o = decode_form_open(encode(FormOpen{.form = 7, .mod = "station_auto", .source = "client/ui/panel.rml", .title = "Пульт",
+                                                    .document = "<rml><body/></rml>", .model = "{Enabled: true}", .closable = false,
+                                                    .width = 400, .height = 300}));
+    check(o && o->form == 7 && o->mod == "station_auto" && o->source == "client/ui/panel.rml" && o->title == "Пульт" &&
+              o->document == "<rml><body/></rml>" && o->model == "{Enabled: true}" && !o->closable && o->width == 400 && o->height == 300,
+          "a form opened");
+    const auto o2 = decode_form_open(encode(FormOpen{.form = 8, .document = "<rml/>"}));
+    check(o2 && o2->closable && o2->mod.empty(), "a form the player may close, the server's own");
+    check(!decode_form_open(encode(FormOpen{})), "a form without its number");
+    const auto m = decode_form_model(encode(FormModel{.form = 7, .model = "{Last: 'x'}"}));
+    check(m && m->form == 7 && m->model == "{Last: 'x'}", "a form's model changed");
+    const auto c = decode_form_close(encode(FormClose{.form = 7}));
+    const auto cd = decode_form_closed(encode(FormClosed{.form = 9}));
+    check(c && c->form == 7 && cd && cd->form == 9, "a form closed, either way");
+    const auto ev = decode_form_event(encode(FormEvent{.form = 7, .name = "received", .value = "1", .values = {{"note", "принял"}, {"empty", ""}}}));
+    check(ev && ev->form == 7 && ev->name == "received" && ev->value == "1" && ev->values.size() == 2 && ev->values[0].second == "принял" &&
+              ev->values[1].first == "empty" && ev->values[1].second.empty(),
+          "a form's button with its fields");
+    check(!decode_form_event(encode(FormEvent{.form = 7})), "a form's event without a name");
+    check(message_name(static_cast<std::uint32_t>(MessageType::form_closed)) == "form_closed" && mods_revision == 3, "their names, their revision");
+}
 
 int main() {
     varints();
@@ -279,6 +462,9 @@ int main() {
     messages();
     revisions();
     counter();
+    world();
+    clocks();
+    mods_messages();
     if (failures == 0) std::cout << "net v2 tests passed\n";
     return failures == 0 ? 0 : 1;
 }

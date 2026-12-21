@@ -57,6 +57,8 @@ lifted <key> <unix time> <by whom>
 car <flags> <handbrake 0..1 | -> <folder\name.eng|.wag>
 shoes <front>,<rear>
 cargo <base64>
+id <number>
+data <JSON5 object>
 end
 ```
 
@@ -82,6 +84,14 @@ end
   as its owner's openRTS last sent it (docs/server.md, "Placements").
 - `cargo` (the server's, 2026-12-12): the car's loads, the `car_cargo`
   body after the train and the car; put again, the car is loaded so.
+- `id` (the server's): the car's lasting number (protocol v2's WagonId);
+  put again, the car keeps it when no car on the track has it.
+- `data` (the server's, 2026-12-19): what is set for this car alone over
+  its file's values (docs/mods-api.md §1.18, `car:SetData`), one JSON5
+  object on the line, the fields' paths to their values:
+  `data { mass: 61000, "brakes.max_brake_force": 76500 }`. Put again, the
+  car has them from its first step; a value that no longer fits its field
+  is left out and told in the journal.
 - `lifted` (2026-12-12): only in the server's file of the trains lifted
   off the track (docs/server.md, "Placements"): its key, when and by whom.
 

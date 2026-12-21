@@ -179,9 +179,14 @@ constexpr float emergency_bore = 12.0f;    // mm
 // length (the wave's return from the tail, 2L / 343 m/s) and the time held,
 // the table's rows linear between, for a pipe at 0.53 MPa and a main
 // reservoir at 0.80; the flow grows with the main reservoir's lead over the
-// pipe, so the rise is taken in proportion to it. Past 2 s the 2 s figure
-// holds until the wave is back from the tail, then the cap rises at
-// direct_cap_growth: a long hold (the release of a long train) as before.
+// pipe, so the rise is taken in proportion to it. The 1 s figure is
+// reached in a second, from nothing (testers 2026-12-18: at once, in half
+// a second, the needle leapt). Past 2 s the pipe at the engine runs that
+// lead ahead of the УР, the lead shrinking as the УР nears the main
+// reservoir, none there (testers 2026-12-18: a working driver's rule; until
+// then the 2 s figure held till the wave was back from the tail, then the
+// limit rose at 0.5 atm/s: "a hold, then a breakthrough"); its limit rises
+// at most direct_cap_rate.
 float direct_rise_mpa(const float length, const float held) {
     constexpr float lengths[] = {50.0f, 100.0f, 150.0f, 200.0f, 250.0f, 300.0f, 350.0f};
     constexpr float one_s[] = {0.270f, 0.142f, 0.095f, 0.083f, 0.083f, 0.083f, 0.083f};
@@ -203,7 +208,15 @@ constexpr float mpa_to_atm = 1.0f / 0.0980665f;
 constexpr float direct_table_lead = (0.80f - 0.53f) * mpa_to_atm; // the table's main reservoir over the pipe, atm
 // The same by absolute pressures.
 constexpr float direct_table_ratio = (0.80f + 0.101325f) / (0.53f + 0.101325f);
-constexpr float direct_cap_growth = 0.5f;                          // atm/s (2 until 2026-12-13)
+// The limit's rise past the push, atm/s (testers 2026-12-18: the pipe rose
+// too fast in I, by half; 2 until 2026-12-13, then 0.5 after the wave).
+constexpr float direct_cap_rate = 0.25f;
+// I left for II: the pipe at the engine falls from where I left it at most
+// this, atm/s, till the УР's (testers 2026-12-18: it fell about 0.85 atm/s,
+// by half; the space over the equalising piston, filled from the main
+// reservoir in I, lets its air into the УР through the 1.6 mm hole, the
+// relay holding the pipe by it).
+constexpr float direct_fall_rate = 0.4f;
 
 float car_length(const CarState& car) {
     return car.definition && car.definition->length > 1.0f ? car.definition->length : 14.0f;
@@ -467,12 +480,28 @@ void RealisticAir::step(std::vector<CarState>& cars, const AirInputs& inputs, co
                 if (direct && !d.emergency) {
                     if (held.direct_held < 0.0f) {
                         held.direct_held = 0.0f;
-                        held.direct_base = car.pipe;
+                        held.direct_base = held.direct_cap = car.pipe;
+                        held.direct_ur = d.equalising;
                     }
                     held.direct_held += h;
+                    held.after_held = -1.0f;
                 } else {
+                    // Left for II (the relay feeding, the УР held, not
+                    // taken down): the pipe at the engine falls slowly.
+                    if (held.direct_held >= 0.0f && !d.emergency && !d.epk_vent && d.pipe_feed) {
+                        held.after_held = 0.0f;
+                        held.after_pipe = car.pipe;
+                        held.after_ur = d.equalising;
+                    }
                     held.direct_held = -1.0f;
+                    if (held.after_held >= 0.0f) {
+                        held.after_held += h;
+                        if (d.emergency || d.epk_vent || !d.pipe_feed || d.equalising < held.after_ur - 0.05f ||
+                            held.after_pipe - direct_fall_rate * held.after_held <= d.equalising)
+                            held.after_held = -1.0f;
+                    }
                 }
+                const bool after = held.after_held >= 0.0f;
                 if (d.emergency) {
                     flow[i] -= (std::min)(orifice_flow(car.pipe, emergency_bore) * h, car.pipe * volume[i]);
                 } else {
@@ -500,10 +529,12 @@ void RealisticAir::step(std::vector<CarState>& cars, const AirInputs& inputs, co
                         // The relay holds the pipe at the УР: no overshoot in a sub-step.
                         const float most = (relay_target - car.pipe) * volume[i];
                         q = q > 0.0f ? (std::min)(q * h, (std::max)(most, 0.0f)) : (std::max)(q * h, (std::min)(most, 0.0f));
-                        if (direct && car.main_reservoir > car.pipe) {
+                        if ((direct || after) && car.main_reservoir > car.pipe) {
                             // I: the wide channel holds the pipe up (the relay
                             // lets nothing out) and fills it from the main
                             // reservoir, at most till the two stand equal.
+                            // After it in II the same stands for the relay held
+                            // by the space over its piston (direct_fall_rate).
                             q = (std::max)(q, 0.0f);
                             const float gap = car.main_reservoir - car.pipe;
                             const float equal = gap * volume[i] * vmr / (volume[i] + vmr);
@@ -512,6 +543,7 @@ void RealisticAir::step(std::vector<CarState>& cars, const AirInputs& inputs, co
                         // I held: the pipe at the engine at most the note's
                         // rise over where it stood (direct_rise_mpa), by the
                         // length of pipe joined to it.
+                        if (after && q > 0.0f) q = (std::min)(q, (std::max)(held.after_pipe - direct_fall_rate * held.after_held - car.pipe, 0.0f) * volume[i]);
                         if (held.direct_held >= 0.0f && q > 0.0f) {
                             float length = car_length(car);
                             for (std::size_t j = i; j > 0 && inputs.joined[j - 1]; --j) length += car_length(cars[j - 1]);
@@ -525,15 +557,20 @@ void RealisticAir::step(std::vector<CarState>& cars, const AirInputs& inputs, co
                             // from empty was held under II (testers 2026-12-09).
                             const float by_ratio = (car.main_reservoir + 1.0f) / (held.direct_base + 1.0f) / direct_table_ratio;
                             const float lead = (std::max)((std::max)((car.main_reservoir - held.direct_base) / direct_table_lead, by_ratio), 0.0f);
-                            float cap = held.direct_base + direct_rise_mpa(length, held.direct_held) * mpa_to_atm * lead;
-                            const float back = (std::max)(2.0f, 2.0f * length / 343.0f);
-                            // The wave back from the tail, the limit rises at
-                            // direct_cap_growth: at 2 atm/s the pipe at the engine
-                            // leapt to the main reservoir (testers 2026-12-13: a
-                            // ТЭП70 and 13 coaches, 6.1 for 2 s, then 7.8 a second
-                            // later). The rest of the pipe never outruns it: the
-                            // engine's is what feeds it.
-                            if (held.direct_held > back) cap += direct_cap_growth * (held.direct_held - back);
+                            // The push: the 1 s figure in a second, the 2 s one
+                            // at 2 s; then the УР and the push's lead, shrinking
+                            // to none as the УР reaches the main reservoir. The
+                            // rest of the pipe never outruns it: the engine's is
+                            // what feeds it.
+                            const float t = held.direct_held;
+                            float cap = held.direct_base + direct_rise_mpa(length, t) * mpa_to_atm * lead * (std::min)(t, 1.0f);
+                            if (t > 2.0f) {
+                                const float push = direct_rise_mpa(length, 2.0f) * mpa_to_atm * lead;
+                                const float room = car.main_reservoir - held.direct_ur;
+                                const float share = room > 0.01f ? std::clamp((car.main_reservoir - d.equalising) / room, 0.0f, 1.0f) : 0.0f;
+                                cap = (std::max)(held.direct_base + push, (std::min)(d.equalising + push * share, held.direct_cap + direct_cap_rate * h));
+                            }
+                            held.direct_cap = cap = (std::max)(cap, held.direct_cap);
                             // No lower than II's relay would feed it now (its
                             // УР, the space over the piston): from a low pipe II
                             // charged faster than the limited I (testers
@@ -789,6 +826,10 @@ void RealisticAir::step(std::vector<CarState>& cars, const AirInputs& inputs, co
                     a.reference -= lost / ratio;
                 }
             }
+            // Its ЗР leaks (wear, testers 2026-12-18), as its pressure
+            // drives it; the pipe makes it up through the check valve.
+            if (car.wear.auxiliary_leak > 0.0f && car.auxiliary > 0.0f)
+                car.auxiliary -= (std::min)(car.auxiliary, car.wear.auxiliary_leak / 60.0f * (car.auxiliary / 5.0f) * h);
         }
     }
     // The valves' feed over the step (the cab's air sounds).

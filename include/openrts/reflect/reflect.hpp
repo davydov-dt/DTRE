@@ -10,14 +10,18 @@
 //         t.choice("kind", &Light::kind, {{LightKind::cone, "cone"}, {LightKind::sphere, "sphere"}});
 //         t.property("lit", &Light::lit);                  // a getter: read only
 //         t.property("loads", &Cargo::loads, &Cargo::restore); // and a setter
+//         t.method("flash", &Light::flash, {.side = Side::server, .phase = Phase::command, .parameters = {"seconds"}});
+//         t.event("burnt_out", {.signature = "()"});
+//         t.version(2);                                    // the files' members changed
+//         t.migrate(1, [](core::json5::Value& members) { rename_member(members, "reach", "range"); });
 //     }
 //
 // Found by its argument (put it in the type's namespace), made once by
 // type_of<T>(). From it: the scene's files, JSON5 and built (to_json5,
-// from_json5, reflect/binary.hpp), undo; later the editor's inspector (the
-// label and unit, tr() Russian first), the Luau handles (get, set by name),
-// the network's replicated fields and MCP's schemas. Fields and properties
-// now; methods and events as the mods' API needs them. Not Unreal's: no code
+// from_json5, reflect/binary.hpp), undo, the editor's inspector (the label
+// and unit, tr() Russian first), the Luau handles (fields got and set by
+// name, methods called, events connected), the network's replicated fields
+// (replicated_to_json5); later MCP's schemas. Not Unreal's: no code
 // generator, C++ owns the objects.
 
 #include <array>
@@ -27,8 +31,10 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -77,8 +83,57 @@ struct Meta {
     std::string_view unit;
     std::optional<double> min, max;
     bool colour = false;     // a vector picked as a colour
-    bool replicated = false; // sent to the players (docs/scripting.md, "Replication"; later)
+    bool replicated = false; // sent to the players (docs/scripting.md, "Replication"): replicated_to_json5
     std::string_view asset;  // AssetPath: the kind of asset ("model", "texture")
+    // Replicated only with the whole thing, when it first comes to a player:
+    // its later changes stay the server's (Luau's Replicated = "Initial").
+    bool initial = false;
+    // The engine's own (a place in a shape's list, a track database index):
+    // saved and edited as any field, never shown to Luau (docs/mods-api.md §4.2).
+    bool internal = false;
+    // It shapes the thing as it is made (a car's length, its model, its
+    // axles): set only while the thing is made, read at any time.
+    bool spawn = false;
+};
+
+// Who may call a method or hear an event (docs/mods-api.md, the Side column).
+enum class Side : std::uint8_t { both, server, client };
+
+// What a method does. `read` answers at once and changes nothing. `command`
+// changes the state: from the server's mods it is a command applied in its
+// phase of the tick, with the rights, staleness and conflict checks of a
+// field's write (docs/mods-api.md §2.3, §2.4); a side's own thing takes it at
+// once.
+enum class Phase : std::uint8_t { read, command };
+
+// Several commands of one method on one thing made in one tick:
+// - ordered: all of them are done, in the order they were made (the
+//   default: account:Deposit(100) and account:Deposit(200) are 300);
+// - replace: the latest one of a source stays, as a field's write does
+//   (within a mod the later replaces the earlier; between mods the first
+//   wins, the same arguments are done with no change, others conflict):
+//   for setters (SetPosition);
+// - merge: joined by the method's own rule. No method has one yet; until
+//   then such commands are done as ordered ones.
+enum class Policy : std::uint8_t { ordered, replace, merge };
+
+// What t.method() is given besides the function.
+struct MethodMeta {
+    Side side = Side::both;
+    Phase phase = Phase::read;
+    Policy policy = Policy::ordered; // a command's
+    // Its parameters' names in order, snake_case ("seconds"); those left out
+    // are "a1", "a2" ...
+    std::vector<std::string_view> parameters;
+    // As the types' file writes it ("(typeName: string) -> Component?"): for
+    // a method the host binds; one called by values has its own made.
+    std::string_view signature;
+};
+
+struct EventMeta {
+    Side side = Side::both;
+    // What its handlers are given ("(name: string, old: any)").
+    std::string_view signature;
 };
 
 // A value as scripts, the network and the inspector pass it: none (an
@@ -129,14 +184,62 @@ struct Member {
     [[nodiscard]] bool saved() const noexcept { return !read_only; }
 };
 
+struct Parameter {
+    std::string name; // snake_case
+    ValueType type;
+};
+
+// Something the type does (t.method): called by values, or bound by the
+// host when it takes or gives what values do not carry (handles, tables).
+struct Method {
+    std::string name; // snake_case, as MCP has it (Luau shows it in PascalCase)
+    Side side = Side::both;
+    Phase phase = Phase::read;
+    Policy policy = Policy::ordered;
+    std::vector<Parameter> parameters;
+    bool returns = false; // gives a value back (`result` says of what type)
+    ValueType result;
+    std::string signature; // "(seconds: number) -> boolean"
+    // Calls it with its arguments by value, in the parameters' order (a
+    // trailing optional one may be left out). False: their count or one of
+    // them does not fit; nothing was called. Null: bound by the host.
+    std::function<bool(void* object, std::span<const Value> arguments, Value& result)> call;
+};
+
+// Something the type tells (t.event): who listens and how is the host's
+// (the Luau handles: h.Changed:Connect).
+struct Event {
+    std::string name; // snake_case (Luau: PascalCase)
+    Side side = Side::both;
+    std::string signature; // "(name: string, old: any)"
+};
+
 struct TypeInfo {
     std::string name;
     std::vector<Member> members;
     // An old name of a field → its name now: files written before still read.
     std::vector<std::pair<std::string, std::string>> renamed;
+    std::vector<Method> methods;
+    std::vector<Event> events;
+
+    // The version of its members as the files have them (t.version): written
+    // with them when past 1 ("version"), so the type has no member of that
+    // name. Members of an older version go through the steps from theirs to
+    // this one before they are read.
+    int version = 1;
+    struct Step {
+        int from{}; // from this version to the next
+        std::function<void(core::json5::Value& members)> run;
+    };
+    std::vector<Step> steps;
+    // In place of the steps, all at once (a Luau class's Migrate): given the
+    // version the members came from.
+    std::function<void(core::json5::Value& members, int from)> migrate;
 
     // By name, or by an old name.
     [[nodiscard]] const Member* find(std::string_view name) const noexcept;
+    [[nodiscard]] const Method* find_method(std::string_view name) const noexcept;
+    [[nodiscard]] const Event* find_event(std::string_view name) const noexcept;
 };
 
 template <typename T>
@@ -229,6 +332,61 @@ bool to_whole(const Value& value, T& out) {
 }
 
 bool to_real(const Value& value, double& out);
+
+// What a function gives and takes: a member function's parameters; a free
+// function's or a lambda's with the object first (`All`).
+template <typename F>
+struct Signature;
+template <typename R, typename C, typename... A>
+struct Signature<R (C::*)(A...)> {
+    using Result = R;
+    using All = std::tuple<std::remove_cvref_t<A>...>;
+};
+template <typename R, typename C, typename... A>
+struct Signature<R (C::*)(A...) const> : Signature<R (C::*)(A...)> {};
+template <typename R, typename C, typename... A>
+struct Signature<R (C::*)(A...) noexcept> : Signature<R (C::*)(A...)> {};
+template <typename R, typename C, typename... A>
+struct Signature<R (C::*)(A...) const noexcept> : Signature<R (C::*)(A...)> {};
+template <typename R, typename... A>
+struct Signature<R (*)(A...)> {
+    using Result = R;
+    using All = std::tuple<std::remove_cvref_t<A>...>;
+};
+template <typename R, typename... A>
+struct Signature<R (*)(A...) noexcept> : Signature<R (*)(A...)> {};
+
+template <typename Tuple>
+struct Tail;
+template <typename Head, typename... Rest>
+struct Tail<std::tuple<Head, Rest...>> {
+    using Type = std::tuple<Rest...>;
+};
+
+// A method's parameters without the object.
+template <typename F>
+struct Parameters {
+    using Type = typename Tail<typename Signature<decltype(&F::operator())>::All>::Type; // a lambda
+    using Result = typename Signature<decltype(&F::operator())>::Result;
+};
+template <typename F>
+    requires std::is_member_function_pointer_v<F>
+struct Parameters<F> {
+    using Type = typename Signature<F>::All;
+    using Result = typename Signature<F>::Result;
+};
+template <typename F>
+    requires std::is_pointer_v<F>
+struct Parameters<F> {
+    using Type = typename Tail<typename Signature<F>::All>::Type;
+    using Result = typename Signature<F>::Result;
+};
+
+std::string signature_text(const std::vector<Parameter>& parameters, bool returns, const ValueType& result);
+// A description just made: its steps in order; a wrong one (a versioned
+// type with a member "version", a step from a version it never had) throws
+// std::logic_error at the first type_of<T>().
+void check(TypeInfo& type);
 
 } // namespace detail
 
@@ -457,7 +615,97 @@ public:
         info_.renamed.emplace_back(std::string(old_name), std::string(name));
     }
 
+    // A method called by values: a member function, or a function or lambda
+    // taking the object first. Its parameters and its result are single
+    // values (numbers, bool, texts, vectors, ObjectRef, AssetPath, optional
+    // of them); what takes or gives more is bound by the host (below).
+    template <typename F>
+        requires(!std::is_same_v<std::remove_cvref_t<F>, MethodMeta>)
+    void method(const std::string_view name, F function, const MethodMeta& meta = {}) {
+        using P = detail::Parameters<F>;
+        auto& method = add_method(name, meta);
+        bind(method, std::move(function), static_cast<typename P::Type*>(nullptr), static_cast<std::type_identity<typename P::Result>*>(nullptr));
+        if (!meta.signature.empty()) method.signature = meta.signature; // its own words for it
+    }
+
+    // A method the host binds (the Luau handles: ModHost::bind_method): the
+    // description has its name, side, phase and signature.
+    void method(const std::string_view name, const MethodMeta& meta) {
+        auto& method = add_method(name, meta);
+        method.signature = meta.signature;
+    }
+
+    void event(const std::string_view name, const EventMeta& meta = {}) {
+        auto& event = info_.events.emplace_back();
+        event.name = name;
+        event.side = meta.side;
+        event.signature = meta.signature;
+    }
+
+    // The version of the members in the files, from 1 (the default). With a
+    // change the files cannot read as they are: the next number here and a
+    // migrate() from the last one.
+    void version(const int version) { info_.version = version; }
+
+    // The members a file of version `from` has (a JSON5 object, as written)
+    // made those of `from + 1`: rename_member, take_member, or by hand.
+    void migrate(const int from, std::function<void(core::json5::Value& members)> step) {
+        info_.steps.push_back({from, std::move(step)});
+    }
+
 private:
+    Method& add_method(const std::string_view name, const MethodMeta& meta) {
+        auto& method = info_.methods.emplace_back();
+        method.name = name;
+        method.side = meta.side;
+        method.phase = meta.phase;
+        method.policy = meta.policy;
+        for (const auto parameter : meta.parameters) method.parameters.push_back({std::string(parameter), {}});
+        return method;
+    }
+
+    template <typename F, typename R, typename... A>
+    void bind(Method& method, F function, std::tuple<A...>*, std::type_identity<R>*) {
+        static_assert(((!detail::List<A>::any && !Described<A>) && ...), "reflect: a method's parameter is a single value");
+        static_assert(std::is_void_v<R> || (!detail::List<std::remove_cvref_t<R>>::any && !Described<std::remove_cvref_t<R>>),
+                      "reflect: a method gives back a single value");
+        struct Types {
+            std::vector<ValueType> parameters;
+            ValueType result;
+        };
+        auto types = std::make_shared<Types>();
+        types->parameters = {value_type<A>()...};
+        method.parameters.resize(sizeof...(A));
+        for (std::size_t i = 0; i < sizeof...(A); ++i) {
+            if (method.parameters[i].name.empty()) method.parameters[i].name = "a" + std::to_string(i + 1);
+            method.parameters[i].type = types->parameters[i];
+        }
+        if constexpr (!std::is_void_v<R>) {
+            types->result = value_type<std::remove_cvref_t<R>>();
+            method.returns = true;
+            method.result = types->result;
+        }
+        method.signature = detail::signature_text(method.parameters, method.returns, method.result);
+        method.call = [function = std::move(function), types](void* object, const std::span<const Value> arguments, Value& result) -> bool {
+            if (arguments.size() > sizeof...(A)) return false;
+            std::tuple<A...> held{};
+            // Each given argument into its place; one left out must be optional.
+            const auto fill = [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return ((I < arguments.size() ? types->parameters[I].set(&std::get<I>(held), arguments[I]) : types->parameters[I].optional) && ...);
+            };
+            if (!fill(std::index_sequence_for<A...>{})) return false;
+            auto& self = *static_cast<T*>(object);
+            if constexpr (std::is_void_v<R>) {
+                std::apply([&](A&... a) { std::invoke(function, self, std::move(a)...); }, held);
+                result = Value{};
+            } else {
+                auto given = std::apply([&](A&... a) -> std::remove_cvref_t<R> { return std::invoke(function, self, std::move(a)...); }, held);
+                result = types->result.get(&given);
+            }
+            return true;
+        };
+    }
+
     Member& add(const std::string_view name, const Meta& meta) {
         auto& member = info_.members.emplace_back();
         member.name = name;
@@ -475,6 +723,7 @@ const TypeInfo& type_of() {
         TypeInfo made;
         Type<T> type(made);
         describe(type);
+        detail::check(made);
         return made;
     }();
     return info;
@@ -495,11 +744,54 @@ struct Reading {
     std::vector<std::pair<std::string, core::json5::Value>>* unknown = nullptr;
     // A member that is not the type's (a component's "type").
     std::string_view skip;
+    // The members are a running game's of this build (the network's): read
+    // as this version's whatever "version" they have, no migration.
+    bool live = false;
 };
 
 // Reads a JSON5 object into a described object: a member missing keeps what
-// it has.
+// it has. Members of an older version of the type (their "version", 1 when
+// they have none) are migrated first; a newer version's are read as far as
+// they are known, with an issue.
 void from_json5(const TypeInfo& type, void* object, const core::json5::Value& source, Reading& reading);
+
+// The version the members of `source` were written with: their "version",
+// 1 when they have none (or when the type has a member of that name).
+[[nodiscard]] int stored_version(const TypeInfo& type, const core::json5::Value& source);
+// The members of version `from` made this version's (the type's steps, or
+// its migrate), and their "version" with them.
+void migrate(const TypeInfo& type, core::json5::Value& members, int from);
+
+// For a migration's step. A member renamed (false: there was none of the
+// old name); one taken out (none: there was none).
+bool rename_member(core::json5::Value& members, std::string_view old_name, std::string_view name);
+std::optional<core::json5::Value> take_member(core::json5::Value& members, std::string_view name);
+void set_member(core::json5::Value& members, std::string_view name, core::json5::Value value);
+
+// A value inside a described object by its path: members by their names
+// through structures ("brakes.max_brake_force"), a list's item by its
+// number from 1 ("couplings.2.stiffness_tension"). `object` null: the
+// types only (no address, a list's length not checked).
+struct Place {
+    const ValueType* type = nullptr; // null: `error` says why
+    void* address = nullptr;
+    const Member* member = nullptr;  // the last member named on the way: its Meta
+    bool internal = false;           // a member on the way is the engine's own
+    bool spawn = false;              // a member on the way is set only as the thing is made
+    std::string error;
+};
+[[nodiscard]] Place place_of(const TypeInfo& type, void* object, std::string_view path);
+// One value read as from_json5 reads a member's (a wrong one: an issue, the
+// value kept); `name` is what the issues call it.
+void from_json5(const ValueType& type, void* value, const core::json5::Value& source, Reading& reading, std::string_view name);
+
+// The network's side (docs/scripting.md, "Replication"): the replicated
+// members of a described object as a JSON5 object, read back by from_json5
+// (Reading::live). `whole`: all of them, for a receiver new to the thing;
+// else those `changed` says changed (by the member's place in
+// TypeInfo::members), without the ones sent only at first (Meta::initial).
+[[nodiscard]] core::json5::Value replicated_to_json5(const TypeInfo& type, const void* object, bool whole,
+                                                     const std::function<bool(std::size_t member)>& changed);
 
 // A typed view of type_of<T>() for the common case.
 template <typename T>

@@ -38,6 +38,12 @@ struct HeadMotion {
     [[nodiscard]] glm::vec3 lag() const { return position - body; }
 };
 
+// The view's sideways lag per metre of the neck's (train_view.cpp,
+// move_head): on a sharp swerve, a switch's, the head goes aside, against
+// it, more than it tilts (testers 2026-12-19); head_pose's tilt per metre is
+// counted on this larger lag.
+inline constexpr float head_aside_shift = 2.0f;
+
 // The camera's share of a lag: nod (radians, + looks down), tilt (radians,
 // + the head's top towards the screen's right), shift (m, world).
 struct HeadPose {

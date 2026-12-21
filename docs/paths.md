@@ -18,6 +18,14 @@ openrts-path-check <installation root> <route> x --junction N    (a junction, it
 openrts-track-check <installation root> [route...]    (now also: every .pat resolved, speed post directions)
 ```
 
+**A path from the start menu** (`--path`): the train is put with its rear
+at the path's start, the junctions under it set for the path first; since
+2026-12-18 the path is also the train's route for the dispatcher, as an
+activity's: it sets the junctions ahead and opens the signals as it
+reserves the way; the player drives (testers: the first junctions stood
+set elsewhere and the САВПЭ lost the train). Not in a network game (the
+server's dispatcher sets the routes there).
+
 **Information keys** (as RTS's, `reverse/dispatcher.md`; for the followed
 train, else the driven one):
 - **F5** — a page of the train's cars: the overall line (speed,
@@ -233,7 +241,10 @@ train, else the driven one):
 release `0x48C85C`; `reverse/dispatcher.md`). Every step, after the trains
 moved:
 1. the train is found on its leg (both ends; the one further along leads);
-   points to pass are marked as reached, waiting points once the driver has
+   a train standing up to 50 m short of the leg's start on its track is on
+   it too, its head that far before the start (openRTS, 2026-12-18:
+   Track control's "Place start point here" a metre ahead of the train left
+   the first junctions unset, testers); points to pass are marked as reached, waiting points once the driver has
    waited (or the train ran past), a reverse point ends the leg when the
    train stands within 30 m of it, the end point finishes the path;
 2. the junctions ahead are walked up to 3000 m (RTS walks the whole path;
@@ -304,16 +315,15 @@ or mph (flag 0x100), passenger / freight / both (0x20 / 0x40 / 0x80).
   a DLL reads, and the speed posts of `RTSGetTrackItems`, from which a
   КЛУБ builds its map (`LegacyWorld::limits_without_tolerance`). Not a
   scenario's own limits. Test: `test_speed_limits` in `tests/path_test.cpp`.
-  MaDaDev's `Brakes.dll` adds no tolerance of its own (IDA, 2026-11-18):
-  its `_ALSN` (`0x402828`) keeps the limit RTS passes as `|limit| x 3.6`
-  km/h (aux `+80`), `updateKLUB` (`0x406658`) makes the permitted speed of
-  it (aux `+140`, or the braking curve's below it) and sets its whistle
-  flag (aux `+8`, `0x10000000`) as soon as the speed is over it, by any
-  amount. Before it (`updateKLUB`, the whole km/h of the speed against
-  the permitted speed): from 3 below it its display blinks, from 2 below
-  it sets a warning flag (aux `+8`, `0x800000`; testers hear a tone there);
-  above it asks for vigilance (aux `+8` bit 8, its timer aux `+24` at 4.9 s),
-  and `_Run` whistles at 5 s and, unanswered by 12 s, vents the pipe (ЭПК:
+  The installed `Brakes.dll` adds no tolerance of its own (seen in its
+  runs): it keeps the limit RTS passes as `|limit| x 3.6` km/h (aux `+80`),
+  makes the permitted speed of it (aux `+140`, or the braking curve's below
+  it) and sets its whistle flag (aux `+8`, `0x10000000`) as soon as the
+  speed is over it, by any amount. Before it (the whole km/h of the speed
+  against the permitted speed): from 3 below it its display blinks, from 2
+  below it sets a warning flag (aux `+8`, `0x800000`; testers hear a tone
+  there); above it asks for vigilance (aux `+8` bit 8, its timer aux `+24`
+  at 4.9 s), whistles at 5 s and, unanswered by 12 s, vents the pipe (ЭПК:
   `TrainPipeRate` -1.2). So the routes' +3 moves that zone up to the
   order's limit: at an order's 100 (the post's 103) it only blinks from
   100; with round posts (Lviv, or the option) it blinks from 97, sounds

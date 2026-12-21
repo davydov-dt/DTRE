@@ -1,0 +1,104 @@
+#pragma once
+
+// The World's inside: its state, the pending confirmations and commands, and
+// the steps of its tick (world.cpp: the field, progress, signals;
+// commands.cpp: the commands; canonical.cpp: saving and loading).
+
+#include <openrts/signalling/world.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace openrts::signalling {
+
+// A responsible command checked once and waiting for its second step.
+struct Confirmation {
+    std::uint64_t token = 0;
+    Actor actor;
+    std::uint64_t body = 0; // a hash of the command's kind and arguments
+    std::vector<std::pair<ObjectRef, std::uint32_t>> revs; // the objects it touches, as the check saw them
+    Tick expires = 0;
+    friend bool operator==(const Confirmation&, const Confirmation&) = default;
+};
+
+struct World::Impl {
+    std::shared_ptr<const Infrastructure> infra;
+    const Infrastructure& in;
+    Settings settings;
+    State st;
+    std::uint64_t rng = 0;
+    std::uint64_t next_instance = 1;
+    std::vector<Confirmation> confirmations;
+    std::vector<Command> inbox;
+    ChangeLog log;
+    TickOutput* out = nullptr;
+
+    Impl(std::shared_ptr<const Infrastructure> infrastructure, const Settings& s, std::uint64_t seed);
+
+    // Every change of an object goes through these: its revision, the change list.
+    void touch(SectionId id);
+    void touch(SwitchId id);
+    void touch(SignalId id);
+    void touch(StretchId id, std::uint8_t track);
+    void touch(StationId id);
+    void touch(RouteInstance& instance);
+    void say(JournalKind kind, StationId station, std::string text, const Actor* by = nullptr);
+    [[nodiscard]] std::uint64_t random();
+    [[nodiscard]] bool occupied(SectionId id) const { return st.sections[ix(id)].occupancy != Occupancy::free; }
+
+    // world.cpp
+    void field(const Field& field);
+    void progress();
+    void signals();
+    bool step_instance(RouteInstance& instance); // true: it has ended
+    void release(RouteInstance& instance, std::size_t index);
+    void unlock_all(RouteInstance& instance);
+    void start_throw(SwitchId id, bool minus);
+    [[nodiscard]] bool permits(SignalId id) const;
+    [[nodiscard]] bool reduced(SignalId id) const;
+    [[nodiscard]] bool wrong_way(const Route& r) const;
+    [[nodiscard]] bool by_cab_signal(const Route& r) const;
+    [[nodiscard]] bool invitation_out(const Route& r) const; // an exit signal's invitation is given onto its stretch
+    [[nodiscard]] Aspect aspect(SignalId id) const;
+    [[nodiscard]] bool may_open(const RouteInstance& instance, Reason& why) const;
+
+    // commands.cpp
+    void check(const Route& route, bool invitation, RouteInstanceId self, std::vector<Reason>& reasons) const;
+    [[nodiscard]] const Route* find_route(SignalId start, const RouteEnd& end, RouteKind kind) const;
+    [[nodiscard]] const Route* find_route(const SetRoute& request) const; // by its way's own number when it names one
+    RouteInstanceId create(RouteId route, const Actor& by, std::uint64_t command, RouteInstanceId series, Phase phase);
+    void lock(RouteInstance& instance);
+    void retry_waiting();
+    [[nodiscard]] static bool by_hand(const Actor& actor);
+    [[nodiscard]] bool controls(const Actor& actor, StationId station) const;
+    [[nodiscard]] StationId station_of(const CommandBody& body) const;
+    void touched(const CommandBody& body, std::vector<std::pair<ObjectRef, std::uint32_t>>& revs) const;
+    [[nodiscard]] std::uint32_t rev_of(const ObjectRef& object) const;
+    // An auto-working departure no train has come to: it gives way to a change of its stretch's direction.
+    [[nodiscard]] bool yields(const RouteInstance& instance) const;
+    // What stands against a change of a stretch track's direction now.
+    void direction_obstacles(StretchId stretch, std::uint8_t track, std::vector<Reason>& reasons) const;
+    // The consent is given: the departures that yield are cancelled, the lamps flash.
+    void start_change(StretchId stretch, std::uint8_t track);
+    void cancel(RouteInstance& instance, const Actor* by);
+    // «Выезд за входной» (ShuntBeyond). The section past the entry signal; the permission that
+    // stands over a stretch's track (null: none); what stands against a new one past `entry`.
+    [[nodiscard]] SectionId past(SignalId entry) const;
+    [[nodiscard]] const RouteInstance* beyond_over(StretchId stretch, std::uint8_t track, RouteInstanceId but = RouteInstanceId::none) const;
+    void beyond_obstacles(const Route& route, RouteInstanceId self, std::vector<Reason>& reasons) const;
+    [[nodiscard]] std::uint8_t beyond_consents(const Route& route, const Actor& actor);
+    [[nodiscard]] std::uint8_t consent_of(const RouteInstance& instance, const Actor& actor) const;
+    void permit_beyond(RouteInstance& instance);
+    Reply handle(const Command& command);
+    void execute(const Command& command, Reply& reply);
+    // What stands against a command now (empty: it can be done); `effects`: what a responsible one will do.
+    void conditions(const Command& command, std::vector<Reason>& reasons, std::vector<Reason>& effects) const;
+};
+
+// A hash of a command's kind and arguments (the confirmation's check).
+[[nodiscard]] std::uint64_t body_hash(const CommandBody& body, const Infrastructure& infra);
+
+} // namespace openrts::signalling

@@ -159,7 +159,7 @@ FetchContent_Declare(luau
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(luau)
 # Only what openrts_script links is built.
-foreach(unused Luau.Analysis Luau.CodeGen Luau.Config Luau.Require Luau.CLI.lib Luau.Inliner isocline osthreads)
+foreach(unused Luau.Analysis Luau.Config Luau.Require Luau.CLI.lib Luau.Inliner isocline osthreads)
     if(TARGET ${unused})
         set_target_properties(${unused} PROPERTIES EXCLUDE_FROM_ALL TRUE)
     endif()
@@ -300,12 +300,17 @@ add_subdirectory(mcp)
 # ImGui: the server's messages and log use it too, with or without its window.
 add_library(openrts_text STATIC ui/src/text.cpp ui/src/text_editor.cpp ui/src/text_server.cpp ui/src/text_console.cpp ui/src/text_log_train.cpp
     ui/src/text_log_net.cpp ui/src/text_log_window.cpp ui/src/text_log_scene.cpp ui/src/text_fields.cpp ui/src/text_air.cpp
-    ui/src/text_dispatch.cpp ui/src/text_benchmark.cpp
-    ui/src/text_menu.cpp)
+    ui/src/text_dispatch.cpp ui/src/text_dispatch_dsp.cpp ui/src/text_dispatch_queue.cpp ui/src/text_dispatch_auto.cpp
+    ui/src/text_dispatch_author.cpp ui/src/text_dispatch_line.cpp ui/src/text_dispatch_graph.cpp ui/src/text_benchmark.cpp
+    ui/src/text_menu.cpp ui/src/text_mods.cpp ui/src/text_signalling.cpp ui/src/text_diagram.cpp ui/src/text_tape.cpp ui/src/text_timetables.cpp)
 openrts_configure_target(openrts_text)
 target_link_libraries(openrts_text PUBLIC openrts_core)
 add_subdirectory(script)
+# Script mods and their Luau API (docs/mods-api.md).
+add_subdirectory(mods)
 add_subdirectory(formats)
+# The track's model (docs/editor.md, stage 4).
+add_subdirectory(track)
 add_subdirectory(assets)
 add_subdirectory(project)
 add_subdirectory(renderer)
@@ -313,11 +318,19 @@ add_subdirectory(platform)
 # The component pneumatics (docs/pneumatics.md): no other openRTS library.
 add_subdirectory(pneumatics)
 add_subdirectory(simulation)
+# The speed recorder's tapes read back (docs/tape.md): their brake journal,
+# profile, analysis and table (openrts_tape); their paper drawn with ImGui
+# (openrts_tape_ui: the game's Ctrl+F9 window and openrts-tape.exe).
+add_subdirectory(tape)
 add_subdirectory(trainplugin)
 add_subdirectory(sdk)
 add_subdirectory(audio)
 add_subdirectory(compat)
 add_subdirectory(net)
+# Train timetables (docs/timetables.md): no interlocking, no simulation, no ImGui.
+add_subdirectory(timetables)
+# The interlocking (docs/native-signalling-implementation.md): no ImGui.
+add_subdirectory(signalling)
 add_subdirectory(server)
 
 if(OPENRTS_BUILD_VIEWER)
@@ -409,12 +422,32 @@ if(OPENRTS_BUILD_VIEWER)
             FetchContent_MakeAvailable(rmlui)
         endif()
         add_subdirectory(ui)
+        # The script mods' panel (ImGui, include/openrts/mods/panel.hpp):
+        # the game's "Scripts (mods)" window and the server window's «Моды» tab.
+        add_library(openrts_mods_ui STATIC "${CMAKE_CURRENT_SOURCE_DIR}/mods/src/panel.cpp")
+        openrts_configure_target(openrts_mods_ui)
+        target_link_libraries(openrts_mods_ui PUBLIC openrts_mods openrts_ui)
         add_subdirectory(trackmap)
         # The station diagram (layout and its drawing) and the consoles'
         # windows (docs/native-signalling-implementation.md, "Modules"), with
         # the АРМ program hosting them; for now its mock-ups (--demo), screens
         # of the plan drawn by the real windows.
         add_subdirectory(diagram)
+        # The АРМ's simulator: the interlocking on a line of diagram layouts.
+        add_subdirectory(signalling/sim)
+        # A real route as such a line: its stations' diagrams and the interlocking's
+        # infrastructure built from the route's track.
+        add_subdirectory(signalling/route)
+        # The server keeps such a line for the dispatchers' consoles
+        # (server/src/signalling_host.cpp, --signalling-line); a build
+        # without the diagrams has none.
+        target_sources(openrts_server PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_host.cpp")
+        target_link_libraries(openrts_server PRIVATE openrts_signalling_sim)
+        # And the interlocking on its own route (--signalling-route,
+        # server/src/signalling_route_host.cpp).
+        target_sources(openrts_server PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_route_host.cpp")
+        target_link_libraries(openrts_server PRIVATE openrts_signalling_route)
+        target_compile_definitions(openrts_server PRIVATE OPENRTS_SERVER_SIGNALLING=1)
         add_subdirectory(dispatch)
         add_subdirectory(arm)
         # The map editor's shell (docs/editor.md, stage 1).
@@ -425,7 +458,7 @@ if(OPENRTS_BUILD_VIEWER)
         # without it).
         if(TARGET openrts_server_app)
             target_sources(openrts_server_app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/server/src/server_window.cpp")
-            target_link_libraries(openrts_server_app PRIVATE openrts_imgui_wgpu openrts_ui openrts_trackmap openrts_renderer)
+            target_link_libraries(openrts_server_app PRIVATE openrts_imgui_wgpu openrts_ui openrts_trackmap openrts_renderer openrts_mods_ui)
             target_compile_definitions(openrts_server_app PRIVATE OPENRTS_SERVER_WINDOW=1)
             if(MSVC)
                 target_link_options(openrts_server_app PRIVATE /DELAYLOAD:wgpu_native.dll)
@@ -454,11 +487,13 @@ endif()
 # bodies' snow masks in MATERIALS, docs/pbr-materials.md), packs/rails (the
 # track's PBR materials in MATERIALS) and packs/cargo (openRTS's own cargo
 # kinds and their textures, docs/cargo.md)
-# packed by openrts-pack into PACKS beside the game and the viewer, on every
-# build (a second).
+# packed by openrts-pack into PACKS beside the game, the viewer and the
+# server (the launcher starts build/server/<config>/openrts-server.exe, which
+# runs the trains: without the stock rules a multiple unit's compressor was a
+# locomotive's), on every build (a second).
 if(OPENRTS_BUILD_TOOLS AND TARGET openrts_pack)
     set(openrts_pack_targets "")
-    foreach(program openrts_game openrts_viewer)
+    foreach(program openrts_game openrts_viewer openrts_server_app)
         if(TARGET ${program})
             list(APPEND openrts_pack_targets ${program})
         endif()

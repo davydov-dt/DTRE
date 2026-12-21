@@ -1,0 +1,63 @@
+// What the ДСП's screens of the plan share (sheets 01-12 and others): the
+// program's frame, the command bar, the station's tabs and the stretches'
+// cells of Берёзово in ordinary work. A scene names it in `base` and writes
+// only what differs.
+{
+  layout: "dsp",
+  station: "berezovo.layout.json5",
+  window_title: "openRTS · АРМ ДСП — Берёзово",
+  area: "участок Сосновка — Кедровая",
+
+  commands: [
+    { label: "Поездной маршрут", sub: "F1" },
+    { label: "Маневровый", sub: "F2" },
+    { label: "Отмена маршрута", sub: "F3" },
+    { label: "Пригласительный", sub: "ПС · ответственная", responsible: true },
+    { label: "Стрелки", sub: "F5" },
+    { label: "Искусственное размыкание", sub: "ответственная", responsible: true },
+    { label: "Закрыть путь", sub: "F7" },
+    { label: "Смена направления", sub: "F8" },
+    { label: "Автодействие", sub: "выкл · F9" },
+  ],
+  command: "Поездной маршрут",
+  mode: "Режим: поездной маршрут",
+  mode_hint: "ЛКМ — светофор начала, затем конец; Esc — отмена",
+
+  tabs: [
+    { title: "Станция Берёзово", id: "station" },
+    { title: "Парк Б (пути 3, 5, 7)", id: "park", picture: "10-dsp-park-view.png" },
+    { title: "Перегон Сосновка — Берёзово", id: "stretch_left", picture: "49-dsp-stretch-tab.png" },
+    { title: "Перегон Берёзово — Липовая", id: "stretch_right", picture: "49-dsp-stretch-tab.png" },
+  ],
+  control: { text: "Управление: ДСП (вы)", tone: "info" },
+  yscale: 1.22,
+
+  // Each track of each stretch: two-way automatic block on every track.
+  cells: [
+    {
+      title: "Перегон Сосновка — Берёзово (АБ на каждом пути)",
+      tracks: [
+        { track: "2-й путь", busy: true, dir: -1, role: "send" },
+        { track: "1-й путь", busy: true, dir: 1, role: "recv" },
+      ],
+    },
+    {
+      title: "Перегон Берёзово — Липовая (АБ на каждом пути)",
+      right: true,
+      tracks: [
+        { track: "2-й путь", busy: false, dir: -1, role: "recv" },
+        { track: "1-й путь", busy: false, dir: 1, role: "send" },
+      ],
+    },
+  ],
+
+  date: "14.12.2026",
+  responsible: 3,
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Звонок приближения: к Н, поезд 2403", tone: "warn", right: true },
+    { text: "Время игры 12:42:07 · ×1", right: true },
+  ],
+}

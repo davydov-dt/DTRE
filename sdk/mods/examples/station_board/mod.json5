@@ -1,7 +1,7 @@
 // An example mod for docs/mods-api.md: a window with the stations'
 // statistics that station_stats sends. Client only: it has no server/
-// folder. A draft of the PLANNED API: nothing here runs yet. The
-// manifest's form is proposed.
+// folder. Stage 3 of the API (built 2026-12-18); openrts.mods runs it with
+// station_stats ("station board"). The manifest as docs/mods-api.md §1.2.
 //
 // On a server that runs both mods, the players download this one's client/
 // and locale/ with station_stats's shared/. It could as well be

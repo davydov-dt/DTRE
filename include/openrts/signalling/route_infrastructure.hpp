@@ -1,0 +1,132 @@
+#pragma once
+
+// The interlocking's infrastructure of a real route
+// (docs/native-signalling-implementation.md, stage 1, "The derivation" steps
+// 5, 7 and 8): the route's track (RouteTrack: the TDB's pieces, switches,
+// signals) and its derived stations (RouteStations) as the graph the World
+// runs on: nodes, edges with their true lengths, sections, switches,
+// signals, stations and stretches. The routes are found on it by the same
+// function as on a line drawn by hand (routes.hpp).
+//
+// Plain data in, plain data out: it links no simulation (the caller reads
+// the track with openrts_signalling_derive).
+//
+// The odd direction. Every piece gets a way along the line: at a switch the
+// stem runs one way and both branches the other; the way of the trains that
+// «Н» signals serve is the odd one (+1). A wye's or a loop's leg that cannot
+// keep this is cut by a joint no route passes (a «twist»): a train still
+// occupies it, a route does not lead through it.
+//
+// The joints. A signal with a name is an insulated joint (signals within
+// 3 m share one); so is a station's border. Where no signal stands, a joint
+// is assumed at the fouling point: 50 m from a switch on a track that has a
+// label, the middle between two switches.
+//
+// The sections, named as the station diagrams' builder names them
+// (diagram/builder.hpp), so that the author's file renames both alike:
+// - «nСП»: a switch with its three ways up to the nearest joints;
+// - «NП»: a station's track by its label («3П», «IП»); a second piece of it
+//   behind a signal is «3П(2)»;
+// - «<входной>П»: the track between an entry signal and the throat («НП»,
+//   «ЧДП»); it is what a shunting move toward the stretch must not take
+//   without a shunting signal (rules 5);
+// - «К<tdb>»: any other track, by its TDB node;
+// - a stretch's block sections next to a station, as its diagram's stubs:
+//   «<входной>-1», «<входной>-2»; the ones between, «I/3» under the
+//   stretch's name.
+// A stretch is the track between two stations' borders with no switch on
+// it, cut into blocks at its signals; its tracks are «I» (the odd one by
+// default), «II», then «III»…
+
+#include <openrts/signalling/derive_stations.hpp>
+#include <openrts/signalling/infrastructure.hpp>
+#include <openrts/signalling/routes.hpp>
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace openrts::signalling {
+
+// What the station diagrams' builder and the route's author name: the
+// switches' numbers (no file of the route holds them; the diagram numbers
+// them by the CIS rule) and the sections' names.
+struct RouteNames {
+    struct Station {
+        std::map<std::uint32_t, std::string> switches;             // a TDB junction node: its number
+        std::vector<std::pair<std::string, std::string>> sections; // a section's name here: the author's
+    };
+    std::map<std::string, Station> stations; // by the derivation's key (DerivedStation::key)
+};
+
+struct RouteBuildOptions {
+    double fouling_m = 50.0; // from a switch to the joint assumed on its way
+    double joint_m = 3.0;    // signals this close stand at one joint
+    RouteSearch search{.max_edges = 400, .max_variants = 3, .variant_slack = 2, .max_visits = 64, .max_crossover_mm = 150000};
+};
+
+// What ties the graph to the game's track: where a train's place (a TDB
+// vector node and metres along it) is among the edges, each switch's
+// junction, each signal's TDB items.
+struct RouteBinding {
+    struct Span {
+        std::uint32_t edge = 0;
+        double from = 0.0, to = 0.0; // metres along the TDB node
+        bool forward = true;         // the edge's a is at `from`
+    };
+    std::map<std::uint32_t, std::vector<Span>> pieces;    // by TDB vector node, along it
+    std::vector<std::uint32_t> switch_junction;           // by SwitchId: its TDB junction node
+    // By SwitchId: the TDB vector nodes its plus and its minus way run onto
+    // (the game's junction names its branches by them).
+    std::vector<std::array<std::uint32_t, 2>> switch_ways;
+    std::vector<std::vector<std::uint32_t>> signal_items; // by SignalId: its TDB signal items (none: made here)
+    std::vector<StationId> stations;                      // by the derivation's station: its id (none: left out)
+
+    // The edge at a place; no_edge off the graph.
+    [[nodiscard]] std::uint32_t edge_at(std::uint32_t tdb_node, double offset) const;
+};
+
+struct RouteReport {
+    std::size_t nodes = 0, edges = 0, sections = 0, switches = 0, signals = 0, routes = 0, stations = 0, stretches = 0;
+    std::size_t track_sections = 0, switch_sections = 0, block_sections = 0;
+    std::size_t signals_named = 0;     // the track's signals with a name and a function
+    std::size_t signals_unnamed = 0;   // left out: no name (a logical head, a marker)
+    std::size_t signals_other = 0;     // left out: a name, no function found
+    std::size_t signals_repeaters = 0; // left out: a repeater inside a station («ПНI»)
+    std::size_t signals_doubled = 0;   // left out: a second one the same way at one joint
+    std::size_t signals_made = 0;      // made here: a block's border against the stretch's direction
+    std::size_t signals_off_station = 0; // an exit, route or shunting signal outside every station: it stands, no route starts at it
+    std::size_t renamed_signals = 0;   // a second «М1» of a station: «М1(2)»
+    std::size_t twists = 0;            // ways cut for the routes (a wye, a loop)
+    std::size_t orientation_classes = 0; // parts of the track nothing ties the directions of
+    std::size_t bad_junctions = 0;     // a junction without its three ways: no switch made
+    std::size_t slot_errors = 0;       // more than two ways from a point one way: an edge left unjoined
+    std::size_t switches_off_station = 0; // outside every area: given to the nearest station
+    std::size_t switches_unnumbered = 0;  // no number given: «с<tdb>»
+    std::size_t stations_empty = 0;    // derived, with no track in their area: left out
+    std::size_t borders_unsignalled = 0; // a station's border with no entry signal
+    std::size_t borders_joined = 0;    // two stations with no stretch between (their areas touch)
+    std::size_t areas_trimmed = 0;     // an area reaching past its station's entry signal: cut at the signal
+    std::size_t stretch_tracks = 0;
+    std::size_t renames_applied = 0, renames_lost = 0;
+    double total_km = 0.0;
+    RouteSearchReport search;
+    std::vector<std::string> notes; // in the interface's language
+};
+
+struct RouteBuildResult {
+    std::shared_ptr<Infrastructure> infra;
+    RouteBinding binding;
+    RouteReport report;
+    std::string error;
+    [[nodiscard]] bool ok() const noexcept { return infra != nullptr; }
+};
+
+[[nodiscard]] RouteBuildResult build_route(const RouteTrack& track, const RouteStations& stations, const RouteNames& names = {},
+                                           const RouteBuildOptions& options = {});
+
+} // namespace openrts::signalling

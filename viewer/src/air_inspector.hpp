@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <openrts/simulation/air_inspection.hpp>
+#include <openrts/simulation/car_data.hpp>
 
 namespace openrts::simulation {
 class Train;
@@ -30,8 +31,11 @@ public:
     [[nodiscard]] std::uint32_t car_key() const noexcept { return key_; }
     // Draws the window (ImGui builds): `train` the car's train (null: the car
     // is gone), `car` its place in it, `label` its label, `remote` a train
-    // another computer runs.
-    void draw(const simulation::Train* train, std::size_t car, const std::string& label, bool remote);
+    // another computer runs. `overrides`: what the mods (or a saved
+    // placement) set for this car over its file's values: shown first, each
+    // field's value in the file, the one in force and who set it.
+    void draw(const simulation::Train* train, std::size_t car, const std::string& label, bool remote,
+              const std::vector<simulation::CarDataStore::Row>& overrides = {});
     // What the window shows, as text (--capture-air-inspector).
     [[nodiscard]] std::string report() const;
 
@@ -54,6 +58,8 @@ private:
     std::string label_;
     std::optional<simulation::AirInspection> last_;
     std::string why_; // no inspection: why
+    std::vector<simulation::CarDataStore::Row> overrides_; // the car's data set over its file's
+    void draw_overrides();
     // The history: air time of each sample and each part's values in a ring.
     std::vector<double> times_;
     std::size_t head_ = 0, count_ = 0;

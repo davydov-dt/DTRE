@@ -11,8 +11,7 @@
 
 // The КЛУБ-У's screen (its БИЛ, KLUB_DBIL), its ALSN lights (KLUB_DALS,
 // KLUB_DPOM, the KLUB_B1POM .. B8POM lamps) and its lamp and backlight as
-// Brakes.dll's updateKLUB draws them from its state
-// (docs/reverse/brakes-dll.md §11, "Its screen"): cleared and drawn again
+// the installed КЛУБ shows them, drawn from its state: cleared and drawn again
 // at every redraw (0.5 s; 0.33 s on the БЛОК), cleared every step while
 // unpowered, kept between. The БЛОК's screen (PB_SETUP 8: objects 0 .. 9
 // and 35 .. 42 its own way) and KLUB_BILTYPE 2's (the ЭП2К's: the speed and
@@ -26,7 +25,7 @@ struct KlubScreenInputs {
     bool working_cab = true;    // its 367 working, or one cab
     float speed{};              // m/s, the engine's
     std::int32_t direction = 1; // PB_FLIP's: the cab's forward as + (-1 the other way)
-    // updateKLUB runs before the brakes in Brakes.dll's Run: the УР and the
+    // The КЛУБ draws before the brakes run: the УР and the
     // ТМ gauge it shows are the last step's.
     float pipe{};               // atm: the ТМ gauge's (Brakes.dll's var + 28), else the pipe
     float cylinder{};           // atm: the higher of the engine's cylinders

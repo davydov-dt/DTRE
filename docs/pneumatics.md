@@ -371,7 +371,21 @@ Built at stage 4 (2026-12-14).
   it is charged again (`Train::emergency_cars`, the brake log).
 - **Save.** The network's whole state is saved, the distributors' pistons
   with it, so a restored game runs on as saved (1e-6 atm apart in the
-  test). The realistic air's keys are written from the same state, so a
+  test). A save holds a whole state whenever it comes (2026-12-19).
+  Between a cut, a coupling, a turn or a car's air put anew and the
+  next step the network is taken apart, each car's own part of it
+  waiting for the network built at that step; a save cannot wait for
+  the step (a paused game makes none; the server's autosave and a
+  train's hand-over come between ticks), so it writes what waits: each
+  car's part (`pa3.part`, with what the car was built of and whether it
+  was turned, `pa3.partof`), or, between a load and the first step, the
+  loaded network as it came. A game saved right after an uncoupling
+  under a held brake and loaded is the unsaved game bit for bit, at once
+  and 20 s on, after a coupling too, and saved twice with no step
+  between (`tests/car_data_test.cpp`). Before, such a save kept only the
+  cars' pressures: the 483's quick service chamber and the chamber under
+  cuff 26 came back empty and the held brake went deeper.
+  The realistic air's keys are written from the same state, so a
   save loaded with the switch off finds the distributors as they stood.
   Turning the switch at run time hands the distributors' remembered
   state over in both directions. `Train::set_air` (the network game, a
@@ -489,7 +503,11 @@ brake works.
   open with no flow; dark when shut. A link to the atmosphere ends in the
   ground mark beside its chamber. A distributor that runs as in the old
   model (an engine's, a script, the auto mode) shows its ЗР
-  and ТЦ with a `*` and has no links. The mouse over a box or a line shows
+  and ТЦ with a `*` and has no links. An engine's ТЦ\* is its cylinder
+  as F5 shows it, the train brake's or the independent brake's, the
+  higher; the box 254\* beside it is the independent brake's alone
+  (testers 2026-12-17: the independent brake on, F5 said 4.00 and the
+  inspector 0). The mouse over a box or a line shows
   its values under the schema; a click puts it on the graphs.
 - **The tables.** Chambers: pressure in kgf/cm² and MPa, volume in litres
   (a boundary or the old model's: none). Pistons and diaphragms: travel

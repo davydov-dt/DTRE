@@ -1,0 +1,128 @@
+// Sheet 05 of the plan (docs/images/signalling/05-dsp-signal-menu.png): the
+// menu of the entry signal Ч, opened by the middle button (the wheel pressed;
+// the right button only confirms): the routes from it, the invitation signal
+// (a responsible command) with its submenu, what is not available grey with
+// the reason at its right.
+{
+  base: "dsp-base.json5",
+  sheet: "05",
+  title: "АРМ ДСП: меню светофора",
+  caption: "СКМ (колесо) по входному Ч: маршруты от него, пригласительный (ответственная) с подменю; недоступное серое, причина справа — «нет заданного маршрута»",
+
+  chips: [{ text: "Звонок: к Ч — поезд 2406", tone: "warn", icon: "bell" }],
+  state: {
+    routes: ["Н-3П", "Н5-7П"],
+    trains: [
+      { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+      { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 30 },
+      { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 34 },
+      { number: "2406", section: "Пр-II-1", dir: -1, kind: "freight", side: "above", x: 58.75 },
+    ],
+    signals: { "Н": "YY", "Н5": "W", "Ч": "R", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+    occupied: ["Л-II-2"],
+    selected: [["signal", "Ч"]],
+  },
+
+  object: {
+    object: ["signal", "Ч"],
+    title: "Светофор Ч",
+    chip: { text: "закрыт: красный", tone: "error" },
+    blocks: [
+      { props: [
+          ["Тип", "входной, чётный (с перегона Липовая — Берёзово)"],
+          ["Показание", "красный: стой, запрещается проследовать"],
+          ["Маршрут", "не задан"],
+          ["Приближение", "занято: поезд 2406 (груз.), звонок включён", "warn"],
+      ] },
+      { heading: "Огни на месте" },
+      { lights: "ЖЗКЖБ", lit: [2], texts: ["Ж", "З", "К — горит", "Ж", "Б — пригласительный"] },
+      { heading: "Команды для Ч" },
+      { buttons: [
+          { button: "Отменить маршрут", disabled: true },
+          { button: "Повторное открытие", disabled: true },
+          { button: "Пригласительный…", responsible: true },
+          { button: "Блокировать светофор" },
+          { button: "Почему закрыт?" },
+          { button: "Показать в 3D" },
+      ] },
+      { text: "«Отменить маршрут» и «Повторное открытие» недоступны: от Ч нет заданного маршрута.", dim: true },
+      { heading: "История Ч" },
+      { table: {
+          columns: [{ title: "Время", width: 80 }, "Событие"],
+          rows: [
+            ["12:42:02", "звонок: поезд 2406 вступил на приближение к Ч"],
+            ["12:33:51", "закрыт после прохода 6812 на IIП"],
+            ["12:31:40", "открыт: два жёлтых (маршрут Ч → IIП)"],
+          ],
+      } },
+    ],
+  },
+
+  queue: [
+    {
+      route: "ЧII → Сосновка",
+      train: { number: "6812", kind: "suburb", dir: -1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "занят перегон Берёзово — Сосновка: поезд 6814 на 2-м блок-участке",
+      by: "ДСП",
+    },
+    {
+      route: "Н3 → Липовая",
+      train: { number: "2403", kind: "freight", dir: 1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "поезд 2403 ещё не прибыл на 3П (он на приближении к Н)",
+      by: "ДСП",
+    },
+  ],
+  journal: [
+    { time: "12:40:58", who: "Сервер", text: "Поезд 2403 вступил на приближение к Н — звонок", tone: "warn" },
+    { time: "12:41:05", who: "ДСП", text: "Маршрут Н → 3П: команда принята" },
+    { time: "12:41:06", who: "Сервер", text: "Стрелки 9, 11 в «−» за 0,9 с; маршрут Н → 3П замкнут, Н: два жёлтых" },
+    { time: "12:41:30", who: "ДСП", text: "Маневровый Н5 → 7П задан; Н5: лунно-белый" },
+    { time: "12:42:02", who: "Сервер", text: "Поезд 2406 вступил на приближение к Ч — звонок", tone: "warn" },
+  ],
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Звонок приближения: к Ч, поезд 2406", tone: "warn", right: true },
+    { text: "Время игры 12:42:15 · ×1", right: true },
+  ],
+
+  // The menu at the signal Ч; its submenu opens to the left (no room at the right).
+  floats: [
+    {
+      id: "menu",
+      at: { object: ["signal", "Ч"], corner: "tl", dx: 4, dy: 8 },
+      menu: {
+        title: "Светофор Ч · входной, чётный · закрыт",
+        items: [
+          { text: "Маршрут от Ч…", key: "ЛКМ" },
+          { text: "Маневровый от Ч…", key: "Shift+ЛКМ" },
+          { text: "Отменить маршрут от Ч", disabled: true, reason: "нет заданного маршрута" },
+          "-",
+          { text: "Пригласительный (ответственная)", responsible: true, submenu: true, hovered: true },
+          { text: "Повторное открытие", disabled: true, reason: "нет заданного маршрута" },
+          { text: "Блокировать светофор" },
+          "-",
+          { text: "Почему закрыт?" },
+          { text: "Показать в 3D", key: "Ctrl+3" },
+          { text: "Свойства", key: "Alt+Enter" },
+        ],
+      },
+    },
+    {
+      id: "submenu",
+      at: { block: "float:menu", corner: "tl", dx: 4, dy: 104, anchor: "rt" },
+      menu: {
+        items: [
+          // The dispatcher among the testers (2026-12-13, again 2026-12-15): lit while ПКМ is held until the
+          // train's head passes; no closing item, no extending.
+          { text: "Открыть пригласительный…", responsible: true, key: "до конца маршрута, ответственная" },
+          { text: "Горит, пока держите ПКМ", disabled: true, reason: "до проследования головы" },
+        ],
+      },
+    },
+  ],
+  marks: [{ cursor: true, block: "float:menu", corner: "tr", dx: -40, dy: 118 }],
+}

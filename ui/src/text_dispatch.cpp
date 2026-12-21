@@ -1,12 +1,15 @@
 // The dispatchers' consoles' texts (diagram/, dispatch/, arm/): the АРМ ДСП's
 // windows and the legends (docs/native-signalling-implementation.md).
 
-#include "text_tables.hpp"
+#include "text_dispatch_parts.hpp"
+
+#include <iterator>
+#include <vector>
 
 namespace openrts::ui {
 
 std::span<const TextPair> dispatch_texts() {
-    static constexpr TextPair texts[] = {
+    static constexpr TextPair own[] = {
         // The menu bar.
         {"Connect to a server...", "Подключиться к серверу..."},
         {"Log out", "Выйти из роли"},
@@ -118,8 +121,19 @@ std::span<const TextPair> dispatch_texts() {
         {"red the way the switch stands, the other branch grey", "красная по положению стрелки, другая ветвь серая"},
         {"a key by the number", "ключ у номера"},
         {"as «No control»; the protocol says it is trailed", "как «Нет контроля»; что это взрез — в протоколе"},
+        // The blocks.
+        {"direction changing", "смена направления"},
+        {"This menu is not drawn in ImGui yet.", "Это меню в ImGui ещё не нарисовано."},
     };
-    return texts;
+    // With the texts of the groups of screens (text_dispatch_*.cpp).
+    static const std::vector<TextPair> all = [] {
+        std::vector<TextPair> joined(std::begin(own), std::end(own));
+        for (const auto part : {dispatch_dsp_texts(), dispatch_queue_texts(), dispatch_auto_texts(), dispatch_author_texts(), dispatch_line_texts(), dispatch_graph_texts(),
+                                signalling_texts(), diagram_texts(), timetables_texts()})
+            joined.insert(joined.end(), part.begin(), part.end());
+        return joined;
+    }();
+    return all;
 }
 
 } // namespace openrts::ui

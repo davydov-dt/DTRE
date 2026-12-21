@@ -18,7 +18,10 @@ clouds round it from inside, the land, the rain and the cab, and its
 channel is drawn to the ground.
 
 Where it is chosen: the start menu's weather («Гроза»), the viewer panel's
-(«Погода»), `--weather storm` (the game and the viewer), and the server's
+(«Погода»), the Esc menu's «Окружение» (2026-12-18: the time of day, its
+pace, the season, the weather, the dynamic weather and the lightning, in
+the menu's rows; a tester could not find the time in the new menu),
+`--weather storm` (the game and the viewer), and the server's
 `--weather storm` (docs/server.md). A scenario's weather is RTS's (0..2).
 
 What changes under it:

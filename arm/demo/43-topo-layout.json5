@@ -1,0 +1,172 @@
+// Sheet 43 of the plan (docs/images/signalling/43-topo-layout.png): the topology's editor,
+// editing the layout of the ДСП's diagram. The generated diagram on a grid with handles:
+// track 6 is dragged a row up, switch 7 is moved along its track; at the right the list of
+// the edits, the lost one in yellow; «Пересобрать (правки сохраняются)», «Сбросить правки».
+{
+  base: "editor-base.json5",
+  sheet: "43",
+  title: "Раскладка схемы",
+  caption: "сгенерированная схема на сетке: путь 6 тянется на ряд выше, стрелка 7 сдвинута на 2 клетки вдоль пути; правка подписи 7П потеряна после изменения пути — жёлтым",
+
+  status: [
+    { text: "Тянется: путь 6П, ряд 6 → 7" },
+    { text: "Сетка: ряд путей = 2 клетки" },
+    { text: "Правок раскладки: 3 (1 потеряна)" },
+    { text: "MCP: выкл", right: true },
+    { text: "Собрано 12:31", right: true },
+  ],
+
+  windows: [
+    { id: "bar", title: "Главная панель", no_scroll: true, blocks: [
+      { kind: "editor_bar",
+        buttons: [
+          { icon: "play", text: "Играть", key: "Ctrl+P" },
+          { icon: "pause", text: "Пауза", disabled: true },
+          { icon: "stop", text: "Стоп", disabled: true },
+        ],
+        launch: "Запуск: ТЭМ2 · «отсюда» · 12:40 · лето · ясно",
+        after: [{ text: "Собрать маршрут", key: "Ctrl+B" }],
+        mode: "Режим: Правка · правок топологии: 3 (горячая перезагрузка: вкл)" },
+    ] },
+
+    { id: "hierarchy", title: "Иерархия", blocks: [
+      { row: [{ input: "", hint: "поиск по иерархии…", width: 262 }] },
+      { tree: [
+        { text: "Участок Сосновка — Кедровая", children: [
+          { text: "Мир", open: false, children: ["Тайл −4493, 14580"] },
+          { text: "Топология (родная)", children: [
+            { text: "Станция Берёзово", children: [
+              "Секции (25)",
+              "Парки (2)",
+              { text: "Схема ДСП", selected: true },
+              "Маршруты (23)",
+            ] },
+            "Перегон Сосновка — Берёзово",
+            "Перегон Берёзово — Липовая",
+            { text: "Станция Липовая", open: false, children: ["Секции", "Парки", "Схема ДСП", "Маршруты"] },
+            { text: "Станция Сосновка", open: false, children: ["Секции", "Парки", "Схема ДСП", "Маршруты"] },
+          ] },
+          { text: "Сигнализация (родная)", open: false, children: ["Станция Берёзово", "Перегон Сосновка — Берёзово", "Перегон Берёзово — Липовая", "Станция Липовая", "Модели светофоров (9)"] },
+          { text: "Трафик", open: false, children: ["Поезда"] },
+        ] },
+      ] },
+    ] },
+
+    // The dragged track on the diagram.
+    { id: "inspector", title: "Инспектор", blocks: [
+      { row: [{ text: "Путь 6П на схеме", font: "bold" }, "->", { chip: "тянется", tone: "info" }] },
+      { row: [{ text: "Ряд", dim: true, width: 110 }, { text: "6 → 7 (снизу: 5П — ряд 1)", tone: "info" }] },
+      { row: [{ gap: 108 }, { chip: "сгенерировано: ряд 6", tone: "callout" }] },
+      { text: "отпустите кнопку мыши — правка сохранится", dim: true, indent: 116 },
+      { props: [
+          ["Клетки", "16 — 44 (по светофорам Ч6 и Н6)"],
+          ["Съезды", "стрелки 7 и 8 — вытянутся по 45°"],
+          ["Подпись", "«6» над путём, клетка 21"],
+        ], label_width: 110 },
+      { row: [{ text: "Подпись", dim: true, width: 110 }, { segment: ["слева", "центр", "справа"], selected: 0, tone: "info" }] },
+      { heading: "Как живёт правка" },
+      { text: "Правка привязана к пути 6П, а не к пикселям: при пересборке схемы из топологии она применяется снова. Если пути не станет — правка «потеряна» и ждёт решения.", dim: true },
+      { buttons: [{ button: "Отменить перетаскивание (Esc)" }], per_row: 1 },
+    ] },
+
+    { id: "log", title: "Журнал", blocks: [
+      { table: {
+          columns: [{ title: "Время", width: 86 }, { title: "Откуда", width: 128 }, "Сообщение"],
+          rows: [
+            ["12:31:02", "Схема", "Берёзово: схема сгенерирована из топологии — 7 путей, 13 стрелок, 21 светофор"],
+            ["12:35:12", "Топология", "7П: тупик укорочен на 40 м (правка пути) — схема пересобрана, правки раскладки применены"],
+            ["12:35:12", "Схема", { text: "Правка «7П: подпись +3 клетки» потеряна: её точка привязки исчезла вместе с концом пути", tone: "warn" }],
+          ],
+      } },
+    ] },
+    { id: "assets", title: "Ассеты", blocks: [{ text: "Ассеты маршрута: окно редактора карт, на этом листе не показано.", dim: true }] },
+    { id: "edit", title: "Правка", blocks: [{ text: "Правка: 3D-вид редактора карт, на этом листе закрыт вкладкой топологии.", dim: true }] },
+    { id: "game", title: "Игра", blocks: [{ text: "Игра: запуск маршрута из редактора, на этом листе не идёт.", dim: true }] },
+
+    { id: "doc", title: "Топология: Берёзово", blocks: [
+      { active: 2, tabs: [
+        { title: "Секции и изостыки", blocks: [{ text: "Секции и изостыки — лист 41 плана.", dim: true }] },
+        { title: "Станция и парки", blocks: [{ text: "Станция и парки — лист 42 плана.", dim: true }] },
+        { title: "Раскладка схемы", blocks: [
+          { columns: [
+            // ---- the diagram on its grid
+            [
+              { row: [
+                  { text: "Раскладка схемы ДСП · Берёзово", font: "title" },
+                  "->",
+                  { chip: "схема сгенерирована 12:35 из топологии", tone: "callout" },
+              ] },
+              { row: [
+                  { text: "Ручки", dim: true, width: 64 },
+                  { segment: ["Пути и стрелки", "Подписи", "Светофоры"], selected: 0, tone: "info" },
+                  { gap: 10 },
+                  { check: "Сетка", on: true },
+                  { check: "Привязка к клеткам", on: true },
+              ] },
+              // Track 6 dragged one row up (a row is two cells): where it goes is dashed; switch 7 stands two
+              // cells to the left of its generated place (the ring).
+              { kind: "author_diagram", id: "layout", height: 500, frame: true, grid: true,
+                diagram: {
+                  state: { selected: [["section", "6П"]] },
+                  view: [-2.9, -5.4, 35.0, 9.4],
+                  yscale: 1.3,
+                  section_names: false,
+                  platforms: false,
+                  stretches: false,
+                  stretch_arrows: false,
+                  overlays: [
+                    { line: [[13, 4], [17, 8], [43, 8], [47, 4]], tone: "preview", dash: true, width: 4 },
+                    { ring: [15, 4], tone: "dim", radius: 10 },
+                    { line: [[27, 8], [27, 6]], tone: "preview", width: 1.2 },
+                    { label: "путь 6: +1 ряд — тянется", at: [27, 8], dx: -18, anchor: "rm", tone: "info" },
+                    { label: "стрелка 7: −2 клетки · было: 15", at: [0.4, 4.6], to: [13, 4], dy: -8, anchor: "lb", tone: "warn" },
+                  ],
+                },
+                shapes: [
+                  { arrow: [[15, 4], [13, 4]], tone: "warn", from_gap: 10, to_gap: 10 },
+                  { disc: [13, 4], radius: 9, tone: "warn" },
+                  { disc: [27, 8], radius: 11, tone: "preview", glyph: "updown" },
+                ] },
+              { kind: "author_legend", items: [
+                  ["dash", "preview", "куда тянется"],
+                  ["ring", "dim", "сгенерированное место"],
+                  ["dot", "", "клетка сетки"],
+                  ["handle", "preview", "ручка"],
+              ] },
+              { text: "Вид: горловина Н и пути (7П за краем). Схема строится из топологии; правки раскладки лежат поверх, привязаны к путям и стрелкам, пересборка их не стирает.", dim: true },
+            ],
+            // ---- the edits
+            [
+              { spacer: 30 },
+              { heading: "Правки раскладки" },
+              { card: [
+                  { row: [{ text: "путь 6: +1 ряд", font: "bold" }, "->", { chip: "тянется, не сохранена", tone: "info" }] },
+                  { text: "к пути 6П · ряд 6 → 7", dim: true },
+                  { text: "Съезды стрелок 7 и 8 вытянутся по 45°; платформа и подписи сдвинутся с путём." },
+              ] },
+              { card: [
+                  { row: [{ text: "стрелка 7: −2 клетки", font: "bold" }, "->", { chip: "сохранена 12:33", tone: "ok" }] },
+                  { text: "к стрелке 7 · вдоль пути 4П, клетка 15 → 13", dim: true },
+                  { row: [{ button: "Показать" }, { button: "Удалить правку" }] },
+              ] },
+              { card: [
+                  { row: [{ text: "7П: подпись +3 клетки", font: "bold", tone: "warn" }, "->", { chip: "потеряна", tone: "warn" }] },
+                  { text: "к концу пути 7П (упор) — точки больше нет", dim: true },
+                  { text: "Путь 7П укорочен в топологии в 12:35: конец пути, к которому была привязана правка, исчез.", tone: "warn" },
+                  { row: [{ button: "Привязать заново…" }, { button: "Удалить правку" }] },
+                ], tone: "warn" },
+              { heading: "Куда сохранять" },
+              { row: [{ radio: "в файл маршрута (dsp-layout.json5)", on: true }] },
+              { row: [{ radio: "только в мои настройки пульта" }] },
+              { spacer: 8 },
+              { buttons: [{ button: "Пересобрать (правки сохраняются)", tone: "ok" }], per_row: 1 },
+              { buttons: [{ button: "Сбросить правки: вернуть сгенерированную", tone: "error" }], per_row: 1 },
+            ],
+          ], widths: [1, 400], borders: true },
+        ] },
+        { title: "Маршруты", blocks: [{ text: "Маршруты станции — лист 44 плана.", dim: true }] },
+        { title: "Перегоны", blocks: [{ text: "Перегон Берёзово — Липовая — лист 45 плана.", dim: true }] },
+      ] },
+    ] },
+  ],
+}

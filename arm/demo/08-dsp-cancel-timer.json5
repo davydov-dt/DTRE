@@ -1,0 +1,141 @@
+// Sheet 08 of the plan (docs/images/signalling/08-dsp-cancel-timer.png): the
+// route Н → 3П cancelled while 2403 is on the approach. The dispatcher among
+// the testers (2026-12-14): «При отмене маршрута полоса останется, светофор
+// перекрывается с выдержкой времени»: the band stays as it was until the
+// delay of 3:00 ends (2:41 left), only Н is closed; the artificial release is
+// not available while the delay runs.
+{
+  base: "dsp-base.json5",
+  sheet: "08",
+  title: "АРМ ДСП: отмена маршрута при занятом приближении",
+  caption: "Н → 3П отменён при 2403 на приближении: Н перекрыт, полоса остаётся до конца выдержки 3:00 (осталось 2:41); ИР недоступно",
+
+  bell: { text: "Звонок: к Н — 2403, к Ч — 2406", tone: "warn", icon: "bell" },
+
+  state: {
+    routes: ["Н5-7П", "Ч-4П", "Н-3П"],
+    trains: [
+      { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+      { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 30 },
+      { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 34 },
+      { number: "2406", section: "Пр-II-1", dir: -1, kind: "freight", side: "above", x: 58.75 },
+    ],
+    signals: { "Н": "R", "Н5": "W", "Ч": "YY", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+    // 6814 on the stretch to Сосновка, 2-й путь.
+    occupied: ["Л-II-2"],
+    selected: [["signal", "Н"]],
+  },
+  cells: [
+    {
+      title: "Перегон Сосновка — Берёзово (АБ на каждом пути)",
+      tracks: [
+        { track: "2-й путь", busy: true, dir: -1, role: "send" },
+        { track: "1-й путь", busy: true, dir: 1, role: "recv" },
+      ],
+    },
+    {
+      title: "Перегон Берёзово — Липовая (АБ на каждом пути)",
+      right: true,
+      tracks: [
+        { track: "2-й путь", busy: true, dir: -1, role: "recv" },
+        { track: "1-й путь", busy: false, dir: 1, role: "send" },
+      ],
+    },
+  ],
+  legend: [
+    ["line", "track", "свободно"],
+    ["line", "route", "поездной маршрут"],
+    ["line", "shunt_route", "маневровый"],
+    ["line", "occupied", "занято"],
+    ["lens", "lamp_red", "огни как на месте"],
+  ],
+
+  // The cancelled route.
+  object: {
+    object: ["signal", "Н"],
+    title: "Маршрут Н → 3П",
+    chip: { text: "отменяется 2:41", tone: "release" },
+    blocks: [
+      { timer: "Размыкание через 2:41", sub: "выдержка 3:00 — до 12:45:01", fraction: 0.894 },
+      { progress: 0.106, text: "прошло 0:19 из 3:00", tone: "release" },
+      { props: [
+          ["Команда", "отмена маршрута, ДСП, 12:42:01 (экземпляр #1041)"],
+          ["Почему ждёт", "приближение к Н занято поездом 2403: маршрут был полностью замкнут", "warn"],
+          ["Секции", "НП, 1СП, 9СП, 11СП, 3П — замкнуты до конца выдержки"],
+          ["Стрелки", "1 «+», 9 «−», 11 «−» — не переводятся до конца выдержки"],
+          ["Светофор Н", "закрыт (красный) с 12:42:01"],
+      ] },
+      { heading: "Команды" },
+      { buttons: [{ button: "Искусственное размыкание (ответственная)", responsible: true, disabled: true }], per_row: 1 },
+      { text: "Недоступна — идёт выдержка: секции разомкнутся сами через 2:41.", dim: true },
+      { buttons: [{ button: "Почему такой огонь?" }, { button: "Показать в 3D" }] },
+      { heading: "История маршрута" },
+      { table: {
+          columns: [{ title: "Время", width: 80 }, "Событие"],
+          rows: [
+            ["12:42:01", { text: "отмена: выдержка 3:00 (приближение занято)", tone: "release" }],
+            ["12:41:06", "замкнут; Н: два жёлтых"],
+            ["12:41:05", "команда ДСП: маршрут Н → 3П"],
+          ],
+      } },
+    ],
+  },
+
+  // The queue with the cancelled route chosen: its only command here is the artificial release, not available now.
+  windows: [
+    {
+      id: "queue",
+      title: "Очередь маршрутов 3",
+      blocks: [
+        { row: [
+            { radio: "Все", on: true }, { radio: "Мои" }, { radio: "Автоматика" }, { gap: 10 }, { check: "Только ждущие" },
+            "->", { text: "порядок в списке — очерёдность", dim: true },
+        ] },
+        { table: {
+            columns: [
+              { title: "№", width: 26, align: "m" },
+              { title: "Маршрут", width: 122 },
+              { title: "Поезд", width: 76 },
+              { title: "Состояние", width: 156 },
+              "Что делается / почему ждёт",
+              { title: "Поставил", width: 96 },
+            ],
+            rows: [
+              { cells: [
+                  "1", "Н → 3П", { train: { number: "2403", kind: "freight", dir: 1 } }, { chip: "отменяется 2:41", tone: "release" },
+                  "Отменяется: приближение занято поездом 2403, размыкание через 2:41", "ДСП",
+                ], selected: true },
+              [
+                "2", "Ч → 4П", { train: { number: "2406", kind: "freight", dir: -1 } }, { chip: "задан", tone: "ok" },
+                "стрелки 6, 8 в «−», замкнут; Ч: два жёлтых", "ДСП",
+              ],
+              [
+                "3", "ЧII → Сосновка", { train: { number: "6812", kind: "suburb", dir: -1 } }, { chip: "ждёт", tone: "info" },
+                "занят перегон Берёзово — Сосновка: поезд 6814 на 2-м блок-участке", "ДСП",
+              ],
+            ],
+          }, height: -32 },
+        { row: [
+            { text: "Выбран: 1. Н → 3П", dim: true },
+            { button: "Искусственное размыкание (ответственная)", responsible: true, disabled: true },
+            { text: "идёт выдержка", dim: true },
+        ] },
+      ],
+    },
+  ],
+  journal: [
+    { time: "12:41:05", who: "ДСП", text: "Маршрут Н → 3П: команда принята" },
+    { time: "12:41:06", who: "Сервер", text: "Маршрут Н → 3П замкнут, Н: два жёлтых" },
+    { time: "12:42:01", who: "ДСП", text: "Отмена маршрута Н → 3П (#1041): команда принята" },
+    { time: "12:42:01", who: "Сервер", text: "Н закрыт; приближение занято (2403) — размыкание с выдержкой 3:00, до 12:45:01", tone: "release" },
+    { time: "12:42:06", who: "Сервер", text: "Стрелка 6 в «−» за 1,0 с; Ч → 4П замкнут, Ч: два жёлтых" },
+    { time: "12:42:06", who: "Сервер", text: "ЧII → Сосновка ждёт: занят перегон (6814)" },
+  ],
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Звонок приближения: к Н, поезд 2403", tone: "warn", right: true },
+    { text: "Время игры 12:42:20 · ×1", right: true },
+  ],
+}

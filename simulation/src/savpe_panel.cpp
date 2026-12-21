@@ -56,6 +56,7 @@ SavpeControls savpe_controls(const std::vector<formats::EngineParameter>& parame
         else if (name == "LAMP") c.lamp = id;
         else if (name == "DISP") c.screen = id;
         else if (name == "STB") c.go = id;
+        else if (name == "START") c.go_desk = id;
         else if (name == "F1B") c.f1 = id;
         else if (name == "F2B") c.f2 = id;
         else if (name == "OGRB") c.limit = id;

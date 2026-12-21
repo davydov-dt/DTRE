@@ -23,6 +23,9 @@
 namespace openrts::assets {
 struct TerrainTile;
 }
+namespace openrts::formats {
+struct TerrainTile;
+}
 
 namespace openrts::renderer {
 
@@ -79,9 +82,19 @@ struct TerrainTileMesh {
 };
 
 // Builds the full-detail mesh of a tile. Edge rows and columns take their
-// heights from the east, south and south-east neighbours so tiles join.
+// heights from the east, south and south-east neighbours so tiles join. A
+// hidden quad (_f.raw's bit 0x04, formats::TerrainTile::hidden) is cut: its
+// two triangles left empty (every index its first corner), at every
+// distance (MSTS's tiles have no coarser levels here).
 [[nodiscard]] TerrainTileMesh build_terrain_tile_mesh(const core::Vfs& vfs,
                                                       const core::VirtualPath& tiles,
+                                                      std::int32_t tile_x,
+                                                      std::int32_t tile_z);
+// The same of a tile read already, with its neighbours (null: none).
+[[nodiscard]] TerrainTileMesh build_terrain_tile_mesh(const formats::TerrainTile& tile,
+                                                      const formats::TerrainTile* east,
+                                                      const formats::TerrainTile* south,
+                                                      const formats::TerrainTile* south_east,
                                                       std::int32_t tile_x,
                                                       std::int32_t tile_z);
 
@@ -218,6 +231,9 @@ public:
     // whole tile after the edit (its min/max tree updated).
     void update_own_heights(std::shared_ptr<const assets::TerrainTile> tile, std::uint32_t row0, std::uint32_t column0, std::uint32_t rows,
                             std::uint32_t columns);
+    // The same for its cells' layers' weights and holes (painted, cut).
+    void update_own_cells(std::shared_ptr<const assets::TerrainTile> tile, std::uint32_t row0, std::uint32_t column0, std::uint32_t rows,
+                          std::uint32_t columns);
     // A tile read again from the route on the next update().
     void reload_tile(std::int32_t tile_x, std::int32_t tile_z);
     // The content's changed files (Vfs::poll_changes): own tiles among

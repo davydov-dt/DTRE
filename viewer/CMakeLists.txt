@@ -10,6 +10,7 @@ add_library(openrts_viewer_core STATIC
     src/retarder_sounds.cpp
     src/coupler_sounds.cpp
     src/console_panel.cpp
+    src/arm_console.cpp
     src/players_panel.cpp
     src/track_view.cpp
     src/crossing_view.cpp
@@ -38,6 +39,8 @@ add_library(openrts_viewer_core STATIC
     src/track_control.cpp
     src/inspector.cpp
     src/editor_pick.cpp
+    src/editor_brush_decal.cpp
+    src/editor_overlay_decal.cpp
     src/editor_thumbnails.cpp
     src/inspector_lamps.cpp
     src/mod_files.cpp
@@ -74,14 +77,24 @@ add_library(openrts_viewer_core STATIC
     src/discord_status.cpp
     src/window_viewer.cpp
     src/net_join.cpp
+    src/game_mods.cpp
+    src/game_mods_world.cpp
+    src/mod_ui.cpp
+    src/game_keys.cpp
+    src/mod_objects_view.cpp
+    src/mod_shader_passes.cpp
     src/log_console.cpp)
 openrts_configure_target(openrts_viewer_core)
 target_include_directories(openrts_viewer_core PUBLIC src)
 target_link_libraries(openrts_viewer_core PUBLIC openrts_assets openrts_formats openrts_renderer openrts_platform openrts_simulation openrts_audio openrts_trainplugin openrts_net_world)
 # Luau: the trains' displays' scripts (docs/train-displays.md, "The canvas").
 target_link_libraries(openrts_viewer_core PRIVATE openrts_script)
+# The player's script mods (docs/mods-api.md, game_mods.cpp).
+target_link_libraries(openrts_viewer_core PRIVATE openrts_mods openrts_mods_engine)
 # The helper's cab streams (net_session.cpp) are zlib-packed.
 target_link_libraries(openrts_viewer_core PRIVATE ZLIB::ZLIB)
+# The brake journal's columns for the tape's analysis (tape::JournalExtra).
+target_link_libraries(openrts_viewer_core PRIVATE openrts_tape)
 # RmlUi: the trains' displays (docs/train-displays.md).
 if(TARGET RmlUi::Core AND OPENRTS_ENABLE_WGPU)
     target_link_libraries(openrts_viewer_core PRIVATE RmlUi::Core)
@@ -99,6 +112,11 @@ endif()
 
 if(TARGET openrts_imgui)
     target_link_libraries(openrts_viewer_core PUBLIC openrts_imgui_wgpu openrts_ui openrts_trackmap openrts_editor)
+    target_link_libraries(openrts_viewer_core PRIVATE openrts_mods_ui)
+    # The interlocking's АРМ in the console mode (src/arm_console.cpp).
+    target_link_libraries(openrts_viewer_core PRIVATE openrts_dispatch)
+    # The tape window's paper, the same as openrts-tape.exe's (tape/).
+    target_link_libraries(openrts_viewer_core PRIVATE openrts_tape_ui)
     target_compile_definitions(openrts_viewer_core PUBLIC OPENRTS_HAS_IMGUI=1)
 endif()
 

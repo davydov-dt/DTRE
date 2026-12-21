@@ -1,0 +1,111 @@
+// The session's messages (include/openrts/signalling/session.hpp): the
+// changes of a tick as a message, and the console's copy kept by them.
+
+#include <openrts/signalling/session.hpp>
+
+#include <openrts/signalling/canonical.hpp>
+
+#include <algorithm>
+
+namespace openrts::signalling {
+
+Changes make_changes(const State& state, const ChangeLog& log, Tick prev) {
+    Changes c;
+    c.epoch = state.epoch;
+    c.prev = prev;
+    c.seq = state.tick;
+    for (const auto id : log.sections) c.sections.emplace_back(id, state.sections[ix(id)]);
+    for (const auto id : log.switches) c.switches.emplace_back(id, state.switches[ix(id)]);
+    for (const auto id : log.signals) c.signals.emplace_back(id, state.signals[ix(id)]);
+    for (const auto& id : log.stretches) c.stretches.emplace_back(id, state.stretches[ix(id.first)][id.second]);
+    for (const auto id : log.stations) c.stations.emplace_back(id, state.stations[ix(id)]);
+    for (const auto id : log.routes) {
+        if (const auto* inst = state.instance(id)) c.routes.push_back(*inst);
+        else c.ended.push_back(id);
+    }
+    if (log.trains) c.trains = state.trains;
+    if (log.counters) c.responsible = state.responsible;
+    if (log.flags) c.professional = state.professional;
+    return c;
+}
+
+Aspect for_level(const int level, const Aspect aspect) noexcept {
+    if (level >= 2) return aspect;
+    switch (aspect) {
+    case Aspect::yellow_flashing: return Aspect::green; // what rules 1 to 6 showed there
+    case Aspect::yellow_white: return Aspect::yellow;
+    case Aspect::green_white: return Aspect::green;
+    case Aspect::two_yellow_white: return Aspect::two_yellow;
+    case Aspect::two_yellow_flashing_white: return Aspect::two_yellow_flashing;
+    default: return aspect;
+    }
+}
+
+void for_level(const int level, State& state) {
+    if (level >= state_level) return;
+    for (auto& s : state.signals) s.shown = for_level(level, s.shown);
+    if (level < 4)
+        for (auto& r : state.routes) r.source.clear();
+}
+
+void for_level(const int level, Changes& changes) {
+    if (level >= state_level) return;
+    for (auto& [id, s] : changes.signals) s.shown = for_level(level, s.shown);
+    if (level < 4)
+        for (auto& r : changes.routes) r.source.clear();
+}
+
+void for_level(const int level, std::vector<Reason>& reasons) {
+    if (level >= console_level) return;
+    // "This is not possible here": the nearest an older console can say.
+    for (auto& r : reasons)
+        if ((level < 2 && r.code == ReasonCode::invitation_wrong_track) || (level < 3 && r.code == ReasonCode::invitation_no_block))
+            r = Reason{ReasonCode::not_built, {}, {}, -1, false};
+}
+
+void Mirror::apply(const Snapshot& snapshot) {
+    state = snapshot.state;
+    seq = state.tick;
+    valid = true;
+}
+
+bool Mirror::apply(const Changes& c) {
+    if (!valid || c.epoch != state.epoch || c.prev != seq) {
+        valid = false;
+        return false;
+    }
+    for (const auto& [id, s] : c.sections)
+        if (ix(id) < state.sections.size()) state.sections[ix(id)] = s;
+    for (const auto& [id, s] : c.switches)
+        if (ix(id) < state.switches.size()) state.switches[ix(id)] = s;
+    for (const auto& [id, s] : c.signals)
+        if (ix(id) < state.signals.size()) state.signals[ix(id)] = s;
+    for (const auto& [id, s] : c.stretches)
+        if (ix(id.first) < state.stretches.size() && id.second < state.stretches[ix(id.first)].size()) state.stretches[ix(id.first)][id.second] = s;
+    for (const auto& [id, s] : c.stations)
+        if (ix(id) < state.stations.size()) state.stations[ix(id)] = s;
+    for (const auto id : c.ended) std::erase_if(state.routes, [&](const RouteInstance& r) { return r.id == id; });
+    for (const auto& inst : c.routes) {
+        const auto at = std::lower_bound(state.routes.begin(), state.routes.end(), inst.id,
+                                         [](const RouteInstance& r, RouteInstanceId id) { return r.id < id; });
+        if (at != state.routes.end() && at->id == inst.id) *at = inst;
+        else state.routes.insert(at, inst);
+    }
+    if (c.trains) state.trains = *c.trains;
+    if (c.responsible) state.responsible = *c.responsible;
+    if (c.professional) state.professional = *c.professional;
+    state.tick = c.seq;
+    seq = c.seq;
+    return true;
+}
+
+bool Mirror::check(const Digest& digest) {
+    if (!valid || !infra || digest.seq < seq) return true;
+    state.tick = digest.seq;
+    if (state_hash(state, *infra) == digest.hash) return true;
+    ++mismatches;
+    valid = false;
+    return false;
+}
+
+} // namespace openrts::signalling

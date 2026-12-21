@@ -139,6 +139,10 @@ jobs:
           # The ZDSimulator route converter has a window (WebGPU): beside the
           # game, where wgpu_native.dll is.
           Copy-Item build/tools/zds-convert/Release/openrts-zds-convert.exe $out
+          # The АРМ ДСП / ДНЦ: the dispatcher's console and its trainer, with
+          # the training line and the sheets' scenes it opens (arm-demo).
+          Copy-Item build/arm/Release/openrts-arm.exe $out
+          Copy-Item build/arm/Release/arm-demo "$out/arm-demo" -Recurse
           # Luau samples (the ВР 292) and how to script, for the brake stand.
           New-Item -ItemType Directory -Force "$out/sdk/luau" | Out-Null
           Copy-Item sdk/luau/*.luau, docs/ru/scripting.md "$out/sdk/luau"
@@ -196,6 +200,12 @@ jobs:
             '',
             '5. Маршруты ZDSimulator из своей копии игры в Steam: openrts-zds-convert.exe.',
             '   ZDSimulator routes from your own Steam copy: openrts-zds-convert.exe.',
+            '',
+            '6. АРМ ДСП / ДНЦ (пульт диспетчера и его тренажёр): openrts-arm.exe.',
+            '   The АРМ ДСП / ДНЦ (the dispatcher console and its trainer): openrts-arm.exe.',
+            '',
+            '7. Лента скоростемера без игры (таблица, профиль, автоанализ): tools\openrts-tape.exe.',
+            '   The speed recorder tape without the game (table, profile, analysis): tools\openrts-tape.exe.',
             '',
             'Подробности / details: INSTALL.md (русский), INSTALL_EN.md (English).'
           ) | Out-File -Encoding utf8BOM "$out/README_FIRST.txt"

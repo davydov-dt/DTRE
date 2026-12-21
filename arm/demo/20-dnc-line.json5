@@ -1,0 +1,12 @@
+// Sheet 20 of the plan (docs/images/signalling/20-dnc-line.png): the ДНЦ's view
+// of the line Сосновка — Кедровая: the stations with who controls each (ДЦ: the
+// ДНЦ; a ДСП on autonomous control; empty: nobody, the server's automation off),
+// the stretches with their block sections, block signals and directions, the
+// trains with their delays, the alarms at the right. Everything is in
+// dnc-base.json5.
+{
+  base: "dnc-base.json5",
+  sheet: "20",
+  title: "АРМ ДНЦ: вид участка",
+  caption: "станции с режимом управления (ДЦ — у ДНЦ, ДСП — автономное, пустая — никто), перегоны с блок-участками и направлением, поезда с опозданием, тревоги справа",
+}

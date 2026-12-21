@@ -1,0 +1,137 @@
+// Sheet 04 of the plan (docs/images/signalling/04-dsp-route-refused.png): the
+// route Ч → 4П refused. The refusal is a line of the messages window (the
+// dispatcher among the testers, 2026-12-14: «Отказы пишутся в окне
+// сообщений»), nothing pops up at the signal; what is in the way is framed on
+// the diagram and numbered as the reasons in the panel of Ч.
+{
+  base: "dsp-base.json5",
+  sheet: "04",
+  title: "АРМ ДСП: отказ в маршруте",
+  caption: "Ч → 4П не задан: стрелка 6 замкнута маршрутом НII → Липовая, 4П занята 6812 — отказ строкой в протоколе, у Ч ничего не всплывает; мешающее обведено, причины в панели Ч",
+
+  bell: { text: "Звонок: к Ч — поезд 2406", tone: "warn", icon: "bell" },
+
+  state: {
+    routes: ["НII-Липовая"],
+    trains: [
+      { number: "2403", section: "IIП", dir: 1, kind: "freight", x: 38 },
+      { number: "6812", section: "4П", dir: -1, kind: "suburb", x: 30 },
+      { number: "2406", section: "Пр-II-1", dir: -1, kind: "freight", side: "above", x: 58.75 },
+      { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 34 },
+    ],
+    signals: { "НII": "G", "Ч": "R", "1": "G", "2": "G", "3": "G", "4": "Y" },
+    selected: [["signal", "Ч"]],
+  },
+  // Both stretches to Сосновка free here.
+  cells: [
+    {
+      title: "Перегон Сосновка — Берёзово (АБ на каждом пути)",
+      tracks: [
+        { track: "2-й путь", busy: false, dir: -1, role: "send" },
+        { track: "1-й путь", busy: false, dir: 1, role: "recv" },
+      ],
+    },
+    {
+      title: "Перегон Берёзово — Липовая (АБ на каждом пути)",
+      right: true,
+      tracks: [
+        { track: "2-й путь", busy: true, dir: -1, role: "recv" },
+        { track: "1-й путь", busy: false, dir: 1, role: "send" },
+      ],
+    },
+  ],
+  legend: [
+    ["line", "track", "свободно"],
+    ["line", "route", "поездной маршрут"],
+    ["line", "occupied", "занято"],
+    ["frame", "error", "мешает (№ причины)"],
+    ["frame", "selected", "выбран: Ч"],
+    ["lens", "lamp_red", "огни как на месте"],
+  ],
+  // What is in the way: framed, numbered as in the list of reasons.
+  overlays: [
+    { frame: ["switch", "6"], number: 1, pad: 4, tone: "error" },
+    { frame: ["section", "4П"], number: 2, tone: "error" },
+  ],
+
+  // The signal Ч and why the route was refused.
+  object: {
+    object: ["signal", "Ч"],
+    title: "Светофор Ч",
+    chip: { text: "закрыт: красный", tone: "error" },
+    blocks: [
+      { props: [
+          ["Тип", "входной, чётный (с перегона Липовая — Берёзово)"],
+          ["Приближение", "занято: поезд 2406 (груз., +6 мин), звонок включён", "warn"],
+          ["Команда", "маршрут Ч → 4П, ДСП, 12:42:10"],
+          ["Ответ", "отказано: 2 причины", "error"],
+      ] },
+      { heading: "Почему отказано" },
+      { reasons: [
+          ["стрелка 6 замкнута в маршруте НII → Липовая", "освободится после проследования 2403 (оценка 1:30)"],
+          ["секция 4П занята (поезд 6812)", "освободится после отправления 6812"],
+      ] },
+      { heading: "Что можно сделать" },
+      { buttons: [{ button: "Поставить в очередь", sub: "задастся сам, когда 6 и 4П освободятся" }], per_row: 1 },
+      { buttons: [{ button: "Показать мешающее", chosen: true }, { button: "Почему закрыт?" }] },
+      { text: "«Показать мешающее» включено: стрелка 6 и секция 4П обведены на схеме, номера — как в списке причин.", dim: true },
+      { heading: "История Ч" },
+      { table: {
+          columns: [{ title: "Время", width: 80 }, "Событие"],
+          rows: [
+            ["12:42:10", { text: "отказ: маршрут Ч → 4П", tone: "error" }],
+            ["12:42:02", "звонок: поезд 2406 вступил на приближение к Ч"],
+            ["12:33:51", "закрыт после прохода 6812 на 4П"],
+          ],
+      } },
+    ],
+  },
+
+  // The queue is empty: its window says what «Поставить в очередь» would do.
+  windows: [
+    {
+      id: "queue",
+      title: "Очередь маршрутов 0",
+      blocks: [
+        { row: [
+            { radio: "Все", on: true }, { radio: "Мои" }, { radio: "Автоматика" }, { gap: 10 }, { check: "Только ждущие" },
+            "->", { text: "порядок в списке — очерёдность", dim: true },
+        ] },
+        { table: {
+            columns: [
+              { title: "№", width: 26, align: "m" },
+              { title: "Маршрут", width: 122 },
+              { title: "Поезд", width: 76 },
+              { title: "Состояние", width: 156 },
+              "Что делается / почему ждёт",
+              { title: "Поставил", width: 96 },
+            ],
+            rows: [],
+        } },
+        { text: "Очередь пуста. «Поставить в очередь» в панели Ч добавит сюда Ч → 4П для 2406: маршрут будет ждать, пока стрелка 6 и секция 4П не освободятся, и задастся сам.", dim: true, indent: 10 },
+        { spacer: -30 },
+        { row: [
+            { text: "Выбран: —", dim: true },
+            { button: "Выше", disabled: true }, { button: "Ниже", disabled: true }, { button: "Держать", disabled: true },
+            { button: "Убрать из очереди", disabled: true },
+        ] },
+      ],
+    },
+  ],
+  journal: [
+    { time: "12:33:51", who: "Сервер", text: "Поезд 6812 прибыл на 4П; Ч закрыт", tone: "disabled" },
+    { time: "12:41:38", who: "ДСП", text: "Маршрут НII → Липовая: команда принята" },
+    { time: "12:41:39", who: "Сервер", text: "Стрелки 4, 2 в «−» за 1,0 с; НII → Липовая замкнут, НII: зелёный" },
+    { time: "12:42:02", who: "Сервер", text: "Поезд 2406 вступил на приближение к Ч — звонок", tone: "warn" },
+    { time: "12:42:10", who: "ДСП", text: "Маршрут Ч → 4П: команда" },
+    { time: "12:42:10", who: "Сервер", text: "Маршрут Ч → 4П не задан: стрелка 6 замкнута в маршруте НII → Липовая; секция 4П занята (поезд 6812)", tone: "error" },
+  ],
+  journal_selected: 5,
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Звонок приближения: к Ч, поезд 2406", tone: "warn", right: true },
+    { text: "Время игры 12:42:12 · ×1", right: true },
+  ],
+}

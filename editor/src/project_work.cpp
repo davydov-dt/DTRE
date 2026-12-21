@@ -187,6 +187,19 @@ bool ProjectWork::create(const fs::path& folder, const std::string& name, const 
     return open(folder, error);
 }
 
+bool ProjectWork::set_track_limits(const project::TrackLimits& limits, std::string& error) {
+    if (!project_) {
+        error = "no project open";
+        return false;
+    }
+    if (project_->track_limits == limits) return true;
+    auto changed = *project_;
+    changed.track_limits = limits;
+    if (!project::save_project(changed, error)) return false;
+    project_->track_limits = limits;
+    return true;
+}
+
 void ProjectWork::close() {
     cancel_ = true;
     if (thread_.joinable()) thread_.join();
@@ -271,7 +284,8 @@ void ProjectWork::build(std::vector<std::string> only, const bool rebuild) {
     });
 }
 
-void ProjectWork::convert(const std::string& route, const fs::path& folder, const std::string& id, const bool with_mods) {
+void ProjectWork::convert(const std::string& route, const fs::path& folder, const std::string& id, const bool with_mods,
+                          const bool native_terrain) {
     if (running_ || converting_) return;
     if (thread_.joinable()) thread_.join();
     converting_ = true;
@@ -279,7 +293,8 @@ void ProjectWork::convert(const std::string& route, const fs::path& folder, cons
     done_ = 0;
     total_ = 0;
     say(trf("converting ROUTES/%s into %s", route.c_str(), utf8(folder).c_str()));
-    route_convert::Options options{.root = installation_, .route = route, .project = folder, .id = id, .with_mods = with_mods};
+    route_convert::Options options{
+        .root = installation_, .route = route, .project = folder, .id = id, .with_mods = with_mods, .native_terrain = native_terrain};
     options.progress = [this](std::size_t done, std::size_t total) {
         done_ = done;
         total_ = total;
@@ -287,7 +302,30 @@ void ProjectWork::convert(const std::string& route, const fs::path& folder, cons
     thread_ = std::jthread([this, options] {
         const auto report = route_convert::convert_route(options);
         const std::lock_guard lock(mutex_);
-        converted_ = Converted{options.project, report.error, report.tiles, report.objects, report.copied, report.carried_tiles};
+        converted_ = Converted{options.project,          report.error,         report.tiles,
+                               report.objects,           report.copied,        report.carried_tiles,
+                               options.native_terrain,   report.terrain_tiles, report.terrain_failed};
+        converted_->track_made = report.track_made;
+        converted_->track_error = report.track_error;
+        converted_->track_pieces = report.track_pieces;
+        converted_->track_alignments = report.track_alignments;
+        converted_->track_joints = report.track_joints;
+        converted_->track_free_ends = report.track_free_ends;
+        converted_->track_off = report.track_missing_objects + report.track_unknown_shapes + report.track_off_objects;
+        converted_->track_left = report.track_links_left;
+        converted_->track_signals = report.track_signals;
+        converted_->track_signal_heads = report.track_signal_heads;
+        converted_->track_signal_heads_kept = report.track_signal_heads_kept;
+        converted_->track_signal_links_not_ahead = report.track_signal_links_not_ahead;
+        converted_->track_speed_posts = report.track_speed_posts;
+        converted_->track_speed_post_items = report.track_speed_post_items;
+        converted_->track_speed_post_items_kept = report.track_speed_post_items_kept;
+        converted_->track_platforms = report.track_platforms;
+        converted_->track_sidings = report.track_sidings;
+        converted_->track_spans_kept = report.track_spans_kept;
+        converted_->track_crossings = report.track_crossings;
+        converted_->track_crossing_items = report.track_crossing_items;
+        converted_->track_crossing_items_kept = report.track_crossing_items_kept;
         running_ = false;
     });
 }
@@ -322,6 +360,36 @@ void ProjectWork::update() {
         } else {
             say(trf("converted: %zu tiles (%zu objects) made scenes, %zu files carried", converted->tiles, converted->objects,
                     converted->copied));
+            if (converted->native_terrain) {
+                say(trf("converted: %zu terrain tiles made openRTS's own", converted->terrain_tiles));
+                for (const auto& t : converted->terrain_failed) say(trf("converting: a terrain tile left MSTS's: %s", t.c_str()));
+            }
+            if (converted->track_made) {
+                say(trf("converted: the track scene: %zu pieces, %zu alignments, %zu joints, %zu free ends", converted->track_pieces,
+                        converted->track_alignments, converted->track_joints, converted->track_free_ends));
+                if (converted->track_off > 0)
+                    say(trf("converting: %zu runs of TDB sections not on their world objects made alignments", converted->track_off));
+                if (converted->track_left > 0)
+                    say(trf("converting: %zu TDB links not joined (the ends over half a metre apart, or joined already)",
+                            converted->track_left));
+                if (converted->track_signals > 0)
+                    say(trf("converted: %zu signals on the track scene's objects (%zu heads there, %zu kept as the TDB has them)",
+                            converted->track_signals, converted->track_signal_heads, converted->track_signal_heads_kept));
+                if (converted->track_speed_posts > 0)
+                    say(trf("converted: %zu speed posts on the track scene's objects (%zu items there, %zu kept as the TDB has them)",
+                            converted->track_speed_posts, converted->track_speed_post_items, converted->track_speed_post_items_kept));
+                if (converted->track_platforms + converted->track_sidings > 0)
+                    say(trf("converted: %zu platforms and %zu sidings on the track scene's objects (%zu kept as the TDB has them)",
+                            converted->track_platforms, converted->track_sidings, converted->track_spans_kept));
+                if (converted->track_crossings > 0)
+                    say(trf("converted: %zu level crossings on the track scene's objects (%zu items there, %zu kept as the TDB has them)",
+                            converted->track_crossings, converted->track_crossing_items, converted->track_crossing_items_kept));
+                if (converted->track_signal_links_not_ahead > 0)
+                    say(trf("converted: RTS's links not to a switch ahead: %zu (kept as RTS's while their heads stay)",
+                            converted->track_signal_links_not_ahead));
+            } else if (!converted->track_error.empty()) {
+                say(trf("converting: the track scene not made: %s", converted->track_error.c_str()));
+            }
             std::string error;
             if (open(converted->folder, error)) {
                 build();

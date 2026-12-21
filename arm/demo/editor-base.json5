@@ -1,0 +1,24 @@
+// What the scenes of the map editor's windows share (sheets 38-45: the signals' editor and the
+// topology): the editor's window with its menus, the main bar along the top (a window "bar" of
+// each scene), the hierarchy at the left, the inspector at the right, the log under the centre,
+// the document (a signal, a station's topology) in the centre's tabs beside «Правка» and «Игра».
+// A scene gives its own `windows` (ids: bar, hierarchy, inspector, log, assets, edit, game, doc)
+// and `status`.
+{
+  layout: "panels",
+  station: "berezovo.layout.json5",
+  window_title: "openRTS — редактор карт · Участок Сосновка — Кедровая (учебный)",
+  area: "проект: Участок Сосновка — Кедровая (учебный)",
+  menu: ["Файл", "Правка", "Вид", "Инструменты", "Маршрут", "Игра", "Справка"],
+  dock: {
+    split: "up", size: 40, a: { windows: ["bar"], no_tab_bar: true },
+    b: {
+      split: "left", size: 280, a: ["hierarchy"],
+      b: {
+        split: "right", size: 362, a: ["inspector"],
+        b: { split: "down", size: 136, a: ["log", "assets"], b: ["edit", "game", "doc"] },
+      },
+    },
+  },
+  front: ["doc", "log"],
+}

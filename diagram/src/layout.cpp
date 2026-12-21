@@ -237,6 +237,11 @@ LoadResult parse_layout(const std::string_view text) {
     layout.station = Reader::text(root, "station");
     if (const auto* v = root.find("view"); v && v->is_array() && v->items.size() == 4)
         for (int i = 0; i < 4; ++i) layout.view[i] = v->items[static_cast<std::size_t>(i)].number;
+    if (const auto* v = root.find("scale"); v && v->is_array() && v->items.size() >= 2) {
+        layout.xscale = v->items[0].number;
+        layout.yscale = v->items[1].number;
+        if (v->items.size() >= 3) layout.unit = v->items[2].number;
+    }
     const auto each = [&](const char* key, auto&& read) {
         const auto* list = root.find(key);
         if (!list) return;

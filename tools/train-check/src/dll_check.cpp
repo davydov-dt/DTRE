@@ -641,7 +641,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
     bool klub_799_settling = false; // command 799's speed entered, the screen not redrawn since
     bool klub_track_settling = false; // a track's sign entered, the screen not redrawn since
     bool klub_length_settling = false; // Brakes.dll's rising limit still waits out 25 m cars, ours not
-    float klub_last_ur = 0.0f, klub_last_gauge = 0.0f; // the last step's (updateKLUB draws before the brakes run)
+    float klub_last_ur = 0.0f, klub_last_gauge = 0.0f; // the last step's (the КЛУБ draws before the brakes run)
     std::vector<simulation::KlubPress> klub_keys;
     std::vector<simulation::SautKey> saut_keys; // САУТ's, the working cab's
     std::uint32_t saut_last_var4 = 0;          // as the step before left it (САУТ reads it first)
@@ -666,7 +666,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
     const auto operated = [&](const std::uint32_t id, const std::uint32_t state) {
         if (!klub_shadow) return;
         const auto i = static_cast<std::int32_t>(id);
-        // The working cab's keys only (Brakes.dll's SwitchKLUB).
+        // The working cab's keys only (as Brakes.dll's КЛУБ takes them).
         const auto* now = consist->output(player);
         const int cab = now ? klub.working_cab(now->switches) : 0;
         if (state != 0 && cab >= 0) {
@@ -866,7 +866,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
         for (std::size_t c = 0; c < klub.cabs.size(); ++c) tskbm_on[c] = on(klub.cabs[c].tskbm);
         klub_switches = out->switches;
         ++shadow_steps;
-        // Set against Brakes.dll's (docs/reverse/brakes-dll.md §11's offsets).
+        // Set against Brakes.dll's (docs/reverse/brakes-dll.md §6's offsets).
         // While command 799 waits for its speed openRTS's КЛУБ is not on
         // white yet and Brakes.dll's is (KlubState::white_799_entry), and
         // once it is entered until its screen redraws (the lamps, the beep
@@ -983,7 +983,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
             differ("saut_clock", at(288), s.saut_clock, 0.001);
         }
         // The screens, drawn from the КЛУБ's state, against Brakes.dll's
-        // (simulation/klub_screen.hpp): each cab's (updateKLUB draws them
+        // (simulation/klub_screen.hpp): each cab's (the КЛУБ draws them
         // all), named c<n>. when there are more.
         for (std::size_t c = 0; c < klub.cabs.size(); ++c) {
             const auto& ids = klub.cabs[c];
@@ -1787,7 +1787,7 @@ int dll_check(const core::Vfs& vfs, const std::filesystem::path& root, const std
                 if (line) {
                     // On the line: where the front is, the next signal, and
                     // what BRAKES' КЛУБ makes of it (its limit, target,
-                    // permitted speed, flags; docs/reverse/brakes-dll.md §11).
+                    // permitted speed, flags; docs/reverse/brakes-dll.md §6).
                     const auto v = [&](const char* name) { return field(name, *consist, player, train); };
                     std::printf("       line %.0f m, next signal %s, aspect %.0f, limit %.0f, target %.0f at %.0f, permitted %.0f, "
                                 "flags 0x%08llX, timer %.2f\n",

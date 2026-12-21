@@ -1,6 +1,7 @@
 #include "savpe_voice.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 
 #include <openrts/assets/model_loader.hpp>
@@ -11,6 +12,27 @@
 #include <openrts/ui/text.hpp>
 
 namespace openrts::viewer {
+
+std::shared_ptr<const audio::AudioClip> make_savpe_beep() {
+    // 2 kHz for 70 ms, 5 ms in and out (no click).
+    constexpr std::uint32_t rate = 44100;
+    constexpr double hz = 2000.0, seconds = 0.07, pi = 3.14159265358979323846;
+    const auto n = static_cast<std::size_t>(seconds * rate);
+    const auto ramp = static_cast<std::size_t>(0.005 * rate);
+    std::vector<float> out(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        float envelope = 1.0f;
+        if (i < ramp) envelope = static_cast<float>(i) / static_cast<float>(ramp);
+        if (n - i <= ramp) envelope = static_cast<float>(n - i) / static_cast<float>(ramp);
+        out[i] = 0.5f * envelope * static_cast<float>(std::sin(2.0 * pi * hz * static_cast<double>(i) / rate));
+    }
+    auto clip = std::make_shared<audio::AudioClip>();
+    clip->channels = 1;
+    clip->sample_rate = rate;
+    clip->frames = out.size();
+    clip->samples = std::move(out);
+    return clip;
+}
 
 void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& network, const core::Vfs& vfs, std::string& log) {
     made_ = true;
@@ -29,11 +51,19 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     line_ = -1;
     place_.reset();
     leg_ = span_hint_ = 0;
+    voices_text_.clear();
+    voiced_ = 0;
+    announcement_codes_.clear();
+    told_off_ = false;
     if (!route_ || !route_->ok()) return;
     const auto script = assets::exists(vfs, setup.script) ? formats::load_sound_script(vfs, setup.script) : formats::SoundScript{};
     const auto lines = simulation::savpe_voice_lines(script);
+    announcement_codes_ = simulation::savpe_announcement_codes(script);
     auto stops = simulation::savpe_stops(network, *route_);
-    const int line = simulation::match_savpe_voices(stops, lines);
+    // The installed САВПЭ's voices, the route's own over them; the files
+    // become the VFS's paths.
+    const auto voicing = simulation::savpe_voice_stops(stops, lines, folder_, vfs, setup.route_folder);
+    const int line = voicing.line;
     // Each stop's far end in metres along the whole route.
     leg_start_.clear();
     double start = 0.0;
@@ -43,16 +73,43 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     }
     std::vector<double> along;
     std::size_t voiced = 0;
+    std::string silent;          // the stops without a voice, by name
+    std::string silent_example;  // the file one of them would need
     for (const auto& s : stops) {
         along.push_back(this->along(s.leg, s.far));
-        voiced += s.arrival.empty() && s.voice.empty() ? 0 : 1;
+        if (s.voiced()) {
+            ++voiced;
+            continue;
+        }
+        if (silent.find(s.name) == std::string::npos) silent += (silent.empty() ? "" : ", ") + s.name;
+        if (silent_example.empty()) silent_example = simulation::savpe_voice_file_name(s.name);
     }
     const auto count = stops.size();
     const int number = line >= 0 ? static_cast<int>(lines[static_cast<std::size_t>(line)].route) : -1;
     all_stops_ = stops;
     all_along_ = along;
     line_ = number;
+    voiced_ = voiced;
+    const std::string own_folder = "SOUND/OPENRTS/SAVPE/" + setup.route_folder;
     log = ui::trf("openRTS's САВПЭ: %zu stops on the route, %zu with a voice (line %d)", count, voiced, number);
+    if (voicing.own_files > 0)
+        log += "\n" + ui::trf("САВПЭ: own voices: %zu files for the route, %zu stops voiced by them", voicing.own_files, voicing.own);
+    // What the Train window and the timetable maker tell.
+    voices_text_ = number >= 0 ? ui::trf("Voices: %zu stops of %zu (the installed САВПЭ's line %d: %zu, own: %zu).", voiced, count, number,
+                                         voicing.installed, voicing.own)
+                               : ui::trf("Voices: %zu stops of %zu (own: %zu).", voiced, count, voicing.own);
+    if (voiced < count) {
+        std::string why;
+        if (number < 0 && voicing.own_files == 0) why = ui::tr("The installed САВПЭ's sounds have no line for this route, and it has no own voices.");
+        const auto told = ui::trf("No voice for: %s.", silent.c_str());
+        const auto how = ui::trf("Own voices: sound files named by the stops (for example %s) in %s (docs/savpe.md).", silent_example.c_str(),
+                                 own_folder.c_str());
+        voices_text_ += "\n" + (why.empty() ? std::string() : why + "\n") + told + "\n" + how;
+        log += "\n" + ui::trf("САВПЭ: %zu stops are not announced, no voice: %s", count - voiced, silent.c_str());
+        const std::string prefix = ui::tr("САВПЭ: ");
+        if (!why.empty()) log += "\n" + prefix + why;
+        log += "\n" + prefix + how;
+    }
     // A timetable made in the game: its ticked stops, its times; a stop it
     // has and the path no longer has, or the other way, told.
     if (const auto* timetable = setup.timetable) {
@@ -81,7 +138,7 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
         stops = std::move(kept);
         along = std::move(kept_along);
     }
-    device_ = simulation::SavpeDevice(std::move(stops), std::move(along), line >= 0 ? &lines[static_cast<std::size_t>(line)] : nullptr);
+    device_ = simulation::SavpeDevice(std::move(stops), std::move(along), voicing.phrases);
 }
 
 std::optional<double> SavpeVoice::locate(const simulation::Train& train) {
@@ -114,15 +171,25 @@ void SavpeVoice::update(const std::optional<double> at, const float km, const fl
     // Without power it goes on by the train's place (what it passed is
     // passed when the power comes), saying nothing.
     if (!speaking) queue_.clear();
+    else told_off_ = false;
     for (const auto& a : device_.update(place, speed, dt)) {
-        if (a.files.empty() || !speaking) continue; // a name without a voice: nothing said
+        const auto& stop = a.stop < device_.stops().size() ? device_.stops()[a.stop].name : std::string();
+        if (a.files.empty()) continue; // a name without a voice: nothing said (make told which)
+        if (!speaking) {
+            // Told once till the power comes: the usual "it says nothing".
+            if (!told_off_) std::cout << ui::trf("САВПЭ: %s not announced: the САВПЭ is switched off (its «Сеть» in the cab)", stop.c_str()) << '\n';
+            told_off_ = true;
+            continue;
+        }
         said_ = a.files;
         std::string words;
         for (const auto& f : a.files) {
-            if (const auto path = folder_.resolve(f)) queue_.push_back(*path);
-            words += (words.empty() ? "" : " + ") + f;
+            // The VFS's paths (simulation::savpe_voice_stops).
+            const auto path = core::VirtualPath::parse(f);
+            if (path && assets::exists(vfs, *path)) queue_.push_back(*path);
+            else std::cout << ui::trf("САВПЭ: no sound file %s", f.c_str()) << '\n';
+            words += (words.empty() ? "" : " + ") + f.substr(f.find_last_of('/') + 1);
         }
-        const auto& stop = a.stop < device_.stops().size() ? device_.stops()[a.stop].name : std::string();
         std::cout << ui::trf("САВПЭ (%s): %s", stop.c_str(), words.c_str()) << '\n';
     }
     // One file after another (silent, --no-sound: told only).

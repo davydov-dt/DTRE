@@ -241,7 +241,7 @@ void scripts_refused() {
     if (loop) {
         std::vector<CanvasCommand> out;
         viewer::DisplayScriptFrame frame;
-        check(!loop->draw(frame, out, error) && error.find("time limit") != std::string::npos, "a script looping for ever stopped");
+        check(!loop->draw(frame, out, error) && error.find("operations limit") != std::string::npos, "a script looping for ever stopped");
     }
     auto bad = viewer::DisplayScript::load("function Draw(d) surface.DrawRect(1, 2) end", "args.luau", error);
     if (bad) {

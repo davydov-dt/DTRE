@@ -1,7 +1,8 @@
 --!strict
 -- What the stations did: trains that stopped at their platforms, how long
 -- they stood, what was loaded and unloaded there, by cargo.
--- An example of the PLANNED mods API (docs/mods-api.md); nothing runs yet.
+-- Stage 2's example of the mods API (docs/mods-api.md): it runs since
+-- 2026-12-18; the cargo counts wait for trains.CargoChanged (planned).
 --
 -- - The players get the summary through net (shared/events.luau): every
 --   10 s when it changed, at once when they join or ask.
@@ -102,7 +103,7 @@ local function by_cargo(loads: { Load }): { [string]: number }
 end
 
 trains.CargoChanged:Connect(function(car: Car, before: { Load }, after: { Load }, _player: Player?)
-	local name = track.StationAt(car.Place)
+	local name = car.Place and track.StationAt(car.Place)
 	if not name then
 		return -- a car loaded out of any station: not a station's work
 	end

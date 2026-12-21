@@ -190,8 +190,8 @@ struct KlubCabParameters {
     [[nodiscard]] const simulation::KlubPress* key(std::int32_t id) const noexcept;
 };
 
-// Brakes.dll's КЛУБ as openRTS's КЛУБ takes it (simulation/klub.hpp;
-// docs/reverse/brakes-dll.md §11): its settings and each cab's switches
+// Brakes.dll's КЛУБ as openRTS's КЛУБ takes it (simulation/klub.hpp):
+// its settings and each cab's switches
 // and displays (BR_NUMCABS cabs).
 struct KlubParameters {
     bool present = false;
@@ -212,7 +212,7 @@ struct KlubParameters {
     // TRANS_SOUND 1: Brakes.dll posts its sounds on the locomotive's SMS too
     // (the outside and the cab's), not only on its own (0x404B10).
     bool trans_sound = false;
-    // The working cab as Brakes.dll finds it (SwitchKLUB, updateKLUB): the
+    // The working cab as Brakes.dll's КЛУБ finds it: the
     // only one, else the first whose 367 stands in BR_367OPPOL; -1 none.
     [[nodiscard]] int working_cab(const std::vector<dllhost::SwitchState>& switches) const noexcept;
 };
@@ -308,6 +308,10 @@ struct LegacyWorld {
     std::vector<dllhost::SignalInput> signals_ahead; // the next obeyed signal (Cabin::Signal)
     // ALSN's arrays (dllhost::StepRequest) and the next speed post.
     std::vector<dllhost::SignalInput> alsn_ahead, alsn_behind, alsn_passing;
+    // Another train's nearest car beyond the front, behind the rear (m, -1
+    // none; SignalSystem::other_train): openRTS's КЛУБ takes no codes of the
+    // signals beyond it (not the DLLs' arrays).
+    float other_train_ahead = -1.0f, other_train_behind = -1.0f;
     float next_limit = -1.0f;
     float next_limit_distance = -1.0f;
     // The route database the SignalInputs' units index (RTSSignalData), the
@@ -510,6 +514,9 @@ public:
     [[nodiscard]] static bool savpe_runs_itp(const formats::EngineDefinition& engine);
     // Made with openRTS's САВПЭ: its cars' Usavp.dll not loaded.
     [[nodiscard]] bool savpe_stubbed() const noexcept { return savpe_stubbed_; }
+    // Made with openRTS's САВПЭ, a car's Usavp.dll kept for its ИТП: openRTS's
+    // САВПЭ works beside it (its screen, keys and voice; the ИТП the DLL's).
+    [[nodiscard]] bool savpe_beside() const noexcept { return savpe_beside_; }
     [[nodiscard]] bool bits64() const noexcept { return bits64_; }
     [[nodiscard]] std::size_t without_brakes_dll() const noexcept { return stubbed_count_; }
     [[nodiscard]] bool own_brakes() const noexcept { return air_->own_brakes; }
@@ -558,6 +565,7 @@ private:
     std::size_t stubbed_count_ = 0;
     bool without_brakes_dll_ = false; // as it was when the consist was made
     bool savpe_stubbed_ = false;      // its Usavp.dll not loaded (set_own_savpe when it was made)
+    bool savpe_beside_ = false;       // set_own_savpe when it was made, Usavp.dll kept for an ИТП
     // The consist's DLLs run on openrts-dllhost64 (their 64-bit builds).
     bool bits64_ = false;
     // Cars whose Brakes.dll is not loaded for want of a 64-bit build (by key).

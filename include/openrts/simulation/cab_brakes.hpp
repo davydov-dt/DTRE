@@ -8,8 +8,7 @@
 #include <openrts/simulation/driver_valve.hpp>
 
 // openRTS's own cab brake devices in place of MaDaDev's Brakes.dll's
-// (docs/brakes-dll-replacement.md, step 2; what Brakes.dll does:
-// docs/reverse/brakes-dll.md §10): the driver's valve (395, 130), the
+// (docs/brakes-dll-replacement.md, step 2): the driver's valve (395, 130), the
 // independent brake (254, 224, 4ВК), the 367 and the cocks, the ЭПТ's
 // commands, the cab's air gauges and lamps. They work the realistic air:
 // the УР the pipe follows, the ЭПТ's command to the cars' ЭВР, the
@@ -135,7 +134,8 @@ struct CabBrakeControls {
     float charging = 5.0f;
     // The valve off the pipe: the 367 out of its working state, the
     // combined valve in double traction, the separating cock shut. Its УР
-    // stays as it was.
+    // stays as it was; its handle's controller still commands the ЭПТ (the
+    // cocks are pneumatic, the controller's wires are not).
     bool cut_off = false;
     // The 367 out of its working state also cuts the valve off its feed (the
     // main reservoir's line): its УР may fall (V, VI) but nothing raises it
@@ -162,19 +162,19 @@ struct CabBrakeControls {
     bool ep_apply_button = false, ep_release_button = false;
     bool ep_hold_controller = false, ep_apply_controller = false;
     bool ep_hold_asked = false, ep_apply_asked = false;
-    // The driver's valve's handle commands the ЭПТ (III, IV hold; VЭ, V
+    // The driver's valve's handle commands the ЭПТ (III, IV hold; VЭ, V, VI
     // apply): the 395's controller does (Крылов 1983, §25, pp. 108-110).
     // False for a 394, which has no controller: its Va, V, III, IV work the
     // pipe alone (§24, pp. 98-103); and where the cab has a КПТ (BR_KPTID),
-    // as Brakes.dll gives the ЭПТ to the КПТ alone there
-    // (docs/reverse/brakes-dll.md §10). The ЭПТ then goes by the КПТ, the
+    // as Brakes.dll gives the ЭПТ to the КПТ alone there.
+    // The ЭПТ then goes by the КПТ, the
     // buttons and the train's DLL, and the lamps and gauges show what it is
     // commanded. The 334's own (valve334) is not affected.
     bool valve_ep = true;
     // BR_MODE 1 (a multiple unit): the П lamp in III .. VI. Each car's
     // Brakes.dll builds its own EP pressure: the cab's devices command
-    // every car, the train's DLL's requests only the car they are made on
-    // (docs/reverse/brakes-dll.md §10). The line's command (ep_value,
+    // every car, the train's DLL's requests only the car they are made on.
+    // The line's command (ep_value,
     // ep_command) is then the devices' alone; this car's own ЭПТ, the
     // requests on top, is CabBrakeOutput::ep_own_*.
     bool multiple_unit = false;
@@ -235,7 +235,7 @@ struct CabBrakeState {
     bool sensor418 = false;
     float last_pipe = -1.0f;
     bool started = false;
-    std::uint32_t sounds{}; // the air sounds playing, a bit each (docs/reverse/brakes-dll.md §10)
+    std::uint32_t sounds{}; // the air sounds playing, a bit each (docs/reverse/brakes-dll.md §7)
     float pipe_rise{};      // the pipe's rise at the engine, atm/s, smoothed over about a second
 };
 

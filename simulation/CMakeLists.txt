@@ -28,6 +28,7 @@ add_library(openrts_simulation STATIC
     src/car_registry.cpp
     src/car_components.cpp
     src/car_reflect.cpp
+    src/car_data.cpp
     src/realistic_air.cpp
     src/physical_air.cpp
     src/pneumatic_devices.cpp

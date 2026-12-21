@@ -1,6 +1,7 @@
 --!strict
 -- The window with the stations' statistics station_stats sends.
--- An example of the PLANNED mods API (docs/mods-api.md); nothing runs yet.
+-- An example of the mods API (docs/mods-api.md), stage 3 (built
+-- 2026-12-18); openrts.mods runs it with station_stats.
 --
 -- Where it runs: the player's client, in its own Luau state. It sees what
 -- the server sends and draws it; it changes nothing in the world. To get

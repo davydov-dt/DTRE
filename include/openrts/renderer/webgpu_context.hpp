@@ -29,6 +29,8 @@ public:
     GpuErrorCheck() noexcept;
     [[nodiscard]] bool failed() const noexcept;
     [[nodiscard]] bool out_of_memory() const noexcept;
+    // The last error's text on this thread since made (empty: none).
+    [[nodiscard]] std::string message() const;
 
 private:
     std::uint64_t errors_ = 0;

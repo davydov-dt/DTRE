@@ -10,6 +10,7 @@
 
 #include <openrts/assets/model.hpp>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,6 +31,8 @@ namespace openrts::renderer {
 // The sections of the dynamic track `path` names (from its world file).
 struct DynamicTrackObject {
     std::vector<formats::DynamicTrackSection> sections;
+    // openRTS's own: laid along a curve instead (formats::TrackCurve).
+    std::shared_ptr<const formats::TrackCurve> curve;
     core::VirtualPath world_file;
     std::string error;
 };
@@ -43,5 +46,8 @@ struct DynamicTrackObject {
 // to bend. One node; the piece's textures and primitive states as they are.
 [[nodiscard]] assets::Model bend_dynamic_track(const assets::Model& piece, const std::vector<formats::DynamicTrackSection>& sections,
                                                float length, float subdivision);
+// The same along a sampled curve (the editor's track: clothoids, grades,
+// cant), its samples' places from the object's origin.
+[[nodiscard]] assets::Model bend_track_curve(const assets::Model& piece, const formats::TrackCurve& curve, float length, float subdivision);
 
 } // namespace openrts::renderer

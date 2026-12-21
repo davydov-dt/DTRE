@@ -162,6 +162,11 @@ struct TrackDatabase {
 };
 
 [[nodiscard]] TrackDatabase parse_track_database(std::string_view bytes);
+// The database as MSTS's text (UTF-8, no header): what parse_track_database
+// reads back the same, every field it reads written (the track scene's
+// building, docs/editor.md stage 4: track.orc). Item fields it does not
+// read are not kept; a '"' in a name becomes a '\''.
+[[nodiscard]] std::string write_track_database(const TrackDatabase& database);
 // `<route>/<name>.tdb`, or the only .tdb in the route folder.
 [[nodiscard]] TrackDatabase load_track_database(const core::Vfs& vfs, const core::VirtualPath& route);
 

@@ -1,0 +1,177 @@
+// Sheet 41 of the plan (docs/images/signalling/41-topo-sections.png): the topology's editor,
+// sections and insulated joints over the diagram of the throat Н. The sections in colours of
+// their own, the joints as strokes, the fouling-point joint at the switches flagged «г»; the
+// handles «+ добавить» and «× убрать»; the properties of the section 11СП.
+{
+  base: "editor-base.json5",
+  sheet: "41",
+  title: "Секции и изостыки",
+  caption: "горловина Н: секции разными цветами, изостыки чёрточками, габаритный «г» на съезде 1–3; предложен габаритный у стрелки 11; выбрана 11СП (стрелка 11, 94 м)",
+
+  status: [
+    { text: "Выбрано: секция 11СП" },
+    { text: "Инструмент: выбор · ручки секции видны" },
+    { text: "Вид: горловина Н" },
+    { text: "MCP: выкл", right: true },
+    { text: "Собрано 12:31", right: true },
+  ],
+
+  windows: [
+    { id: "bar", title: "Главная панель", no_scroll: true, blocks: [
+      { kind: "editor_bar",
+        buttons: [
+          { icon: "play", text: "Играть", key: "Ctrl+P" },
+          { icon: "pause", text: "Пауза", disabled: true },
+          { icon: "stop", text: "Стоп", disabled: true },
+        ],
+        launch: "Запуск: ТЭМ2 · «отсюда» · 12:40 · лето · ясно",
+        after: [{ text: "Собрать маршрут", key: "Ctrl+B" }],
+        mode: "Режим: Правка · правок топологии: 3 (горячая перезагрузка: вкл)" },
+    ] },
+
+    { id: "hierarchy", title: "Иерархия", blocks: [
+      { row: [{ input: "", hint: "поиск по иерархии…", width: 262 }] },
+      { tree: [
+        { text: "Участок Сосновка — Кедровая", children: [
+          { text: "Мир", open: false, children: ["Тайл −4493, 14580"] },
+          { text: "Топология (родная)", children: [
+            { text: "Станция Берёзово", children: [
+              { text: "Секции (25)", selected: true },
+              "Парки (2)",
+              "Схема ДСП",
+              "Маршруты (23)",
+            ] },
+            "Перегон Сосновка — Берёзово",
+            "Перегон Берёзово — Липовая",
+            { text: "Станция Липовая", open: false, children: ["Секции", "Парки", "Схема ДСП", "Маршруты"] },
+            { text: "Станция Сосновка", open: false, children: ["Секции", "Парки", "Схема ДСП", "Маршруты"] },
+          ] },
+          { text: "Сигнализация (родная)", open: false, children: ["Станция Берёзово", "Перегон Сосновка — Берёзово", "Перегон Берёзово — Липовая", "Станция Липовая", "Модели светофоров (9)"] },
+          { text: "Трафик", open: false, children: ["Поезда"] },
+        ] },
+      ] },
+    ] },
+
+    // The chosen section.
+    { id: "inspector", title: "Инспектор", blocks: [
+      { row: [{ lamp: "blocked" }, { text: "Секция 11СП", font: "bold" }, "->", { chip: "1 правка", tone: "warn" }] },
+      { row: [{ text: "Имя", dim: true, width: 100 }, { input: "11СП", width: 120 }] },
+      { row: [{ chip: "выведено: стрелка 11 + «СП»", tone: "info" }] },
+      { row: [{ text: "Тип", dim: true, width: 100 }, { combo: "стрелочная", width: 238, options: ["стрелочная", "путевая", "бесстрелочная"] }] },
+      { row: [{ chip: "выведено: в секции 1 стрелка", tone: "info" }] },
+      { props: [
+          ["Стрелки", "11"],
+          ["Длина", "94 м по главному ходу (TDB)"],
+          ["Ветви 11", "→ 3П: 58 м; → 5П: 85 м"],
+          ["Цепь", "фазочувствительная, 25 Гц"],
+        ], label_width: 100 },
+      { heading: "Границы — изостыки" },
+      { row: [{ text: "9СП | 11СП", width: 112 }, { text: "между 9 и 11", dim: true }, "->", { button: "убрать", width: 70 }] },
+      { row: [{ text: "11СП | 3П", width: 112 }, { text: "у светофора Ч3", dim: true }, "->", { button: "убрать", width: 70 }] },
+      { row: [{ text: "11СП | 5П", width: 112 }, { text: "4,1 м за Ч5", tone: "warn" }, "->", { button: "убрать", width: 70 }] },
+      { row: [{ chip: "правка · было: у светофора Ч5", tone: "warn" }] },
+      { heading: "Предложение генератора" },
+      { text: "Габаритный изостык у стрелки 11 на ветви к 5П: предельный столбик в 3,5 м от остряков." },
+      { row: [{ button: "Добавить изостык" }, { button: "Отклонить" }] },
+    ] },
+
+    { id: "log", title: "Журнал", blocks: [
+      { table: {
+          columns: [{ title: "Время", width: 86 }, { title: "Откуда", width: 128 }, "Сообщение"],
+          rows: [
+            ["12:31:02", "Топология", "Берёзово: 29 секций (TDB и .rtsdb), изостыков 35, из них габаритных 6 — выведено"],
+            ["12:31:02", "Топология", "Предложение: габаритный изостык у стрелки 11 на ветви к 5П (предельный столбик, 3,5 м)"],
+            ["12:36:15", "Топология", { text: "Правка: изостык 11СП | 5П сдвинут на 4,1 м к станции (было: у светофора Ч5)", tone: "warn" }],
+          ],
+      } },
+    ] },
+    { id: "assets", title: "Ассеты", blocks: [{ text: "Ассеты маршрута: окно редактора карт, на этом листе не показано.", dim: true }] },
+    { id: "edit", title: "Правка", blocks: [{ text: "Правка: 3D-вид редактора карт, на этом листе закрыт вкладкой топологии.", dim: true }] },
+    { id: "game", title: "Игра", blocks: [{ text: "Игра: запуск маршрута из редактора, на этом листе не идёт.", dim: true }] },
+
+    { id: "doc", title: "Топология: Берёзово", blocks: [
+      { active: 0, tabs: [
+        { title: "Секции и изостыки", blocks: [
+          { row: [
+              { text: "Секции и изостыки · станция Берёзово", font: "title" },
+              "->",
+              { chip: "секций 29 · изостыков 35 · габаритных 6", tone: "info" },
+          ] },
+          { row: [
+              { text: "Инструмент", dim: true, width: 96 },
+              { segment: ["Выбор", "+ Изостык", "+ Габаритный", "× Убрать"], selected: 0, tone: "info" },
+              { gap: 16 },
+              { text: "Вид", dim: true },
+              { segment: ["Горловина Н", "Вся станция", "Горловина Ч"], selected: 0, tone: "info" },
+              { gap: 10 },
+              { check: "Подписи секций", on: true },
+          ] },
+          // The throat Н: the sections' colours are the swatches' of the table below. The joint 11СП | 5П
+          // stands 4,1 m past Ч5 (an edit), its former place ghosted; a fouling-point joint is proposed at switch 11.
+          { kind: "author_diagram", id: "sections", height: 384, frame: true,
+            diagram: {
+              state: { signals: { "Н": "R", "1": "G", "2": "Y" } },
+              view: [-0.6, -5.3, 30.5, 7.0],
+              platforms: false,
+              stretch_arrows: false,
+              overlays: [
+                { label: "изостык 4,1 м за Ч5 · было: у Ч5", at: [18.6, -4], dx: 8, dy: 14, anchor: "lt", tone: "warn" },
+              ],
+            },
+            sections: {
+              "Л-I-2": "track", "Л-I-1": "track", "Л-II-2": "track", "Л-II-1": "track",
+              "НП": "freight", "НДП": "freight",
+              "1СП": "local", "3СП": "callout", "5СП": "blocked", "7СП": "error", "9СП": "error", "11СП": "blocked",
+              "6П": "ok", "4П": "ok", "IIП": "ok", "IП": "ok", "3П": "ok", "5П": "ok",
+            },
+            selected_section: "11СП",
+            stubs: [{ section: "11СП", a: [18, -4], b: [18.6, -4] }],
+            joints: {
+              skip: [[18, -4]],
+              add: [[18.6, -4]],
+              gauge: [[8, 1]],
+              gauge_mark: "г",
+              ghost: [{ at: [18, -4], tone: "dim" }, { at: [14.35, -3.35], tone: "info" }],
+            },
+            handles: [
+              { button: "+ габаритный изостык (предложено)", tone: "info", at: [14.35, -3.35], dx: -70, dy: 18, anchor: "rt", leader: [14.35, -3.35] },
+              { button: "× убрать изостык 1СП | 9СП", at: [10, 0], dx: 2, dy: 52, anchor: "rt", leader: [10, 0] },
+            ] },
+          { kind: "author_legend", items: [
+              ["section", "blocked", "секция: свой цвет"],
+              ["joint", "", "изостык"],
+              ["gauge", "", "габаритный изостык", "г"],
+              ["ghost", "info", "предложено / старое место"],
+              ["selected", "blocked", "выбранная секция"],
+          ] },
+          { heading: "Секции горловины Н" },
+          { table: {
+              columns: [
+                { title: "Секция", width: 96 },
+                { title: "Тип", width: 196 },
+                { title: "Стрелки", width: 72 },
+                { title: "Длина", width: 72 },
+                "Границы",
+                { title: "Рельсовая цепь", width: 176 },
+                { title: "Откуда", width: 196 },
+              ],
+              rows: [
+                [[{ text: "НП", width: 40 }, { lamp: "freight" }], "путевая, за входным", "—", "62 м", "Н · НП | 1СП", "кодовая, 25 Гц", "выведено"],
+                [[{ text: "1СП", width: 40 }, { lamp: "local" }], "стрелочная", "1", "96 м", "НП | 1СП · 1СП | 3СП (г) · 1СП | 9СП", "фазочувств., 25 Гц", "выведено"],
+                [[{ text: "3СП", width: 40 }, { lamp: "callout" }], "стрелочная", "3", "104 м", "М1 · 1СП | 3СП (г) · 3СП | 5СП", "фазочувств., 25 Гц", "выведено"],
+                [[{ text: "5СП", width: 40 }, { lamp: "blocked" }], "стрелочная", "5", "98 м", "3СП | 5СП · 5СП | 7СП · ЧII", "фазочувств., 25 Гц", "выведено"],
+                [[{ text: "7СП", width: 40 }, { lamp: "error" }], "стрелочная", "7", "102 м", "5СП | 7СП · Ч4 · Ч6", "фазочувств., 25 Гц", "выведено"],
+                [[{ text: "9СП", width: 40 }, { lamp: "error" }], "стрелочная", "9", "92 м", "1СП | 9СП · 9СП | 11СП · ЧI", "фазочувств., 25 Гц", "выведено"],
+                { selected: true, cells: [[{ text: "11СП", width: 40 }, { lamp: "blocked" }], "стрелочная", "11", "94 м", "9СП | 11СП · Ч3 · Ч5 (+4,1 м)", "фазочувств., 25 Гц",
+                    { chip: "правка: изостык Ч5", tone: "warn" }] },
+              ],
+          } },
+        ] },
+        { title: "Станция и парки", blocks: [{ text: "Станция и парки — лист 42 плана.", dim: true }] },
+        { title: "Раскладка схемы", blocks: [{ text: "Раскладка схемы ДСП — лист 43 плана.", dim: true }] },
+        { title: "Маршруты", blocks: [{ text: "Маршруты станции — лист 44 плана.", dim: true }] },
+        { title: "Перегоны", blocks: [{ text: "Перегон Берёзово — Липовая — лист 45 плана.", dim: true }] },
+      ] },
+    ] },
+  ],
+}

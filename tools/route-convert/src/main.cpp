@@ -107,6 +107,32 @@ int main(int argc, char* argv[]) {
         for (const auto& t : report.terrain_failed) std::cerr << "terrain tile left MSTS's: " << t << "\n";
         std::cout << report.terrain_tiles << " terrain tiles made openRTS's own\n";
     }
+    if (report.track_made) {
+        std::cout << "track scene: " << report.track_pieces << " pieces, " << report.track_alignments << " alignments, "
+                  << report.track_joints << " joints, " << report.track_free_ends << " free ends\n";
+        if (report.track_signals > 0)
+            std::cout << "track scene: " << report.track_signals << " signals on the track, " << report.track_signal_heads << " heads there, "
+                      << report.track_signal_heads_kept << " kept as the TDB has them, " << report.track_signal_ways
+                      << " with a way (their switch links)\n";
+        if (report.track_speed_posts > 0)
+            std::cout << "track scene: " << report.track_speed_posts << " speed posts on the track, " << report.track_speed_post_items
+                      << " items there, " << report.track_speed_post_items_kept << " kept as the TDB has them\n";
+        if (report.track_platforms + report.track_sidings > 0)
+            std::cout << "track scene: " << report.track_platforms << " platforms and " << report.track_sidings << " sidings on the track, "
+                      << report.track_spans_kept << " kept as the TDB has them\n";
+        if (report.track_crossings > 0)
+            std::cout << "track scene: " << report.track_crossings << " level crossings on the track, " << report.track_crossing_items
+                      << " items there, " << report.track_crossing_items_kept << " kept as the TDB has them\n";
+        if (report.track_signal_links_not_ahead > 0)
+            std::cout << "track scene: RTS's links not to a switch ahead: " << report.track_signal_links_not_ahead
+                      << " (kept as RTS's while their heads stay)\n";
+        if (report.track_missing_objects + report.track_unknown_shapes + report.track_off_objects + report.track_links_left > 0)
+            std::cout << "track scene: TDB sections made alignments (world object missing " << report.track_missing_objects
+                      << ", shape unknown " << report.track_unknown_shapes << ", off their object " << report.track_off_objects
+                      << "), TDB links not joined " << report.track_links_left << "\n";
+    } else if (!report.track_error.empty()) {
+        std::cerr << "track scene not made: " << report.track_error << "\n";
+    }
     if (!build) return 0;
 
     std::string error;

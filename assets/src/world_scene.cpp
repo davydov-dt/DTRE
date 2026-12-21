@@ -10,6 +10,8 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/trigonometric.hpp>
 
+#include <openrts/track/components.hpp>
+
 namespace openrts::assets {
 
 using formats::WorldObjectKind;
@@ -209,6 +211,8 @@ void register_world_components(scene::Registry& registry) {
     registry.add<MstsDyntrack>();
     registry.add<Route>();
     registry.add<MstsWorldFile>();
+    // The track scene's (Scenes/track.scene.json5, docs/editor.md stage 4).
+    track::register_track_components(registry);
 }
 
 const scene::Registry& world_registry() {
@@ -604,7 +608,8 @@ bool same_placement(const WorldObjectPlacement& a, const WorldObjectPlacement& b
     check(a.dynamic_track.size() == b.dynamic_track.size()
               && std::equal(a.dynamic_track.begin(), a.dynamic_track.end(), b.dynamic_track.begin(),
                             [](const auto& x, const auto& y) { return x.curved == y.curved && x.section == y.section && bits(x.a, y.a) && bits(x.b, y.b); })
-              && bits(a.elevation, b.elevation),
+              && bits(a.elevation, b.elevation)
+              && (a.track_curve == b.track_curve || (a.track_curve && b.track_curve && a.track_curve->hash == b.track_curve->hash)),
           "dynamic_track");
     check(a.other_fields == b.other_fields, "other_fields");
     check(a.lights == b.lights, "lights");

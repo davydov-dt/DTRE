@@ -1,6 +1,7 @@
 # Native signalling: the implementation plan
 
-Status: the plan (2026-12-13), not started. It turns `native-signalling.md`
+Status: the plan (2026-12-13); stage 1a and parts 1 and 2 of stage 1 built
+2026-12-18 (their state under the stages). It turns `native-signalling.md`
 (what and why) into modules, files, interfaces, data and stages with their
 acceptance criteria. Its inputs: the code as it is (surveyed 2026-12-13,
 "What the code has" below) and the research of 2026-12-13 (real CIS
@@ -141,6 +142,7 @@ game-time trains; consoles without schematic, districts or roles.
 | `arm/` (new) | `openrts-arm` | dispatch, imgui_gl | the АРМ as a program of its own: no 3D, no trains simulated, no models; only the consoles, drawn by OpenGL, no WebGPU ("A program of its own") |
 | `viewer/` | — | + dispatch | hosts the same windows: the dispatcher through the game client, as now (`--mp-console`) |
 | `editor/` | `openrts_editor` | + signalling, diagram_ui | the signal and topology editors as editor windows |
+| `signalling/route/` (new) | `openrts_signalling_route` | signalling, signalling_derive, diagram, simulation, formats | a real route as a line: the track, the derived stations, their diagrams and the interlocking's infrastructure in one call (`build_route_line`) |
 | `tools/signalling-check/` (new) | `openrts-signalling` | signalling, diagram | derivation reports, golden numbers, layouts to PNG, scripted interlocking runs |
 
 *Why a module of its own and not `simulation/interlocking`:* the server,
@@ -1035,23 +1037,84 @@ In RTS mode, the same phase runs the extracted interlocking around the RTS
 
 ## Network
 
-`include/openrts/net/v2/signalling.hpp`, protocol v2 message types 32–47:
+Protocol v2 message types 48–79 (built 2026-12-18; the plan said 32–47,
+the script mods took 25–35 meanwhile). `include/openrts/signalling/wire.hpp`
+names them and writes their texts; `include/openrts/net/v2/signalling.hpp`
+only carries a text in field 1 of a v2 message. A side that does not know a
+number leaves the message, so they needed no new protocol revision. The
+texts are the session's canonical JSON5 on one line (the codec the
+recordings and the state hash already use): about 0.4 kB/s to a ДСП's
+console on the trainer line; a binary form can replace them behind the same
+numbers if a big line asks for it.
 
 | Type | Message | Direction | What |
 |---|---|---|---|
-| 32 | `sig_world` | s→c | mode, the infrastructure's hash, the signalling file's print, the rules' variant |
-| 33 | `sig_snapshot` | s→c | the whole state of the districts the client is interested in |
-| 34 | `sig_changes` | s→c | the tick's sorted change list, filtered by interest |
-| 35 | `sig_command` | c→s | a `Command` (actor filled by the server from the login) |
-| 36 | `sig_reply` | s→c | a `Reply` with reasons and the confirmation token |
-| 37 | `sig_preview_ask` | c→s | a `SetRoute` to preview |
-| 38 | `sig_preview` | s→c | candidates and what blocks them |
-| 39 | `sig_journal` | s→c | journal entries (commands, responsible ones, refusals, alarms) |
-| 40 | `sig_interest` | c→s | districts, stations or "near my train" |
-| 41 | `driver_notice` | s→c | an order or notice to a driver (later) |
-| 42 | `driver_ack` | c→s | "accepted" (later) |
-| 43 | `sig_digest` | s→c | every 5 s: epoch, seq and a hash of the state per district of interest |
-| 44 | `sig_resync` | c→s | "send me a snapshot": the epoch and the last seq the client applied |
+| 48 | `sig_line` | s→c | the line's files (its diagrams), the infrastructure's hash, the console's user number and name, whether the trainer's menu is open to it |
+| 49 | `sig_people` | s→c | who is on the line and at which seat |
+| 50 | `sig_seated` | s→c | the seat given (the session's hello: role, station or sections, the rules, the clock's start) or why not |
+| 51 | `sig_snapshot` | s→c | the whole state |
+| 52 | `sig_changes` | s→c | the tick's sorted change list (epoch, `prev`, seq) |
+| 53 | `sig_digest` | s→c | every 5 s: the tick and the state's hash |
+| 54 | `sig_reply` | s→c | a `Reply` with reasons and the confirmation token, under the console's own number of the command |
+| 55 | `sig_journal` | s→c | a journal entry (commands, responsible ones, refusals, alarms) |
+| 56 | `sig_clock` | s→c | the tick, the speed, paused or not (sent when it changes) |
+| 57 | `sig_preview` | s→c | candidates and what blocks them |
+| 58 | `sig_graph` | s→c | a train graph (ГИД) event |
+| 59 | `sig_voice` | s→c | the selector's lines as this console sees them (calls, who speaks; no audio) |
+| 60 | `sig_voice_note` | s→c | a line of the selector's journal |
+| 61 | `sig_document` | s→c | a document to a driver and its state |
+| 62 | `sig_trainer` | s→c | a trainer line's faults switched on, its trains with their cars and the scenario's tasks (faults and tasks at once, trains once a second) |
+| 63 | `sig_saved` | s→c | a recording or a snapshot asked for |
+| 64 | `sig_join` | c→s | "send me the line", and the level of the wire's words the console understands (`level`) |
+| 65 | `sig_seat` | c→s | a seat asked for (a station's ДСП, the ДНЦ of some sections) or left |
+| 66 | `sig_command` | c→s | a `Command` (actor filled by the server from the seat), with the seq the sender saw |
+| 67 | `sig_preview_ask` | c→s | a `SetRoute` to preview |
+| 68 | `sig_resync` | c→s | "send me a snapshot" |
+| 69 | `sig_voice_action` | c→s | the selector: call, answer, drop, join the channel, the talk button |
+| 70 | `sig_send_document` | c→s | a document to a driver |
+| 71 | `sig_act` | c→s | a trainer's action (a fault, a train, the rules, a bot) |
+| 72 | `sig_set_clock` | c→s | the trainer's time: speed, pause, single steps |
+| 73 | `sig_save` | c→s | a recording or a snapshot asked of the server |
+| 74 | `sig_trains` | s→c | a real route's line: its trains, whose they are and where; then what each is made of (length, mass, vehicles, axles, locomotive: for the train's card) |
+| 75 | `sig_train_number` | c→s | a ДНЦ's console: a train's number |
+| 76 | `sig_mark` | s→c | a mark of the train graph: new, changed or taken off |
+| 77 | `sig_mark_ask` | c→s | a text mark to put (id 0), or a mark to take off |
+
+A console of an older build leaves the messages it does not know (76
+here), a server of an older build leaves 77 with a line in its journal.
+
+**A console's level.** A new message is skipped by a console that does
+not know it; a new word inside a message it knows is not: the state's
+text would not read there, and the console would ask for the state
+again without end. So `sig_join` carries `level`, the level of the
+wire's words the console understands (`console_level` in
+`include/openrts/signalling/session.hpp`; `wire::join_text`), and a
+console that says nothing (the builds before rules 7 sent `{}`) is of
+level 1. Level 1: the first nine aspects and the reasons up to
+`stretch_one_way`. Level 2 (rules 7): the yellow flashing, the aspects
+with the lunar white, the reason `invitation_wrong_track`. Level 3
+(rules 8): the reason `invitation_no_block`. Level 4 (rules 11): a
+route instance's `source`, who asked a route that waits in the queue;
+the state's words are all of level 4 (`state_level`), so a console of
+level 2 or 3 gets the state as it is but for those words: the routes
+without their source. To a console
+of an older level the server writes the nearest of what that console
+knows (`for_level`): one yellow and the lunar white as one yellow, the
+green and the lunar white as the green, two yellows and the white as two
+yellows (the upper one flashing where it was), the yellow flashing as
+the green that rules 1 to 6 showed there; the new reason as «здесь это
+невозможно». The snapshot, the changes and the hash of `sig_digest` are
+all made of that state, so the older console's copy agrees with what it
+is checked against, and it works as it did, without the new aspects. An
+open signal stays open and a closed one closed in every level. A new
+word of the wire raises `console_level` and gets its line in
+`for_level`. A server of an older build does not read the join's text:
+this program's console there gets what that server has.
+
+Not built yet, numbers 78–79 kept for them: the interest by districts (a
+console gets the whole line today), the notices to drivers and their
+acknowledgements. The rules below are the plan's and name them; what
+`sig_world` was to carry (the infrastructure's hash) comes in `sig_line`.
 
 **Numbering, gaps and resynchronisation.**
 - Every published tick has `seq` (+1 per tick, 64-bit) within an `epoch`
@@ -1193,6 +1256,20 @@ login, nothing differs for the server.
   password, the server address and the nick, as `--mp-console`; the start
   form remembers them. A server speaking only RTS's protocol: refused with
   a Russian reason (the АРМ needs v2).
+- **The ДНЦ's sections** (a proposal, 2026-12-18, waits for the user; a
+  tester asked: «выбор участка ДНЦ — он будет один на всей карте или можно
+  выбрать участок? У меня огромная карта с разными маршрутами, в один пульт
+  ДНЦ не впихнуть»). A route's `signalling.json5` lists dispatch sections
+  (диспетчерские участки), as many as its lines need: each a name and its
+  stations in order, the stretches between them its own; a junction
+  station belongs to one section and borders the others. Each section has
+  its ДНЦ, its line view and its ГИД. After login the АРМ asks the role and
+  the place: a ДСП picks a station (it becomes his by the section ДНЦ's
+  directive, sheet 23, or by the server where the section has none); a ДНЦ
+  picks a free section from the list, one ДНЦ a section; with few people
+  one ДНЦ takes several (the line view and the ГИД as a tab each). The
+  server's admin may give or take a section. The roles' districts
+  (`Actor::districts`) are the stations of the sections held.
 - **No route installed needed.** What the consoles draw comes from the
   server: the stations, sections, routes and their state, the diagram
   layouts (stage 4), and for Track control the track's lines (a v2 message
@@ -1204,6 +1281,134 @@ login, nothing differs for the server.
   given the consoles (roles are the server's).
 - **Shipped** in the same zip; the launcher gets an «АРМ ДСП / ДНЦ» button
   beside «Играть».
+
+**A server's line (built 2026-12-18).** The first network step of the АРМ:
+several people at their consoles on one line kept by the server.
+- **What the server keeps.** `openrts-server --signalling-line <file>` (the
+  window's server too) loads a line's file of the interlocking's library and
+  keeps it for the consoles that log in as dispatchers
+  (`server/src/signalling_host.cpp`). Today it is a **trainer's line**: a
+  file of station diagrams with its own trains (`arm-demo/sim-line.json5`
+  is one), not the route's track, so players' trains do not run on it; the
+  route's own stations come with their derivation from the track database
+  (stages 1, 1a, 3). The interlocking, the seats and the session are the
+  ones that stay. The line's time stands while no console is on it.
+- **The same library on both sides.** The server's line is a `sim::Room`
+  (`signalling/sim/room.hpp`): one simulator and, for every seated console,
+  the same `LocalSession` the АРМ keeps for its one person; its messages
+  go out as texts (`signalling/wire.hpp`). The console's end is
+  `sim::RemoteLink` (`remote.hpp`): the same `signalling::Session` with a
+  wire in between, so the windows of `dispatch/` do not know the difference.
+  The console builds the line from the files the server sends and checks
+  the infrastructure's hash; a gap in the changes or a wrong digest asks
+  for a snapshot again.
+- **The seats.** One ДСП a station; one ДНЦ a dispatch section, and a
+  person may hold several (the line's file lists `sections: [{name,
+  stations}]`; without it the whole line is one section). A ДСП's seat
+  gives the station's window and nothing more: the station becomes his the
+  game's way, «Запросить управление» and the directive of the section's
+  ДНЦ (the server's own where nobody sits as one). A bot ДСП leaves a
+  station when a person sits there; a person who leaves gives his station
+  and his sections' stations to the automation. A request or a directive
+  does not outlive the console it is about: what is addressed to somebody
+  who is no longer at the station's seat is void (a directive back to
+  central control passes instead), and a request whose section has no ДНЦ
+  left to answer it gets the server's own directive; the room does it by
+  ordinary commands, so a recording replays them.
+- **Powers by sections.** A seat's actor names the stations it answers
+  for (`Actor::districts`: a ДСП's own station, a ДНЦ's the stations of
+  his sections; the server fills it from the seat, never the console), and
+  the interlocking takes a ДСП's or a ДНЦ's command for these only. The
+  ДНЦ of one section gives no directive for a station of another, does not
+  decline its request, call it back to central control or set its routes
+  under central control: «станция … — другого диспетчерского участка».
+  One person on two sections may do all of it in both. For which stations
+  a ДНЦ answers is each station's own state (`StationState::dnc`, where
+  the line had one flag): a request in a section without a ДНЦ gets the
+  server's own directive at once, though another section has its ДНЦ. A
+  simulator's single dispatcher, a bot and a recording made before the
+  sections name no stations and answer for the whole line; a line with no
+  ДНЦ at all is written to the canonical text as before, so the hashes of
+  those recordings are the same. On the ДНЦ's line window the stations of
+  another section are marked «чужой участок», open by a double click, and
+  their requests are not his to answer.
+- **The АРМ.** «Файл» › «Подключиться к серверу…» (address, name, the
+  dispatcher's password; the address and the name are remembered) or
+  `openrts-arm --connect host:port --nick <name> [--password …] [--seat
+  <station>|dnc|dnc:<section>,<section>]`. The login is protocol v2 as a console
+  (`arm/src/server_link.cpp`); until the server's line has come, the
+  simulator of the program runs on. Then «Место на линии»: the stations
+  with who sits at each, the sections to tick for the ДНЦ, who is on the
+  line; a refusal names who holds the seat. «Тренажёр» shows the server's
+  faults and trains and runs its time when the server lets the consoles
+  (`--signalling-no-trainer`: the server's alone); a recording or a
+  snapshot is written by the server and saved on the console's computer.
+  A lost connection keeps the last state on the screen and offers
+  «Подключиться снова» (the seat is asked for again) or «Вернуться к
+  тренажёру».
+- **The selector between people.** A call rings at the other person's
+  console, he answers or drops it, the ДНЦ's channel lists who is in it,
+  the talk button shows who speaks, and the words are carried (built
+  2026-12-18, "The selector's voice" below; with the server's voice off,
+  calls only); a bot still answers by itself.
+- **The server's console.** `signalling` (who sits where, the time, the
+  traffic), `signalling pause|go|speed <n>|restart`. Its journal has a line
+  for every console that comes, sits, leaves, is refused, and for every
+  trainer's action with the name of who did it.
+- **Checked.** `openrts.signalling_net`: a room and consoles over a fake
+  wire that loses, repeats, swaps and spoils messages; the mirrors equal
+  the server's state; seats and refusals; control by a human ДНЦ's
+  directive and by the server's own; a route by its ДСП and refused to
+  another; a change of direction waiting for the human neighbour; calls
+  between people; two sections with a ДНЦ each (one's directive, decline
+  and central-control command for the other's station refused; a request
+  in a section without a ДНЦ answered by the server) and one person holding
+  both, who may do it in both; consoles that leave with a request or a
+  directive on the way; texts a console must not send (unreadable, nested
+  without end, names the line has not, numbers out of any range, every
+  command naming nothing): the room leaves or refuses them in words and
+  goes on; a recording asked of the server replays to the same state.
+  Live: a server on the test route with `openrts-arm --connect` consoles
+  (a ДНЦ and two ДСП; on a line of two sections a ДНЦ for each and two
+  ДСП).
+- **The console mode in the game** (2026-12-18). A game started as a
+  dispatcher (`--mp-console`, the menu's dispatcher login) on a server
+  with a line has the button «АРМ ДСП / ДНЦ: открыть окно» in its small
+  window «Централизация (АРМ ДСП / ДНЦ)». It opens the same workplace as
+  `openrts-arm --connect`, in one window of the game with the АРМ's
+  windows docked inside it: the seat on the line, the station or the ДНЦ's
+  line, the queue, the messages, the object, the selector, «Тренажёр». The
+  workplace is one code for both programs (`dispatch/workplace.hpp`,
+  `dispatch::Workplace`); the game gives it the connection it already has
+  (`viewer/src/arm_console.cpp` over `NetSession`: messages 48–79 are
+  kept for a console and handed over), so there is no second login, and
+  the console joins the line when the window is first opened. The game's
+  own console (the map, the players, the chat, the voice) stays as it
+  was. The АРМ's keys (F1–F9, Space, Esc) act only while one of its
+  windows has the keyboard; Esc goes to the game's menu unless the АРМ has
+  something to drop. Its windows are docked with Shift held, so the game's
+  own windows are never docked by accident. A server without a line: the
+  window says so, with the server's option to start one.
+- **A console's flow** (`signalling/sim/room.hpp`). The room takes about
+  20 messages a second from one console, 40 at once (a join, a resync and
+  a recording asked for cost ten each; the count follows the line's
+  speed, as an invitation's hold beats by the line's time). A command
+  over the limit is refused with its reason («слишком много команд
+  подряд…», `too_many_commands`), other messages over it are left; the
+  connection stays, the other consoles see nothing of it. The server's
+  journal gets one line when it starts and one a few seconds later with
+  the count, never a line a command.
+- **Checked.** The same test: a console that sends 1000 commands in a
+  tick — 40 taken, 960 refused in words, two lines in the journal, the
+  console keeps its seat, both mirrors equal the server's state, another
+  console's command is taken meanwhile, 15 commands a second for 10 s
+  pass whole. Live: a server with the trainer's line, the game as a
+  console and `openrts-arm --connect` on one line: a route set in the game
+  is seen in the program and the other way, the ДНЦ's directive given in
+  the game is accepted in the program.
+- **Not built.** Today's console moved out of `viewer/`; voice in the
+  selector; the route's own stations; the АРМ's layout in the game kept
+  between starts (it is the usual one every time).
 
 **In a browser (later).** The same АРМ built for the web (Emscripten,
 WebGL 2 through the same `imgui_impl_opengl3`): a dispatcher on any
@@ -1283,7 +1488,8 @@ because retrofitting it means finding every place that assumed one screen:
   developers". A «Компактный» layout keeps only the diagram and the bar.
 - **The game's mode and the professional mode: two separate things.**
   - *The rules* are the server's, the same for every dispatcher on it
-    (fair play): «Игровые» (switch 1 s, the manual queue, a responsible
+    (fair play): «Игровые» (switch 1 s, the manual queue — dropped by
+    rules 11, 2026-12-19 —, a responsible
     command confirmed with a reason; the default) or «Профессиональные»
     (switch 3 s, paired 6 s; a route set as really, about 40 s; responsible
     commands in two steps with the counter and, by the setting, the ДНЦ's
@@ -1431,6 +1637,90 @@ because retrofitting it means finding every place that assumed one screen:
 12. **No link** (12): the last known state greyed in "no data", commands
     disabled, reconnecting.
 
+**The bells** (built 2026-12-18; testers: «the АРМ is silent»). The
+program rings three bells (`dispatch/sounds.hpp`: when each rings and
+what it sounds like; `arm/src/sound.cpp`: the device, through
+`openrts_audio`, which is miniaudio and nothing of the renderer):
+
+- *the approach bell* of the ДСП's own station: one burst of a second
+  and a half for each train, at the moment it comes onto the approach
+  to an entry signal (a train of the signal's direction). It does not
+  ring on while the train is there (testers, 2026-12-18): the «Звонок
+  приближения» lamp of the console stays lit for that. A second train
+  on the same section has its own bell; a train already there when the
+  console sits has none. A ДНЦ's console and another station's ДСП
+  hear none. An electric bell with a hammer;
+- *a neighbour's call* on the selector: while the call rings and is not
+  answered. A telephone's two gongs, a second of ringing and a pause;
+- *the ДНЦ's call* of one station: the same while it rings. The
+  selector's tone call, two tones twice;
+- *the ДНЦ's circular* (his call of every ДСП at once): three rising
+  tones, each longer than a call's, while it rings. The console is told
+  that the call is the circular (`VoiceChannel::circular`).
+
+All of them are synthesized by the program: there are no recordings in
+them. «Вид» has «Звук: включён / выключен» (the state is in the line
+itself) and «Громкость звонков: N %» under it; the setting is kept in
+the user's folder (`arm/sound.txt`). A paused trainer is silent.
+Without a sound device the console works silently and the menu says
+so; `--no-sound` switches the sound off for a run, and a capture opens
+no device. The test `openrts.signalling_sound` holds when each bell
+rings, the bells' samples (a loop that begins and ends in silence), and
+the player's mix without a device.
+
+**The selector's voice** (built 2026-12-18; the dispatcher among the
+testers: «туда же и селекторная связь»). On a server that carries
+voice the words on the selector go by the game's own voice path, not a
+new one: the microphone, Opus at 48 kHz in 20 ms frames
+(`audio/voice.hpp`), the package `openrts_voice` (`0x45DE`, net.md) by
+UDP when the connection has it, a leveller at the listener.
+
+- *Who hears whom* is the selector's model's to say, not the radio's:
+  `LocalSession::listeners()` (the button held in the ДНЦ's channel:
+  everybody else in that channel; held on a neighbour's line that is
+  up: the person at its other end; no button, a call that only rings,
+  a ДСП outside the channel: nobody). A console marks its frames as the
+  selector's (`VoiceFrame::selector`, bit 4 of the flags); the server
+  (`GameServer::relay_selector_voice`) asks the consoles' room
+  (`Room::hears`) and relays the frame to those consoles alone: no
+  radio zone, no distance, no player ever. A talk's last words (the
+  console sends on for 0.2 s after the button) reach those who heard
+  it, for half a second. A console's talk on the radio is as before.
+- *The console* (`arm/src/sound.cpp`, `DeviceSound`): the microphone
+  opens at the first talk and is read only while a talk button is held;
+  the others' talks play through the bells' mixer, at most five at
+  once. While one's own button is held the others are not heard (a
+  selector's loudspeaker is off under the pedal; no howl from one's own
+  speakers either). A talk whose frames stop ends by itself in half a
+  second.
+- *«Вид»*, beside the sound's lines: «Громкость голосов селектора: N %»
+  (0 to 200), «Микрофон: …» with the microphones found and «тот, что
+  выбран в системе», «Громкость микрофона: N %» (0 to 300), «Найти
+  микрофоны заново». Kept in `arm/sound.txt`.
+- *Without a microphone* the console hears and cannot speak, and says
+  so in three places: the menu's line, the selector's title («голос:
+  слушать можно, говорить нельзя») with a banner, and the talk buttons
+  themselves («Говорить в канал: нет микрофона», disabled). With a
+  microphone the window shows its level while the button is held.
+- *Where no voice is carried*: the server's voice is off (`--no-voice`,
+  `voice off`): calls only, as before, and the window says so; the
+  trainer: the other side is a bot; the console in the game's window:
+  it has no sound of its own yet, its selector says «на этом пульте
+  голоса нет» (the game's chat window does not play the selector's
+  frames as radio). The selector is not recorded by the server's voice
+  recorder (its users are not told of a recording); the server's log
+  has one line for a talk, without its words.
+- *Checked*: `openrts.signalling_net` (who hears whom through calls,
+  the channel, leaving it; the circular's mark), `openrts.server` (the
+  relay: only the named consoles, the tail after the button, nothing
+  without a room, nothing from a player, the radio untouched),
+  `openrts.signalling_sound` (a talk from one console's microphone to
+  another's mixer without devices; silence under one's own button; a
+  talk's end), `openrts.net` (the frame's bit); and a run of a server
+  with three consoles of openrts-arm, a tone in place of the microphone
+  (`sim.voice:tone:on`, `sim.voice:talk:<station>|dnc`,
+  `sim.voice:release:…` in a script).
+
 ### The route queue
 
 ![13](images/signalling/13-queue-panel.png)
@@ -1438,7 +1728,10 @@ because retrofitting it means finding every place that assumed one screen:
     set, cancelling, refused, held), who asked (ДСП, ДНЦ, automation, plan),
     priority, hold, cancel; filters. The queue is openRTS's own: the
     dispatcher's МПЦ has none («У меня накопления нет», 2026-12-14); it
-    comes with the «Игровые» rules (open choice 13).
+    comes with the «Игровые» rules (open choice 13). Since rules 11
+    (2026-12-19) a console's route is never queued: the list shows the
+    routes that are set and the ones the server, the automation and auto
+    working wait with, and who put each there.
 
 ![14](images/signalling/14-queue-why.png)
 14. **Why it waits** (14): the route's conditions as a tree with ✓/✗ and
@@ -1500,12 +1793,101 @@ because retrofitting it means finding every place that assumed one screen:
     (2026-12-15: «Давай сделаем кнопку», «Давай сделаем так»): the ДСП's
     АРМ has a «Запрос управления» button, the request shows on the ДНЦ's
     screen, the ДНЦ gives the directive, and the station passes only when
-    the ДСП presses «Принять» on his АРМ. With no ДНЦ on the server the
+    the ДСП presses «Принять» on his АРМ (sheet 23: the ДНЦ's «Дать
+    директиву», «Отказать…», «Позже», and what the ДСП then sees: the
+    directive with «Принять» and «Отказаться…»; until he accepts, the
+    station stays empty). With no ДНЦ on the server the
     server grants the request itself, in the journal **(default)**. With
     «только пустые станции» the automation leaves the station.
 
 ![24](images/signalling/24-dnc-order.png)
 24. **An order to a driver** (24): template, text, sent, delivered, accepted.
+
+**The selector** (sheets 52, 53). The dispatcher among the testers
+(2026-12-18): «в пульте ДСП/ДНЦ должна быть предусмотрена селекторная
+связь с соседними ДСП и с ДНЦ. Выглядеть должно как отдельное окно. У ДНЦ
+должны быть все его станции с ДСП». A window «Селектор» of its own, in
+both consoles, draggable out like any:
+- the ДСП's: a line to each neighbouring station by its stretches (its
+  ДСП by name, or «ДЦ — ДНЦ», or «пустая: никто») with a call button,
+  and the ДНЦ's channel with «В канал ДНЦ» / «Выйти из канала»;
+- the ДНЦ's: every station of his section, each with who holds it (the
+  ДСП, ДЦ, empty) and whether its ДСП is in the channel, a call button
+  per line, «Циркуляр» calling all of them, and one talk button into his
+  channel.
+
+How a talk goes, the dispatcher's answers (2026-12-18): «ДСП вызывает, у
+соседа звонок. Говорить можно только когда ответит. ДНЦ может говорить как
+с отдельной станцией, так и со всеми. ДСП подключается к каналу ДНЦ
+нажатием кнопки и попадает в канал связи ДНЦ. Говорить только при нажатой
+кнопке. Если подключились к каналу, то могут просто слушать.» So:
+- a ДСП's call to a neighbour rings there (a sound and the line
+  flashing), and the two talk only after he answers; until either hangs
+  up the line is theirs alone;
+- the ДНЦ's channel is one line: a ДСП joins it with a button
+  («В канал ДНЦ») and from then hears everything said on it, the ДНЦ's
+  words to all and the other stations' answers; he leaves with the same
+  button; the ДНЦ's window shows who is in the channel;
+- the ДНЦ has one talk button and always speaks into his one channel,
+  heard by every ДСП in it (the dispatcher: «Разговор слышно тем ДСП, кто
+  подключен к каналу ДНЦ»; «У ДНЦ для разговора только одна кнопка. Он
+  говорит в один свой канал. Кнопки вызова ДСП отдельно для каждой
+  станции»); a call button per station rings at its ДСП, and «Циркуляр»
+  rings at every ДСП of the section at once («Добавьте кнопку «циркуляр» —
+  это вызвать всех ДСП»); answering does not put a ДСП in the channel, he
+  presses «В канал ДНЦ» himself («Должен нажать»); a talk between two
+  neighbours is theirs alone;
+- every talk is push to talk, the button held, as the radio call;
+- the journal has who called whom, who joined and left the channel, when
+  and for how long (the words are not recorded).
+
+![52](images/signalling/52-dsp-selector.png)
+52. **The ДСП's selector** (52): in the ДНЦ's channel (who is in it, who
+    speaks, «Говорить в канал — держите», «Выйти из канала»); the
+    neighbours by the stretches with who holds each, Липовая calling
+    («Ответить», «Сбросить»); the selector's journal.
+
+![53](images/signalling/53-dnc-selector.png)
+53. **The ДНЦ's selector** (53): his channel (2 of 3 ДСП in it, who is
+    not), his one button «Говорить в канал — держите» and «Циркуляр —
+    вызвать всех ДСП»; every station of the
+    section with who holds it and whether he is in the channel, a call to
+    Кедровая ringing («Отменить вызов»); the journal. It rides on today's voice (`openrts_voice`, Opus, the server
+relays) as a channel of its own, not the train radio ("The selector's
+voice" above, built 2026-12-18); with the server's voice off the window
+says so and the calls only ring. The window came with stage 4a. In the
+АРМ's simulator a call to a bot's station gets a line «тренажёр:
+собеседник — бот».
+
+**The selector's wishes** (testers, 2026-12-18; later, not planned
+yet): sounds as on a real selector — the tone signals of a circular and a
+sound before a station's call, cut from testers' own recordings (they go
+into the game only with their consent, and only as files they send;
+until then the calls and the circular are synthesized tones); and a
+telephone model in the console's free space on the right, its handset
+lifted to answer and to call.
+
+**Forms** (no sheet yet, later). The same dispatcher (2026-12-18):
+«предусмотреть в дальнейшем отдельную вкладку либо окно с бланками
+документов. Учесть возможность их заполнения ДСП/ДНЦ и необходимость их
+прямой передачи машинисту всплывающим окном». The testers named the forms
+ДУ-46, ДУ-52, ДУ-54, ДУ-55, ДУ-56 and the ДУ-58 book; the dispatcher has
+them all and offered to send them. First, his answer (2026-12-18): «Нужнее
+бланк предупреждения формы ДУ-61 и путевая записка формы ДУ-50.
+Достаточно прочитать и подтвердить кнопкой о восприятии.» So ДУ-61 and
+ДУ-50 come first, and the driver only reads a form and confirms it with
+one button; he fills nothing back. A tab «Бланки» in both consoles: pick a
+form, fill its fields (the station, the train, the track or signal, the
+time, the reason; the form's number from the journal; the ДСП's or ДНЦ's
+name as the signature), the required ones checked before it goes; sent to
+a train, it opens at its driver as a pop-up in the cab, the form as on
+paper, until he presses its one button that he has read it; the console
+sees sent, delivered, confirmed, as the orders of sheet 24, and the journal keeps the whole form.
+A form is a document of its own (RmlUi's RML and RCSS, the user's choice
+for windows from the server, 2026-12-05; RmlUi draws with OpenGL 3 too, so
+it fits the АРМ), its fields as data, so the set grows without code. Which
+forms after these two and who issues each: the dispatcher's answers
+decide; nothing is drawn before his photos of ДУ-61 and ДУ-50 come.
 
 ### ГИД, the train graph
 
@@ -1541,11 +1923,158 @@ because retrofitting it means finding every place that assumed one screen:
       parallelogram over its time, its sides slanting left for the odd
       track, right for the even one (his words, «угол влево» and «угол
       вправо»), that is «\» for the odd track and «/» for the even one,
-      as he checked on sheet 25 (2026-12-15); in a station a horizontal
-      bar along the track (yellow and white on the photo);
+      as he checked on sheet 25 (2026-12-15); in an opened station a
+      rectangle over the track or the tracks of the works, on a folded one
+      a horizontal bar along its axis, yellow and white as on the photo
+      (the dispatcher, 2026-12-16: «Обозначение окна на раскрытой станции
+      должно быть прямоугольником по тому пути или нескольким путям, где
+      производятся работы. На нераскрытых — как у тебя»); sheet 25 has
+      both: Берёзово's track 6, its tracks 3 and 5 together, a track of the
+      folded Сосновка;
     - the photo's track labels by the possessions and small triangles at
       the stations are not drawn: the dispatcher, «Метки и треугольники
-      нам с тобой не нужны».
+      нам с тобой не нужны»;
+    - the graph moves up and down and left and right (the dispatcher,
+      2026-12-16: «Участок должен двигаться вверх/вниз и влево/вправо»):
+      the wheel scrolls the stations, Shift+wheel the time, Ctrl+wheel
+      changes the height; scroll bars on the right (where on the section)
+      and under the graph (where in the day); the time ruler and «сейчас»
+      stay on top (sheets 25 and 51);
+    - a whole section fits by height: «Высота: все станции по окну» is the
+      default and keeps 15 stations, opened ones included, on one screen at
+      1920×1080 without scrolling (the dispatcher, 2026-12-16: «если у
+      диспетчера будет 15 станций, они должны помещаться»; sheet 50); a
+      folded station takes one line with its name and who sets its routes
+      beside it.
+
+    **The graph's marks** (built 2026-12-18; `signalling::GraphMark` in
+    `session.hpp`, `signalling/sim/graph_watch.cpp`, the windows in
+    `dispatch/src/line_desk.cpp`). Three kinds:
+    - **a dispatcher's words.** «Правка мышью» in the tools' row switches
+      the mouse to it: a click on the graph (a station's line, a place of
+      a stretch, a train's thread) asks for the words in a small window,
+      which says the point in words («08:14 · Берёзово — Липовая · поезд
+      2402»); beside the pointer the same words follow the mouse. The mark
+      is a pin at the point with the words in a box. A ДСП and a ДНЦ both
+      put them. The server keeps the mark and every console of the line
+      shows it, also one that comes later; a click on it opens its card:
+      the words, who wrote it («ДСП Берёзово (Иванов)», «ДНЦ», «вы») and
+      when, and «Снять пометку» for its author and for a ДНЦ (the server
+      checks the same: another ДСП is refused with a line in his
+      messages). 200 characters of words, one line; 500 text marks on a line
+      at most;
+    - **a train held before a closed entry signal**, written by itself: a
+      train stands in the section before an entry signal that shows red,
+      for ten seconds. A red bar over its thread runs from the moment it
+      stopped until the signal opens or the train's head is past that
+      section («у Н · 5 мин»; while it waits the bar runs to «сейчас»; a
+      train that pulls up to the signal and stands again waits on, it is
+      one mark). No one asks for it and
+      only a ДНЦ takes it off;
+    - **a running time over its norm**, written by itself: the time
+      between a train's events at two neighbouring stations (passing or
+      departure there, passing or arrival here) against the stretch's norm
+      for the train's kind and way; from a whole minute over it an amber
+      «+3 мин» stands at the arrival, and its card says «перегон Берёзово
+      — Липовая: 11 мин при норме 8 мин». The norms are the line's data,
+      `running` of a stretch in the line's file (`sim::Line::running`):
+      `running: {passenger: 300, freight: [420, 450], suburban: {run: 330,
+      start: 60, stop: 30}}`, seconds from one station's axis to the
+      next, both ways or the odd and the even one, with the time added for
+      starting from a stop and for stopping. **Where the line gives no
+      norm for the kind there is no such mark**: nothing is made up. The
+      trainer's line has its own (what its trains take at their speeds
+      with nothing in their way, rounded up to a minute); a real route's
+      line has none yet, so only the first two kinds are written there. A
+      train's planned thread as the norm's source waits for the plan on
+      the graph.
+    The marks are no part of the interlocking's state: a recording
+    replays without them and the two written by themselves appear again
+    as it runs; the dispatchers' words are not in a recording nor in a
+    snapshot (they live as long as the server's line does). The legend
+    has the three signs.
+
+    **Late consoles.** The server keeps what the trains did (up to 60 000
+    events) and the marks that stand: a console that takes its seat later,
+    or again after a break, gets them and draws the same graph as the
+    others.
+
+    **A train's card** (testers, 2026-12-18: «why does the ГИД show
+    nothing of a train under the pointer — its length, its weight»). The
+    pointer over a thread or over a train's number shows the train's card
+    beside it; a click chooses the train, and the same card is in the
+    «Объект» panel, where it stays (`dispatch::train_card`,
+    `dispatch/src/train_card.cpp`: one card for both places). Its rows:
+    the kind and the direction, the length in metres and in conventional
+    cars (14 m each, rounded up), the mass in tonnes, the vehicles (and
+    how many of them are locomotives), the axles, the leading
+    locomotive's name as its file writes it, who drives (a player's name,
+    the server, nobody, the trainer), what it does now with its speed,
+    and where it is. A row is there only when its value is known: a
+    trainer's train has a length and no mass, axles or locomotive (the
+    scenario gives none), and nothing is made up for it; a train's delay
+    against its plan is in the «Расписание» block below. A thread of a train that has left the line says only what it
+    was. The figures of a real line's trains are the game's own: the
+    server puts the length, the mass, the vehicles, the axles (counted as
+    the brakes count them) and the locomotive after the nine values of
+    each row of message 74; the trainer puts `length` into each train of
+    message 62. A console of an earlier build reads the values it knows
+    and leaves the rest; a new console on an earlier server shows the
+    card without those rows. A script: `graph.select:train:<number>`,
+    `graph.hover:<number>` (the card as if the pointer were on the
+    thread, for a capture).
+
+    **The card's «Расписание» block** (2026-12-19; the columns are the
+    dispatchers' among the testers, in their order and under their
+    titles; `signalling/schedule.hpp`, `schedule_rows`;
+    `dispatch::train_schedule`, `draw_train_schedule`). Under the card's
+    rows, beside the pointer and in the «Объект» panel alike, a table
+    with a row for each station the train was at or is planned at, and
+    nine columns: «Станция»; «Путь и парк» (the track's number; the
+    lines have no parks yet, so there is none to write); «Время
+    прибытия»; «Отклонение от расписания по прибытию»; «Время
+    отправления или проследование сходу» (a passing without a stop is
+    the time with «сходу»); «Отклонение от расписания по отправлению
+    или проследованию»; «Нормативный график — прибытие»; «Нормативный
+    график — отправление»; «Примечание». The times that were are the
+    train graph's events (arrived, departed, passed at a station), to
+    the minute. A deviation is in whole minutes with its sign, «+» late
+    and «−» early: the difference of the two times' minutes as the table
+    shows them. A train that stopped where its plan has a passing (before
+    a closed exit signal) has one row, an arrival, and that arrival is
+    held against the planned passing. The notes are the graph's marks of
+    that train at that station: the stand before its closed entry
+    signal, the stretch's running time over the norm at the arrival, a
+    dispatcher's text mark put at the station. The table is wide: its
+    titles wrap inside their columns, and where its place is narrower
+    than the nine columns (the «Объект» panel) it scrolls sideways;
+    beside the pointer it takes the window's width at most. A shunting
+    unit has no such block.
+    The normative graph is where the line has one. A trainer's line: it
+    is computed for each train of the scenario or of the «Тренажёр»
+    window (`sim::planned_times`) from the moment the train appears, the
+    line's running times of its kind (`running` in the line's file, with
+    their additions for a start and a stop) and its stops' times; from
+    the line's end to its first station the train is taken to run as the
+    simulator's trains do. It ends where a stretch has no running time
+    for the kind. The simulator keeps the plans it was given
+    (`Simulator::plans`, no part of its state); a console of a trainer
+    on a server takes them from the scenario of the line's file. A real
+    route has no timetable for its trains yet, so the two columns and
+    the deviations are empty there, and the rows are the stations the
+    train has been at: a timetable of the server's own trains is the
+    next thing to send (a train's rows of message 74 have no room for
+    it). Checks: `test_schedule` in `tests/signalling_graph_test.cpp`.
+
+![50](images/signalling/50-gid-15-stations.png)
+50. **A section of 15 stations** (50): all 15 by the window's height,
+    Липовая and Дубки opened into their tracks, 10:00–14:00; the time
+    scroll bar under the graph.
+
+![51](images/signalling/51-gid-scroll.png)
+51. **Scrolling the section** (51): the height ×2, Рябиновая to Вязовка
+    shown, the bar on the right says where on the section; the time ruler
+    and «сейчас» stay in place.
 
 ![26](images/signalling/26-gid-edit-order.png)
 26. **Changing the order** (26): one train's line dragged before another's;
@@ -1859,6 +2388,441 @@ writes only), `simulation/src/track_network.cpp`,
   `openrts_trainplugin`, `openrts_net` do not link `openrts_signalling`;
 - every interface that names a train takes `TrainId` (64-bit).
 
+**State (2026-12-18), part 1 of four: the real route as `Infrastructure`.**
+Built, not yet released. The server does not use it yet (part 2), so the
+game and the consoles behave as before.
+
+- *What there is.* `signalling/src/routes.cpp` (`find_routes`): the route
+  search taken out of the station plans' builder into a function over a
+  finished graph. The drawn lines of the simulator and the real stations
+  get their route tables from it, with one set of rules; the demo line's
+  hash did not change, so its recordings play as before.
+  `signalling/src/route_infrastructure.cpp` (`build_route`): the graph from
+  a route's track and its derived stations.
+  `signalling/route/` (`openrts_signalling_route`, `build_route_line`): the
+  track, the derivation, every station's diagram and the infrastructure in
+  one call; it is the library that links the simulation and the diagrams,
+  `openrts_signalling` still links neither.
+  `Infrastructure::routes_from` (the table by start signal) and
+  `Infrastructure::find_route`, which the interlocking and the consoles
+  both call (the two copies they had are gone).
+  `tests/signalling_route_test.cpp` (`openrts.signalling_route`,
+  `openrts.content.signalling_route`); its `--report <game> [route]
+  [--slack N] [--variants N] [station…]` prints a route's numbers and a
+  station's sections, signals and routes.
+- *Directions.* The pieces of track are tied at every switch (the stem runs
+  against both branches) and each tied part takes the way its «Н» and «Ч»
+  signals say; odd is +1. Where a wye or a loop makes that impossible, one
+  diverging way is cut for the routes (a twist: trains on it still occupy
+  their section) and the report names the switch. Kuban: one, at switch 42
+  of Староминская-Тимашевская.
+- *Joints.* At every named signal with a function (signals within 3 m are
+  one joint), at a station's border, and 50 m from a switch's point where
+  nothing nearer says (a quarter of the piece between two switches, half of
+  a short one): the files have no insulated joints and no fouling points.
+  Unnamed signals (logical heads, markers) and repeaters inside a station
+  («ПНI») end no section.
+- *Sections.* A switch has its own, «nСП»; a track's part between its
+  signals is «NП» (a second part of the same track is «NП(2)»); the piece
+  between an entry signal and the throat is «<entry>П»; the rest «К<tdb>».
+  These are the diagram builder's name patterns, but the borders are the
+  interlocking's (signals and fouling points), not the drawing's, so a
+  diagram's pieces take their sections from the infrastructure through
+  `RouteBinding` (part 3) and not the other way. The author's `section:`
+  edits rename them; several under one name become one section.
+- *Switches.* Numbered by the diagrams (the files hold no numbers);
+  crossovers are found as pairs by their diverging ways meeting (no longer
+  than 150 m together).
+- *Stretches.* The track outside every station's area, between two stations
+  or a station and the line's end, cut into blocks at its signals. Tracks
+  «I» (odd by default: by its block signals, else by the entry signal it
+  leads to), «II», «III»… The two blocks next to a station are named as its
+  diagram draws them («Н-1», «Н-2») and a block both diagrams draw answers
+  to both names (`Section::also`). Where the files have a block signal one
+  way only, the border the other way is made here (`als_only`).
+- *The search.* Unchanged rules (rules 5 among them: a shunting move toward
+  a stretch ends behind a shunting signal of the throat's border and there
+  is no route where none stands). New: between the same two ends the ways
+  are sorted by switches on the minus, then by length; the first is the
+  main one and keeps the plain name, the next are «(вариант 2)», «(вариант
+  3)» (`RouteSearch::max_variants`, 3). A walk is dropped as soon as it has
+  taken more switches on the minus than the best way to the same place
+  plus `variant_slack` (2: one more crossover).
+- *Kuban, measured.* 610 km of track; 14 stations, 16 stretches with 30
+  tracks; 2 224 nodes, 2 415 edges, 1 305 sections (467 of tracks, 555 of
+  switches, 281 blocks), 555 switches (123 crossovers), 1 135 signals (886
+  from the files, 249 made as borders for the other direction), 2 437
+  routes. Times: the track 1.2 s, the derivation 0.5 s, the 14 diagrams
+  0.24 s, the infrastructure with its routes 14 ms. A tick of the `World`:
+  6 µs with nothing on the line, 17 µs with 39 trains and 25 routes set. A
+  snapshot of the whole line: 67 kB fresh, 98 kB with those.
+
+  | Station | Switches | Signals | Receptions | Departures | Shunting | Variants among them |
+  |---|---|---|---|---|---|---|
+  | Краснодар-1 | 146 | 139 | 249 | 11 | 416 | 104 |
+  | Краснодар-2 | 43 | 62 | 40 | 24 | 105 | 4 |
+  | Витаминкомбинат | 10 | 20 | 14 | 14 | 34 | 0 |
+  | Титаровка | 29 | 28 | 24 | 24 | 58 | 0 |
+  | Ведмидивка | 27 | 36 | 26 | 26 | 65 | 6 |
+  | Тимашевский обход | 66 | 60 | 38 | 38 | 142 | 6 |
+  | Тимашевская-1 | 23 | 34 | 28 | 28 | 76 | 0 |
+  | Брюховецкая | 13 | 21 | 16 | 16 | 34 | 0 |
+  | Новоминская | 11 | 17 | 12 | 12 | 26 | 0 |
+  | Придорожная | 21 | 37 | 52 | 4 | 76 | 0 |
+  | Каневская | 34 | 37 | 20 | 20 | 66 | 0 |
+  | Деревянковка | 16 | 28 | 20 | 20 | 43 | 0 |
+  | Албаши | 29 | 52 | 38 | 14 | 85 | 0 |
+  | Староминская-Тимашевская | 87 | 62 | 68 | 63 | 252 | 48 |
+
+  A train route from one route signal to the next counts as a reception,
+  so a long station with route signals (Придорожная, Краснодар-1) has few
+  departures. Краснодар-1: 676 routes; the most ways between two ends is 9
+  and 104 ways past the third were dropped. With `variant_slack` 4 it has
+  777 routes, with a slack of 8 and 50 ways kept 1 066 (3 099 on the whole line): the
+  route signals keep the table small, the limit is there for other routes.
+- *Known gaps.*
+  - Diamonds are not one section: the route's track has no crossing items,
+    so two routes over a diamond do not conflict. The derivation has to
+    give them first.
+  - Краснодар-1 — Краснодар-2: the files put the odd track up to an
+    outlying switch into Краснодар-2's area, past its own entry signal. So
+    that track is station sections («К750»…) and the stretch has one track;
+    a departure from Краснодар-1 by it ends at the neighbour's border with
+    no direction to check. An area that merely overshoots its entry signal
+    is cut at the signal.
+  - A track «2С» and switch 2 both ask for «2СП»: the longer keeps it, the
+    other is «2СП(2)» until the author renames one.
+  - `Station::left`/`right` hold one stretch each way (the one with the
+    most tracks); a junction station's other stretches exist but the
+    consoles' lists do not show them yet.
+  - `Node::x`/`y` (the diagram's grid) are not filled: part 3 takes them
+    from the layouts.
+- *Left of stage 1:* part 3, the consoles on real stations; part 4, one
+  route system (the moves and the «Done when» list above).
+
+**State (2026-12-18), part 2 of four: the server runs it on the real
+route.** Off by default: `openrts-server --signalling-route`. Without the
+option nothing of the server changes (its messages, its saves, its tick).
+
+- *What there is.* `server/src/signalling_route_host.cpp`
+  (`SignallingRouteHost`): at the start the route's line is built
+  (`build_route_line`, on the track the server has loaded already) and a
+  `World` runs on it beside the game. `signalling/src/occupancy.cpp`
+  (`OccupancyBuilder`): a train's place on the game's track (TDB vector
+  nodes and metres, `GameServer::train_places`) becomes the edges under it,
+  the head's first. A route that gives no line (no station with a track)
+  leaves a line in the journal and the server runs without the
+  interlocking.
+- *A step of the server*, after the game's tick:
+  1. the field: every train's extent; a player's train last told on the
+     move whose place has not come for 5 s (as long as the server carries
+     a train on) is uncertain, its sections «unknown»; the game's switches
+     against the interlocking's (below);
+  2. the `World`'s ticks, ten a second of the server's **game time**: the
+     game's speed and its pause are the line's, no console runs this
+     clock; at most 20 ticks a step, a long stop of the server is not run
+     after;
+  3. the game follows (the RTS adapter, below); the journal's lines go to
+     the server's journal («централизация, Брюховецкая: …»).
+- *Switches.* The world starts with each switch where the game has it
+  (`World::set_switch`). A switch the interlocking throws is set on the
+  server's track when it arrives (`GameServer::set_junction`, told to the
+  players as any). A switch it holds (locked in a route, blocked) is
+  locked in the game, so the players' throws and the server's own trains
+  leave it. A switch the game has other than the interlocking:
+  - a train is on it, on the way it now leads to: a **run-through**
+    (`Field::run_through` and `Field::thrown`: the alarm, no control, the
+    points where the wheels left them; the control is back when the train
+    is off the switch's section);
+  - a train is on it otherwise (the game setting a switch back to its rest
+    behind a tail): the game's switch is put back;
+  - it is free: a **`ThrowSwitch` command** by the server's actor, checked
+    as any (the game's switch stays thrown meanwhile; refused, it is put
+    back and the journal says why). (Until part 4 the server's older
+    routes threw switches so too; now they ask the interlocking, below.)
+  Where the game does not take the interlocking's position (an older
+  route's hold), the switch has no control until it does.
+- *Signals.* The RTS signals stay their units' (`SignalSystem`). A
+  station's signal the interlocking opens is opened the RTS way if its
+  unit is manual and the dispatcher has not pinned an aspect: a train
+  route's becomes `open` (its own scripts light it until a train passes
+  it), the shunting white holds RESTRICTING, the invitation
+  STOP_AND_PROCEED. Closed by the interlocking, the unit goes back to
+  manual. The automatic block's signals and units the route database
+  leaves automatic are not touched. So what the console shows and what
+  the mast shows may differ in the aspect (the interlocking's own, the
+  RTS script's) until stage 5; open and closed agree.
+- *Trains.* Number and kind from the server's train list: the kind by the
+  number the CIS way (1–998 passenger, 6001–6998 and 7001–7998 suburban,
+  1001–3998 freight), else by the train's subtype.
+- *The server's console*: `signalling` (the state and the step's time),
+  `stations`, `trains`, `routes <station> [<signal>]`, `route <station>
+  <signal> <end> [shunt]`, `cancel <station> <signal>`, `switch <station>
+  <number> plus|minus`, `snapshot` (the world's state as canonical JSON5
+  into `<data>/signalling/`). The commands go in as `Command`s of the
+  server's role, their replies to the journal.
+- *Kuban, measured.* The line builds in 0.76–0.78 s at the start (the
+  derivation, the diagrams, the graph; the track is the server's own). All
+  555 switches are bound to the game's junctions, 626 of the stations'
+  signals to their units (every one manual by the route database's
+  defaults: closed until a route). A step of the interlocking takes
+  0.02 ms on average (0.14 ms the longest) with a train on the line.
+- *Checks.* `openrts.signalling_route` (the occupancy from places, a
+  switch thrown in the field, the start positions);
+  `openrts.content.signalling_server` on Kuban: the line at the start; a
+  reception asked at the console (Брюховецкая, «Ч → IIП») opens the unit
+  and locks the route's switches in the game; a TRAFFIC train the server
+  drives, put 1.2 km before the signal, runs in by it; the signal closes
+  behind its head; the route is used and released, its switches unlocked;
+  a free switch thrown in the game is followed, a held one put back; the
+  snapshot. A live run of `openrts-server --signalling-route` with console
+  lines.
+- *Not yet.* The world's state is not saved with the server's placements
+  (a restart starts it anew: the switches from the game, no routes). A
+  switch locked in a route and trailed by a train is not seen as run
+  through (the game does not move a locked switch). Diamonds and the
+  Краснодар-1 — Краснодар-2 track are as in part 1's gaps. The consoles
+  (part 3) and the server's older routes (part 4) came next, below.
+
+**State (2026-12-18), part 3 of four: the consoles on the real stations.**
+Built, not yet released. Only with `openrts-server --signalling-route`.
+
+- *The line's files.* `console_files()` (`signalling/route_line.hpp`)
+  writes the route's line as a trainer's line is written: `line.json5`
+  (the stations, the stretches, each station's layout file and its
+  `shapes` — every edge's polyline on the diagram, by which a route's band
+  is drawn: a real line's nodes have no grid place of their own),
+  `infrastructure.json5` (the graph as text, `signalling/src/infra_text.cpp`;
+  a console builds the same `Infrastructure` from it, the same hash) and a
+  layout a station. Kuban: 16 texts, 782 kB, sent once when a console
+  joins; written in 17 ms, read in 28 ms.
+- *The room.* `SignallingRouteHost` keeps a `sim::Room` with
+  `Options::outside`: the simulator's field is the host's (the occupancy,
+  the switches and the signals come from the game), the time is the
+  server's, there is no recording and no restart: a real line gives a
+  snapshot and the journal. The consoles' messages are the trainer line's
+  (`wire::Type`); a console of an older build is refused with a line that
+  says why.
+- *Seats and control, the game's way.* One ДСП a station, one ДНЦ a
+  section (the ДНЦ's seat with the server's dispatcher password). A
+  station nobody holds keeps what was set: no automation sets routes
+  there (`signalling auto <station>|all on|off` at the server's console).
+  A ДСП asks for his station, the ДНЦ or the server gives it, he takes it.
+  A seat waits 60 s for a console that lost its link, and a console back
+  on its link keeps the station it holds (`Room::take_seat` does not
+  unseat the same seat asked again); `signalling seats`, `signalling free
+  <name>`.
+- *Trains.* The host's list to every console (number, who drives, where
+  and what it does): the window «Линия» shows it. «Задать номер поезда»
+  is the ДНЦ's and changes the number alone.
+- *The console.* The same desk as the trainer's; «Линия» in place of
+  «Тренажёр» (the server's time, the trains, the faults that happened in
+  the game, the seats). The server's map console has «Централизация: …»
+  lines on a station's signals and switches (`SignallingRouteHost`'s
+  `map_signal`, `map_route`, `map_cancel`, `map_switch`, `map_throw`): the
+  same `Command`s as a console sends.
+- *The diagram's spacing.* A station's layout for a console is built with
+  `diagram::console_spacing` (`BuildOptions`, "Stage 1a" below): columns
+  1.5 and rows 2.2 units apart, every label with its room, the neighbours'
+  names over their stubs. The station window draws by the layout's own
+  `scale`; «по окну» does not go under 0.9 of the unit the labels have
+  their room at (20 px): a larger station scrolls and opens at the rows of
+  its stretches' ends. The testers' first real station was «a mash of
+  switches and signals» at 19 px a column; it takes the window's width now
+  with no label over another (Брюховецкая at 28.8 px a unit in the diagram
+  part of a 1920 px screen).
+- *A move out beyond the station's border* («Выезд за входной», the
+  dispatchers among the testers: by the kind of the stretch).
+  `beyond_kind()` (`commands.hpp`):
+  - the right track of a double-track stretch — the ДСП's word: one step,
+    no reason asked, the journal says «устное разрешение ДСП» (of the ДНЦ
+    where he holds the station). The stretch's track is closed for
+    departures until the move is back behind the entry signal; then the
+    permission ends by itself;
+  - a single track, and the wrong track of a double-track stretch with a
+    two-way block — the stretch's key-staff: a responsible command (two
+    steps, a reason, the counter). The key is a row of the stretch's cell
+    on the console («в аппарате» with «Изъять ключ-жезл…», «изъят …, у
+    машиниста состава от …» with «Вставить ключ-жезл»). While it is out
+    the stretch is locked from both ends: no departure onto it, no change
+    of direction; put back, the stretch is free;
+  - the wrong track with a one-way block — the telephone and form ДУ-50,
+    not built: the command is refused with a line that says so (the forms
+    tab will have it). `StretchTrack::one_way` (a line's stretch:
+    `one_way: true`) marks such a track; its direction is not changed
+    (`ReasonCode::stretch_one_way`). A real route's stretches have no such
+    mark: every track is taken as two-way. For Kuban_RTS this is what
+    the line has (confirmed by the dispatchers among the testers,
+    2026-12-18: no one-way block there, every double-track stretch is
+    two-way).
+  In every case two consents are asked first: the neighbouring station's
+  ДСП (where the stretch leads) and the ДНЦ. A seat nobody sits at: the
+  server consents, with a line in the journal; a bot ДСП or ДНЦ of the
+  trainer answers by itself. Until the last consent nothing is locked
+  (`RouteInstance::consent_missing`; `ConsentBeyond`). `Settings::
+  beyond_consent` (on by default; a scenario's `beyond_consent: false`
+  turns the asking off for a lesson). The ways out
+  (`Route::beyond_entry`) are found at every entry signal a shunting move
+  reaches, a shunting signal at the border or not; they stand after the
+  route table and are not in the hash, so the trainer line's recordings
+  play as before. Kuban: 241 ways past 54 of its 57 entry signals.
+- *Checks.* `openrts.signalling` (`test_beyond_entry`: the three kinds,
+  both consents, a refusal, the server's consents in the journal, the key
+  put back, the state's round trip); `openrts.signalling_replay` (the six
+  recordings: the trainer line's hash and rules as before);
+  `openrts.signalling_net` (a real line's room); `openrts.content.
+  signalling_route` (the consoles' files read back, the bands: all 28 963
+  station edges of the routes have a place, 2 437 of 2 437 routes drawn
+  whole); `openrts.content.signalling_server` (a console's seat, a seat
+  asked again, the map console's calls); `openrts.diagram_builder` and
+  its content test (a console's layout: no label over another at its
+  unit, Брюховецкая within 1 480 px, the whole route within 6 overlapping
+  pairs: 4 of 1 548 labels now). Live: `openrts-server --signalling-route`
+  on Kuban with `openrts-arm --connect` at Брюховецкая and Каневская — a
+  route set from the console opens the game's signal, the server's train
+  runs in by it, the route is released; the captures are the program's
+  own.
+- *The train graph (ГИД).* A real line's trains are the players' and the
+  server's: the simulator moves none of them, so the graph's events are
+  found from the interlocking's state after each tick, from the sections
+  each train occupies (`signalling/sim/graph_watch.cpp`). A train seen
+  for the first time has appeared; one that stands for three seconds has
+  arrived — at the station whose track it stands on, else at a place of
+  the stretch — and departs when it moves; a station run through without
+  a stop is passed (at the middle of the time its head was at the
+  station); a block signal passed on a stretch is a point of the stretch;
+  a train that is no more on the line's track has left (at the station
+  its head was at), and one that comes back begins a new thread. Where a
+  thing is along the line is the graph's own potential (the stations' and
+  the nodes' `at_mm`). The marks are the trainer's: the dispatchers'
+  words, and a train held before a closed entry signal; a running time
+  over its norm is marked where the line's file has `running` for the
+  stretch, and a real route's file has none yet. Stations that lie close
+  along the line (a junction's two yards, a bypass) keep a least gap
+  between their lines on the graph and in the mini-diagram beside it, so
+  their names do not lie on one another. Live on Kuban: the server's
+  train stands before Брюховецкая's closed Ч, the mark «у Ч» grows over
+  its thread, the route set from the console ends it and the thread runs
+  to the station's line; a console seated later at another station draws
+  the same graph. Not kept over a restart of the server.
+- *Not yet.* The ДНЦ's
+  line view draws the stations in one row (a branching line needs its
+  own). A console from another computer needs the dispatcher's password
+  for a ДСП's seat too. The map console of a remote dispatcher has the
+  text words only. Flank switches are not locked (asked of the testers).
+
+**State (2026-12-19), part 4 of four: one route system.** Built, not yet
+released. Only with `openrts-server --signalling-route`; without the
+option the server's routes are their own as before, and that code is
+untouched (it goes when the default is switched, which is the user's
+decision).
+
+- *What changed.* With the interlocking running, the server's own routes
+  are no second set of locks beside it. Each of them is a **way** on the
+  track (vector nodes and metres: a `RouteLeg`), and the interlocking is
+  asked for it (`GameServer::RouteSystem`, which the host implements;
+  `signalling/way.hpp`, `way_over`):
+  - the way's pieces become the graph's edges in the order run;
+  - at every station's signal the way passes, the route of the table
+    that lies along the way from that signal is found by its path, and
+    asked by its own number (`SetRoute::route`: a way may be the second
+    of the several between the same two ends). A way that ends inside a
+    route asks the whole route;
+  - a switch no route covers (before the first signal, past the last
+    route) is thrown by itself (`ThrowSwitch`): set, not locked, as a
+    move with no route is in life;
+  - a departure whose stretch runs the other way has the direction asked
+    (`ChangeDirection`), when the stretch's track is free and nothing
+    leaves onto it from the other end; the route waits for it in the
+    interlocking's queue and the asking is repeated while it waits.
+  The commands go in as the server's, their answers to the journal
+  («централизация: поезд 2001, маршрут Ч → IIП: выполнено»).
+- *What goes through it.* Everything that held a leg: the console's
+  `route <train> <signal…>` and `route from` (a route without a train),
+  the map's «Задать маршрут» and «маршрут сюда» of the server's window
+  and of a remote dispatcher, a train's hand route (0x4619), the Luau
+  mods' `track.route`, and the `.rtsdb` segments (`segment`). A segment
+  is laid by its own branches (`lay_route_along`), the interlocking
+  throws them; the route database names no kind, so a segment whose way
+  the table has as shunting routes only is asked as a shunting order.
+  `junction <node> <branch>` (the console's, the map's, a mod's) asks
+  the interlocking for its switch: refused with the reason where a
+  route holds it, its section is occupied or it is blocked; else thrown
+  there, and the game's junction follows when the switch has arrived.
+- *What the server keeps.* The way itself: the distance left told to the
+  players (0x4619), the current by the route at a station of two kinds
+  of current, the segments' order and their states, the route's line on
+  the map. It throws, holds and opens nothing the interlocking has: no
+  junction bound to a switch, no unit bound to a signal. Track outside
+  the graph (a junction with no switch, a signal with no unit of the
+  interlocking) is held and opened the older way, in the same route.
+- *The end of a way.* Run to its end: nothing is cancelled, the train's
+  passing frees the routes behind it. Given up (`route <train> cancel`,
+  a segment cancelled, the train deleted): its routes are cancelled the
+  interlocking's way, with the time delay when a train is on the
+  approach (3 min a train route, 1 min a shunting one); the older hold
+  of the junctions «N s more» is not made. A way asked again keeps the
+  routes it has and asks only what is new; one that changed cancels what
+  the new way does not keep. A segment cancelled back to the previous
+  one's end keeps that part's routes.
+- *What it answers.* A way is refused, with the interlocking's words,
+  where a station's signal on it has no route of the table along it
+  («у централизации нет маршрута от светофора Ч (Брюховецкая) по этому
+  пути следования; от него есть: …»), where a route's check has a
+  reason that does not pass (a hostile route, a blocked section), where
+  a switch outside the routes is locked, blocked or under a train. A
+  reason that passes (a section occupied, the stretch's direction) puts
+  the route into the interlocking's queue and the answer says so; the
+  server's own waiting list is used only for what its older check
+  finds. The map's preview says the same before the click.
+- *A reception by the invitation signal* through these commands is
+  refused: in the interlocking it is a responsible command (a reason,
+  two steps, the button held), given at a dispatcher's console.
+- *Kuban, measured.* The 828 station routes of the route database give
+  1 656 ways (both directions): 1 523 lie along the table's train
+  routes, 102 along its shunting routes only (from shunting signals),
+  31 pass a signal no route leaves along the way (Краснодар-1 «ЧМII»
+  12 and «ЧМI» 1, Тимашевский обход «Н» 8 and «Нд» 8, Ведмидивка «Ч» 1
+  and «ЧД» 1): those segments wait with the reason. None is off the
+  graph.
+- *Checks.* `openrts.signalling_route` (`test_way`: the way from the
+  stretch onto a track, through a station to the next one, from a
+  signal with no train, from the throat with a switch alone, the even
+  way, a shunting order past an entry signal, off the graph; the routes
+  asked by their numbers; the command's text keeps the number).
+  `openrts.content.signalling_server` on Kuban: the console's route of
+  a train is asked of the interlocking and stands from the entry
+  signal, the unit open, the route's switches locked in the game, none
+  of them held by the server; asked twice it stands once; cancelled, the
+  signal closes at once and the route is released in the interlocking's
+  3 min; set again, a train the server drives runs in and the route is
+  released behind it; a route without a train from the signal and its
+  cancel; a shunting order past the entry signal refused; the station
+  paths' numbers above (at least 95 of 100 with routes); the console's
+  throw of a switch locked in a route refused with the route's name. A
+  live run of the server: `route 1 <signal>`, its cancel, `segment 1
+  2034` («Ч => 2 путь»), its cancel, the next segment waiting for the
+  cancel's 3 min and then set by itself with its switches thrown.
+- *The stage's «Done when» list.* Without the option the server's tests
+  pass with the same numbers (`server_test`, `content.server_kuban`,
+  `signal_test`, `path_test`, `track_test`); the interlocking's own
+  tests, the game time, the instances, the tick's order, the unknown
+  occupancy, the confirmations and the dependencies are parts 1 to 3;
+  the live run on Kuban with routes from a console and by segments is
+  above. Not done: `TrackTraveller::leave` and `Train::step` still write
+  the junctions' `occupied` and `clearance` (the trains' code is its
+  author's; the interlocking takes its occupancy from the trains'
+  places and does not read those flags), and `game_server.cpp` keeps
+  its older routes for the server without the option.
+- *Not yet.* The interlocking's state in the server's saves. The
+  segments' line still counts the interlocking's switches as thrown
+  («переведено стрелок: 5 из 5») while their route waits. A player's
+  own throw of a switch from the cab is as in part 2 (followed where
+  the switch is free, stopped by the game's lock where a route holds
+  it). The server's commands are above every seat: a route asked at the
+  server's console is set at a station a ДСП holds too, and the journal
+  names the server.
+
 ### Stage 1a: the station diagram builder
 
 **Builds.** `diagram/` layout (`slice`, `build`, edits as constraints),
@@ -1884,6 +2848,104 @@ in `signalling/derive_stations.cpp`), `openrts-signalling --layout <station>
 - labels: on Краснодар-1 whole at 1920 × 1080 and on each of its parks, no
   two labels overlap (the builder's count), track numbers and signal
   letters at 13 px or more at 100 % scale.
+
+**State (2026-12-18).** Built, not yet released.
+
+- *What there is.* `signalling/derive_stations.cpp` (its own target
+  `openrts_signalling_derive`, so that `openrts_signalling` does not link
+  simulation and formats): the stations, their tracks, platforms and parks
+  from the track labels, the platforms and the `.rtsdb` tracks; a Roman
+  main track joins its Arabic twin (I = 1 where they share 60 % of the
+  shorter). `diagram/src/{slice,rows,columns,crossings,labels,edits,build,
+  write}.cpp` with `include/openrts/diagram/builder.hpp`;
+  `openrts-signalling` (`--stations`, `--layout`, `--all`, `--png`,
+  `--png-folder`, `--parks`, `--json`, `--edits`); the tests in
+  `tests/diagram_builder_test.cpp` (`openrts.diagram_builder`,
+  `openrts.content.diagram_builder`).
+- *The whole station is an overview.* Its labels hide by the zoom, as the
+  АРМ's sheet 46 does; a park's view shows them all. The labels' room is
+  kept only where a park's view takes them (a park's tracks and the throats
+  next to it, at the park's scale: half the reference room), and everywhere
+  at a station with no parks. A track's number always fits its own piece.
+- *A console's own layout* (`BuildOptions`, `console_spacing`; since part
+  3 of stage 1). The overview packs a station for a picture; on a console
+  its lamps and texts were pressed into one another. With a unit given the
+  builder lays the station for a console: the columns `xscale` and the
+  rows `yscale` units apart (1.5 and 2.2), so a lamp and a letter are small
+  beside the track's intervals, as on a console drawn by hand; every label
+  (a signal's head and name, a switch's number, a track's) has its room at
+  that unit and at any larger one; a band between two rows holds the
+  labels of the row over it and of the row under it one above the other;
+  a neighbour's name stands over its stub from the stub's end inward and
+  takes no width. The layout carries `scale: [xscale, yscale, unit]`;
+  `diagram::draw` takes `DrawOptions::xscale` (the unit sizes the glyphs,
+  the columns are `xscale` units apart; a switch's gap keeps its size on
+  the screen). `openrts-signalling --console` shows it. Found on the way:
+  a row's order that contradicted a piece (two ways into one switch on
+  its row) was dropped only after the labels' room between that piece's
+  ends; it is not asked now.
+- *Rows.* The stations' axis is solved with every piece a spring as stiff as
+  it is short, so where a loop's lengths disagree (a wye, a bypass) the long
+  pieces stretch and no short one turns against its way. The units a
+  switch's two branches lead to lie on different rows; a slip's four
+  switches take two rows on each side, so its lines cross as an X; a
+  switch's branch that leaves it level keeps a column level.
+- *Done when, point by point:*
+  - synthetic stations (through, junction, terminal, a hump's ladder, two
+    parks): no extra crossing, no bad switch, no label overlap, I below II
+    in the middle — holds;
+  - Краснодар-1 with no hand edits: 146/146 switches, 78/78 tracks,
+    143/143 signals, both real crossings kept, no bad switch, 80 ms — holds;
+    12 extra crossings (aim 8) and 161 × 34 cells (aim 151 × 33) — not
+    met. All 12 are in one throat where the parks meet: connectors across
+    8–15 rows;
+  - an edit survives a rebuild (track 3 a row down, a switch two columns
+    along, the station grown by a siding); an edit of a removed object is
+    reported and changes nothing — holds;
+  - a park's cut has stubs to its neighbours, named outward — holds;
+  - every station of Kuban (14) and Uspensk (24 laid out, 14 places with no
+    track of their own: block posts, borders) lays out with no error, the
+    slowest under 120 ms — holds. Kuban has no bad switch at any station;
+    Uspensk has 8 left (from 51): four switches whose branches both go on
+    along their row while the rows beside are taken, two tracks that leave
+    their switch at once on a diagonal toward another row, a slip of three
+    switches, a dropped pure diagonal;
+  - labels: each of Краснодар-1's four parks with no overlap, none on a
+    lamp, no neighbour's name across a track; fonts 14.3/13.4 px — holds.
+    The whole station at 1920 × 1080 is an overview now (this aim is
+    dropped).
+- *Успенская.* 267 × 32, 20 real crossings of which 4 kept, 72 extra: the
+  same cause as Краснодар-1's throat. 69 of the 72 involve a connector across
+  two rows or more, 62 of them one of 20–60 m across 7–14 rows: the
+  switches of one throat sit on the rows of the tracks their stems lead to,
+  far apart. The station's own 20 real crossings make it worse: a track
+  above the yard at one end and below it at the other has one row. Next:
+  split a unit where it crosses others on site, or let a ladder's switches
+  take the rows between.
+- *The edits file* (`signalling.json5` of the route or the dispatcher's
+  own; by name, never coordinates):
+  - `track:N` with `row` (± rows) or `label` (its text);
+  - `switch:N` with `column` (± columns), and `place: "tile_x,tile_z,uid"`
+    to find it after its number changed;
+  - `signal:NAME` with `hide`;
+  - `exit:BEYOND` with `label` (the neighbour's text);
+  - `section:NAME` with `label`: the builder's section renamed (several to
+    one name make one section, «37-43СП»). The builder's names: «NП» a
+    track, «nСП» a switch, «<entry>П» the piece at an exit, «К<tdb>» the
+    rest. The routes take the names the diagram has; there is no list of
+    their own.
+- *What stage 1 needs to show these diagrams with the players' trains.*
+  The interlocking's sections join the diagram's pieces by
+  `LayoutSource.pieces` (the TDB node and its from–to); the same key gives
+  the occupancy (a train's TDB node and offset → a piece). Switches by
+  `LayoutSource.switches` (junction and place), signals by their TDB items;
+  `write_layout` writes all of it into the JSON5. One source of names: the
+  builder's patterns, renamed by the edits file; stage 1 keeps the patterns
+  and cuts the sections at signals and fouling points, so the diagram's
+  pieces take their sections from the interlocking (its state, part 1).
+  Where to build: on the server when a line starts (0.1 s for Краснодар-1)
+  and sent to the consoles, or ahead as files. The author's edits file per
+  route.
 
 ### Stage 2: one read interface
 
@@ -2102,6 +3164,612 @@ automation, responsible commands) say which picture shows them until
 they are drawn. Today's console is not moved into `dispatch/` yet: that
 and the login are what remains of this stage.
 
+**Built so far (2026-12-18): every sheet, and the АРМ as a simulator.**
+
+- Every sheet of the plan, 01–53 (but the kit's sample 00), is a scene
+  `arm/demo/NN-*.json5` drawn by real windows: `openrts-arm --demo NN`.
+  A window's content is blocks read from JSON5 (`dispatch/blocks.hpp`:
+  properties, tables, cards, banners, menus, timers, a diagram with what
+  is drawn over it); the ДНЦ's line is `line.hpp`, the ГИД `graph.hpp`.
+- The interlocking is a library, `signalling/` (`openrts_signalling`), with
+  no window and no network in it: the infrastructure built from station
+  layouts (`plan.hpp`), the state, the commands with the reasons of a
+  refusal, the tick (`world.hpp`), the canonical text of the state and its
+  hash. It is the volume of stages 1 and 3 that Берёзово and the stretches
+  of the demo line Сосновка — Кедровая need; the server takes the same
+  library in stage 6.
+- A console talks to it through `signalling::Session` (`session.hpp`): one
+  snapshot, then changes, a digest to check the mirror, the replies, the
+  messages window's lines, the ГИД's events, the selector's voice lines,
+  documents to a driver. A server gives the same interface over the
+  network; connecting to it replaces the transport and nothing else.
+- `openrts-arm` with no arguments is the simulator: the session's other
+  side is `signalling/sim/` in the same process (the line from
+  `arm/demo/sim-line.json5`, trains that run by the signals, the
+  automation of stations nobody holds, bot ДСП and ДНЦ, faults). The live
+  consoles are `dispatch/desk.hpp` (АРМ ДСП), `line_desk.hpp` (the ДНЦ's
+  line, the ГИД that writes itself, the selector) and the workplace that
+  holds them with the simulator's own window (`dispatch/workplace.hpp`):
+  seats, faults, trains, recordings.
+- **The trainer's second line: the district station Кленовая**
+  (2026-12-19; asked by the dispatchers among the testers: a station
+  «потяжелее», for shunting work). `arm/demo/sim-yard.json5` is the
+  made-up section Ольховая — Кленовая — Ивовая; its middle station,
+  `arm/demo/klenovaya.layout.json5`, is an участковая станция of 26
+  switches: two main tracks with two crossovers in each throat, the
+  receiving and departure tracks 3, 4, 5, 6, the sorting and departure
+  tracks 7, 9, 11, the headshunt 13 at the odd throat (вытяжка: it serves
+  tracks 5, 7, 9, 11 and no others), the locomotive dead end 8 (to tracks
+  4 and 6), the goods yard's dead ends 15 and 17 behind the even throat
+  (from tracks 5, 7, 9, 11). 172 routes: a reception from either end onto
+  each of the nine tracks, a departure from each, the shunting routes. The
+  file's morning: freight trains that stop for a quarter of an hour,
+  passenger and suburban trains, train 2003 formed on track 9 (it leaves
+  when the ДСП opens Н9), and three shunting units, М51 on the headshunt,
+  М52 in the goods yard, М53 in the dead end 8 (since step 2 also eight
+  cars with no locomotive, В1, on track 17). This is step 1 of the
+  heavier station: the units run by the shunting signals as the first
+  line's М5 does («Тренажёр» → «Поезда»: turn round, stand), so a move
+  from track 7 to track 11 is Ч7 → 13, turn round, М7 → 11. Cars, coupling
+  and uncoupling are step 2 (the next point but one); commands to the
+  shunter and scenarios with tasks are the next steps. A bot ДСП at Кленовая keeps the
+  through routes of the main tracks set and sends nothing from a side
+  track (as on the first line): 2003 is the person's train.
+  - **Choosing the line.** «Файл» → «Учебная линия» lists the lines beside
+    the program: the files `sim-*.json5` of the folder `arm-demo` (not the
+    diagrams, `*.layout.json5`) that have `stations` and a `scenario`, each
+    by its `name` and its `about` («Ольховая — Ивовая: участковая станция
+    Кленовая (парки, вытяжка, тупики)»). The one chosen starts its own
+    scenario; its file's name is kept in the layouts' folder
+    (`trainer-line.txt`) and the program opens with it the next time
+    (`--line` given: that line, nothing remembered is read; a capture
+    always starts with the first line). A line of one's own is a file put
+    there under such a name.
+  - **Recordings.** A recording or a snapshot names its line's track by its
+    hash (`infra`), as before: one made on another of the trainer's lines
+    is opened with that line, which is found among the listed files by
+    that hash. Nothing in the files' format has changed, and the first
+    line, its hash (`99444ed0…`) and the testers' recordings are as they
+    were.
+  - **Tests.** `openrts.signalling` (`test_yard`): the table of Кленовая
+    (the routes of the yards, the headshunt, the dead ends, their
+    buffers), a unit's move from track 7 to track 11 by the headshunt with
+    a reception onto the locked track refused meanwhile, 2003's departure
+    by the person's hand, the file's morning with a bot at the station
+    (every train leaves the line, the units stay). `openrts.diagram`: the
+    three hand-made diagrams (Берёзово, the passing station, Кленовая) in
+    the diagram's part of a 1920 × 1080 console have no text over another
+    text or over a signal's lamps (`diagram::count_labels`).
+- **The trainer on a real route** (2026-12-19, a first cut). «Файл» →
+  «Маршрут RTS…» (or `openrts-arm --route <the route's folder>`, or
+  `--root <the game's folder> --route <name>`) opens a route of the game
+  as the trainer's line with no server and no file between: the program
+  reads the route's track database and signals from the game's folder and
+  goes the server's way with `--signalling-route` (`build_route_line` →
+  `console_files` → `load_line`), in `arm/src/route_source.cpp`. The window
+  asks for the game's folder (kept in `rts-root.txt` of the layouts'
+  folder), lists its routes (the folders of `ROUTES` with a `.tdb`),
+  builds the chosen one off the window's thread and then asks for the
+  seat: the station whose ДСП the person will be. The route and the seat
+  are kept (`rts-route.txt`), and the program started with no arguments
+  opens them again; a trainer's own line chosen in «Учебная линия» takes
+  that place back. Nothing is written into the game's folder.
+  - **What works.** Each station's diagram as a console on the server
+    shows it, the interlocking's table on it (Kuban: 14 stations, 555
+    switches, 1135 signals, 2678 routes with the ways out past the entry
+    signals), routes set by hand under the same rules, the reasons of a
+    refusal, the queue, the stretches' directions, the ГИД. The person sits
+    as the ДСП of the station chosen in the window (`--seat <station>` on
+    the command line; «Тренажёр» → «Моё место» changes it), the other
+    stations are the automation's. The trainer's own trains run on it too: «Тренажёр» →
+    «Поезда» puts one at an end of the line or on the chosen section, and
+    it goes by the signals.
+  - **How long it takes.** Kuban on the testers' build: 2.2 s from the
+    click to the diagram (the files' index and the track database 1.3 s,
+    the stations 0.5 s, the diagrams 0.3 s, the routes and the consoles'
+    texts under 0.1 s). No cache beside the route is needed. A tick of the
+    whole route costs about 0.02 ms.
+  - **What the program links for it.** `openrts_signalling_route`,
+    `openrts_simulation` (the track database), `openrts_core` (the files of
+    an installation with its mods), on top of `openrts_formats` it had: no
+    renderer; the program is 7.7 MB with them.
+  - **Timetable, speeds and grades** (2026-12-19; format 3 of the
+    recordings, rules still 12; all of it in `timetables.md`). A route
+    opened in the trainer has a timetable now (the file
+    `timetables/<route>.timetable.json5` in the АРМ's folder: the route's
+    scenarios' trains, the rest made from the running times), its speed
+    posts and its heights are read into a `signalling::LineProfile` beside
+    the infrastructure, and the session's trains run as trains: each by
+    its category's and its consist's strength, under the limits over its
+    whole length, with the grades, by the timetable's times. The ГИД has
+    the plan, the fact, the forecast and its alarms; the card's
+    «Расписание» is filled; «Вид» → «Данные маршрута» lists what the
+    route's data lacks. The timetables are a library of their own
+    (`openrts_timetables`) that knows nothing of the interlocking: the
+    trainer is one consumer of it.
+  - **The automation on a whole line** (scenarios with `dynamics` only).
+    A route is set for the train that needs it and is not kept; a train
+    with a technical stop goes to a side track that leads on, another to
+    the main track or, when it is taken, to a side track; route signals
+    of a big station are opened; a single track's direction is asked for
+    the train before it. A block signal inside a station's borders that
+    belongs to no stretch (Краснодар-2, Ведмидивка on Kuban) is never
+    lit: such a train runs past it, and «Данные маршрута» names it. A
+    scenario without `dynamics` keeps the automation it had.
+  - **What it lacks.** The automation does not plan ahead (two long
+    trains can lock each other at a small station); trains appear only
+    where the line has an open end or on a station's track; a timetable
+    is edited in its file, not in the program; a recording made there
+    opens only while the same route is open (it is not among the lines of
+    «Учебная линия») and, made with `dynamics`, only with the same speeds
+    and grades. The line's hash is the one a server builds, so a recording made
+    on a server and one made here name the same track. **Before the game
+    moves to the new system the user checks the АРМ with the server over
+    the network; `--signalling-route` is not the default until then.**
+  - **Test.** `openrts.content.signalling_route` (`trainer_on_route`): the
+    consoles' line of Kuban handed to the trainer's simulator, the
+    automation's routes, the person's own route at Титаровка, a train from
+    each end of the line ten minutes on.
+- **Cars in the trainer** (2026-12-19; rules 12, format 2 of the
+  recordings; step 2 of the heavier station). A trainer's train is made of
+  a locomotive and cars, and cars can stand on a track with no locomotive.
+  - **What a train is made of.** A train's plan may count its cars
+    (`cars: 41`: so many behind the locomotive; `loco: false`: cars with no
+    locomotive, put on a section by `where`). A train given as one piece,
+    as every train was before, is counted when it is first taken apart: a
+    locomotive of 20 m before cars of 14 m; a suburban train and a
+    shunting unit given as one piece are not taken apart (a multiple unit,
+    a locomotive alone). The engine keeps the count, the cars' length
+    together and how many of them are before the locomotive the way the
+    train runs (`cars`, `cars_mm`, `ahead` of `sim::Train`): turned round,
+    a train that pulled pushes. Cars may be on both sides of the
+    locomotive.
+  - **Uncoupling.** «Тренажёр» → «Поезда», a train chosen, the part
+    «Вагоны»: the consist in words left to right as on the diagram («10
+    ваг. — локомотив»), how many cars to leave, «Отцепить N слева» and
+    «Отцепить N справа». The train must stand; the cars are taken from
+    that end as far as the locomotive (more than there are, or cars from
+    the locomotive's own end: a line in the protocol, nothing done). They
+    stay where they are as cars with no locomotive named «В1», «В2», …: a
+    plate of the shunting colour with no arrow on the diagram, «10 ваг. без
+    лок.» in the list. The plates of several trains in one section stand
+    side by side, left to right as the trains stand on the track (the
+    trainer tells the console where each is; before, they were drawn one
+    over another at the section's middle). The interlocking sees them as an occupied section
+    like any train; the ГИД draws no thread for them, the automation sends
+    them nowhere and no command is for them but «Убрать».
+  - **A stop before what stands on the way** (rules 12). A train looks for
+    another train's body on its way, the way the switches lie, no farther
+    than the place it would stand at anyway (a closed signal, the end of
+    its shunting route, a buffer), and stands 10 m before it. Under rules
+    1 to 11 it ran through: a move sent onto an occupied track (rules 10
+    lock such a route) stood inside the cars. A body the head is already
+    inside of does not hold it, so two trains of an old snapshot that
+    stand one in the other part as they did.
+  - **Coupling.** «Прицепка: подъехать и сцепиться» (the button says
+    «Прицепка: отменить» while it is on, the list says «прицепка») makes
+    that stop the cars themselves: the train runs up to them and the two
+    are one train, the cars before the locomotive; the protocol says
+    «поезд М51 сцеплен с вагонами В1: в составе теперь 10 ваг.». It may be
+    switched on before the route is set: the move then couples as it
+    arrives. Only cars with no locomotive are taken: at a train with its
+    own locomotive the move stands and the protocol says why. To take the
+    cars a train has just left behind it, it is turned round first.
+  - **A move with cars.** From then on the cars are the train's length:
+    the same shunting routes, the same stop with the tail 3 m behind a
+    shunting signal, the same release of the sections behind the tail. The
+    test's work on Кленовая: 2003 leaves ten cars on track 9 and departs;
+    М51 comes from the headshunt by М7 → 9 (a shunting route onto the
+    occupied track), stands 10 m before them, couples, turns round, pulls
+    them to the headshunt (Ч9 → 13), turns round, pushes them onto track
+    11 (М7 → 11), leaves them there and goes back.
+  - **New cars.** «Новый поезд» has «вагоны без локомотива (на выбранной
+    секции)»: standing cars put on the section chosen on the diagram.
+  - **The files.** A recording has the actions `uncouple` and `couple`, a
+    snapshot the trains' cars; a file with neither is byte for byte what
+    it was, and the format's number is 2 so that an older program refuses
+    a file with cars in words (docs/signalling-recordings.md, "Versions").
+    The first line, its hash and the recordings of the tests are as they
+    were: the program's seven and an hour of a tester's live work at
+    Берёзово (`08-tester-hour.json5`, the twelfth build, rules 11) end in
+    the same states under rules 12.
+  - **An order to the driver and the shunter's reports** (step 3 of the
+    heavier station). «Приказ машинисту» in the same list: «Проехать N ваг.
+    и встать» — the train runs so many cars' lengths the way it faces (its
+    own cars' length, 14 m for a locomotive alone), as far as the signals
+    and what stands on its way let it, and then stands held («задержан
+    тренажёром»; «Отпустить» or a new order moves it on); the list shows
+    «приказ: ещё 42 м», the button «Приказ: отменить (осталось 42 м)»
+    calls it off. That is «осадить на пять вагонов»: turn the train round,
+    set its route, give the order. The protocol carries the reports a ДСП
+    hears by radio: «поезд М51 остановился перед вагонами В1: до них 10
+    м» (or «перед поездом …») when a train comes to a stand before a body,
+    «поезд М51 проехал, сколько было сказано, и стоит» when an order is
+    done, and the coupling's line above. An order is the action `order`
+    of a recording (a train's number and `cars`; 0 calls it off) and
+    `order` of a train in a snapshot.
+  - **Scenarios with tasks** (step 4 of the heavier station). A scenario
+    may list what the person is asked to do: `tasks` beside `trains`, each
+    with its `text` and what must hold for it to be done, all of it at one
+    moment: `cars: {on, count}` — so many cars with no locomotive stand
+    with all their length on the section; `gone` — the train of that
+    number is not on the line and not due to come; `free` — the section
+    is free; `train: {number, on}` — the train stands with all its length
+    on the section; `by` — the clock it is asked by («08:40»); `after` —
+    the task counts only once the task of that number is done («вернуть
+    М51 на вытяжку, когда вагоны переставлены»: the unit stands there at
+    the start too). The simulator looks at them after each tick and marks
+    a task done once, with the tick; the tasks and their ticks are part of
+    its state (a snapshot keeps them, a recording's scenario has them),
+    left out where there are none. The «Тренажёр» window shows «Задания:
+    выполнено 1 из 5» first: each task's text, green when done («выполнено
+    в 08:11:25»), yellow when done after its time («позже срока (к
+    08:40:00)»), «не выполнено; срок — к 08:40:00» until then; the
+    protocol says «Тренажёр: задание 1 выполнено: …». The morning of
+    Кленовая has five: send 2003 leaving ten of its cars, move them to
+    track 11 by the headshunt by 08:40, bring М51 back to the headshunt,
+    take the eight cars of track 17 to track 7, lead every train of the
+    morning through. Nothing is scored and nothing ends the session: the
+    tasks say what the work is and when it was done.
+  - **What it does not do yet.** The orders are the trainer's list, not a
+    radio: a train is not told «вытянуть за М7» in one word (its route and
+    the rule of the tail 3 m behind the signal do that), and it asks for
+    nothing itself. Cars have no numbers, loads or destinations, so a task
+    counts cars on a track, not which cars. A task has no mark for a train
+    late by its timetable (the ГИД shows that). A train cannot be told to
+    take a train with its own locomotive (a second locomotive, a pusher).
+  - **Tests.** `openrts.signalling` (`test_cars`): the work above with its
+    refusals, the interlocking's view of the cars, a snapshot with cars
+    restored to the same hash, the session saved as a recording of format
+    2 and played to its hash, a train with its own locomotive not taken,
+    an order of five cars run to within 0.3 m and reported, an order
+    called off, a snapshot with an order under way, four tasks done in
+    the order of the work (one of them late, one waiting for another) and
+    carried to a console; the versions' test
+    reads a file of format 1 with the note and plays it to its hash.
+- **The same route twice** (rules 3, 2026-12-18). A route asked again
+  while its instance waits in the queue is refused («маршрут Ч6 →
+  Сосновка уже в очереди», `route_already_queued`); one that is set is
+  refused as before («маршрут … уже задан от светофора …»). Under rules 1
+  and 2 it went into the queue a second time: the train left by the
+  first, the second locked at once and opened its signal for nobody,
+  holding the throat (found by the testers). The next instance of auto
+  working is made by the interlocking itself and is not touched.
+- **A shunting move ends where its route does** (rules 4, 2026-12-18;
+  `signalling/sim/simulator.cpp`, `shunting_way`). The simulator's
+  shunting train enters a section only when it is locked in a shunting
+  route or is the track or section that route leads to, and never a
+  stretch's section: where a route's end has no signal of its own (Ч5 →
+  НП: the section behind the entry signal) it stands 15 m before the
+  joint, inside the station. Before, it ran on until a signal that faced
+  it: out behind Н onto the stretch, against a train (found by the
+  testers). Dead ends and tracks are as they were: at the end, at the
+  signal that faces it.
+- **Toward a stretch a shunting route ends behind a shunting signal**
+  (rules 5, 2026-12-18; `signalling/src/plan.cpp`, `adjoins_stretch`).
+  The dispatchers among the testers: a shunting route to the entry
+  signal (behind the last shunting signal, to the station's boundary) is
+  not set; where НП or ЧП has no shunting signal, one is put; an occupied
+  stretch does not refuse the route, the driver keeps inside the station.
+  The table is derived by one rule, with no list of exceptions. A
+  shunting route's walk that comes to a track section which runs with no
+  switch to a block section (the section before the entry signal) makes a
+  route only when a signal a shunting route starts from stands at that
+  section's inner end, facing into the station: the one that brings the
+  move back. Such a route locks the throat, leads onto that section
+  (`destination`), is marked `Route::behind_signal`, named by the signal
+  («Ч5 → за М3») and asked for by it: a command that names the section as
+  its end finds no route («нет маршрута от Ч5 до НП», `no_path`), and the
+  console neither lights the section as an end nor takes a click on it
+  (the strip says which signal to click). Nothing of the stretch or of
+  the approach is checked: the route is set with a train before the
+  entry signal, and the move stands 15 m before the boundary (rules 4).
+  The trainer's stations got the signals they lacked: Берёзово М3 (НП)
+  and М6 (ЧП) beside М1 (НДП) and М2 (ЧДП); the small stations М1 (НДП),
+  М3 (НП), М2 (ЧДП), М4 (ЧП). A real station (stage 1) with no shunting
+  signal at a throat's boundary gets no shunting route toward that
+  stretch.
+- **A shunting move stands right behind the signal that brings it back**
+  (rules 7, 2026-12-19; `signalling/sim/simulator.cpp`, `back_signal`,
+  `clearing`). The testers sent М5 behind М3 and pressed «Стоять» as soon
+  as its mark stood on НП: the 40 m move stopped at once with its head
+  37 m past the signal and 3 m of its tail still before it, on 1СП.
+  «Развернуть» then put its head on 1СП, before М3; the route Ч5 → за М3
+  stayed «занят поездом» and no route from М3 could be set. Left alone
+  the move would have run on to 15 m before the section's far joint, by
+  the entry signal, for some ten seconds more, and nothing told the
+  dispatcher that it was not yet behind the signal. Now a shunting move
+  whose way ends in a section it came into past a shunting signal facing
+  back (not a station track) stands right behind that signal, its tail
+  3 m past the joint; a move longer than the section stands as before,
+  2 m before the far joint. And «Стоять» pressed while its head is
+  already behind that signal and it is not yet at that place does not
+  stop it across the joint: the move pulls on to its place and stands
+  there, and the journal says so («поезд М5 встанет за светофором М3:
+  его хвост ещё перед светофором»). Everywhere else «Стоять» stops a
+  train at once, as before. `openrts_signalling_replay --train <number
+  or id>` prints where a train's head and tail are each time it stops,
+  starts or turns round: the tool this was found with.
+- **The aspects follow РУ-56-2018** (rules 7, 2026-12-19;
+  `signalling/src/world.cpp`, `World::Impl::aspect`). The interlocking's
+  aspects were compared with «Руководящие указания по применению
+  светофорной сигнализации в ОАО „РЖД“» (the pages below are the
+  document's own). What agreed: reception on a main track one yellow,
+  passing by it the green, reception on a side track two yellows, passing
+  by a side track two yellows with the upper one flashing (p. 13); the
+  shunting lunar white and blue, the invitation a flashing lunar white on
+  the same lamp (9.3, p. 11). What was changed:
+  - a departure onto the wrong track where the train runs by its cab
+    signal (no block signals stand for that way) shows the lunar white
+    beside its aspect: one yellow and the white with one block free, the
+    green and the white with two or more, two yellows (the upper one
+    flashing with two blocks free) and the white from a main track over
+    a switch's minus (3.2.4, p. 7; drawings pp. 14, 21, 66). Before, it
+    showed the aspects of the right track. Where the route has block
+    signals for both ways on that track (a two-way automatic block with
+    masts, pp. 24, 57) the exit signal keeps the ordinary aspects; the
+    route indicators of those pages are not modelled;
+  - the exit signal of a side track shows one yellow or the green also
+    when its route goes over a switch's minus (pp. 13, 21). Before: two
+    yellows. A main track is one whose number is a Roman numeral (I, II,
+    IА); the exit signal of a main track over the minus shows two
+    yellows as before, the upper one flashing with two blocks free;
+  - a signal open by the straight way whose next signal is open with two
+    yellows shows one yellow flashing: an entry signal before a main
+    track's exit signal open over the minus, and the block signal before
+    an entry signal open onto a side track (p. 13). Before: the green;
+  - an invitation is not given for a departure onto the wrong track
+    (3.2.4, p. 7; 9.2, p. 11; drawing p. 32): the command is refused
+    with its reason.
+
+  Left as they are, for the people who know the rules to decide: the
+  entry signal before an exit signal open onto the wrong track (the
+  document's note to pp. 14 and 21 waits for a change of the rules of
+  operation; here it shows what it shows before any other exit signal);
+  the older aspects that existing interlockings may keep
+  (3.1.4, 3.2.5, p. 7). Where the stretch is one block (p. 33, case 1)
+  the exit signal stands right before the next station's entry signal,
+  and the same rule gives that page's aspects: one yellow before it
+  closed, the yellow flashing before it open with two yellows (the exit
+  signal of a side track too: Н3, Н5 there), the green before it open by
+  the straight way. The trainer's line has no such stretch (every one
+  has five blocks or more), so there an exit signal never shows a
+  yellow flashing, and no test sets that case. A signal that can show two yellows is drawn with two yellow
+  lenses (`lenses_shown`: a second one below the red where the signal's
+  own set has one and some route of it shows two yellows, `two_yellows`;
+  p. 13: the exit signals of main tracks Н1 and Н2 have two, a side
+  track's Н3 one). Until 2026-12-19 a main-track exit signal was drawn
+  with the four lenses of its kind, and its «два жёлтых, верхний
+  мигающий» looked like one yellow flashing, an aspect no exit signal
+  shows: the dispatchers among the testers reported it as a flashing
+  yellow on exit signals. The interlocking's state was right and is
+  unchanged (no new rules version). The test sets every departure of the
+  trainer's line from a side track onto the right track: the green with
+  two blocks free or more, one yellow with one, and the green also with
+  the next station's entry signal open onto a side track. In the game the mast shows what the
+  route's own signal scripts show: the server opens and closes the
+  signal, the aspect above is what the consoles show.
+- **A reception route by the ПТЭ and the ИДП: checked** (2026-12-19;
+  `test_reception_rule`). The dispatchers among the testers gave the
+  base rule: for a train's reception route the switches must stand as
+  the route wants and have their control, and the receiving track with
+  every section of the route must be free. The code was compared with it
+  and one thing was changed, in a departure (below). A train route (reception or departure)
+  whose receiving track or any section is occupied is not locked and its
+  signal is not opened (`World::Impl::check`, `section_occupied`); onto
+  an occupied track a train is received by the invitation alone. A
+  switch with no control refuses the route under either rules
+  (`switch_no_control`, never queued). A locked route's signal opens
+  only when every switch of it, the flank ones too, stands in its
+  position with control and every section is free (`may_open`), and
+  closes when one of them is lost under the open signal. Such a
+  route asked from a console is refused under both sets of rules and
+  nothing is left of it; the server's own waits in the queue with
+  nothing locked and nothing thrown (rules 11, the next item). A
+  departure has one condition more, from rules 10: the
+  first block section past its exit signal is free (`block_occupied`).
+  With it occupied the route is not locked at all (the dispatchers among
+  the testers: «не должен замыкаться»): refused from a console, kept in
+  the queue when the server asks; before, the route was locked and its signal
+  waited closed. An exit signal's invitation is given as it was. The
+  tests' six recordings end the same.
+- **The queue is for what nobody gives by hand** (rules 11, 2026-12-19;
+  the user's decision, after the dispatchers among the testers asked for
+  no simplification there). A route asked from a console — a ДСП's or a
+  ДНЦ's, in the trainer and on a server — that cannot be locked at once
+  is refused with its reason under both sets of rules
+  (`World::Impl::handle`, `by_hand`): the occupied section, the route
+  that holds it, the stretch's direction, the first block section.
+  Nothing is left of it; the dispatcher asks again when the obstacle is
+  gone. The queue (`Phase::waiting`) is kept for four things: the
+  server's own routes (its trains' ways, a player's from his map, a
+  mod's, its console's: the commands of `Role::server`), a station's
+  automation (`Role::automation`; the trainer's own asks only what can
+  be locked at once), auto working (the next instance of its series is
+  made waiting when a train has used the one before) and «Выезд за
+  входной» while it waits for its consents. They wait under the
+  «Профессиональные» rules too (there the server's route was refused
+  before). For a route that waits:
+  - it locks no section and no switch, throws no switch and opens no
+    signal; it holds nothing at all: another route may be set past it,
+    from the same signal too, and then it waits for that one as well
+    (the same route asked by the server a second time is refused as
+    queued already);
+  - before it is locked every condition of a route's preparation is
+    checked again, by the same check a command gets (`retry_waiting`,
+    `check`): the switches' control and blocks, the receiving track and
+    every section free, the hostile routes, the stretch's direction and
+    the first block section of a departure; every tick, the routes of
+    the queue in the order they were asked;
+  - the queue's window says who put it there, in the column «Поставил»:
+    «Автодействие», «автоматика станции Берёзово», «сервер: поезд №
+    2001», «игрок Иван с карты (поезд № 2001)», «карта сервера»,
+    «консоль сервера», «мод … (маршрут № 3 без поезда)», «Выезд за
+    входной». The server's words travel with the route:
+    `SetRoute::source` becomes `RouteInstance::source` (kept from the
+    server's command only; a console's is dropped). The host of a real
+    route's line fills it (`way_source`); who asked the server it learns
+    from `GameServer::RouteOrigin`, an object that lives around the
+    calls that set a route: a player's message from his map, the
+    server's own map window and console, a mod's `track.route`. A
+    segment the server lays later by itself is the server's;
+  - the one who controls the station takes it out («Убрать из очереди»,
+    `CancelRoute`): its ДСП, or the ДНЦ where the station is under
+    dispatcher control; another station's ДСП and a ДНЦ over a ДСП's
+    station are refused (`not_your_station`). The server does not ask
+    the same way again by itself; the train's next request does.
+
+  The wire: `source` is a new word of the state, the consoles' level 4
+  (`session.hpp`). To a console of an earlier build the server sends the
+  routes without it and the hash of that. Such a console on a new server
+  gets a refusal where its own preview still says «встал бы в очередь»;
+  a new console on an earlier server shows a route queued there as
+  before. In the trainer the rules are named «Игровые» (стрелка
+  переводится 1 с) and «Профессиональные» (стрелка переводится 3 с): the
+  time of a switch is the one difference left. A route's preview on the
+  console says «Сейчас был бы отказ» under both. Checks:
+  `test_queue_rules`, `test_refusals`, `test_direction`,
+  `test_reception_rule` (`tests/signalling_test.cpp`); what changed in
+  the tests' recordings is in signalling-recordings.md.
+- **A shunting route locks its last section** (rules 9 and 10, 2026-12-19;
+  `Route::locks_destination`, `Route::tail` found by
+  `Infrastructure::finish`; `World::Impl::lock`, `release`). A shunting
+  route used to lock its throat only: the section the move was sent onto
+  (a track of the station, a dead end, the place behind a shunting
+  signal of the throat's boundary) was never locked and had no band (the
+  dispatchers among the testers: it should be locked, in the dead end 7
+  of Берёзово and in every shunting route). Now that section is locked
+  together with the route's own when it is free, and the band on the
+  diagram runs to its far end: to the exit signal of the track, to the
+  buffer of a dead end, to the entry signal behind «за М1». It is let go
+  with the route's last throat section: when the whole move has left the
+  throat for it, or with the route's cancel or artificial release. Onto
+  an occupied section the route is set as before (a move is sent onto an
+  occupied track), and from rules 10 that section is locked too (the
+  dispatchers among the testers: «на занятый путь с замыканием пути»;
+  under rules 9 an occupied one was left unlocked): let go the same
+  way, the section staying occupied. A route that ends at a
+  shunting signal facing the move has that section among its own and
+  locked it already. Train routes are as they were, and so are the ways
+  out past an entry signal («Выезд за входной»). What follows from it:
+  while such a route stands, a reception onto that track and a second
+  move onto it from another throat are not set (a hostile route: refused
+  from a console, the server's own wait in the queue) until the first move stands on the track; and
+  behind the boundary signal the section is the first one of the entry
+  signal's receptions, which wait the same way. The infrastructure and
+  its hash are as they were (the tail is found from the track, not
+  written). The trainer's line: 56 routes onto a track, 54 behind a
+  signal, none between shunting signals; Kuban: 1 092, 251 and 135. Of
+  the tests' six recordings two set such routes, and their ends differ
+  by the sections' change counters alone (rules 9); under rules 10 all
+  six end as under rules 9.
+- **An exit signal's invitation only onto a double-track stretch with
+  an automatic block** (rules 8, 2026-12-19; РУ-56-2018, 9.2, p. 11;
+  `World::Impl::invitation_out`). An exit signal has an invitation
+  where the stretch it leads onto has two tracks or more and an
+  automatic block on that track, with masts or by the cab signal alone
+  (АЛСО): a block's border stands on it between the stations. Onto a
+  single track, and onto a stretch with no block's border between the
+  stations (a semi-automatic block), the command is refused with its
+  reason (`invitation_no_block`: «пригласительный на выходном … не
+  подаётся: он бывает только на двухпутном перегоне с автоблокировкой
+  (или АЛСО)…»). A stretch that leads out of the line (no station at
+  its other end) is judged by its tracks alone: the line does not say
+  what its block is. An entry signal's invitation is as it was. The
+  trainer's line and Kuban have neither a single-track departure by an
+  invitation in their recordings nor a semi-automatic block, so the six
+  recordings of the tests end the same under rules 8.
+  What the dispatchers among the testers said, kept here as the
+  requirements for what comes later:
+  - Тимашевская — Староминская on Kuban has no masts, the trains run
+    there by the cab signal (АЛСО) and the exit signals add the lunar
+    white: the route's data are right, and the interlocking shows it so
+    (rules 7);
+  - on a semi-automatic block a train leaves by its exit signal with
+    the block, as everywhere. A written permission (form ДУ-50) is for a
+    fault: the block's consent cannot be had, or the exit signal cannot
+    be opened. Then the switches are locked for the departure by a
+    shunting route set as far as the entry signal, so that nobody
+    throws them. So a shunting route as far as an entry signal is right
+    only as a part of that case, together with the forms; it is not
+    built, and rules 5 stand (no shunting route toward a stretch where
+    no shunting signal brings the move back). When the forms are made:
+    the form ДУ-50 for a departure with the exit signal closed, and
+    with it the locking of the way out by such a route;
+  - the change of item 16 of appendix 3 of the rules of operation (the
+    entry signal before an exit signal open onto the wrong track) has
+    no answer yet: left as it is.
+- **The ДНЦ's way back.** A station's diagram opened from the line by a
+  double click has «← Участок (Backspace)» in its toolbar: the button or
+  the key shows the line's tab again.
+- **A button chooses, the same button confirms.** A command's button in
+  the object's window or under the queue only chooses the command; then
+  it reads «Подтвердить: Отмена маршрута Ч6 → Сосновка (или ПКМ на
+  схеме)» and a second press confirms, as ПКМ on the diagram and the
+  strip's «Подтвердить» do. A command given while the time stands says so
+  in the strip and in the object's window («команда дана, но время стоит —
+  выполнится после «Продолжить»»).
+- A fixed tick of 0.1 s with no clock of the machine: pause, ×1–×10, a
+  step. Recordings and snapshots, their versions and the recordings as
+  tests: [signalling-recordings.md](signalling-recordings.md).
+
+**What the simulator assumes.** Where this plan says nothing the model
+follows the usual practice of ЭЦ and МПЦ; each of these is an assumption
+to be confirmed by the dispatchers among the testers:
+
+- a route is cancelled in 4 s when its approach is free, in 3 min (a train
+  route) or 1 min (a shunting one) when it is occupied; an artificial
+  release takes 3 min or 1 min by the kind of the route that locked the
+  section;
+- an invitation is a responsible command; its light burns while the right
+  button is held on the diagram and goes out when the train's head passes
+  the signal or the button is let go; the train then runs slowly to the
+  next signal;
+- a switch takes 1 s («Игровые») or 3 s («Профессиональные», a crossover's
+  two in turn); a route from a console that cannot be set at once is
+  refused under both (rules 11; the queue is for the server's own
+  routes, the automation and auto working);
+- a stretch's direction is asked by the station that wants to send; the
+  station that sends now gives its consent (by itself when nobody holds
+  it); the lamps flash for 6 s. A departure route with auto working that
+  no train has come to yet gives way to the change; any other route onto
+  the stretch refuses it;
+- a station nobody holds is run by the server's automation: the through
+  routes of the main tracks with auto working, any other route when a
+  train comes to its signal, and a direction asked back when the stretch
+  is free;
+- with no ДНЦ on the line a ДСП's request for control is answered by the
+  server with a directive at once; the station passes when he accepts it;
+- a permissive lamp burnt out: the signal does not open; the red lamp
+  burnt out: the closed signal is dark, and the block signal before it
+  shows red;
+- a switch whose position is not reported, or one that a train has run
+  through, lets no route be set over it, and a signal open over it closes;
+  a run-through stays until it is «repaired» from the simulator's window;
+- a false occupancy closes the signal of the route it lies in; the route
+  stays locked and is taken apart by the artificial release;
+- a confirmation of a responsible command is valid for 30 s; the counter
+  is kept per station and per kind of command;
+- trains keep their speed, stop at a closed signal with no overrun, and a
+  train in the shunting mode obeys the shunting signals.
+
+**The windows.** The layout is kept between runs in the user's folder
+(`arm/layout-1-dsp.ini`, `layout-1-dnc.ini`): the ДСП's seat and the ДНЦ's
+have different windows, so each has its own, read when the seat is taken;
+«Вид» › «Расставить окна заново» gives the usual one. The invitation's
+route stands as a yellow band, the shunting route's colour (the
+dispatcher, sheet 09): the legend names both, and under the signal a
+label says whether the light burns and for how long ПКМ has been held.
+The selector's journal has the columns of sheets 52 and 53: when, who,
+what, how long.
+
+**Not built yet** (the simulator says so where it matters): variant routes
+(«В…»: the demo line has none), the queue's «Выше / Ниже / Держать», a
+station handed back by its ДСП, orders and forms to drivers (the types
+and a stub are in `session.hpp`), the plan and the forecast on the ГИД,
+voice itself (the selector's other side is a bot) and today's console
+moved into `dispatch/`.
+
 ### Stage 4b: the АРМ in a browser (later, if asked for)
 
 **Builds.** The АРМ built with Emscripten (WebGL 2), served as static files;
@@ -2253,7 +3921,9 @@ change the automation's next actions as previewed.
 3. Responsible commands: confirmation, reason, counter, journal
    **(default)**; the ДНЦ's permission as a setting.
 4. The ДСП's manual queue: kept **(default)**; "realistic set, 40 s" as a
-   setting.
+   setting. **Decided otherwise 2026-12-19** (rules 11): a console's
+   route is refused under both sets of rules; the queue is kept for the
+   server's own routes, the automation and auto working.
 5. Districts and shared throats: districts are powers; the author gives a
    throat to one district; a route through another district with its
    controller's consent **(default)**.

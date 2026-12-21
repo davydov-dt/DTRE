@@ -946,6 +946,10 @@ Bytes encode_openrts_motion(const OpenrtsMotion& m) {
     w.f32(m.acceleration);
     w.u8(m.rear_cab);
     w.u16(m.cab_car);
+    if (m.server_us != 0) {
+        w.u32(static_cast<std::uint32_t>(m.server_us));
+        w.u32(static_cast<std::uint32_t>(m.server_us >> 32));
+    }
     return w.take();
 }
 
@@ -961,6 +965,10 @@ std::optional<OpenrtsMotion> decode_openrts_motion(const ByteView body) {
     m.acceleration = r.f32();
     if (r.ok() && !r.at_end()) m.rear_cab = r.u8();
     if (r.ok() && !r.at_end()) m.cab_car = r.u16();
+    if (r.ok() && !r.at_end()) {
+        const std::uint64_t low = r.u32();
+        m.server_us = low | (std::uint64_t{r.u32()} << 32);
+    }
     if (!r.ok() || !std::isfinite(m.offset) || !std::isfinite(m.speed) || !std::isfinite(m.acceleration)) return std::nullopt;
     return m;
 }
@@ -1727,6 +1735,15 @@ Bytes encode_section_source(const SectionSource& source) {
     WireWriter w;
     w.u32(source.section);
     w.i16(source.source);
+    return w.take();
+}
+
+Bytes encode_piece_supply(const PieceSupply& supply) {
+    WireWriter w;
+    w.u32(supply.node);
+    w.u32(supply.piece);
+    w.i16(supply.source);
+    w.u8(supply.keep);
     return w.take();
 }
 

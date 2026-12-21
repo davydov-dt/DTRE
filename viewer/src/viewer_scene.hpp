@@ -23,6 +23,8 @@
 #include "brake_settings_ui.hpp"
 #include <openrts/formats/activity.hpp>
 #include <openrts/formats/route_world.hpp>
+#include <openrts/mods/objects.hpp>
+#include <openrts/mods/world_data.hpp>
 #include <openrts/net/connection.hpp>
 #include <openrts/net/snapshot.hpp>
 #include <openrts/renderer/model_renderer.hpp>
@@ -37,6 +39,7 @@
 
 namespace openrts::editor {
 class UndoStack;
+struct TerrainUpdate;
 }
 
 namespace openrts::assets {
@@ -291,6 +294,8 @@ struct SceneLoading {
 // What the player's Discord profile says the game is doing
 // (platform::DiscordPresence): two lines, in the game's language.
 struct BrakeSettings;
+class GameModWorld; // game_mods_world.hpp
+class TrainDisplays; // train_displays.hpp
 
 struct ScenePresence {
     std::string details; // what the player does ("Ведёт VL80s-606")
@@ -426,6 +431,37 @@ public:
     // A network game: no pause of one's own (the others run on; the
     // server's pause is everyone's).
     [[nodiscard]] virtual bool networked() const { return false; }
+    // The script mods' world in this scene (game_mods_world.hpp: its trains,
+    // track, ground, weather); nullptr: none.
+    [[nodiscard]] virtual GameModWorld* mod_world() { return nullptr; }
+    // Single player: the script mods' say on a train about to be made
+    // (trains.Spawning), given by the window before attach(): the first
+    // train is made while the scene loads. Called with the scene's world,
+    // whether this is a network game, and the train's draft.
+    void set_train_spawning(std::function<void(GameModWorld*, bool, mods::TrainDraft&)> ask) { train_spawning_ = std::move(ask); }
+
+protected:
+    std::function<void(GameModWorld*, bool, mods::TrainDraft&)> train_spawning_;
+
+public:
+    // The script mods' documents (mod_ui.hpp): the trains' displays' RmlUi
+    // they share (nullptr: none); a network game's mods' messages and
+    // forms from the server since the last take, and ours to it.
+    [[nodiscard]] virtual TrainDisplays* mod_displays() { return nullptr; }
+    [[nodiscard]] virtual std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> take_mods_messages() { return {}; }
+    virtual bool send_mods_message(std::uint32_t /*type*/, const std::vector<std::uint8_t>& /*body*/) { return false; }
+    // The player's cab's keys (AssignKey) and what each works: the game's
+    // keys a script mod's key gives way to (game_keys.hpp).
+    [[nodiscard]] virtual std::vector<std::pair<std::string, std::string>> cab_keys() const { return {}; }
+    // The script mods' world objects with a model this frame (stage 4,
+    // mod_objects_view.hpp): drawn with the route's.
+    virtual void set_mod_objects(std::vector<mods::DrawnObject> /*objects*/) {}
+    // Their lights this frame (stage 6, render.Light): with the scene's
+    // further lights, after the train's.
+    virtual void set_mod_lights(std::vector<mods::DrawnLight> /*lights*/) {}
+    // The cars' nodes the script mods posed (car.Visual:Node), on the
+    // cars' outsides.
+    virtual void set_mod_cars(std::vector<mods::DrawnCar> /*cars*/) {}
     // A network game's clock pace and season as the server runs them (pace
     // 1 and no season from a server that does not say).
     struct ServerClock {
@@ -473,6 +509,12 @@ public:
     // and heading), a world object's model box (its own axes).
     [[nodiscard]] virtual std::shared_ptr<assets::RouteContent> editor_route_content() const { return nullptr; }
     virtual void apply_editor_changes(std::span<const renderer::StreamedChange>) {}
+    // The map editor's ground (docs/editor.md 3.3): a tile it changed drawn
+    // and stood on as it has it; `after_files` true: the tiles it holds
+    // unsaved given again after the route's files were read again.
+    virtual void apply_editor_terrain(const editor::TerrainUpdate&) {}
+    // The route's terrain files changed since asked last (a build).
+    [[nodiscard]] virtual bool take_terrain_files_changed() { return false; }
     [[nodiscard]] virtual std::vector<EditorObjectId> editor_object_ids() const { return {}; }
     [[nodiscard]] virtual std::optional<float> editor_ground(const glm::vec3& /*local*/) const { return std::nullopt; }
     [[nodiscard]] virtual std::optional<std::pair<glm::vec3, float>> editor_track_near(const glm::vec3& /*local*/, float /*metres*/) const {
@@ -542,6 +584,9 @@ public:
     // How closed in the listener is, for the sounds' echo (openRTS, the
     // "Echo" sound setting): 0 in the open .. 1 deep in a tunnel.
     [[nodiscard]] virtual float echo_amount() const { return 0.0f; }
+    // How fast the camera moves with what it rides on, m/s, scene (the
+    // listener's Doppler: TrainView::listener_velocity); zero standing.
+    [[nodiscard]] virtual glm::vec3 listener_velocity() const { return glm::vec3{0.0f}; }
     [[nodiscard]] virtual std::string car_menu_report() const { return {}; }
     // --capture-ok: the scenario's open message closed (its OK).
     virtual void close_activity_message() {}
@@ -624,6 +669,7 @@ struct SceneContent {
     // the scene watches its game (NetSession). `early`: packages that came
     // after the snapshot's end.
     std::shared_ptr<net::RtsConnection> connection;
+    std::string server_address; // as --mp-connect gave it
     std::vector<net::ReceivedPackage> early;
     // Route scenes: logged in to an openRTS server as the dispatcher's
     // console (--mp-console): Track control and the console's window.

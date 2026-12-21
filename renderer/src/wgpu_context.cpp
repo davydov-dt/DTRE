@@ -52,6 +52,7 @@ void on_adapter(const WGPURequestAdapterStatus status, const WGPUAdapter adapter
 // want of video memory of them, and whether it ran out anywhere.
 thread_local std::uint64_t thread_errors = 0;
 thread_local std::uint64_t thread_memory_errors = 0;
+thread_local std::string thread_last_error; // its text, for GpuErrorCheck::message
 std::atomic<bool> memory_ran_out{false};
 
 // Validation and out-of-memory errors nobody caught: printed, so a broken
@@ -76,6 +77,7 @@ void on_uncaptured_error(WGPUDevice const*, const WGPUErrorType type, const WGPU
             return;
         }
     }
+    thread_last_error.assign(text.data(), (std::min)(text.size(), std::size_t{4096}));
     std::fprintf(stderr, "WebGPU error %d: %.*s\n", static_cast<int>(type), static_cast<int>(text.size()), text.data());
     std::fflush(stderr);
 }
@@ -165,6 +167,10 @@ bool GpuErrorCheck::failed() const noexcept {
 
 bool GpuErrorCheck::out_of_memory() const noexcept {
     return thread_memory_errors != memory_;
+}
+
+std::string GpuErrorCheck::message() const {
+    return failed() ? thread_last_error : std::string{};
 }
 
 bool video_memory_ran_out() noexcept {

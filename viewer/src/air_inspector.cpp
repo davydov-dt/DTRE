@@ -247,9 +247,30 @@ void AirInspector::take(const AirInspection& now) {
     count_ = (std::min)(count_ + 1, capacity);
 }
 
+namespace {
+
+// "brakes.max_brake_force" as the mods write it: "Brakes.MaxBrakeForce".
+std::string field_name(const std::string_view path) {
+    std::string out;
+    bool upper = true;
+    for (const char c : path) {
+        if (c == '_') {
+            upper = true;
+            continue;
+        }
+        out += upper && c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+        upper = c == '.';
+    }
+    return out;
+}
+
+} // namespace
+
 std::string AirInspector::report() const {
     if (!open_) return "closed";
     std::string out = "car " + label_ + ": ";
+    for (const auto& row : overrides_)
+        out += field_name(row.path) + " " + core::json5::write(row.file) + " -> " + core::json5::write(row.now) + " (" + (row.by.empty() ? "placement" : row.by) + "); ";
     if (!last_) return out + "no air shown (" + why_ + ")";
     const auto& a = *last_;
     char text[256];
@@ -282,9 +303,47 @@ std::string AirInspector::report() const {
     return out + text;
 }
 
-void AirInspector::draw(const simulation::Train* train, const std::size_t car, const std::string& label, const bool remote) {
+// The car's data set over its file's values (car:SetData, trains.Spawning,
+// a saved placement): what the file gives, what is in force, who set it.
+void AirInspector::draw_overrides() {
+#ifdef OPENRTS_HAS_IMGUI
+    if (overrides_.empty()) return;
+    // Open from the start: a car that is not as its file says tells so at
+    // once. Many rows scroll in a table no taller than nine of them, so the
+    // scheme below stays in sight.
+    if (!ImGui::CollapsingHeader(trf("Car data set by mods: %zu##car_data_header", overrides_.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen)) return;
+    const bool scrolls = overrides_.size() > 8;
+    const ImVec2 size(0.0f, scrolls ? ImGui::GetTextLineHeightWithSpacing() * 9.5f : 0.0f);
+    if (!ImGui::BeginTable("##car_data", 4,
+                           ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | (scrolls ? ImGuiTableFlags_ScrollY : 0),
+                           size))
+        return;
+    if (scrolls) ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn(tr("Field##car_data"));
+    ImGui::TableSetupColumn(tr("In the file##car_data"));
+    ImGui::TableSetupColumn(tr("In force##car_data"));
+    ImGui::TableSetupColumn(tr("Set by##car_data"));
+    ImGui::TableHeadersRow();
+    for (const auto& row : overrides_) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ui::wrapped_text(field_name(row.path).c_str());
+        ImGui::TableNextColumn();
+        ui::wrapped_text(core::json5::write(row.file).c_str());
+        ImGui::TableNextColumn();
+        ui::wrapped_text(core::json5::write(row.now).c_str());
+        ImGui::TableNextColumn();
+        ui::wrapped_text(row.by.empty() ? tr("a saved placement") : row.by.c_str());
+    }
+    ImGui::EndTable();
+#endif
+}
+
+void AirInspector::draw(const simulation::Train* train, const std::size_t car, const std::string& label, const bool remote,
+                        const std::vector<simulation::CarDataStore::Row>& overrides) {
     if (!open_) return;
     label_ = label;
+    overrides_ = overrides;
     std::optional<AirInspection> now;
     if (train) now = train->inspect_air(car);
     if (now) {
@@ -306,6 +365,7 @@ void AirInspector::draw(const simulation::Train* train, const std::size_t car, c
         ImGui::End();
         return;
     }
+    draw_overrides();
     if (!last_) {
         ui::wrapped_text(why_.c_str());
         ImGui::End();
@@ -389,7 +449,9 @@ void AirInspector::draw_schema(const AirInspection& a) {
         } else if (is(c.name, "BP behind: the brake pipe of the car behind")) {
             where = ImVec2(0.95f, 0.12f);
         } else if (c.old_model) {
-            where = is(c.name, "AR: auxiliary reservoir") ? ImVec2(0.88f, 0.62f) : ImVec2(0.88f, 0.86f);
+            where = is(c.name, "AR: auxiliary reservoir")                           ? ImVec2(0.88f, 0.62f)
+                    : is(c.name, "254: the independent brake's cylinder pressure") ? ImVec2(0.88f, 0.40f)
+                                                                                    : ImVec2(0.88f, 0.86f);
         } else {
             where = fixed_place(c.name);
         }

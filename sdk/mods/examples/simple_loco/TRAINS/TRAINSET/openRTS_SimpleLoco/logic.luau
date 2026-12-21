@@ -1,104 +1,122 @@
 --!strict
--- A minimal train plugin: the logic of a simple DC electric locomotive.
--- An example of the PLANNED API (docs/mods-api.md, "Train plugins";
--- stage 5 of docs/scripting.md); nothing runs yet.
+-- A train plugin in Luau (docs/mods-api.md §7, built 2026-12-18): the
+-- logic of a TEACHING electric locomotive. Nothing here is a model of a
+-- real one: the force is a fixed number a notch, the brake a handle of two
+-- places that feeds or vents the pipe, the compressor a fixed rate. A real
+-- locomotive's logic is its author's work; this file shows the API.
 --
--- Named in the .eng: EngExtended ( ORTSTrainPlugin ( "logic.luau" ) )
+-- How it is named: a locomotive's .eng says
+--     EngExtended ( ORTSTrainPlugin ( "logic.luau" ) )
+-- for a file beside the .eng. This mod brings only the plugin (in
+-- TRAINS/TRAINSET/openRTS_SimpleLoco) and changes no train. To try it,
+-- copy a locomotive into a folder of your own (never change one that
+-- exists), name the plugin in the copy's .eng by its path from there,
+--     EngExtended ( ORTSTrainPlugin ( "../openRTS_SimpleLoco/logic.luau" ) )
+-- and put its cab's names (its .sd's Switch and Display names) in NAMES.
 --
--- The context is ts.h's in Luau (docs/roadmap.md, "Lua plugins"):
+-- It runs in the openRTS that drives the locomotive (single player, a
+-- train the player's own openRTS runs); on the server later. Its globals:
 --   Cab     the cab's controls and displays, by the .sd's names
---   Engine  what the plugin gives the physics this step (force, air, ...)
---   Loco    what the locomotive reads (speed, pressures, the line)
---   Train   the train wires, shared with the other cars' plugins
---   Sound, ShowMessage, Param, Debug
--- Most of it maps onto the native plugins' C ABI that exists
--- (include/openrts/plugin/train_plugin.h); docs/mods-api.md lists which.
---
--- Where it runs: on the server (it computes every train; the crew's
--- clients send their hands), inside the train's island in the trains' phase
--- of the tick; from step 4 in the train's own Luau VM. It is the island's
--- own code: it writes Engine, the cab's displays and the train's wires at
--- once. It sees its car and its train, nothing else of the world but what
--- Track gives from the tick's snapshot.
---
--- Who may move a control is the train's business, not the plugin's: a crew
--- member's hand reaches OnSwitchRequest only when he has the control right
--- on that control's equipment (docs/mods-api.md, "A train's owner, crew,
--- authority and control rights"). The plugin only says whether the
--- locomotive lets it move.
---
--- The control names (C_MAIN, C_REVERSER, K_GV, K_PANTO, AMMETER, L_GV) and
--- the sound triggers are this example's: use the ones your cab's .sd and
--- .sms give.
+--   Engine  what it gives the physics; kept from step to step
+--   Loco    what the locomotive reads (speed, pressures, the line), read only
+--   Train   the train wires: Train:Wire(n), Train:SetWire(n, value)
+--   Sound:Post, ShowMessage, Param, Debug, print, require, StepRate
+-- An error stops it: the keyboard drives the locomotive from then, and the
+-- "Scripts" window says why. Saving the file reads it anew while driving.
 
-local NOTCHES = 16
-local MAX_FORCE = Param("MaxForce", 250000) -- N, from the .eng's EngineParameters
-local FULL_FORCE_UP_TO = 40 / 3.6 -- m/s: full force up to 40 km/h, then as 1/v
-local LIMIT = 100 / 3.6 -- m/s: the design speed
+local helpers = require("helpers") -- helpers.luau beside this file
+
+-- The cab's names: yours go here.
+local NAMES = {
+	Main = "C_MAIN", -- the controller: notches 0..N
+	Reverser = "C_REVERSER", -- 0 back, 1 neutral, 2 forward
+	MainSwitch = "K_GV", -- the main switch: 0 open, 1 closed
+	Pantograph = "K_PANTO", -- 0 down, 1 up
+	Brake = "C_BRAKE", -- the teaching brake: 0 release, 1 brake
+	Ammeter = "AMMETER",
+	MainSwitchLamp = "L_GV",
+}
+
+local FORCE_A_NOTCH = Param("TeachingForce", 10000) -- N a notch: a fixed number, not a traction curve
+local WARN_AT = helpers.ms(100) -- m/s: the speed it warns at
 
 local overspeed = false
+local closings = 0 -- the main switch closed so many times (kept in a saved game)
 
 function OnInit()
 	-- A cold locomotive: the main switch open, the pantograph down.
-	Cab:SetSwitch("K_GV", 0)
-	Cab:SetSwitch("K_PANTO", 0)
+	Cab:SetSwitch(NAMES.MainSwitch, 0)
+	Cab:SetSwitch(NAMES.Pantograph, 0)
 end
 
--- A crew member asks to move a control; false refuses (ts.h's CanSwitch).
+-- A hand asks to move a control; false refuses it (the DLLs' CanSwitch).
 function OnSwitchRequest(name: string, _from: number, to: number): boolean
-	if name == "C_REVERSER" then
-		return math.abs(Loco.Speed) < 0.1 -- the reverser moves only standing
+	if name == NAMES.Reverser then
+		return math.abs(Loco.Speed) < 0.1 -- only standing
 	end
-	if name == "K_GV" and to == 1 then
-		return Cab:Switch("C_MAIN") == 0 -- the main switch closes at notch 0 only
+	if name == NAMES.MainSwitch and to == 1 then
+		return Cab:Switch(NAMES.Main) == 0 -- it closes at notch 0 only
 	end
 	return true
 end
 
--- A control got to its new state (ts.h's Switched).
+-- A control got to its new place (the DLLs' Switched).
 function OnSwitched(name: string, _previous: number)
-	if name == "K_GV" then
-		Sound:Post(if Cab:Switch("K_GV") == 1 then 20 else 21, true) -- in the cab
+	if name == NAMES.MainSwitch and Cab:Switch(name) == 1 then
+		closings += 1
+		Sound:Post(20, true) -- a trigger of the cab's .sms: use your own
 	end
 end
 
 function OnStep(_dt: number)
-	local raised = Cab:Switch("K_PANTO") == 1
-	local powered = raised and Cab:Switch("K_GV") == 1 and Loco.LineVoltage > 2000
-	local notch = Cab:Switch("C_MAIN") -- 0 .. NOTCHES
-	local reverse = Cab:Switch("C_REVERSER") -- -1, 0, 1
+	local raised = Cab:Switch(NAMES.Pantograph) == 1
+	local powered = raised and Cab:Switch(NAMES.MainSwitch) == 1
+	local notch = Cab:Switch(NAMES.Main)
+	local direction = Cab:Switch(NAMES.Reverser) - 1 -- -1, 0, 1
 
-	Engine.Pantographs = if raised then 0x1 else 0 -- bit 0: pantograph 1
-	Engine.MainSwitch = if powered then 1 else 0
+	Engine.Pantographs = if raised then 1 else 0 -- bit 0: pantograph 1
+	Engine.MainSwitch = powered
+	Engine.Force = if powered then notch * FORCE_A_NOTCH * direction else 0
 
-	local force = 0
-	if powered and reverse ~= 0 then
-		local v = math.max(math.abs(Loco.Speed), FULL_FORCE_UP_TO)
-		force = MAX_FORCE * (notch / NOTCHES) * FULL_FORCE_UP_TO / v
+	-- The teaching brake: the pipe to 5 atm, or down to 3.5. openRTS's air
+	-- (the game's brakes setting, realistic) takes the pressure the valve
+	-- holds, Engine.Equalising, as it takes a DLL's; RTS's air takes the
+	-- rate, Engine.TrainPipeRate. Giving both works under either.
+	if Cab:Switch(NAMES.Brake) == 1 then
+		Engine.Equalising = 3.5
+		Engine.TrainPipeRate = if Loco.BrakePipe > 3.5 then -0.3 else 0
+	else
+		Engine.Equalising = 5.0
+		Engine.TrainPipeRate = if Loco.BrakePipe < 5.0 then 0.5 else 0
 	end
-	Engine.Force = force * reverse
+	-- The teaching compressor: a fixed rate up to 8 atm while powered.
+	Engine.MainReservoirRate = if powered and Loco.MainReservoir < 8 then 0.05 else 0
 
-	-- An illustrative ammeter and the main switch's lamp.
-	Cab:Display("AMMETER").Value = force / 1000 * 2
-	Cab:Display("L_GV").State = if powered then 0 else 1 -- lit while the switch is open
+	Cab:Display(NAMES.Ammeter).Value = math.abs(Engine.Force) / 100 -- "amperes", for the eye only
+	Cab:Display(NAMES.MainSwitchLamp).State = if powered then 0 else 1 -- lit while it is open
 
-	-- Train wire 1: this section's notch, for the other sections' plugins.
-	Train:SetWire(1, if powered then notch * reverse else 0)
+	-- Train wire 1: this section's notch, for other sections' plugins.
+	Train:SetWire(1, if powered then notch * direction else 0)
 
-	if Loco.Speed > LIMIT and not overspeed then
+	if Loco.Speed > WARN_AT and not overspeed then
 		overspeed = true
-		ShowMessage("Превышение конструкционной скорости!") -- to the train's crew
-	elseif Loco.Speed < LIMIT - 1 then
+		ShowMessage("Учебный локомотив: скорость выше 100 км/ч")
+	elseif Loco.Speed < WARN_AT - 1 then
 		overspeed = false
 	end
-	Debug("Сила тяги, кН", force / 1000) -- a live value in the "Scripts" window
+	Debug("Сила тяги, кН", Engine.Force / 1000)
+	Debug("Скорость, км/ч", helpers.round(helpers.kmh(Loco.Speed), 1))
+	Debug("ГВ включался, раз", closings)
 end
 
--- A saved game and a hot reload keep what the module needs.
+-- A saved game and a new read of this file keep what it counts.
 function OnSave(): any
-	return { Overspeed = overspeed }
+	return { Closings = closings, Overspeed = overspeed }
 end
 
 function OnLoad(data: any)
-	overspeed = type(data) == "table" and data.Overspeed == true
+	if type(data) == "table" then
+		closings = tonumber(data.Closings) or 0
+		overspeed = data.Overspeed == true
+	end
 end

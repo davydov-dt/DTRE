@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <openrts/net/v2/codec.hpp>
@@ -23,10 +24,20 @@ namespace openrts::net::v2 {
 // Revision 2 (2026-12-14, step 3 of docs/net-protocol-v2.md): couplings and
 // cuts are asked of the server (CouplingAsk, CutAsk), the clients no longer
 // make them on their own.
-inline constexpr std::uint32_t revision = 2;
+// Revision 3 (2026-12-18, step 2): a joiner takes the world as one message
+// (World) with the trains' structures and looks the server keeps; the
+// motion carries the server's time (clock.hpp). The same unreleased
+// revision carries the script mods' messages (docs/mods-api.md, stage 3):
+// their net events, the server's mods' client parts the players download,
+// and forms (a document with a data model the server opens at a player).
+inline constexpr std::uint32_t revision = 3;
 inline constexpr std::uint32_t oldest_revision = 1;
 // The revision from which the server alone couples and cuts trains.
 inline constexpr std::uint32_t structure_by_server_revision = 2;
+// The revision from which the world comes as one World message.
+inline constexpr std::uint32_t world_revision = 3;
+// The revision from which the mods' events, the mods' client parts and forms cross.
+inline constexpr std::uint32_t mods_revision = 3;
 
 enum class MessageType : std::uint32_t {
     hello = 1,   // client -> server, first
@@ -44,6 +55,24 @@ enum class MessageType : std::uint32_t {
     coupling_ask = 21,     // client -> server: our train met another, couple them (revision 2)
     cut_ask = 22,          // client -> server: cut our train there (revision 2)
     structure_refused = 23, // server -> client: a coupling or cut asked and not made, why
+    world = 24,             // server -> client: the whole world for a joiner, one cut (revision 3)
+    // Revision 3, the script mods (docs/mods-api.md §6.8, §6.10, §1.4):
+    mod_event = 25,         // both ways: a mod's net event, in the ordered stream
+    mod_event_latest = 26,  // both ways: an unreliable one: the latest of its name wins, older ones may be dropped
+    mod_list = 27,          // server -> client: the server's mods' client parts, each a bundle with its hash
+    mod_ask = 28,           // client -> server: a piece of a bundle
+    mod_part = 29,          // server -> client: that piece
+    form_open = 30,         // server -> client: a form (a document and its data model) opened at the player
+    form_model = 31,        // server -> client: members of its data model changed
+    form_close = 32,        // server -> client: the form closed
+    form_event = 33,        // client -> server: the player's button in a form, with its fields
+    form_closed = 34,       // client -> server: the player closed the form
+    // The world's objects of the server's mods (docs/mods-api.md §6.3,
+    // stage 4): each player's share, their changes since he was last sent
+    // them, the whole of those new to him, those gone. Its body is the mods'
+    // host's own (a JSON5 text, mods/src/object_modules.cpp), as a mod
+    // event's is.
+    world_objects = 35,     // server -> client
 };
 
 [[nodiscard]] std::string_view message_name(std::uint32_t type) noexcept;
@@ -251,6 +280,113 @@ struct StructureRefused {
 // (RTS's call tone is 4.3 s long).
 inline constexpr double radio_call_interval = 4.0;
 
+// Revision 3 (step 2 of docs/net-protocol-v2.md, item 4): the world for a
+// joiner, cut at one moment of the server's and sent as one message, so
+// nothing changes between its parts: what the startup snapshot's packages
+// held (from the empty 0x4600 to 0x4608, then the weather, the clock and a
+// console's signals and segments), every train's structure with its
+// version, and the trains' looks the server keeps (each car's whole view,
+// pantographs and engine, sound values and state; the passenger doors).
+// The looks come from the server, never by asking each train's owner.
+// The client's connection hands the parts on as if they had come one by
+// one: the packages, the structures, then the looks.
+struct World {
+    std::uint64_t server_us{};             // the server's clock at the cut (clock.hpp)
+    std::vector<Legacy> packages;          // in order
+    std::vector<TrainStructure> structures;
+    std::vector<Legacy> looks;
+};
+
+// Revision 3: a script mod's net event (docs/mods-api.md §6.8). `name` is
+// "<mod id>/<event>"; `body` its values as the mods pack them
+// (mods/src/net_storage.cpp: tagged, handles as their kind and id). The
+// server takes a client's as that player's and checks it (MaxSize,
+// MaxRate) before a handler sees it. Sent as mod_event (reliable, in the
+// stream's order) or mod_event_latest (unreliable: the latest of a name
+// wins; a receiver given several in one batch hands on the last).
+struct ModEvent {
+    std::string name;
+    std::string body;
+};
+
+// The server's mods' client parts (docs/mods-api.md §1.4): each mod's
+// files a player needs (all but its server/ and the content folders) as one
+// bundle, named by its hash. A player keeps bundles by hash and asks only
+// for those he lacks; the list comes again when a mod is reloaded with
+// other files.
+struct ModListEntry {
+    std::string id;
+    std::string version;
+    std::string name;
+    std::string hash;      // the bundle's xxh3-128, 32 hex digits
+    std::uint64_t size{};  // the bundle's bytes
+};
+
+struct ModList {
+    std::vector<ModListEntry> mods; // in the server's load order
+};
+
+// A piece of a bundle from `offset`: the server answers each ask with one
+// piece of at most mod_part_most bytes (the client keeps a few asks out).
+struct ModAsk {
+    std::string id;
+    std::string hash;
+    std::uint64_t offset{};
+};
+
+inline constexpr std::size_t mod_part_most = 64u << 10;
+
+struct ModPart {
+    std::string id;
+    std::string hash;
+    std::uint64_t offset{};
+    std::uint64_t total{};  // the bundle's bytes
+    std::string data;
+    std::string error;      // not sent, why (the mod changed since the list: ask the new list's)
+};
+
+// A form (docs/mods-api.md §6.10): a document in RML with a data model the
+// server opens at a player: a server mod's (ui.ShowTo) or the server's own
+// (a dispatcher's blank later, docs/native-signalling-implementation.md,
+// "Forms"). The document's text comes with it; `mod` and `source` say
+// where its links (style sheets, pictures) are read from at the player: a
+// server mod's downloaded files, or none (the server's own: self-contained).
+// Its model is a JSON5 object, its members bound by name in the document.
+struct FormOpen {
+    std::uint64_t form{};       // the server's number for it, never given twice in a session
+    std::string mod;            // the server mod whose files its links read ("" none)
+    std::string source;         // the document's path in that mod ("client/ui/panel.rml")
+    std::string title;
+    std::string document;       // RML
+    std::string model;          // a JSON5 object
+    bool closable = true;       // the player may close it himself (else only its own buttons close it, through the server)
+    std::uint32_t width{}, height{}; // its size in pixels; 0: the player's default
+};
+
+// Members of its model changed: a JSON5 object of those members, each
+// replacing the one of that name.
+struct FormModel {
+    std::uint64_t form{};
+    std::string model;
+};
+
+struct FormClose {
+    std::uint64_t form{};
+};
+
+// A button of the form pressed (data-event-click="name(value)"): its name,
+// its value and the form's fields (inputs, selects, text areas) by name.
+struct FormEvent {
+    std::uint64_t form{};
+    std::string name;
+    std::string value;
+    std::vector<std::pair<std::string, std::string>> values;
+};
+
+struct FormClosed {
+    std::uint64_t form{};
+};
+
 [[nodiscard]] Bytes encode(const Hello& m);
 [[nodiscard]] Bytes encode(const Welcome& m);
 [[nodiscard]] Bytes encode(const Refuse& m);
@@ -266,6 +402,16 @@ inline constexpr double radio_call_interval = 4.0;
 [[nodiscard]] Bytes encode(const CouplingAsk& m);
 [[nodiscard]] Bytes encode(const CutAsk& m);
 [[nodiscard]] Bytes encode(const StructureRefused& m);
+[[nodiscard]] Bytes encode(const World& m);
+[[nodiscard]] Bytes encode(const ModEvent& m);
+[[nodiscard]] Bytes encode(const ModList& m);
+[[nodiscard]] Bytes encode(const ModAsk& m);
+[[nodiscard]] Bytes encode(const ModPart& m);
+[[nodiscard]] Bytes encode(const FormOpen& m);
+[[nodiscard]] Bytes encode(const FormModel& m);
+[[nodiscard]] Bytes encode(const FormClose& m);
+[[nodiscard]] Bytes encode(const FormEvent& m);
+[[nodiscard]] Bytes encode(const FormClosed& m);
 
 [[nodiscard]] std::optional<Hello> decode_hello(ByteView body);
 [[nodiscard]] std::optional<Welcome> decode_welcome(ByteView body);
@@ -282,6 +428,17 @@ inline constexpr double radio_call_interval = 4.0;
 [[nodiscard]] std::optional<CouplingAsk> decode_coupling_ask(ByteView body);
 [[nodiscard]] std::optional<CutAsk> decode_cut_ask(ByteView body);
 [[nodiscard]] std::optional<StructureRefused> decode_structure_refused(ByteView body);
+// Its packages' and looks' bodies point into `body`.
+[[nodiscard]] std::optional<World> decode_world(ByteView body);
+[[nodiscard]] std::optional<ModEvent> decode_mod_event(ByteView body);
+[[nodiscard]] std::optional<ModList> decode_mod_list(ByteView body);
+[[nodiscard]] std::optional<ModAsk> decode_mod_ask(ByteView body);
+[[nodiscard]] std::optional<ModPart> decode_mod_part(ByteView body);
+[[nodiscard]] std::optional<FormOpen> decode_form_open(ByteView body);
+[[nodiscard]] std::optional<FormModel> decode_form_model(ByteView body);
+[[nodiscard]] std::optional<FormClose> decode_form_close(ByteView body);
+[[nodiscard]] std::optional<FormEvent> decode_form_event(ByteView body);
+[[nodiscard]] std::optional<FormClosed> decode_form_closed(ByteView body);
 
 // A whole frame of a message (frames.hpp).
 template <class M>

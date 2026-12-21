@@ -868,10 +868,31 @@ panel's General tab), all on by default (`viewer_state.hpp`,
   listener, by the dynamic weather's amount (`viewer_scene.cpp`,
   `update_weather_sound`).
 - **Doppler.** A voice placed in space has its pitch times
-  c / (c + v), v the speed its distance to the listener grows at, by the
-  wall clock between sets, smoothed over about 0.15 s, held within
-  ±90 m/s; a jump of more than 150 m/s (a camera put elsewhere) starts
-  over (`AudioEngine::set_doppler`, `doppler_pitch`). The listener is set
+  c / (c + v), v the speed its distance to the listener grows at, held
+  within ±90 m/s (`AudioEngine::set_doppler`, `doppler_pitch`). Since
+  2026-12-19 v comes from the simulation, not from the frames: the
+  source's velocity (a car's heading times its speed, `SoundInputs::velocity`,
+  `VoiceSink::set_velocity`; the wheel flats', squeal's and pantograph
+  arcs' by their car) less the listener's (`AudioEngine::set_listener`'s
+  third argument, `TrainView::listener_velocity`: the car the camera
+  rides with — his car in the cab or a salon, the car view's (F3), the
+  head of the train followed; standing for a free camera or a man on the
+  ground), along the line between them. A camera following the train
+  and swaying about it, or put a frame late, no longer shifts its
+  sounds, and the frames' times change nothing (the trains run on the
+  wall clock; the clock's speed ×2, ×10 moves only the time of day). A
+  dead zone takes off what is left of a curve's angles between the cars
+  and the couplers' slack: below 1 m/s none, from 3 m/s all of it, a
+  smoothstep between (`doppler_dead_zone`), so the pitch never jumps at
+  its edge. The result is smoothed over 0.1 s of the output's own clock
+  (it stops while the output is paused); a new voice starts at its own
+  value at once (its velocity and riding flag are given before its first
+  set), and the smoothing starts over when the listener is put 30 m away
+  or its velocity changes by 5 m/s at once (a camera switched,
+  `reset_doppler`). A voice never given a velocity (a mod's sound on a
+  car) has one from its own positions. `OPENRTS_DOPPLER_TRACE=1` prints
+  the factors once a second (testers 2026-12-19: the sounds wavered
+  heard from a camera at an almost steady distance). The listener is set
   where the camera is this frame before the trains' and the world's
   voices (`TrainView::update_sound`, `RouteScene`); the train the camera
   is in (its cab or a car) has no Doppler at all

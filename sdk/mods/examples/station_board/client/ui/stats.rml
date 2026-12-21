@@ -2,7 +2,7 @@
      buttons name the handlers of client/main.luau. Texts are Russian first;
      {{'key' | tr}} takes a text from locale/ru.json5. The table scrolls
      down and sideways inside the window, and long names wrap, so nothing
-     runs past the window's edge. A draft of the PLANNED API. -->
+     runs past the window's edge. Built 2026-12-18 (stage 3). -->
 <rml>
 <head>
 	<link type="text/rcss" href="/openrts/theme.rcss"/>

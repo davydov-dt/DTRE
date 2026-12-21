@@ -409,6 +409,20 @@ struct EngineDefinition {
     bool default_brakes = false;
 };
 
+// A script mod's component on a car (docs/mods-api.md §6.4, "Where a car's
+// mod components come from"): what one level says of one type. The levels:
+// 1 the stock rules' (`c.components`), 2 the car's file (ORTSComponents),
+// 3 the consist's, 4 the car itself (the mods' commands).
+struct CarComponentEntry {
+    enum class Act : std::uint8_t { add, set, remove };
+    // "door_lamp/DoorLamp" or its short name; a file's is lower case (it is
+    // matched without case).
+    std::string type;
+    Act act = Act::add;
+    // Its fields as written: name → "2", "red", "1.45 3.1 0", "true".
+    std::vector<std::pair<std::string, std::string>> fields;
+};
+
 struct WagonDefinition {
     std::string name;
     // load_wagon: Name ( "VL80s-606" ) of the Engine block, else of the
@@ -474,6 +488,12 @@ struct WagonDefinition {
     std::array<std::uint8_t, 2> sme_cable{};
     std::array<std::uint8_t, 2> hv_bus{};
     std::optional<EngineDefinition> engine;
+    // Script mods' components (docs/mods-api.md §6.4): the stock rules'
+    // (level 1) and the file's own ORTSComponents ( Component ( "type"
+    // Field ( value ) ... ) SetComponent ( ... ) RemoveComponent ( "type" ) )
+    // in the Wagon or Engine block (level 2), in their order.
+    std::vector<CarComponentEntry> pack_components;
+    std::vector<CarComponentEntry> components;
     std::string error;
     [[nodiscard]] bool ok() const noexcept { return error.empty(); }
     // The car's cable ends ( front rear ): an engine's from EngExtended, a
@@ -498,6 +518,8 @@ struct WagonOverrides {
     std::optional<float> compressor_on, compressor_off; // atm
     std::optional<float> compressor_capacity;           // m³ of free air a minute
     std::optional<DraftGear> draft_gear;
+    // The rules' `c.components`, in their order (level 1 of a car's mod components).
+    std::vector<CarComponentEntry> components;
 };
 // The car as parsed, its folder, its file (with the extension), an .eng.
 using WagonRules = std::function<WagonOverrides(const struct WagonDefinition& car, std::string_view folder, std::string_view file,

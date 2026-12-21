@@ -1,0 +1,102 @@
+// A console's end of its session: the messages sorted out (client.hpp).
+
+#include <openrts/dispatch/client.hpp>
+
+#include <algorithm>
+#include <variant>
+
+namespace openrts::dispatch {
+
+namespace sg = signalling;
+
+namespace {
+
+template <class... Ts> struct overloaded : Ts... {
+    using Ts::operator()...;
+};
+template <class... Ts> overloaded(Ts...) -> overloaded<Ts...>;
+
+constexpr std::size_t journal_limit = 4000;
+
+} // namespace
+
+Client::Client(sg::Session& s) : session(s) {
+    mirror.infra = s.hello().infra;
+    link = s.connected();
+}
+
+void Client::pump() {
+    replies.clear();
+    previews.clear();
+    std::vector<sg::Message> messages;
+    session.poll(messages);
+    bool resync = false;
+    for (auto& message : messages) {
+        std::visit(overloaded{
+                       [&](sg::Snapshot& m) {
+                           mirror.apply(m);
+                           resync = false;
+                       },
+                       [&](sg::Changes& m) {
+                           if (!mirror.apply(m)) resync = true;
+                       },
+                       [&](sg::Digest& m) {
+                           if (!mirror.check(m)) resync = true;
+                       },
+                       [&](sg::Reply& m) { replies.push_back(std::move(m)); },
+                       [&](sg::JournalEntry& m) {
+                           journal.push_back(std::move(m));
+                           if (journal.size() > journal_limit) journal.erase(journal.begin(), journal.begin() + static_cast<std::ptrdiff_t>(journal_limit / 4));
+                       },
+                       [&](sg::Clock& m) { clock = m; },
+                       [&](sg::Link& m) { link = m.up; },
+                       [&](sg::PreviewAnswer& m) { previews.push_back(std::move(m)); },
+                       [&](sg::GraphEvent& m) { graph.push_back(std::move(m)); },
+                       [&](sg::GraphMark& m) {
+                           const auto it = std::find_if(marks.begin(), marks.end(), [&](const sg::GraphMark& other) { return other.id == m.id; });
+                           if (m.removed) {
+                               if (it != marks.end()) marks.erase(it);
+                           } else if (it != marks.end()) {
+                               *it = std::move(m);
+                           } else {
+                               marks.push_back(std::move(m));
+                           }
+                       },
+                       [&](sg::VoiceState& m) { voice = std::move(m); },
+                       [&](sg::VoiceNote& m) {
+                           voice_notes.push_back(std::move(m));
+                           if (voice_notes.size() > 200) voice_notes.erase(voice_notes.begin());
+                       },
+                       [&](sg::Document& m) {
+                           const auto it = std::find_if(documents.begin(), documents.end(), [&](const sg::Document& d) { return d.id == m.id; });
+                           if (it != documents.end()) *it = std::move(m);
+                           else documents.push_back(std::move(m));
+                       },
+                   },
+                   message);
+    }
+    if (resync) {
+        ++resyncs;
+        session.resync();
+    }
+}
+
+std::string Client::time_text(const sg::Tick tick) const { return sg::clock_text(tick, session.hello().start_s); }
+
+bool Client::mine(const sg::Actor& actor) const {
+    const auto& you = session.hello().you;
+    return actor.user == you.user && actor.role == you.role;
+}
+
+bool Client::commands(const sg::StationId station) const {
+    if (!mirror.valid || station == sg::StationId::none) return false;
+    const auto& s = mirror.state.stations[sg::ix(station)];
+    const auto& you = session.hello().you;
+    // A seat answers for its own stations: a ДНЦ for those of his dispatch sections.
+    if (!you.answers_for(station)) return false;
+    if (you.role == sg::Role::dnc) return s.control == sg::Control::dc;
+    if (you.role == sg::Role::dsp) return s.control == sg::Control::dsp && s.user == you.user;
+    return you.role == sg::Role::admin;
+}
+
+} // namespace openrts::dispatch

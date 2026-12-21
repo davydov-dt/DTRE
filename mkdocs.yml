@@ -49,8 +49,13 @@ plugins:
 markdown_extensions:
   - admonition
   - attr_list
+  - sane_lists
   - tables
-  - toc: {permalink: true}
+  # Heading ids keep Cyrillic, as on GitHub ("Разбор RTS" → разбор-rts);
+  # for ASCII headings they are the same as the default slugify.
+  - toc:
+      permalink: true
+      slugify: !!python/name:markdown.extensions.toc.slugify_unicode
   - pymdownx.highlight
   - pymdownx.superfences
   - pymdownx.details

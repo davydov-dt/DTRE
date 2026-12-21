@@ -44,6 +44,7 @@ namespace openrts::viewer {
 
 struct ExtraSoundCar {
     glm::vec3 position{}; // scene
+    glm::vec3 velocity{}; // scene, m/s (its sounds' Doppler shift)
     float speed{};        // m/s, without its sign
     float cylinder{};     // brake cylinder, atm
     bool squeals = true;  // false: its own script has a squeal
@@ -89,6 +90,7 @@ private:
         float timer = 0.0f;      // of this hold or gap
         float wobble = 1.0f, wobble_target = 1.0f, wobble_timer = 0.0f;
         glm::vec3 at{};
+        glm::vec3 velocity{};
         bool seen = false;       // this frame
     };
     struct TrainState {
@@ -99,6 +101,7 @@ private:
         audio::VoiceId squeak = 0;
         float squeak_level = 0.0f, squeak_pitch = 1.0f;
         glm::vec3 at{};
+        glm::vec3 velocity{}; // the car `at` is on
         bool seen = false;
     };
     void load_clips();

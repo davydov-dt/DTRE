@@ -1,0 +1,334 @@
+// What the ДНЦ's screens of the plan share (sheets 20-24): the program's frame,
+// the command bar, where the windows are docked, and the windows of the line
+// Сосновка — Кедровая at 12:42 as sheet 20 shows them: the line itself
+// ({kind: "line"}: include/openrts/dispatch/line.hpp), the alarms, the trains
+// with the stretches, the journal. A scene names this file in `base` and writes
+// only what differs; a scene that changes a window writes `windows` whole.
+//
+// The toolbar above the line is common blocks: its switches send the line's own
+// actions (line.show:…, line.zoom:…), which the line applies itself.
+{
+  layout: "panels",
+  station: "berezovo.layout.json5",
+  window_title: "openRTS — АРМ ДНЦ · участок Сосновка — Кедровая",
+  area: "ДНЦ участка",
+  menu: ["Файл", "Вид", "Участок", "Поезда", "Справка"],
+  commands: [
+    { label: "Открыть станцию", sub: "двойной клик" },
+    { label: "Смена направления", sub: "F8" },
+    { label: "Приказ / указание", sub: "F6" },
+    { label: "Передать управление", sub: "F7" },
+    { label: "ГИД участка", sub: "F4" },
+    { label: "Автоматика сервера", sub: "выкл" },
+    { label: "Ответственные", sub: "за смену: 1" },
+  ],
+  mode: "Режим: просмотр участка",
+  mode_hint: "ЛКМ — выбрать; двойной клик по станции — её схема; СКМ — меню перегона или станции",
+  dock: {
+    split: "up",
+    size: 58,
+    a: { windows: ["commands"], no_tab_bar: true },
+    b: {
+      split: "right",
+      size: 430,
+      a: ["alarms", "requests", "responsible"],
+      b: {
+        split: "up",
+        size: 410,
+        a: ["line", "gid", "station_tab"],
+        b: { split: "left", ratio: 0.56, a: ["trains", "orders"], b: ["journal", "responsible_log"] },
+      },
+    },
+  },
+  front: ["line"],
+  status: [
+    { text: "Сервер: связь есть · пинг 41 мс", tone: "ok" },
+    { text: "Роль: ДНЦ · ДНЦ участка" },
+    { text: "Станции: ДЦ 1 · ДСП 2 · пустая 1", tone: "info" },
+    { text: "Тревоги: 4", tone: "warn", right: true },
+    { text: "Время игры 12:42:07 · ×1", right: true },
+  ],
+  windows: [
+    {
+      id: "line",
+      title: "Участок Сосновка — Кедровая",
+      blocks: [
+        {
+          row: [
+            { toggle: "Номера поездов", on: true, action: "line.show:numbers" },
+            { toggle: "Опоздания", on: true, action: "line.show:delays" },
+            { toggle: "Огни проходных", on: true, action: "line.show:signals" },
+            { combo: "Масштаб: по окну", options: ["Масштаб: по окну", "Масштаб: 150 %", "Масштаб: 200 %"], width: 176, action: "line.zoom" },
+            "->",
+            { chip: "Участок: двухпутный, АБ-3" },
+          ],
+        },
+        {
+          kind: "line",
+          id: "line",
+          height: -76,
+          selected_train: "2406",
+          stations: [
+            {
+              name: "Сосновка",
+              km: 0.0,
+              control: "dc",
+              who: "ДНЦ участка",
+              modes: [["автодействие: главные", "ok"]],
+              routes: 1,
+              tracks: ["4", "II", "I", "3"],
+            },
+            {
+              name: "Берёзово",
+              km: 7.4,
+              control: "dsp",
+              who: "ДСП Берёзово",
+              modes: [["автономное", "info"]],
+              routes: 2,
+              tracks: ["4", { name: "II", train: { number: "6812", kind: "suburb", dir: -1, delay: "+5" } }, "I", "3"],
+            },
+            { name: "Липовая", km: 16.5, control: "nobody", modes: [["поезда ждут", "warn"]], routes: 1, tracks: ["4", "II", "I", "3"] },
+            {
+              name: "Кедровая",
+              km: 24.8,
+              control: "dsp",
+              who: "ДСП Кедровой",
+              modes: [["автономное", "info"]],
+              routes: 0,
+              request: "просит ДЦ",
+              tracks: [
+                { name: "4", train: { number: "2410", kind: "freight", dir: -1, delay: "+2" } },
+                { name: "II", train: { number: "6816", kind: "suburb", dir: -1 } },
+                "I",
+                "3",
+              ],
+            },
+          ],
+          stretches: [
+            {
+              blocks: 4,
+              km: 7.4,
+              tracks: [
+                { name: "II", dir: -1, trains: [{ number: "6814", kind: "suburb", delay: "+3", block: 2 }] },
+                { name: "I", dir: 1, trains: [{ number: "2403", kind: "freight", delay: "+5", block: 3 }] },
+              ],
+            },
+            {
+              blocks: 5,
+              km: 9.1,
+              tracks: [
+                { name: "II", dir: -1, trains: [{ number: "2406", kind: "freight", delay: "+6", block: 2 }] },
+                { name: "I", dir: 1, change: "путь I: смена направления запрошена" },
+              ],
+            },
+            { blocks: 4, km: 8.3, tracks: [{ name: "II", dir: -1 }, { name: "I", dir: 1, trains: [{ number: "6811", kind: "suburb", block: 2 }] }] },
+          ],
+        },
+        {
+          row: [
+            { text: "Сводка:", font: "bold", dim: true },
+            { chip: "поездов 7: игроки 3, сервер 4", tone: "neutral" },
+            { chip: "опаздывают 5, сумма +21 мин", tone: "warn" },
+            { chip: "маршрутов задано 4", tone: "info" },
+            { chip: "смена направления запрошена: 1", tone: "warn" },
+            { chip: "ответственных команд за смену: 1", tone: "neutral" },
+          ],
+        },
+        { kind: "line_legend", columns: 6 },
+      ],
+    },
+    { id: "gid", title: "ГИД участка", blocks: [{ text: "ГИД участка: листы 25–29 плана.", dim: true }] },
+    { id: "station_tab", title: "Станция Берёзово", blocks: [{ text: "Схема станции Берёзово: лист 21 плана (в окне поверх участка).", dim: true }] },
+    {
+      id: "alarms",
+      title: "Тревоги (4)",
+      blocks: [
+        { row: [{ radio: "Все", on: true }, { radio: "Поезда" }, { radio: "Перегоны" }, { radio: "Станции" }] },
+        {
+          card: [
+            {
+              row: [
+                { icon: "fail", tone: "error" },
+                { text: "Прогноз: конфликт по пути", font: "bold", wrap: true },
+                "->",
+                { text: "12:42:00", font: "small", dim: true },
+              ],
+            },
+            { text: "Липовая, путь II: 6816 стоит до 13:08, а 2410 прибывает в 13:05. У тревоги два предложения.", indent: 24 },
+            { row: [{ gap: 24 }, { button: "Открыть на ГИД" }, { button: "Скрыть" }] },
+          ],
+          tone: "error",
+        },
+        {
+          card: [
+            {
+              row: [
+                { icon: "warn", tone: "warn" },
+                { text: "2406 опаздывает +6 мин", font: "bold", wrap: true },
+                "->",
+                { text: "12:41:30", font: "small", dim: true },
+              ],
+            },
+            { text: "Перегон Липовая — Берёзово, 3-й блок-участок. Приём на Берёзово 4П: указание принято машинистом 12:41:58.", indent: 24 },
+            { row: [{ gap: 24 }, { button: "Карточка поезда" }, { button: "На ГИД" }] },
+          ],
+          tone: "warn",
+        },
+        {
+          card: [
+            {
+              row: [
+                { icon: "warn", tone: "warn" },
+                { text: "Б–Л: смена направления запрошена", font: "bold", wrap: true },
+                "->",
+                { text: "12:40:12", font: "small", dim: true },
+              ],
+            },
+            {
+              text: "Путь I: ДСП Берёзово просит чётное направление — путь II закрывается на окно с 13:00. Липовая пустая, маршрутов никто не задаёт: решает ДНЦ.",
+              indent: 24,
+            },
+            { row: [{ gap: 24 }, { button: "Сменить направление…" }, { button: "Отказать" }] },
+          ],
+          tone: "warn",
+        },
+        {
+          card: [
+            {
+              row: [
+                { icon: "info", tone: "info" },
+                { text: "Кедровая: ДСП Кедровой просит ДЦ", font: "bold", wrap: true },
+                "->",
+                { text: "12:39:40", font: "small", dim: true },
+              ],
+            },
+            { text: "ДСП Кедровой уходит в 12:50: станция перейдёт к ДНЦ (ДЦ). Заданные маршруты остаются, очередь маршрутов — у ДНЦ.", indent: 24 },
+            { row: [{ gap: 24 }, { button: "Принять станцию" }, { button: "Позже" }] },
+          ],
+          tone: "info",
+        },
+        { text: "Тревога уходит сама, когда условие снято; «Скрыть» — только у вас, в журнале остаётся.", dim: true },
+      ],
+    },
+    { id: "requests", title: "Запросы", blocks: [{ text: "Запросы станций и перегонов: лист 23 плана.", dim: true }] },
+    { id: "responsible", title: "Ответственные", blocks: [{ text: "Ответственные команды за смену: лист 07 плана.", dim: true }] },
+    {
+      id: "trains",
+      title: "Поезда на участке (7)",
+      blocks: [
+        {
+          table: {
+            columns: [{ title: "Поезд", width: 100 }, "Где сейчас", "Дальше по плану / прогнозу", { title: "Ведёт", width: 70 }],
+            rows: [
+              {
+                cells: [
+                  { train: { number: "2403", kind: "freight", dir: 1, delay: "+5" } },
+                  "приближение Берёзово (НП)",
+                  "Берёзово 3П: 12:43 (план 12:38)",
+                  "игрок",
+                ],
+                action: "train.select:2403",
+              },
+              {
+                cells: [
+                  { train: { number: "2406", kind: "freight", dir: -1, delay: "+6" } },
+                  "перегон Л — Б, 3-й блок-уч.",
+                  "Берёзово 4П: 12:47 (план 12:38)",
+                  "игрок",
+                ],
+                selected: true,
+                action: "train.select:2406",
+              },
+              {
+                cells: [
+                  { train: { number: "6812", kind: "suburb", dir: -1, delay: "+5" } },
+                  "Берёзово IIП, ждёт перегон",
+                  "ЧII → Сосновка: очередь ДСП",
+                  "сервер",
+                ],
+                action: "train.select:6812",
+              },
+              {
+                cells: [
+                  { train: { number: "6814", kind: "suburb", dir: -1, delay: "+3" } },
+                  "перегон Б — С, 2-й блок-уч.",
+                  "Сосновка: 12:48 (план 12:43)",
+                  "сервер",
+                ],
+                action: "train.select:6814",
+              },
+              {
+                cells: [{ train: { number: "6811", kind: "suburb", dir: 1 } }, "перегон Л — К, 2-й блок-уч.", "Кедровая: 12:46", "сервер"],
+                action: "train.select:6811",
+              },
+              {
+                cells: [
+                  { train: { number: "2410", kind: "freight", dir: -1, delay: "+2" } },
+                  "Кедровая 4П, стоянка",
+                  "отправление 12:56 (план 12:54)",
+                  "игрок",
+                ],
+                action: "train.select:2410",
+              },
+              {
+                cells: [{ train: { number: "6816", kind: "suburb", dir: -1 } }, "Кедровая IIП, стоянка", "Липовая 12:58, на подъездной", "сервер"],
+                action: "train.select:6816",
+              },
+            ],
+          },
+        },
+        { heading: "Перегоны: направление и занятость" },
+        {
+          table: {
+            columns: [{ title: "Перегон", width: 200 }, "Путь I — нечётное →", "Путь II — чётное ←"],
+            rows: [
+              ["Сосновка — Берёзово", "занят 1 из 4: 2403", "занят 1 из 4: 6814"],
+              ["Берёзово — Липовая", { text: "свободен; смена запрошена", tone: "warn" }, "занят 1 из 5: 2406"],
+              ["Липовая — Кедровая", "занят 1 из 4: 6811", "свободен"],
+            ],
+          },
+        },
+        {
+          text: "Направление по пути меняет ДНЦ (F8) с согласия станций по концам; при занятом перегоне — только вспомогательной сменой.",
+          dim: true,
+        },
+      ],
+    },
+    { id: "orders", title: "Приказы и указания", blocks: [{ text: "Приказы и указания машинистам: лист 24 плана.", dim: true }] },
+    {
+      id: "journal",
+      title: "Журнал участка",
+      blocks: [
+        {
+          row: [
+            { combo: "Станции: все", options: ["Станции: все", "Сосновка", "Берёзово", "Липовая", "Кедровая"], width: 170 },
+            { combo: "События: все", options: ["События: все", "Маршруты", "Указания", "Запросы", "Прогноз"], width: 170 },
+            { input: "", hint: "поиск…", width: 270 },
+          ],
+        },
+        {
+          table: {
+            columns: [{ title: "Время", width: 86 }, { title: "Кто", width: 82 }, "Событие"],
+            rows: [
+              ["12:42:05", "ДСП Б.", "Маршрут Ч → 4П принят: устанавливается"],
+              ["12:42:00", "Сервер", { text: "Прогноз: конфликт по пути, Липовая II, 13:05", tone: "error" }],
+              ["12:41:58", "Машинист", { text: "2406 принял указание «приём на 4-й путь»", tone: "ok" }],
+              ["12:41:52", "ДНЦ", { text: "Указание 2406: принять на 4-й путь станции Берёзово", tone: "info" }],
+              ["12:40:58", "Сервер", "2403 вступил на НП Берёзово — звонок приближения"],
+              ["12:40:12", "ДСП Б.", { text: "Запрос смены направления: перегон Б–Л, путь I", tone: "warn" }],
+              ["12:39:40", "ДСП К.", "Запрос: передать Кедровую в ДЦ в 12:50"],
+              ["12:38:10", "Сервер", "2410 прибыл на Кедровую, 4П"],
+              ["12:36:05", "ДСП К.", "Маршрут Ч → 4П (2410) задан"],
+              ["12:35:20", "Сервер", "6814 отправился с Берёзово, 4П → Сосновка"],
+              ["12:33:00", "Сервер", "2406 проследовал Липовую по IIП (автодействие)"],
+              ["12:30:02", "ДНЦ", { text: "Указание 2410 «отправление по готовности» — принято 12:30:20", tone: "info" }],
+              ["12:27:40", "Сервер", "6812 прибыл на Берёзово, IIП"],
+            ],
+          },
+          height: -2,
+        },
+      ],
+    },
+    { id: "responsible_log", title: "Ответственные (1)", blocks: [{ text: "Ответственные команды за смену: лист 07 плана.", dim: true }] },
+  ],
+}

@@ -92,6 +92,8 @@ public:
     // The name of head `head`: its TDB item's (empty when none).
     [[nodiscard]] std::string head_name(std::uint32_t head) const;
     [[nodiscard]] std::size_t named_signals() const noexcept { return names_.size(); }
+    // The TDB signal items' names from the route database (the script mods' track.Signal).
+    [[nodiscard]] const std::map<std::uint32_t, std::string>& item_names() const noexcept { return item_names_; }
     // A line from every signal within `range` of `eye` down to the place on
     // the track each of its heads stands for (which track it governs).
     void collect_links(std::vector<WorldLine>& lines, const glm::vec3& eye, float range) const;

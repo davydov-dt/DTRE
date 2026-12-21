@@ -1,0 +1,64 @@
+// The simulator's line (openrts-arm --sim): the made-up section Сосновка —
+// Берёзово — Липовая — Кедровая of the plan's screens
+// (docs/native-signalling-implementation.md). Each station is a diagram's
+// layout; the interlocking's infrastructure is built from them, the routes
+// found by walking the track.
+//
+// stations: along the line, the even end first; axis: the layout's x of the
+//   station's axis (its km).
+// stretches: a, b: the stations at its ends (one missing: the line's end,
+//   where the trains appear and leave); middle: block sections between those
+//   drawn at the stations; block_m: a block's length at the line's end;
+//   running: the running times (перегонные времена хода) by the kind of
+//   train, seconds from one station's axis to the next one's: what the graph
+//   (ГИД) compares a train's own time with, marking a run a whole minute or
+//   more over it. Here they are this line's own: what its trains take at
+//   their speeds (100, 70 and 80 km/h) with nothing in their way, rounded up
+//   to a whole minute. A number is both ways, a pair the odd and the even
+//   way; {run, start, stop} adds time for starting from a stop and for
+//   stopping. A kind left out is not compared.
+// scenario: what a new session starts with (a recording carries its own).
+//   start: the clock; rules: "game" («Игровые») or "professional";
+//   controls: who sets a station's routes: "dsp" (you), "dc" (the ДНЦ),
+//   the rest "nobody" (the automation keeps the through routes set);
+//   trains: number, kind (passenger, freight, suburban, shunting), dir (+1
+//   odd, to Кедровая), at: seconds after the start, where: a section's key
+//   for a train that stands there from the start (else it comes from the
+//   line's end), stops: {station: seconds}, length (m), speed (km/h).
+{
+  name: "Сосновка — Кедровая",
+  stations: [
+    {name: "Сосновка", km: 0.0, layout: "sim-passing.layout.json5", axis: 22},
+    {name: "Берёзово", km: 7.4, layout: "berezovo.layout.json5", axis: 30},
+    {name: "Липовая", km: 16.5, layout: "sim-passing.layout.json5", axis: 22},
+    {name: "Кедровая", km: 24.8, layout: "sim-passing.layout.json5", axis: 22},
+  ],
+  stretches: [
+    {name: "подход к Сосновке", b: "Сосновка", block_m: 1200},
+    {name: "Сосновка — Берёзово", a: "Сосновка", b: "Берёзово", middle: 1, running: {passenger: 300, freight: 420, suburban: 360}},
+    {name: "Берёзово — Липовая", a: "Берёзово", b: "Липовая", middle: 2, running: {passenger: 360, freight: 480, suburban: 420}},
+    {name: "Липовая — Кедровая", a: "Липовая", b: "Кедровая", middle: 2, running: {passenger: 300, freight: 480, suburban: 420}},
+    {name: "подход к Кедровой", a: "Кедровая", block_m: 1200},
+  ],
+  scenario: {
+    start: "08:00",
+    seed: 1,
+    rules: "game",
+    dnc: false,
+    controls: {"Берёзово": "dsp"},
+    trains: [
+      {number: "301", kind: "passenger", dir: +1, at: 5, stops: {"Берёзово": 60}, length: 350, speed: 100},
+      {number: "2402", kind: "freight", dir: -1, at: 40, length: 650, speed: 70},
+      {number: "М5", kind: "shunting", dir: +1, at: 0, where: "Берёзово:5П", length: 40, speed: 40},
+      {number: "6301", kind: "suburban", dir: +1, at: 300, stops: {"Сосновка": 30, "Берёзово": 45, "Липовая": 30, "Кедровая": 30}, length: 200, speed: 80},
+      {number: "302", kind: "passenger", dir: -1, at: 420, stops: {"Берёзово": 60}, length: 350, speed: 100},
+      {number: "2403", kind: "freight", dir: +1, at: 600, length: 650, speed: 70},
+      {number: "6302", kind: "suburban", dir: -1, at: 780, stops: {"Кедровая": 30, "Липовая": 30, "Берёзово": 45, "Сосновка": 30}, length: 200, speed: 80},
+      {number: "2404", kind: "freight", dir: -1, at: 960, length: 650, speed: 70},
+      {number: "303", kind: "passenger", dir: +1, at: 1140, stops: {"Берёзово": 60}, length: 350, speed: 100},
+      {number: "2405", kind: "freight", dir: +1, at: 1380, length: 650, speed: 70},
+      {number: "304", kind: "passenger", dir: -1, at: 1560, stops: {"Берёзово": 60}, length: 350, speed: 100},
+      {number: "6303", kind: "suburban", dir: +1, at: 1800, stops: {"Сосновка": 30, "Берёзово": 45, "Липовая": 30, "Кедровая": 30}, length: 200, speed: 80},
+    ],
+  },
+}

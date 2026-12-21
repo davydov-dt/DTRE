@@ -46,6 +46,14 @@ openrts-server --route Kuban_RTS --root D:\Games\MDDRTS --port 800 --season summ
 | `--packet-dump [file]` | every package in and out written from the start, for taking a game apart ("The packet dump" below; the window's "Packet dump", the console's `packets on\|off`) |
 | `--dispatcher-password <text>` | the dispatcher's console from another computer logs in with it (none: only from this one; "The dispatcher's console (in the game)" below) |
 | `--data <folder>` | where the server keeps its files (the route database it saves); openRTS's user data folder by default (`%LOCALAPPDATA%\openRTS`, or next to the program with a `portable.txt`), never the RTS installation |
+| `--mod <id>` | a script mod the server runs (repeatable; 2026-12-18): `MODS_OPENRTS/<id>` or `<id>.zip`, or a pack with that mod's `mod.json5`; its `server/` and `shared/` run on the server with the permissions its manifest names, written in the journal at the start (mods-api.md). The console: `mods` lists them (state, time a tick, memory, timers, errors), `mod pause <id>` and `mod resume <id>`; a mod over 2 ms a tick on average is paused with a line in the journal. Since the same day also `mod reload <id> [fresh]` (its files read again, the new version run between two ticks; one that fails leaves the old one running), `mod settings <id>`, `mod set <id> <setting> <value>` (the admin's value, kept in `<data>/server/mod_settings/<id>.json5`; journaled with who changed it, the old and the new value) and `mod watch on\|off` (a mod whose files change reloaded by itself; on by default, the user 2026-12-18). A reload switches the mod and those depending on it together or not at all. A dispatcher's console from afar gets `mods` only, its `mod …` refused and journaled (the admin's alone): mods-api.md §1.9. Stage 2 (2026-12-18, mods-api.md §1.10): the mods read every train, the track, the players, the weather and the ground, and change them before the tick through what the console does; a mod's saved values are written beside the route's placements (`<data>/server/<route>/mods/<id>.json5`) with every autosave and at the stop, its files in `<data>/server/mods/<id>/`. Stage 3 (2026-12-18, mods-api.md §1.11): their `net` events reach the players of protocol v2 revision 3 (`mod_event`, `mod_event_latest`; net.md, "The script mods' messages"); each mod's client parts (all but `server/` and the content folders) are bundled in `<data>/server/mod_bundles/<id>.zip`, and the players download them as they come (2 MB a second a player) and run them; `ui.ShowTo` opens forms at the players (32 a player at most). A player of an older openRTS plays without them. Stage 6 (2026-12-18, mods-api.md §1.14): the debugger's `mod break <id> <file> <line>`, `mod unbreak <id> [<file> <line>]` and `mod breaks` (breakpoints that keep each pass's stack and locals; the server does not stop), also on the «Моды» tab |
+| `--native-modules` | the mods' native modules (DLLs) may be loaded (2026-12-19; off by default): programs with full access to this computer, only from a mod put in `MODS_OPENRTS` by hand and only a file confirmed by its SHA-256 (mods-api.md, "Native modules"). The start form's checkbox the same, remembered; the console: `mod native` lists them with their hashes, `mod native on\|off`, `mod native allow <sha256>` |
+| `--native-module <sha256>` | a native module's file confirmed for this run (repeatable). `mod native allow <sha256>` and the window's "Confirm this file..." add the hash to `<data>/server/native_modules.txt` (one a line), read at every start |
+| `--mods-folder <folder>` | the folder whose `MODS_OPENRTS` and packs the script mods of `--mod` come from (2026-12-18; the RTS folder of `--root` by default): a server's own mods kept apart from the game's content |
+| `--no-mod-watch` | the script mods' files not watched from the start (by default a mod whose files change is reloaded by itself; 2026-12-18); the start form's "Перезагружать скриптовый мод, когда меняются его файлы" the same, remembered; `mod watch on\|off` for the run |
+| `--signalling-line <file>` | a line for the dispatchers' consoles (2026-12-18): a trainer's line of station diagrams with its own trains, kept for the АРМ's that log in as dispatchers (`openrts-arm --connect`); `arm-demo/sim-line.json5` beside `openrts-arm` is one. See "The consoles' line" |
+| `--signalling-no-trainer` | the line's faults, trains and time are the server's alone (by default every console may use them) |
+| `--signalling-route` | the native interlocking on the route itself (2026-12-18, experimental, off by default): its stations' routes, switches and signals kept by the server over the game's trains ("The interlocking on the route" below; console: `signalling`) |
 | `--command "<line>"` | a console line run at the start (repeatable) |
 | `--run <s>` | stop after so many seconds (tests); runs at the console |
 | `--no-window` | run at the console, without the window (`--route` needed) |
@@ -129,7 +137,9 @@ testers).
   first, 0 no limit), the dispatcher password (with it
   the dispatcher's console may join from another computer), "Вход через
   Discord" with the address for the players (net.md, "Joining from
-  Discord"), and the server's folder. The arguments fill it in. Started without `--route`, it
+  Discord"), "Скриптовые моды" (the script mods' ids by spaces, as
+  `--mod`; 2026-12-18) with "Перезагружать скриптовый мод, когда меняются
+  его файлы" (on; off as `--no-mod-watch`), and the server's folder. The arguments fill it in. Started without `--route`, it
   is as it was last started (`server_window.ini` in the server's folder,
   the password too), but for the folder, port and password the command
   line gives.
@@ -185,6 +195,13 @@ testers).
     defaults, save the route database (into the server's folder).
   - "Игроки": nick, state, trains, address; a message to the player or to
     everyone, drop the player.
+  - "Моды" (2026-12-18): the script mods, each with its state, time a
+    tick, memory, timers, handlers, errors and last lines, and the buttons
+    "Приостановить мод", "Снова запустить мод", "Перезагрузить мод",
+    "Настройки мода (N)" (a window with its settings from mod.json5, the
+    admin's values kept in the server's folder), and "Перезагружать мод,
+    когда меняются его файлы" (on by default; for this run, mods-api.md
+    §1.9). Without mods it says where their ids go.
   - "Журнал": the server's log and a line for the console's commands
     (`help`), the same as at the console.
 - **The Time and weather tab** (2026-11-23): the time with a slider (set when
@@ -331,7 +348,7 @@ openRTS itself is the console (the user's choice, 2026-11-09):
   (`track_signal_name_size`, `track_signal_name_plates`; testers
   2026-12-12). The map's
   "Route for train N to here" goes round other trains too.
-- **The way and why (2026-12-03, ideas from TME's console):**
+- **The way and why (2026-12-03):**
   - no way: the preview says why, as plainly as it can: which trains
     stand on the way (the way found when they are not avoided), the end
     behind the train ("Turn the direction"), the chosen branches not
@@ -1065,6 +1082,11 @@ the clients load them, `simulation::Electrification`).
   current. Each change goes to every player and console at once
   (`0x4646`, `0x4647`, as `rts_server.exe` sends them; the clients' line
   takes them), and into the snapshot of those who join later.
+- **The current by the route** (2026-12-18): a route laid for a train
+  gives the pieces of track it runs over at a station of two kinds of
+  current its engines' current, till a route of a train on the other one
+  (`electrification.md`, "Docking stations"); each change goes out as
+  `0x4645` and into the snapshot, and the journal says how many pieces.
 - **The dispatcher's console in the game** (`--mp-console`): Track control's
   Electrification panel switches a section's source and the substations
   through the server (its commands), and shows the loads the server
@@ -1206,6 +1228,9 @@ The players are told: the server's hello says it
 records the voice."; each player and dispatcher coming gets the server's
 line "This server records the voice of the game." in the chat. Without the
 voice ("Voice between players and dispatchers" off) nothing is recorded.
+The dispatchers' selector (the consoles' talks with each other in
+openrts-arm) is carried by the same switch and is never recorded: the log
+has a line "selector: <nick> talked N s, heard by M" for a talk.
 
 ## The packet dump (2026-12-12)
 
@@ -1240,6 +1265,161 @@ and notes. It is for the server's owner and those he hands it to, not to
 be published. It grows with the players and their trains (each driving
 train's positions 10 times a second, to every player near); it stops by
 itself at 4 GiB, and the journal says so.
+
+## The consoles' line (2026-12-18)
+
+With `--signalling-line <file>` the server keeps a line of the native
+interlocking for the АРМ (`openrts-arm`, native-signalling-implementation.md,
+"A server's line"): several people sit at its consoles, one ДСП a station
+and one ДНЦ a dispatch section, and work together as in the АРМ's own
+simulator. It is a **trainer's line**: its stations come from the file and
+its trains are the trainer's, the players' trains of the route do not run
+on it (the route's own stations wait for the next stages of the native
+signalling).
+
+- **The consoles log in as dispatchers**: from the server's own computer
+  without a password, from another with `--dispatcher-password` (and the
+  name in the dispatchers' list, when one is given). In the АРМ: «Файл» ›
+  «Подключиться к серверу…».
+- **The time** stands while no console is on the line and runs once the
+  first has come. By default every console may pause it, run it faster,
+  switch faults on and add trains (a trainer shared by the group); the
+  journal names who did what. `--signalling-no-trainer` leaves all that to
+  the server.
+- **The console**: `signalling` shows who sits where, the line's time and
+  the traffic; `signalling pause`, `go`, `speed <1..10>`, `restart` (the
+  scenario anew, everybody stays at his seat).
+- **The journal** has «пульты: …» lines: a console came, took a seat, was
+  refused (and why), left; a trainer's action and its author.
+- **Traffic**: about 0.4 kB/s to a ДСП's console on the four-station
+  trainer line.
+- **The flow's limit**: the server takes about 20 messages a second from
+  one console, 40 at once. A command over the limit is refused with its
+  reason and the console stays connected; the journal gets one line when
+  it starts («пульты: … шлёт быстрее предела…») and one a few seconds
+  later with the count of what was left, not a line a command.
+- **The game as a console**: a game logged in as a dispatcher has the
+  button «АРМ ДСП / ДНЦ: открыть окно»; its АРМ sits on the same line as
+  the `openrts-arm` programs.
+
+`server/src/signalling_host.cpp` (the host), `signalling/sim/room.hpp` (the
+line with several people), `net/v2/signalling.hpp` (protocol v2's messages
+48–79).
+
+## The interlocking on the route (2026-12-18, experimental)
+
+With `--signalling-route` the server keeps the native interlocking on the
+route itself (native-signalling-implementation.md, stage 1): the route's
+stations with their switches, signals and route tables, over the game's
+own trains. It is **off by default**, and without the option nothing of
+the server changes. It cannot be given together with `--signalling-line`
+(one line a server).
+
+- **At the start** the line is built from the route's track and route
+  database (Kuban: 14 stations, 2 437 routes, under a second); a route
+  that gives none leaves a line in the journal and the server runs
+  without it.
+- **Occupancy** comes from where the trains stand on the server's track,
+  every step. A player's train that went silent on the move is «not known
+  where»: its sections show as unknown.
+- **Switches**: a route's switches are thrown on the server's track and
+  locked there until the route lets them go, so nobody throws them from
+  the game. A free switch a player throws in the game is taken as a throw
+  asked of the interlocking; one it holds is put back, with the reason in
+  the journal. A run-through raises the alarm.
+- **The server's own routes are the interlocking's** (one route system):
+  `route <train> <signal…>`, `route from` (no train), the map's «Задать
+  маршрут», a train's hand route, the `.rtsdb` segments (`segment`) and
+  the mods' routes are ways on the track, and the interlocking is asked
+  for each: the routes of its table along the way, from every station's
+  signal the way passes, and by themselves the switches no route covers.
+  The answer names them («маршрут поезда 1 (№6002): 3107 м;
+  централизация: Ч → IIП») or says why not in the interlocking's words:
+  no route of the table from a signal along this way, a hostile route, a
+  switch locked. What can pass (an occupied section, the stretch's
+  direction, which the server asks to turn) waits in the interlocking's
+  queue. Only the
+  server's own routes wait there: a route a dispatcher asks from his
+  АРМ is refused with its reason when it cannot be locked at once
+  (rules 11). The consoles' queue names who put each waiting route
+  («Поставил»): «сервер: поезд № 2001», «игрок … с карты (поезд №
+  2001)», «карта сервера», «консоль сервера», «мод …»; the station's
+  ДСП (or the ДНЦ who controls it) may take it out of the queue. A cancel is the interlocking's, with its 3 min (1 min a shunting
+  route) when a train is on the approach. `junction <node> <branch>` asks
+  the interlocking for its switch and is refused with the reason where a
+  route holds it. A reception by the invitation signal is given at a
+  dispatcher's console, not by these commands. The server still keeps
+  the way itself (the distance left for the players, the current by the
+  route, the segments' queue), and track outside the interlocking's
+  graph is held and opened as before.
+- **Signals**: a station's signal opened by a route is opened the RTS way
+  (its unit `open`, its own scripts light it), the shunting white and the
+  invitation as the console's routes do; closed, the unit is manual
+  again. Only manual units are driven: the automatic block and the units
+  the route database leaves automatic stay as they are.
+- **The time** is the server's game time (its speed, its pause).
+- **The console**: `signalling` (the state, the step's time), `signalling
+  stations`, `trains`, `routes <station> [<signal>]`, `route <station>
+  <signal> <end> [shunt]`, `cancel <station> <signal>`, `switch <station>
+  <number> plus|minus`, `seats`, `free <name>`, `auto <station>|all
+  on|off`, `snapshot` (into `<data>/signalling/`). A station by its name,
+  its beginning or its number in `signalling stations`.
+- **The journal** has «централизация: …» lines: every route, switch,
+  signal and alarm of the interlocking.
+- **The dispatchers' consoles** (`openrts-arm --connect`, or the game
+  logged in as a dispatcher) sit on this line as on a trainer's: they log
+  in as dispatchers (from another computer with `--dispatcher-password`),
+  get the stations' diagrams and the route tables from the server and
+  take a seat, one ДСП a station, one ДНЦ a section. What differs from a
+  trainer's line:
+  - **the trains are the game's**: the players' and the server's own, with
+    the numbers the game gives them; the window «Линия» stands where
+    «Тренажёр» was: the server's time (a console does not run it), the
+    trains with who drives each and where it is, the seats. Faults are
+    only what happens in the game; nothing is switched on from a console;
+  - **a station nobody holds keeps what was set**: its routes stay, no
+    automation sets new ones (`signalling auto <station>|all on` turns
+    the through routes' automation on for the stations nobody holds). A
+    ДСП asks for the station («Запросить управление»), the ДНЦ — or the
+    server where there is none — gives it, he takes it;
+  - **a seat waits 60 s** for a console that lost its link: the station
+    stays its ДСП's, and he comes back to it. `signalling seats` shows
+    who sits where, `signalling free <name>` frees a seat at once;
+  - **the diagrams** are built from the route, with their own spacing for
+    a console; a station larger than the window scrolls and opens at its
+    main tracks;
+  - **a move out beyond the station's border** (shunting past an entry
+    signal onto the stretch) follows the stretch: by the right track of a
+    double-track stretch on the ДСП's word, by a single track or the
+    wrong track with a two-way block with the stretch's key-staff taken
+    out on the console; in every case with the consent of the
+    neighbouring station's ДСП and of the ДНЦ (a seat nobody sits at:
+    the server consents, and the journal says so);
+  - **consoles of an older build** are told so and refused: the line of a
+    real route needs this build's АРМ.
+- **The map console** (the server's window): a right click on a station's
+  signal or switch has the lines «Централизация: …» — a route from the
+  signal to one of its ends, its cancelling, a switch's throw; what the
+  interlocking refuses comes back with its reason.
+- **The train graph (ГИД)** of the consoles writes itself on a real line
+  too: the threads of the players' and the server's trains (arrival,
+  departure, passing, found from the track sections each train
+  occupies), the dispatchers' own marks («Правка мышью» in the graph's
+  tools) and the mark of a train held before a closed entry signal. The
+  server keeps the events and the marks while it runs and gives them to
+  a console that takes its seat later; a restart begins the graph anew.
+  A running time over its norm is marked where the line's file gives the
+  stretch's `running` times: a trainer's line (`--signalling-line`) may,
+  a real route's line has none yet.
+- **Not yet**: its state in the server's saves, the ДНЦ's view of a
+  branching line (it draws the stations in one row). On Kuban 31 of the
+  1 656 ways of the route database's station routes pass a signal no
+  route of the table leaves along them (Краснодар-1 «ЧМII», Тимашевский
+  обход «Н» and «Нд»): such a segment waits with that reason.
+
+`server/src/signalling_route_host.cpp` (the host),
+`signalling/src/occupancy.cpp` (the occupancy), `signalling/route/` (the
+line from the route and its files for the consoles).
 
 ## Helpers
 

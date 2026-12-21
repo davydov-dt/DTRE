@@ -26,6 +26,7 @@
 
 #include <openrts/net/packages.hpp>
 #include <openrts/net/play.hpp>
+#include <openrts/net/v2/signalling.hpp>
 #include <openrts/simulation/signals.hpp>
 #include <openrts/simulation/track_network.hpp>
 #include <openrts/simulation/traffic.hpp>
@@ -211,6 +212,26 @@ std::vector<net::v2::RadioCall> NetSession::take_radio_calls() {
     return out;
 }
 
+std::vector<std::pair<std::uint32_t, net::Bytes>> NetSession::take_mods_messages() {
+    mods_in_bytes_ = 0;
+    return std::exchange(mods_in_, {});
+}
+
+bool NetSession::send_mods_message(const std::uint32_t type, const net::Bytes& body) {
+    if (!connection_ || connection_->protocol() != 2 || connection_->revision() < net::v2::mods_revision) return false;
+    return connection_->send_message(static_cast<net::v2::MessageType>(type), body);
+}
+
+std::vector<std::pair<std::uint32_t, std::string>> NetSession::take_signalling() {
+    signalling_in_bytes_ = 0;
+    return std::exchange(signalling_in_, {});
+}
+
+bool NetSession::send_signalling(const std::uint32_t type, const std::string_view text) {
+    if (!connection_ || !console_ || connection_->protocol() != 2 || !net::v2::is_signalling(type)) return false;
+    return connection_->send_message(static_cast<net::v2::MessageType>(type), net::v2::encode_signalling(text));
+}
+
 void NetSession::send_command(const std::string_view line) {
     if (!connection_ || line.empty()) return;
     net::WireWriter w;
@@ -319,6 +340,21 @@ void NetSession::update(simulation::TrackNetwork& network, simulation::SignalSys
                         const std::optional<formats::RoutePosition>& camera) {
     OPENRTS_ZONE("network");
     const double t = now();
+    if (connection_) {
+        shared_clock_ = connection_->server_clock();
+        if (!world_told_) {
+            if (const auto w = connection_->world_taken()) {
+                world_told_ = true;
+                std::cout << trf("net: protocol 2: the world as one message: %zu KB, %zu packages, %zu trains' structures, %zu looks",
+                                 (w->bytes + 1023) / 1024, w->packages, w->structures, w->looks)
+                          << std::endl;
+            }
+        }
+        if (!clock_told_ && shared_clock_.ready && shared_clock_.samples >= 3) {
+            clock_told_ = true;
+            std::cout << trf("net: protocol 2: the server's clock known to within %.1f ms", shared_clock_.error_us / 1000.0) << std::endl;
+        }
+    }
     // The camera's place, as rts1.exe sends it: four times a second while it
     // moves, every 5 s anyway. The server relays a train's lights, look and
     // sounds only to players within 3 km (audience 4).
@@ -680,6 +716,16 @@ net::v2::Stamp NetSession::stamp(const std::uint32_t train) const {
     return {.train = train, .version = m == matched_.end() ? 0 : m->second};
 }
 
+std::uint64_t NetSession::local_train(const std::uint32_t server_train) const {
+    if (const auto it = owned_.find(server_train); it != owned_.end() && it->second.train != 0) return it->second.train;
+    if (const auto it = remotes_.find(server_train); it != remotes_.end()) return it->second.train;
+    return 0;
+}
+
+bool NetSession::drives(const std::uint32_t server_train) const {
+    return owned_.contains(server_train) || (help_ && help_->at_controls() && help_->train == server_train);
+}
+
 void NetSession::v2_messages(const double t) {
     using net::v2::MessageType;
     const auto number = [](const net::v2::TrainId id) { return static_cast<std::uint32_t>(net::v2::value(id)); };
@@ -751,7 +797,31 @@ void NetSession::v2_messages(const double t) {
                 if (radio_calls_.size() > 20) radio_calls_.erase(radio_calls_.begin());
             }
             break;
+        case MessageType::mod_event:
+        case MessageType::mod_event_latest:
+        case MessageType::mod_list:
+        case MessageType::mod_part:
+        case MessageType::form_open:
+        case MessageType::form_model:
+        case MessageType::form_close:
+        case MessageType::world_objects:
+            // The script mods' (game_mods.cpp takes them each frame); at
+            // most 64 MB waiting (no game window taking them).
+            if (mods_in_bytes_ + message.body.size() > (64u << 20) || mods_in_.size() >= 65536) {
+                if (!std::exchange(mods_in_full_told_, true)) std::cout << tr("net: the script mods' messages are not taken; those that come now are left") << std::endl;
+                break;
+            }
+            mods_in_bytes_ += message.body.size();
+            mods_in_.emplace_back(message.type, net::Bytes(message.body.begin(), message.body.end()));
+            break;
         default:
+            // The interlocking's, for a console's АРМ window (arm_console.cpp takes them each
+            // frame once it has joined the line; none come before): at most 64 MB waiting.
+            if (console_ && net::v2::is_signalling(message.type) && signalling_in_bytes_ <= (64u << 20))
+                if (auto text = net::v2::decode_signalling(message.body)) {
+                    signalling_in_bytes_ += text->size();
+                    signalling_in_.emplace_back(message.type, std::move(*text));
+                }
             break;
         }
     }
@@ -960,21 +1030,60 @@ void NetSession::apply(const net::ReceivedPackage& package, simulation::TrackNet
             const auto it = remotes_.find(m->train);
             if (it == remotes_.end() || it->second.record.cars.empty()) return;
             auto& remote = it->second;
+            auto& c = remote.fast;
+            net::TrainPos pos = remote.record.pos ? *remote.record.pos : net::TrainPos{};
+            if (pos.cars.size() != remote.record.cars.size()) pos.cars.resize(remote.record.cars.size());
+            pos.node = m->node;
+            pos.offset = m->offset;
+            pos.direction = m->direction;
+            pos.speed = m->speed;
+            pos.acceleration = m->acceleration;
+            // Revision 3, the one clock: the server's time of the place, on
+            // ours by the pongs' offset; every train on one time line.
+            if (m->server_us != 0 && shared_clock_.ready) {
+                const auto start_us = std::chrono::duration_cast<std::chrono::microseconds>(start_.time_since_epoch()).count();
+                const double at = static_cast<double>(static_cast<std::int64_t>(m->server_us) - shared_clock_.offset_us - start_us) / 1e6;
+                const bool going = c.set && c.shared && now - remote.fast_heard <= 10.0;
+                if (going && at <= c.sent) {
+                    // By UDP one may come after a later one, or twice.
+                    if (at == c.sent || !remote.record.pos) return;
+                    const Timed timed{.time = at, .acceleration = m->acceleration, .late = true};
+                    position(remote, pos, network, trains, now, &timed);
+                    return;
+                }
+                if (!going) {
+                    c = {};
+                    c.set = true;
+                    c.shared = true;
+                    c.first_at = now;
+                    c.late = (std::max)(0.0, now - at);
+                } else {
+                    const double gap = at - c.sent;
+                    if (gap > 0.02 && gap < 0.5) c.interval += (gap - c.interval) * 0.1;
+                    // How late they come: the way's delay and its jitter (up
+                    // at once, down slowly, as below); a joiner's backlog,
+                    // taken in the frame of the first, by its newest.
+                    c.late = now == c.first_at ? (std::max)(0.0, now - at) : (std::max)(c.late * 0.995, now - at);
+                }
+                if (static const bool trace = std::getenv("OPENRTS_NET_TRACE") != nullptr; trace)
+                    std::cout << "net trace got: " << now << " train " << m->train << " at " << at << " late " << c.late << " clock error "
+                              << shared_clock_.error_us / 1000.0 << " ms" << std::endl;
+                c.sent = at;
+                c.last_ms = m->sent_ms;
+                remote.fast_heard = now;
+                const Timed timed{.time = at, .acceleration = m->acceleration};
+                position(remote, pos, network, trains, now, &timed);
+                return;
+            }
+            if (c.shared) c = {}; // the server's time no more: the sender's clock from here
             // The sender's clock on ours: its time unwrapped, our time at its
             // earliest arrival (the network's least delay), how late this one is.
-            auto& c = remote.fast;
             const auto step = static_cast<std::int32_t>(m->sent_ms - c.last_ms);
             // By UDP one may come after a later one, or twice: the same one
             // dropped, a late one put in its place among the samples
             // (RemoteMotion::add_timed), the clock left as it is.
             if (c.set && step <= 0 && step > -2000 && now - remote.fast_heard <= 10.0) {
                 if (step == 0 || !remote.record.pos) return;
-                net::TrainPos pos = *remote.record.pos;
-                pos.node = m->node;
-                pos.offset = m->offset;
-                pos.direction = m->direction;
-                pos.speed = m->speed;
-                pos.acceleration = m->acceleration;
                 const Timed timed{.time = c.sent + step / 1000.0 + c.base, .acceleration = m->acceleration, .late = true};
                 position(remote, pos, network, trains, now, &timed);
                 return;
@@ -997,13 +1106,6 @@ void NetSession::apply(const net::ReceivedPackage& package, simulation::TrackNet
             }
             c.last_ms = m->sent_ms;
             remote.fast_heard = now;
-            net::TrainPos pos = remote.record.pos ? *remote.record.pos : net::TrainPos{};
-            if (pos.cars.size() != remote.record.cars.size()) pos.cars.resize(remote.record.cars.size());
-            pos.node = m->node;
-            pos.offset = m->offset;
-            pos.direction = m->direction;
-            pos.speed = m->speed;
-            pos.acceleration = m->acceleration;
             const Timed timed{.time = c.sent + c.base, .acceleration = m->acceleration};
             position(remote, pos, network, trains, now, &timed);
         }

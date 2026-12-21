@@ -198,6 +198,11 @@ constexpr TextPair texts[] = {
     {"The view always follows the mouse, the cursor hidden; the dot in the middle works the cab's controls. In the menu the cursor is free.",
      "Взгляд всегда за мышью, курсор спрятан; точка в середине нажимает органы кабины. В меню курсор свободен."},
     {"Head motion", "Покачивание головы"},
+    {"Head lean in curves", "Наклон головы в кривых"},
+    {"How much the head leans in curves and on switches: 0 not at all, 100 the whole sideways push, as on a track "
+     "without cant. The nods with speeding up, braking and joints stay as they are.",
+     "Насколько голова наклоняется в кривых и на стрелках: 0 — совсем нет, 100 — от всего бокового толчка, как на пути "
+     "без возвышения наружного рельса. Кивки при разгоне, торможении и на стыках остаются как есть."},
     {"The head nods as the train speeds up, brakes and runs over joints, leans in curves. 0: as in RTS.",
      "Голова кивает при разгоне, торможении и на стыках, наклоняется в кривых. 0 — как в RTS."},
     {"Each body on its own springs: the track's errors, joints and switches, hunting, curves.",

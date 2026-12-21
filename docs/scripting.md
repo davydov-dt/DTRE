@@ -5,10 +5,12 @@ with types and a few additions (`+=`, `continue`, `if … then … else`
 expressions). The first module is the brake distributor (ВР) of the
 realistic air model; train plugins come later in the same language
 (`roadmap.md`, "Lua plugins"), and mods with one API for both sides
-("Mods and their API" below, planned).
+("Mods and their API" below: stages 1–5 and part of 6 built 2026-12-18, the rest planned).
 
 Code: `script/` (the VM), `simulation/src/distributor.cpp` (the ВР),
-`tools/brake-stand` (the stand), `sdk/luau/` (samples).
+`tools/brake-stand` (the stand), `sdk/luau/` (samples), `mods/` (the
+mods, stages 1–3; their windows in the game: `viewer/src/mod_ui.cpp`),
+`sdk/mods/` (the mods' types file and examples).
 
 ## The sandbox
 
@@ -19,11 +21,54 @@ Every script runs in a VM of its own:
   files, no processes, no `require` yet;
 - the libraries' globals are frozen, the script's own globals live in a
   table of their own;
-- every call has a time limit (200 ms): a loop that never ends is stopped
-  with an error instead of hanging the game;
+- every run and call has a budget of **operations** (Luau's calls,
+  returns and loop rounds, counted): a loop that never ends is stopped
+  with an error instead of hanging the game. The count is the same on
+  every computer, so a script is stopped at the same place on a fast
+  processor and on a slow one, and what the game computes does not
+  depend on the processor's speed. Real time is only the emergency
+  watchdog of a script that hangs all the same (see "Budgets" below);
 - an error names the file and the line (`vr292.luau:12: …`). The game
   writes it to its console (`openrts.log` when the menu starts it), once
   per script and error, and the car goes on with its built-in distributor.
+
+### Budgets
+
+The game's own scripts count operations, as the mods do
+([limits](api/limits.md)). Each kind of script has a budget of its own,
+because they do different work:
+
+| Script | One call | The file itself (its top level) | Watchdog, real time | On going over |
+|---|---|---|---|---|
+| a brake distributor's `step(c, dt)` | 20 000 operations | 1 million | 2 s | the script stops, the car goes on with its built-in distributor; the console tells why, once |
+| the stock rules' `car(c)` | 100 000 | 1 million | 2 s | that script is left out from then on; the console tells why |
+| a train display's `Draw` and `Event` | 200 000 | 1 million | 0.25 s | the script stops, the journal tells why; the display keeps its document |
+| a track formula's value at one point | 1 million | 1 million | 2 s | the formula's field shows the error; the last good geometry stays |
+| a track stretch's formulas together | 50 million | | 10 s | the same; the heaviest formula is named, with the operations one value of it takes |
+
+- Why these numbers. A distributor's step is plain arithmetic: the
+  shipped `vr292.luau` takes 3 operations a step (it has no loops), so
+  20 000 leaves room for a model with iteration inside, while a train of
+  100 cars at 200 steps a second cannot hold the game up. A display
+  draws in loops (a scale's ticks, a table's rows): a display with a
+  scale of 80 ticks, a bar and a line of text takes about 600 a frame;
+  200 000 is far above any real display and well under a frame's time.
+  A formula's value is one expression (1 operation); the budget of a
+  million lets a formula sum a series, and the stretch's 50 million
+  holds the whole build to under a second on a desktop of 2024.
+- An operation is a safe point Luau passes: a call of a Luau function,
+  a return, a loop's round. A call into `math` or `string` is none.
+- The watchdog is real time and so differs between computers: it only
+  ends a call that hangs without passing safe points. Nothing in a
+  normal run depends on it.
+- What a script computes does not depend on its budget: a test runs a
+  ВР 292 on the stand, a display through 120 frames and two formulas
+  with the usual budgets and with none, and compares every number bit
+  for bit (`tests/script_budget_test.cpp`; `--dump <file>` writes them
+  for a comparison between two builds).
+- Before 2026-12-19 these scripts were held by real time (200 ms a
+  call, a display 20 ms, a stretch 1.5 s), so a slow computer could
+  stop a script a fast one let through.
 
 ## A brake distributor (ВР)
 
@@ -93,7 +138,7 @@ mod's folder, a pack) sees every car as it loads (`formats::load_wagon`,
 |---|---|
 | `distributor` | `"483"`, `"292"`, `"305-000"`, `"305-001"` |
 | `compressor_on`, `compressor_off` | the governor's cut-in and cut-out, atm |
-| `compressor_capacity` | the compressor's delivery under the realistic air, m³ of free air a minute (a КТ-6's 5.3 when none; the multiple units' 0.37) |
+| `compressor_capacity` | the compressor's delivery under the realistic air, m³ of free air a minute (none: an electric engine with seats an ЭК-7В's 0.37, any other a КТ-6's 5.3; the multiple units' rule gives 0.37) |
 | `draft_gear` | the draft gear under openRTS's couplers (docs/train.md "Couplers"): `"Ш-1-ТМ"`, `"Р-2П"`, `"Р-5П"`, `"passenger"` (the Train window's passenger cars' gear), or `"none"` / nil for the file's coupling; freight cars and locomotives get the Ш-1-ТМ, passenger cars and the multiple units `passenger` |
 
 The script defines `car(c)`; `c` holds the car as read so far: `folder`,
@@ -157,17 +202,21 @@ The program, from an empty car:
 removal is marked `(ТОРМОЗИТ)`: that is the creep RTS's own distributor
 has.
 
-## Mods and their API (planned, 2026-12-05)
+## Mods and their API (planned 2026-12-05; stages 1–5 and part of 6 built 2026-12-18)
 
 The API as a reference, with signatures, phases and example mods: `mods-api.md`.
+What stage 1 built is its §1.8 and §1.9, stage 2 its §1.10, stage 3 its
+§1.11.
 
 The user's wish: scripts live in one ecosystem. A mod, the server's or the
 client's, works with the world, its objects and their components, and the
 trains through one API split into modules (the world, rendering,
-utilities, trains, objects, components…). Nothing of it is built yet; the
-ВР and the stock rules above stay as they are. Mods in C++ (a DLL with the
-same API, through a C ABI) were talked over and left for later: the plan
-is Luau only.
+utilities, trains, objects, components…). Stages 1 and 2 are built
+(below, "Stages"); the rest is a plan. The ВР and the stock rules above
+stay as they are. A mod may also load a DLL of its own from its Luau
+code (native modules, built 2026-12-19: `mods-api.md` §1.19): a program
+with full access to the computer, installed only by hand, never sent by
+a server, off by default and confirmed file by file.
 
 ### A mod
 
@@ -222,7 +271,7 @@ its own, as Garry's Mod's listen server.
 | `players` | the server (and its own player on the client) | players, roles (engineer, helper, ДСП), their trains |
 | `net` | both | events between the server and the clients; the server checks each, with limits on size and rate |
 | `storage` | both | a mod's data: in the saved game, on the server, in the player's settings |
-| `render` | the client | an object's look (`obj.Visual`: offset, rotation, visibility, never sent), material parameters, a temporary light, debug lines and labels, the camera (read) |
+| `render` | the client | an object's look (`obj.Visual`: offset, rotation, scale, visibility, its model's nodes; never sent), material parameters, a temporary light, debug lines and labels, the camera (read) |
 | `ui` | the client; forms at players on the server | RmlUi: windows and panels, screens on surfaces (cabs, the world), messages; the server opens forms at players ("Windows and screens") |
 | `sound` | the client | a sound at an object, at a point or 2D |
 | `input` | the client | the mod's keys (listed in the key settings), the object under the cursor |
@@ -325,7 +374,9 @@ end
   `Start`. The engine's types the same in `describe` (`t.version(2)`,
   `t.renamed("reach", "range")`), so renaming a field in C++ breaks
   neither files nor mods; `api` in `mod.json5` names the API a mod was
-  written for, the old names kept as aliases.
+  written for, the old names kept as aliases. **Built 2026-12-19**
+  (`mods-api.md` §6.4): `t.version` with `t.migrate` steps, `Migrate` for
+  a class; `self` there is the class, there being no instance yet.
 - **Names of types** (the user, 2026-12-05): a mod's component is
   `<mod id>/<Name>` (`barrier/Barrier`), and the files keep that. The
   short `Barrier` works in scripts while one mod has it; else the error
@@ -477,7 +528,12 @@ limits):
 
 ### Drawing for mods: one canvas, render targets, shaders (plan, 2026-12-14)
 
-A plan only. What is built: a train display is drawn by code as well as
+A plan; built 2026-12-18 (`mods-api.md` §1.16): one canvas for documents,
+screens and targets (`Draw`), `render.Target` drawn by code and shown on
+models' images, material parameters and the built-in post effects; a
+mod's own WGSL pass over the picture since the same day (§1.17). Not
+yet: a scene's camera into a target, materials' shaders. What was built before: a
+train display is drawn by code as well as
 by a document: Garry's Mod's `surface` commands (`surface.DrawRect`,
 `DrawText`, `DrawTexturedRectRotated`, `SetScissor`...) from a display's
 Luau script or its DLL, into the same image after the document
@@ -506,9 +562,10 @@ Luau script or its DLL, into the same image after the document
   image for the same surfaces and windows. Heavy (a process of its own,
   ~100 MB and more), so only if mods really need it, and opt-in.
 - **Safety.** The GPU is not sandboxed as Luau is: a shader can stall it.
-  Shaders and post effects come only from mods the player installed, not
-  from a server at joining; each is timed per frame and switched off when
-  it runs over. A server's mods get documents and the canvas only.
+  Each shader is checked when loaded, timed per frame and switched off
+  when it runs over; one new when the game crashed is blocked at the next
+  start. The player's mods' shaders and a server's mods' each have a
+  setting, both off by default (§1.17, the plan accepted 2026-12-18).
 
 ### The reflection: one description of types
 
@@ -522,8 +579,8 @@ void describe(reflect::Type<Light>& t) {
     t.field("colour", &Light::colour, {.label = "Colour", .colour = true});
     t.field("range", &Light::range, {.label = "Reach", .unit = "m", .min = 0.0f, .replicated = true});
     t.property("lit", &Light::lit);     // read only: a getter, no setter
-    t.method("Flash", &Light::flash);   // arguments and result converted by type
-    t.event("Changed");
+    t.method("flash", &Light::flash, {.side = Side::server, .phase = Phase::command}); // arguments and result converted by type
+    t.event("burnt_out");
 }
 ```
 
@@ -545,9 +602,17 @@ as the API needs them, types as their stage comes.
 (`Type<T>`: `name`, `field`, `choice`, `property`, `renamed`;
 `type_of<T>()`; a member's `get` and `set` by `reflect::Value`), the
 scene's components and the cars' (doors, lights, pantographs, cargo)
-described with it (`scene.md`, "The reflection"). `t.version` comes with
-the first change that needs a migration; `t.method`, `t.event` and
-`replicated` in use with the mods and the network's stage 2.
+described with it (`scene.md`, "The reflection").
+
+**Built (2026-12-19):** `t.method` (called by values, or bound by the
+host when it takes or gives handles and tables; a side and a phase, so a
+method that changes the state is a command as a field's write is),
+`t.event` (a thing's own event, made when first asked for), `t.version`
+with `t.migrate`, the `Meta` flags `internal` (never Luau's) and
+`initial`, and `replicated` in use: what a player is sent of a component
+is read from its description, the changed fields only (`mods-api.md`
+§6.4, `scene.md`). Names are snake_case in the description, PascalCase in
+Luau, as the fields'.
 
 ### Who may change what
 
@@ -623,8 +688,10 @@ Weighed and not chosen:
 ### Safety
 
 - The sandbox as now (above).
-- Limits per mod: 200 ms a call; a budget per step (on the server some
-  2 ms on average: a warning, then the mod is paused); memory by Luau's
+- Limits per mod: 10 million operations a call (Luau's safe points,
+  counted, the same on any computer); the processor's time a step (on the
+  server some 2 ms on average: a warning, then the mod is paused); a
+  watchdog for a call that hangs (`mods-api.md` §1.6); memory by Luau's
   memory categories (some 64 MB).
 - Files only through `storage`, in the mod's own folder; the network only
   through `net`'s events.
@@ -673,27 +740,85 @@ end)
 1. **The base**, no editor needed: mods and sides, loading from
    `MODS_OPENRTS` and packs; `require` through the VFS; the reflection's
    core and the handles; `util`, `time`, `log`, timers, events; the
-   budgets, the "Scripts" window, the types file.
+   budgets, the "Scripts" window, the types file. **Built 2026-12-18**
+   (`mods/`, `mods-api.md` §1.8): the server runs `--mod <id>`, the game
+   the `[Mods]` mods with a `mod.json5` (in single player both sides), the
+   test `openrts.mods` loads them headless. Measured there: `Vector` a
+   userdata (2.6 times faster to make and add than a table), handles'
+   `__index` in C. The same day (§1.9): the hot reload (`MOD.Save` /
+   `MOD.Load`, the old version kept when the new one fails, the server's
+   `mod reload <id>`, the game's button and its watch of the files), the
+   server window's tab «Моды», the settings' window (the admin's values on
+   the server, the player's own in the game). Not yet: the types file made
+   from the registry (`sdk/mods/openrts.d.luau` is still written by
+   hand).
 2. **Trains, track, players, `net`, `storage`.** Server mods are useful
    at once: the ДСП's automation, statistics, data for an event's site.
+   **Built 2026-12-18** (`mods-api.md` §1.10), with `world`'s route,
+   weather and ground: the server reads every train of the session and
+   applies the mods' commands before its tick through what its console
+   does; single player reads the scene's trains and throws switches. The
+   track is read from `simulation/`'s track network on both sides. Not
+   yet: `trains.Place`, `track.LimitAt`, `track.Mileage`, the cars' cargo.
+   `net` between a server and its players came with stage 3.
 3. **The client and RmlUi:** `ui` on RmlUi (windows, the theme, data
    models), forms from the server, screens on surfaces (cabs, the world,
    clicks by the ray); `sound`, `input`, the debug `render`; the server's
-   mods' client parts downloaded by the players.
+   mods' client parts downloaded by the players. **Built 2026-12-18**
+   (`mods-api.md` §1.11): the documents drawn by the trains' displays'
+   RmlUi into the game's windows, panels and HUDs, the theme, data models,
+   clicks with the fields; screens over a car's image; forms a server mod
+   or the server itself opens at a player (the dispatcher's blanks will
+   use them); sounds in the game's mixer; the mods' keys in the "Scripts"
+   window; the server's mods' parts downloaded by hash; the mods' messages
+   in protocol v2 revision 3. Not yet: clicks on screens (stage 5), the
+   canvas over a document, a world object's light (stage 6).
 4. **Objects and components**, after the `scene` module and the editor's
    live world (`editor.md`, 2.1 and 3.1): Luau components in the editor,
-   their fields sent to the clients.
+   their fields sent to the clients. **Built 2026-12-18** (`mods-api.md`
+   §1.12): the classes of `components/`, the world's objects made by
+   commands on the server and at once for a player's own view, their
+   components' `Start`, `Tick`, `FieldChanged`, `Destroy`, `Save` and
+   `Load`; their fields replicated by relevance (`Near` and its radius),
+   `Replicated` and `NetRate`; the objects with a model drawn; the classes
+   as the scenes' types for the editor. Not yet: the objects in a saved
+   game. (`Migrate`: built 2026-12-19.)
 5. **Train plugins** on this base; the cars' components in the common
-   form.
+   form. **Built 2026-12-18** (`mods-api.md` §1.13): a car's `.eng` opts in
+   with `ORTSTrainPlugin ( "logic.luau" )`; one sandboxed VM a plugin
+   (8 MB, 10 000 operations a step on average, else steps skipped), the `Cab` /
+   `Engine` / `Loco` context, wires, sounds, messages, `OnSave`/`OnLoad`
+   in saved games and hot reloads; on an error the car's default module
+   drives. The cars' mod components from the stock rules' `c.components`
+   and the car file's `ORTSComponents`, and by `car:AddComponent`; `Tick`,
+   `Emit`, replication by `Near`, `Owner`, `Crew`. Not yet: plugins on the
+   server's trains (protocol v2's step 4), the consist's level.
+   ~~The engine's own car components for mods~~: stage 6.
 6. **More:** a wider `render` (materials, light, particles), a debugger
-   with breakpoints, an MCP command.
+   with breakpoints, an MCP command. **Built 2026-12-18 in part**
+   (`mods-api.md` §1.14): `render.Light` on an object, a car or a place;
+   `input.ObjectUnderCursor`; the engine's `Doors`, `Lights`,
+   `Pantographs` and `Cargo` of a car, read only; breakpoints that keep
+   each pass's stack and locals without stopping the game, in the
+   "Scripts" window, the server's console and one JSON5 request for a
+   tool. After it (§1.15): the MCP tool `mods`; the engine's car
+   components at a player in a network game; a model's nodes posed by a
+   mod (`Visual:Node`: offset, turn, scale, visibility, animation).
+   Then (§1.16): `render.MaterialParam` (colour, emission),
+   `render.PostEffect` (grade, vignette), `render.Target` and `Draw`
+   (images drawn by code on models and documents); then (§1.17) a mod's
+   own WGSL pass over the picture. Not yet: materials in WGSL, a scene's
+   camera into a target, particles; a breakpoint that
+   pauses a mod (it would hold the server's tick).
 
 They come after the editor (the user, 2026-12-05): the common order of
 the editor, the network and the mods is `roadmap.md`, §9.
 
-**Later:** mods in C++: a DLL through a C ABI (as `train_plugin.h`) with a
-header-only C++ SDK on the same reflection; never sent by servers, only
-installed by the player, who allows each.
+**Built 2026-12-19:** native modules: a mod's DLL through a C ABI (as
+`train_plugin.h`) with a header-only C SDK on the same reflection
+(`sdk/native/openrts_luau.h`); never sent by servers, only installed by
+the player, who allows each file (`mods-api.md` §1.19). A module in a
+process of its own is a plan (§1.20).
 
 ### Open questions
 

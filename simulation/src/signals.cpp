@@ -24,6 +24,7 @@ constexpr std::uint32_t no_index = 0xFFFFFFFFu;
 struct Interval {
     double low{};
     double high{};
+    std::uint64_t train{}; // whose cars (Train::id)
 };
 
 // One object of a train's chain (RTS 56-byte chain node).
@@ -715,7 +716,7 @@ void SignalSystem::update(const std::span<const Train* const> trains, const doub
             if (!info) break;
             const double available = forward ? info->length - offset : offset;
             const double take = (std::min)(available, remaining);
-            impl.occupancy[node].push_back(forward ? Interval{offset, offset + take} : Interval{offset - take, offset});
+            impl.occupancy[node].push_back(forward ? Interval{offset, offset + take, train->id()} : Interval{offset - take, offset, train->id()});
             remaining -= take;
             if (remaining <= 1e-6) break;
             MoveStop stop = MoveStop::completed;
@@ -1183,6 +1184,44 @@ std::vector<SignalPosition> SignalSystem::positions(const Train& train, const bo
         out.push_back(p);
     }
     return out;
+}
+
+std::optional<double> SignalSystem::other_train(const Train& train, const bool front, const double reach) const {
+    const auto& impl = *impl_;
+    if (!impl.network) return std::nullopt;
+    const auto& network = *impl.network;
+    // Both ends face the train's front: behind the rear is the other way.
+    const auto end = front ? train.front_end() : train.rear_end();
+    if (!end) return std::nullopt;
+    auto node = end->node();
+    double offset = end->offset();
+    bool forward = front ? end->forward() : !end->forward();
+    constexpr double touch = 0.01; // a car only touching the end: coupled up, not ahead
+    double walked = 0.0;
+    std::set<std::pair<std::uint32_t, bool>> visited;
+    while (walked <= reach) {
+        const auto* info = network.node(node);
+        if (!info || !visited.insert({node, forward}).second) break;
+        std::optional<double> nearest;
+        if (const auto it = impl.occupancy.find(node); it != impl.occupancy.end()) {
+            for (const auto& interval : it->second) {
+                if (interval.train == train.id()) continue;
+                if (forward ? interval.high <= offset + touch : interval.low >= offset - touch) continue;
+                const double at = forward ? (std::max)(interval.low, offset) - offset : offset - (std::min)(interval.high, offset);
+                if (!nearest || at < *nearest) nearest = at;
+            }
+        }
+        if (nearest) return walked + *nearest <= reach ? std::optional{walked + *nearest} : std::nullopt;
+        walked += forward ? info->length - offset : offset;
+        MoveStop stop = MoveStop::completed;
+        const auto step = next_vector_node(network, node, forward, stop);
+        if (!step) break;
+        node = step->node;
+        forward = step->forward;
+        const auto* next = network.node(node);
+        offset = forward ? 0.0 : (next ? next->length : 0.0);
+    }
+    return std::nullopt;
 }
 
 std::vector<SignalPosition> SignalSystem::positions_ahead(const Train& train) const {

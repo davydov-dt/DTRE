@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <numbers>
 
 #include <glm/geometric.hpp>
 #include <glm/vec2.hpp>
@@ -43,6 +44,7 @@ DynamicTrackObject find_dynamic_track(const core::Vfs& vfs, const core::VirtualP
     for (const auto& object : tile.objects) {
         if (object.kind == formats::WorldObjectKind::dynamic_track && object.uid == uid) {
             result.sections = object.dynamic_track;
+            result.curve = object.track_curve;
             return result;
         }
     }
@@ -55,6 +57,15 @@ namespace {
 // Along +z, + to the right (+x), as simulation/track_geometry.cpp.
 [[nodiscard]] glm::dvec3 forward_of(const double heading) { return {std::sin(heading), 0.0, std::cos(heading)}; }
 [[nodiscard]] glm::dvec3 right_of(const double heading) { return {std::cos(heading), 0.0, -std::sin(heading)}; }
+
+// A place on the track's centre line and its axes: along the track, to its
+// right, up from it.
+struct Frame {
+    glm::dvec3 position{0.0};
+    glm::dvec3 forward{0.0, 0.0, 1.0};
+    glm::dvec3 right{1.0, 0.0, 0.0};
+    glm::dvec3 up{0.0, 1.0, 0.0};
+};
 
 // The track's centre line: where it is and which way it runs at a distance.
 class TrackLine {
@@ -82,6 +93,11 @@ public:
         while (i + 1 < parts_.size() && s > parts_[i].start + parts_[i].length) ++i;
         return evaluate(parts_[i], std::clamp(s - parts_[i].start, 0.0, parts_[i].length));
     }
+    // Level, as the sections lie in the object's plane.
+    [[nodiscard]] Frame frame(const double s) const {
+        const auto [position, heading] = at(s);
+        return {position, forward_of(heading), right_of(heading), {0.0, 1.0, 0.0}};
+    }
 
 private:
     struct Part {
@@ -103,6 +119,48 @@ private:
     }
     std::vector<Part> parts_;
     double length_ = 0.0;
+};
+
+// A curve's samples (formats::TrackCurve): between two, their place and
+// axes in proportion.
+class CurveLine {
+public:
+    explicit CurveLine(const formats::TrackCurve& curve) : samples_(curve.samples) {}
+    [[nodiscard]] double length() const { return samples_.size() < 2 ? 0.0 : static_cast<double>(samples_.back().s) - samples_.front().s; }
+    [[nodiscard]] Frame frame(double s) const {
+        if (samples_.empty()) return {};
+        s += samples_.front().s;
+        std::size_t i = 0;
+        // Samples in order of s: the pair holding it.
+        auto it = std::upper_bound(samples_.begin(), samples_.end(), s, [](const double v, const formats::TrackCurveSample& x) { return v < x.s; });
+        if (it == samples_.begin()) i = 0;
+        else i = static_cast<std::size_t>(it - samples_.begin()) - 1;
+        if (i + 1 >= samples_.size()) i = samples_.size() >= 2 ? samples_.size() - 2 : 0;
+        const auto& a = samples_[i];
+        const auto& b = samples_[(std::min)(i + 1, samples_.size() - 1)];
+        const double span = static_cast<double>(b.s) - a.s;
+        const double t = span > 1e-9 ? std::clamp((s - a.s) / span, 0.0, 1.0) : 0.0;
+        const auto lerp = [t](const double x, const double y) { return x + (y - x) * t; };
+        Frame f;
+        f.position = {lerp(a.position[0], b.position[0]), lerp(a.position[1], b.position[1]), lerp(a.position[2], b.position[2])};
+        // The heading the short way round between the two.
+        double dh = static_cast<double>(b.heading) - a.heading;
+        while (dh > std::numbers::pi) dh -= 2.0 * std::numbers::pi;
+        while (dh < -std::numbers::pi) dh += 2.0 * std::numbers::pi;
+        const double heading = a.heading + dh * t;
+        const double grade = lerp(a.grade, b.grade);
+        const double roll = lerp(a.roll, b.roll);
+        f.forward = glm::normalize(glm::dvec3{std::sin(heading), grade, std::cos(heading)});
+        const glm::dvec3 level_right = right_of(heading);
+        const glm::dvec3 level_up = glm::normalize(glm::cross(f.forward, level_right));
+        // Rolled about the track: + the left rail up, the right side down.
+        f.right = level_right * std::cos(roll) - level_up * std::sin(roll);
+        f.up = level_up * std::cos(roll) + level_right * std::sin(roll);
+        return f;
+    }
+
+private:
+    std::vector<formats::TrackCurveSample> samples_;
 };
 
 struct Corner {
@@ -134,12 +192,11 @@ struct Corner {
 }
 
 // A corner of the piece, the piece starting at `start` along the line.
-[[nodiscard]] formats::ShapeMeshVertex bent(const Corner& c, const TrackLine& line, const double start) {
-    const auto [at, heading] = line.at(start + c.p.z);
-    const auto right = right_of(heading), forward = forward_of(heading);
-    const glm::dvec3 up{0.0, 1.0, 0.0};
-    const auto p = at + right * c.p.x + up * c.p.y;
-    auto n = right * c.n.x + up * c.n.y + forward * c.n.z;
+template <typename Line>
+[[nodiscard]] formats::ShapeMeshVertex bent(const Corner& c, const Line& line, const double start) {
+    const auto f = line.frame(start + c.p.z);
+    const auto p = f.position + f.right * c.p.x + f.up * c.p.y;
+    auto n = f.right * c.n.x + f.up * c.n.y + f.forward * c.n.z;
     const double nl = glm::length(n);
     if (nl > 1e-12) n /= nl;
     formats::ShapeMeshVertex v;
@@ -172,10 +229,24 @@ struct Corner {
     return {p, {v.uv[0], v.uv[1]}, n, v.colour1, v.colour2};
 }
 
+template <typename Line>
+assets::Model bend_along(const assets::Model& piece, const Line& line, float length, float subdivision);
+
 } // namespace
 
-assets::Model bend_dynamic_track(const assets::Model& piece, const std::vector<formats::DynamicTrackSection>& sections, float length,
-                                 float subdivision) {
+assets::Model bend_dynamic_track(const assets::Model& piece, const std::vector<formats::DynamicTrackSection>& sections, const float length,
+                                 const float subdivision) {
+    return bend_along(piece, TrackLine(sections), length, subdivision);
+}
+
+assets::Model bend_track_curve(const assets::Model& piece, const formats::TrackCurve& curve, const float length, const float subdivision) {
+    return bend_along(piece, CurveLine(curve), length, subdivision);
+}
+
+namespace {
+
+template <typename Line>
+assets::Model bend_along(const assets::Model& piece, const Line& line, float length, float subdivision) {
     assets::Model out;
     out.materials = piece.materials;
     out.images = piece.images;
@@ -189,7 +260,6 @@ assets::Model bend_dynamic_track(const assets::Model& piece, const std::vector<f
     out.nodes.push_back(node);
     out.parents.push_back(-1);
 
-    const TrackLine line(sections);
     if (!(length > 0.5f)) length = 20.0f;
     if (!(subdivision > 0.1f)) subdivision = 5.0f;
     const double total = line.length();
@@ -241,5 +311,7 @@ assets::Model bend_dynamic_track(const assets::Model& piece, const std::vector<f
     if (out.draws.empty()) out.error = "the dynamic track's piece has nothing to draw";
     return out;
 }
+
+} // namespace
 
 } // namespace openrts::renderer

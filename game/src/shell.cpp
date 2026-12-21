@@ -223,6 +223,7 @@ BuildResult build_session(const SessionRequest& request, std::atomic<int>& stage
         content.activity_name = request.activity;
         content.snapshot = snapshot;
         content.connection = connection;
+        content.server_address = request.address;
         content.early = std::move(early);
         content.console = request.console;
         content.host = request.host;

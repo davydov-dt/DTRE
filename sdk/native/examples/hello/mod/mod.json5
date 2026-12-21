@@ -1,0 +1,32 @@
+// An example mod with a native module (docs/mods-api.md, "Native modules"):
+// its Luau code loads a DLL of its own with require("@native/hello").
+//
+// A native module is a program with full access to the computer. openRTS
+// loads it only when all of this holds:
+//   - the mod was put in MODS_OPENRTS by hand (never what a server sent);
+//   - the mod asks for the permission "native" and names the module here;
+//   - "Mods' native modules" is on in the Scripts window (a server: the
+//     key --native-modules);
+//   - this very file was confirmed there by its SHA-256 (a server: the
+//     console's `mod native allow <hash>` or the key --native-module <hash>).
+//
+// To try it: build ../hello.c (see ../CMakeLists.txt), copy this folder to
+// MODS_OPENRTS/native_hello and the built DLL to
+//   MODS_OPENRTS/native_hello/native/server/hello.win64.dll
+// then run openrts-server --mod native_hello --native-modules, read the
+// hash in `mods` and allow it: mod native allow <hash>.
+{
+  id: "native_hello",
+  name: "Пример нативного модуля",
+  version: "1.0.0",
+  api: "1.0",
+  description: "Пример: серверная часть мода загружает собственную DLL (require(\"@native/hello\")) и вызывает её функции. Нативный модуль — программа с полным доступом к компьютеру: ставьте только те, которым доверяете.",
+  license: "GPL-3.0-or-later",
+
+  // Shown to the server's admin before the mod runs.
+  //   native: its own DLLs, programs with full access to this computer
+  permissions: ["native"],
+
+  // The modules the mod may load: native/<server|client>/<name>.win64.dll.
+  native: ["hello"],
+}

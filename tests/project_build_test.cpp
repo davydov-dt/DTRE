@@ -1,14 +1,16 @@
 // Projects and building them into routes (docs/editor.md, 2.3): the
 // project file, the build's rules, skipping what has not changed, a new
 // rule version, deleted sources, import settings, the manifest, the atomic
-// write, the mounting of ROUTES_OPENRTS. With an RTS root: a real shape
-// built with its .sd and loaded back through the VFS.
+// write, the mounting of ROUTES_OPENRTS, the track scene built into the
+// route's track database. With an RTS root: a real shape built with its
+// .sd and loaded back through the VFS.
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
 
 #include <openrts/assets/container.hpp>
@@ -22,8 +24,18 @@
 #include <openrts/formats/png_file.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/shape_description.hpp>
+#include <openrts/formats/track_database.hpp>
+#include <openrts/formats/track_sections.hpp>
 #include <openrts/project/build.hpp>
 #include <openrts/project/project.hpp>
+#include <openrts/scene/scene_file.hpp>
+#include <openrts/track/build.hpp>
+#include <openrts/assets/world_scene.hpp>
+#include <openrts/scene/components.hpp>
+#include <openrts/track/components.hpp>
+#include <openrts/track/items.hpp>
+#include <openrts/track/library.hpp>
+#include <openrts/track/network.hpp>
 #include "test_temp.hpp"
 
 using namespace openrts;
@@ -72,9 +84,164 @@ void project_file_checks(const fs::path& work) {
         const auto again = project::load_project(work / "p", error);
         check(again && again->start_tile_x == -6085 && again->start_tile_z == 14945 && again->mounts.size() == 1 && again->converted_from == "ROUTES/Kuban_RTS",
               "its fields read back");
+        check(again && again->track_limits == project::TrackLimits{} && project::project_text(*again).find("track_limits") == std::string::npos,
+              "the track limits' defaults, not written");
+        loaded->track_limits.min_radius_station = 120.0;
+        loaded->track_limits.max_grade_station = 2.5;
+        loaded->track_limits.listed = true;
+        check(project::save_project(*loaded, error), "saved with track limits");
+        const auto limited = project::load_project(work / "p", error);
+        check(limited && limited->track_limits == loaded->track_limits && limited->track_limits.listed, "the track limits read back: " + error);
     }
+    write(work / "limits" / "project.json5", "{ format: \"openrts-project/1\", id: \"x\", track_limits: { min_radius: 300 } }");
+    check(!project::load_project(work / "limits", error).has_value() && error.find("min_radius") != std::string::npos,
+          "an unknown track limit told: " + error);
     write(work / "bad" / "project.json5", "{ format: \"openrts-project/1\", id: \"x\", colour: 3 }");
     check(!project::load_project(work / "bad", error).has_value() && error.find("line 1") != std::string::npos, "an unknown field is told with its place: " + error);
+}
+
+// The track scene built into the route's track database (docs/editor.md
+// stage 4, part 6): its files in MSTS form, its numbers kept from build to
+// build, Content's tsection.dat not carried as it is.
+void track_build_checks(const fs::path& work) {
+    std::string error;
+    auto p = *project::create_project(work / "trackproj", "Track", "Track_route", error);
+    const auto content = p.content();
+    write(content / "Track_route.trk", "SIMISA@@@@@@@@@@JINX0r1t______\nTr_RouteFile ( RouteID ( Track_route ) )\n");
+    write(content / "tsection.dat", "SIMISA@@@@@@@@@@JINX0T0t______\r\n\r\n");
+    // An installation's GLOBAL tsection.dat: a straight of 10 m.
+    const auto installation = work / "track_install";
+    write(installation / "GLOBAL" / "tsection.dat",
+          "SIMISA@@@@@@@@@@JINX0T0t______\r\n\r\nTrackSections ( 1\r\n\tTrackSection ( 1 SectionSize ( 1.5 10 ) )\r\n)\r\n"
+          "TrackShapes ( 1\r\n\tTrackShape ( 1\r\n\t\tFileName ( straight.s )\r\n\t\tNumPaths ( 1 )\r\n\t\tSectionIdx ( 1 0 0 0 0 1 )\r\n\t)\r\n)\r\n");
+    // Two straights and a drawn alignment of 50 m after them.
+    scene::Scene s;
+    auto& a = s.create("a");
+    a.add<track::TrackPiece>().msts_shape = 1;
+    auto& b = s.create("b");
+    b.transform().position = {0.0, 0.0, 10.0};
+    b.add<track::TrackPiece>().msts_shape = 1;
+    track::join(a, 1, b, 0);
+    auto& line = s.create("line");
+    line.transform().position = {0.0, 0.0, 20.0};
+    line.add<track::TrackAlignment>().points = {{{0.0, 0.0}}, {{0.0, 50.0}}};
+    track::join(b, 1, line, 0);
+    write(p.scenes() / "track.scene.json5", scene::save_scene(s));
+
+    const auto out = installation / "ROUTES_OPENRTS" / "Track_route";
+    project::BuildOptions options{.installation = installation, .output = out, .version = "test"};
+    auto r = project::build_project(p, options);
+    check(r.error.empty() && r.failed == 0, "the track built: " + r.error + (r.sources.empty() ? std::string() : " " + r.sources.front().message));
+    const auto database = formats::parse_track_database(read(out / "Track_route.tdb"));
+    check(database.ok() && database.nodes.size() == 4, "the route's track database: a vector node and two ends (" + database.error + ")");
+    const auto sections = formats::parse_track_sections(read(out / "tsection.dat"));
+    check(sections.ok() && !sections.sections.empty(), "the route's tsection.dat: the alignment's own sections");
+    const auto ids = read(p.scenes() / track::track_ids_file_name);
+    check(ids.find("openrts.track_ids") != std::string::npos, "the numbers kept in Scenes/track_ids.json5");
+    // Built again: the numbers the same, nothing written again.
+    const auto before = read(out / "Track_route.tdb");
+    r = project::build_project(p, options);
+    check(r.failed == 0 && read(out / "Track_route.tdb") == before && read(p.scenes() / track::track_ids_file_name) == ids, "built again the same");
+    // The alignment longer: the same numbers.
+    line.get<track::TrackAlignment>()->points.back().position.y = 80.0;
+    write(p.scenes() / "track.scene.json5", scene::save_scene(s));
+    r = project::build_project(p, options);
+    const auto longer = formats::parse_track_database(read(out / "Track_route.tdb"));
+    check(r.failed == 0 && longer.ok() && longer.nodes.size() == 4 && read(p.scenes() / track::track_ids_file_name) == ids,
+          "a longer alignment keeps its numbers");
+
+    // Part 7: an own turnout (Content/Track, no model) after the
+    // alignment: an own TrackShape of the route's tsection.dat, its
+    // junction naming it; the game's RouteContent draws it as its paths.
+    formats::TrackSectionLibrary turnouts;
+    turnouts.sections[2] = {.index = 2, .gauge = 1.5f, .length = 20.0f};
+    turnouts.sections[3] = {.index = 3, .gauge = 1.5f, .length = 26.18f, .radius = 300.0f, .angle_degrees = 5.0f, .curved = true};
+    formats::TrackShapeDefinition shape;
+    shape.index = 2;
+    shape.file_name = "turnout.s";
+    shape.main_route = 0;
+    shape.paths = {{{0.0f, 0.0f, 0.0f}, 0.0f, {2}}, {{0.0f, 0.0f, 0.0f}, 0.0f, {3}}};
+    turnouts.shapes[2] = shape;
+    std::string piece_error;
+    auto piece_text = track::shape_piece_text(shape, turnouts, piece_error);
+    check(!piece_text.empty(), "a shape as an own piece's text: " + piece_error);
+    const std::string named = "model: \"turnout.s\"";
+    if (const auto at = piece_text.find(named); at != std::string::npos) piece_text.replace(at, named.size(), "model: \"\"");
+    write(content / "Track" / "Turnout.trackpiece.json5", piece_text);
+    auto& own = s.create("own turnout");
+    own.transform().position = {0.0, 0.0, 100.0};
+    own.add<track::TrackPiece>().piece.path = "Track/Turnout.trackpiece.json5";
+    track::join(line, 1, own, 0);
+    write(p.scenes() / "track.scene.json5", scene::save_scene(s));
+    r = project::build_project(p, options);
+    check(r.failed == 0 && r.error.empty(), "built with an own piece: " + r.error + (r.sources.empty() ? std::string() : " " + r.sources.front().message));
+    const auto with_own = formats::parse_track_database(read(out / "Track_route.tdb"));
+    const auto own_sections = formats::parse_track_sections(read(out / "tsection.dat"));
+    const formats::TrackShapeDefinition* own_shape = nullptr;
+    for (const auto& [index, candidate] : own_sections.shapes)
+        if (candidate.file_name == "Turnout.trackpiece.json5") own_shape = &candidate;
+    check(own_sections.ok() && own_shape && own_shape->index == 2 && own_shape->paths.size() == 2 && own_shape->main_route == 0u,
+          "the route's tsection.dat: the own turnout as TrackShape 2 (after GLOBAL's 1), its two paths");
+    std::size_t own_junctions = 0;
+    for (const auto& node : with_own.nodes)
+        if (node.kind == formats::TrackNodeKind::junction && own_shape && node.junction_shape == own_shape->index) ++own_junctions;
+    check(with_own.ok() && own_junctions == 1, "its junction names the own shape (" + with_own.error + ")");
+    check(fs::exists(out / "Track" / "Turnout.trackpiece.json5"), "the piece's file carried into the route");
+    core::Vfs vfs;
+    core::mount_installation(vfs, installation, core::load_installation_config(installation));
+    vfs.build_index();
+    const auto route = assets::RouteContent::open(vfs, *core::VirtualPath::parse("ROUTES/Track_route"));
+    std::size_t curves = 0;
+    for (const auto& placement : route->track_placements(0, 0))
+        if (placement.kind == formats::WorldObjectKind::dynamic_track && std::abs(placement.position.z - 100.0) < 0.5) ++curves;
+    check(curves == 2, "the game draws the own turnout as its two paths (" + std::to_string(curves) + ")");
+
+    // Stage 5: a signal on the alignment, its head with no number; its
+    // tile's copy (as a converted route's tile keeps it) left out.
+    formats::WorldTile tile;
+    formats::WorldObjectPlacement copy;
+    copy.kind = formats::WorldObjectKind::signal;
+    copy.uid = 77;
+    copy.shape_file = "signal.s";
+    copy.position.z = 40.0f;
+    copy.signal_units = {{0, 5}};
+    tile.objects.push_back(copy);
+    write(p.scenes() / "tiles" / assets::tile_scene_name(0, 0), scene::save_scene(*assets::world_tile_to_scene(tile)));
+    auto& signal = s.create("signal");
+    signal.transform().position = {3.0, 0.0, 40.0};
+    auto& link = signal.add<scene::MstsLink>();
+    link.uid = 77;
+    signal.add<scene::Model>().file.path = "signal.s";
+    auto& attachment = signal.add<track::TrackAttachment>();
+    attachment.track = reflect::ObjectRef{line.id()};
+    attachment.distance = 20.0;
+    attachment.sideways = 3.0;
+    signal.add<track::TrackSignal>().heads = {{.sub_object = 0, .type = "T1"}};
+    write(p.scenes() / "track.scene.json5", scene::save_scene(s));
+    r = project::build_project(p, options);
+    check(r.failed == 0 && r.error.empty(), "built with a signal: " + r.error + (r.sources.empty() ? std::string() : " " + r.sources.front().message));
+    const auto with_signal = formats::parse_track_database(read(out / "Track_route.tdb"));
+    std::optional<std::uint32_t> signal_item;
+    for (const auto& item : with_signal.items)
+        if (item.kind == formats::TrackItemKind::signal && item.name == "T1") signal_item = item.id;
+    bool on_node = false;
+    for (const auto& node : with_signal.nodes)
+        on_node = on_node || (signal_item && std::find(node.items.begin(), node.items.end(), *signal_item) != node.items.end());
+    check(with_signal.ok() && signal_item && on_node, "the signal's head a SignalItem on its node");
+    check(read(p.scenes() / track::track_ids_file_name).find("\"s ") != std::string::npos, "its number kept in track_ids.json5");
+    core::Vfs signal_vfs;
+    core::mount_installation(signal_vfs, installation, core::load_installation_config(installation));
+    signal_vfs.build_index();
+    const auto signal_route = assets::RouteContent::open(signal_vfs, *core::VirtualPath::parse("ROUTES/Track_route"));
+    std::size_t signals = 0;
+    bool names_item = false;
+    if (const auto file = signal_route->world_tile_file(0, 0))
+        for (const auto& placement : signal_route->read_world_tile(*file).objects)
+            if (placement.kind == formats::WorldObjectKind::signal) {
+                ++signals;
+                names_item = placement.uid == 77 && placement.signal_units.size() == 1 && signal_item && placement.signal_units[0].track_item == *signal_item;
+            }
+    check(signals == 1 && names_item, "the game has the track scene's signal (its tile's UiD, naming its item), not the tile's copy (" + std::to_string(signals) + ")");
 }
 
 void build_checks(const fs::path& work) {
@@ -364,6 +531,7 @@ int main(const int argc, char* argv[]) {
     fs::create_directories(work);
     project_file_checks(work);
     build_checks(work);
+    track_build_checks(work);
     own_route_checks(work);
     terrain_checks(work);
     atomic_checks(work);

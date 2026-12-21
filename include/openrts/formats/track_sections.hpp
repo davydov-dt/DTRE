@@ -64,5 +64,9 @@ struct TrackSectionLibrary {
 [[nodiscard]] TrackSectionLibrary parse_track_sections(std::string_view bytes);
 // GLOBAL/tsection.dat, then `route`/tsection.dat when present.
 [[nodiscard]] TrackSectionLibrary load_track_sections(const core::Vfs& vfs, const core::VirtualPath& route);
+// A route's tsection.dat as text (UTF-8, its SIMISA line first): what
+// `bytes` has (the file as it was, UTF-16 or 8-bit; may be empty), then
+// `more` (TrackSections / TrackShapes blocks: an openRTS build's own).
+[[nodiscard]] std::string append_track_sections(std::string_view bytes, std::string_view more);
 
 } // namespace openrts::formats

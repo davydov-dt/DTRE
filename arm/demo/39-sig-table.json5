@@ -1,0 +1,198 @@
+// Sheet 39 of the plan (docs/images/signalling/39-sig-table.png): the table of aspects of the
+// signal Ч: rows «a condition → the lenses, the meaning, the speed, the АЛС code» in the order
+// they are checked, the template cis.entry, row 3 edited, row 4 never reached; under it the
+// same table as a matrix of the route and the next signal.
+{
+  base: "editor-base.json5",
+  sheet: "39",
+  title: "Таблица показаний",
+  caption: "шаблон cis.entry, строки в порядке проверки; строка 3 в правке («следующий: любой», было «закрыт») делает строку 4 недостижимой; матрица показывает, что изменилось",
+
+  status: [
+    { text: "Выбрано: строка 3 таблицы показаний Ч" },
+    { text: "Шаблон cis.entry · эталон ИСИ: РФ" },
+    { text: "Правок в таблице: 2" },
+    { text: "MCP: выкл", right: true },
+    { text: "Собрано 12:31", right: true },
+  ],
+
+  windows: [
+    { id: "bar", title: "Главная панель", no_scroll: true, blocks: [
+      { kind: "editor_bar",
+        buttons: [
+          { icon: "play", text: "Играть", key: "Ctrl+P" },
+          { icon: "pause", text: "Пауза", disabled: true },
+          { icon: "stop", text: "Стоп", disabled: true },
+        ],
+        launch: "Запуск: ТЭМ2 · «отсюда» · 12:40 · лето · ясно",
+        after: [{ text: "Собрать маршрут", key: "Ctrl+B" }],
+        mode: "Режим: Правка · правок сигнализации: 2 (горячая перезагрузка: вкл)" },
+    ] },
+
+    { id: "hierarchy", title: "Иерархия", blocks: [
+      { row: [{ input: "", hint: "поиск по иерархии…", width: 262 }] },
+      { tree: [
+        { text: "Участок Сосновка — Кедровая", children: [
+          { text: "Мир", open: false, children: ["Тайл −4493, 14580"] },
+          { text: "Сигнализация (родная)", children: [
+            { text: "Станция Берёзово", children: [
+              { text: "Входные", children: [
+                "Н",
+                { text: "Ч  — 2 правки", selected: true },
+              ] },
+              { text: "Выходные (12)", open: false, children: ["Ч6", "Ч4", "ЧII", "ЧI", "Ч3", "Ч5", "Н6", "Н4", "НII", "НI", "Н3", "Н5"] },
+              { text: "Маневровые (4)", open: false, children: ["М1", "М2", "М3", "М4"] },
+              { text: "Проходные (4)", open: false, children: ["1", "2", "3", "4"] },
+            ] },
+            { text: "Шаблоны ИСИ", children: ["cis.entry", "cis.exit", "cis.route", "cis.block.ab3", "cis.shunting"] },
+            { text: "Перегон Берёзово — Липовая", open: false, children: ["Проходные"] },
+          ] },
+        ] },
+      ] },
+    ] },
+
+    // The chosen row.
+    { id: "inspector", title: "Инспектор", blocks: [
+      { row: [{ text: "Строка 3 таблицы Ч", font: "bold" }, "->", { chip: "правка", tone: "warn" }] },
+      { heading: "Условие" },
+      { row: [
+          { text: "Маршрут", dim: true, width: 110 },
+          { combo: "на боковой путь", width: 226, options: ["нет", "на главный путь", "на боковой путь", "маневровый", "любой"] },
+      ] },
+      { row: [
+          { text: "Следующий", dim: true, width: 110 },
+          { combo: "любой", width: 226, options: ["любой", "закрыт (К)", "открыт (Ж)", "на боковой (ЖЖ)", "свободно (З)"] },
+      ] },
+      { row: [{ gap: 108 }, { chip: "правка · было: закрыт (К)", tone: "warn" }] },
+      { row: [{ text: "Команда ДСП", dim: true, width: 110 }, { combo: "нет", width: 226, options: ["нет", "пригласительный", "любая"] }] },
+      { heading: "Показание" },
+      { row: [{ text: "Огни", dim: true, width: 110 }, { lamp: "yellow" }, { lamp: "yellow" }, "Ж1 и Ж2 горят ровно"] },
+      { props: [
+          ["Значение", "на боковой путь со скоростью 40 км/ч, следующий закрыт"],
+          ["Скорость", "40 км/ч здесь; дальше — по следующему"],
+          ["Код АЛС", "Ж"],
+          ["RTS-аспект", "APPROACH_1 · выведено из смысла и кода"],
+        ], label_width: 110 },
+      { text: "Значение осталось от шаблона: со «следующий: любой» оно неверно, когда следующий открыт.", dim: true },
+      { buttons: [{ button: "Вернуть «закрыт»" }], per_row: 1 },
+      { buttons: [{ button: "Выше" }, { button: "Ниже" }, { button: "Копировать" }], per_row: 3 },
+      { buttons: [{ button: "Удалить строку", tone: "error" }], per_row: 1 },
+    ] },
+
+    { id: "log", title: "Журнал", blocks: [
+      { table: {
+          columns: [{ title: "Время", width: 86 }, { title: "Откуда", width: 128 }, "Сообщение"],
+          rows: [
+            ["12:40:12", "Сигнализация", { text: "Ч, строка 8 добавлена: маневровый маршрут → Б (функция «маневровый» — правка)", tone: "warn" }],
+            ["12:41:05", "Сигнализация", { text: "Ч, строка 3: следующий «любой» (было: «закрыт»)", tone: "warn" }],
+            ["12:41:05", "Проверка", { text: "Ч: строка 4 недостижима — все её случаи забирает строка 3", tone: "warn" }],
+            ["12:41:05", "Перезагрузка", "Правила Ч пересобраны на лету: 9 строк; в игре Ч сейчас — строка 1 (маршрута нет)"],
+          ],
+      } },
+    ] },
+    { id: "assets", title: "Ассеты", blocks: [{ text: "Ассеты маршрута: окно редактора карт, на этом листе не показано.", dim: true }] },
+    { id: "edit", title: "Правка", blocks: [{ text: "Правка: 3D-вид редактора карт, на этом листе закрыт вкладкой светофора.", dim: true }] },
+    { id: "game", title: "Игра", blocks: [{ text: "Игра: запуск маршрута из редактора, на этом листе не идёт.", dim: true }] },
+
+    { id: "doc", title: "Светофор Ч", blocks: [
+      { active: 1, tabs: [
+        { title: "Свойства и предпросмотр", blocks: [{ text: "Свойства и предпросмотр светофора Ч — лист 38 плана.", dim: true }] },
+        { title: "Таблица показаний", blocks: [
+          { row: [
+              { text: "Таблица показаний · светофор Ч", font: "title" },
+              "->",
+              { chip: "правок: 2 — строки 3 и 8", tone: "warn" },
+          ] },
+          { row: [
+              { text: "Шаблон ИСИ", dim: true, width: 110 },
+              { combo: "входной, трёхзначная АБ (cis.entry)", width: 380, options: ["входной, трёхзначная АБ (cis.entry)", "выходной (cis.exit)", "маршрутный (cis.route)", "проходной, АБ-3 (cis.block.ab3)", "маневровый (cis.shunting)"] },
+              { chip: "выведено: «входной», линзы ЖЗКЖБ, АБ-3", tone: "info" },
+              "->",
+              { button: "Сбросить к шаблону: убрать 2 правки", width: 330 },
+          ] },
+          { row: [
+              { text: "Вид", dim: true, width: 110 },
+              { segment: ["Строки", "Матрица ниже"], selected: 0, tone: "info" },
+              { text: "Строки идут в порядке проверки: побеждает первая подходящая.", dim: true },
+          ] },
+          // Each row: its condition, then what the signal shows. A flashing lens is marked «миг.».
+          { table: {
+              columns: [
+                { title: "№", width: 32, align: "m" },
+                { title: "Маршрут", width: 124 },
+                { title: "Следующий", width: 128 },
+                { title: "Команда ДСП", width: 110 },
+                { title: "Огни", width: 92 },
+                "Значение",
+                { title: "Скорость", width: 84 },
+                { title: "Код АЛС", width: 76 },
+                { title: "Состояние", width: 228 },
+              ],
+              rows: [
+                { height: 27, cells: ["1", "любой", "любой", "пригласит.", [{ lamp: "red" }, { lamp: "white", flashing: true }],
+                    "пригласительный, не более 20 км/ч", "≤ 20", "нет", { chip: "из шаблона", tone: "neutral" }] },
+                { height: 27, cells: ["2", "нет", "любой", "нет", [{ lamp: "red" }], "стой: проезд запрещён", "0", "КЖ", { chip: "из шаблона", tone: "neutral" }] },
+                { height: 27, selected: true, outline: true, fill: "warn", cells: ["3", "на боковой",
+                    { combo: "любой", width: 118, options: ["любой", "закрыт", "открыт", "на боковой"] }, "нет",
+                    [{ lamp: "yellow" }, { lamp: "yellow" }], "на боковой путь 40 км/ч, следующий закрыт", "40", "Ж",
+                    { chip: "правка · было: закрыт", tone: "warn" }] },
+                { height: 27, dim: true, cells: ["4", "на боковой", "открыт", "нет",
+                    [{ lamp: "yellow", flashing: true }, { lamp: "yellow" }],
+                    "на боковой 40 км/ч, следующий открыт", "40", "Ж", { chip: "недостижима: строка 3", tone: "error" }] },
+                { height: 27, cells: ["5", "на главный", "закрыт", "нет", [{ lamp: "yellow" }], "следующий закрыт: готовься остановиться", "уст.", "Ж",
+                    { chip: "из шаблона", tone: "neutral" }] },
+                { height: 27, cells: ["6", "на главный", "на боковой", "нет", [{ lamp: "yellow", flashing: true }],
+                    "следующий открыт на боковой (≤ 40 км/ч)", "уст.", "З", { chip: "из шаблона", tone: "neutral" }] },
+                { height: 27, cells: ["7", "на главный", "открыт", "нет", [{ lamp: "green" }], "свободно", "уст.", "З", { chip: "из шаблона", tone: "neutral" }] },
+                { height: 27, cells: ["8", "маневровый", "любой", "нет", [{ lamp: "white" }], "маневры разрешены", "≤ 40", "нет",
+                    { chip: "правка · новая строка", tone: "warn" }] },
+                { height: 27, cells: ["9", "любой", "любой", "любая", [{ lamp: "red" }], "иначе — стой (страховочная строка)", "0", "КЖ",
+                    { chip: "из шаблона", tone: "neutral" }] },
+              ],
+          } },
+          { row: [
+              { button: "Добавить строку…" },
+              { button: "Убрать недостижимые (1)" },
+              { button: "Проверить таблицу" },
+              "->",
+              { text: "строки 4 в игре не будет никогда — выделена красным", dim: true },
+          ] },
+          { heading: "Матрица: маршрут × следующий светофор (без команд ДСП) — номер сработавшей строки" },
+          { kind: "aspect_matrix", label_width: 130,
+            columns: ["закрыт (К)", "открыт (Ж)", "на боковой (ЖЖ)", "свободно (З)", "погас / неисправен"],
+            rows: [
+              { name: "нет", cells: [
+                  { lights: "К", text: "стр. 2" }, { lights: "К", text: "стр. 2" }, { lights: "К", text: "стр. 2" },
+                  { lights: "К", text: "стр. 2" }, { lights: "К", text: "стр. 2" },
+              ] },
+              { name: "на главный", cells: [
+                  { lights: "Ж", text: "стр. 5" }, { lights: "З", text: "стр. 7" }, { lights: "Ж*", text: "стр. 6" },
+                  { lights: "З", text: "стр. 7" }, { lights: "Ж", text: "стр. 5" },
+              ] },
+              { name: "на боковой", cells: [
+                  { lights: "Ж Ж", text: "стр. 3" },
+                  { lights: "Ж Ж", text: "стр. 3", was: "было: стр. 4" },
+                  { lights: "Ж Ж", text: "стр. 3", was: "было: стр. 4" },
+                  { lights: "Ж Ж", text: "стр. 3", was: "было: стр. 4" },
+                  { lights: "Ж Ж", text: "стр. 3" },
+              ] },
+              { name: "маневровый", cells: [
+                  { lights: "Б", text: "стр. 8" }, { lights: "Б", text: "стр. 8" }, { lights: "Б", text: "стр. 8" },
+                  { lights: "Б", text: "стр. 8" }, { lights: "Б", text: "стр. 8" },
+              ] },
+            ] },
+          { text: "Жёлтые клетки изменила правка строки 3: при открытом следующем Ч теперь даёт два жёлтых вместо жёлтого мигающего с жёлтым.", dim: true },
+          { row: [
+              { icon: "warn", tone: "warn" },
+              { text: "Строка 3: значение «следующий закрыт» не сходится с условием «следующий: любой» — поправьте значение или верните «закрыт».", tone: "warn", wrap: true },
+          ] },
+          { row: [
+              { icon: "ok", tone: "ok" },
+              { text: "Огни всех строк есть в линзах модели; «погас / неисправен» обрабатывается как «закрыт» (ИСИ).", wrap: true },
+          ] },
+        ] },
+        { title: "Линзы модели", blocks: [{ text: "Линзы модели светофора — лист 40 плана.", dim: true }] },
+      ] },
+    ] },
+  ],
+}

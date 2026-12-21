@@ -514,6 +514,9 @@ RTS's DLLs.
 
 ## Documentation
 
+The documentation site: <https://docs.openrts.dev>: Players, In plain
+words, Scripting API and the technical documents.
+
 - [INSTALL_EN.md](INSTALL_EN.md) — installing and the first start;
 - `CHANGELOG.md` — changes by version (in Russian);
 - `docs/roadmap.md` — the plan and the current state;

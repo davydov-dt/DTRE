@@ -122,6 +122,11 @@ struct Layout {
     std::vector<RouteDef> routes;
     // The whole station's window, grid units: x0, y0 (bottom), x1, y1 (top).
     double view[4] = {-3.4, -5.9, 64.2, 7.5};
+    // How a console spaces it (the builder's layouts for a console of a real
+    // route: builder.hpp, BuildOptions): the columns and the rows apart in the
+    // drawing's units, and the unit (px) its labels have their room at. 0: the
+    // console's own (columns one unit apart, its rows, any unit).
+    double xscale = 0.0, yscale = 0.0, unit = 0.0;
 
     // Found from the above by finish() (load_layout calls it).
     struct Piece {

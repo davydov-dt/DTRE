@@ -1,0 +1,332 @@
+#pragma once
+
+// The map editor's terrain tools on the processor (docs/editor.md 3.3): the
+// openRTS tiles being edited, in memory (TerrainTiles); the brushes and
+// one edit of the ground (TerrainEdit: a brush's stroke, or a heightmap
+// imported), its changes for the game as it goes and its undo when it
+// ends, each tile's rectangles before and after (zstd); importing a
+// heightmap (PNG16, RAW16). No ImGui, no GPU: the editor's window and its
+// MCP tools drive it (editor/src/terrain_tools.cpp), the tests too.
+//
+// The route's 2 m grid: sample (column, row) lies at x = 2 column, z = 2 row
+// metres from tile (0, 0)'s centre, x east and z north. Tile (x, z) holds
+// columns x * 1024 - 512 .. x * 1024 + 512 and rows z * 1024 - 512 ..
+// z * 1024 + 512, its edge samples its neighbours' too: an edit writes such
+// a sample into each tile holding it, so the edges stay equal.
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <openrts/assets/terrain_tile.hpp>
+#include <openrts/formats/route_world.hpp>
+
+namespace openrts::editor {
+
+using TerrainKey = std::pair<std::int32_t, std::int32_t>;
+
+// A place on the route in metres from tile (0, 0)'s centre (x east, z north).
+struct RoutePoint {
+    double x = 0.0;
+    double z = 0.0;
+};
+[[nodiscard]] RoutePoint route_point(const formats::RoutePosition& place);
+[[nodiscard]] formats::RoutePosition route_position(const RoutePoint& point, double y = 0.0);
+
+enum class BrushKind : std::uint8_t { raise, lower, smooth, flatten, set_height, noise, ramp, paint, holes };
+inline constexpr std::size_t brush_kind_count = 9;
+// MCP's names ("raise", "set_height" ...), and English names for tr().
+[[nodiscard]] const char* brush_key(BrushKind kind) noexcept;
+[[nodiscard]] const char* brush_name(BrushKind kind) noexcept;
+[[nodiscard]] std::optional<BrushKind> brush_of(std::string_view key) noexcept;
+
+// The falloff's curve from the full strength's edge (hardness x radius) to
+// the radius: smooth (an S), linear, round (a dome), sharp (a cone's).
+enum class BrushFalloff : std::uint8_t { smooth, linear, round, sharp };
+inline constexpr std::size_t brush_falloff_count = 4;
+[[nodiscard]] const char* falloff_key(BrushFalloff falloff) noexcept;
+[[nodiscard]] const char* falloff_name(BrushFalloff falloff) noexcept;
+[[nodiscard]] std::optional<BrushFalloff> falloff_of(std::string_view key) noexcept;
+
+struct BrushSettings {
+    BrushKind kind = BrushKind::raise;
+    double radius = 20.0;   // m
+    double strength = 0.5;  // 0..1
+    BrushFalloff falloff = BrushFalloff::smooth;
+    double hardness = 0.2;  // the share of the radius at full strength
+    double spacing = 0.25;  // between dabs along the path, a share of the radius
+    // Ctrl: lower for raise, raise for lower; erase a layer; fill holes.
+    bool invert = false;
+    double height = 0.0;    // set_height: metres
+    // noise: fBm of value noise.
+    std::uint32_t seed = 1;
+    double noise_size = 60.0;   // m: the largest feature's size
+    int octaves = 4;
+    double noise_height = 2.0;  // m: up and down at most
+    // ramp: from the stroke's first point to its last, the top this wide at
+    // full strength, its sides falling off over the radius.
+    double ramp_width = 8.0;
+    // paint: the layer (its material) painted.
+    assets::TerrainLayer layer;
+};
+
+// How much of the brush acts `distance` metres from its centre, 0..1.
+[[nodiscard]] double brush_weight(const BrushSettings& brush, double distance) noexcept;
+// What a dab of raise does at the centre at full strength: metres (it
+// scales with the radius: 2.5 % of it).
+[[nodiscard]] double raise_per_dab(const BrushSettings& brush) noexcept;
+// The brushes whose dabs pile up while the button is held still (the
+// heights' ones), and how often: by time, not by frames (the same at 30 and
+// 240 frames a second; raise at full strength: a quarter of the radius a
+// second, 5 m/s at 20 m). A frame longer than held_dab_most counts as that
+// long (a stall does not pile dabs up).
+[[nodiscard]] bool brush_repeats(BrushKind kind) noexcept;
+inline constexpr double held_dab_seconds = 0.1;
+inline constexpr double held_dab_most = 0.5;
+// fBm of value noise at route metres: -1..1, octaves halving the size and
+// the height each.
+[[nodiscard]] double fbm_noise(std::uint32_t seed, double x, double z, double size, int octaves) noexcept;
+// The smoothing's reach: samples each way the mean takes.
+[[nodiscard]] int smooth_reach(const BrushSettings& brush) noexcept;
+
+// What an edit changed in a tile, for the game: cells (row0, column0) ..
+// (row0 + rows, column0 + columns), their samples' heights (their far
+// edges in) and/or the cells' layers and holes; or everything (`whole`:
+// the floor or the layers changed, the tile made or put back); or the tile
+// gone (`removed`: the route's own ground back).
+struct TerrainChange {
+    TerrainKey tile;
+    bool heights = false;
+    bool cells = false;
+    bool whole = false;
+    bool removed = false;
+    std::uint32_t row0 = 0, column0 = 0, rows = 0, columns = 0;
+};
+
+// The tiles the editor has in memory: each read or made when first asked
+// for (Source: the project's Terrain/ sources, else the route's MSTS
+// ground made openRTS's own, else none), which changed since the last save.
+class TerrainTiles {
+public:
+    using Source = std::function<std::shared_ptr<assets::TerrainTile>(std::int32_t tile_x, std::int32_t tile_z)>;
+    explicit TerrainTiles(Source source = {});
+
+    void set_source(Source source);
+    // The tile (asked of the source the first time; none remembered too).
+    [[nodiscard]] assets::TerrainTile* get(std::int32_t tile_x, std::int32_t tile_z);
+    [[nodiscard]] std::shared_ptr<assets::TerrainTile> shared(std::int32_t tile_x, std::int32_t tile_z);
+    // In memory already (not asking the source).
+    [[nodiscard]] assets::TerrainTile* loaded(std::int32_t tile_x, std::int32_t tile_z) const;
+    // A tile in, or in place of the one there (made by an edit, put back by an undo).
+    void put(std::shared_ptr<assets::TerrainTile> tile);
+    // None there any longer (an undone tile an edit made): its sources
+    // deleted at the next save.
+    void remove(std::int32_t tile_x, std::int32_t tile_z);
+    void mark_changed(std::int32_t tile_x, std::int32_t tile_z, bool changed = true);
+    [[nodiscard]] bool is_changed(std::int32_t tile_x, std::int32_t tile_z) const;
+    [[nodiscard]] std::vector<TerrainKey> keys() const; // the tiles in memory
+    [[nodiscard]] std::vector<TerrainKey> unsaved() const;
+    // Each changed tile's sources written into `folder` (<x>_<z>.terrain.json5
+    // and its images, atomically); a removed one's deleted.
+    bool save(const std::filesystem::path& folder, std::string& error);
+    // Everything forgotten (asked again); a tile not changed forgotten
+    // (its files changed elsewhere).
+    void clear();
+    void forget(std::int32_t tile_x, std::int32_t tile_z);
+
+    // A sample of the route's grid (the first tile holding it), nullopt
+    // where no tile does.
+    [[nodiscard]] std::optional<double> sample(std::int64_t column, std::int64_t row);
+    // The ground at a route point on the tiles' triangles (as the game's
+    // assets::HeightField has it); nullopt off them or over a hole.
+    [[nodiscard]] std::optional<double> height(const RoutePoint& point);
+    [[nodiscard]] bool hole(const RoutePoint& point);
+
+private:
+    struct Entry {
+        std::shared_ptr<assets::TerrainTile> tile;
+        bool changed = false;
+    };
+    std::map<TerrainKey, Entry> tiles_;
+    Source source_;
+};
+
+// The ground at a route point by the terrain's triangles from samples
+// (column, row) a reader gives (each 2 x 2 cells fanned round their middle
+// sample: MSTS's checkerboard).
+using SampleReader = std::function<std::optional<double>(std::int64_t column, std::int64_t row)>;
+[[nodiscard]] std::optional<double> grid_height(const SampleReader& read, const RoutePoint& point);
+
+// A heightmap to import (docs/editor.md 3.3).
+enum class HeightmapFormat : std::uint8_t { png16, raw16 };
+enum class HeightmapBlend : std::uint8_t { replace, add, max, min, mask };
+inline constexpr std::size_t heightmap_blend_count = 5;
+[[nodiscard]] const char* heightmap_blend_key(HeightmapBlend blend) noexcept;
+[[nodiscard]] const char* heightmap_blend_name(HeightmapBlend blend) noexcept;
+[[nodiscard]] std::optional<HeightmapBlend> heightmap_blend_of(std::string_view key) noexcept;
+
+struct HeightmapSettings {
+    std::filesystem::path file;
+    HeightmapFormat format = HeightmapFormat::png16;
+    // RAW16: its size and byte order (none given: a square the file's size).
+    std::uint32_t width = 0, height = 0;
+    bool big_endian = false;
+    // Where it lies: by the route's coordinates (its north-west pixel at
+    // `corner`, `spacing` metres between pixels), or (geographic) by its
+    // corners' latitude and longitude (degrees; the edge pixels' centres on
+    // them), MSTS's map (formats/msts_geo.hpp).
+    bool geographic = false;
+    RoutePoint corner;
+    double spacing = 2.0;
+    double north = 0.0, south = 0.0, west = 0.0, east = 0.0;
+    // A pixel's height: multiplier x its value + offset (m).
+    double multiplier = 0.01;
+    double offset = 0.0;
+    HeightmapBlend blend = HeightmapBlend::replace;
+    // mask: a grey PNG lying as the heightmap does, white where it is
+    // taken, black where the ground stays.
+    std::filesystem::path mask;
+    // Metres in from its edges over which it fades in (every blend).
+    double feather = 0.0;
+};
+
+// An image's values as they are (0..65535), rows top (north) to bottom.
+struct HeightmapImage {
+    std::uint32_t width = 0, height = 0;
+    std::vector<float> values;
+};
+// The file read as its settings say (PNG16 or a shallower grey PNG; RAW16
+// of that size and byte order).
+[[nodiscard]] std::optional<HeightmapImage> read_heightmap(const HeightmapSettings& settings, std::string& error);
+// A grey PNG as 0..1 (the mask).
+[[nodiscard]] std::optional<HeightmapImage> read_mask(const std::filesystem::path& file, std::string& error);
+// Bicubic (Catmull-Rom) between the pixels: (px, py) in pixels from the
+// top-left one's centre, the edges held.
+[[nodiscard]] double sample_bicubic(const HeightmapImage& image, double px, double py) noexcept;
+// Where a route point falls in the image (pixels from its top-left
+// pixel's centre); nullopt off MSTS's map.
+[[nodiscard]] std::optional<std::pair<double, double>> heightmap_pixel(const HeightmapSettings& settings, const HeightmapImage& image,
+                                                                      const RoutePoint& point);
+// The route's rectangle it covers (metres from tile (0, 0)'s centre): west,
+// south, east, north; nullopt when its corners are off the map.
+struct RouteArea {
+    double west = 0.0, south = 0.0, east = 0.0, north = 0.0;
+};
+[[nodiscard]] std::optional<RouteArea> heightmap_area(const HeightmapSettings& settings, const HeightmapImage& image);
+
+// One undoable edit of the ground: a brush's stroke or a heightmap. The
+// tiles it touches are kept as they were (the edit may be cancelled, or
+// worked out again from them: a ramp's end moved, an import's settings
+// changed) and become its undo when it finishes.
+class TerrainEdit {
+public:
+    // `make` gives a tile where there is none (an import's: flat); none: skipped.
+    using MakeTile = std::function<std::shared_ptr<assets::TerrainTile>(std::int32_t tile_x, std::int32_t tile_z)>;
+    TerrainEdit(TerrainTiles& tiles, BrushSettings brush);
+    ~TerrainEdit();
+    TerrainEdit(const TerrainEdit&) = delete;
+    TerrainEdit& operator=(const TerrainEdit&) = delete;
+
+    [[nodiscard]] const BrushSettings& brush() const noexcept { return brush_; }
+    // The brush's path goes on to `point`: a dab at the first point, then
+    // one each spacing x radius along it (a ramp: worked out again to it).
+    void to(const RoutePoint& point);
+    // One more dab where the path is (the button held still).
+    void dab();
+    // A frame of a held stroke: the path on to `point` over `seconds`, a
+    // dab each spacing along it and, for the brushes that pile up
+    // (brush_repeats), one where the path is each held_dab_seconds with no
+    // dab (held still, moved slowly); either dab starts both counts again.
+    // What a stroke does depends on the path and the time, never on the
+    // frame rate.
+    void step(const RoutePoint& point, double seconds);
+    // A heightmap over the tiles as they were before the edit (again with
+    // other settings: the last one undone first); `make` gives the tiles in
+    // its area that have no ground. False with `error` (too many tiles).
+    bool heightmap(const HeightmapSettings& settings, const HeightmapImage& image, const HeightmapImage* mask, const MakeTile& make,
+                   std::string& error);
+
+    // A heightmap's tiles: those it made (no ground there before) and the
+    // ones with ground it changed.
+    struct ImportCount {
+        std::size_t made = 0;
+        std::size_t changed = 0;
+        std::size_t tile_bytes = 0;  // the tiles' data in memory (heights, the min/max tree, weights, holes)
+        std::size_t work_bytes = 0;  // the edit's copies while it is shown (gone on Apply)
+        std::size_t video_bytes = 0; // their heights on the graphics card (weights besides)
+    };
+    [[nodiscard]] ImportCount import_count() const;
+
+    // What changed since asked last (each tile's rectangle).
+    [[nodiscard]] std::vector<TerrainChange> take_changes();
+    [[nodiscard]] bool changed() const noexcept;
+    [[nodiscard]] std::size_t dabs() const noexcept { return dabs_; }
+    // Tiles the brush could not paint: their 8 layers are others.
+    [[nodiscard]] std::size_t full_tiles() const noexcept { return full_tiles_.size(); }
+    // The route's rectangle where the ground changed.
+    [[nodiscard]] std::optional<RouteArea> area() const;
+    // The ground as it was before the edit at a route point (keeping the
+    // objects on the ground).
+    [[nodiscard]] std::optional<double> height_before(const RoutePoint& point);
+    // ... and as it is now (holes not counted).
+    [[nodiscard]] std::optional<double> ground_at(const RoutePoint& point);
+
+    // The edit's undo: each tile touched, before and after.
+    struct Step {
+        std::vector<std::string> before; // a tile's patch each (a container, zstd)
+        std::vector<std::string> after;
+        [[nodiscard]] std::size_t bytes() const noexcept;
+        [[nodiscard]] bool empty() const noexcept { return before.empty(); }
+    };
+    // Ends it: its step (empty when nothing changed). The changes not yet
+    // taken stay to be taken, each touched tile's whole (the rays' mesh,
+    // the grass, the water made again).
+    [[nodiscard]] Step finish();
+    // Everything back as it was; the changes to take.
+    void cancel();
+
+private:
+    struct Work;
+    TerrainTiles& tiles_;
+    BrushSettings brush_;
+    std::map<TerrainKey, std::unique_ptr<Work>> work_;
+    std::optional<RoutePoint> first_, last_;
+    double travelled_ = 0.0; // along the path since the last dab
+    double held_ = 0.0;      // seconds held since the last dab
+    std::size_t dabs_ = 0;
+    std::vector<TerrainKey> full_tiles_;
+    std::optional<double> target_; // flatten: the first point's height
+    std::optional<double> ramp_start_, ramp_end_height_;
+    std::optional<RouteArea> ramp_area_;    // the area the ramp changed last
+    std::optional<RouteArea> import_area_;  // the area the heightmap changed last
+    std::vector<TerrainChange> finished_;   // the changes finish() left
+
+    Work* work(std::int32_t tile_x, std::int32_t tile_z, bool heights, bool cells);
+    void dab_at(const RoutePoint& centre);
+    void heights_dab(const RoutePoint& centre);
+    void smooth_dab(const RoutePoint& centre);
+    void noise_dab(const RoutePoint& centre);
+    void cells_dab(const RoutePoint& centre);
+    void ramp_to(const RoutePoint& end);
+    void restore_heights(const RouteArea& area);
+    // The sample's value as the edit has it now / had it before.
+    [[nodiscard]] std::optional<double> now(std::int64_t column, std::int64_t row);
+    [[nodiscard]] std::optional<double> was(std::int64_t column, std::int64_t row);
+    // A sample's new height into every tile holding it.
+    void put(std::int64_t column, std::int64_t row, double metres);
+    void quantize();
+};
+
+// Puts each patch's tile as the patch has it (an undo: the step's before;
+// a redo: its after); the changes for the game.
+[[nodiscard]] std::vector<TerrainChange> apply_terrain_patches(TerrainTiles& tiles, const std::vector<std::string>& patches);
+
+} // namespace openrts::editor

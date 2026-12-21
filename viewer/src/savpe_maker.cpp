@@ -108,7 +108,8 @@ std::optional<simulation::SavpeTimetable> SavpeMaker::draw() {
     }
     std::optional<simulation::SavpeTimetable> made;
     ImGui::TextWrapped("%s", trf("Path: %s", source_.path.c_str()).c_str());
-    if (source_.line >= 0) ImGui::TextWrapped("%s", trf("Voices: line %d of the installed САВПЭ's sounds.", source_.line).c_str());
+    if (!source_.voices.empty()) ImGui::TextWrapped("%s", source_.voices.c_str());
+    else if (source_.line >= 0) ImGui::TextWrapped("%s", trf("Voices: line %d of the installed САВПЭ's sounds.", source_.line).c_str());
     else ImGui::TextWrapped("%s", tr("No voices found for this path: the timetable works, the stops are not announced."));
 
     // The number and its check, said beside it.

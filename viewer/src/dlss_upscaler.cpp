@@ -106,6 +106,7 @@ struct DlssUpscaler::Impl {
     HANDLE fence_handle = nullptr;
     void* fence12 = nullptr; // wgpuDeviceOpenSharedFence's
     std::uint64_t fence_value = 0;
+    bool vram_warned = false; // eWarnOutOfVRAM told once
     Shared colour, motion, depth, output;
     std::uint32_t width = 0, height = 0;
     std::uint32_t frame = 0;
@@ -574,8 +575,18 @@ WGPUTextureView DlssUpscaler::evaluate(const DlssFrame& frame, const WGPUQueue q
         return nullptr;
     }
     const sl::BaseStructure* inputs[] = {&viewport};
+    // eWarnOutOfVRAM: Streamline gives it only after a good evaluate, when
+    // the process's video memory budget is spent; the output is there. Taken
+    // as a failure (until v0.74.3) the frame lost DLSS and Streamline its
+    // present, every frame on an 8 GB card with other programs on it (testers
+    // 2026-12-17: 10 000 failures in one log).
     if (const auto result = s.sl_evaluate(sl::kFeatureDLSS, *token, inputs, 1, reinterpret_cast<sl::CommandBuffer*>(s.context));
-        result != sl::Result::eOk) {
+        result == sl::Result::eWarnOutOfVRAM) {
+        if (!s.vram_warned) {
+            s.vram_warned = true;
+            std::cout << tr("DLSS: the video memory budget is spent (Streamline's warning); DLSS goes on") << std::endl;
+        }
+    } else if (result != sl::Result::eOk) {
         std::cout << trf("DLSS: slEvaluateFeature failed (%d)", static_cast<int>(result)) << std::endl;
         return nullptr;
     }

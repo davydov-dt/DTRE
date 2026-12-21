@@ -12,26 +12,18 @@
 
 #include <openrts/diagram/draw.hpp>
 #include <openrts/diagram/layout.hpp>
+#include <openrts/dispatch/blocks.hpp>
 
 #include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct ImFont;
 
 namespace openrts::dispatch {
-
-// What a coloured mark means (its colour follows): never colour alone, a
-// word always goes with it.
-enum class Tone : std::uint8_t { normal, ok, warn, error, info, neutral, disabled, moving, blocked, local };
-
-struct Chip {
-    std::string text;
-    Tone tone = Tone::neutral;
-    std::string icon; // "bell", "lock", "key"; empty: a dot
-};
 
 // A command of the command bar: its name, the line under it (its key, or
 // "ответственная"), chosen, dangerous (a responsible command).
@@ -40,18 +32,13 @@ struct Command {
     std::string sub;
     bool chosen = false;
     bool responsible = false;
+    bool disabled = false; // no connection, no control: the bar is dead
 };
 
 struct StatusItem {
     std::string text;
     Tone tone = Tone::normal;
     bool right = false;
-};
-
-struct Property {
-    std::string label;
-    std::string value;
-    Tone tone = Tone::normal;
 };
 
 struct ObjectButton {
@@ -80,6 +67,9 @@ struct ObjectPanel {
     std::vector<ObjectButton> buttons;
     std::string note;
     std::vector<TimedText> history;
+    // The panel's content as blocks, in place of the parts above (the plan's
+    // screens and the live console write the panel this way).
+    std::vector<Block> blocks;
 };
 
 struct QueueRow {
@@ -88,23 +78,9 @@ struct QueueRow {
     Chip state;
     std::string why;
     std::string by;
-};
-
-// A stretch's track in the cells under the diagram (the dispatcher among the
-// testers, 2026-12-11/13/14): its control lamp, its direction lamps, the state
-// in words and the two buttons.
-struct StretchTrack {
-    std::string track;
-    bool busy = false;
-    int dir = +1;          // on the screen
-    bool receiving = true; // the station receives on it (yellow), or sends (green)
-    std::string pending;   // "", "wait" (a change waits for consent), "consent" (asked of us)
-};
-
-struct StretchCells {
-    std::string title;
-    std::vector<StretchTrack> tracks;
-    bool right = false;
+    bool automatic = false;    // put by no person at a console: the automation, auto working, the server
+    bool waiting = false;      // in the queue, not set yet
+    bool auto_working = false; // set again each time it ends
 };
 
 struct StationTab {
@@ -119,6 +95,7 @@ struct Console {
     std::vector<Command> commands;
     std::string mode;
     std::string mode_hint;
+    Tone mode_tone = Tone::normal; // the mode's line in this tone (an error: no connection)
 
     std::vector<StationTab> station_tabs; // the first: the station; the others' views come later
     diagram::LiveState state;
@@ -128,26 +105,48 @@ struct Console {
     int scale = 0; // 0: fit the window, 1: 100 %, 2: 150 %
     std::optional<Chip> control;
     std::optional<Chip> bell;
+    std::vector<Chip> chips; // more of them at the toolbar's right, before those two
+    // A button of the toolbar that leads back to where the station was opened from (the ДНЦ's line), its key
+    // in its words; empty: none. back_asked: it was pressed this frame.
+    std::string back;
+    bool back_asked = false;
+    // A strip under the toolbar: what the console waits for now (a route's
+    // end, a confirmation), its controls at its right.
+    std::string hint;
+    std::string hint_lead;
+    Tone hint_tone = Tone::info;
+    std::vector<Item> hint_items;
+    std::vector<Overlay> overlays; // drawn over the diagram
     std::vector<StretchCells> cells;
+    std::vector<LegendItem> legend; // the line under the diagram; empty: the usual one
+    // What the dispatcher did on the diagram this frame, and where it drew its objects.
+    diagram::Interaction interaction;
+    diagram::Geometry geometry;
+    ImRect diagram_rect;
+    // A diagram larger than its window scrolls; it opens at its main tracks (the stretches' ends), and
+    // again when the layout or the scale changes: what the scroll was last set for.
+    const diagram::Layout* scrolled_layout = nullptr;
+    float scrolled_unit = 0.0f;
+    bool diagram_hovered = false;     // the mouse is over the diagram (a right click there confirms a command)
+    std::vector<std::string> actions; // the controls' actions asked for this frame
+    // The console in work (desk.hpp), not a picture of the plan: the queue's
+    // buttons ask ("queue.cancel:<row>", "queue.auto:<row>") and change nothing themselves.
+    bool live = false;
 
     ObjectPanel object;
     std::vector<ObjectPanel> objects; // the scene's other objects' panels, by object
 
     std::vector<QueueRow> queue;
     int queue_selected = -1;
+    // The chosen row's command that waits for its confirmation: 1 its cancel, 2 its auto working. The same
+    // button then confirms ("desk.confirm").
+    int queue_pending = 0;
     // The messages window (протокол), as the dispatcher's АРМ has it: «дата и время, сообщение».
     std::string date; // the game's date, «14.12.2026»
     std::vector<TimedText> journal;
+    int journal_selected = -1; // a row shown chosen (framed)
     int responsible_count = 0;
     std::vector<StatusItem> status;
-};
-
-struct Fonts {
-    ImFont* ui = nullptr;
-    ImFont* bold = nullptr;
-    ImFont* title = nullptr;   // the object panel's name
-    ImFont* heading = nullptr; // a legend cell's name
-    diagram::Fonts diagram;
 };
 
 // The interface's fonts (ui::load_fonts), the titles' and the diagram's,
@@ -177,22 +176,44 @@ struct MenuActions {
 MenuActions menu_bar(const std::string& right);
 // The status line along the bottom; returns its height.
 float status_bar(const std::vector<StatusItem>& items);
+// The same line in the current window, across what is left of its width (the
+// game's console mode): the items that do not fit go a row lower.
+[[nodiscard]] float status_row_height(const std::vector<StatusItem>& items, float width);
+void status_row(const std::vector<StatusItem>& items);
 void command_bar(Console& console, const Fonts& fonts);
 void station_window(Console& console, const Fonts& fonts, double time, bool still);
+// Text at the right of the current window's title bar, left of its close
+// cross (sheets 21–29, 52: «голос: есть», «черновик», «F8»). Call after
+// Begin; nothing for a docked window (its title is a tab).
+void title_right(std::string_view text);
+// What is behind a dialog darkened (a responsible command's window, sheet
+// 07): call before the dialog's Begin. Clicks do not go through it to the
+// windows below; the menu bar and the status line stay in reach.
+void dim_behind(float amount = 0.6f, bool blocks_input = true);
+// The part of the screen the consoles' windows have: the main viewport's work
+// area in a program of their own; in the game the workplace's window (a
+// dialog is centred in it, dim_behind darkens it alone).
+void set_work_area(ImVec2 pos, ImVec2 size);
+void reset_work_area();
+[[nodiscard]] ImVec2 work_pos();
+[[nodiscard]] ImVec2 work_size();
+[[nodiscard]] ImVec2 work_centre();
+// The consoles' keys (F1–F9, Esc): pressed, and the consoles have the
+// keyboard. They always have it in a program of their own; in the game only
+// while one of their windows is the focused one (Workplace::frame says so).
+void set_keys_enabled(bool enabled);
+[[nodiscard]] bool keys_enabled();
+[[nodiscard]] bool key_pressed(ImGuiKey key);
+// A window of blocks.
+// `open`: a close cross (on its tab when docked).
+void panel_window(const std::string& name, std::vector<Block>& blocks, Context& context, int window_flags = 0, bool* open = nullptr);
 // A view not drawn in ImGui yet: says on which picture of the plan it is.
 void later_window(const std::string& name, const char* picture);
-void object_window(Console& console, const Fonts& fonts);
+void object_window(Console& console, const Fonts& fonts, double time = 0.0, bool still = false);
 void queue_window(Console& console);
 void journal_window(Console& console);
 // Справка › Условные обозначения: a switch's states, each on the same piece
 // of the station (screen 17).
 void switch_legend_window(const diagram::Layout& layout, const Fonts& fonts, double time, bool still);
-
-// Pieces in the consoles' style.
-[[nodiscard]] unsigned int tone_colour(Tone tone);
-// A chip at the cursor (or ending at `right_edge` when > 0): its box's width.
-float chip(const Chip& chip, float right_edge = 0.0f);
-// A numbered circle (the plan's callouts).
-void number_mark(ImDrawList* list, float x, float y, int number, float radius = 10.0f);
 
 } // namespace openrts::dispatch

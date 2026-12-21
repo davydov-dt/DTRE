@@ -87,6 +87,14 @@ void read_components(Object& object, const json5::Value& components, const Regis
         }
         Component* component = nullptr;
         const auto* known = registry.find(type->string);
+        // A newer build's version of the type: kept whole as it was read, as
+        // a type not known is (reading what this build knows of it and
+        // writing that back under this build's version would lose the rest).
+        if (known && known != &object.transform().type() && reflect::stored_version(*known, item) > known->version) {
+            warnings.push_back(who() + place(item) + known->name + " version " + std::to_string(reflect::stored_version(*known, item)) +
+                               " is a newer openRTS's (this one reads up to " + std::to_string(known->version) + "): kept as it is");
+            known = nullptr;
+        }
         // The Transform is every object's own, the registry's or not.
         if (known ? known == &object.transform().type() : type->string == "Transform") {
             if (transform_read) {

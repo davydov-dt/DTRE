@@ -40,7 +40,8 @@ inline constexpr std::size_t chat_longest = 400;
 // mono). u32 the speaker (the server's user id; 0 from a player), u16 its
 // sequence (by talk, wrapping), u8 flags (bit 0: the talk ends with it, the
 // key let go; bit 1: the speaker is a dispatcher; bit 2: he talks aloud,
-// not on the radio; bit 3: heard directly, the place follows), text_u16 the
+// not on the radio; bit 3: heard directly, the place follows; bit 4: on the
+// dispatchers' selector, not on the radio), text_u16 the
 // speaker's nick (the server's; none from a player), u8 gain and u8 signal
 // (0..255 for 0..1, the server's for this listener: how loud, and how clear
 // the radio is), u32 the distance (m), with bit 3 the speaker's place (i16
@@ -70,6 +71,14 @@ struct VoiceFrame {
     std::uint32_t distance = 0xFFFFFFFFu;
     // The speaker talks aloud (his "aloud" key), not on the radio.
     bool aloud = false;
+    // A dispatcher's console on the selector (signalling/session.hpp), not
+    // on the radio (bit 4, 2026-12-18): the server relays it to the consoles
+    // in the same talk by the selector's rules (the DNC's channel, a line of
+    // two neighbouring stations) and to nobody else: no radio zone, no
+    // distance. A server without it takes the bit for nothing and the talk
+    // for the radio's, so a console sends it only where the server said it
+    // carries the selector's voice (wire::Seated::voice).
+    bool selector = false;
     // Heard directly, from there (the server's, for this listener).
     std::optional<VoicePlace> place;
     Bytes opus;

@@ -1,0 +1,54 @@
+// The stretch Берёзово — Липовая of the plan's screens, block by block: sheet
+// 49, «АРМ ДСП: вкладка перегона» (docs/images/signalling/49-dsp-stretch-tab.png).
+// In the format of berezovo.layout.json5 (include/openrts/diagram/layout.hpp).
+//
+// 9,1 km between x = 8 (Берёзово) and x = 56 (Липовая): 48 grid units, about
+// 190 m a unit. The 2-й путь (even, to Берёзово) above, the 1-й путь (odd, to
+// Липовая) below; a block signal at each joint, even numbers on the 2-й путь,
+// odd on the 1-й; the stations' entries Ч (ours) and Н (Липовая's) at the ends.
+{
+  station: "Перегон Берёзово — Липовая",
+  view: [0, -8, 64, 8],
+  tracks: [
+    // 2-й путь: its trains run to the left
+    {section: "2П-5", a: [8, 3.3], b: [17.65, 3.3], stretch: -1},
+    {section: "2П-4", a: [17.65, 3.3], b: [27.09, 3.3], stretch: -1},
+    {section: "2П-3", a: [27.09, 3.3], b: [36.91, 3.3], stretch: -1},
+    {section: "2П-2", a: [36.91, 3.3], b: [46.93, 3.3], stretch: -1},
+    {section: "2П-1", a: [46.93, 3.3], b: [56, 3.3], stretch: -1},
+    // 1-й путь: its trains run to the right
+    {section: "1П-1", a: [8, -3.3], b: [16.7, -3.3], stretch: +1},
+    {section: "1П-2", a: [16.7, -3.3], b: [26.94, -3.3], stretch: +1},
+    {section: "1П-3", a: [26.94, -3.3], b: [36.85, -3.3], stretch: +1},
+    {section: "1П-4", a: [36.85, -3.3], b: [46.14, -3.3], stretch: +1},
+    {section: "1П-5", a: [46.14, -3.3], b: [56, -3.3], stretch: +1},
+  ],
+  signals: [
+    {name: "Ч", at: [8, 3.3], dir: -1, kind: "entry"},
+    {name: "4", at: [17.65, 3.3], dir: -1, kind: "block"},
+    {name: "6", at: [27.09, 3.3], dir: -1, kind: "block"},
+    {name: "8", at: [36.91, 3.3], dir: -1, kind: "block"},
+    {name: "10", at: [46.93, 3.3], dir: -1, kind: "block"},
+    {name: "3", at: [16.7, -3.3], dir: +1, kind: "block"},
+    {name: "5", at: [26.94, -3.3], dir: +1, kind: "block"},
+    {name: "7", at: [36.85, -3.3], dir: +1, kind: "block"},
+    {name: "9", at: [46.14, -3.3], dir: +1, kind: "block"},
+    {name: "Н", at: [56, -3.3], dir: +1, kind: "entry"},
+  ],
+  section_labels: [
+    {section: "2П-5", at: [12.8, 2.55]},
+    {section: "2П-4", at: [22.4, 2.55]},
+    {section: "2П-3", at: [32.0, 2.55]},
+    {section: "2П-2", at: [41.9, 2.55]},
+    {section: "2П-1", at: [51.5, 2.55]},
+    {section: "1П-1", at: [12.4, -2.55]},
+    {section: "1П-2", at: [21.8, -2.55]},
+    {section: "1П-3", at: [31.9, -2.55]},
+    {section: "1П-4", at: [41.5, -2.55]},
+    {section: "1П-5", at: [51.1, -2.55]},
+  ],
+  stretch_ends: [
+    {name: "← Берёзово", info: "своя станция", at: [0.6, 0.25]},
+    {name: "Липовая →", info: "ДСП Липовая (игрок)", at: [63.4, 0.25], right: true},
+  ],
+}

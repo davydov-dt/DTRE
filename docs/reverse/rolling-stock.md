@@ -104,8 +104,8 @@ CONFIRMED unless marked.
 - **`Type`:** `Freight`, `Carriage`, `Engine`, `Tender`.
 - **`Mass`:** `_wtof(token) · 1000`, **always tonnes** whatever the unit
   written (`80kg` reads as 80 t).
-- **`Size`:** three `_wtof` values (width, height, length). Each must be
-  > 0.
+- **`Size`:** three `_wtof` values (width, height, length). Each must
+  be > 0.
 - **`WheelRadius`, `NumWheels`:** plain numbers (`0.625m` reads 0.625).
 - **`Coupling`:**
   - **Which block:** the first block is used for coupling [0]. The second is
@@ -235,9 +235,18 @@ above and pushed by the train's own acceleration (`v^2 / R` towards the
 curve's inside, the acceleration along the front). Its lag behind the body
 moves the camera and turns it: thrown forward it looks down (1.5 rad per
 metre; service braking at 0.7 m/s^2 about 2 degrees, nodding back once at
-the stop), aside it leans that way (1.5 rad per metre), knocked up at a
-joint it nods down (2.5 rad per metre); at most 0.12 m and 0.2 rad. The
-nod and the tilt go into the view only, so the mouse's look is unchanged.
+the stop), aside it shifts the view twice its lag and leans that way 0.5 rad
+per metre (`head_aside_shift`; until 2026-12-19 its lag and 1.5 rad per
+metre, and a switch rolled the view: testers, a sharp swerve shifts the
+head aside, against it, rather than tilting it), knocked up at a joint it
+nods down (2.5 rad per metre); at most 0.12 m and 0.2 rad. The nod and the
+tilt go into the view only, so the mouse's look is unchanged. The curve's
+push is its own setting since 2026-12-19 ("Head lean in curves", 0 to 100 %,
+50 by default, `head_curve_lean`): the share of `v^2 / R` the head feels,
+by default a half as the body's springs count it (a line's cant takes the
+rest); it had the whole of it before, and testers found the lean too much,
+most on switches. With it at 0 the nods with speeding up, braking and the
+joints stay.
 
 openRTS's body motion (2026-11-12, not RTS; Settings and the panel's
 General, "Body motion", openRTS by default, RTS as above;

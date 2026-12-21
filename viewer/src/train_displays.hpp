@@ -17,6 +17,7 @@
 
 #if defined(OPENRTS_HAS_WGPU) && defined(OPENRTS_HAS_RMLUI)
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -31,7 +32,13 @@
 #include <openrts/renderer/screen_quads.hpp>
 #include <webgpu/webgpu.h>
 
+namespace Rml {
+class Context;
+}
+
 namespace openrts::viewer {
+
+class RmlRender;
 
 // The built-in variables of a car's displays this frame.
 struct DisplayInputs {
@@ -168,6 +175,33 @@ public:
     // Displays alive and drawn in the last render(), for the panel.
     [[nodiscard]] std::size_t alive() const noexcept;
     [[nodiscard]] std::size_t drawn() const noexcept;
+
+    // The script mods' documents (mod_ui.cpp) share this RmlUi: their files
+    // and pictures ("~mods/<n>/...", and /openrts/... of the game's own) read
+    // by `files` first; their screens laid over the images of each car's
+    // shape by `screens` (every car's shape asked while `any_screens`).
+    // render() draws what they recorded into their images with the displays'.
+    using ModFiles = std::function<std::optional<std::string>(const std::string& path)>;
+    using ModScreens = std::function<void(std::uint32_t car, const renderer::RenderModel& model, renderer::ModelRenderer& renderer,
+                                          std::vector<renderer::TextureOverride>& out)>;
+    void set_mod_hooks(ModFiles files, ModScreens screens, std::function<bool()> any_screens);
+    // The script mods' targets over the images of their world objects'
+    // models (render.Target's ShowOn): ModObjectsView asks for each object.
+    using ModObjectScreens = std::function<void(std::uint64_t object, const renderer::RenderModel& model, renderer::ModelRenderer& renderer,
+                                                std::vector<renderer::TextureOverride>& out)>;
+    void set_mod_object_screens(ModObjectScreens screens);
+    void mod_object_overrides(std::uint64_t object, const renderer::RenderModel& model, renderer::ModelRenderer& renderer,
+                              std::vector<renderer::TextureOverride>& out);
+    // A script mod's drawing by code (Draw) over what `context` drew, its
+    // (0, 0) at (x, y) of the context, its images read from `folder`
+    // ("~mods/<n>/client/"); the commands drawn.
+    static std::size_t draw_mod_canvas(Rml::Context& context, std::span<const formats::CanvasCommand> commands, float x, float y,
+                                       float width, float height, const std::string& folder);
+    [[nodiscard]] RmlRender* rml_render() noexcept;
+    // Its own number: another TrainDisplays is another RmlUi (the mods' documents made anew in it).
+    [[nodiscard]] std::uint64_t generation() const noexcept;
+    // The number of the one alive and ready (0: none): what was made in another is gone.
+    [[nodiscard]] static std::uint64_t live_generation() noexcept;
 
 private:
     struct Impl;

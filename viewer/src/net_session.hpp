@@ -80,7 +80,14 @@ public:
     // told them in v2 (train_structure), by server train.
     [[nodiscard]] int protocol() const noexcept { return connection_ ? connection_->protocol() : 1; }
     [[nodiscard]] double round_trip_ms() const noexcept { return connection_ ? connection_->round_trip_ms() : -1.0; }
+    // The server's clock as the pongs give it (revision 3, the one clock:
+    // net/v2/clock.hpp), as this frame's update read it.
+    [[nodiscard]] const net::v2::ClockReading& shared_clock() const noexcept { return shared_clock_; }
     [[nodiscard]] const std::map<std::uint32_t, net::v2::TrainStructure>& structures() const noexcept { return structures_; }
+    // A server's train in TrainView (another's or his own), 0 not on the track here.
+    [[nodiscard]] std::uint64_t local_train(std::uint32_t server_train) const;
+    // His own (this computer runs it) or one he is at the controls of.
+    [[nodiscard]] bool drives(std::uint32_t server_train) const;
     // The dispatcher paused the game (0x4616): time and trains stand.
     [[nodiscard]] bool paused() const noexcept { return paused_; }
 
@@ -226,6 +233,17 @@ public:
     [[nodiscard]] bool radio_calls() const noexcept { return connection_ && connection_->protocol() == 2; }
     void send_radio_call();
     [[nodiscard]] std::vector<net::v2::RadioCall> take_radio_calls();
+    // The script mods' messages and the forms (protocol v2 revision 3,
+    // docs/mods-api.md §1.4, §6.8, §6.10): those the server sent since the
+    // last take (type, body), and ours to it; false when this server takes none.
+    [[nodiscard]] std::vector<std::pair<std::uint32_t, net::Bytes>> take_mods_messages();
+    bool send_mods_message(std::uint32_t type, const net::Bytes& body);
+    // The interlocking's messages of a dispatcher's console (protocol v2,
+    // types 48 to 79, net/v2/signalling.hpp; the АРМ's window, arm_console.cpp):
+    // those the server sent since the last take (type, text), and ours to it;
+    // false when this is no console or the server's protocol is not v2.
+    [[nodiscard]] std::vector<std::pair<std::uint32_t, std::string>> take_signalling();
+    bool send_signalling(std::uint32_t type, std::string_view text);
     // The approach bells come since the last take (a console's, 0x45DC).
     [[nodiscard]] std::vector<net::ConsoleApproach> take_approaches() { return std::exchange(approaches_, {}); }
     // The dispatcher's radio zone (a console's, net/voice.hpp): his own,
@@ -335,6 +353,16 @@ private:
             double base = 0.0;
             double late = 0.0;
             double interval = 0.1; // between the sender's packages, smoothed (0.05 by UDP)
+            // Revision 3 (the one clock): its samples timed by the server's
+            // clock (the motion's server_us on ours by the pongs), `sent`
+            // then on our clock and `base` 0: every train on one time line
+            // from its first sample (a joiner's first ones, held up behind
+            // the world, set its delay for minutes before).
+            bool shared = false;
+            // Our time of its first sample: the others taken in that frame
+            // (a joiner's backlog, oldest first) set `late` anew, the
+            // newest one's lateness kept, not the backlog's age.
+            double first_at = -1.0;
         } fast;
         double fast_heard = -1e9; // when the last one came
         // A TRAFFIC train's top speed and rate up as the consoles set them
@@ -566,6 +594,11 @@ private:
     std::vector<net::DispatcherZone> radio_zones_;
     std::vector<net::VoiceFrame> voice_in_;
     std::vector<std::pair<double, net::v2::RadioCall>> radio_calls_; // as they came (now()), with the call
+    std::vector<std::pair<std::uint32_t, net::Bytes>> mods_in_; // take_mods_messages
+    std::size_t mods_in_bytes_ = 0;
+    bool mods_in_full_told_ = false;
+    std::vector<std::pair<std::uint32_t, std::string>> signalling_in_; // take_signalling
+    std::size_t signalling_in_bytes_ = 0;
     std::map<std::string, std::uint8_t> grants_;
     bool grants_loaded_ = false;
     void send_rights();
@@ -619,6 +652,8 @@ private:
     std::vector<std::string> placement_names_;
     std::optional<net::OpenrtsWeather> server_weather_;
     std::optional<net::OpenrtsClock> server_clock_;
+    net::v2::ClockReading shared_clock_;
+    bool world_told_ = false, clock_told_ = false; // logged once
     std::uint32_t weather_serial_ = 0;
     std::optional<std::string> placement_text_;
     std::vector<net::PlacementTrain> lifted_;

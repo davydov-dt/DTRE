@@ -1,0 +1,223 @@
+// Sheet 31 of the plan (docs/images/signalling/31-auto-rules.png): the rules
+// of the server's automation at Берёзово (for the trains given to it and an
+// unmanned station): the table «a condition → a route», row 4 being edited
+// with its list of tracks open, what rule 4 gives and the check of the rules.
+{
+  base: "dsp-base.json5",
+  sheet: "31",
+  title: "Правила автоматики сервера",
+  caption: "условие (категория, маска номера, направление, время) → путь приёма и выход; строка 4 в правке с открытым списком путей; проверка нашла пересечение правил 1 и 5",
+
+  commands: [
+    { label: "Поездной маршрут", sub: "F1" },
+    { label: "Маневровый", sub: "F2" },
+    { label: "Отмена маршрута", sub: "F3" },
+    { label: "Пригласительный", sub: "ответственная", responsible: true },
+    { label: "Стрелки", sub: "F5" },
+    { label: "Закрыть путь", sub: "F7" },
+    { label: "Смена направления", sub: "F8" },
+    { label: "Автодействие", sub: "вкл: 1 маршрут · F9" },
+    { label: "Автоматика", sub: "окно открыто · F10", chosen: true },
+  ],
+  command: "",
+  mode: "Правила автоматики: правка строки 4",
+  mode_hint: "Enter — принять строку, Esc — отменить; на сервер уйдёт по «Отправить»",
+
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Поручено автоматике: 3 поезда" },
+    { text: "Автоматика: работает", tone: "ok", right: true },
+    { text: "Время игры 12:42:07 · ×1", right: true },
+  ],
+
+  // The route queue's tab behind the rules (two routes wait).
+  queue: [
+    {
+      route: "Н3 → Липовая",
+      train: { number: "2403", kind: "freight", dir: 1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "поезд 2403 ещё не прибыл на 3П",
+      by: "Автоматика",
+    },
+    {
+      route: "ЧII → Сосновка",
+      train: { number: "6812", kind: "suburb", dir: -1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "занят перегон Берёзово — Сосновка: поезд 6814",
+      by: "Автоматика",
+    },
+  ],
+
+  dock: {
+    split: "up", size: 58,
+    a: { windows: ["commands"], no_tab_bar: true },
+    b: {
+      split: "down", size: 452,
+      a: { split: "right", size: 780, a: ["rules_check"], b: ["rule_result"] },
+      b: ["rules", "automation", "queue"],
+    },
+  },
+  front: ["rules", "rule_result", "rules_check"],
+
+  windows: [
+    // ---- the rules table
+    {
+      id: "rules",
+      title: "Правила автоматики",
+      no_scroll: true,
+      blocks: [
+        { title: "Правила автоматики сервера · станция Берёзово", chip: { text: "изменено: правило 4 — на сервер не отправлено", tone: "warn" } },
+        { text: "Правила работают для поручённых поездов и когда станция пустая. Правило подбирает маршрут поезду, у которого в плане ГИД нет пути, и поезду вне плана; путь из плана важнее правила. Проверка по приоритету (1 — первым), при равном — сверху вниз; побеждает первое подходящее правило.", dim: true },
+        { row: [
+            { radio: "Все направления", on: true },
+            { radio: "Нечётное", on: false },
+            { radio: "Чётное", on: false },
+            { gap: 14 },
+            { check: "Показывать выключенные", on: true },
+            { gap: 14 },
+            { input: "", hint: "поиск: маска, путь, категория…", width: 300 },
+            "->",
+            { text: "правил: 7, включено: 5", dim: true },
+        ] },
+        { id: "rules_table",
+          table: {
+            columns: [
+              { title: "№", width: 36, align: "m" },
+              { title: "Вкл.", width: 52, align: "m" },
+              { title: "Категория", width: 136 },
+              { title: "Маска номера", width: 124 },
+              { title: "Направление", width: 124 },
+              { title: "Время", width: 196 },
+              { title: "Приём: путь", weight: 0.52 },
+              { title: "Выход", weight: 0.48 },
+              { title: "Приоритет", width: 96, align: "m" },
+              { title: "Только свободный", width: 156 },
+              { title: "Сегодня", width: 80, align: "m" },
+            ],
+            rows: [
+              ["1", { check: "", on: true }, "пассажирский", "24**", "нечётное", "любое", "3П, IП — по плану; без пути в плане: 3П",
+               "по плану: Н3 / НI → Липовая", "1", { check: "да", on: true }, "6"],
+              ["2", { check: "", on: true }, "пассажирский", "24**", "чётное", "любое", "IIП", "по плану: ЧII → Сосновка", "1",
+               { check: "да", on: true }, "5"],
+              ["3", { check: "", on: true }, "грузовой", "6***", "нечётное", "любое", "5П, 3П — первый свободный", "по плану", "2",
+               { check: "да", on: true }, "3"],
+              // row 4 being edited: widgets in its cells
+              { cells: ["4", { check: "", on: true },
+                        { combo: "грузовой", width: 126, options: ["любая", "пассажирский", "грузовой", "маневровый"] },
+                        { input: "****", width: 114 },
+                        { combo: "чётное", width: 114, options: ["нечётное", "чётное", "любое"] },
+                        { combo: "любое", width: 186, options: ["любое", "проход без остановки", "12:00–14:00"] },
+                        { combo: "4П, 6П — первый свободный", width: 414 },
+                        { combo: "по плану: Ч4 / Ч6 → Сосновка", width: 384, options: ["по плану", "по плану: Ч4 / Ч6 → Сосновка"] },
+                        { input: "2", width: 86 },
+                        { check: "да", on: true }, "2"],
+                selected: true, outline: true, fill: "warn" },
+              ["5", { check: "", on: true }, "любая", "*", "нечётное", "проход без остановки", "IП — сквозной пропуск", "НI → Липовая сразу",
+               "3", { check: "да", on: true }, "1"],
+              { cells: ["6", { check: "", on: false, disabled: true }, "грузовой", "2410", "чётное", "12:00–14:00", "4П — указание ДНЦ 12:41",
+                        "выкл: путь теперь в плане ГИД", "1", { check: "да", on: true, disabled: true }, "0"], dim: true },
+              { cells: ["7", { check: "", on: false, disabled: true }, "маневровый", "ТЭМ*", "любое", "—", "не задавать",
+                        "выкл: маневровые задаёт ДСП", "—", "—", "0"], dim: true },
+            ],
+          },
+          height: -30,
+        },
+        { row: [
+            { button: "Добавить правило…" },
+            { button: "Изменить…" },
+            { button: "Выше" },
+            { button: "Ниже" },
+            { button: "Копировать" },
+            { button: "Удалить" },
+            "->",
+            { text: "строка 4 в правке: приём на 4П или 6П", tone: "warn" },
+            { button: "Отменить правки" },
+            { button: "Отправить на сервер", tone: "ok" },
+        ] },
+      ],
+    },
+
+    // ---- what rule 4 gives
+    {
+      id: "rule_result",
+      title: "Правило 4: что получится",
+      no_scroll: true,
+      blocks: [
+        { props: [
+            ["Подходят", "грузовые чётные, любой номер: в плане на 2 ч — 2410 (прибытие 12:55, путь в плане не указан)"],
+            ["Приём", "Ч → 4П: стрелки 4+, 6−, 8−; 40 км/ч. Если 4П занят — Ч → 6П: 4+, 6−, 8+; 40 км/ч"],
+            ["Отправление", "по плану: Ч4 → Сосновка или Ч6 → Сосновка"],
+            ["Оба пути заняты", "ждать; причина видна в очереди: «ждёт: заняты 4П и 6П»"],
+            ["Когда задать", "за 2 мин до прибытия по прогнозу — если поезд поручен автоматике или станция пустая"],
+          ], label_width: 160 },
+        { diagram: {
+            view: [16, -5.6, 63.2, 7.2],
+            yscale: 1.0,
+            section_names: false,
+            platforms: false,
+            state: {
+              preview: ["Ч-4П"],
+              candidates: { tracks: ["4П", "6П"] },
+              trains: [{ number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 28 }],
+            },
+          },
+          height: -28,
+        },
+        { legend: [
+            ["frame", "candidate", "пути правила 4"],
+            ["dash", "preview", "маршрут первого выбора: Ч → 4П"],
+            ["line", "occupied", "занято"],
+        ] },
+      ],
+    },
+
+    // ---- the check of the rules
+    {
+      id: "rules_check",
+      title: "Проверка правил",
+      no_scroll: true,
+      blocks: [
+        { text: "Проверено в 12:41:50 · 1 пересечение, 1 совет", dim: true },
+        { row: [{ icon: "ok", tone: "ok" }, { text: "Пути правил есть на станции; маршруты приёма найдены в таблице маршрутов.", wrap: true }] },
+        { row: [{ icon: "warn", tone: "warn" }, { text: "Правила 1 и 5 пересекаются: нечётный пассажирский «без остановки» подходит обоим; сработает 1 (приоритет 1). Нужен сквозной пропуск — поднимите правило 5.", tone: "warn", wrap: true }] },
+        { row: [{ icon: "warn", tone: "warn" }, { text: "Правило 3: 5П — 720 м полезной длины; поезду длиннее автоматика задаст 3П (советник длины).", tone: "warn", wrap: true }] },
+        { row: [{ icon: "ok", tone: "ok" }, { text: "Каждому поезду плана на 2 ч нашёлся маршрут — таблица ниже.", wrap: true }] },
+        { row: [{ icon: "info", tone: "info" }, { text: "Правила 6 и 7 выключены и в проверке не участвуют.", wrap: true }] },
+        { heading: "Поезда плана на 2 ч: что сработает" },
+        { table: {
+            columns: [{ title: "Поезд", width: 92 }, { title: "Источник пути", width: 132 }, "Маршрут, когда задать"],
+            rows: [
+              [{ train: { number: "2403", kind: "freight", dir: 1 } }, "план ГИД", "Н → 3П в 12:46 (стоянка 12:48–12:50)"],
+              [{ train: { number: "2410", kind: "freight", dir: -1 } }, "правило 4", "Ч → 4П в 12:52 (поручен ДСП в 12:20)"],
+              [{ train: { number: "6812", kind: "suburb", dir: -1 } }, "план ГИД", "ЧII → Сосновка в 12:55, после 6814"],
+              [{ train: { number: "2406", kind: "freight", dir: -1 } }, "правило 4", "Ч → 6П в 13:16: 4П будет занят 2410"],
+            ],
+          },
+          height: -30,
+        },
+        { row: [{ button: "Проверить снова" }, { button: "Показать пересечение 1 и 5" }] },
+      ],
+    },
+  ],
+
+  // The open list of the cell «Приём: путь» of row 4.
+  floats: [
+    {
+      id: "paths",
+      at: { block: "rules_table", corner: "tl", dx: 726, dy: 119 },
+      menu: {
+        width: 414,
+        items: [
+          { text: "4П, 6П — первый свободный", hovered: true },
+          "4П",
+          "6П",
+          "IIП (главный, только при свободном 4П и 6П)",
+          "по плану; без пути — 4П",
+          "не задавать, оставить ДСП",
+        ],
+      },
+    },
+  ],
+}

@@ -248,6 +248,7 @@ void TrainExtraSounds::update(const float elapsed, std::span<const ExtraSoundTra
             if (d < nearest) {
                 nearest = d;
                 state.at = car.position + glm::vec3{0.0f, 0.6f, 0.0f};
+                state.velocity = car.velocity;
             }
             if (squeal && brake_squeal_level(car.speed, car.cylinder) > 0.0f) near.emplace_back(d, i);
         }
@@ -276,6 +277,8 @@ void TrainExtraSounds::update(const float elapsed, std::span<const ExtraSoundTra
                 sound.stop(state.moan);
                 state.moan = 0;
             } else {
+                sound.set_with_listener(state.moan, train.inside);
+                sound.set_velocity(state.moan, state.velocity);
                 sound.set(state.moan, state.moan_level, 1.0f, state.at);
                 duck = 1.0f - 0.6f * (std::min)(state.moan_age / 0.5f, 1.0f);
             }
@@ -294,7 +297,11 @@ void TrainExtraSounds::update(const float elapsed, std::span<const ExtraSoundTra
                     sound.set_category(state.squeak, train.category);
                     state.squeak_pitch = random(0.95f, 1.05f);
                 }
-                if (state.squeak) sound.set(state.squeak, state.squeak_level, state.squeak_pitch, state.at);
+                if (state.squeak) {
+                    sound.set_with_listener(state.squeak, train.inside);
+                    sound.set_velocity(state.squeak, state.velocity);
+                    sound.set(state.squeak, state.squeak_level, state.squeak_pitch, state.at);
+                }
             }
         }
         // The squeal, car by car.
@@ -309,6 +316,7 @@ void TrainExtraSounds::update(const float elapsed, std::span<const ExtraSoundTra
                 car.mode_timer = random(0.5f, 2.5f);
             }
             car.at = train.cars[i].position + glm::vec3{0.0f, 0.5f, 0.0f};
+            car.velocity = train.cars[i].velocity;
         }
         for (auto it = state.cars.begin(); it != state.cars.end();) {
             auto& car = it->second;
@@ -353,7 +361,11 @@ void TrainExtraSounds::update(const float elapsed, std::span<const ExtraSoundTra
                     car.voice = sound.play(squeal_, audio::VoicePlayback::loop, audio::VoiceSpace::positional);
                     sound.set_category(car.voice, train.category);
                 }
-                if (car.voice) sound.set(car.voice, car.level, pitch, car.at);
+                if (car.voice) {
+                    sound.set_with_listener(car.voice, train.inside);
+                    sound.set_velocity(car.voice, car.velocity);
+                    sound.set(car.voice, car.level, pitch, car.at);
+                }
             }
             ++it;
         }

@@ -26,8 +26,15 @@ struct SettingsUniform {
     float hdr_scale = 0.0f; // paper white / 80 nits: scRGB out (0: SDR)
     float hdr_peak = 0.0f;  // the peak over the paper white
     float dither = 0.0f;    // the SDR output's step (one code), 0: no dither
+    // The script mods' post effects (ToneSettings::contrast and on).
+    float contrast = 1.0f;
+    float vignette = 0.0f;
+    float vignette_radius = 0.8f;
+    float mods = 0.0f; // 1: any of them
+    float tint_r = 1.0f, tint_g = 1.0f, tint_b = 1.0f, pad0 = 0.0f;
+    float vignette_r = 0.0f, vignette_g = 0.0f, vignette_b = 0.0f, pad1 = 0.0f;
 };
-static_assert(sizeof(SettingsUniform) == 48);
+static_assert(sizeof(SettingsUniform) == 96);
 
 } // namespace
 
@@ -170,7 +177,20 @@ void ToneMapper::render(const WGPUCommandEncoder encoder, const WGPUTextureView 
                                    .auto_exposure = tone.auto_exposure && exposure ? 1.0f : 0.0f,
                                    .hdr_scale = tone.paper_white > 0.0f ? tone.paper_white / 80.0f : 0.0f,
                                    .hdr_peak = tone.paper_white > 0.0f ? (std::max)(tone.peak / tone.paper_white, 1.0f) : 1.0f,
-                                   .dither = tone.paper_white > 0.0f ? 0.0f : impl.dither};
+                                   .dither = tone.paper_white > 0.0f ? 0.0f : impl.dither,
+                                   .contrast = std::clamp(tone.contrast, 0.25f, 4.0f),
+                                   .vignette = std::clamp(tone.vignette, 0.0f, 1.0f),
+                                   .vignette_radius = std::clamp(tone.vignette_radius, 0.1f, 2.0f),
+                                   .mods = tone.contrast != 1.0f || tone.vignette > 0.0f || tone.tint[0] != 1.0f || tone.tint[1] != 1.0f
+                                                   || tone.tint[2] != 1.0f
+                                               ? 1.0f
+                                               : 0.0f,
+                                   .tint_r = tone.tint[0],
+                                   .tint_g = tone.tint[1],
+                                   .tint_b = tone.tint[2],
+                                   .vignette_r = tone.vignette_colour[0],
+                                   .vignette_g = tone.vignette_colour[1],
+                                   .vignette_b = tone.vignette_colour[2]};
     if (const auto queue = wgpuDeviceGetQueue(impl.device)) {
         wgpuQueueWriteBuffer(queue, impl.settings, 0, &settings, sizeof(settings));
         wgpuQueueRelease(queue);

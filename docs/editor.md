@@ -4,8 +4,9 @@ Status: a plan (2026-12-05); built: stage 1, the shell (2026-12-05);
 stage 2: 2.1, the `scene` module (2026-12-05, with the reflection, step 1
 of the common order in `roadmap.md` §9), 2.2–2.5 (2026-12-08); 3.1,
 objects (2026-12-08); 3.2, the terrain tile's format and the height
-sampler (2026-12-09) and its CDLOD renderer (2026-12-11). Each has
-"Built" under it. The order in which openRTS's
+sampler (2026-12-09) and its CDLOD renderer (2026-12-11); 3.3, the
+terrain tools, 3.4, the map overlays, and 3.5, the terrain converter
+(2026-12-18); stage 4, parts 1–7, and stage 5, parts 1–3 (2026-12-18). Each has "Built" under it. The order in which openRTS's
 map editor is built, on the design in `scene.md` (objects and components,
 scenes in JSON5) and `assets.md` (assets, importing, building). Each stage
 is coded when the user says so. `scene.md`, `assets.md`, `roadmap.md`,
@@ -932,7 +933,8 @@ Built 2026-12-09 as shared lamps, a prefab's (the user's choice): see
   `objects_choose`, `objects_history` (undo, redo, save); `select` picks
   by the GPU's ids; `asset_picture` gives a file's thumbnail as a PNG and
   chooses it in "Assets"; `show_window` brings the Log, "Assets", the
-  hierarchy or the inspector to the front; `open_project_route` restarts
+  hierarchy, the inspector or the map overlays' window (opened if
+  closed) to the front; `open_project_route` restarts
   the editor on the project's built route. Each changing call is one step
   of the undo, "MCP: <command>".
 - **Tests:** `editor_world` (a project built and attached; making, moving
@@ -992,7 +994,11 @@ height, the normal and where a ray hits.
 - Carried over: both shading paths, depth and shadows, seasons and snow,
   water and its layers, grass masks, the microtexture.
 - MSTS routes stay on `TerrainRenderer`, so nothing changes for them.
-  Moving them to CDLOD is "Later".
+  Moving them to CDLOD is "Later". A route with any tile of its own
+  (an edited project, a route partly converted) draws its MSTS tiles
+  through CDLOD too, made own as they are read
+  (`assets::terrain_tile_from_msts`, the same ground within 5 mm), so
+  there is no seam where the two meet (2026-12-18).
 
 **Tests:**
 - an MSTS tile turned into openRTS's own: `HeightField` at 10^5 random
@@ -1117,9 +1123,7 @@ not yet):**
   tile made own within 6 mm at 10^5 points; the 8 m mesh; tile and world
   file names), `shader_compile` (the own tiles' pipelines, holes and the
   levels' view).
-- Left as limits: where an own tile meets an MSTS one the own side can be
-  drawn coarser than 8 m far off (a thin seam); water is per 64-cell
-  block; grass only on tiles with patches; the palette is 512², and
+- Left as limits: water is per 64-cell block; grass only on tiles with patches; the palette is 512², and
   layer maps only in BC are not read.
 
 ### 3.3 Terrain tools
@@ -1146,6 +1150,130 @@ The brush circle is drawn as a depth decal in the overlay. A tick box,
 - a preview before "Apply"; it can be undone.
 
 GeoTIFF and HGT are "Later".
+
+**Built 2026-12-18:**
+- **The engine**, `editor::TerrainEdit` (`editor/terrain_edit.*`, no
+  ImGui): a stroke or a heightmap over `TerrainTiles`, the project's tiles
+  in memory (its own `Terrain/<x>_<z>.terrain.json5`, else the route's
+  MSTS tile made own on first touch, as 3.5 makes them). Work is in
+  metres over the global 2 m grid; a sample on a tile's edge is written
+  into every tile holding it, so edges stay shared: a stroke reaching a
+  tile's edge makes the MSTS tile beside it own with it, the shared
+  edge written into both; the MSTS tiles it does not reach stay MSTS and
+  meet the own ones within half a height step (5 mm). A height out of the
+  tile's floor and step range takes a new floor and step for the tile.
+- **Brushes:** radius, strength, a falloff curve (smooth, linear, round,
+  sharp) with a full-strength share of the radius, spacing (dabs every
+  share of the radius along the stroke). Raise and lower (a dab up to
+  2.5 % of the radius times the strength); smooth (towards the mean of
+  the samples round, its reach an eighth of the radius); flatten to the
+  first point's height and set a height (a dab's share of the way);
+  noise (fBm: a seed, the largest hills' size, octaves, a height; the
+  same seed the same noise, within a stroke it never piles up); ramp
+  (press at its start, let go at its end: a top of the given width from
+  one height to the other, sides falling off over the radius; the end
+  can be moved while held); paint a layer (a route material, its tiling;
+  the tile's layer found or added, at most 8, Ctrl rubs it out); holes
+  (cells cut or, with Ctrl, filled). Held still, the height brushes keep
+  dabbing ten times a second. Shift smooths with any brush, Ctrl does
+  the opposite, Esc while held drops the stroke.
+- **Dabs by the path and by time, never by frames** (2026-12-18): one
+  each spacing along the stroke and, for the height brushes (raise,
+  lower, smooth, flatten, set a height), one where the cursor is after a
+  tenth of a second with no dab (held still or moved slowly); either
+  starts both counts again, and a dab due between two frames lands where
+  the path was then. Raise at full strength lifts a quarter of the
+  radius a second (5 m/s at 20 m); a stall counts as half a second at
+  most. One press-and-hold of the button is one undo step however long
+  it lasts.
+- **One stroke, one undo step:** what it changed is kept per tile as a
+  compressed `.orc` container (heights, the floor and step, weights,
+  holes, layers, or the whole tile), joined into the world's step
+  (`World::add_to_step`), so objects moved with it undo with it. While a
+  stroke or a heightmap's preview is under way the world is "stepping":
+  Ctrl+Z and the agents' edits wait.
+- **"Keep objects on the ground"** (on by default): objects whose root
+  stood within 1.5 m of the old ground move up or down with it; the
+  track's fixed ones and lamps stay (the status says how many of each).
+  Not for paint or holes. The 1.5 m rule stays until objects get an
+  explicit "stands on the ground" property ("Later").
+- **Saving:** Ctrl+S (or MCP `objects_history` save) writes the changed
+  tiles with the scenes: `Terrain/<x>_<z>.terrain.json5` and its
+  `.height.png`, `.splat0/1.png`, `.holes.png`, `.water.png`, each
+  atomically; images the tile no longer has are deleted. The Edit menu's
+  Save counts them, the status line says how many wait.
+- **The window** "Ground: brushes and heightmaps" (the Ground tool, T;
+  docked by the Inspector the first time): the brush as a row of
+  choices, its settings with their meaning in the labels ("Strength: a
+  dab moves the ground up to 0.50 m"), [ and ] change the radius in the
+  picture, the status line the tile and the height under the brush.
+- **The brush in the picture:** `viewer/src/editor_brush_decal.*`, a
+  decal by the depth: after the tone curve one triangle over the Edit
+  picture reads the main pass's depth (sample 0 when multisampled; the
+  editor's picture keeps its depth when the brush is shown), finds each
+  pixel's point and draws a ring at the radius, a thinner one where full
+  strength ends, a light fill, a dot at the centre, in the brush's
+  colour; a ramp's mark is the band from its start to the cursor. Over
+  the ground and the objects alike, never over the sky. After an MCP
+  stroke the brush stays where it ended (its kind and radius) until the
+  mouse comes over the picture.
+- **The game side:** each frame the edited rectangles go to the
+  renderer (`TerrainRenderer::update_own_heights`, new
+  `update_own_cells` for weights and holes, `set_own_tile` for whole
+  tiles; CDLOD now notices a new floor or step of a tile changed in
+  place) and to the trains' ground (`TrainView::set_ground_tile`), so
+  the cursor, the objects' snapping and the trains stand on the edited
+  ground. After a build reads the route's files again, the unsaved
+  tiles are given again.
+- **Importing a heightmap:** PNG16 (grey) or RAW16 (width and height, 0
+  for a square; byte order). Placed by the route's coordinates (its
+  north-west pixel's tile and metres, metres between pixels, or "The
+  corner where the brush is") or by its edges' latitude and longitude
+  (`formats/msts_geo.*`, MSTS's Goode projection both ways). A unit's
+  metres and an offset (the window shows what 0 and 65535 become);
+  replace, add, the higher, the lower, or a mask (a grey PNG lying as
+  the image); a feather fading it in from its edges; Catmull-Rom bicubic
+  resampling. "Preview" draws it at once (nothing saved, the world
+  stepping), "Show again" after a change, "Apply" makes one undo step,
+  "Cancel" puts the ground back. Where there is no ground, tiles are
+  made (on by default), filled with the heightmap's heights as they are
+  whatever the blend (no ground there to add to, keep or mask), past the
+  image its edge pixels; a made tile's edge beside existing ground keeps
+  that ground. A heightmap over more than 256 tiles is refused. Before
+  "Apply" the window says how many tiles it makes and changes and their
+  memory (heights about 2 MB a tile, in memory and in video memory, the
+  edit's copies while shown); the MCP preview answers the same
+  numbers.
+- **MCP:** `terrain_heights` (heights at route points as the editor has
+  them, holes, whether the tile is the project's), `terrain_stroke` (a
+  brush along points with any settings, one step "MCP: <brush>"),
+  `terrain_import` (preview, apply, cancel); `editor_state` has
+  `terrain` (the brush, unsaved tiles, a preview shown).
+- A fix found on the way: `assets::HeightField` asked an MSTS tile's
+  south edge of an own tile south of it, and that tile's north edge of
+  the MSTS one, for ever (a stack overflow once a tile was edited beside
+  MSTS ones); the point is now taken just inside the neighbour.
+- Tests: `editor_terrain` (falloffs; a stroke over a corner of four tiles
+  the same in each; edges; undo and redo; a deep lower moving the floor;
+  smooth, flatten, set height, ramp, noise by seed, painting a first and
+  a second layer and a ninth refused, holes cut and filled; spacing;
+  cancelling; the sampler the same as the game's; saving and reading
+  back; heightmaps: PNG16, RAW16 both byte orders and a wrong size,
+  replace, add, max, min, mask, feather, made tiles dropped on a new
+  preview, undo; latitude and longitude; the Goode projection there and
+  back; a project with a house following the ground and a high object
+  staying, one undo step, saving, the three MCP tools; added
+  2026-12-18: the same stroke at 30 and 240 frames a second the same
+  dabs and ground, a held second 5 m, a stall half a second; a
+  press-and-hold one undo step; a stroke at a tile's edge making the
+  MSTS tile beside it own, the shared edge equal, the other edges on
+  MSTS's ground within half a step and no step across them in the
+  game's ground; made tiles of the heightmap's heights for each blend,
+  the counts), `terrain_tile` (an own tile beside MSTS ones),
+  `terrain_cdlod` (two tiles' shared edge without a crack from 10 eyes:
+  plain, exact levels, beside a tile made of MSTS's). Checked live on a converted test route:
+  brushes, paint, holes, a heightmap previewed, applied, undone, saved,
+  built and read back after a restart; the ring by MCP snapshots.
 
 ### 3.4 Map overlays (the editor's only, never built into a route)
 
@@ -1184,6 +1312,125 @@ Each overlay has its own opacity and order.
 - "© OpenStreetMap contributors" stays visible in a corner of the view.
 - The tile URL can be changed.
 
+**Built 2026-12-18:**
+- **Files:** `Overlays/<name>.overlay.json5` in the project (JSON5 with a
+  comment at the top): `kind` image or tiles, `shown`, `opacity`, `order`
+  (a larger one drawn over a smaller); an image's file (in the project or
+  a full path) and either `corners` (`north`, `south`, `west`, `east` in
+  degrees, `projection` mercator, a web map's screenshot, by default, or
+  degrees, rows even in latitude) or 2–3 `pins` (`u`, `v` an image pixel
+  from its top left; `tile_x`, `tile_z`, `x`, `z` the route place). Two
+  pins give a similarity (moved, turned, scaled; never mirrored), three
+  an affine map; pins on one place or one line are refused. Tiles: `url`
+  (`{z}`, `{x}`, `{y}`, https only; OpenStreetMap's by default),
+  `max_zoom`, `attribution`. The build never reads the Overlays folder:
+  nothing of it goes into a route or a pack (a test checks the built
+  route).
+- **Drawing: a decal over the Edit picture, not in the terrain shader**
+  (a change from the plan above: the game's terrain pipelines stay as
+  they are, and the overlays lie on whatever faces up, a platform or a
+  roof, as on the ground). The editor works out a picture for each of
+  the 3 × 3 terrain tiles round the Edit camera (1024² texels, 2 m each,
+  premultiplied, with mip levels) on a thread of its own, pixel by pixel
+  in 16-texel blocks: a route point → latitude and longitude by MSTS's
+  Goode map (`formats/msts_geo.*`) → the image's pixel (pins, or the
+  corners by Mercator or degrees) or a map tile's (Web Mercator, the
+  finest zoom whose tiles are in memory for the block). The viewer
+  (`viewer/src/editor_overlay_decal.*`) keeps them in a texture array of
+  9 layers and, after the tone curve, reads the main pass's depth as the
+  brush does, finds each pixel's tile and place, and lays the tile's
+  picture on it from straight above: fading out on faces steeper than
+  about 50°, never on the sky, unlit. Each overlay over the ones before
+  it by its opacity. Show → "Map overlays" hides them all.
+- **Map tiles, by OSM's tile usage policy** (its page read 2026-12-18):
+  `platform::http_get` (WinHTTP, taken out of `game/src/update.cpp`,
+  which uses it now): https only, a User-Agent always,
+  `openRTS-editor/<version> (+https://openrts.dev)`, no header against
+  caching, HTTP/2 where Windows has it. Only the tiles the Edit view
+  shows: the ground (a plane at the height under the picture's centre)
+  in 64 m blocks within 4 km that are in the view, each at the zoom
+  whose pixel is about its pixel on the screen (2 m at the finest),
+  nearest first, at most 96 a source; asked again about three times a
+  second as the view moves, the queue replaced (nothing fetched for a
+  view gone, nothing ahead, no areas, no offline mode); one request at a
+  time on a thread. The cache, `openRTS/cache/map-tiles/<host>-<hash>/`
+  in the user's folder (never in the project): each tile kept as
+  Cache-Control's max-age less its Age says, else Expires against Date,
+  else 7 days; never less than 5 minutes, or than its
+  stale-while-revalidate up to an hour (OSM's CDN answers copies already
+  older than max-age; asking again at once brings the same copy: found
+  on the first live run, which asked four tiles in a loop for some
+  seconds, and fixed); once stale it is shown while it is asked again
+  with If-None-Match / If-Modified-Since. 403 leaves the server alone an
+  hour, 429 and 5xx five minutes or its Retry-After; a failed tile is
+  asked again after 5 minutes. 256 tiles in memory.
+- **Attribution:** while map tiles are shown, "© OpenStreetMap
+  contributors" (or the source's own text; OSM's server's tiles never
+  without OSM's) in a white box in the lower right corner of the Edit
+  picture; no setting hides it. The window has "A mistake on the map:
+  report it at https://www.openstreetmap.org/fixthemap".
+- **The window** "Map overlays" (Show → "Map overlays: the window"):
+  the project's overlays with "<name>: shown", what each is ("Image
+  256 × 256, tied by 2 pins."), opacity, "Lower (drawn under)", "Higher
+  (drawn over)", "Delete" (asks; the image stays); the cache's counts
+  (in memory, waiting, loaded, checked again, failed, the last failure)
+  and what the tiles' loading keeps to; "Add an overlay": a name, an
+  image tied by its corners or by pins (a pin's button puts it on the
+  ground under the picture's centre) or map tiles.
+- **MCP:** `terrain_overlay` (list, add, set, remove; `list` gives the
+  overlays with their status, the cache's counts, the attributions
+  shown, the pictures made).
+- Tests: `editor_overlay` (files written and read back, OSM's
+  attribution never lost, http and a template without `{y}` refused, an
+  image tied by nothing or by two pins on one place refused; pins: a
+  similarity north up and turned, three exact, three on a line refused;
+  Web Mercator there and back, a known tile, zooms, a tile's box; the
+  cache: max-age, Age, no-cache, Expires and Date, no headers, OSM's
+  CDN's stale copy an hour; a tile fetched with the program's
+  User-Agent and nothing against caching, fresh not asked again (also
+  from disk in a new run), stale asked with If-None-Match and kept by
+  304, a server's 429 leaving it alone, the queue only the view's tiles,
+  a stale copy asked for once; the tiles a view shows: at most 96,
+  nearest first, no finer than about 2 m, the ground looked at, nothing
+  behind the eye; a tile's picture: an image by pins at half opacity,
+  premultiplied, nothing past it, a later overlay over an earlier one,
+  map tiles over the whole tile, mip levels; in a project: add by MCP,
+  OSM's attribution shown and gone when hidden, list, an http source
+  refused, the picture of the plan's tile with its levels, Show off
+  nothing drawn, remove; the built route without overlays), `update`
+  (on the shared GET). Checked live on the converted test route: an
+  image by two pins under OSM's tiles at 0.7, both lying on the ground
+  (MCP snapshots); 16 tiles fetched, 3 stale ones checked again, then
+  nothing more asked while the view stood.
+- **Checked live again (2026-12-18), on the converted Kuban** over its
+  largest station (tile -4548 14591, 45.04° N 41.03° E), the editor's
+  windows in the snapshots (MCP `snapshot` with `windows`, below), with
+  only the tiles that view needed (18, then 12 more from higher up):
+  - corners: OSM's cached zoom-16 tiles there sewn into one 1024 × 768
+    image, inverted, tied by its Mercator corners and laid at 0.5 over
+    OSM's tiles at 1.0: the two cancel to an even grey (95.6 % of the
+    picture within 4 of 128 of 255; the rest the models' steep faces),
+    so the image lies on OSM's own tiles to the pixel;
+  - pins: the same image tied instead by three pins (pixels put on route
+    places by Mercator and MSTS's map) gives the same picture (mean
+    difference 0.002 of 255);
+  - against the route: an image of rings drawn at the station's 96
+    switches by the track scene's places, tied by three pins at its
+    corners, puts each ring on its switch's toe in the picture;
+  - opacity: 1.0 hides the ground, 0.5 cancels as above, 0.25 shows the
+    lines through; order: the image moved under an opaque OSM leaves the
+    picture exactly OSM's (no pixel differs), over it at 0.5 cancels;
+  - attribution: "© OpenStreetMap contributors" in the Edit picture's
+    lower right corner while OSM's tiles are shown;
+  - the window: each overlay, what it is and how it is tied, its
+    opacity, "Lower"/"Higher" (Lower off for the lowest), "Delete"; a
+    hidden one's tick now reads "<name>: hidden" (it read "shown" in both
+    states);
+  - Kuban's own place on the globe is not exact: OSM shows no railway
+    under that station's tracks in the 700 m view (a route is placed by
+    its builders by hand; the overlays follow MSTS's map as the route
+    has it, and pins are the way to line an image up with the route).
+
 ### 3.5 The converter: terrain into openRTS's own
 
 - Heights are resampled by MSTS's rule of triangles.
@@ -1193,6 +1440,89 @@ Each overlay has its own opacity and order.
   routes. `_f.raw` is not read now.
 - **Accepted when** the captures are close to the original's and the
   ground under objects is within 1 cm.
+
+**Built (2026-12-11 with 3.2's CDLOD, finished 2026-12-18):**
+- Heights by MSTS's triangles, the patches as the patch layer, water
+  patches as water cells with the corners' heights: built with the
+  CDLOD renderer (3.2, `assets::terrain_tile_from_msts`,
+  `openrts-route-convert --native-terrain`). Captures then: Kuban and
+  Malohitovka against their MSTS originals, mean difference 0.12–0.18
+  of 255.
+- **`_f.raw` read** (2026-12-18): `formats::TerrainTile::flags`, the file
+  a tile names by `terrain_samples_fbuffer` (token 145; a tile naming
+  none has none), a byte per quad at its north-west sample. On the
+  installed routes 12 tiles name one and the only bit set is 0x04: 29
+  quads round Kievskij hod's depot along its track (its pits), 7 at
+  Lviv's tunnel mouth, exactly where the hill stands up to 10 m over the
+  rails at 797.2 m, the rest a few scattered ones (Lviv, Pavlovsk,
+  Uspensk). So 0x04 is the hole bit: a hidden quad becomes 4 x 4 hole
+  cells of the own tile (other bits ignored). The editor's first touch
+  of an MSTS tile (3.3) and a route's MSTS tiles drawn through CDLOD
+  beside own ones carry the holes too.
+- **The holes on routes left MSTS's** (the user, 2026-12-18): MSTS's own
+  drawing (`TerrainRenderer` on MSTS tiles) leaves a hidden quad's two
+  triangles out (degenerate, so the patches' counts stay), at every
+  distance (MSTS's tiles have no coarser levels), and `HeightField` on
+  MSTS tiles has no ground there, as on own tiles; the conversion takes
+  the heights round a hole by `HeightField::surface`, which ignores
+  holes. Where the tunnel's model or another one is missing the hole
+  stays as the route's data has it.
+- **What covers a hole** (`assets/terrain_holes.*`): a tile's hidden
+  quads in holes (8-connected), and for each the models within 40 m of
+  it (statics and collision objects that may cover it, the track too
+  when missing: a tunnel's tube). A hole nothing the game has covers, or
+  with a model missing near it, gets a line in the log once a run when
+  its tile is first drawn: "terrain: tile %d %d: a hole of %zu quads at
+  x, z: models near it are missing: <files>", or "... that no model
+  covers". On the installed routes: 10 tiles with 67 hidden quads; 17
+  holes told, Lviv's tunnel mouth with its six missing models (the
+  portal, the tunnel's end and tube from a route not installed), the
+  rest single quads (Uspensk, Lviv) with nothing near them.
+- **The holes the same before and after the conversion**
+  (`terrain_tile`, `openrts.content.terrain_tile`): hidden quads inside
+  a tile, on each edge, in each corner and a cluster of five: MSTS's
+  mesh as the game draws it (each quad's two triangles drawn or not),
+  the own tile's 4 × 4 cells, CDLOD's rule as its shader has it (a
+  fragment's place in the tile, the same at every level, so in each
+  CDLOD level and in its depth passes), and both samplers, at each quad
+  and at points a centimetre inside each edge and corner round a hole:
+  no difference; the own samples round a hole on MSTS's ground within
+  1 cm. The same on every installed tile with hidden quads (MSTS's
+  sampler not compared past a route's edge, where it has no
+  neighbour). Lviv's tunnel mouth on the plain route, captured as
+  before: now as the converted one (mean difference 0.054 of 255), the
+  hill no longer drawn over the mouth.
+- A fix found on the way: a tile without a neighbour east or south took
+  its last 8 m column and row of 2 m samples from the nearest MSTS
+  sample (18.6 cm off under one object on Kievskij hod's slope); they
+  are now on the tile's own triangles, its last column and row carried
+  on.
+- **The ground under objects, every installed route**
+  (`openrts.content.terrain_tile`): the 2496 MSTS tiles under world
+  tiles made own as the converter does, the MSTS ground and the own
+  ground under each of 811,090 objects within 8.4 mm (Novokuznetsk, one
+  of 3 tiles spanning more than 655 m, so stepped a little over 1 cm);
+  6 objects stand over holes. About 25 s on 16 threads.
+- The editor: "File → Convert an RTS route..." has "The terrain made
+  openRTS's own too (2 m tiles with MSTS's holes, water and patches;
+  takes more disk)", off by default; MCP `route_convert` takes
+  `native_terrain`. The log says how many terrain tiles were made own and
+  which were left MSTS's.
+- Checked live: Lviv converted with its terrain (832 tiles, 324 MB of
+  sources: hills keep less than Kuban's flat ones), built, captured
+  against the original, DLSS and TAA off: over its hills mean
+  difference 0.045 of 255, 0.03 % of pixels over 8; at the tunnel mouth
+  the hidden quads open (the original draws the hill over them; the
+  tunnel's own shapes come from a route not installed here, so the cut
+  shows the hill's inside).
+- Tests: `terrain_tile` (hidden quads by bit 0x04 only, their 4 x 4
+  cells holes, the south-east corner's quad, no ground over them, none
+  without flags; the holes' geometry as above; what covers a hole: a
+  portal there, one missing named, a missing tube told, nothing near),
+  `openrts.content.terrain_tile` (every installed route as above; the
+  flags' only bit 0x04; Lviv's 7 hidden quads, the hill over the track
+  and the mouth open in MSTS's tile and the own one; every tile with
+  holes compared, the uncovered ones listed).
 
 **Risks of stage 3:**
 - GPU memory (full detail only for the 3×3 tiles about the camera);
@@ -1233,7 +1563,8 @@ length `L`:
   grade `i(s)` (‰) if wanted, else the profile goes on from its
   neighbours.
 - **The formulas** are one-line Luau expressions of `s` and `L` with
-  `math`, run in the `script` module's sandbox with its time limit. An
+  `math`, run in the `script` module's sandbox under a budget of
+  operations (the same on every computer, `scripting.md`, "Budgets"). An
   error shows its column under the field; the last good geometry stays.
 - **Presets** fill the formulas in, and can be edited after: a straight;
   an arc; a clothoid (curvature linear in `s`); Bloss's and the sine
@@ -1280,7 +1611,8 @@ length `L`:
 - Targets: free connectors, intersection points, tracks' centre lines
   (cutting the track there), the grid.
 - Turning round by itself; following height, grade and cant.
-- Alt turns it off while held.
+- Ctrl turns it off while held (as the gizmo's snapping; Alt is the
+  view's turn in this editor).
 - What it does:
   - the connector nearest a target lands on it exactly: position,
     heading, grade, cant;
@@ -1352,6 +1684,685 @@ and alignments. The lock on objects tied to the TDB is lifted.
 - formulas whose curvature jumps or runs wild (a 1/0, a huge value): the
   sampling has to catch them and the checks to report them.
 
+**Built 2026-12-18, part 1 (the model and the converter's track
+scene):**
+- **`track/`** (`openrts_track`): `geometry.*` (a pose in plan, the
+  elements straight, arc and clothoid with the skew of RTS's sections,
+  a point along one: clothoids by Gauss-Legendre in steps of at most
+  2 m; the adaptive Simpson's integration of a heading for the checks
+  and the generator later), `alignment.*` (an IP chain into elements:
+  at each IP the arc between its two clothoids, the tangents' lengths
+  solved so the legs meet the IPs; a vertical profile of parabolic
+  vertical curves; cant run out along the transitions; issues: too few
+  points, two on one place, a corner too sharp for its radius, a turn
+  back, transitions longer than the curve allows, curves overlapping
+  on a leg), `components.*` (`TrackPiece`, `TrackAlignment`, joints;
+  registered with the world's components, Russian labels),
+  `piece.*` (`.trackpiece.json5`: connectors, paths, main route,
+  clearance, model and the blades' frames; made from a tsection.dat
+  shape), `model.*` (connectors and points of a placed piece or
+  alignment in the route's metres), `convert.*` (the TDB and the world
+  files into the track scene).
+- **The model as written above**, with these settled: a connector's
+  heading points out of the piece; a joint is (ObjectRef, connector
+  number) on both sides; route metres (tile × 2048 + local) in the
+  scene; a library piece made from a tsection.dat shape keeps the shape
+  number, its connectors merged within 1 cm and 1°; curves overlapping
+  by 1 mm or less pass (the TDB's own rounding).
+- **The converter's track scene:** `openrts-route-convert` and "File →
+  Convert an RTS route..." write `Scenes/track.scene.json5` beside the
+  tiles' scenes: each TrackObj the TDB runs over becomes a `TrackPiece`
+  (its model, `MstsLink` and tsection shape kept) when the TDB's
+  sections lie on it (both run ends within 0.5 m of its connectors);
+  Dyntrack, and runs whose object is missing, of an unknown shape or
+  elsewhere, become `TrackAlignment`s (an IP per arc part of at most
+  90°, the profile from the sections' heights by RTS's chord rule);
+  junctions become pieces; joints from consecutive runs and the TDB's
+  pins, only where the ends meet within 0.5 m and the connector is not
+  taken. The world tiles keep their objects for now: the game still
+  runs on the TDB; the track scene is what the next parts edit and
+  build. The log and the report give the counts and what was left out.
+- **The installed routes** (`openrts.content.track_scene`, 11 s): every
+  TDB section run against its piece or alignment: pieces' ends within
+  0.5 mm median (99 % within 4.4 cm, the worst 0.42 m: a few placed off
+  their TDB in the routes), alignments within 1.2 cm at most (Lviv's
+  missing switches); Kuban 3616 pieces, 5439 joints, 173 free ends for
+  its 174 end nodes; Lviv 21 750 pieces, 178 alignments (258 runs with
+  their objects missing), 30 490 joints. Kuban's project with its track
+  scene builds (7106 files, none failed).
+- Tests: `track_model` (clothoids against the integration within 1 µm;
+  an alignment of two curves: joints continuous, legs, radii,
+  transitions, total turn, cant run-out; its issues; a profile's
+  vertical curve; a turnout piece from a synthetic tsection shape, its
+  file round trip and a rotated placement; the scene file and built
+  round trip; Russian labels), `openrts.content.track_scene` (above).
+
+**Built 2026-12-18, part 2 (drawing and the magnet):**
+- **The track scene in the live world:** `World` knows a third kind of
+  scene, `Scenes/track.scene.json5` (in the route's metres as the
+  route's scene, listed after it as "The track scene"). Its own objects,
+  those without an `MstsLink`, go into the game's live tiles while the
+  editor runs: a piece as a `track` placement of its model, an alignment
+  as a dynamic track placed unturned at its start, its curve sampled
+  every metre and at each element's ends (`TrackCurve`: place, heading,
+  grade and the cant as a roll, the outer rail up). Each gets a UiD of
+  its own in its tile (from 0x40000000 up, far above any world file's),
+  so a click picks it back and the chosen object's frame is drawn; undo,
+  redo, deleting and saving work as for the tiles' objects. Deleting
+  track frees its neighbours' joints; a duplicate is joined to nothing.
+  The converted objects (with `MstsLink`) stay fixed and are not placed
+  from this scene: the tiles' objects still show them till part 6
+  builds the track of this scene (part 6 did: all of them are placed
+  from it now).
+- **Drawing:** `bend_dynamic_track` is widened to a sampled curve
+  (`bend_track_curve`): the piece of track bent along any alignment, its
+  clothoids, grades and the roll of its cant, cut every `subdivision`
+  metres as before. Each stretch is its own model, made again when its
+  curve changes.
+- **`track/`** grows: `network.*` (an object's connectors in the route,
+  the scene's, a joint set and parted on both sides, a joint's gap,
+  kink and grade difference, within 1 mm and 0.01°), `magnet.*` (a piece
+  landed on a free connector: its connector exactly on it, facing it, on
+  its grade; turned round when it faces the wrong way; of a turnout's
+  connectors the one that moves it least; a point's nearest free end;
+  the reach is 1.5 m or 12 pixels, whichever is larger, the angle 15°),
+  `drawing.*` (an alignment through clicked points from a connector,
+  along it, and into one, a corner added on its line; corners' radii
+  made smaller where the legs are short; the heights from the ends,
+  their grades kept near them, vertical curves where the grade changes;
+  its curve for the game).
+- **The Track tool** (Y, `editor/src/track_tools.*`), with its window
+  "Track: laying and drawing":
+  - Pieces: tsection.dat's shapes (the route's and GLOBAL's: 12 053 on
+    Kuban) in a list with a filter; a click lays the chosen one, the
+    magnet landing it on a free end near the cursor; [ and ] turn a free
+    piece by 15° (Shift: 1°). The preview shows its paths (yellow free,
+    green landed), its connectors and each one's joint with a free end
+    near it: green within 1 mm and 0.01°, red past them, with the gap
+    and the kink.
+  - Drawing: a click starts on a free end (the magnet) or on the ground;
+    clicks put the corners; a click on a free end ends there; double
+    click or Enter ends at the last point; Backspace takes a point back;
+    Esc drops the drawing. The preview draws the alignment as it would
+    be with the cursor's point, its corners and legs, red with its
+    issues. Radius, transitions, vertical curves' radius and a grid for
+    the points are the window's.
+  - Ctrl held turns the magnet off; the magnet's reach, pixels and angle
+    are in the window. Its settings are kept with the editor's.
+  - Laid and drawn track joins every free connector its own ends meet
+    (within 1 cm and 0.5°).
+- **Not yet:** the magnet's other targets (intersection points, cutting
+  a track's centre line, the grid as a target), mirroring a turnout,
+  `.trackpiece.json5` pieces in the list (part 7 did), moving laid
+  track with the gizmo (the Track tool lays and deletes; the gizmo
+  leaves the track scene alone), and the game outside the editor drawing
+  it (part 6).
+- **MCP:** `track_library` (the pieces, by a filter), `track_connectors`
+  (near a route place, nearest first, free ones or all),
+  `track_lay_piece` (a shape onto a connector, its own connector chosen,
+  or at a place and heading with the magnet), `track_draw` (an alignment
+  through places, from and to connectors); `set_tool` takes `track`,
+  `show_window` takes `track`, `objects_tree` and the objects' keys take
+  `track: true`, `openrts://editor/scene/track` reads the track scene.
+- **Checked on Kuban** (a scratch copy of its converted project): a
+  50 m straight laid onto a free end of the depot fan joined to it, an
+  alignment drawn on from it with two corners (332 m, no issues), a
+  free curved alignment of three corners in the field east of the
+  station (458 m) drawn as a smooth bent track; the scene's 3616 pieces'
+  and their alignments' connectors made in well under a second.
+- Tests: `track_model` grows (the magnet: landing exactly on a free end
+  and on its grade, turning round, an angle and a distance past the
+  reach not taken, pixels widening the reach, the magnet off, a
+  turnout's toe or diverging heel by the least move; joints set and
+  parted both ways; drawing: from a connector through points into
+  another within 1 µm and along both, the grades kept, a tight corner's
+  radius made smaller; its curve on the alignment within 1 mm, 100 mm of
+  cant a roll of atan(0.1 / 1.5), its hash), `dynamic_track` (a piece
+  bent along a sampled quarter circle on a grade with a roll: every
+  vertex on it), `editor_track` (new: a project's World and the Track
+  tools: pieces laid and landed, a turnout turned round, an alignment
+  from its diverging heel and a loop closed between two connectors, the
+  live placements and picking by UiD, undo and redo with the joints, a
+  piece deleted and its neighbours freed, converted track fixed and not
+  placed, the four MCP tools, saved and read again).
+
+**Built 2026-12-18, part 3 (the section generator, `TrackFormula`):**
+- **The component** `TrackFormula` (in `components.*`, Russian labels):
+  the length; the curvature `k(s)` or, with "given as a radius", `R(s)`
+  (0: straight); the cant `h(s)`; the grade `i(s)`, or empty: from the
+  grade at its start to the one at its end in a straight line; the
+  preset that filled it in; its two joints. It starts at the object's
+  origin along its +z; the Transform places and turns it.
+- **Signs:** the formulas are written as railway design writes them,
+  **left positive** (a left curve's curvature and radius are positive).
+  The rest of the track (the elements, the alignments, the connectors)
+  keeps MSTS's right positive; the generator turns the sign round, so
+  the window and the plots show the formula's sign and the model the
+  track's. The cant is the outer rail's rise, on the side the curve turns
+  to; where the stretch runs straight, on its sharpest curve's side.
+- **The formulas** (`track/src/formula.cpp`): each one is read by Luau's
+  parser first (an error comes with its column in the formula; a name
+  other than `s`, `L` and `math` is an error at its column; more than
+  one value, or another line, too), then compiled and run in the
+  `script` module's sandbox, each value under a budget of 1 million
+  operations (a formula that never ends is stopped) and the whole
+  stretch under 50 million: counted, not timed, so a stretch that is
+  built on one computer is built on every one. Real time is only the
+  watchdog (2 s a value, 10 s a stretch).
+  A value that is not a number or not finite (1/0), a radius under 1 m,
+  a cant past 1000 mm or a grade past 1000 ‰ is an error at the `s`
+  where it came.
+- **The geometry:** steps of at most 0.5 m; each one's curvature and
+  grade checked against Simpson's rule on its halves and halved till the
+  heading is within 1e-10 rad and the height within 1e-8 m a step, or
+  the step is a quarter of a millimetre (a jump of curvature: it is
+  kept there, the samples break at it). Between a step's three values
+  the curvature, grade and cant are parabolas: the heading and height
+  their exact integrals, the plan by Gauss-Legendre's five points. The
+  clothoid preset lies within a micrometre of the geometry's clothoid,
+  a jump from a straight onto an arc within a millimetre of the circle.
+  A curve that waves wildly (more than 400 000 steps) is refused.
+  Shapes are cached by their fields: equal stretches share one.
+- **Presets** (filled in from the radius, the transitions' length, the
+  cant, the length, left or right): a straight, an arc, a clothoid
+  (curvature linear in `s`, the cant with it), Bloss's transition
+  (3t² − 2t³), the sine transition (t − sin 2πt / 2π), a whole curve of
+  transition, arc and transition (`if … then … elseif … else …`), and
+  the cant run out in a straight line or along an S. They stay
+  formulas: changing `L` stretches them.
+- **"To alignment":** where the curvature is straights, arcs and
+  clothoids from straight to arc (the runs of a linear curvature found
+  step by step, jumps allowed), each curve becomes an intersection point
+  where its tangents meet (its radius, transitions in and out, the arc's
+  cant), the grade's runs straight grades and vertical curves (radius =
+  length / change of grade), a sharp change of grade a point. The
+  alignment is checked against the formula every half metre: within a
+  millimetre, the cant within 1 mm, no issues; else it is refused with
+  why (Bloss's and the sine transitions are not clothoids). The object
+  keeps its id and joints.
+- **In the world:** a stretch by formulas is drawn as an alignment is (its
+  curve every metre and at its breaks, a dynamic track bent along it);
+  with a mistake it is not drawn and has no connectors. Its connectors
+  are an alignment's (0 start, 1 end); they and the pieces' now carry
+  their curvature, so a joint tells its kink and its jump of curvature
+  and cant.
+- **The Track window's third mode, "Formulas (the section
+  generator)":** the presets (the chosen one's name on its own row, the
+  list, its numbers, "Fill the formulas in"); the length, "given as the
+  curvature / the radius", the three formulas, each with its mistakes
+  under it (a caret under the column, then the field, the column, the
+  `s` and the message); with an empty grade formula, the grades at its
+  start and end. Then the stretch's length and turn, the plots of `k`,
+  `h` and `i` along `s` (each with its range on its own row) and, for a
+  chosen stretch, each joint's gap, kink, curvature jump and cant jump
+  (green when it fits) and "To alignment".
+  - A click in the picture lays a stretch by these formulas: on a free
+    end (the magnet) along it, its grade going on there; else at the
+    cursor along the heading ([ and ] turn it, as a free piece's). The
+    preview draws it as typed and its end's joint with the free end
+    nearest it (gap, kink, curvature jump). Its end joins a free end it
+    meets. With an empty grade formula, a joined neighbour's grade is
+    its grade at that end.
+  - A chosen stretch is edited in the window: what is typed goes into it
+    while it has no mistake, one step of the undo till the field is let
+    go; a mistake leaves it as it was (its last good shape) and is shown
+    under the field.
+- **MCP:** `track_formula` (lay a stretch from a connector or at a place
+  and heading, or edit one by `object`; a preset filled in first, the
+  fields given over it; mistakes answered with field, column, `s` and
+  message, nothing changed) and `track_formula_to_alignment`.
+- **Checked on Kuban** (the scratch project): a whole curve to the left
+  (300 m radius, 60 m transitions, 120 mm cant, 400 m) laid in a field
+  over MCP turns 64.94° and is drawn bent with its cant; edited into
+  Bloss's transition, refused into an alignment, made a whole curve to
+  the right again and turned into an alignment 2·10⁻¹² m off; a mistake
+  typed into the window shows its caret under column 8.
+- **Not yet:** the checks of radius, grade and cant limits and of the
+  cant ramp's steepness (part 5's "Issues" list; the joint's jumps are
+  shown now), solving a formula to end on a given connector (it ends
+  where its formulas take it; the preview shows how far). Luau's rarer
+  messages stay English (the common ones are Russian since part 4).
+- Tests: `track_model` grows (the clothoid preset against the clothoid,
+  within a millimetre: 1 µm in fact; into an alignment within 1 mm; a
+  whole curve left, its turn and its alignment with the cant; a jump
+  onto an arc against the circle; Bloss's refused; every preset both
+  ways; grades from the ends, eased into a vertical curve of 20 km;
+  mistakes at their columns: an operator, an unknown name, an unclosed
+  bracket, a second value; wild values: 1/(s − 50) caught at 50, 1/0,
+  nil, an infinite cant, a radius of half a metre, a script's error at
+  `s` = 0, a formula that never ends, a curve waving wildly; the
+  connectors and curve in the route; a joint's curvature and cant
+  jump), `editor_track` (a stretch laid from a free end and joined, a
+  mistake laying nothing, an edit's mistake leaving it as it was, an
+  edit and its undo, turned into an alignment with its joint and back,
+  the MCP tools, saved and read again joined).
+
+**Built 2026-12-18, part 4 (lines of several tracks, `TrackBundle`):**
+- **Part 3's follow-ups:**
+  - Luau's common messages are Russian: a value missing ("unexpected
+    …"), a bracket not closed (with its column), something expected,
+    a number written wrong, arithmetic on nil, a call of what is not a
+    function, a comparison, a field of nil, `math`'s argument wrong or
+    missing, the operations limit. A message is an English template with
+    `%s` and its arguments; the window fills `tr(template)` with them,
+    `<eof>` shown as "the formula's end". The rarer ones stay English.
+  - The window no longer stops while formulas are worked out: the shape
+    is computed in the background (one job at a time; the newest text
+    waits for it), the preview keeps the last shape with "Working the
+    formulas out…" till the new one comes, and a click lays nothing
+    till then. A syntax mistake still shows at once (the parser alone).
+    Typed changes go into a chosen stretch when their shape arrives.
+  - The integrated formulas (a core) are cached apart from the grades at
+    the ends: a stretch whose grade formula is empty shares its core
+    with every pair of end grades, the grades' straight line added
+    exactly (128 cores, 256 shapes).
+  - The stretch's budget's error goes to the formula that took the most
+    operations, not to the one running when they ran out, and tells what
+    one value of it costs ("this one takes about 4003 a value"): what
+    the author is to make simpler.
+- **The component** `TrackBundle` (in `components.*`, Russian labels) on
+  the axis's object (a `TrackAlignment` or a `TrackFormula`): the axis
+  (track 1-4, or the middle between the outer tracks), the tracks (2-4,
+  numbered from the left; each its own cant or the axis's, its two
+  joints), the spacing points (from chainage; gaps 1-2, 2-3, 3-4; changed
+  over a length before the point, by two arcs, a reverse S, or a cosine;
+  before the first point its gaps), the crossovers (from chainage,
+  between track n and n + 1, the library's shape).
+- **The geometry** (`track/src/bundle.cpp`): each track an exact offset
+  of the axis, `p = A + o·R`, its heading and curvature from `o`, `o'`
+  and `o''` (the S's two arcs: `R = (h² + d²) / 2d` a half), sampled
+  every half metre and at the axis's breaks, the changes' ends and the
+  crossovers' ends. The length along each track by its own speed. A
+  track's sharpest radius was checked against 150 m where it is offset
+  from the axis (part 5 checks it against the project's limits); a
+  track past its curve's centre is told. Where a
+  spacing changes across a jump of the axis's curvature (no transition
+  curve), the track kinks: past 0.01° it is told, with the angle.
+- **Crossovers:** a library piece whose two straight paths run parallel
+  along its z, ends abreast, with a path joining them. It lies on the
+  left track at its chainage, along it and on its grade; the gap is held
+  at the crossover's own inside it; at its ends a gap not its own is
+  told (the joints show it). Its tracks are cut there into runs; it is
+  told when it is not in the library, is no such crossover, does not
+  fit inside the line, overlaps another on a shared track or lies on a
+  curve (its far end more than 1 mm off).
+- **Its ends:** each track's start and end are the object's connectors
+  (track n: 2n and 2n + 1), so the magnet, the joints and the drawing
+  take any of them. Making a line frees the axis's own two joints
+  (part 5: they go on with the axis track's ends); a track taken away
+  frees its joints.
+- **In the world:** each run is drawn as a dynamic track along its
+  curve, each crossover by its model, all with UiDs of the line's object
+  (a click picks the line).
+- **"Split into separate alignments":** each run becomes an alignment
+  of arcs (chains of arcs fitted within half a millimetre, ends exactly
+  tangent; the grade's straight runs within a millimetre), named "line:
+  track n", each crossover a piece; the runs and crossovers joined, the
+  outside joints carried over, the line's object removed: one step of
+  the undo. It is refused when a run cannot be fitted within 1 mm.
+- **The Track window's section "A line of several tracks"** (for a
+  chosen alignment or stretch): make a line of n tracks with a gap and
+  an axis; then the number of tracks, the axis, the spacing points (the
+  gaps, the length and the kind of change, add and remove), each track's
+  own cant, the crossovers (chainage, between, the shape from the
+  library's crossovers), each track's length and sharpest radius and
+  its joints' fit, the issues in red, "Split" and "Take the line off".
+  An edit is one step of the undo till the field is let go.
+- **MCP:** `track_bundle` (make or edit a line: tracks, axis, spacing
+  points, cants, crossovers; or remove it; answers each track's length,
+  sharpest radius, cant and runs, the crossovers' places, the issues
+  and the connectors) and `track_bundle_split`.
+- **Checked on Kuban** (the scratch project): an alignment of 755 m
+  with a 300 m curve made a line of three tracks over MCP, the axis in
+  the middle, 4.1 m widened to 5.3 m over 80 m on the curve, track 3
+  with its own cant: drawn as three bent tracks, radii 274, 299 and
+  295 m, no issues; split into three alignments within 0.5 mm. Kuban's
+  library has no single crossover whose diagonal joins the tracks: its
+  2-track crossovers (`M2tXover*`) have a diagonal path whose ends are
+  off the tracks, the `A1tXover*d` shapes are diamonds; both are told
+  as "not a crossover". The Russian crossovers come with the user's
+  sections (the library, part 7).
+- **Not yet:** a crossover made of two library turnouts and a straight
+  between (built in part 5); transition curves in the split alignments
+  (each run is a chain of arcs within 0.5 mm, enough for now); moving a
+  line's crossover with the mouse; the limit of 150 m was provisional
+  (part 5's limits replaced it).
+- Tests: `track_model` grows (a line of two tracks on a curve with
+  transitions: 4.1 m within a millimetre to the change, 5.3 m after it,
+  the S halfway at its middle, the inner track's radius 495.9 m; a
+  crossover meeting its runs within 1 mm and 0.01°; four connectors and
+  their joints; each run split into arcs within a millimetre, no plan
+  issues, its end along the run's; crossovers on a wider gap, past the
+  end and unknown told; the middle axis; three tracks along a formula;
+  five refused; a spacing change over a curvature jump: the kink told,
+  no false radius; the Luau messages' templates and arguments; the
+  cache sharing a core; the slow formula blamed), `editor_track` (a
+  line with a crossover: four ends, four runs and the crossover's model
+  in the game, a straight joined to track 2's end, split into four
+  alignments and a crossover joined both ways and to the straight within
+  1 mm, undone, taken off and back; the MCP tool on a drawn alignment:
+  three tracks, six ends, a gap not the crossover's told, five refused,
+  crossovers removed and put back; read again with the crossover placed
+  once the library is given).
+
+**Built 2026-12-18, part 5 (the checks and the "Problems" list):**
+- **Crossovers of two turnouts** (first, as the user asked: the
+  installed content has no crossover pieces): a line's crossover is a
+  crossover piece or a library turnout (two paths from one toe, one
+  straight, the diverging one aside within 45°). Two turnouts and the
+  straight between their diverging ends: a right-hand one leaves the
+  left track forward at the chainage, a left-hand one the right track;
+  the second lies turned round on the other track. Its length is
+  2·along + (gap − 2·|side|) / tan|angle| on the plan (a grade's cosine
+  taken into account); a gap narrower than the two turnouts' 2·|side| is
+  told. The straight is a run of its own (`links()`), drawn and split
+  as the tracks' runs; the Track window lists the library's crossovers,
+  then its turnouts with their least spacing, a filter by file name. A
+  single piece that is neither is still told as "not a crossover nor a
+  turnout".
+- **A new line's axis joints:** with track n as the axis its old joints
+  go on with track n's ends (connectors 2n and 2n + 1), the neighbours'
+  joints renumbered; with the middle they are made free as before.
+- **The limits** (`project.json5`'s `track_limits`, written only when
+  changed; `project::TrackLimits`, the checks' `track::TrackLimits`):
+  the least radius of main tracks 300 m (a railwayman among the testers:
+  from 300 m in the mountains up to 2000 m on a high-speed line; the
+  setting says so under its field) and of station tracks 200 m (our
+  assumption: the testers did not remember; change it as the route
+  needs). The rest are our assumptions (the testers said it needs a
+  look into design norms): the steepest grade 30 ‰ on main tracks and
+  1.5 ‰ on station ones (2.5 ‰ in hard conditions, the hint says), cant
+  150 mm, its run-out 1 mm a metre usually and 3 at most (told past 3),
+  a transition curve wherever a curve under 3000 m meets a straight.
+  Under a limit is a warning, never an error.
+  The line's own 150 m stub of part 4 is gone.
+- **A track's use** (`use`: a main track or a station track, the main by
+  default): on pieces, alignments, stretches by formulas and each track
+  of a line, in the Inspector ("Назначение").
+- **The checks** (`track/check.hpp`, `check_track`): errors are
+  - joints over 1 mm or 0.01°, joined one way only, or to an object or
+    connector that is not there; between two objects converted from
+    MSTS (`MstsLink`) only a gap over 0.2 m (a break in the track);
+  - two objects' centre lines crossing within a metre of height with no
+    diamond (a diamond is one piece whose own paths cross; ends that
+    meet at a connector do not count);
+  - the objects' own: an alignment's plan issues, a stretch's formula
+    mistakes, a line's issues, a piece not in the library;
+  and warnings are
+  - two converted objects' joints apart up to 0.2 m: "the MSTS sections'
+    imprecision";
+  - a jump of curvature as from a straight onto a curve under 3000 m
+    with no transition curve, at a joint (not at a turnout's or a
+    crossover's heel, built so) or inside an alignment, a stretch or a
+    line's track; a jump of cant over 1 mm;
+  - past the limits: radius (single-path pieces, curves sampled every
+    metre and either side of their breaks, a line's tracks and
+    crossovers named "track n" or "crossover n"; a turnout's, a
+    crossover's or a diamond's own curves are its design and are left
+    out), grade by the use, cant, its run-out;
+  - free ends, and two free ends within half a metre not joined (once
+    as a pair);
+  - the converter's notes: where an RTS route's TDB sections were made
+    an alignment (the object missing, its shape not in tsection.dat, or
+    its paths more than 0.5 m off the sections: `TrackConversionNote`
+    on the alignment, written by the converter);
+  - the terrain's holes no model covers (part 1's `_f.raw` holes, an
+    own tile's hole cells too), looked for in the background over the
+    route's files (`assets::uncovered_holes`), with their area and the
+    models missing near them.
+- **The "Problems" window** (Track: the window's button, the Track menu
+  and `show_window` "problems"; docked beside the Log): "Check again",
+  "Check again after each change" (the track settled for 0.4 s), the
+  counts of errors and warnings and the time taken, the holes' search,
+  the limits with their hints and "The defaults", a tick for each kind
+  with its count (all on but "Past the limits": railwaymen among the
+  testers found the radius hints needless, so it is off till ticked,
+  and the tick is kept in the project, `track_limits.listed`), and the
+  list: severity, kind and text in Russian, one
+  line each, scrolling sideways. A click on a line chooses its objects
+  and takes the camera there (60 m off, 35° down, along the camera's
+  heading).
+- **MCP:** `track_check` (the list by kinds, offset and limit, each with
+  its severity, objects and place; `go_to` an index; `holes_again`) and
+  `track_limits` (set and written; `defaults`; `listed`, the tick).
+- **Checked on Kuban** (the scratch project): 3616 track objects
+  (11051 connectors) checked in about 50 ms (150 ms the first time):
+  1284 joints apart (the converted MSTS sections, 1 to 195 mm, half of
+  them over 10 mm; 31 bent over 0.01°: all within 0.2 m, so warnings of
+  the sections' imprecision), 293 jumps of curvature at
+  joints, 226 radii under 300 m, 173 free ends, no holes. A line of two
+  tracks 5.3 m apart on a 250 m curve with no transitions, with two
+  crossovers of Kuban's turnouts (`A1tPnt5dRgt` at 20 m, `A1tPnt5dLft`
+  at 230 m, a 3.61 m straight in each), laid over MCP: no line issues;
+  the list told each track's two jumps, its radius (250.0 and 244.7 m)
+  and the four free ends; split into twelve parts within 0.5 mm, the
+  same and no joint apart. The limits set to 2000 m over MCP: 329 radii
+  told; the defaults back, `track_limits` gone from `project.json5`.
+  `go_to` took the camera to the place and chose its two objects.
+- **Not yet:** paths and items that refer to removed track (part 6, when
+  converted track can be removed); two tracks lying on top of each other
+  along a stretch (collinear lines are not crossings); the checks run on
+  the editor's thread (fast enough on Kuban's track); a converted
+  route's own tile holes once a project's tiles are made its own are
+  read from the built route, not from Terrain/ before a build.
+- Tests: `track_model` grows (each kind where it is and none where the
+  track is right: a 100 m curve under 300 m and its two jumps, a
+  straight across it, two free ends 0.2 m apart told once, a joint one
+  way, a turnout's heel not told, a station track's 5 ‰, a cant run out
+  at 7.5 mm a metre, the converter's note, an unknown piece, 26 free
+  ends and nothing more; converted pieces 5 mm apart a warning of the
+  MSTS sections, 0.3 m apart an error; by kind; the limits eased; a
+  turnout's curve
+  not held to the radius; a line's station track named "track 2", its
+  jumps told once each; the line of two-turnout crossovers on 10 ‰:
+  its four free ends only; turnout crossovers: a straight of the
+  computed length, six runs, twelve ends within 1 mm and 0.01°, a gap
+  too narrow told), `editor_track` (two turnout crossovers in a line
+  split into ten parts all joined within 1 mm; a new line on track 2
+  carrying the axis's joint; the Problems checked, the limits written
+  to `project.json5` and read back, the defaults left out of it,
+  `track_check` going to a free end, no holes without the route's
+  files), `project_build` (the limits read back, an unknown one told),
+  `content.terrain_tile` (each installed route's uncovered holes the
+  same through `uncovered_holes`, each with its ground's height).
+
+**Built 2026-12-18, part 6 (building the track into the route):**
+- **The built route's track is the track scene's.** Instead of a
+  `track.orc` container the build writes the route's track in MSTS's
+  own form: `<route>.tdb` (the original's name on a converted route,
+  `<id>.tdb` on a new one; UTF-16 with its SIMISA line) and the route's
+  `tsection.dat` (Content's, with the track's own sections after it).
+  So every reader works unchanged: TrackNetwork, the traveller, the
+  signals, `.pat`, path-check, signal-check, track-check, the server.
+  Content's own `.tdb` and `tsection.dat` are then the build's input
+  (the original's numbers and items), not carried as they are. The
+  track scene's own `.orc` (`Scenes/track.scene.json5.orc`) keeps the
+  exact geometry for drawing.
+- **`track/build.*`** (`track::build_track`): the track objects as
+  units (pieces by their tsection.dat paths, alignments, formulas,
+  lines' runs and crossovers), joined through the scene's joints (a
+  line's own runs by their ends, within 2 cm); a junction where two or
+  more paths touch a connector; chains between junctions and ends (a
+  closed ring with neither is told and left out; two junctions joined
+  toe to toe each end there). Laid: a piece by its shape's sections
+  (laid backwards, by their mirror in the library, else its own);
+  alignments and formulas exactly where they are straights and arcs,
+  clothoids fitted by biarcs within 0.5 mm, heights by RTS's rule of a
+  grade per section within 5 mm; its own sections numbered after the
+  library's last. Arc fitting, `SectionTable` and the tile places moved
+  out of the ZDS converter into `track/sections.*`, which the converter
+  now uses.
+- **Numbers kept** (`Scenes/track_ids.json5`, written by the build when
+  they change, not part of the build's key): each node is known by its
+  ends (the object and connector, a line's track or crossover, a
+  piece's path), a vector by its first and last run, an end by its
+  chain. A known key keeps its number; a converted route's nodes not in
+  the file are matched to its TDB's by the world object, the run's
+  direction and the distance of its start, middle and end; junctions by
+  their MSTS UiD. New numbers come after all the old ones. An unmoved
+  converted node (each section's start within 0.2 m, heading within
+  0.01 rad) keeps its TDB's sections as they were, and its junctions'
+  UiDs and `TrJunctionNode` fields. So on Kuban the built database is
+  the TDB, byte for byte in text, and the raw `.pat`, `.act` and
+  `.rtsdb` stay right.
+- **Track items** come from the original TDB: kept on their node when its
+  number and length (within 1 cm) are the same; otherwise put again on
+  the track nearest their old place (within 1 m aside, 2.5 m ahead; a
+  signal turned with its track), told as "put again"; none near: told
+  as "lost", kept in the table but on no node. New items come with stage
+  5.
+- **Tile scenes:** a tile's TrackObj and Dyntrack that the original TDB
+  refers to are left out of the built tile (the track scene's object
+  stands for it); `RouteContent` adds the built track scene's
+  placements (`track::TrackPlacer`, `track/placements.*`: a converted
+  piece keeps its world file's UiD, laid track gets one from
+  0x40000000) to every tile it reads, the tiles' own copies of them left
+  out, and lists the tiles only track is in.
+- **The editor:** the World places every track object (converted or
+  laid) through the same placer; the first placing is compared with the
+  built route's, so a tile goes live only when its track differs. The
+  converted objects are edited as laid track (the lock is lifted); a
+  tile scene's copy of one says that the track scene's object stands for
+  it. A copy of a converted object loses its world file's link and the
+  converter's note. A click picks converted track back by its world
+  UiD; a new object in that tile gets another one.
+- **The session:** Play drives the track network the route was opened
+  with. When the track scene changed, the toolbar shows "Play drives the
+  track loaded; the new one: save, build, open again": a click saves,
+  builds and opens the route again (the editor starts again on it, its
+  windows kept). Building the network again inside a running session is
+  left (every track view holds the network).
+- **Problems:** a new kind "The build's notes" (warnings): the track
+  built as the build would (about 50 to 120 ms on Kuban) and its notes:
+  pieces whose definition is not known, rings, junctions toe to toe,
+  track items put again or lost. The window says the numbers (nodes, new
+  numbers, items kept, put again, lost); `track_check` answers them as
+  `build`.
+- **Checked on Kuban** (the scratch project, the route built into a
+  scratch root): 919 vector nodes, 555 junctions, 173 ends; all 1647
+  numbers kept, 919 nodes with the TDB's own sections, 3518 items kept;
+  the database's text equal to the TDB's. track-check, signal-check
+  `--run` and path-check (a VL10 path, 300 s) print the same as on the
+  converted route before. In the editor: a converted straight lifted
+  3 m over MCP was drawn there and not at its old place too; the
+  Problems told its two joints apart, the build 918 nodes kept as they
+  were.
+- **Not yet:** paths (`.pat`) that refer to removed track are not
+  checked; building the network again inside a session; signals and
+  other items of the track scene's own (stage 5).
+- Tests: `track_build` (an own network: an alignment with transitions on
+  10 ‰, a turnout, a straight, one laid backwards, a diverging alignment:
+  three vector nodes, a junction, three ends; fitted within 0.5 mm,
+  sections and the junction joined within 1 mm, heights within 5 mm;
+  TrackNetwork with no issues; the traveller along both branches with no
+  gap over 1 mm; built again the same; the numbers read back; a branch
+  made longer keeps its number; a piece apart gets three new ones;
+  items kept, put again, lost), `content.track_scene` (every installed
+  route's converted track scene built against its TDB: Kuban's numbers,
+  items and text the same, built again the same; set
+  `OPENRTS_TRACK_BUILD_DEBUG=<route>` to build one route and list what
+  did not match), `project_build` (a track scene built into
+  `<id>.tdb` and `tsection.dat`, its numbers kept in
+  `track_ids.json5`, built again the same, a longer alignment keeping
+  its numbers), `editor_track` (a converted piece edited, placed with
+  its world UiD, picked back by it; its copy without the link).
+
+**Built 2026-12-18, part 7 (the library and the "Track map"):**
+- **Own pieces** (`track/library.*`): a piece of the project's own is a
+  `.trackpiece.json5` file anywhere in Content (the piece's format of
+  part 1: its name, model, connectors, paths by sections or elements,
+  main route); its path in Content is its name in the built route too.
+  A track object names it by `TrackPiece.piece`; `msts_shape` stays for
+  tsection.dat's shapes. When both are given the file wins, and a file
+  not found falls back to the shape. A piece with no model is drawn as
+  its paths (a curve each, like an alignment), so a turnout whose model
+  is not made yet can be laid and driven. This is where the Russian
+  turnouts (Р65 1/9, 1/11, 1/18, 1/22, crossovers) go: their geometry
+  and models come from the user; the repository has none.
+- **The build:** an own piece becomes a TrackShape of the route's own
+  `tsection.dat`, numbered after the library's last shape (in the order
+  of their files' paths), its paths laid by the sections of the
+  SectionTable; its junctions name that shape, so TrackNetwork, the
+  turnout speeds and the electronic map read it as any other. The
+  game's `RouteContent` reads own pieces from the built route through
+  the VFS. The build also answers where each object lies on the
+  network (`BuiltTrack::spans`: a node, the distance along it, the
+  object).
+- **The Track tool's library** lists the project's own pieces first
+  ("Own: name (file)", how many connectors and paths, "no model" for
+  one drawn as its paths), then tsection.dat's shapes. "Save the shape
+  as an own piece" writes the chosen shape to Content/Track as a file to
+  start from (its geometry and model are then edited in the file);
+  "Read the own pieces again" reads the files after they changed (the
+  track placed again, nothing to save). A file that does not read is
+  listed with its error.
+- **The "Track map" window** (the Track window's button, the toolbar's
+  "Show ..." menu, `show_window` `track_map`): the track scene's network from above, as
+  the build makes it, drawn by the Track control's map (`trackmap`):
+  the track, junctions, platforms, sidings and station names. Over it:
+  the Edit camera (a blue triangle along its heading), the chosen track
+  objects (yellow), the problems the Problems window lists (red rings
+  errors, yellow warnings). The wheel zooms, a right drag pans; "To the
+  camera" and "The whole track" move the view. A click chooses the
+  track object there and takes the camera over it (as a click on a
+  problem in the Problems list). The map is made again once the track settles after a change
+  (0.4 s), while the window is open; the view is kept.
+- **One build for both:** the Problems' build notes and the map share
+  one build (`editor/src/track_built.*`), made again only when the track
+  scene or the library's pieces changed (`World::track_revision`), not
+  on every choice in the scene as before.
+- **MCP:** `track_library` lists own pieces (`piece`, `name`, `own`),
+  `reload` reads them again, `save_shape` saves a shape as one;
+  `track_lay_piece` takes `piece` (an own piece's file) instead of
+  `shape`; `track_map` answers the build (nodes, junctions, ends, its
+  time, the network's issues) and the track object nearest a route place
+  (`at`, `reach`), `choose` chooses it and takes the camera there, `open`
+  shows the window.
+- **Checked on Kuban** (the scratch project, the route built into a
+  scratch root): the map's build of 919 nodes, 555 junctions and 173
+  ends takes about 50 ms, the network with no issues. A 5° turnout
+  (shape 71) saved as an own piece and laid on a free end over MCP:
+  921 nodes, 556 junctions, no build notes; `track_map` found it
+  within 0.3 m and chose it. Saved and built: the route's tsection.dat
+  has it as TrackShape 41006 with its three sections, its junction
+  names that shape; opened again, the editor and the map have it.
+- **Not yet:** mirroring a piece (done after part 7, below); the
+  Russian turnouts' own files (the user's); a piece's model made from its paths; the map's own layers of
+  the track scene (signals and items come with stage 5).
+- Tests: `track_build` (a shape saved as a piece and read back; the
+  piece's key and a new file's name; a file missing falls back to the
+  shape; a turnout of its own between straights built as a junction on
+  an own TrackShape after the library's, its two paths, TrackNetwork
+  with no issues, its spans; the placer draws its two paths),
+  `project_build` (an own turnout with no model in Content/Track after an
+  alignment: the route's TrackShape 2 after GLOBAL's 1, its junction
+  naming it, its file carried; the game's RouteContent draws it as its
+  two paths) and `editor_track` (a shape saved over MCP, listed first, laid by its
+  file, an unknown file refused; `track_map` finds it where it lies and
+  chooses it, nothing far from the track; read again after its file
+  went).
+
+**Built 2026-12-18, after part 7 (mirrored pieces, shape numbers kept):**
+- **Mirrored pieces:** a flag on the object, `TrackPiece.mirrored`: the
+  piece laid as its mirror image across its own z axis (a left turnout
+  of a right one), its connectors and paths in the same order
+  (`mirror_piece`). There are no twin files; the build makes the
+  mirrored shape itself, a TrackShape of the route's own keyed
+  "shape N mirrored" or "<file> mirrored". A mirrored piece is drawn
+  by its paths (a model's mirror image is not drawn yet: the renderer
+  culls back faces in one winding). The Track tool lays one with "Lay as
+  the mirror image" (kept in the editor's settings); `track_lay_piece`
+  takes `mirrored`.
+- **The route's own TrackShapes keep their numbers** from build to
+  build in `track_ids.json5` (`shapes` by the piece's key, `next_shape`):
+  the converter's TrackObj copies in the tiles' scenes name shapes by
+  number, so a number once given stays with its piece and is never
+  given to another.
+- Tests: `track_build` (a mirrored turnout's heel and heading the other
+  way; numbers kept when built again, a new mirrored shape after them,
+  saved and read back), `editor_track` (a turnout laid mirrored over
+  MCP: its diverging heel to the left).
+
 ## Stage 5: objects on the track
 
 - **`TrackAttachment`**:
@@ -1393,6 +2404,520 @@ and alignments. The lock on objects tied to the TDB is lifted.
 - on the converted Kuban, SignalSystem's numbers (heads, placed, without
   a script) equal the original's;
 - kilometre post readings along the track are the same.
+
+**Built 2026-12-18, part 1 (signals on the track: the model, the
+converter, the build):**
+- **Where the signals go.** The objects on the track live in the track
+  scene with the track they stand on (`track/items.hpp`). A converted
+  signal keeps its world file's tile and UiD (`MstsLink`) while it stays
+  in that tile; its tile's copy stays in the tile's scene (as the
+  converted TrackObj do), and the game, the editor and the build show the
+  track scene's signal instead (`RouteContent`, `World`). This is the
+  key the native signals take over (native-signalling-implementation.md:
+  a signal is its world key and its place on the track, node, offset and
+  facing); the signal editor and the topology editor (stage 7 there)
+  will edit these objects. For now they are RTS's signals: TrItems of
+  the TDB, sigcfg/sigscr's logic, SignalSystem as it is.
+- **`TrackAttachment`:** the track object (`track`), its path (a
+  piece's path; a line's track from the left; an alignment's or a
+  formula's 0), the distance along it (a line's: the axis's chainage),
+  `reversed` (facing against the path; a signal: the way the trains it
+  governs run), the side, `sideways`, `height`, `ahead` and `turn` of
+  the object from that place (`track/attach.hpp`: a path as a line, an
+  attachment's place, the offsets that keep an object where it stands,
+  the nearest place on the track to a point). The Kuban signal looked
+  at stands 2.4 m to the right, turned under half a degree: an RTS
+  signal model's +z looks the way its trains run.
+- **`TrackSignal`:** the SignalSubObj mask, the StaticFlags and
+  CollideFlags, the heads: a sub-object, its item's number (none: the
+  build gives one), the sigcfg type, TrSignalType's flags and angle,
+  the junction links (TrSignalDirs as RTS wrote them), `backward` (a head
+  for the trains the other way), `offset` (its item further along the
+  path), `kept` (its item stays as the TDB has it, where the converter
+  could not put it on the scene's track). The model is the sigcfg
+  shape's file (`Model`).
+- **The converter** puts each world Signal on the track object and path
+  its first head's TDB item lies on (the item's node and offset, the
+  object's path whose ends are that run's, the way the run's heading
+  goes into it), each other head along the same path; the object's
+  place from there its attachment's offsets. The scene then holds the
+  signal items (`TrackItemsOwned`, on an object "Track items").
+  `openrts-route-convert` and the editor's conversion say how many.
+- **The build:** each head a SignalItem where its attachment puts it:
+  its node, its offset, its direction by the facing and the way the
+  node runs; its RData there. Where it stayed (the same node, within a
+  centimetre, the same way) the TDB's item is written as it was. Heads
+  of a number an earlier head took share it when both stand at one
+  place (RTS's signals may name one item), else the later one gets a
+  new number; new numbers come after the table, kept in
+  `track_ids.json5` (`items` by the head's key "s <object>/<sub-object>",
+  `next_item`) and written into the built scene, so the game's
+  placement names them. A kind the scene holds: the TDB's items of it no
+  head names (their signal deleted) are left off the track, kept in the
+  table; the other kinds are carried as before. A head whose track is
+  gone is off the track, a build note ("Problems").
+- **Checked on every installed route** (`content.track_scene`): every
+  world signal made and placed back from the scene, the heads as many,
+  none off the track; on Kuban 1091 signals and 1953 heads, every head
+  where the TDB has it (node, offset to the millimetre, way), the built
+  database still the TDB itself. On the other routes the few heads off
+  their TDB place stand where the track itself is built differently
+  (another node's number). The converted Kuban built into a scratch
+  root: `openrts-signal-check` finds 1091 signals and 1953 heads (no
+  copies), and its run with trains along every path meets the same
+  signals in the same aspects as on the RTS route.
+- **Not yet (part 2 on):** the editor's own tools, "Check the signals"
+  and TrSignalDirs worked out from the track (all built in part 2,
+  below); speed posts, kilometre posts, platforms, sidings and level
+  crossings as components (still the TDB's items); the track map's
+  layer of the scene's signals.
+- Tests: `track_build` (signals on an alignment, a piece laid the other
+  way and a branch: each item on its node where the attachment puts it,
+  facing its trains, its RData there, along its node in order; numbers
+  given, kept when built again, shared by a copy at one place, new for
+  a copy moved; a head on no track off it with a note; as a converted
+  route, an owned kind's item no head names dropped; the nearest place
+  and the offsets worked back), `project_build` (a signal on an
+  alignment built into a SignalItem on its node, its number kept; the
+  game has the track scene's signal naming it, not the tile's copy) and
+  `content.track_scene` (above).
+
+**Built 2026-12-18, part 2 (the signals' tools, objects following the
+track, the heads' ways):**
+- **The Track objects tool (U)** and its window "Track objects:
+  signals", docked beside the Inspector, on the open project's built
+  route (the Edit tab):
+  - the route's signal shapes (sigcfg.dat) with a filter; the side new
+    signals stand on (on their trains' right or left; Tab changes it),
+    their distance from the track's centre line (2.5 m: the Kuban
+    signals' median), the reach the track is looked for in (25 m) and
+    the drag's step (1 m);
+  - a click on the track places the chosen signal on the cursor's side,
+    for the trains that see it on that side, one undo step: its model
+    the shape's file, the sub-objects shown those not optional and
+    those on by default, a head for each shown signal head with its
+    sigcfg type, facing its trains;
+  - a click on a signal's mark chooses it, a drag moves it along its
+    track in the step's steps (one undo step; Esc puts it back);
+  - the chosen object: its attachment in words; "To the other side
+    (Tab)"; "Turn round (F)" (it stays where it is and serves the
+    trains running the other way); the sub-objects shown (a head comes
+    and goes with its sub-object); each head with its item and its way,
+    "Choose its way: click the switch's track" and "No way". In this
+    tool Tab and F do this for the chosen objects on the track; with
+    none chosen Tab changes the side for new signals and F focuses as
+    elsewhere.
+- **Objects follow their track (`World`).** When a step changes a track
+  object, every object attached to it is put where its attachment says
+  in the same step (one undo puts both back). An attached object moved
+  by hand is attached again where it stands: to its own path while it
+  stands beside it (within 10 m), else to the nearest track within that
+  reach; it keeps the way it faces, and its offsets are worked out
+  again. An attachment edited in its fields moves the object. A copied
+  signal's heads lose their items: the build gives the copy its own.
+- **The heads' ways (TrSignalDirs from the track).** A head's way
+  (`SignalHead::route`, `route_path`) is the switch's track it is for:
+  the switch piece and its path. RTS's link names the last switch of
+  the way, met facing (into its branch) or trailing (out of it); on
+  Kuban 225 of the 520 links name the first facing switch ahead, the
+  others a switch farther on or one passed trailing, so a link is not
+  "the next switch". The converter gives every linked head its way
+  (the branch track next to the link's junction). The build: a head
+  left where the TDB has it keeps RTS's link (a head with none gets the
+  way's); a new or moved head gets the link worked out: from the head
+  its way on (all branches of a facing switch, the trunk of a trailed
+  one, up to 10 km), the junction whose branch starts with the way,
+  `[1, branch, 0]`. A way not ahead: the links are left as they were,
+  a note in "Problems". Answer 1 of the user's: only new and moved
+  heads get links worked out; converted ones keep RTS's.
+- **Checked on every installed route** (`content.track_scene`): on
+  Kuban each of the 520 ways gives back RTS's own link; on the other
+  routes a way gives either RTS's link or none ahead on the built track
+  (Lviv 198 of 471, Novokuznetsk 21, Chernyshevsk 7, Stepy 7, the test
+  route 2), never a different switch. Left in place they keep RTS's
+  link; a moved one gets a note. Along the TDB itself fewer of those
+  links name a switch not ahead of the head (the converter's count,
+  below): Novokuznetsk 21, Chernyshevsk 7, Lviv 2, the test route 2,
+  Stepy 1; Lviv's other 196 come from its track built differently from
+  its TDB (not looked into yet).
+- **"Check the signals"** (in the window, and over MCP): the track built
+  as the build would, then the game's SignalSystem over the scene's
+  signals (and the tiles' signals while the scene does not hold them),
+  in the background: the counts (signals, heads, placed, not on the
+  track, types sigcfg.dat does not know, without a script) and the
+  heads not placed or not known, a click choosing the signal. On the
+  converted Kuban: 1091 signals, 1953 heads, all placed, in 56 ms.
+- **MCP:** `track_signal_shapes` (the route's sigcfg shapes and their
+  sub-objects), `track_place_signal` (a shape at a route place, the
+  nearest track within reach, the side by the place or given),
+  `track_object_attach` (an attached object: its attachment's fields,
+  `along` to move it, `other_side`, `turn_round`), `track_signal_head`
+  (a head's way or none, a sub-object shown or hidden),
+  `track_check_signals`.
+- **Run in the editor** on the converted Kuban (a scratch project and
+  root): a signal placed over MCP stood 2.5 m right of a double-track
+  piece's second track, facing its trains; the piece moved 1 m: the
+  signal with it, both back with one undo; moved 30 m along, its way set
+  on a plain track: "Check the signals" placed all 1954 heads and the
+  track check noted the way not ahead.
+- **After part 2 (the user's answers):**
+  - a head's way is only a switch's branch track (`BuiltTrack::
+    switch_ways`: each junction's branch track next to it, by its object
+    and path, the track built as the build would); any other track is
+    refused, by the tool and over MCP, and the window says why: "Not a
+    switch's track: choose a switch's branch". While a way is chosen the
+    track under the cursor is drawn green when it is a switch's branch,
+    red when not. The build's note stays for heads whose way is lost
+    later (the switch removed or moved);
+  - the converter counts the heads whose RTS link names a switch not
+    ahead of them along the TDB (from the head's item its way on, within
+    10 km, as the build looks): `openrts-route-convert` and the editor's
+    conversion say "RTS's links not to a switch ahead: N". Those links
+    stay as RTS's while their heads are not moved.
+- **Not yet:** the heads' ways drawn in the picture (only the window
+  shows them); speed posts and kilometre posts (built in part 3,
+  below); platforms, sidings and level crossings (built in part 4, below);
+  the track map's layer of the scene's signals.
+- Tests: `track_build` (ways: a switch met facing, trailed from its
+  straight and from its diverging track, each the link `[1, branch,
+  0]`; built again over its own database the links kept and checked; a
+  kept head with no links given the way's; a way behind the head: links
+  kept, a note), `editor_track` (a signal placed by the cursor's side,
+  its sub-objects, heads and place; its track moved: it follows in the
+  same step, undo and redo; moved by hand: attached again; turned round
+  and to the other side; a head's way, a sub-object shown and hidden; a
+  copy without items; the MCP tools) and `content.track_scene` (above).
+
+**Built 2026-12-18, part 3 (speed posts and kilometre posts):**
+- **`TrackSpeedPost`** (`track/items.hpp`): an RTS speed post on the
+  track. What it says by its SpeedpostTrItemData flags: 2 a limit, 2 and
+  1 its end, 1 a warning board, neither a kilometre post. Its speed (km/h;
+  mph with 0x100), its number (a kilometre post's), its angle as RTS
+  wrote it (none: worked out from the way it faces); its items, one on
+  each track it is for: the track object, path and distance, the trains
+  (0x20 passenger, 0x40 freight, 0x80 all; each item's own, as RTS has
+  them), the TDB number, and RTS's values when they are not what the
+  post would write; the world Speedpost's `Speed_Digit_Tex`,
+  `Speed_Sign_Shape` plates and `Speed_Text_Size`. Its `TrackAttachment`
+  is on its first item's track, facing the trains its angle is for.
+- **The converter:** each world Speedpost becomes a speed post object of
+  the track scene (its `MstsLink` kept, its tile's copy shown as the
+  track scene's, as the signals'), each of its TrItemIds an item where
+  the TDB has it; an item on a node the scene does not hold is kept as
+  the TDB has it. The scene then owns the kind (`TrackItemsOwned`:
+  "speed post"). On the installed routes: Chernyshevsk 1715 posts with
+  2230 items, DZHD 54/61, Kievskij hod 739/1508, Kuban 304/629, Lviv
+  228/461, Malohitovka 65/116, Novokuznetsk 2044/2546, Pavlovsk 483/1001,
+  Stepy Priazovya 893/1324, TestRoute 59/78, Uspensk 370/642; none kept
+  off the track, none with values of their own (one post's items differ
+  only in their trains, which each item keeps).
+- **The build:** SpeedPostItems from the scene's posts, each where its
+  place on its track is (kept ones where the TDB has them), their numbers
+  kept, new ones given from the free numbers; the angle kept while the
+  post faces the way it says, else worked out from its attachment (a
+  post turned round: for the trains the other way). On every installed
+  route each built item has the TDB's number, values and place (0.000 m)
+  and the kilometre posts read the same; Kuban's built database is still
+  the TDB itself.
+- **The game's objects:** a world Speedpost naming its items; a model
+  attached to the track with no item (a picket) a static object.
+- **Its items move with it:** a post moved along the track (dragged, over
+  MCP, moved by hand and attached again) takes its items: those on its
+  own path as far from it as they were (on its new path, the other way
+  if that runs the other way), those on other tracks as far along theirs
+  as the places nearest to it moved (within 50 m); the kept ones stay.
+  The World does it once a step, from where the step began.
+- **The tool:** the Track objects window's "A click on the track places:
+  a signal / a speed post / kilometre posts". A speed post: its model one
+  of the track scene's posts' (a new post copies its plates, digits and
+  flags), what it says (a speed limit, the limit's end, a warning board,
+  a kilometre post), its speed (km/h or mph) or number, the trains (all,
+  passenger, freight), and the tracks within so many metres that get an
+  item too (0: its own track alone; each track beside it once: a
+  double-track piece's other track counts, a switch's paths where they
+  run together are one, a track ending short of it is not beside it). The chosen post: the same, each
+  change one step; its items listed (track, path, distance, trains,
+  number); "Its items made again on these tracks" (the numbers kept on
+  the tracks it stays on).
+- **The kilometre post generator** (`TrackChainage`,
+  `track/chainage.hpp`): an object on the track. Its kilometres at its
+  place grow the way it faces; the track covered (10 km); kilometre posts
+  every 1000 m, pickets every 100 m (0: none); the posts' model (with a
+  template post's plates and digits) and the pickets'; their side and
+  distance from the centre line; the tracks within 6 m get the posts'
+  items too. From its place along the track (across the joints, through
+  switches the straighter way, to where the track ends) a mark at each
+  whole step of the pickets' chainage: a kilometre post at each whole
+  step of the posts' (a speed post with no limit, its number the
+  chainage in kilometres: 1371 at 1371.000 km; or, by the switch "A
+  post's number: the chainage at the post / the next kilometre", the
+  kilometre that begins there: 1372), a picket's model elsewhere. They are root objects of the track scene with a
+  `TrackGenerated` naming the generator, placed by a click as one step;
+  made again (the old ones deleted, a post's item numbers kept where the
+  same number falls on the same track) with each change of its settings
+  in the window, when it is dragged along its track (once the drag ends,
+  in the move's undo step, not on the way), turned round or put on the
+  other side, or with "Make them again"; "Delete what it made". Both
+  models: the track scene's speed post models listed first, any other
+  dragged from the Assets window onto the field or typed.
+- **MCP:** `track_speed_post_models` (the track scene's speed post
+  models, with counts by kind), `track_place_speed_post`,
+  `track_speed_post` (what a post says, its trains, its items made again
+  on the tracks within `abreast` metres), `track_chainage` (a generator
+  placed or changed, its posts made again; `number`: `at_post` or
+  `next_km`; `remove`: deleted).
+- **Run in the editor** on Kuban converted again (a scratch project and
+  root): the scene's models listed (203 kilometre posts, 99 limits, 2
+  ends); a 40 km/h limit placed over MCP by a kilometre post got items on
+  both tracks of its double-track piece, the template's flags (0x202) and
+  no angle; moved 30 m along, both items with it; a generator from 1600
+  km over 3 km made 4 posts (0x100 as Kuban's, numbers 1600–1603), each
+  with an item on both tracks. Saved and built: the 629 speed post items
+  of the TDB unchanged, 10 new ones (the limit's 642 40 and the posts'
+  384 1600–1603, their angles from their facing).
+- **Choices made here:** a kilometre post's number is the chainage at it
+  in kilometres by default, as the testers (a dispatcher among them)
+  say a post is numbered: the one between 1371 and 1372 km carries 1371,
+  the kilometre that ends there (the other way is one switch); pickets have no TDB
+  items, as in RTS's routes; the generator's posts take their
+  template's flags (Kuban's kilometre posts carry 0x180) and the
+  window's trains; a generator moved by the gizmo or a typed position
+  makes its posts again with "Make them again".
+- Tests: `track_build` (a limit with items on two tracks, each its own
+  trains; a kilometre post; built where their items are, the angle from
+  the facing, the values in RTS's order; built again over its own
+  database the same; turned round: the angle the other way; deleted: its
+  item dropped; numbers written into the scene; placed as a Speedpost;
+  the walk across a turnout the straight way and onto a piece laid
+  backwards, to the track's end and back; a generator's marks where
+  their chainage puts them, built into SpeedPostItems, the pickets
+  static objects), `editor_track` (a limit placed with an item on the
+  track abreast, changed into the limit's end for passenger trains,
+  moved with its items, undone; a generator's posts and pickets in one
+  step, undone and redone, changed, deleted; moved 200 m along, its
+  posts made again in the move's step; numbered by the next kilometre;
+  the MCP tools) and
+  `content.track_scene` (every route's speed posts and kilometre post
+  readings as above).
+- **Two-sided kilometre posts and numbered pickets** (the testers'
+  answer): a kilometre post has two sides, each showing the kilometre
+  that ends there for the trains that see it: at the post between 1371
+  and 1372 km a train running up the chainage sees 1371 (1372.1 comes
+  next), a train the other way 1372 (1371.10 comes next). Pickets the
+  same, numbered 1 to 10: at 1371.300 km the trains up the chainage see
+  3, the others 4. `TrackSpeedPost` has `front_number` and
+  `back_number` (what the trains its attachment faces see, and the
+  trains the other way); the game's placement gets the openRTS-only
+  `speed_sign_texts`, one per plate: a plate facing the trains running
+  the post's way shows the front number, the others the back one (a
+  plate's facing from its `Speed_Sign_Shape` turn and the post's
+  rotation). The viewer draws them; RTS never sees them (the track
+  scene's placements are made at load, no `.w` file is written). The
+  generator's posts are two-sided (the chainage at the post and the
+  next kilometre); the number switch now sets only the TDB item's
+  number (what the game's track monitor reads). Its pickets are
+  numbered when their model's plates are known (a speed post model of
+  the scene: its plates and digits copied): a speed post with no items
+  (no TDB reading, as in RTS) with both sides; any other model stays a
+  plain model. The speed post tool: "Two-sided: the trains it faces see
+  its number, the others the next kilometre" for a kilometre post (on
+  by default), the window saying what each side shows; MCP `two_sided`.
+- **Not yet:** the converted routes' kilometre posts stay as RTS draws
+  them (one number on all plates).
+
+**Built 2026-12-18, part 4 (platforms, sidings, level crossings):**
+- **Components** (`track/items.hpp`): `TrackPlatform` (its name, its
+  station, the least wait (180 s), passengers waiting (20), its length
+  the way it faces, the TDB numbers of its first and last ends, kept)
+  and `TrackSiding` (name, length, the two numbers, kept) on an object
+  attached to the track at the first end; the span runs `length` metres
+  the way the attachment faces. `TrackLevelCrossing` on a crossing
+  model's object: RTS's LevelCr values (`LevelCrParameters`,
+  `CrashProbability`, `LevelCrData` flags and tracks, `LevelCrTiming`,
+  static and collide flags), its items (one on each track it crosses:
+  track, path, distance, TDB number, kept) and its road items (the road
+  database's numbers, kept as they are).
+- **What the TDB has** (every installed route read): a platform or a
+  siding is two items on one track node naming each other; the first
+  has flags 0 and the lower number, the last 0xFFFF0000; the first is
+  not always nearer the node's start (194 platforms and 251 sidings run
+  the other way); both carry RData only. A few ends have no partner (5
+  platforms, 9 sidings) or the pair's values differ (3). Level crossing
+  items: data flags 6, PData and RData; a world LevelCr names its rail
+  items (`TrItemId 0`) and as many road items (`TrItemId 1`); some
+  LevelCrItems have no world crossing (Kievskij hod 13, Stepy 2).
+- **The converter:** each pair becomes an object ("station: name"; a
+  siding its name) attached at its first end, facing its last end, its
+  length their distance; ends that are not one pair, or not on the
+  scene's track, are kept as the TDB has them. Each world LevelCr
+  becomes a crossing object (its `MstsLink`, model and values, its items
+  where the TDB has them, attached at its first item on the track; its
+  tile's copy shown as the track scene's); a LevelCrItem with no world
+  crossing an object with no model (kept when off the track). The scene
+  then owns the kinds (`TrackItemsOwned`: "platform", "siding", "level
+  crossing"). On the installed routes (platforms / sidings / kept;
+  crossings / their items / kept): Chernyshevsk 116/876/0, 190/250/0;
+  DZHD 11/23/0, 30/36/0; Kievskij hod 326/586/31, 80/162/11 (lone items
+  off the track); Kuban 84/345/0, 31/64/0; Lviv 170/42/0, 64/126/0;
+  Malohitovka 11/41/0, 8/12/0; Novokuznetsk 158/872/0, 149/260/0;
+  Pavlovsk 155/669/1, 66/129/0; Stepy Priazovya 165/304/1, 23/50/0;
+  TestRoute 8/8/0, 2/4/0; Uspensk 86/443/0, 23/31/0.
+- **The build:** PlatformItems and SidingItems: the first end at the
+  attachment's place, the last `length` metres along its track node the
+  way it faces (past the node's end: put at the end, with the note "its
+  track node ends N m short of its far end"); their numbers kept, new
+  ones given from the free numbers; the first with flags 0, the last
+  0xFFFF0000, each naming the other; RData only. LevelCrItems from each
+  crossing's items (PData and RData). Kept ones where the TDB has them.
+  An item within 0.01 m of where its TDB record was keeps that record's
+  place, so Kuban's built database is still the TDB. The numbers are
+  written back into the scene. On every installed route each platform,
+  siding and crossing item says what the TDB says; on Kuban each is
+  where the TDB has it.
+- **The game's objects:** a crossing becomes a world LevelCr naming its
+  rail items by their built numbers and its road items; one with no
+  model is not placed. Platforms and sidings have no world objects (as
+  in RTS). Every route's world crossings are placed as their world files
+  have them.
+- **Their items move with them:** a crossing's as a speed post's (on the
+  other tracks as far along as the nearest places moved); a platform's
+  or siding's ends are worked out by the build from its attachment.
+- **The tool:** "A click on the track places: … a platform / a siding /
+  a level crossing" (the choices wrap at the window's edge). Platforms
+  and sidings: name, station, length, least wait, passengers; a click
+  puts the first end on the track's centre line under the cursor; it
+  runs the way the trains that see it on the chosen side run (F turns it
+  round). The picture draws every platform (orange) and siding (cyan)
+  near the camera along its track, the chosen one thicker with its
+  label. The chosen one: the same values, each change one step; its
+  ends' numbers; a kept one says so. Level crossings: the model from
+  the track scene's crossing models (most used first; a new one copies
+  one's timing and flags) or any from the Assets window; the tracks
+  within so many metres (10) get an item too. The chosen crossing: the
+  closing time and distance, the gates' animation, each one step; its
+  items listed; its items made again on the tracks within.
+- **MCP:** `track_place_platform` (`kind`: platform or siding, `name`,
+  `station`, `length`, `min_wait`, `passengers`), `track_platform`,
+  `track_level_crossing_models`, `track_place_level_crossing` (`model`,
+  `abreast`), `track_level_crossing` (`close_time`, `close_distance`,
+  `animation`; `abreast`: its items made again).
+- **Run in the editor** on Kuban converted again (a scratch project and
+  root; the converter said 84 platforms, 345 sidings, 31 crossings with
+  64 items, none kept): the scene's crossing models listed
+  (R-rrcros_2tracks_with_bar.s 26, R-rrcros_1track_no_bar.s 4,
+  rm_vorota1.s 1); a 120 m platform placed over MCP, drawn along its
+  track; a crossing on a double-track piece got an item on both tracks
+  and the sample's timing; a generator from 1600 km over 2.5 km with
+  pickets made 3 posts and 23 numbered pickets (the first one's sides 1
+  and 2).
+- **Choices made here:** the converted kilometre posts stay one-number
+  as RTS draws them; generated posts and new kilometre posts are
+  two-sided; pickets are numbered only with a model whose plates are
+  known; a new crossing gets no road items (road traffic does not stop
+  at it until the road tools); a platform's or siding's first end sits
+  on the track's centre line; lone ends and pairs not on one node stay
+  as the TDB has them.
+- **Not yet:** road items for new crossings (the road tools); a
+  platform's or siding's length dragged in the picture (typed only); the
+  turnout generator by parameters (built in part 5, below).
+- Tests: `track_build` (a platform with name, station, wait and
+  passengers; a siding turned round; a crossing over two tracks with its
+  PData; the six items where they should be, their flags and links;
+  numbered back into the scene; built again the same; a platform past
+  its node's end: the note, its last end at the node's end; a crossing
+  moved with its items; a siding deleted: its two items dropped; placed
+  as a LevelCr naming its items, the platform not placed; the
+  generator's two-sided marks and a post's and a picket's plate texts),
+  `editor_track` (a platform placed in one step, its span along the
+  track, its length changed; a siding; a crossing over both tracks, its
+  items made again on one, undone, moved with its items; the MCP tools)
+  and `content.track_scene` (as above).
+
+**Built 2026-12-18, part 5 (turnouts by their parameters):**
+- **Part 4's follow-ups:** a kilometre post generator with no pickets'
+  model chosen takes the track scene's most used speed post model with
+  plates (its kilometre posts' models first: on Kuban
+  T_TrackSign_Milepost_Regional.s), so its pickets are numbered; the
+  window says which. With none, or a model whose plates are not known,
+  the Problems list has a warning of a new kind, "The objects on the
+  track's notes" (`track_objects`): "its pickets carry no numbers" or
+  "no pickets", with the hint to drag a speed post model with plates
+  from the Assets window onto the pickets' model field. A pickets' model
+  changed over MCP takes its plates (or none) as the window's does.
+- **`track/turnout.hpp`:** a turnout worked out from its parameters,
+  for the turnouts no ready piece is there for: the frog's mark 1/N, the
+  switch curve's radius (on the track's axis), the straight from the toe
+  (the stock rails' joint) to the switch's point, the run past the
+  frog's centre on both routes, the gauge (1.520 m), the spacing of the
+  axes at the fouling point (4.1 m), the side. In the piece's frame the
+  straight route runs along z; the diverging one is a straight to the
+  switch's point, the switch curve turning by the frog's angle
+  atan(1/N), a straight to the frog's centre and on past it. The frog's
+  centre is where the diverging track's left rail crosses the straight
+  track's right rail: its axis S(1 + cos a)/2 off the straight's, which
+  gives the straight from the curve's end to the frog (a curve that
+  would end past the frog is refused: "take a smaller radius or a larger
+  N"). The straight route ends as far past the frog's centre as the
+  diverging one. The clearance (MSTS's ClearanceDist, where the trains
+  on the two routes stop fouling each other) is where the diverging
+  axis, run on straight, is the spacing off the straight's. A left one
+  is the right one's mirror image. Its piece: connectors 0 the toe, 1
+  and 2 the routes' ends; path 0 the straight (the main route), 1 the
+  diverging; no model (drawn as its paths). Its file is an own piece's
+  (`.trackpiece.json5`) with the parameters beside the piece
+  (`turnout`), so it can be made again. 1/11 with R 300 m, 3 m to the
+  switch and 4 m past the frog: the angle 5.1944 degrees, the curve
+  27.198 m, the straight to the frog 3.146 m, the switch's point to the
+  frog's centre 30.363 m, the straight route 37.363 m, the diverging
+  37.344 m, the clearance 61.71 m. These numbers are the generator's
+  defaults, not a set of any standard: real turnouts' numbers come from
+  their drawings.
+- **The Track window** (pieces): "Turnouts by parameters": the
+  parameters, the design worked out as they are typed (or what is
+  wrong), a plan of both routes (across stretched) with the switch's
+  point and the frog's centre; "Save it to the library and choose it to
+  lay" writes Content/Track/turnout_1-N_R…_right.trackpiece.json5 (named
+  "Turnout 1/N, R … m, to the right" unless given a name), reads the
+  library again and chooses it: a click lays it, the magnet lands it on
+  a free end as any turnout. A chosen piece made by parameters: "Take
+  its parameters" and "Make it again with these" (the file written
+  again; the pieces laid with it follow it; joints at its heels that
+  part show in the Problems list). The build makes it a TrackShape of
+  the route's own (its sections, ClearanceDist, its main route the
+  straight).
+- **MCP:** `track_turnout` (`mark`, `radius`, `front`, `tail`, `gauge`,
+  `spacing`, `left`, `name`; answers the design; `save`: written and
+  chosen; `remake`: an own piece made by parameters written again;
+  `read`: its parameters the start).
+- **Run in the editor** on the scratch Kuban project: 1/11 R 300 saved
+  over MCP and laid by `track_lay_piece`, drawn as its two paths; a left
+  1/9 R 200 worked out over MCP; a generator with no pickets' model took
+  T_TrackSign_Milepost_Regional.s (14 numbered pickets over 1.5 km);
+  given rm_vorota1.s its pickets lost their plates and `track_check`
+  listed the note.
+- **Choices made here:** the radius is the curve's on the track's axis
+  (a drawing's radius on a rail is that plus or minus half the gauge);
+  the switch curve starts at the switch's point with no angle (a tangent
+  switch); the frog's straight and the straight route's end are worked
+  out, not typed; the defaults are rounded numbers, not a standard
+  turnout; no model is made (a model or blades' frames are set in the
+  file); crossovers stay the line tool's (two turnouts of the library).
+- **Not yet:** a turnout's model made from its paths; switches with an
+  angle at the point (straight blades); curved (bent) turnouts and
+  symmetric ones.
+- Tests: `track_build` (1/11 R 300: the routes' lengths, the rails
+  crossing at the frog's centre, the diverging heel at the frog's
+  angle, the clearance 4.1 m apart; a left one mirrored; its file read
+  back with its parameters, a plain piece's without; a curve past the
+  frog and a mark of 1/1 refused; laid between straights and built: a
+  junction on a shape of the route's own, its main route the straight,
+  its ClearanceDist, the network with no issues; pickets with no
+  numbers: the note, none with plates), `editor_track` (a 1/9 R 200
+  saved to Content/Track, read into the library and chosen, its
+  parameters read back, laid; made again with R 150: the laid piece
+  follows; a curve past the frog refused; a file not made by parameters
+  refused; `track_turnout` designed, saved, remade, refused; the
+  pickets' model by default).
 
 ## MCP: the editor's server for AI clients (grows with the stages)
 
@@ -1466,7 +2991,9 @@ by stage 3 (when the tools edit):
 - stage 1: the editor's state, the log (its tail, filtered), a capture of
   the Edit or Play tab (PNG), the camera and focus, the preview mode,
   Play/Pause/Stop. Built: `editor_state`, `log_tail`,
-  `renderer_capabilities` (the graphics device, docs/renderer-capabilities.md), `snapshot`,
+  `renderer_capabilities` (the graphics device, docs/renderer-capabilities.md), `snapshot`
+  (with `windows`: the whole editor window as drawn, its windows,
+  menus and the picture's attribution in it, 2026-12-18),
   `set_camera`, `set_preview`, `play_control`, `switch_tab` (Edit, Play
   or Map), `select` (a
   Select click at a point of the Edit picture, or nothing chosen),
@@ -1482,19 +3009,31 @@ by stage 3 (when the tools edit):
     asset at a point, fields, components, deleting, duplicating, the
     parent, the choice, saving, undo and redo;
   - terrain: heights at points, a brush stroke, a heightmap, an overlay,
-    painting a layer;
+    painting a layer. Built (2026-12-18): `terrain_heights`,
+    `terrain_stroke` (every brush, painting too), `terrain_import`,
+    `terrain_overlay`;
 - stage 4: connectors near a point, a section to a connector, a free
   stretch, a stretch by formulas, a line of several tracks, checking the
-  track;
+  track. Built (2026-12-18): `track_library`, `track_connectors`,
+  `track_lay_piece`, `track_draw`, `track_formula`,
+  `track_formula_to_alignment`, `track_bundle`, `track_bundle_split`,
+  `track_check`, `track_limits`;
 - stage 5: an object onto the track, a signal's type, making pickets.
+  Built (2026-12-18): `track_signal_shapes`, `track_place_signal`,
+  `track_object_attach`, `track_signal_head`, `track_check_signals`;
+  `track_speed_post_models`, `track_place_speed_post`,
+  `track_speed_post`, `track_chainage` (part 3); `track_place_platform`,
+  `track_platform`, `track_level_crossing_models`,
+  `track_place_level_crossing`, `track_level_crossing` (part 4);
+  `track_turnout` (part 5).
 
 **Resources:** the editor's documents, a tile's scene, the log. Built
 (2026-12-09): `openrts://editor/state`, `openrts://editor/log`,
 `openrts://editor/docs/{editor,scene,assets}` (a release's
 `sdk/editor/*_en.md`, a build's `docs/`), and the template
 `openrts://editor/scene/{tile_x}/{tile_z}` (`resources/templates/list`;
-`…/scene/route` the route's scene): a live scene as its file has it, the
-unsaved edits in it.
+`…/scene/route` the route's scene, `…/scene/track` the track scene): a
+live scene as its file has it, the unsaved edits in it.
 
 **Texts:** interface and log strings through `tr()`/`trf()`, in Russian
 first. The tools' descriptions for the model are in English.
@@ -1525,6 +3064,10 @@ first. The tools' descriptions for the model are in English.
   - painting forests and grass;
   - GeoTIFF and HGT import;
   - one's own overlays baked into layers (OSM tiles never);
+  - objects get an explicit "stands on the ground" property: a model's
+    origin may sit mid-height (a lamp post), so the 1.5 m test of "Keep
+    objects on the ground" can be wrong (the rule stays until then, the
+    user, 2026-12-18);
   - MSTS routes on CDLOD once the captures match.
 - **Content:**
   - path, activity and timetable editors;
@@ -1547,7 +3090,35 @@ first. The tools' descriptions for the model are in English.
 - `formats/src/route_world.cpp`: unknown `.w` blocks kept.
 - `tools/zds-convert/src/route_writer.cpp` and `location.cpp`: arc
   fitting, `SectionTable` and pins move into `track/`, the Goode
-  projection into `formats/msts_geo.hpp`.
+  projection into `formats/msts_geo.hpp` (made for 3.3's heightmaps: a
+  point's route place and back; the converter still has its own).
+- `editor/src/terrain_edit.cpp`, `terrain_tools.cpp` and
+  `viewer/src/editor_brush_decal.cpp`: the terrain tools (3.3).
+- `editor/src/overlays.cpp`, `overlay_tools.cpp`,
+  `viewer/src/editor_overlay_decal.cpp` and `platform/src/http.cpp`: the
+  map overlays (3.4).
+- `assets/src/terrain_holes.cpp`: a tile's holes and what covers them;
+  `renderer/src/terrain_renderer.cpp`: MSTS tiles' hidden quads left
+  out, the uncovered holes told (3.5).
+- `track/src/*.cpp`: the track's model and the converter's track scene
+  (stage 4, part 1); `tools/route-convert/src/route_convert.cpp` writes
+  it. `track/src/network.cpp`, `magnet.cpp`, `drawing.cpp`,
+  `editor/src/track_tools.cpp`, the track scene in
+  `editor/src/world.cpp` and `bend_track_curve` in
+  `renderer/src/dynamic_track_shape.cpp`: drawing and the magnet
+  (part 2). `track/src/formula.cpp` and the Track window's formulas in
+  `editor/src/track_tools.cpp`: the section generator (part 3).
+  `track/src/bundle.cpp`, the line's section of the Track window and the
+  lines' placements in `editor/src/world.cpp`: lines of several tracks
+  (part 4). `track/src/check.cpp`, `editor/src/track_issues.cpp` and
+  `assets::uncovered_holes`: the checks and the Problems list (part 5).
+- `track/src/items.cpp`, `attach.cpp`, `chainage.cpp`, `build.cpp`,
+  `placements.cpp` and `editor/src/track_object_tools.cpp`,
+  `track_speed_posts.cpp`, `track_spans.cpp`: the objects on the track
+  (stage 5: signals, speed posts, kilometre posts, platforms, sidings,
+  level crossings). `track/src/turnout.cpp` and
+  `editor/src/track_turnouts.cpp`: turnouts by their parameters (stage
+  5, part 5).
 - New modules: `scene/`, `editor/`, `mcp/`, `track/`,
   `tools/route-convert/`, `tools/build/`. `assets/` grows: the container,
   the model, the importers, `RouteContent`.
@@ -1561,7 +3132,8 @@ first. The tools' descriptions for the model are in English.
   - stage 1: the Play tab equals the plain capture;
   - 2.2: no pixel differs;
   - 2.5: the original equals the built route;
-  - 3.5: close to the original.
+  - 3.5: close to the original (done: Kuban and Malohitovka 0.12–0.18
+    of 255, Lviv 0.045, the ground under 811,090 objects within 8.4 mm).
 - Track and signals: `openrts-path-check`, `openrts-signal-check` and
   `openrts-track-check` on the original and the converted Kuban_RTS.
 - The server: `server_test` on a small built route, and a live start on

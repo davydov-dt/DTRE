@@ -19,6 +19,18 @@ std::string_view message_name(const std::uint32_t type) noexcept {
     case MessageType::coupling_ask: return "coupling_ask";
     case MessageType::cut_ask: return "cut_ask";
     case MessageType::structure_refused: return "structure_refused";
+    case MessageType::world: return "world";
+    case MessageType::mod_event: return "mod_event";
+    case MessageType::mod_event_latest: return "mod_event_latest";
+    case MessageType::mod_list: return "mod_list";
+    case MessageType::mod_ask: return "mod_ask";
+    case MessageType::mod_part: return "mod_part";
+    case MessageType::form_open: return "form_open";
+    case MessageType::form_model: return "form_model";
+    case MessageType::form_close: return "form_close";
+    case MessageType::form_event: return "form_event";
+    case MessageType::form_closed: return "form_closed";
+    case MessageType::world_objects: return "world_objects";
     }
     return {};
 }
@@ -487,6 +499,303 @@ std::optional<StructureRefused> decode_structure_refused(const ByteView body) {
         default: break;
         }
     }
+    return done(r, std::move(m));
+}
+
+// World: 1 the server's clock, 2 a package (a Legacy each, in order), 3 a
+// train's structure each, 4 a look (a Legacy each).
+Bytes encode(const World& m) {
+    Writer w;
+    w.uint_if(1, m.server_us);
+    for (const auto& p : m.packages) w.bytes(2, encode(p));
+    for (const auto& s : m.structures) w.bytes(3, encode(s));
+    for (const auto& l : m.looks) w.bytes(4, encode(l));
+    return w.take();
+}
+
+std::optional<World> decode_world(const ByteView body) {
+    World m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.server_us = r.uint(); break;
+        case 2:
+        case 4: {
+            const auto field = r.field();
+            auto legacy = decode_legacy(r.bytes());
+            if (!legacy) return std::nullopt;
+            (field == 2 ? m.packages : m.looks).push_back(*legacy);
+            break;
+        }
+        case 3: {
+            auto s = decode_train_structure(r.bytes());
+            if (!s) return std::nullopt;
+            m.structures.push_back(std::move(*s));
+            break;
+        }
+        default: break;
+        }
+    }
+    return done(r, std::move(m));
+}
+
+// ModEvent: 1 name, 2 body.
+Bytes encode(const ModEvent& m) {
+    Writer w;
+    w.text(1, m.name);
+    if (!m.body.empty()) w.bytes(2, ByteView(reinterpret_cast<const std::uint8_t*>(m.body.data()), m.body.size()));
+    return w.take();
+}
+
+std::optional<ModEvent> decode_mod_event(const ByteView body) {
+    ModEvent m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.name = r.text(); break;
+        case 2: {
+            const auto b = r.bytes();
+            m.body.assign(reinterpret_cast<const char*>(b.data()), b.size());
+            break;
+        }
+        default: break;
+        }
+    }
+    if (m.name.empty()) return std::nullopt;
+    return done(r, std::move(m));
+}
+
+// ModList: 1 a mod each (1 id, 2 version, 3 name, 4 hash, 5 size).
+Bytes encode(const ModList& m) {
+    Writer w;
+    for (const auto& e : m.mods) {
+        Writer one;
+        one.text(1, e.id);
+        one.text_if(2, e.version);
+        one.text_if(3, e.name);
+        one.text(4, e.hash);
+        one.uint_if(5, e.size);
+        w.message(1, one);
+    }
+    return w.take();
+}
+
+std::optional<ModList> decode_mod_list(const ByteView body) {
+    ModList m;
+    Reader r(body);
+    while (r.next()) {
+        if (r.field() != 1) continue;
+        ModListEntry e;
+        Reader one = r.message();
+        while (one.next()) {
+            switch (one.field()) {
+            case 1: e.id = one.text(); break;
+            case 2: e.version = one.text(); break;
+            case 3: e.name = one.text(); break;
+            case 4: e.hash = one.text(); break;
+            case 5: e.size = one.uint(); break;
+            default: break;
+            }
+        }
+        if (!one.ok() || e.id.empty()) return std::nullopt;
+        m.mods.push_back(std::move(e));
+    }
+    return done(r, std::move(m));
+}
+
+// ModAsk: 1 id, 2 hash, 3 offset.
+Bytes encode(const ModAsk& m) {
+    Writer w;
+    w.text(1, m.id);
+    w.text(2, m.hash);
+    w.uint_if(3, m.offset);
+    return w.take();
+}
+
+std::optional<ModAsk> decode_mod_ask(const ByteView body) {
+    ModAsk m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.id = r.text(); break;
+        case 2: m.hash = r.text(); break;
+        case 3: m.offset = r.uint(); break;
+        default: break;
+        }
+    }
+    if (m.id.empty()) return std::nullopt;
+    return done(r, std::move(m));
+}
+
+// ModPart: 1 id, 2 hash, 3 offset, 4 total, 5 data, 6 error.
+Bytes encode(const ModPart& m) {
+    Writer w;
+    w.text(1, m.id);
+    w.text(2, m.hash);
+    w.uint_if(3, m.offset);
+    w.uint_if(4, m.total);
+    if (!m.data.empty()) w.bytes(5, ByteView(reinterpret_cast<const std::uint8_t*>(m.data.data()), m.data.size()));
+    w.text_if(6, m.error);
+    return w.take();
+}
+
+std::optional<ModPart> decode_mod_part(const ByteView body) {
+    ModPart m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.id = r.text(); break;
+        case 2: m.hash = r.text(); break;
+        case 3: m.offset = r.uint(); break;
+        case 4: m.total = r.uint(); break;
+        case 5: {
+            const auto b = r.bytes();
+            m.data.assign(reinterpret_cast<const char*>(b.data()), b.size());
+            break;
+        }
+        case 6: m.error = r.text(); break;
+        default: break;
+        }
+    }
+    if (m.id.empty()) return std::nullopt;
+    return done(r, std::move(m));
+}
+
+// FormOpen: 1 form, 2 mod, 3 source, 4 title, 5 document, 6 model, 7 not closable, 8 width, 9 height.
+Bytes encode(const FormOpen& m) {
+    Writer w;
+    w.uint(1, m.form);
+    w.text_if(2, m.mod);
+    w.text_if(3, m.source);
+    w.text_if(4, m.title);
+    w.text(5, m.document);
+    w.text_if(6, m.model);
+    if (!m.closable) w.boolean(7, true);
+    w.uint_if(8, m.width);
+    w.uint_if(9, m.height);
+    return w.take();
+}
+
+std::optional<FormOpen> decode_form_open(const ByteView body) {
+    FormOpen m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.form = r.uint(); break;
+        case 2: m.mod = r.text(); break;
+        case 3: m.source = r.text(); break;
+        case 4: m.title = r.text(); break;
+        case 5: m.document = r.text(); break;
+        case 6: m.model = r.text(); break;
+        case 7: m.closable = r.uint() == 0; break;
+        case 8: m.width = static_cast<std::uint32_t>(r.uint()); break;
+        case 9: m.height = static_cast<std::uint32_t>(r.uint()); break;
+        default: break;
+        }
+    }
+    if (m.form == 0) return std::nullopt;
+    return done(r, std::move(m));
+}
+
+// FormModel: 1 form, 2 model.
+Bytes encode(const FormModel& m) {
+    Writer w;
+    w.uint(1, m.form);
+    w.text_if(2, m.model);
+    return w.take();
+}
+
+std::optional<FormModel> decode_form_model(const ByteView body) {
+    FormModel m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.form = r.uint(); break;
+        case 2: m.model = r.text(); break;
+        default: break;
+        }
+    }
+    if (m.form == 0) return std::nullopt;
+    return done(r, std::move(m));
+}
+
+// FormClose, FormClosed: 1 form.
+Bytes encode(const FormClose& m) {
+    Writer w;
+    w.uint(1, m.form);
+    return w.take();
+}
+
+Bytes encode(const FormClosed& m) {
+    Writer w;
+    w.uint(1, m.form);
+    return w.take();
+}
+
+namespace {
+
+std::optional<std::uint64_t> form_only(const ByteView body) {
+    std::uint64_t form = 0;
+    Reader r(body);
+    while (r.next()) {
+        if (r.field() == 1) form = r.uint();
+    }
+    if (!r.ok() || form == 0) return std::nullopt;
+    return form;
+}
+
+} // namespace
+
+std::optional<FormClose> decode_form_close(const ByteView body) {
+    const auto form = form_only(body);
+    if (!form) return std::nullopt;
+    return FormClose{.form = *form};
+}
+
+std::optional<FormClosed> decode_form_closed(const ByteView body) {
+    const auto form = form_only(body);
+    if (!form) return std::nullopt;
+    return FormClosed{.form = *form};
+}
+
+// FormEvent: 1 form, 2 name, 3 value, 4 a field each (1 name, 2 value).
+Bytes encode(const FormEvent& m) {
+    Writer w;
+    w.uint(1, m.form);
+    w.text(2, m.name);
+    w.text_if(3, m.value);
+    for (const auto& [name, value] : m.values) {
+        Writer one;
+        one.text(1, name);
+        one.text_if(2, value);
+        w.message(4, one);
+    }
+    return w.take();
+}
+
+std::optional<FormEvent> decode_form_event(const ByteView body) {
+    FormEvent m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.form = r.uint(); break;
+        case 2: m.name = r.text(); break;
+        case 3: m.value = r.text(); break;
+        case 4: {
+            std::pair<std::string, std::string> field;
+            Reader one = r.message();
+            while (one.next()) {
+                if (one.field() == 1) field.first = one.text();
+                else if (one.field() == 2) field.second = one.text();
+            }
+            if (!one.ok()) return std::nullopt;
+            m.values.push_back(std::move(field));
+            break;
+        }
+        default: break;
+        }
+    }
+    if (m.form == 0 || m.name.empty()) return std::nullopt;
     return done(r, std::move(m));
 }
 

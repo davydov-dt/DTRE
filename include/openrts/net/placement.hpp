@@ -28,6 +28,11 @@
 //   shoes <front>,<rear>   (optional, the car before: its brake shoes)
 //   cargo <base64>   (optional, the car before: its loads, 0x461C's body
 //                    past the train and the car; 2026-12-12)
+//   id <number>      (optional, the car before: its lasting number)
+//   data <JSON5>     (optional, the car before: the fields of its data set
+//                    for it alone over its file's, one object on the line:
+//                    { mass: 61000, "brakes.max_brake_force": 90000 };
+//                    docs/mods-api.md §6.5; 2026-12-19)
 //   end
 // The kind is RTS's (0 STATIC, 1 PLAYER, 2 TRAFFIC, 3 LOOSE), the subtype
 // the console's category (0 other, 1 passenger, 2 freight), the state
@@ -49,6 +54,7 @@ struct PlacementCar {
     std::string shoes;   // "front,rear" by formats::brake_shoe_name, empty: the car's own
     Bytes cargo;         // its loads: car_cargo's (0x461C) body past the train and the car, empty: none kept
     std::uint64_t id{};  // its lasting number on the server (protocol v2, "id" line), 0: none kept
+    std::string data;    // the fields set for it alone ("data" line), empty: none
     [[nodiscard]] std::uint8_t chocks() const noexcept { return static_cast<std::uint8_t>((flags >> 8) & 3u); }
 };
 

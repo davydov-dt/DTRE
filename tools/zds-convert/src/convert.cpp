@@ -434,10 +434,25 @@ void make_route(const ConvertRequest& request, const formats::ZdsRoute& route, c
             for (const auto& note : notes) result.lines.push_back(note);
         }
         if (!signals.zds()) {
-            signals = request.signals_from.empty() ? SignalSet{.error = "no RTS route with a signal set given"} : signal_set(request.signals_from);
+            // Why not ZDS's own (testers saw an RTS route's masts and could
+            // not tell why).
+            const std::string why = !request.scenery                 ? "the scenery not converted"
+                                    : scenery.type_shapes.empty()     ? "none of the signal models (signal_line, signal_enter, ...) found"
+                                    : signals.error.empty()           ? "none made"
+                                                                      : signals.error;
+            result.lines.push_back("ZDS's own signal models not used: " + why +
+                                   (request.game_folder.empty() ? " (no ZDSimulator installation: its data/global/signals configs not looked for)" : ""));
+            signals = request.signals_from.empty() ? SignalSet{.error = "no RTS route with a signal set given"} : signal_set(request.signals_from, &route);
         }
         if (signals.ok()) options.signals = &signals;
         else result.lines.push_back("no signals: " + signals.error);
+        // The liters' plates: an installed RTS route's liters.ace (beside the
+        // signal set's route, else the sky's).
+        if (signals.ok()) {
+            const auto rts_route = !request.signals_from.empty() ? request.signals_from : request.environment_from;
+            if (!rts_route.empty()) find_liter_image(signals, rts_route.parent_path());
+            if (signals.liter_image.empty()) result.lines.push_back("no liter plates on the signals: no RTS route with liters.ace");
+        }
     }
     options.electrification = !result.own_electrification;
     const auto written = write_route(route, layout, options);
@@ -461,7 +476,22 @@ void make_route(const ConvertRequest& request, const formats::ZdsRoute& route, c
         if (!copy_signal_set(signals, folder, notes)) notes.push_back("the signal set was not copied whole");
         for (const auto& note : notes) result.lines.push_back(note);
         result.lines.push_back(signals.zds() ? "ZDS's own signal models, lit by their configs (" + std::to_string(signals.zds_styles.size()) + " kinds)"
-                                             : "signals of " + utf8(signals.from.filename()) + " (sigcfg.dat, sigscr.dat, their shapes and images)");
+                                             : "signals of " + utf8(signals.from.filename()) + " (sigcfg.dat, sigscr.dat, their shapes and images; " +
+                                                   std::to_string(signals.styles.size()) + " kinds of mast)");
+        if (written.signs > 0) {
+            std::vector<std::string> sign_notes;
+            const auto shapes = write_signal_signs(written.sign_shapes, folder, sign_notes);
+            for (const auto& note : sign_notes) result.lines.push_back(note);
+            result.lines.push_back(std::to_string(written.signs) + " signs on masts (the pre-entry signals' stripes; " + std::to_string(shapes) + " shapes)");
+        }
+        if (written.liter_plates > 0) {
+            std::vector<std::string> plate_notes;
+            const auto shapes = write_liter_plates(signals, written.plates, folder, plate_notes);
+            for (const auto& note : plate_notes) result.lines.push_back(note);
+            result.lines.push_back(std::to_string(written.liter_plates) + " signals' liters on plates (" + std::to_string(shapes) + " shapes, " +
+                                   utf8(signals.liter_image.parent_path().parent_path().filename()) + "'s liters.ace" +
+                                   (signals.full_liters ? ")" : ", only the cells every copy shares)"));
+        }
     }
     result.signals = written.signals;
     result.speed_posts = written.speed_posts;

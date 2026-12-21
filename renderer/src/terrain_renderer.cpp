@@ -2,6 +2,10 @@
 #include <openrts/core/guarded_job.hpp>
 #include <openrts/assets/container.hpp>
 #include <openrts/assets/model_loader.hpp>
+#include <openrts/assets/content_resolver.hpp>
+#include <openrts/assets/height_field.hpp>
+#include <openrts/assets/route_content.hpp>
+#include <openrts/assets/terrain_holes.hpp>
 #include <openrts/assets/terrain_tile.hpp>
 #include <openrts/assets/texture.hpp>
 #include <openrts/renderer/terrain_renderer.hpp>
@@ -65,22 +69,31 @@ TerrainTileMesh build_terrain_tile_mesh(const core::Vfs& vfs,
                                         const core::VirtualPath& tiles,
                                         const std::int32_t tile_x,
                                         const std::int32_t tile_z) {
-    TerrainTileMesh mesh{.tile_x = tile_x, .tile_z = tile_z};
     const auto tile = formats::load_terrain_tile(vfs, tiles, tile_x, tile_z);
     if (!tile.ok()) {
+        TerrainTileMesh mesh{.tile_x = tile_x, .tile_z = tile_z};
         mesh.error = tile.error;
         return mesh;
     }
-    if (tile.patches_per_side == 0 || tile.sample_count % tile.patches_per_side != 0) {
-        mesh.error = "Terrain patch grid does not divide the sample grid.";
-        return mesh;
-    }
-
     // Tile Z grows northwards, rows southwards: south is z - 1.
     const auto east = formats::load_terrain_tile(vfs, tiles, tile_x + 1, tile_z);
     const auto south = formats::load_terrain_tile(vfs, tiles, tile_x, tile_z - 1);
     const auto south_east = formats::load_terrain_tile(vfs, tiles, tile_x + 1, tile_z - 1);
-    const HeightField heights(tile, if_ok(east), if_ok(south), if_ok(south_east));
+    return build_terrain_tile_mesh(tile, if_ok(east), if_ok(south), if_ok(south_east), tile_x, tile_z);
+}
+
+TerrainTileMesh build_terrain_tile_mesh(const formats::TerrainTile& tile,
+                                        const formats::TerrainTile* east,
+                                        const formats::TerrainTile* south,
+                                        const formats::TerrainTile* south_east,
+                                        const std::int32_t tile_x,
+                                        const std::int32_t tile_z) {
+    TerrainTileMesh mesh{.tile_x = tile_x, .tile_z = tile_z};
+    if (tile.patches_per_side == 0 || tile.sample_count % tile.patches_per_side != 0) {
+        mesh.error = "Terrain patch grid does not divide the sample grid.";
+        return mesh;
+    }
+    const HeightField heights(tile, east, south, south_east);
 
     const auto size = tile.sample_size;
     const auto half_extent = static_cast<float>(tile.sample_count) * size * 0.5f;
@@ -141,7 +154,12 @@ TerrainTileMesh build_terrain_tile_mesh(const core::Vfs& vfs,
                     // checkerboard and always pass through that sample.
                     const auto row = patch_row * samples_per_patch + i;
                     const auto column = patch_column * samples_per_patch + j;
-                    if (row % 2 == column % 2) {
+                    if (tile.hidden(row, column)) {
+                        // A hidden quad (_f.raw's bit 0x04, a tunnel's
+                        // mouth): its triangles left empty, so the patches'
+                        // and the rays' triangle counts stay as they are.
+                        mesh.indices.insert(mesh.indices.end(), {a, a, a, a, a, a});
+                    } else if (row % 2 == column % 2) {
                         mesh.indices.insert(mesh.indices.end(), {a, c, d, a, d, b});
                     } else {
                         mesh.indices.insert(mesh.indices.end(), {a, c, b, b, c, d});
@@ -622,15 +640,84 @@ template <typename T>
 struct TileJob {
     TerrainTileMesh mesh;
     std::shared_ptr<const assets::TerrainTile> own;
+    // For the log, once: an MSTS tile's holes no model covers.
+    std::vector<std::string> notes;
 };
 
-[[nodiscard]] TileJob read_tile(const core::Vfs& vfs, const core::VirtualPath& route, const core::VirtualPath& tiles, const std::int32_t tile_x,
-                                const std::int32_t tile_z) {
+// An MSTS tile's holes no model covers (assets/terrain_holes.hpp): a line
+// each for the log, with the models near it the game has not.
+[[nodiscard]] std::vector<std::string> uncovered_holes(const std::shared_ptr<const core::Vfs>& vfs, const core::VirtualPath& route,
+                                                       const formats::TerrainTile& tile, const std::int32_t tile_x, const std::int32_t tile_z) {
+    std::vector<std::string> notes;
+    const auto holes = assets::terrain_holes(tile, tile_x, tile_z);
+    if (holes.empty()) return notes;
+    const auto content = assets::RouteContent::open(*vfs, route);
+    std::vector<std::shared_ptr<const formats::WorldTile>> kept;
+    std::vector<const formats::WorldTile*> around;
+    for (int dz = -1; dz <= 1; ++dz) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (auto world = content->world_tile(tile_x + dx, tile_z + dz); world && world->ok()) {
+                around.push_back(world.get());
+                kept.push_back(std::move(world));
+            }
+        }
+    }
+    const assets::ContentResolver resolver(vfs);
+    const assets::AssetContext context{.route_name = std::string(route.filename())};
+    const auto found = [&](const formats::WorldObjectPlacement& o) {
+        return resolver.resolve(assets::AssetKind::shape, o.shape_file.generic_string(), context).found();
+    };
+    for (const auto& hole : holes) {
+        const auto cover = assets::hole_cover(hole, around, found);
+        if (cover.covered()) continue;
+        if (cover.missing.empty()) {
+            notes.push_back(ui::trf("terrain: tile %d %d: a hole of %zu quads at x %.0f, z %.0f m that no model covers", tile_x, tile_z,
+                                    hole.quads, hole.centre_x(), hole.centre_z()));
+        } else {
+            std::string names;
+            for (const auto& name : cover.missing) names += (names.empty() ? "" : ", ") + name;
+            notes.push_back(ui::trf("terrain: tile %d %d: a hole of %zu quads at x %.0f, z %.0f m: models near it are missing: %s",
+                                    tile_x, tile_z, hole.quads, hole.centre_x(), hole.centre_z(), names.c_str()));
+        }
+    }
+    return notes;
+}
+
+// `msts_as_own`: a route with own tiles among MSTS's (a project being
+// edited, a route partly converted): its MSTS tiles made own as they are
+// read (assets::terrain_tile_from_msts: the same ground by MSTS's
+// triangles), so CDLOD draws every tile and no seam is left where an own
+// tile, drawn coarser than 8 m far off, met an MSTS one drawn at 8 m.
+[[nodiscard]] TileJob read_tile(const std::shared_ptr<const core::Vfs>& shared, const core::VirtualPath& route, const core::VirtualPath& tiles,
+                                const std::int32_t tile_x, const std::int32_t tile_z, const bool msts_as_own) {
+    const core::Vfs& vfs = *shared;
     if (auto own = load_own_terrain_tile(vfs, route, tile_x, tile_z)) {
         auto mesh = build_own_tile_mesh(*own);
         return {.mesh = std::move(mesh), .own = std::move(own)};
     }
-    return {.mesh = build_terrain_tile_mesh(vfs, tiles, tile_x, tile_z)};
+    if (msts_as_own) {
+        const auto msts = formats::load_terrain_tile(vfs, tiles, tile_x, tile_z);
+        if (msts.ok()) {
+            const assets::HeightField field(assets::HeightField::msts_tiles(vfs, tiles));
+            auto made = std::make_shared<assets::TerrainTile>(assets::terrain_tile_from_msts(field, msts));
+            if (!made->heights.empty()) {
+                made->tile_x = tile_x;
+                made->tile_z = tile_z;
+                if (made->min_max.levels.empty()) assets::update_terrain_min_max(*made);
+                auto mesh = build_own_tile_mesh(*made);
+                return {.mesh = std::move(mesh), .own = std::move(made), .notes = uncovered_holes(shared, route, msts, tile_x, tile_z)};
+            }
+        }
+    }
+    // MSTS's tile, its hidden quads cut; those no model covers told.
+    const auto tile = formats::load_terrain_tile(vfs, tiles, tile_x, tile_z);
+    if (!tile.ok()) return {.mesh = build_terrain_tile_mesh(vfs, tiles, tile_x, tile_z)};
+    const auto east = formats::load_terrain_tile(vfs, tiles, tile_x + 1, tile_z);
+    const auto south = formats::load_terrain_tile(vfs, tiles, tile_x, tile_z - 1);
+    const auto south_east = formats::load_terrain_tile(vfs, tiles, tile_x + 1, tile_z - 1);
+    TileJob job{.mesh = build_terrain_tile_mesh(tile, if_ok(east), if_ok(south), if_ok(south_east), tile_x, tile_z)};
+    job.notes = uncovered_holes(shared, route, tile, tile_x, tile_z);
+    return job;
 }
 
 } // namespace
@@ -771,6 +858,8 @@ struct TerrainRenderer::Impl {
 
     std::shared_ptr<const core::Vfs> vfs;
     core::VirtualPath route;
+    // MSTS tiles whose uncovered holes the log has had.
+    std::set<TileKey> holes_told;
     formats::RoutePosition origin;
     int radius = 2;
     rts::Season season = rts::Season::summer;
@@ -782,6 +871,8 @@ struct TerrainRenderer::Impl {
     // gave (kept till reload_tile), the eye in the render space.
     std::unique_ptr<detail::CdlodTerrain> cdlod;
     std::set<TileKey> given_tiles;
+    // Own tiles shown on this route: its MSTS tiles drawn as own too (read_tile).
+    bool msts_as_own = false;
     std::set<TileKey> reload_tiles;
     formats::RoutePosition camera{}; // update()'s: the morph's eye
     WGPUTextureFormat target_format = WGPUTextureFormat_Undefined;
@@ -1169,6 +1260,9 @@ struct TerrainRenderer::Impl {
     void upload(TileJob&& job) {
         auto& mesh = job.mesh;
         const TileKey key{mesh.tile_x, mesh.tile_z};
+        if (!job.notes.empty() && holes_told.insert(key).second) {
+            for (const auto& note : job.notes) std::cout << note << '\n';
+        }
         if (job.own && !ensure_cdlod()) {
             // The own tile's renderer failed: the MSTS tile, if there is one.
             job = TileJob{.mesh = build_terrain_tile_mesh(*vfs, route.resolve(std::string_view("TILES")).value_or(route), key.first, key.second)};
@@ -1185,6 +1279,12 @@ struct TerrainRenderer::Impl {
             return;
         }
         const bool own = static_cast<bool>(job.own);
+        // The first own tile: the MSTS ones drawn read again as own.
+        if (own && !msts_as_own) {
+            msts_as_own = true;
+            for (const auto& [other, drawn] : tiles)
+                if (!drawn.own && other != key) reload_tiles.insert(other);
+        }
         // The grass on the mesh (an own tile's: its samples 8 m apart).
         if (own) {
             cdlod->add_tile(job.own);
@@ -1893,9 +1993,9 @@ void TerrainRenderer::update(const formats::RoutePosition& camera) {
         return distance(a) < distance(b);
     });
     const auto start = [&](const TileKey& key) {
-        impl.tile_jobs.emplace(key, std::async(std::launch::async, [vfs = impl.vfs, route = impl.route, tiles, key] {
+        impl.tile_jobs.emplace(key, std::async(std::launch::async, [vfs = impl.vfs, route = impl.route, tiles, key, as_own = impl.msts_as_own] {
                                    const core::LoadSlot load_slot; // the loading threads' budget
-                                   return read_tile(*vfs, route, tiles, key.first, key.second);
+                                   return read_tile(vfs, route, tiles, key.first, key.second, as_own);
                                }));
     };
     // Tiles read again (their files changed): the old drawn meanwhile.
@@ -2528,6 +2628,19 @@ void TerrainRenderer::update_own_heights(std::shared_ptr<const assets::TerrainTi
     impl.cdlod->update_heights(std::move(tile), row0, column0, rows, columns);
     // The rays' mesh, the grass and the water follow when the edit ends
     // (set_own_tile): a stroke sends only its heights.
+}
+
+void TerrainRenderer::update_own_cells(std::shared_ptr<const assets::TerrainTile> tile, const std::uint32_t row0, const std::uint32_t column0,
+                                       const std::uint32_t rows, const std::uint32_t columns) {
+    if (!impl_ || !tile) return;
+    auto& impl = *impl_;
+    const TileKey key{tile->tile_x, tile->tile_z};
+    if (!impl.cdlod || !impl.cdlod->has(key)) {
+        set_own_tile(std::move(tile));
+        return;
+    }
+    impl.given_tiles.insert(key);
+    impl.cdlod->update_cells(std::move(tile), row0, column0, rows, columns);
 }
 
 void TerrainRenderer::reload_tile(const std::int32_t tile_x, const std::int32_t tile_z) {

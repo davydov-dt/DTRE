@@ -138,6 +138,21 @@ void set_head_motion(float amount) noexcept;
 // The remembered value (default_head_motion when none or unreadable).
 [[nodiscard]] float parse_head_motion(const char* text) noexcept;
 
+// The head's lean in curves and on switches (head_motion.hpp), apart from
+// head_motion so that its nods stay with this off: the share of the curve's
+// pull v^2 / R the head is pushed by, 0 none, 1 the whole of it (a track
+// with no cant). 0.5 by default, as the body's springs count it (a line's
+// cant takes about half at its usual speeds); until 2026-12-19 the head had
+// the whole pull and leaned too far, most on switches (testers). Set in the
+// start menu's Settings or the panel's General (remembered as
+// head_curve_lean).
+inline constexpr float max_head_curve_lean = 1.0f;
+inline constexpr float default_head_curve_lean = 0.5f;
+[[nodiscard]] float head_curve_lean() noexcept;
+void set_head_curve_lean(float share) noexcept;
+// The remembered value (default_head_curve_lean when none or unreadable).
+[[nodiscard]] float parse_head_curve_lean(const char* text) noexcept;
+
 // The rail joints the wheels knock on (openrts/simulation/rail_joints.hpp):
 // openRTS's layout unless RTS's is chosen in the start menu's Settings or
 // the panel's General (remembered as rail_joints: "openrts" or "rts").

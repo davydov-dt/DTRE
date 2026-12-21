@@ -1,0 +1,183 @@
+// Sheet 16 of the plan (docs/images/signalling/16-switch-menu.png): the menu
+// of switch 9 (the middle button; the right one only confirms) while it is in
+// «−» and locked by the route Н → 3П: throwing it, the auxiliary throw and
+// local control are not available, each with its reason at the right. At the
+// right the switch as an object: why it does not move, as a tree.
+{
+  base: "dsp-base.json5",
+  sheet: "16",
+  title: "Стрелка: контекстное меню",
+  caption: "СКМ по стрелке 9 в «−», замкнутой маршрутом Н → 3П: перевод, вспомогательный перевод и местное управление недоступны — причина справа; замкнуть, «почему», 3D, свойства",
+
+  layout: "panels",
+  dock: {
+    split: "right", size: 520,
+    a: ["object", "train", "journal"],
+    b: ["station", "throat_n", "throat_ch"],
+  },
+  front: ["throat_n", "object"],
+
+  // The whole station's tab (behind the throat's): the same moment.
+  state: {
+    routes: ["Н-3П"],
+    trains: [{ number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 }],
+    signals: { "Н": "YY", "1": "Y", "2": "Y" },
+    selected: [["switch", "9"]],
+  },
+  bell: { text: "Звонок: к Н — поезд 2403", tone: "warn", icon: "bell" },
+
+  windows: [
+    {
+      id: "throat_n",
+      title: "Горловина Н",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { toggle: "Номера поездов", on: true },
+            { toggle: "Имена секций", on: true },
+            { combo: "Масштаб: 200 %", options: ["Масштаб: по окну", "Масштаб: 100 %", "Масштаб: 150 %", "Масштаб: 200 %"], width: 176 },
+            "->",
+            { text: "СКМ — меню объекта, ПКМ — подтвердить; недоступное — серое, причина справа", dim: true },
+        ] },
+        { id: "throat",
+          diagram: {
+            view: [0.5, -5.6, 23.5, 7.3],
+            platforms: false,
+            stretches: false,
+            state: {
+              routes: ["Н-3П"],
+              trains: [{ number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 }],
+              signals: { "Н": "YY", "1": "Y", "2": "Y" },
+              selected: [["switch", "9"]],
+            },
+            // The view starts at x = 0.5: the stretch's name at its edge.
+            overlays: [
+              { text: "← Сосновка", at: [3.05, 4.35], font: "heading", anchor: "lb" },
+              { text: "перегон 7,4 км · АБ", at: [3.05, 4.35], dy: 6, font: "sans", tone: "dim", anchor: "lt" },
+            ],
+          },
+          height: -30,
+        },
+        { legend: [
+            ["line", "track", "свободно"],
+            ["line", "route", "поездной маршрут (замкнут)"],
+            ["line", "occupied", "занято"],
+            ["frame", "selected", "выбранная стрелка"],
+            ["gap", "track", "разрыв: стрелка не туда"],
+        ] },
+      ],
+    },
+    {
+      id: "throat_ch",
+      title: "Горловина Ч",
+      no_scroll: true,
+      blocks: [
+        { diagram: {
+            view: [37.6, -5.0, 63.2, 7.2],
+            state: { signals: { "3": "G", "4": "Y" } },
+        } },
+      ],
+    },
+    {
+      id: "journal",
+      title: "Журнал",
+      blocks: [
+        { table: {
+            columns: [{ title: "Время", width: 86 }, "Событие"],
+            rows: [
+              ["12:41:06", "Стрелки 9, 11 в «−» за 0,9 с; маршрут Н → 3П замкнут, Н: два жёлтых"],
+              ["12:41:05", "Маршрут Н → 3П: команда принята"],
+              ["12:40:58", { text: "Поезд 2403 вступил на приближение к Н — звонок", tone: "warn" }],
+            ],
+        } },
+      ],
+    },
+  ],
+
+  object: {
+    object: ["switch", "9"],
+    title: "Стрелка 9",
+    chip: { text: "в минусе · замкнута", tone: "neutral" },
+    blocks: [
+      { props: [
+          ["Положение", "«−», контроль есть"],
+          ["Замкнута", "маршрутом Н → 3П (экземпляр #1047) с 12:41:05"],
+          ["Секция", "9СП: свободна, замкнута маршрутом"],
+          ["Блокировка", "нет"],
+          ["Управление", "центральное (ДСП Берёзово); на местное не передана"],
+          ["Перевод", "1,0 с; последний — 12:41:06 в «−» за 0,9 с"],
+          ["Марка", "1/11 · по ответвлению 40 км/ч"],
+      ] },
+      { heading: "Почему не переводится?" },
+      { tree: [
+          { text: "Стрелка 9 не переводится: замкнута маршрутом Н → 3П", icon: "fail", open: true, children: [
+              { text: "контроль положения есть", icon: "ok" },
+              { text: "секция 9СП свободна", icon: "ok" },
+              { text: "не заблокирована ДСП, не на местном управлении", icon: "ok" },
+              { text: "не замкнута маршрутом: замкнута Н → 3П — разомкнётся за поездом 2403 (оценка 2:10) или по отмене маршрута", icon: "fail", selected: true },
+          ] },
+      ] },
+      { heading: "Команды для 9" },
+      { buttons: [
+          { button: "Перевести в «+»", disabled: true },
+          { button: "Перевести в «−»", disabled: true },
+          { button: "Замкнуть (блок ДСП)" },
+          { button: "Вспомогательный…", responsible: true, disabled: true },
+          { button: "Показать в 3D" },
+          { button: "Отменить Н → 3П…" },
+      ] },
+      { text: "Перевод и вспомогательный перевод недоступны: стрелка замкнута в маршруте Н → 3П. Вспомогательный перевод — только при занятой (или ложно занятой) секции без маршрута, ответственная команда: окно после ПКМ.", dim: true },
+      { heading: "История 9" },
+      { table: {
+          columns: [{ title: "Время", width: 86 }, "Событие"],
+          rows: [
+            ["12:41:06", "переведена в «−» за 0,9 с; контроль есть"],
+            ["12:41:05", "замкнута маршрутом Н → 3П (#1047)"],
+            ["12:00:00", "мир загружен: «+», контроль есть"],
+          ],
+      } },
+    ],
+  },
+
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Звонок приближения: к Н, поезд 2403", tone: "warn", right: true },
+    { text: "Время игры 12:41:40 · ×1", right: true },
+  ],
+
+  // The menu at switch 9, its submenu at the right of the responsible item.
+  floats: [
+    {
+      id: "menu",
+      at: { object: ["switch", "9"], diagram: "throat", corner: "br", dx: 10, dy: 2 },
+      menu: {
+        title: "Стрелка 9 · в «−» · замкнута маршрутом Н → 3П",
+        items: [
+          { text: "Перевести в «+»", disabled: true, reason: "замкнута в маршруте Н → 3П" },
+          { text: "Перевести в «−»", disabled: true, reason: "уже в «−» (текущее)" },
+          "-",
+          { text: "Замкнуть (блокировка ДСП)", key: "Ctrl+B" },
+          { text: "Разомкнуть", disabled: true, reason: "не замкнута ДСП" },
+          { text: "Вспомогательный перевод (ответственная)", responsible: true, submenu: true, hovered: true },
+          { text: "Передать на местное управление…", disabled: true, reason: "замкнута в маршруте Н → 3П" },
+          "-",
+          { text: "Почему не переводится?", key: "F1" },
+          { text: "Показать в 3D", key: "Ctrl+3" },
+          { text: "Свойства", key: "Alt+Enter" },
+        ],
+      },
+    },
+    {
+      id: "submenu",
+      at: { block: "float:menu", corner: "tr", dx: -4, dy: 126 },
+      menu: {
+        items: [
+          { text: "в «+»… (2 шага)", responsible: true, disabled: true, reason: "замкнута маршрутом" },
+          { text: "в «−»… (2 шага)", responsible: true, disabled: true, reason: "уже в «−»" },
+        ],
+      },
+    },
+  ],
+}

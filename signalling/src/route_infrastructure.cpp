@@ -1,0 +1,1359 @@
+// The interlocking's infrastructure of a real route (include/openrts/signalling/route_infrastructure.hpp).
+
+#include <openrts/signalling/route_infrastructure.hpp>
+
+#include <openrts/ui/text.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <deque>
+#include <numeric>
+#include <optional>
+#include <set>
+#include <tuple>
+
+namespace openrts::signalling {
+
+namespace {
+
+using ui::trf;
+
+constexpr std::uint32_t none32 = 0xFFFFFFFFu;
+
+std::int64_t milli(double metres) {
+    return std::llround(metres * 1000.0);
+}
+
+// Union-find with parity: way[e] = parity * way[root].
+struct ParityUnion {
+    std::vector<std::uint32_t> parent;
+    std::vector<int> parity;
+    explicit ParityUnion(const std::size_t n) : parent(n), parity(n, 1) { std::iota(parent.begin(), parent.end(), 0u); }
+    std::pair<std::uint32_t, int> find(std::uint32_t e) {
+        int p = 1;
+        std::uint32_t r = e;
+        while (parent[r] != r) {
+            p *= parity[r];
+            r = parent[r];
+        }
+        std::uint32_t c = e;
+        int pc = p;
+        while (parent[c] != c) {
+            const auto next = parent[c];
+            const int pn = pc * parity[c];
+            parent[c] = r;
+            parity[c] = pc;
+            c = next;
+            pc = pn;
+        }
+        return {r, p};
+    }
+    // way[a] = k * way[b]; false: it contradicts what is known.
+    bool unite(const std::uint32_t a, const std::uint32_t b, const int k) {
+        const auto [ra, pa] = find(a);
+        const auto [rb, pb] = find(b);
+        if (ra == rb) return pa * pb == k;
+        parent[ra] = rb;
+        parity[ra] = pa * k * pb;
+        return true;
+    }
+};
+
+// The letter a signal's name starts with, past a track's Roman numeral («IН», «IIЧ»): +1 odd, -1 even.
+int odd_even(const std::string_view name) {
+    std::size_t i = 0;
+    while (i < name.size() && (name[i] == 'I' || name[i] == 'V' || name[i] == 'X')) ++i;
+    const auto rest = name.substr(i);
+    if (rest.starts_with("Н") || rest.starts_with("H")) return +1;
+    if (rest.starts_with("Ч")) return -1;
+    return 0;
+}
+
+std::optional<SignalKind> kind_of(const SignalFunction f) {
+    switch (f) {
+    case SignalFunction::entry: return SignalKind::entry;
+    case SignalFunction::exit: return SignalKind::exit;
+    case SignalFunction::route: return SignalKind::route;
+    case SignalFunction::shunt: return SignalKind::shunt;
+    case SignalFunction::block: return SignalKind::block;
+    case SignalFunction::other: break;
+    }
+    return std::nullopt;
+}
+
+// Which of two signals the same way at one joint stays.
+int rank(const SignalKind kind) {
+    switch (kind) {
+    case SignalKind::entry: return 5;
+    case SignalKind::route: return 4;
+    case SignalKind::exit: return 3;
+    case SignalKind::block: return 2;
+    case SignalKind::shunt: return 1;
+    }
+    return 0;
+}
+
+struct Builder {
+    const RouteTrack& t;
+    const RouteStations& rs;
+    const RouteNames& names;
+    const RouteBuildOptions& opt;
+    Infrastructure& in;
+    RouteBinding& binding;
+    RouteReport& report;
+
+    // A piece's end at a node.
+    struct Leg {
+        std::uint32_t piece = no_piece;
+        int end = 0; // 0: its a
+        [[nodiscard]] bool ok() const { return piece != no_piece; }
+    };
+    std::vector<std::array<Leg, 3>> legs; // by track node: stem, plus, minus (an end: [0])
+    std::vector<bool> is_switch;          // by track node: a junction with its three ways
+    std::vector<int> way;                 // by piece: +1 the odd direction runs a → b
+    std::vector<std::array<bool, 2>> twist; // by piece and end: its way is against its node's
+    std::vector<std::pair<std::uint32_t, int>> twisted; // the same by track node and way (1 plus, 2 minus)
+    std::vector<double> potential;        // by track node: metres along the line
+    std::vector<StationId> station_id;    // by the derivation's station
+    std::vector<std::uint32_t> derived;   // by StationId: the derivation's station
+    // By piece: the stations' areas on it, merged.
+    struct Claim {
+        StationId station;
+        double lo, hi;
+    };
+    std::vector<std::vector<Claim>> claims;
+    // By piece: the tracks' labels on it.
+    struct Label {
+        StationId station;
+        std::uint32_t track; // of the derivation's station
+        double lo, hi;
+    };
+    std::vector<std::vector<Label>> labels;
+
+    // A section in the making.
+    struct Proto {
+        StationId station = StationId::none;
+        std::string name;
+        SectionKind kind = SectionKind::track;
+        std::string track; // a station track's number
+        std::uint32_t tdb = 0;
+        double at = 0.0;
+        double length = 0.0;
+        std::vector<std::uint32_t> edges;
+        std::uint32_t merged_into = none32;
+    };
+    std::vector<Proto> protos;
+    std::vector<std::uint32_t> proto_of_switch; // by track node: its switch's section
+    std::vector<std::uint32_t> edge_proto;      // by edge
+    std::vector<std::uint32_t> node_of;         // by track node: its node, none32 not made
+    std::vector<std::uint32_t> edge_piece;      // by edge: the track's piece
+    std::vector<std::uint32_t> node_track;      // by node: its track node, none32 a joint
+
+    // A joint on a piece: the signals standing there, a station's border or not.
+    struct Joint {
+        double at = 0.0;
+        std::uint32_t node = none32;
+        std::vector<std::uint32_t> signals; // the track's
+        bool border = false;
+    };
+    std::vector<std::vector<Joint>> joints; // by piece: the joints inside it, along it
+    std::vector<std::array<std::vector<std::uint32_t>, 2>> end_signals; // by piece and end: signals within a metre of it
+    std::vector<std::array<std::uint32_t, 2>> first_last; // by piece: its first and last edge
+
+    void note(std::string text) {
+        if (report.notes.size() < 200) report.notes.push_back(std::move(text));
+    }
+
+    // ---------------------------------------------------------------- the track's ways
+
+    void find_legs() {
+        legs.assign(t.nodes.size(), {});
+        is_switch.assign(t.nodes.size(), false);
+        for (std::uint32_t v = 0; v < t.nodes.size(); ++v) {
+            const auto& n = t.nodes[v];
+            for (std::uint8_t k = 0; k < n.count && k < 3; ++k) {
+                const auto p = n.pieces[k];
+                if (p == no_piece || p >= t.pieces.size()) continue;
+                const auto& piece = t.pieces[p];
+                int end = piece.a == v ? 0 : 1;
+                if (piece.a == v && piece.b == v) {
+                    // Joined at both its ends here: its a the first time, its b the second.
+                    bool before = false;
+                    for (std::uint8_t j = 0; j < k; ++j) before = before || n.pieces[j] == p;
+                    end = before ? 1 : 0;
+                } else if (piece.a != v && piece.b != v) {
+                    continue;
+                }
+                legs[v][k] = {p, end};
+            }
+            if (n.junction) {
+                is_switch[v] = legs[v][0].ok() && legs[v][1].ok() && legs[v][2].ok();
+                if (!is_switch[v]) ++report.bad_junctions;
+            }
+        }
+    }
+
+    // +1: leaving the node by this leg is the odd direction.
+    int out_sign(const Leg& leg) const { return (leg.end == 0 ? +1 : -1) * way[leg.piece]; }
+
+    void orient() {
+        ParityUnion uf(t.pieces.size());
+        const auto sigma = [](const Leg& l) { return l.end == 0 ? +1 : -1; };
+        const auto relate = [&](const Leg& a, const Leg& b, const int k) {
+            if (!a.ok() || !b.ok() || a.piece == b.piece) return;
+            (void)uf.unite(a.piece, b.piece, k * sigma(a) * sigma(b));
+        };
+        // The straight ways first: a wye's cut falls on a diverging way, not on a main track.
+        for (std::uint32_t v = 0; v < t.nodes.size(); ++v)
+            if (t.nodes[v].junction) relate(legs[v][0], legs[v][1], -1);
+        for (std::uint32_t v = 0; v < t.nodes.size(); ++v)
+            if (t.nodes[v].junction) relate(legs[v][0], legs[v][2], -1);
+        for (std::uint32_t v = 0; v < t.nodes.size(); ++v)
+            if (t.nodes[v].junction) relate(legs[v][1], legs[v][2], +1);
+        // Each class the way its «Н» and «Ч» signals say; with none, odd to the east.
+        std::map<std::uint32_t, double> vote, lean;
+        for (const auto& s : t.signals) {
+            const int oe = odd_even(s.name);
+            if (oe == 0 || s.piece >= t.pieces.size()) continue;
+            const double weight = s.function == SignalFunction::entry || s.function == SignalFunction::exit ? 3.0 : 1.0;
+            const auto [root, parity] = uf.find(s.piece);
+            vote[root] += weight * oe * s.dir * parity;
+        }
+        for (std::uint32_t p = 0; p < t.pieces.size(); ++p) {
+            const auto [root, parity] = uf.find(p);
+            const auto& line = t.pieces[p].line;
+            if (line.size() >= 2) lean[root] += parity * (line.back()[0] - line.front()[0]);
+            else lean[root] += 0.0;
+        }
+        report.orientation_classes = lean.size();
+        way.assign(t.pieces.size(), +1);
+        for (std::uint32_t p = 0; p < t.pieces.size(); ++p) {
+            const auto [root, parity] = uf.find(p);
+            const double v = vote[root];
+            const int sign = v > 0.0 ? +1 : v < 0.0 ? -1 : (lean[root] >= 0.0 ? +1 : -1);
+            way[p] = parity * sign;
+        }
+        // The legs that do not keep their node's way.
+        twist.assign(t.pieces.size(), {false, false});
+        for (std::uint32_t v = 0; v < t.nodes.size(); ++v) {
+            if (!t.nodes[v].junction) continue;
+            const auto& l = legs[v];
+            int stem_side = 0;
+            if (l[0].ok()) stem_side = out_sign(l[0]);
+            else if (l[1].ok()) stem_side = -out_sign(l[1]);
+            else continue;
+            for (const int k : {1, 2}) {
+                if (!l[k].ok() || out_sign(l[k]) == -stem_side) continue;
+                twist[l[k].piece][l[k].end] = true;
+                twisted.push_back({v, k});
+                ++report.twists;
+            }
+        }
+    }
+
+    void potentials() {
+        potential.assign(t.nodes.size(), 0.0);
+        std::vector<int> component(t.nodes.size(), -1);
+        std::vector<std::vector<std::uint32_t>> at_node(t.nodes.size());
+        for (std::uint32_t p = 0; p < t.pieces.size(); ++p) {
+            at_node[t.pieces[p].a].push_back(p);
+            if (t.pieces[p].b != t.pieces[p].a) at_node[t.pieces[p].b].push_back(p);
+        }
+        int components = 0;
+        for (std::uint32_t v = 0; v < t.nodes.size(); ++v) {
+            if (component[v] >= 0 || at_node[v].empty()) continue;
+            std::deque<std::uint32_t> queue{v};
+            component[v] = components;
+            double lowest = 0.0;
+            std::vector<std::uint32_t> members{v};
+            while (!queue.empty()) {
+                const auto u = queue.front();
+                queue.pop_front();
+                for (const auto p : at_node[u]) {
+                    const auto& piece = t.pieces[p];
+                    const auto o = piece.a == u ? piece.b : piece.a;
+                    if (component[o] >= 0) continue;
+                    component[o] = components;
+                    potential[o] = potential[u] + (piece.a == u ? +1.0 : -1.0) * way[p] * piece.length;
+                    lowest = std::min(lowest, potential[o]);
+                    members.push_back(o);
+                    queue.push_back(o);
+                }
+            }
+            for (const auto m : members) potential[m] -= lowest;
+            ++components;
+        }
+    }
+
+    [[nodiscard]] double potential_at(const std::uint32_t piece, const double offset) const {
+        return potential[t.pieces[piece].a] + way[piece] * offset;
+    }
+
+    // ---------------------------------------------------------------- the stations
+
+    void stations() {
+        struct Order {
+            double at;
+            std::string name;
+            std::uint32_t index;
+        };
+        std::vector<Order> order;
+        for (std::uint32_t i = 0; i < rs.stations.size(); ++i) {
+            const auto& st = rs.stations[i];
+            double length = 0.0, sum = 0.0;
+            const auto add = [&](const RouteTrack::Span& sp) {
+                if (sp.piece >= t.pieces.size()) return;
+                const double l = std::max(sp.to - sp.from, 1.0);
+                length += l;
+                sum += l * potential_at(sp.piece, (sp.from + sp.to) / 2);
+            };
+            for (const auto& tr : st.tracks)
+                for (const auto& sp : tr.spans) add(sp);
+            if (length == 0.0)
+                for (const auto& sp : st.area) add(sp);
+            if (length == 0.0 || st.area.empty()) {
+                ++report.stations_empty;
+                note(trf("station «%s»: no track in its area, it is left out", st.name.c_str()));
+                continue;
+            }
+            order.push_back({sum / length, st.name, i});
+        }
+        std::sort(order.begin(), order.end(), [](const Order& a, const Order& b) { return std::tie(a.at, a.name, a.index) < std::tie(b.at, b.name, b.index); });
+        station_id.assign(rs.stations.size(), StationId::none);
+        std::set<std::string> used;
+        for (const auto& o : order) {
+            Station st;
+            st.name = o.name;
+            for (int n = 2; !used.insert(st.name).second; ++n) st.name = o.name + " (" + std::to_string(n) + ")";
+            st.at_mm = milli(o.at);
+            station_id[o.index] = static_cast<StationId>(in.stations.size());
+            derived.push_back(o.index);
+            in.stations.push_back(std::move(st));
+        }
+        binding.stations = station_id;
+        // The areas and the labels by piece.
+        claims.assign(t.pieces.size(), {});
+        labels.assign(t.pieces.size(), {});
+        for (std::uint32_t i = 0; i < rs.stations.size(); ++i) {
+            const auto id = station_id[i];
+            if (id == StationId::none) continue;
+            std::map<std::uint32_t, std::vector<std::pair<double, double>>> area;
+            for (const auto& sp : rs.stations[i].area)
+                if (sp.piece < t.pieces.size()) area[sp.piece].emplace_back(std::min(sp.from, sp.to), std::max(sp.from, sp.to));
+            for (auto& [piece, list] : area) {
+                std::sort(list.begin(), list.end());
+                std::vector<std::pair<double, double>> merged;
+                for (const auto& iv : list) {
+                    if (!merged.empty() && iv.first <= merged.back().second + 0.5) merged.back().second = std::max(merged.back().second, iv.second);
+                    else merged.push_back(iv);
+                }
+                const double len = t.pieces[piece].length;
+                for (auto& iv : merged) {
+                    if (iv.first < 0.5) iv.first = 0.0;
+                    if (iv.second > len - 0.5) iv.second = len;
+                    if (iv.second - iv.first < 0.5 && !(iv.first == 0.0 && iv.second == len)) continue;
+                    claims[piece].push_back({id, iv.first, iv.second});
+                }
+            }
+            for (std::uint32_t ti = 0; ti < rs.stations[i].tracks.size(); ++ti)
+                for (const auto& sp : rs.stations[i].tracks[ti].spans)
+                    if (sp.piece < t.pieces.size() && std::abs(sp.to - sp.from) > 0.5)
+                        labels[sp.piece].push_back({id, ti, std::min(sp.from, sp.to), std::max(sp.from, sp.to)});
+        }
+        // An area that reaches past its station's entry signal: the track before the signal is the
+        // stretch's. Not where a track of the station lies there, nor where it leads to the station's
+        // own switch (a signal inside the station, read as an entry one).
+        for (const auto& s : t.signals) {
+            if (s.function != SignalFunction::entry || s.name.empty() || s.piece >= t.pieces.size()) continue;
+            const auto& piece = t.pieces[s.piece];
+            const double x = std::clamp(s.offset, 0.0, piece.length);
+            for (auto& c : claims[s.piece]) {
+                if (x <= c.lo + opt.joint_m || x >= c.hi - opt.joint_m) continue; // at its border already
+                const double from = s.dir > 0 ? c.lo : x, to = s.dir > 0 ? x : c.hi;
+                bool inside = false;
+                for (const auto& l : labels[s.piece]) inside = inside || (l.station == c.station && std::min(l.hi, to) - std::max(l.lo, from) > 1.0);
+                const bool to_end = s.dir > 0 ? from <= 0.5 : to >= piece.length - 0.5;
+                if (to_end && !inside) {
+                    const auto node = s.dir > 0 ? piece.a : piece.b;
+                    for (const auto& leg : legs[node]) {
+                        if (!leg.ok() || leg.piece == s.piece) continue;
+                        const double at = leg.end == 0 ? 0.0 : t.pieces[leg.piece].length;
+                        for (const auto& o : claims[leg.piece]) inside = inside || (o.station == c.station && at >= o.lo - 0.5 && at <= o.hi + 0.5);
+                    }
+                }
+                if (inside) continue;
+                (s.dir > 0 ? c.lo : c.hi) = x;
+                ++report.areas_trimmed;
+            }
+        }
+        for (auto& list : claims)
+            std::sort(list.begin(), list.end(), [](const Claim& a, const Claim& b) { return std::tie(a.lo, a.station) < std::tie(b.lo, b.station); });
+    }
+
+    [[nodiscard]] StationId station_at(const std::uint32_t piece, const double at) const {
+        StationId found = StationId::none;
+        for (const auto& c : claims[piece])
+            if (at >= c.lo - 0.01 && at <= c.hi + 0.01 && (found == StationId::none || c.station < found)) found = c.station;
+        return found;
+    }
+
+    // ---------------------------------------------------------------- the joints
+
+    // The track's signals the interlocking takes, by piece.
+    // A repeater («ПНI» before НI, «ПЧМ2» before ЧМ2): it shows another signal's aspect and ends
+    // no section. The files give it a block signal's function; it stands inside a station.
+    [[nodiscard]] bool repeater(const RouteTrack::Signal& s) const {
+        if (s.function != SignalFunction::block || !s.name.starts_with("П")) return false;
+        if (odd_even(std::string_view(s.name).substr(std::string_view("П").size())) == 0) return false;
+        return station_at(s.piece, std::clamp(s.offset, 0.0, t.pieces[s.piece].length)) != StationId::none;
+    }
+
+    void find_joints() {
+        joints.assign(t.pieces.size(), {});
+        end_signals.assign(t.pieces.size(), {});
+        std::vector<std::vector<std::uint32_t>> by_piece(t.pieces.size());
+        for (std::uint32_t si = 0; si < t.signals.size(); ++si) {
+            const auto& s = t.signals[si];
+            if (s.piece >= t.pieces.size()) continue;
+            if (s.name.empty()) {
+                ++report.signals_unnamed;
+                continue;
+            }
+            if (!kind_of(s.function)) {
+                ++report.signals_other;
+                continue;
+            }
+            if (repeater(s)) {
+                ++report.signals_repeaters;
+                continue;
+            }
+            ++report.signals_named;
+            by_piece[s.piece].push_back(si);
+        }
+        for (std::uint32_t p = 0; p < t.pieces.size(); ++p) {
+            const double len = t.pieces[p].length;
+            struct Mark {
+                double at;
+                std::uint32_t signal; // none32: an area's border
+            };
+            std::vector<Mark> marks;
+            for (const auto si : by_piece[p]) marks.push_back({std::clamp(t.signals[si].offset, 0.0, len), si});
+            for (const auto& c : claims[p]) {
+                if (c.lo > 0.5) marks.push_back({c.lo, none32});
+                if (c.hi < len - 0.5) marks.push_back({c.hi, none32});
+            }
+            std::sort(marks.begin(), marks.end(), [](const Mark& a, const Mark& b) { return std::tie(a.at, a.signal) < std::tie(b.at, b.signal); });
+            struct Cluster {
+                double first = 0.0;
+                double border_at = -1.0;
+                std::vector<std::uint32_t> signals;
+            };
+            std::vector<Cluster> clusters;
+            for (const auto& m : marks) {
+                if (clusters.empty() || m.at - clusters.back().first >= opt.joint_m) clusters.push_back({m.at, -1.0, {}});
+                auto& c = clusters.back();
+                if (m.signal != none32) c.signals.push_back(m.signal);
+                else if (c.border_at < 0.0) c.border_at = m.at;
+            }
+            std::vector<Joint> found;
+            for (auto& c : clusters) {
+                Joint j;
+                j.border = c.border_at >= 0.0;
+                // Where it is: its signals' place; a border alone, the border.
+                double sum = 0.0;
+                for (const auto si : c.signals) sum += std::clamp(t.signals[si].offset, 0.0, len);
+                j.at = c.signals.empty() ? c.border_at : sum / static_cast<double>(c.signals.size());
+                j.signals = std::move(c.signals);
+                found.push_back(std::move(j));
+            }
+            // One within a metre of the piece's end stands at that end; two closer than a metre are one.
+            for (auto& j : found) {
+                if (j.at <= 1.0 || len < 2.5) {
+                    for (const auto si : j.signals) end_signals[p][0].push_back(si);
+                    continue;
+                }
+                if (j.at >= len - 1.0) {
+                    for (const auto si : j.signals) end_signals[p][1].push_back(si);
+                    continue;
+                }
+                if (!joints[p].empty() && j.at - joints[p].back().at < 1.0) {
+                    auto& last = joints[p].back();
+                    last.signals.insert(last.signals.end(), j.signals.begin(), j.signals.end());
+                    last.border = last.border || j.border;
+                    continue;
+                }
+                joints[p].push_back(std::move(j));
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- nodes, edges, sections
+
+    std::uint32_t make_node(const std::uint32_t track_node, const double potential_m) {
+        Node n;
+        n.at_mm = milli(potential_m);
+        in.nodes.push_back(n);
+        node_track.push_back(track_node);
+        return static_cast<std::uint32_t>(in.nodes.size() - 1);
+    }
+
+    std::uint32_t node_for(const std::uint32_t track_node) {
+        if (node_of[track_node] == none32) node_of[track_node] = make_node(track_node, potential[track_node]);
+        return node_of[track_node];
+    }
+
+    std::uint32_t proto(Proto p) {
+        protos.push_back(std::move(p));
+        return static_cast<std::uint32_t>(protos.size() - 1);
+    }
+
+    std::uint32_t switch_proto(const std::uint32_t track_node) {
+        if (proto_of_switch[track_node] == none32) {
+            Proto p;
+            p.kind = SectionKind::switch_area;
+            p.tdb = t.nodes[track_node].tdb;
+            proto_of_switch[track_node] = proto(std::move(p));
+        }
+        return proto_of_switch[track_node];
+    }
+
+    // The station's track a part of a piece is, by its label: the one over most of it.
+    std::optional<std::uint32_t> label_on(const std::uint32_t piece, const StationId station, const double lo, const double hi) const {
+        std::map<std::uint32_t, double> overlap;
+        for (const auto& l : labels[piece])
+            if (l.station == station) overlap[l.track] += std::max(0.0, std::min(l.hi, hi) - std::max(l.lo, lo));
+        std::erase_if(overlap, [](const auto& kv) { return kv.second <= 0.0; });
+        double best = 0.0;
+        std::optional<std::uint32_t> track;
+        for (const auto& [ti, len] : overlap)
+            if (len > best && (len >= std::min(0.5 * (hi - lo), 50.0) || (overlap.size() == 1 && len >= 15.0))) {
+                best = len;
+                track = ti;
+            }
+        return track;
+    }
+
+    // The entry signal of a border's joint: the track behind it takes its name.
+    std::string border_name(const std::vector<std::uint32_t>& signals, const std::uint32_t tdb) const {
+        const RouteTrack::Signal* best = nullptr;
+        for (const auto si : signals) {
+            const auto& s = t.signals[si];
+            if (s.function != SignalFunction::entry) continue;
+            if (!best || (best->wrong_track && !s.wrong_track)) best = &s;
+        }
+        if (!best)
+            for (const auto si : signals)
+                if (!best) best = &t.signals[si];
+        return best ? best->name + "П" : "К" + std::to_string(tdb);
+    }
+
+    void build_pieces() {
+        node_of.assign(t.nodes.size(), none32);
+        proto_of_switch.assign(t.nodes.size(), none32);
+        first_last.assign(t.pieces.size(), {no_edge, no_edge});
+        for (std::uint32_t p = 0; p < t.pieces.size(); ++p) {
+            const auto& piece = t.pieces[p];
+            const double len = piece.length;
+            if (len <= 0.0) continue;
+            report.total_km += len / 1000.0;
+            // The hard points: the ends and the joints.
+            struct Point {
+                double at;
+                std::uint32_t node;
+                int kind; // 0 a switch, 1 an end, 2 a joint
+                const Joint* joint;
+            };
+            std::vector<Point> hard;
+            hard.push_back({0.0, node_for(piece.a), is_switch[piece.a] ? 0 : 1, nullptr});
+            for (auto& j : joints[p]) {
+                j.node = make_node(none32, potential_at(p, j.at));
+                hard.push_back({j.at, j.node, 2, &j});
+            }
+            hard.push_back({len, node_for(piece.b), is_switch[piece.b] ? 0 : 1, nullptr});
+            // The parts between them, each a section's.
+            struct Part {
+                double from, to;
+                std::uint32_t proto;
+            };
+            std::vector<Part> parts;
+            for (std::size_t h = 0; h + 1 < hard.size(); ++h) {
+                const auto& lo = hard[h];
+                const auto& hi = hard[h + 1];
+                const double l = hi.at - lo.at;
+                const auto station = station_at(p, (lo.at + hi.at) / 2);
+                const bool inside = station != StationId::none;
+                const bool lo_sw = lo.kind == 0, hi_sw = hi.kind == 0;
+                // A joint is the station's border when the track past it is not the station's.
+                const auto is_border = [&](const std::size_t at_hard, const bool before) {
+                    const auto& point = hard[at_hard];
+                    if (point.kind != 2) return false;
+                    if (before && at_hard == 0) return false;
+                    if (!before && at_hard + 1 >= hard.size()) return false;
+                    const auto& a = hard[before ? at_hard - 1 : at_hard];
+                    const auto& b = hard[before ? at_hard : at_hard + 1];
+                    return station_at(p, (a.at + b.at) / 2) != station;
+                };
+                const bool lo_border = inside && is_border(h, true);
+                const bool hi_border = inside && is_border(h + 1, false);
+                // What its middle is.
+                std::optional<Proto> middle;
+                if (!inside) {
+                    Proto m;
+                    m.kind = SectionKind::block;
+                    m.name = "К" + std::to_string(piece.tdb);
+                    middle = std::move(m);
+                } else if (const auto label = label_on(p, station, lo.at, hi.at)) {
+                    Proto m;
+                    m.station = station;
+                    m.track = rs.stations[derived[ix(station)]].tracks[*label].number;
+                    m.name = m.track + "П";
+                    middle = std::move(m);
+                } else if (lo_border || hi_border) {
+                    Proto m;
+                    m.station = station;
+                    m.name = border_name((lo_border ? lo : hi).joint->signals, piece.tdb);
+                    middle = std::move(m);
+                } else if (!lo_sw && !hi_sw) {
+                    Proto m;
+                    m.station = station;
+                    m.name = "К" + std::to_string(piece.tdb);
+                    middle = std::move(m);
+                }
+                const auto add_middle = [&](const double from, const double to) {
+                    Proto m = *middle;
+                    m.tdb = piece.tdb;
+                    m.at = from;
+                    m.length = to - from;
+                    parts.push_back({from, to, proto(std::move(m))});
+                };
+                if (lo_sw && hi_sw) {
+                    if (middle && l >= 8.0) {
+                        const double f = std::min(opt.fouling_m, l / 4);
+                        parts.push_back({lo.at, lo.at + f, switch_proto(piece.a)});
+                        add_middle(lo.at + f, hi.at - f);
+                        parts.push_back({hi.at - f, hi.at, switch_proto(piece.b)});
+                    } else if (l >= 4.0) {
+                        parts.push_back({lo.at, lo.at + l / 2, switch_proto(piece.a)});
+                        parts.push_back({lo.at + l / 2, hi.at, switch_proto(piece.b)});
+                    } else {
+                        parts.push_back({lo.at, hi.at, switch_proto(piece.a)});
+                    }
+                } else if (lo_sw || hi_sw) {
+                    const auto sw = switch_proto(lo_sw ? piece.a : piece.b);
+                    if (middle && l >= 4.0) {
+                        const double f = std::min(opt.fouling_m, l / 2);
+                        if (lo_sw) {
+                            parts.push_back({lo.at, lo.at + f, sw});
+                            add_middle(lo.at + f, hi.at);
+                        } else {
+                            add_middle(lo.at, hi.at - f);
+                            parts.push_back({hi.at - f, hi.at, sw});
+                        }
+                    } else {
+                        parts.push_back({lo.at, hi.at, sw});
+                    }
+                } else {
+                    add_middle(lo.at, hi.at);
+                }
+            }
+            // A way against its node's: its first part is turned, the joint behind it the twist.
+            // A piece of one part is cut in two for it; so is one joined to one switch at both its ends.
+            const bool loop = piece.a == piece.b;
+            if (parts.size() == 1 && (twist[p][0] || twist[p][1] || loop) && parts[0].to - parts[0].from >= 2.0) {
+                const auto whole = parts[0];
+                const double mid = (whole.from + whole.to) / 2;
+                parts = {{whole.from, mid, whole.proto}, {mid, whole.to, whole.proto}};
+            }
+            // The nodes along the piece and the edges between them.
+            std::vector<std::uint32_t> along{hard.front().node};
+            for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
+                std::uint32_t node = none32;
+                for (const auto& h : hard)
+                    if (std::abs(h.at - parts[i].to) < 1e-6) node = h.node;
+                if (node == none32) node = make_node(none32, potential_at(p, parts[i].to));
+                along.push_back(node);
+            }
+            along.push_back(hard.back().node);
+            auto& spans = binding.pieces[piece.tdb];
+            for (std::size_t i = 0; i < parts.size(); ++i) {
+                bool forward = way[p] > 0;
+                if (parts.size() > 1 && ((i == 0 && twist[p][0]) || (i + 1 == parts.size() && twist[p][1]))) forward = !forward;
+                Edge e;
+                e.a = forward ? along[i] : along[i + 1];
+                e.b = forward ? along[i + 1] : along[i];
+                e.length_mm = static_cast<std::int32_t>(std::max<std::int64_t>(milli(parts[i].to - parts[i].from), 1000));
+                const auto id = static_cast<std::uint32_t>(in.edges.size());
+                in.edges.push_back(e);
+                edge_proto.push_back(parts[i].proto);
+                edge_piece.push_back(p);
+                protos[parts[i].proto].edges.push_back(id);
+                const auto put = [&](std::uint32_t* slots) {
+                    if (slots[0] == no_edge) slots[0] = id;
+                    else if (slots[1] == no_edge) slots[1] = id;
+                    else ++report.slot_errors;
+                };
+                put(in.nodes[e.a].odd);
+                put(in.nodes[e.b].even);
+                spans.push_back({id, parts[i].from, parts[i].to, forward});
+                if (i == 0) first_last[p][0] = id;
+                first_last[p][1] = id;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- switches
+
+    // The station whose track is nearest to a track node, over the pieces.
+    StationId nearest_station(const std::uint32_t from) const {
+        struct At {
+            double dist;
+            std::uint32_t node;
+        };
+        std::deque<At> queue{{0.0, from}};
+        std::set<std::uint32_t> seen{from};
+        while (!queue.empty()) {
+            const At a = queue.front();
+            queue.pop_front();
+            if (a.dist > 10000.0) continue;
+            const auto& n = t.nodes[a.node];
+            for (std::uint8_t k = 0; k < n.count && k < 3; ++k) {
+                const auto p = n.pieces[k];
+                if (p == no_piece || p >= t.pieces.size()) continue;
+                if (!claims[p].empty()) return claims[p].front().station;
+                const auto& piece = t.pieces[p];
+                const auto other = piece.a == a.node ? piece.b : piece.a;
+                if (seen.insert(other).second) queue.push_back({a.dist + piece.length, other});
+            }
+        }
+        return StationId::none;
+    }
+
+    [[nodiscard]] std::uint32_t leg_edge(const Leg& leg) const { return leg.ok() ? first_last[leg.piece][leg.end] : no_edge; }
+
+    void switches() {
+        struct Made {
+            std::uint32_t track_node;
+            StationId station;
+            double at;
+        };
+        std::vector<Made> made;
+        for (std::uint32_t v = 0; v < t.nodes.size(); ++v) {
+            if (!is_switch[v] || node_of[v] == none32) continue;
+            const auto stem = leg_edge(legs[v][0]), plus = leg_edge(legs[v][1]), minus = leg_edge(legs[v][2]);
+            if (stem == no_edge || plus == no_edge || minus == no_edge || stem == plus || stem == minus || plus == minus) {
+                ++report.bad_junctions;
+                is_switch[v] = false;
+                continue;
+            }
+            // Its station: the one its stem lies in, else a branch's, else the nearest.
+            StationId station = StationId::none;
+            for (const auto& leg : legs[v]) {
+                if (station != StationId::none) break;
+                const auto& piece = t.pieces[leg.piece];
+                station = station_at(leg.piece, leg.end == 0 ? std::min(0.25, piece.length) : std::max(piece.length - 0.25, 0.0));
+            }
+            if (station == StationId::none) {
+                station = nearest_station(v);
+                if (station != StationId::none) ++report.switches_off_station;
+            }
+            if (station == StationId::none) {
+                // No station within reach: a point of the track with no switch to throw.
+                ++report.bad_junctions;
+                is_switch[v] = false;
+                continue;
+            }
+            made.push_back({v, station, potential[v]});
+        }
+        // The numbers: the diagrams' where given; else by the CIS rule, odd from the even end
+        // toward the station's axis, even from the other end.
+        std::map<std::uint32_t, std::string> number;
+        for (std::size_t si = 0; si < in.stations.size(); ++si) {
+            const auto id = static_cast<StationId>(si);
+            const auto it = names.stations.find(rs.stations[derived[si]].key);
+            const RouteNames::Station* given = it == names.stations.end() || it->second.switches.empty() ? nullptr : &it->second;
+            std::vector<const Made*> own;
+            for (const auto& m : made)
+                if (m.station == id) own.push_back(&m);
+            if (own.empty()) continue;
+            std::set<std::string> used;
+            if (given) {
+                for (const auto* m : own) {
+                    const auto found = given->switches.find(t.nodes[m->track_node].tdb);
+                    if (found != given->switches.end() && used.insert(found->second).second) number[m->track_node] = found->second;
+                }
+                for (const auto* m : own)
+                    if (!number.contains(m->track_node)) {
+                        number[m->track_node] = "с" + std::to_string(t.nodes[m->track_node].tdb);
+                        ++report.switches_unnumbered;
+                    }
+                continue;
+            }
+            double lo = 1e300, hi = -1e300;
+            for (const auto* m : own) {
+                lo = std::min(lo, m->at);
+                hi = std::max(hi, m->at);
+            }
+            const double axis = (lo + hi) / 2;
+            std::vector<const Made*> left, right;
+            for (const auto* m : own) (m->at < axis ? left : right).push_back(m);
+            std::sort(left.begin(), left.end(), [](const Made* a, const Made* b) { return std::tie(a->at, a->track_node) < std::tie(b->at, b->track_node); });
+            std::sort(right.begin(), right.end(), [](const Made* a, const Made* b) { return std::tie(b->at, a->track_node) < std::tie(a->at, b->track_node); });
+            int odd = 1, even = 2;
+            for (const auto* m : left) {
+                number[m->track_node] = std::to_string(odd);
+                odd += 2;
+            }
+            for (const auto* m : right) {
+                number[m->track_node] = std::to_string(even);
+                even += 2;
+            }
+        }
+        for (const auto& m : made) {
+            const auto v = m.track_node;
+            Switch sw;
+            sw.number = number[v];
+            sw.key = in.stations[ix(m.station)].name + ":" + sw.number;
+            sw.node = node_of[v];
+            sw.stem = leg_edge(legs[v][0]);
+            sw.plus = leg_edge(legs[v][1]);
+            sw.minus = leg_edge(legs[v][2]);
+            sw.station = m.station;
+            const auto id = static_cast<SwitchId>(in.switches.size());
+            in.nodes[sw.node].sw = id;
+            auto& p = protos[switch_proto(v)];
+            p.station = m.station;
+            p.name = sw.number + "СП";
+            in.stations[ix(m.station)].switches.push_back(id);
+            binding.switch_junction.push_back(t.nodes[v].tdb);
+            binding.switch_ways.push_back({t.pieces[legs[v][1].piece].tdb, t.pieces[legs[v][2].piece].tdb});
+            in.switches.push_back(std::move(sw));
+        }
+        for (const auto& [v, k] : twisted) {
+            if (!is_switch[v] || node_of[v] == none32 || in.nodes[node_of[v]].sw == SwitchId::none) continue;
+            const auto& sw = in.switches[ix(in.nodes[node_of[v]].sw)];
+            const auto& station = in.stations[ix(sw.station)].name;
+            if (k == 1)
+                note(trf("station «%s»: no route passes switch %s by its plus way: a wye or a loop turns the direction there", station.c_str(),
+                         sw.number.c_str()));
+            else
+                note(trf("station «%s»: no route passes switch %s by its minus way: a wye or a loop turns the direction there", station.c_str(),
+                         sw.number.c_str()));
+        }
+        // A junction that got no switch: its ways' parts are plain track.
+        for (std::uint32_t v = 0; v < t.nodes.size(); ++v) {
+            const auto pi = proto_of_switch[v];
+            if (pi == none32 || is_switch[v]) continue;
+            auto& p = protos[pi];
+            p.kind = SectionKind::track;
+            p.name = "К" + std::to_string(t.nodes[v].tdb);
+            for (const auto& leg : legs[v])
+                if (leg.ok() && p.station == StationId::none) p.station = station_at(leg.piece, leg.end == 0 ? 0.0 : t.pieces[leg.piece].length);
+            if (p.station == StationId::none) p.kind = SectionKind::block;
+        }
+    }
+
+    // ---------------------------------------------------------------- sections
+
+    std::vector<SectionId> section_of_proto;
+
+    void sections() {
+        // A name twice at a station: the longest keeps it, the rest are numbered.
+        std::map<std::pair<StationId, std::string>, std::vector<std::uint32_t>> by_name;
+        for (std::uint32_t i = 0; i < protos.size(); ++i) {
+            const auto& p = protos[i];
+            if (p.edges.empty() || p.kind == SectionKind::block || p.station == StationId::none) continue;
+            by_name[{p.station, p.name}].push_back(i);
+        }
+        for (auto& [key, list] : by_name) {
+            if (list.size() < 2) continue;
+            std::stable_sort(list.begin(), list.end(), [&](const std::uint32_t a, const std::uint32_t b) {
+                return std::tie(protos[b].length, protos[a].tdb, protos[a].at) < std::tie(protos[a].length, protos[b].tdb, protos[b].at);
+            });
+            for (std::size_t n = 1; n < list.size(); ++n) {
+                auto& p = protos[list[n]];
+                p.name += "(" + std::to_string(n + 1) + ")";
+                p.track.clear(); // the track's own section is the longest
+            }
+        }
+        // The author's names; several sections under one name become one.
+        for (std::size_t si = 0; si < in.stations.size(); ++si) {
+            const auto it = names.stations.find(rs.stations[derived[si]].key);
+            if (it == names.stations.end()) continue;
+            const auto id = static_cast<StationId>(si);
+            for (const auto& [mine, theirs] : it->second.sections) {
+                bool found = false;
+                for (auto& p : protos)
+                    if (p.station == id && p.kind != SectionKind::block && !p.edges.empty() && p.name == mine) {
+                        p.name = theirs;
+                        found = true;
+                    }
+                if (found) ++report.renames_applied;
+                else {
+                    ++report.renames_lost;
+                    note(trf("station «%s»: the name of section «%s» is not applied: the station has no such section now",
+                             in.stations[si].name.c_str(), mine.c_str()));
+                }
+            }
+        }
+        std::map<std::pair<StationId, std::string>, std::uint32_t> first_named;
+        for (std::uint32_t i = 0; i < protos.size(); ++i) {
+            auto& p = protos[i];
+            if (p.edges.empty() || p.kind == SectionKind::block || p.station == StationId::none) continue;
+            const auto [it, fresh] = first_named.emplace(std::pair{p.station, p.name}, i);
+            if (fresh) continue;
+            auto& into = protos[it->second];
+            into.edges.insert(into.edges.end(), p.edges.begin(), p.edges.end());
+            into.length += p.length;
+            if (p.kind == SectionKind::switch_area) into.kind = SectionKind::switch_area;
+            p.merged_into = it->second;
+            p.edges.clear();
+        }
+        for (auto& e : edge_proto)
+            if (protos[e].merged_into != none32) e = protos[e].merged_into;
+        // The sections, in the order of their first edges.
+        section_of_proto.assign(protos.size(), SectionId::none);
+        for (std::uint32_t e = 0; e < in.edges.size(); ++e) {
+            const auto pi = edge_proto[e];
+            if (section_of_proto[pi] == SectionId::none) {
+                const auto& p = protos[pi];
+                Section s;
+                s.name = p.name;
+                s.kind = p.kind;
+                s.station = p.station;
+                s.track = p.track;
+                if (p.station != StationId::none && p.kind != SectionKind::block) s.key = in.stations[ix(p.station)].name + ":" + p.name;
+                section_of_proto[pi] = static_cast<SectionId>(in.sections.size());
+                in.sections.push_back(std::move(s));
+            }
+            const auto id = section_of_proto[pi];
+            in.edges[e].section = id;
+            in.sections[ix(id)].edges.push_back(e);
+        }
+        for (std::size_t i = 0; i < in.sections.size(); ++i) {
+            const auto& s = in.sections[i];
+            const auto id = static_cast<SectionId>(i);
+            if (s.kind == SectionKind::block || s.station == StationId::none) continue;
+            in.stations[ix(s.station)].sections.push_back(id);
+            if (s.kind == SectionKind::track) ++report.track_sections;
+            else ++report.switch_sections;
+        }
+        // A station's tracks, in the derivation's order: each its own section.
+        for (std::size_t si = 0; si < in.stations.size(); ++si)
+            for (const auto& tr : rs.stations[derived[si]].tracks)
+                for (const auto id : in.stations[si].sections)
+                    if (in.sections[ix(id)].track == tr.number) {
+                        in.stations[si].tracks.push_back(Track{tr.number, id});
+                        break;
+                    }
+        // The switches' sections: the stem's, and a branch's where the joint is at the point itself.
+        for (std::size_t i = 0; i < in.switches.size(); ++i) {
+            auto& sw = in.switches[i];
+            const auto id = static_cast<SwitchId>(i);
+            sw.section = in.edges[sw.stem].section;
+            in.sections[ix(sw.section)].switches.push_back(id);
+            for (const auto e : {sw.plus, sw.minus}) {
+                const auto other = in.edges[e].section;
+                auto& sec = in.sections[ix(other)];
+                if (other != sw.section && std::find(sec.switches.begin(), sec.switches.end(), id) == sec.switches.end()) {
+                    sec.switches.push_back(id);
+                    if (sec.kind == SectionKind::track) sec.kind = SectionKind::switch_area;
+                }
+            }
+        }
+        for (auto& n : in.nodes) n.station = StationId::none;
+        for (const auto& e : in.edges) {
+            const auto station = in.sections[ix(e.section)].station;
+            if (station == StationId::none) continue;
+            for (const auto node : {e.a, e.b})
+                if (in.nodes[node].station == StationId::none) in.nodes[node].station = station;
+        }
+    }
+
+    // ---------------------------------------------------------------- signals
+
+    struct Standing {
+        std::uint32_t node;
+        std::uint32_t piece;
+        std::uint32_t signal; // the track's
+    };
+
+    std::map<std::uint64_t, SignalId> signal_by_place;
+
+    void signals() {
+        std::vector<Standing> standing;
+        for (std::uint32_t p = 0; p < t.pieces.size(); ++p) {
+            if (first_last[p][0] == no_edge) continue;
+            for (const auto si : end_signals[p][0]) standing.push_back({node_of[t.pieces[p].a], p, si});
+            for (const auto& j : joints[p])
+                for (const auto si : j.signals) standing.push_back({j.node, p, si});
+            for (const auto si : end_signals[p][1]) standing.push_back({node_of[t.pieces[p].b], p, si});
+        }
+        const auto dir_of = [&](const Standing& st) { return t.signals[st.signal].dir * way[st.piece] >= 0 ? +1 : -1; };
+        const auto place_of = [&](const Standing& st) { return static_cast<std::uint64_t>(st.node) * 2 + (dir_of(st) > 0 ? 1 : 0); };
+        // Two the same way at one joint: the weightier stays (the first of two alike).
+        std::map<std::uint64_t, std::size_t> best;
+        for (std::size_t i = 0; i < standing.size(); ++i) {
+            const auto [it, fresh] = best.emplace(place_of(standing[i]), i);
+            if (fresh) continue;
+            ++report.signals_doubled;
+            if (rank(*kind_of(t.signals[standing[i].signal].function)) > rank(*kind_of(t.signals[standing[it->second].signal].function))) it->second = i;
+        }
+        std::set<std::string> used;
+        for (std::size_t i = 0; i < standing.size(); ++i) {
+            const auto& st = standing[i];
+            if (best[place_of(st)] != i) continue;
+            const auto& src = t.signals[st.signal];
+            Signal s;
+            s.name = src.name;
+            s.node = st.node;
+            s.dir = static_cast<std::int8_t>(dir_of(st));
+            s.kind = *kind_of(src.function);
+            s.wrong_track = src.wrong_track;
+            s.lenses = src.lenses;
+            // Its station: an entry's is the one it leads into; another's, the one whose track it ends.
+            const auto station_of = [&](const std::uint32_t e) {
+                if (e == no_edge) return StationId::none;
+                const auto& sec = in.sections[ix(in.edges[e].section)];
+                return sec.kind == SectionKind::block ? StationId::none : sec.station;
+            };
+            const auto ahead = station_of(in.out(s.node, s.dir)[0]);
+            const auto behind = station_of(in.out(s.node, -s.dir)[0]);
+            s.station = s.kind == SignalKind::entry ? (ahead != StationId::none ? ahead : behind) : (behind != StationId::none ? behind : ahead);
+            if (s.station != StationId::none) {
+                const auto base = s.name;
+                s.key = in.stations[ix(s.station)].name + ":" + s.name;
+                bool renamed = false;
+                for (int n = 2; !used.insert(s.key).second; ++n) {
+                    s.name = base + "(" + std::to_string(n) + ")";
+                    s.key = in.stations[ix(s.station)].name + ":" + s.name;
+                    renamed = true;
+                }
+                if (renamed) ++report.renamed_signals;
+            }
+            signal_by_place.emplace(place_of(st), static_cast<SignalId>(in.signals.size()));
+            in.signals.push_back(std::move(s));
+            binding.signal_items.push_back(src.items);
+        }
+        for (std::size_t i = 0; i < in.signals.size(); ++i) {
+            const auto& s = in.signals[i];
+            if (s.station != StationId::none) in.stations[ix(s.station)].signals.push_back(static_cast<SignalId>(i));
+            else if (s.kind != SignalKind::block && s.kind != SignalKind::entry) ++report.signals_off_station;
+        }
+    }
+
+    // ---------------------------------------------------------------- stretches
+
+    [[nodiscard]] bool is_block(const std::uint32_t e) const { return e != no_edge && in.sections[ix(in.edges[e].section)].kind == SectionKind::block; }
+
+    // The one edge leaving a plain node a way; no_edge at a switch, an end, a twist.
+    [[nodiscard]] std::uint32_t onward(const std::uint32_t node, const int dir) const {
+        const auto& n = in.nodes[node];
+        if (n.sw != SwitchId::none) return no_edge;
+        const auto* out = in.out(node, dir);
+        const auto* back = in.out(node, -dir);
+        if (out[0] == no_edge || out[1] != no_edge || back[1] != no_edge) return no_edge;
+        return out[0];
+    }
+
+    void stretches() {
+        std::vector<bool> done(in.edges.size(), false);
+        struct Chain {
+            std::vector<std::uint32_t> edges; // the odd way
+            StationId a = StationId::none, b = StationId::none;
+            std::uint32_t node_a = 0, node_b = 0;
+            bool open_a = false, open_b = false; // it ends at a station's track there (not at a switch or an end)
+        };
+        std::vector<Chain> chains;
+        for (std::uint32_t e0 = 0; e0 < in.edges.size(); ++e0) {
+            if (done[e0] || !is_block(e0)) continue;
+            Chain c;
+            c.edges.push_back(e0);
+            done[e0] = true;
+            for (const int dir : {+1, -1}) {
+                auto at = in.far_node(dir > 0 ? c.edges.back() : c.edges.front(), dir);
+                for (int guard = 0; guard < 100000; ++guard) {
+                    const auto next = onward(at, dir);
+                    if (next == no_edge) break;
+                    if (!is_block(next)) {
+                        const auto station = in.sections[ix(in.edges[next].section)].station;
+                        (dir > 0 ? c.b : c.a) = station;
+                        (dir > 0 ? c.open_b : c.open_a) = true;
+                        break;
+                    }
+                    if (done[next]) break;
+                    done[next] = true;
+                    if (dir > 0) c.edges.push_back(next);
+                    else c.edges.insert(c.edges.begin(), next);
+                    at = in.far_node(next, dir);
+                }
+                (dir > 0 ? c.node_b : c.node_a) = at;
+                // A switch of a station where it ends: that station's side.
+                auto& side = dir > 0 ? c.b : c.a;
+                if (side == StationId::none && in.nodes[at].sw != SwitchId::none) side = in.switches[ix(in.nodes[at].sw)].station;
+            }
+            chains.push_back(std::move(c));
+        }
+        // The chains between the same two stations are one stretch's tracks.
+        std::map<std::pair<StationId, StationId>, std::vector<std::size_t>> groups;
+        for (std::size_t i = 0; i < chains.size(); ++i) {
+            const auto& c = chains[i];
+            if (c.a == StationId::none && c.b == StationId::none) continue;
+            groups[{c.a, c.b}].push_back(i);
+        }
+        const auto station_name = [&](const StationId id) { return id == StationId::none ? std::string("конец линии") : in.stations[ix(id)].name; };
+        std::set<std::string> block_keys;
+        for (auto& [ends, members] : groups) {
+            const auto stretch_id = static_cast<StretchId>(in.stretches.size());
+            Stretch st;
+            st.a = ends.first;
+            st.b = ends.second;
+            st.name = station_name(st.a) + " — " + station_name(st.b);
+            // Each chain's way by default: its block signals' with a name, else the entry it leads to.
+            struct Way {
+                std::size_t chain;
+                int dir;
+            };
+            std::vector<Way> ways;
+            for (const auto ci : members) {
+                const auto& c = chains[ci];
+                int votes = 0;
+                for (std::size_t i = 0; i + 1 < c.edges.size(); ++i) {
+                    const auto joint = in.edges[c.edges[i]].b;
+                    for (const int dir : {+1, -1})
+                        if (const auto it = signal_by_place.find(static_cast<std::uint64_t>(joint) * 2 + (dir > 0 ? 1 : 0)); it != signal_by_place.end())
+                            if (in.signals[ix(it->second)].kind == SignalKind::block) votes += dir;
+                }
+                if (votes == 0) {
+                    const auto entry = [&](const std::uint32_t node, const int dir) {
+                        const auto it = signal_by_place.find(static_cast<std::uint64_t>(node) * 2 + (dir > 0 ? 1 : 0));
+                        if (it == signal_by_place.end()) return 0;
+                        const auto& s = in.signals[ix(it->second)];
+                        return s.kind == SignalKind::entry ? (s.wrong_track ? -dir : dir) : 0;
+                    };
+                    votes = entry(c.node_b, +1) + entry(c.node_a, -1);
+                }
+                ways.push_back({ci, votes < 0 ? -1 : +1});
+            }
+            std::stable_sort(ways.begin(), ways.end(), [](const Way& a, const Way& b) { return a.dir > b.dir; });
+            // «I» the first odd one, «II» the first even one, then «III», «IV»…
+            static const char* const roman[] = {"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"};
+            std::vector<std::string> track_names(ways.size());
+            {
+                bool odd_named = false, even_named = false;
+                int next = 2;
+                for (std::size_t i = 0; i < ways.size(); ++i) {
+                    if (ways[i].dir > 0 && !odd_named) {
+                        track_names[i] = "I";
+                        odd_named = true;
+                    } else if (ways[i].dir < 0 && !even_named) {
+                        track_names[i] = "II";
+                        even_named = true;
+                    } else {
+                        track_names[i] = next < 12 ? roman[next] : std::to_string(next + 1);
+                        ++next;
+                    }
+                }
+            }
+            for (std::size_t wi = 0; wi < ways.size(); ++wi) {
+                const auto& c = chains[ways[wi].chain];
+                const auto track_index = static_cast<std::uint8_t>(st.tracks.size());
+                StretchTrack tr;
+                tr.name = track_names[wi];
+                tr.normal_dir = static_cast<std::int8_t>(ways[wi].dir);
+                // Its blocks: the chain's sections in order.
+                std::vector<SectionId> blocks;
+                for (const auto e : c.edges)
+                    if (blocks.empty() || blocks.back() != in.edges[e].section) blocks.push_back(in.edges[e].section);
+                const auto n = blocks.size();
+                // The name a station's diagram gives the stubs past its border: the entry signal's there.
+                const auto base = [&](const std::uint32_t node, const std::uint32_t edge) {
+                    std::string best;
+                    for (const int dir : {+1, -1}) {
+                        const auto it = signal_by_place.find(static_cast<std::uint64_t>(node) * 2 + (dir > 0 ? 1 : 0));
+                        if (it == signal_by_place.end()) continue;
+                        const auto& s = in.signals[ix(it->second)];
+                        if (s.kind == SignalKind::entry && (best.empty() || !s.wrong_track)) best = s.name;
+                    }
+                    return best.empty() ? "К" + std::to_string(t.pieces[edge_piece[edge]].tdb) : best;
+                };
+                const std::string base_a = st.a != StationId::none ? base(c.node_a, c.edges.front()) : std::string();
+                const std::string base_b = st.b != StationId::none ? base(c.node_b, c.edges.back()) : std::string();
+                if (st.a != StationId::none && c.open_a && signal_by_place.find(static_cast<std::uint64_t>(c.node_a) * 2) == signal_by_place.end())
+                    ++report.borders_unsignalled;
+                if (st.b != StationId::none && c.open_b && signal_by_place.find(static_cast<std::uint64_t>(c.node_b) * 2 + 1) == signal_by_place.end())
+                    ++report.borders_unsignalled;
+                // Two next to each station are its diagram's stubs (the nearer station's where the
+                // stretch is short); a block both diagrams draw answers to both names.
+                const std::size_t own_a = st.a != StationId::none ? std::min<std::size_t>(2, st.b != StationId::none ? (n + 1) / 2 : n) : 0;
+                const std::size_t own_b = st.b != StationId::none ? std::min<std::size_t>(2, n - own_a) : 0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    auto& s = in.sections[ix(blocks[i])];
+                    s.stretch = stretch_id;
+                    s.stretch_track = track_index;
+                    const std::size_t from_b = n - 1 - i;
+                    const auto stub_name = [&](const std::string& stub_base, const std::size_t index) { return stub_base + "-" + std::to_string(index + 1); };
+                    const auto stub_key = [&](const StationId station, const std::string& stub_base, const std::size_t index) {
+                        return in.stations[ix(station)].name + ":" + stub_name(stub_base, index);
+                    };
+                    const bool a_owns = i < own_a, b_owns = !a_owns && from_b < own_b;
+                    if (a_owns) {
+                        s.station = st.a;
+                        s.name = stub_name(base_a, i);
+                        s.key = stub_key(st.a, base_a, i);
+                    } else if (b_owns) {
+                        s.station = st.b;
+                        s.name = stub_name(base_b, from_b);
+                        s.key = stub_key(st.b, base_b, from_b);
+                    } else {
+                        s.station = StationId::none;
+                        s.name = tr.name + "/" + std::to_string(i + 1);
+                        s.key = st.name + ":" + tr.name + ":" + std::to_string(i + 1);
+                    }
+                    {
+                        const auto key = s.key, name = s.name;
+                        for (int again = 2; !block_keys.insert(s.key).second; ++again) {
+                            s.key = key + "(" + std::to_string(again) + ")";
+                            s.name = name + "(" + std::to_string(again) + ")";
+                        }
+                    }
+                    // A block the other station's diagram draws too answers to its name there.
+                    if (st.a != StationId::none && i < 2 && !a_owns)
+                        if (auto key = stub_key(st.a, base_a, i); block_keys.insert(key).second) s.also.push_back(std::move(key));
+                    if (st.b != StationId::none && from_b < 2 && !b_owns)
+                        if (auto key = stub_key(st.b, base_b, from_b); block_keys.insert(key).second) s.also.push_back(std::move(key));
+                    if (s.station != StationId::none) in.stations[ix(s.station)].sections.push_back(blocks[i]);
+                    ++report.block_sections;
+                }
+                // A signal each way at every joint between its blocks: the route's own, and the rest
+                // made here (a block's border for trains running by the cab signal).
+                for (std::size_t i = 0; i + 1 < n; ++i) {
+                    std::uint32_t joint = none32;
+                    for (const auto e : c.edges)
+                        if (in.edges[e].section == blocks[i]) joint = in.edges[e].b;
+                    for (const int dir : {+1, -1}) {
+                        const auto place = static_cast<std::uint64_t>(joint) * 2 + (dir > 0 ? 1 : 0);
+                        SignalId found = SignalId::none;
+                        if (const auto it = signal_by_place.find(place); it != signal_by_place.end()) found = it->second;
+                        if (found == SignalId::none) {
+                            Signal s;
+                            const auto number = std::to_string(dir > 0 ? 2 * i + 1 : 2 * (i + 1));
+                            s.key = st.name + ":" + tr.name + ":" + (dir > 0 ? "н" : "ч") + number;
+                            s.als_only = true;
+                            s.node = joint;
+                            s.dir = static_cast<std::int8_t>(dir);
+                            s.kind = SignalKind::block;
+                            s.lenses = "ЖЗК";
+                            found = static_cast<SignalId>(in.signals.size());
+                            in.signals.push_back(std::move(s));
+                            binding.signal_items.emplace_back();
+                            signal_by_place.emplace(place, found);
+                            ++report.signals_made;
+                        }
+                        auto& s = in.signals[ix(found)];
+                        s.stretch = stretch_id;
+                        s.stretch_track = track_index;
+                        tr.signals.push_back(found);
+                    }
+                }
+                tr.sections = std::move(blocks);
+                st.tracks.push_back(std::move(tr));
+                ++report.stretch_tracks;
+            }
+            // The station's two stretches the consoles show: the one with the most tracks each way.
+            const auto side = [&](const StationId station, StretchId Station::* slot) {
+                if (station == StationId::none) return;
+                auto& current = in.stations[ix(station)].*slot;
+                if (current == StretchId::none || in.stretches[ix(current)].tracks.size() < st.tracks.size()) current = stretch_id;
+            };
+            in.stretches.push_back(st);
+            side(st.a, &Station::right);
+            side(st.b, &Station::left);
+        }
+        // Two stations whose areas touch: no stretch between them.
+        for (const auto& e : in.edges) {
+            const auto& sec = in.sections[ix(e.section)];
+            if (sec.kind == SectionKind::block || sec.station == StationId::none) continue;
+            const auto next = onward(e.b, +1);
+            if (next == no_edge) continue;
+            const auto& other = in.sections[ix(in.edges[next].section)];
+            if (other.kind != SectionKind::block && other.station != StationId::none && other.station != sec.station) ++report.borders_joined;
+        }
+    }
+
+    // The keys nothing has given yet: blocks off every stretch, signals off every station.
+    void loose_keys() {
+        std::set<std::string> used;
+        for (const auto& s : in.sections)
+            if (!s.key.empty()) used.insert(s.key);
+        for (std::size_t i = 0; i < in.sections.size(); ++i) {
+            auto& s = in.sections[i];
+            if (!s.key.empty()) continue;
+            const auto e = s.edges.empty() ? no_edge : s.edges.front();
+            const auto tdb = e == no_edge ? 0u : t.pieces[edge_piece[e]].tdb;
+            if (s.name.empty()) s.name = "К" + std::to_string(tdb);
+            const std::string base = "—:" + s.name;
+            s.key = base;
+            for (int n = 2; !used.insert(s.key).second; ++n) s.key = base + "(" + std::to_string(n) + ")";
+        }
+        used.clear();
+        for (const auto& s : in.signals)
+            if (!s.key.empty()) used.insert(s.key);
+        for (auto& s : in.signals) {
+            if (!s.key.empty()) continue;
+            std::string base = "—:" + s.name;
+            if (s.stretch != StretchId::none) base = in.stretches[ix(s.stretch)].name + ":" + in.stretches[ix(s.stretch)].tracks[s.stretch_track].name + ":" + s.name;
+            s.key = base;
+            for (int n = 2; !used.insert(s.key).second; ++n) s.key = base + "(" + std::to_string(n) + ")";
+        }
+    }
+};
+
+} // namespace
+
+std::uint32_t RouteBinding::edge_at(const std::uint32_t tdb_node, const double offset) const {
+    const auto it = pieces.find(tdb_node);
+    if (it == pieces.end() || it->second.empty()) return no_edge;
+    const auto& spans = it->second;
+    for (const auto& s : spans)
+        if (offset <= s.to) return s.edge;
+    return spans.back().edge;
+}
+
+RouteBuildResult build_route(const RouteTrack& track, const RouteStations& stations, const RouteNames& names, const RouteBuildOptions& options) {
+    RouteBuildResult result;
+    auto infra = std::make_shared<Infrastructure>();
+    Builder b{track, stations, names, options, *infra, result.binding, result.report};
+    b.find_legs();
+    b.orient();
+    b.potentials();
+    b.stations();
+    if (infra->stations.empty()) {
+        result.error = ui::tr("the route has no station with a track: nothing to interlock");
+        return result;
+    }
+    b.find_joints();
+    b.build_pieces();
+    b.switches();
+    b.sections();
+    b.signals();
+    b.stretches();
+    b.loose_keys();
+    if (auto error = find_routes(*infra, options.search, &result.report.search); !error.empty()) {
+        result.error = std::move(error);
+        return result;
+    }
+    infra->finish();
+    auto& r = result.report;
+    r.nodes = infra->nodes.size();
+    r.edges = infra->edges.size();
+    r.sections = infra->sections.size();
+    r.switches = infra->switches.size();
+    r.signals = infra->signals.size();
+    r.routes = infra->table_routes();
+    r.stations = infra->stations.size();
+    r.stretches = infra->stretches.size();
+    result.infra = std::move(infra);
+    return result;
+}
+
+} // namespace openrts::signalling

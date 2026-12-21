@@ -40,7 +40,7 @@ void button_row(const ObjectPanel& panel) {
 
 } // namespace
 
-void object_window(Console& console, const Fonts& fonts) {
+void object_window(Console& console, const Fonts& fonts, const double time, const bool still) {
     if (!ImGui::Begin(object_window_name().c_str())) {
         ImGui::End();
         return;
@@ -62,6 +62,16 @@ void object_window(Console& console, const Fonts& fonts) {
         }
     }
     ImGui::Spacing();
+    if (!panel.blocks.empty()) {
+        Context context;
+        context.fonts = &fonts;
+        context.time = time;
+        context.still = still;
+        draw_blocks(console.object.blocks, context);
+        console.actions.insert(console.actions.end(), context.actions.begin(), context.actions.end());
+        ImGui::End();
+        return;
+    }
     // Its properties: the name dim, the value wrapped in its column.
     if (!panel.properties.empty() && ImGui::BeginTable("##properties", 2, ImGuiTableFlags_None)) {
         ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthFixed, 112.0f);

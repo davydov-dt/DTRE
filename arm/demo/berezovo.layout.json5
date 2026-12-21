@@ -22,8 +22,8 @@
     {section: "Л-I-1", a: [0, 0], b: [2.5, 0], stretch: +1},
     {section: "Л-II-2", a: [-2.5, 2], b: [0, 2], stretch: -1},
     {section: "Л-II-1", a: [0, 2], b: [2.5, 2], stretch: -1},
-    {section: "НП", a: [2.5, 0], b: [6, 0]},
-    {section: "1СП", a: [6, 0], b: [10, 0]},
+    {section: "НП", a: [2.5, 0], b: [5.1, 0]},
+    {section: "1СП", a: [5.1, 0], b: [10, 0]},
     {section: "1СП", a: [7, 0], b: [8, 1]},
     {section: "НДП", a: [2.5, 2], b: [6, 2]},
     {section: "3СП", a: [6, 2], b: [10, 2]},
@@ -92,7 +92,12 @@
     {name: "2", at: [0, 2], dir: -1, kind: "block"},
     {name: "Н", at: [2.5, 0], dir: +1, kind: "entry"},
     {name: "НД", at: [2.5, 2], dir: +1, kind: "entry", wrong_track: true},
+    // The throat's boundary toward a stretch: a shunting move ends behind such a signal (on НП, НДП, ЧП,
+    // ЧДП, never past the entry signal) and comes back into the station by it.
     {name: "М1", at: [6, 2], dir: +1, kind: "shunt"},
+    // М3 shares its side of track I with the entry signal Н and with switch 1's number: the joint of НП
+    // and 1СП stands at 5.1 and the name past the head, so that the three do not touch.
+    {name: "М3", at: [5.1, 0], dir: +1, kind: "shunt", name_ahead: true},
     {name: "Ч6", at: [18, 6], dir: -1, kind: "exit"},
     {name: "Ч4", at: [18, 4], dir: -1, kind: "exit"},
     {name: "ЧII", at: [18, 2], dir: -1, kind: "exit"},
@@ -107,6 +112,7 @@
     {name: "Н5", at: [42, -4], dir: +1, kind: "exit"},
     {name: "М4", at: [48, -4], dir: -1, kind: "shunt"},
     {name: "М2", at: [54, 0], dir: -1, kind: "shunt"},
+    {name: "М6", at: [54, 2], dir: -1, kind: "shunt", name_ahead: true},
     {name: "ЧД", at: [57.5, 0], dir: -1, kind: "entry", wrong_track: true},
     {name: "Ч", at: [57.5, 2], dir: -1, kind: "entry"},
     {name: "3", at: [60, 0], dir: +1, kind: "block"},
@@ -122,7 +128,7 @@
     {text: "7 (тупик)", at: [52.6, -4], section: "7П", small: true},
   ],
   section_labels: [
-    {section: "НП", at: [4.25, 0.62]},
+    {section: "НП", at: [3.8, 0.62]},
     {section: "НДП", at: [4.25, 3.45]},
     {section: "ЧП", at: [55.75, 1.38]},
     {section: "ЧДП", at: [55.75, -1.45]},
@@ -138,7 +144,7 @@
     {section: "12СП", at: [45.25, -2.62]},
     {section: "14СП", at: [49.4, -4.62]},
     {section: "2СП", at: [53.6, -0.62]},
-    {section: "4СП", at: [53.6, 2.62]},
+    {section: "4СП", at: [53.0, 1.38]},
   ],
   platforms: [
     {a: [23, 2.5], b: [37, 3.4], text: "платформа"},

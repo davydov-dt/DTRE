@@ -243,6 +243,8 @@ std::vector<std::string> ChatWindow::talkers(const double now) const {
 
 void ChatWindow::hear(NetSession& net, audio::AudioEngine* sound, const double now) {
     auto frames = net.take_voice();
+    // The dispatchers' selector (a console's talk in openrts-arm) is not the radio: not played here.
+    std::erase_if(frames, [](const net::VoiceFrame& f) { return f.selector; });
     // A console: the other dispatchers not heard unless asked for (a talk
     // going on when it is switched off plays out what came).
     if (console_ && !hear_dispatchers_) std::erase_if(frames, [](const net::VoiceFrame& f) { return f.dispatcher; });

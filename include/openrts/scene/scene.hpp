@@ -204,7 +204,8 @@ void set_world_pose(Object& object, const Pose& pose);
 // (register_scene_components; a plugin's own), no static initialisation.
 class Registry {
 public:
-    using Make = std::unique_ptr<Component> (*)();
+    // A function, or a closure (a mod's component class: its description).
+    using Make = std::function<std::unique_ptr<Component>()>;
 
     template <typename T>
     void add() {

@@ -5,8 +5,7 @@
 #include <cmath>
 #include <cstdint>
 
-// What each part does is docs/reverse/brakes-dll.md §11, in its order.
-// The numbers and the order of the rules are Brakes.dll's, so a run can be
+// The numbers and the rules are the installed КЛУБ's, so a run can be
 // set against its golden runs; float arithmetic follows it where a rounding
 // shows (the whole km/h and metres it compares).
 namespace openrts::simulation {
@@ -42,9 +41,38 @@ struct Sounds {
 
 bool no_codes(const std::uint32_t aspect) { return aspect == 0 || aspect == 8; }
 
+// The real КЛУБ-У and БЛОК take no codes in the shunting mode nor in double
+// traction (РДТ): Б on the screen, whatever the track gives (openRTS,
+// klub_real_rules(); testers 2026-12-17). Brakes.dll's take them on.
+bool takes_no_codes(const KlubState& s) {
+    return klub_real_rules() && (!(s.flags & f::train_mode) || (s.flags & f::double_traction));
+}
+
 void ask(KlubState& s, const float at_least = 4.9f) {
     s.flags |= f::vigilance;
     if (s.timer < at_least) s.timer = at_least;
+}
+
+// openRTS's (KlubState::stop_beyond): the first stop signal beyond the
+// КЛУБ's target signal, m from the front (-1 none known). The target in the
+// ALSN array is the map's, found by its route database unit, where the map
+// gives one, else the first train signal (Brakes.dll's way); a map's target
+// the array has not (the map's way is not the one the switches lie for):
+// nothing known beyond. A stop: a train signal at STOP or STOP_AND_PROCEED
+// (КЖ's red, or no codes), as far past the target as the array has it,
+// counted from the target's distance the КЛУБ goes by (the map's).
+float stop_beyond(const KlubInputs& in, const float target_distance) {
+    const bool map_target = in.ek.given && in.ek.matched && in.ek.has_target;
+    const KlubSignal* target = nullptr;
+    for (const auto& g : in.signals) {
+        if (!(g.flags & 1)) continue;
+        if (target) {
+            if (g.aspect[0] <= 1) return target_distance + (g.distance - target->distance);
+        } else if (!map_target || (in.ek.unit >= 0 && g.unit == in.ek.unit)) {
+            target = &g;
+        }
+    }
+    return -1.0f;
 }
 
 // _ALSN: the signal, the limits, the next limit and the target.
@@ -62,6 +90,23 @@ void alsn(KlubState& s, const KlubInputs& in) {
     // Its frequency not the route's (KlubInputs::alsn_frequency): no codes
     // from any signal, Б, or К after КЖ.
     const bool lost = klub_codes_lost(s);
+    // Not taking codes (the shunting mode, РДТ): the КЖ taken before is
+    // forgotten with them, so the train mode after it starts as the КЛУБ
+    // does when switched on, Б without codes (testers 2026-12-17: an engine
+    // shunted up to a train standing at a red, coupled behind its cars,
+    // came out on КЖ in the train mode and РДТ was refused on it).
+    const bool deaf = takes_no_codes(s);
+    if (deaf) {
+        s.device &= ~d::after_kzh;
+        s.kzh_distance = -1.0f;
+        if (s.previous_aspect == 1) s.previous_aspect = 0;
+    }
+    // Cars ahead of the engine (it is not the train's leading vehicle): the
+    // codes come from the signal's end of the block and the first wheels
+    // they meet, the cars', shunt them. Under the real rules no code from
+    // any signal, whatever Cabin::Signal says (Brakes.dll's takes its
+    // aspect 8 where the arrays have no train signal).
+    const bool behind_cars = in.cars_ahead && klub_real_rules();
     if (!in.signals.empty()) {
         for (const auto& g : in.signals) {
             if ((g.flags & 2) && !found && g.aspect[1] == 2) {
@@ -72,7 +117,7 @@ void alsn(KlubState& s, const KlubInputs& in) {
             if (!(g.flags & 1)) continue;
             if (!found) {
                 found = true;
-                const bool none = (g.flags & 0x10) || in.cars_ahead || lost;
+                const bool none = (g.flags & 0x10) || in.cars_ahead || lost || deaf;
                 s.signal.aspect[0] = none ? 8 : g.aspect[0];
                 s.signal.distance = g.distance;
                 s.signal.speed_limit = none ? 0.0f : g.speed_limit;
@@ -94,9 +139,12 @@ void alsn(KlubState& s, const KlubInputs& in) {
                 // RESTRICTING, as the dispatcher's shunting order sets it;
                 // testers 2026-12-12, a train running on КЖ got К at once).
                 // Its section still gives КЖ; К once the train is past it
-                // (Brakes.dll showed К at once, as the old RTS).
-                const bool kzh_ahead = (s.device & d::after_kzh) && !lost && klub_kzh_until_passed() && s.kzh_distance >= 0.0f &&
-                                       g.distance <= s.kzh_distance + 5.0f;
+                // (Brakes.dll showed К at once, as the old RTS). Not behind
+                // cars: no code reaches the engine there (testers
+                // 2026-12-17: one coupled behind a train standing at that
+                // red kept its КЖ).
+                const bool kzh_ahead = (s.device & d::after_kzh) && !lost && !in.cars_ahead && klub_kzh_until_passed() &&
+                                       s.kzh_distance >= 0.0f && g.distance <= s.kzh_distance + 5.0f;
                 if (kzh_ahead && (no_codes(s.signal.aspect[0]) || s.signal.aspect[0] == 2)) {
                     s.signal.aspect[0] = 1;
                     s.signal.speed_limit = 0.0f;
@@ -117,7 +165,8 @@ void alsn(KlubState& s, const KlubInputs& in) {
                     s.kzh_distance = -1.0f;
                 }
             }
-            if (!s.alsen_table || s.alsen_table >= 5) break;
+            // АЛС-ЕН's count neither where no code is taken (real rules).
+            if (!s.alsen_table || s.alsen_table >= 5 || deaf || behind_cars) break;
             if (g.aspect[0] != 6 && g.aspect[0] != 7) break;
             ++s.alsen_count;
             if (s.alsen_count > 4) s.alsen_count = 4;
@@ -131,7 +180,7 @@ void alsn(KlubState& s, const KlubInputs& in) {
         s.signal.aspect[0] = 2;
         s.signal.speed_limit = white_limit;
     }
-    if (lost && !found) {
+    if (!found && (lost || deaf || behind_cars)) {
         // No signal's codes taken: none, whatever RTS's Cabin::Signal says.
         if (!(s.device & d::after_kzh)) {
             s.signal.aspect[0] = 2;
@@ -147,6 +196,9 @@ void alsn(KlubState& s, const KlubInputs& in) {
     // codes give it. САУТ keeps the signal actually ahead.
     s.saut_signal_distance = s.signal.distance;
     if (in.ek.given && in.ek.matched && in.ek.has_target) s.signal.distance = in.ek.distance;
+    // A stop signal beyond the target (the real rules; update() takes it on
+    // З or Ж in the ЭК mode).
+    s.stop_beyond = klub_real_rules() ? stop_beyond(in, s.signal.distance) : -1.0f;
     auto& aspect = s.signal.aspect[0];
     if (aspect == 1) {
         s.signal.speed_limit = 0.0f;
@@ -206,6 +258,7 @@ std::string klub_why_text(const KlubState& s) {
     case KlubWhy::shunting: return "маневровый режим: 60";
     case KlubWhy::saut: return "САУТ " + std::to_string(speed);
     case KlubWhy::floor_10: return "не ниже 10";
+    case KlubWhy::curve_stop_beyond: return "торможение к красному за светофором: остановка через " + std::to_string(metres) + " м";
     }
     return {};
 }
@@ -241,7 +294,7 @@ void delay(KlubState& s, const KlubSettings& k, const KlubInputs& in) {
     }
 }
 
-// updateKLUB.
+// The КЛУБ's step.
 void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sounds& sound, KlubOutput& out) {
     const float dt = in.dt;
     const float v = std::abs(in.speed);
@@ -318,6 +371,7 @@ void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sou
         s.why_distance = 0.0f;
     };
     s.why = static_cast<std::uint8_t>(KlubWhy::none);
+    const bool curve_marked = (s.marks & 2u) != 0; // a curve's tone given before this step
     if (aspect <= 1 && in.powered && klub_ek(s)) {
         if (static_cast<float>(whole(s.limit)) * 12.5f <= s.signal_metres) {
             s.marks &= ~2u;
@@ -351,6 +405,24 @@ void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sou
                 s.marks |= 2;
                 sound.notice();
             }
+        }
+    }
+    // openRTS's (the real rules; testers 2026-12-17): on З or Ж in the ЭК
+    // mode a stop signal beyond the one ahead (KlubState::stop_beyond) has
+    // its stop curve too, at the КЖ's 0.08 km/h a metre, whichever is
+    // lower. A short block past a yellow is braked for from before the
+    // yellow (the train came to it at 60 with the red after it nearer than
+    // the КЖ's curve needs); past a yellow by 750 m or more it never binds
+    // (60 km/h's metres). The curve's tone as the others', once.
+    if (klub_real_rules() && in.powered && klub_ek(s) && aspect >= 3 && aspect <= 7 && s.stop_beyond >= 0.0f) {
+        const auto stop = static_cast<float>(static_cast<double>(s.stop_beyond) * 0.08);
+        if (stop + 0.01f < s.permitted) {
+            s.permitted = stop;
+            s.why = static_cast<std::uint8_t>(KlubWhy::curve_stop_beyond);
+            s.why_speed = 0.0f;
+            s.why_distance = s.stop_beyond;
+            if (!(s.marks & 2) && !curve_marked) sound.notice();
+            s.marks |= 2;
         }
     }
     const auto set_why = [&](const KlubWhy why, const float speed) {
@@ -491,10 +563,9 @@ void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sou
     s.drawn_permitted = s.permitted;
     if ((s.device & d::saut_on) && (k.setup & 1) && !(s.flags & f::white_799) && (!(s.flags & f::white_809) || aspect != 2) &&
         (s.flags & f::train_mode)) {
-        // updateKLUB's drawing does it ("САУТ" / "С" on the screen; the sum
+        // The КЛУБ's drawing does it ("САУТ" / "С" on the screen; the sum
         // in the x87's precision). Brakes.dll's ЭП1 run shows it on both
-        // cabs' screens, though its code reads as doing it in the first
-        // cab drawn only (PROBABLE: all of them).
+        // cabs' screens.
         // САУТ's speed shown: openRTS's own, else Brakes.dll's.
         const float saut_permitted = in.saut_in.own ? s.saut_shown : in.saut_permitted;
         if (k.setup & 8) {
@@ -733,7 +804,7 @@ void answers(KlubState& s, const KlubSettings& k, const KlubInputs& in, const So
     }
 }
 
-// SwitchKLUB: one key (CanSwitch, the КЛУБ powered, the working cab).
+// One key of the КЛУБ (CanSwitch, the КЛУБ powered, the working cab).
 void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPress& press, const Sounds& sound) {
     const bool standing = whole(kmh_of(in.speed)) == 0;
     const auto done = [&] { sound.accept(); };
@@ -768,12 +839,27 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
             done();
         }
         return;
-    case KlubKey::mp:
+    case KlubKey::mp: {
         sound.add(3197);
         if (s.flags & f::double_traction) s.flags &= ~(f::double_traction | f::traction_262);
-        if (standing && in.rb_held && (s.flags & f::train_mode)) {
+        // Double traction (РДТ): the МП with the РБ held, standing.
+        // Brakes.dll's from the train mode, whatever the aspect. The real
+        // КЛУБ-У's and БЛОК's (openRTS, klub_real_rules(); testers
+        // 2026-12-17) from the shunting mode too, their way for a second
+        // engine coupled up in it, and never on КЖ or К: К799 or the ВК
+        // with the РБ gives Б first.
+        const bool real = klub_real_rules();
+        const auto shown = s.signal.aspect[0];
+        const bool prohibiting = shown == 1 || no_codes(shown);
+        if (standing && in.rb_held && ((s.flags & f::train_mode) || real) && !(real && prohibiting)) {
             if (s.flags & f::double_traction) s.flags &= ~(f::double_traction | f::traction_262);
             else s.flags |= f::double_traction;
+            // From the shunting mode: РДТ is the train mode's (the "П"
+            // blinking), out of the train order.
+            if (!(s.flags & f::train_mode)) {
+                s.flags |= f::train_mode;
+                s.train_order = false;
+            }
             sound.accept();
             done();
             return;
@@ -790,6 +876,7 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
         }
         done();
         return;
+    }
     case KlubKey::command:
         sound.add(3197);
         s.flags ^= f::command_mode;
@@ -1000,6 +1087,47 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
     }
 }
 
+// openRTS's tone when the permitted speed shown rises (the real КЛУБ-У's and
+// the БЛОК's, testers 2026-12-17; klub_real_rules()): the КЛУБ's notice tone
+// (3198, the БЛОК's 3196) once the rise has come to 2 km/h, taken at the
+// redraws (the speed on the screen, САУТ's where it rules). One a rise:
+// redraws in a row each higher are one rise (САУТ's speed moves 10 km/h a
+// second). None during the start (its 20 s test), at the first redraw with
+// the ЭПК key in (the speed was not shown before), for the curve's metres
+// (under 2 km/h and not in a row), nor where another tone or a key of the
+// КЛУБ told it within the second before: a better aspect and a rising limit
+// taken have Brakes.dll's tone, a mode, a speed or a track entered the key's.
+void rise_tone(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sounds& sound, const bool redrawn) {
+    bool told = (k.setup & 2) && in.powered && !in.keys.empty();
+    for (const auto c : sound.out.sounds)
+        if (c == 3192 || c == 3196 || c == 3198) told = true;
+    if (told) s.notice_age = 0.0f;
+    else if (s.notice_age < 10.0f) s.notice_age += in.dt;
+    if (!in.powered || !in.epk_key || s.powered_time < 20.0f) {
+        s.rise_shown = -1.0f;
+        s.rise_from = -1.0f;
+        return;
+    }
+    if (!redrawn) return;
+    const auto shown = static_cast<float>(std::lround(s.drawn_permitted));
+    if (s.rise_shown >= 0.0f && shown > s.rise_shown) {
+        if (s.rise_from < 0.0f) {
+            s.rise_from = s.rise_shown;
+            s.rise_told = s.notice_age <= 1.0f;
+        }
+        if (!s.rise_told && shown >= s.rise_from + 2.0f) {
+            s.rise_told = true;
+            if (klub_real_rules()) {
+                sound.notice();
+                s.notice_age = 0.0f;
+            }
+        }
+    } else {
+        s.rise_from = -1.0f;
+    }
+    s.rise_shown = shown;
+}
+
 } // namespace
 
 void step_klub(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOutput& out) {
@@ -1071,12 +1199,17 @@ void step_klub(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOu
     // САУТ first, before the permitted speed (it reads this step's ALSN).
     if (saut_here) saut::step(s, k, in, out);
     if (k.setup & 2) update(s, k, in, sound, out);
+    // The screen redrawn this step (update()'s clock back at 0).
+    const bool redrawn = (k.setup & 2) && in.powered && s.redraw == 0.0f;
     if (k.setup & 4) tskbm(s, k, in, out);
     if (k.setup & 2) epk(s, k, in, sound, out);
     // Switched after Run: the РБ, the РБС, the ЭПК key; any switch starts
     // ТСКБМ's timer again unless it asks.
     answers(s, k, in, sound);
     if (in.switched && !(s.flags & f::tskbm)) s.tskbm_timer = 90.0f;
+    // After every other sound of the step: one tone a rise of the permitted
+    // speed, none where another told it.
+    if (k.setup & 2) rise_tone(s, k, in, sound, redrawn);
     if (in.saut_in.own && (k.setup & 1)) saut::switched(s, in, out);
 }
 

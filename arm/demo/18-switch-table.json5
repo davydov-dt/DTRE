@@ -1,0 +1,167 @@
+// Sheet 18 of the plan (docs/images/signalling/18-switch-table.png): the
+// window «Стрелки станции»: every switch in a table (position, control, what
+// locks it, its blocking, section, throw time, last command), the ones with a
+// problem tinted, the chosen ones framed on the diagram too, and the group
+// commands, which act on the free ones only and say which they skip.
+{
+  base: "dsp-base.json5",
+  sheet: "18",
+  title: "Стрелки станции: таблица",
+  caption: "положение, контроль, кем замкнута, блокировка, секция, перевод, последняя команда; проблемные подсвечены; групповые команды — только для свободных, с пропусками",
+
+  layout: "panels",
+  dock: {
+    split: "up", size: 436,
+    a: ["station", "park", "stretch_left", "stretch_right"],
+    b: ["switches", "queue", "journal"],
+  },
+  front: ["switches", "station"],
+
+  windows: [
+    {
+      id: "station",
+      title: "Станция Берёзово",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { toggle: "Номера поездов", on: true },
+            { toggle: "Имена секций", on: true },
+            { combo: "Масштаб: по окну", options: ["Масштаб: по окну", "Масштаб: 100 %", "Масштаб: 150 %"], width: 176 },
+            "->",
+            { chip: "Выбрано в таблице: 3, 7, 9, 11", tone: "info" },
+        ] },
+        { diagram: {
+            state: {
+              routes: ["Н-3П", "Н5-7П", "Ч-4П"],
+              // What is left of the cancelled М2 → IП releases (one timer for both sections).
+              release: { "2СП": { left: "0:53", fraction: 0.12 }, "10СП": { left: "", fraction: 0.12, timer: false } },
+              trains: [
+                { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+                { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 30 },
+                { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 34 },
+                { number: "2406", section: "Пр-II-2", dir: -1, kind: "freight", x: 61.0, side: "below" },
+              ],
+              switches: {
+                "6": "moving",
+                "7": { pos: "plus", blocked: true },
+                "3": "nocontrol",
+                "12": { pos: "plus", local: true },
+              },
+              signals: { "Н": "YY", "Н5": "W", "1": "Y", "2": "Y", "3": "G", "4": "Y" },
+              selected: [["switch", "3"], ["switch", "7"], ["switch", "9"], ["switch", "11"]],
+            },
+          },
+          height: -30,
+        },
+        { legend: [
+            ["line", "route", "маршрут (замкнут)"],
+            ["release", "", "разделка (таймер)"],
+            ["swmoving", "track", "переводится"],
+            ["ring", "nocontrol", "без контроля"],
+            ["swframe", "sw_lock", "заблокирована (ИЗ)"],
+            ["key", "local", "местное управление"],
+            ["frame", "selected", "выбрана"],
+        ] },
+      ],
+    },
+    {
+      id: "switches",
+      title: "Стрелки станции 13",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { check: "Только проблемные" },
+            { gap: 6 },
+            { combo: "Горловина: обе", options: ["Горловина: обе", "Горловина: Н (нечётная)", "Горловина: Ч (чётная)"], width: 210 },
+            { input: "", hint: "поиск: номер, секция", width: 250 },
+            { chip: "проблемных 3: 3 — без контроля, 7 — блок, 12 — местное", tone: "warn" },
+            "->",
+            { text: "выбрано 4 из 13", dim: true },
+        ] },
+        { table: {
+            columns: [
+              { title: "", width: 26 },
+              { title: "№", width: 42, align: "m" },
+              { title: "Положение", width: 150 },
+              { title: "Контроль", width: 246 },
+              { title: "Замкнута кем", width: 236 },
+              { title: "Блокировка", width: 262 },
+              { title: "Секция", width: 92 },
+              { title: "Перевод", width: 82, align: "r" },
+              "Последняя команда",
+            ],
+            rows: [
+              [{ check: "" }, "1", { chip: "плюс" }, "есть", "маршрут Н → 3П (#1047)", "—", "1СП", "1,0 с", "12:41:05 · маршрут Н → 3П (ДСП): уже стояла"],
+              { cells: [{ check: "", on: true }, "3", { chip: "без контроля", tone: "error" }, { text: "нет 12 с (с 12:41:55)", tone: "error" }, "—", "—", "3СП", "—",
+                        { text: "12:41:54 · в «+» (ДСП): контроль не пришёл", tone: "error" }], fill: "error", outline: true },
+              [{ check: "" }, "5", { chip: "плюс" }, "есть", "—", "—", "5СП", "1,0 с", "12:20:10 · в «+» (ДСП)"],
+              { cells: [{ check: "", on: true }, "7", { chip: "плюс" }, "есть", "—", { text: "ДСП, 12:30:12 — ремонт пути 6", tone: "blocked" }, "7СП", "1,0 с",
+                        "12:30:12 · замкнуть (ДСП)"], fill: "blocked", outline: true },
+              { cells: [{ check: "", on: true }, "9", { chip: "минус" }, "есть", "маршрут Н → 3П (#1047)", "—", "9СП", "0,9 с", "12:41:06 · в «−» маршрутом за 0,9 с"], outline: true },
+              { cells: [{ check: "", on: true }, "11", { chip: "минус" }, "есть", "маршрут Н → 3П (#1047)", "—", "11СП", "1,0 с", "12:41:06 · в «−» маршрутом за 1,0 с"], outline: true },
+              [{ check: "" }, "2", { chip: "плюс" }, "есть", { text: "разделка М2 → IП (#1050)", tone: "release" }, "—", "2СП", "1,0 с", "12:42:00 · отмена М2 → IП (ДСП): разделка"],
+              [{ check: "" }, "4", { chip: "плюс" }, "есть", "маршрут Ч → 4П (#1052)", "—", "4СП", "1,0 с", "12:42:05 · маршрут Ч → 4П (ДСП): уже стояла"],
+              [{ check: "" }, "6", { chip: "переводится", tone: "warn" }, { text: "нет: в пути 0,6 с из 1,0 с", tone: "moving" }, "маршрут Ч → 4П (#1052)", "—", "6СП", "1,0 с", "12:42:05 · в «−» маршрутом Ч → 4П"],
+              [{ check: "" }, "8", { chip: "минус" }, "есть", "маршрут Ч → 4П (#1052)", "—", "8СП", "1,0 с", "12:31:12 · в «−» маршрутом Ч → 4П; осталась"],
+              [{ check: "" }, "10", { chip: "плюс" }, "есть", { text: "разделка М2 → IП (#1050)", tone: "release" }, "—", "10СП", "1,0 с", "12:42:00 · отмена М2 → IП (ДСП): разделка"],
+              { cells: [{ check: "" }, "12", { chip: "плюс" }, "есть", "—", { text: "местное: ключ у составителя", tone: "local" }, "12СП", "1,1 с", "12:38:20 · передана на местное (ДСП)"], fill: "local" },
+              [{ check: "" }, "14", { chip: "плюс" }, "есть", "маневровый Н5 → 7П (#1049)", "—", "14СП", "1,0 с", "12:41:29 · маневровый Н5 → 7П: уже стояла"],
+            ],
+          },
+          height: -56,
+        },
+        { columns: [
+            [
+              { row: [
+                  { button: "Перевести выбранные в «+»", sub: "только свободные: 1 из 4" },
+                  { button: "Перевести выбранные в «−»", sub: "только свободные: 1 из 4" },
+                  { button: "Снять блокировку", sub: "с 7" },
+                  { button: "Заблокировать выбранные", sub: "3, 9, 11" },
+                  { button: "Вспомогательный перевод…", sub: "только по одной стрелке", responsible: true, disabled: true },
+              ] },
+            ],
+            [
+              { text: "Перевести выбранные в «+»:", font: "bold" },
+              { text: "переведётся 3 (повторный перевод — вернуть контроль); пропущены 9 и 11 — замкнуты маршрутом Н → 3П, 7 — заблокирована ИЗ", dim: true },
+            ],
+          ],
+          widths: [1090, 1],
+        },
+      ],
+    },
+    {
+      id: "queue",
+      title: "Очередь маршрутов",
+      blocks: [
+        { table: {
+            columns: [{ title: "№", width: 30, align: "m" }, { title: "Маршрут", width: 134 }, { title: "Поезд", width: 88 }, { title: "Состояние", width: 172 }, "Что делается / почему ждёт", { title: "Поставил", width: 104 }],
+            rows: [
+              ["1", "Ч → 4П", { train: { number: "2406", kind: "freight", dir: -1 } }, { chip: "устанавливается", tone: "warn" }, "стрелка 6 переводится в «−»; затем откроется Ч", "ДСП"],
+            ],
+        } },
+      ],
+    },
+    {
+      id: "journal",
+      title: "Журнал",
+      blocks: [
+        { table: {
+            columns: [{ title: "Время", width: 86 }, "Событие"],
+            rows: [
+              ["12:42:05", "Маршрут Ч → 4П: команда принята, стрелка 6 переводится в «−»"],
+              ["12:42:00", "Отмена М2 → IП: разделка секций 2СП, 10СП — 1:00"],
+              ["12:41:54", { text: "Стрелка 3: команда в «+», контроль не пришёл", tone: "error" }],
+            ],
+        } },
+      ],
+    },
+  ],
+
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Стрелка 3: без контроля 12 с", tone: "error", right: true },
+    { text: "Время игры 12:42:07 · ×1", right: true },
+  ],
+}

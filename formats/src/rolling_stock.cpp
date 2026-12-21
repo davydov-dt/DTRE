@@ -237,6 +237,71 @@ std::vector<EngineParameter> read_parameters(std::string_view text, TextRange bl
     return out;
 }
 
+// ORTSComponents ( Component ( "type" Field ( value ) ... ) SetComponent (
+// "type" Field ( value ) ) RemoveComponent ( "type" ) ): a script mod's
+// components on the car (docs/mods-api.md §6.4), in the file's order.
+std::vector<CarComponentEntry> read_components(std::string_view text) {
+    std::vector<CarComponentEntry> out;
+    const auto block = rts_find(text, "ortscomponents", {0, text.size()});
+    if (!block) return out;
+    // The entry's own brackets from `open` ('('), quotes kept whole.
+    const auto closing = [&](std::size_t open, const std::size_t end) {
+        int depth = 0;
+        bool quoted = false;
+        for (; open < end; ++open) {
+            const char c = text[open];
+            if (c == '"') quoted = !quoted;
+            if (quoted) continue;
+            if (c == '(') ++depth;
+            else if (c == ')' && --depth == 0) return open;
+        }
+        return end;
+    };
+    std::size_t at = block->begin;
+    while (at < block->end) {
+        while (at < block->end && detail::rts_space(text[at])) ++at;
+        if (at >= block->end) break;
+        const auto word = rts_token(text, at, block->end);
+        auto open = rts_next(text, at, block->end);
+        if (word.empty() || open >= block->end || text[open] != '(') break;
+        const auto close = closing(open, block->end);
+        CarComponentEntry e;
+        e.act = word == "removecomponent" ? CarComponentEntry::Act::remove
+              : word == "setcomponent"    ? CarComponentEntry::Act::set
+                                          : CarComponentEntry::Act::add;
+        const bool known = word == "component" || word == "setcomponent" || word == "removecomponent";
+        std::size_t inner = open + 1;
+        while (inner < close && detail::rts_space(text[inner])) ++inner;
+        if (known && inner < close) {
+            e.type = rts_token(text, inner, close);
+            inner = rts_next(text, inner, close);
+            // Its fields: name ( value ).
+            while (inner < close) {
+                while (inner < close && detail::rts_space(text[inner])) ++inner;
+                if (inner >= close) break;
+                const auto name = rts_token(text, inner, close);
+                const auto field_open = rts_next(text, inner, close);
+                if (name.empty() || field_open >= close || text[field_open] != '(') break;
+                const auto field_close = closing(field_open, close);
+                std::size_t v = field_open + 1;
+                while (v < field_close && detail::rts_space(text[v])) ++v;
+                std::string value;
+                if (v < field_close && text[v] == '"') {
+                    value = rts_token(text, v, field_close);
+                } else {
+                    value = std::string(text.substr(v, field_close - v));
+                    while (!value.empty() && detail::rts_space(value.back())) value.pop_back();
+                }
+                e.fields.emplace_back(name, std::move(value));
+                inner = field_close + 1;
+            }
+            if (!e.type.empty()) out.push_back(std::move(e));
+        }
+        at = close + 1;
+    }
+    return out;
+}
+
 // Every block `keyword` inside `within`, in order.
 std::vector<TextRange> blocks(std::string_view text, std::string_view keyword, TextRange within) {
     std::vector<TextRange> out;
@@ -626,6 +691,7 @@ WagonDefinition parse_wagon(const std::string_view bytes) {
     const auto block = rts_find(t, "wagon");
     if (!block) return {.error = "no Wagon block"};
     wagon.name = rts_token(t, block->begin, block->end);
+    wagon.components = read_components(t);
     const auto type = own_values(t, "type", *block).token();
     wagon.kind = type == "freight" ? WagonKind::freight
         : type == "carriage"       ? WagonKind::passenger
@@ -862,6 +928,7 @@ WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, 
         }
         if (wagon.engine && !own_capacity && given.compressor_capacity) wagon.engine->compressor_capacity = *given.compressor_capacity;
         if (!file_gear && !own_gear && given.draft_gear) wagon.draft_gear = *given.draft_gear;
+        wagon.pack_components = std::move(given.components);
     }
     // openRTS: a distributor script, next to the file.
     if (auto& brakes = wagon.brakes; !brakes.distributor_script.empty()) {

@@ -6,7 +6,7 @@
 namespace openrts::simulation {
 
 CabBrakeNumbers CabBrakeNumbers::brakes_dll() {
-    // MaDaDev's Brakes.dll's (docs/reverse/brakes-dll.md §10).
+    // The installed Brakes.dll's, as runs show them.
     CabBrakeNumbers n;
     n.charge_ur_rate = 0.18f;
     n.charge_ur_gain = 2.0f;
@@ -326,8 +326,8 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
     out.emergency = (connected && emergency) || c.emergency;
     out.epk = c.epk;
 
-    // The ЭПТ (§10, "The ЭПТ"): the handle's commands while it works the
-    // pipe, the buttons, the КПТ, the train's DLL's. With BR_MODE 1 the
+    // The ЭПТ: the handle's commands, the buttons, the КПТ, the train's
+    // DLL's. With BR_MODE 1 the
     // train's DLL's requests stay this car's own: Brakes.dll passes its
     // devices' commands on to every car of the unit, not those (an ЭП2Д's
     // braking by its trailer cars: the head car asks for the ЭПТ on its own
@@ -336,10 +336,25 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
     // the ЭПТ: CabBrakeControls::valve_ep) commands none of it: the ЭП2Д's
     // 394 in Va filled every cylinder by the ЭПТ (testers 2026-12-13; in RTS
     // it does not).
+    // The controller is the handle's electric contacts (Крылов 1983, §25):
+    // its commands go down the ЭПТ's wires whatever the cocks under the
+    // valve stand at (the 367, the combined valve, the separating cock; the
+    // ЭД4М's «НМ» and «ТМ»), and each car's 305 fills from its own ЗР.
+    // Until 2026-12-17 a valve cut off the pipe commanded nothing: the lamps
+    // lit, the cylinders released (testers).
     const bool handle_ep = c.valve_ep || c.valve334.has_value();
+    // VI of a handle with the controller (the 395's, the 334's emergency, the
+    // КПТ applying it) applies the ЭПТ as V does, the pipe vented besides
+    // (until 2026-12-17 VI took the demand away as Brakes.dll's EPTValue -1
+    // does, and the ЭПТ added nothing in VI; testers). An emergency nobody's
+    // handle commands so (ЭТ, the combined valve's, a stop valve, the ЭПК,
+    // the train's DLL's, a 394's VI) takes the ЭПТ's demand away: the ВР
+    // brake on the pipe.
+    const bool vi_applies = c.ep_on && valve.has_value() && *valve == ValvePosition::emergency && (handle_ep || c.ep_apply_controller);
+    const bool ep_demand = vi_applies || (!out.emergency && !out.epk);
     if (c.ep_on) {
         bool handle_hold = false, handle_apply = false;
-        if (connected && handle_ep) {
+        if (valve && handle_ep) {
             if (lap(*valve) || hold334) handle_hold = true;
             if (braking(*valve)) handle_hold = handle_apply = true;
         }
@@ -354,11 +369,10 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
         bool hold = false, apply = false, own_hold = false, own_apply = false;
         command(!c.multiple_unit, hold, apply);
         command(true, own_hold, own_apply);
-        // An emergency (VI, ЭТ, a stop valve, the ЭПК) takes the ЭПТ's
-        // demand away (Brakes.dll's EPTValue -1; in VI the ЭД9М's golden run
-        // builds no EP pressure): the ВР brake on the pipe.
+        // An emergency not of the handle's VI (above) takes the ЭПТ's demand
+        // away (Brakes.dll's EPTValue -1).
         out.systems = 1 | 2;
-        if (!out.emergency && !out.epk) {
+        if (ep_demand) {
             // Its level, for cars on RTS's air (the realistic air's ЭВР take
             // the command and fill and let out at their own rates).
             const auto step_level = [&](float& level, const bool holding, const bool applying) {
@@ -482,7 +496,7 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
     s.last_pipe = air.pipe;
     out.lamp_pipe = s.sensor418 || (c.sensor418 && air.distributor_known && air.other_sections_418 && !ep_on);
 
-    // The air sounds (docs/reverse/brakes-dll.md §10, "Its air sounds"): a
+    // The air sounds (docs/reverse/brakes-dll.md §7): a
     // sound starts and stops with its condition, each a bit of the state
     // as Brakes.dll keeps them (its 31xx codes with BR_130MODE /
     // BR_224MODE).
@@ -555,15 +569,16 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
     const bool vi_ur = at(ValvePosition::emergency) && !c.by_controller && ur > 0.0f && ur < ur_before;
     sound(0x80, vi_ur || ((out.emergency || out.epk) && air.pipe > 0.1f), 130, c.sounds_130);
     // The ЭПТ: its release with air in it, its apply under 4.3 atm. In an
-    // emergency openRTS's ЭПТ does nothing (Brakes.dll's applies in VI once
-    // the pipe is under 0.1: its 134 then). This car's own (BR_MODE 1: its
-    // train DLL's requests too; each car's Brakes.dll sounds its own).
+    // emergency without its demand openRTS's ЭПТ does nothing (Brakes.dll's
+    // applies in VI once the pipe is under 0.1: its 134 then); the handle's
+    // VI applies it, its 134 too. This car's own (BR_MODE 1: its train DLL's
+    // requests too; each car's Brakes.dll sounds its own).
     {
         const float level = c.multiple_unit ? s.ep_own : s.valve.ep_target;
         const bool applying = c.ep_on && out.ep_own_command == EpCommand::apply;
         const bool holding = c.ep_on && (applying || out.ep_own_command == EpCommand::hold);
-        sound(0x400, !out.emergency && !out.epk && !holding && level > 0.05f, 122, c.sounds_130);
-        if (c.ep_on) sound(0x100, !out.emergency && !out.epk && applying && level < 4.3f, 134, c.sounds_130);
+        sound(0x400, ep_demand && !holding && level > 0.05f, 122, c.sounds_130);
+        if (c.ep_on) sound(0x100, ep_demand && applying && level < 4.3f, 134, c.sounds_130);
     }
     return out;
 }

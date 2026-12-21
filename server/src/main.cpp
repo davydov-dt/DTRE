@@ -57,7 +57,9 @@ constexpr const char* usage =
     "                      [--no-admit] [--data <folder>] [--dispatcher-password <text>]\n"
     "                      [--discord-join] [--public-address <host:port>] [--max-players <n>] [--autosave <minutes>]\n"
     "                      [--no-fast-positions] [--udp-positions] [--client-runs-trains] [--physical-air] [--no-voice] [--record-voice] [--run <seconds>] [--command \"<line>\"]... [--no-window]\n"
-    "                      [--protocol 1|2]\n"
+    "                      [--protocol 1|2] [--mod <id>]... [--no-mod-watch] [--mods-folder <folder>]\n"
+    "                      [--native-modules] [--native-module <sha256>]...\n"
+    "                      [--signalling-line <file>] [--signalling-no-trainer] [--signalling-route]\n"
     "  without --no-window (or --run) the server's window opens: its start form, then its map console;\n"
     "  --no-window runs it at the console (--route needed)\n"
     "  --data      where the server keeps its files (openRTS's user data folder by default)\n"
@@ -79,6 +81,18 @@ constexpr const char* usage =
     "  --packet-dump [file] every package in and out written from the start, into <data>/packet_dumps/<the start>.mpdump\n"
     "                      or that file (tools/mp-capture/mp_dump.py reads it; also the console's packets on|off)\n"
     "                      (the talks' times); the players are told\n"
+    "  --mod <id>  a script mod the server runs (docs/mods-api.md): MODS_OPENRTS/<id> (a folder or <id>.zip)\n"
+    "              or a pack with that id; each --mod one, loaded after those it depends on (console: mods)\n"
+    "  --no-mod-watch  a script mod whose files change is not reloaded by itself (by default it is; console: mod watch)\n"
+    "  --mods-folder  the folder whose MODS_OPENRTS and PACKS the script mods come from (the RTS folder by default)\n"
+    "  --native-modules  the mods' native modules (DLL) may be loaded: programs with full access to this computer (off by default);\n"
+    "                    only from a mod in MODS_OPENRTS and only a file confirmed by its SHA-256 (console: mod native)\n"
+    "  --native-module <sha256>  a native module's file confirmed (each key one; console: mod native allow <sha256>)\n"
+    "  --signalling-line  a line's file for the dispatchers' consoles (openrts-arm --connect): a trainer's line with its own trains,\n"
+    "              kept for the consoles that log in as dispatchers (arm-demo/sim-line.json5 beside openrts-arm is one; console: signalling)\n"
+    "  --signalling-no-trainer  its faults, trains and time are the server's alone, not every console's\n"
+    "  --signalling-route  the interlocking on the route itself (experimental, off by default): its stations' routes, switches and\n"
+    "              signals kept by the server over the game's trains (docs/server.md; console: signalling)\n"
     "  --autosave  every train saved as the placement autosave so often (2 minutes by default, 0 never)\n"
     "              and at the stop; the last run's kept as autosave-previous\n"
     "                      [--relay <host:port> <room> <secret> <streams>] [--local] [--no-consoles]\n"
@@ -225,6 +239,14 @@ int main(int argc, char** argv) {
     double capture_at = 3.0;   // s after the start
     std::string crash_kind;    // --crash-test
     int protocol = 2;          // --protocol
+    std::vector<std::string> mods; // --mod <id>, each
+    bool mods_watch = true;        // --no-mod-watch: off
+    bool native_modules = false;   // --native-modules
+    std::vector<std::string> native_files; // --native-module <sha256>, each
+    fs::path mods_folder;          // --mods-folder
+    fs::path signalling_line;      // --signalling-line
+    bool signalling_trainer = true; // --signalling-no-trainer: off
+    bool signalling_route = false;  // --signalling-route
     for (std::size_t i = 0; i < args.size(); ++i) {
         const auto& a = args[i];
         const bool has_value = i + 1 < args.size();
@@ -327,6 +349,24 @@ int main(int argc, char** argv) {
             capture_at = std::stod(args[++i]);
         } else if (a == "--crash-test" && has_value) {
             crash_kind = args[++i];
+        } else if (a == "--mod" && has_value) {
+            mods.push_back(args[++i]);
+        } else if (a == "--no-mod-watch") {
+            mods_watch = false;
+        } else if (a == "--native-modules") {
+            native_modules = true;
+        } else if (a == "--native-module" && has_value) {
+            native_files.push_back(args[++i]);
+        } else if (a == "--mods-folder" && has_value) {
+            const auto& text = args[++i];
+            mods_folder = fs::path(std::u8string(text.begin(), text.end()));
+        } else if (a == "--signalling-line" && has_value) {
+            const auto& text = args[++i];
+            signalling_line = fs::path(std::u8string(text.begin(), text.end()));
+        } else if (a == "--signalling-no-trainer") {
+            signalling_trainer = false;
+        } else if (a == "--signalling-route") {
+            signalling_route = true;
         } else {
             std::cerr << usage;
             return 2;
@@ -339,7 +379,11 @@ int main(int argc, char** argv) {
                                      .public_address = public_address, .max_players = max_players,
                                      .fast_positions = fast_positions, .udp_positions = udp_positions, .server_runs_trains = server_runs_trains, .physical_air = physical_air,
                                      .voice = voice, .record_voice = voice && record_voice, .autosave_minutes = autosave_minutes,
-                                     .packet_dump = packet_dump, .packet_dump_file = packet_dump_file, .protocol = protocol};
+                                     .packet_dump = packet_dump, .packet_dump_file = packet_dump_file, .protocol = protocol,
+                                     .mods = mods, .mods_watch = mods_watch, .mods_folder = mods_folder,
+                                     .native_modules = native_modules, .native_files = native_files,
+                                     .signalling_line = signalling_line, .signalling_trainer = signalling_trainer,
+                                     .signalling_route = signalling_route};
     // The journal from the first line on, and the crash report into it
     // (server_log.hpp): testers 2026-12-12, the server fell with many players
     // and left no trace.

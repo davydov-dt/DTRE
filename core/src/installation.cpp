@@ -275,19 +275,6 @@ std::optional<bool> registry_mver() {
 #endif
 }
 
-bool set_registry_mver() {
-#ifdef _WIN32
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, train_simulator_key, 0, KEY_SET_VALUE | KEY_WOW64_32KEY, &key) != ERROR_SUCCESS) return false;
-    const DWORD value = 1;
-    const bool set = RegSetValueExW(key, L"MVer", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof value) == ERROR_SUCCESS;
-    RegCloseKey(key);
-    return set;
-#else
-    return false;
-#endif
-}
-
 std::optional<fs::path> find_installation_root(const fs::path& inside) {
     std::error_code error;
     auto current = fs::weakly_canonical(fs::absolute(inside, error), error);

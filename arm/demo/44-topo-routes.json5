@@ -1,0 +1,188 @@
+// Sheet 44 of the plan (docs/images/signalling/44-topo-routes.png): the topology's editor,
+// the table of the station's routes. The generated routes (name, kind, class, switches and
+// their positions, flank ones, speed, automatic working, «вкл.»), the column «из .rtsdb»,
+// filters; the chosen Н → 3П is lit on the diagram, the routes hostile to it are listed.
+{
+  base: "editor-base.json5",
+  sheet: "44",
+  title: "Маршруты станции",
+  caption: "23 сгенерированных маршрута со стрелками, охранными, скоростью и сверкой с .rtsdb; Н → 6П выключен правкой; выбран Н → 3П — на схеме и со списком враждебных",
+
+  status: [
+    { text: "Выбрано: маршрут Н → 3П" },
+    { text: "Маршрутов 23: поездных 19, маневровых 4" },
+    { text: "Из .rtsdb найдено 21 из 23" },
+    { text: "MCP: выкл", right: true },
+    { text: "Собрано 12:31", right: true },
+  ],
+
+  windows: [
+    { id: "bar", title: "Главная панель", no_scroll: true, blocks: [
+      { kind: "editor_bar",
+        buttons: [
+          { icon: "play", text: "Играть", key: "Ctrl+P" },
+          { icon: "pause", text: "Пауза", disabled: true },
+          { icon: "stop", text: "Стоп", disabled: true },
+        ],
+        launch: "Запуск: ТЭМ2 · «отсюда» · 12:40 · лето · ясно",
+        after: [{ text: "Собрать маршрут", key: "Ctrl+B" }],
+        mode: "Режим: Правка · правок топологии: 3 (горячая перезагрузка: вкл)" },
+    ] },
+
+    { id: "hierarchy", title: "Иерархия", blocks: [
+      { row: [{ input: "", hint: "поиск по иерархии…", width: 262 }] },
+      { tree: [
+        { text: "Участок Сосновка — Кедровая", children: [
+          { text: "Мир", open: false, children: ["Тайл −4493, 14580"] },
+          { text: "Топология (родная)", children: [
+            { text: "Станция Берёзово", children: [
+              "Секции (25)",
+              "Парки (2)",
+              "Схема ДСП",
+              { text: "Маршруты (23)", selected: true },
+            ] },
+            "Перегон Сосновка — Берёзово",
+            "Перегон Берёзово — Липовая",
+            { text: "Станция Липовая", open: false, children: ["Секции", "Парки", "Схема ДСП", "Маршруты"] },
+            { text: "Станция Сосновка", open: false, children: ["Секции", "Парки", "Схема ДСП", "Маршруты"] },
+          ] },
+          { text: "Сигнализация (родная)", open: false, children: ["Станция Берёзово", "Перегон Сосновка — Берёзово", "Перегон Берёзово — Липовая", "Станция Липовая", "Модели светофоров (9)"] },
+          { text: "Трафик", open: false, children: ["Поезда"] },
+        ] },
+      ] },
+    ] },
+
+    // The chosen route.
+    { id: "inspector", title: "Инспектор", blocks: [
+      { row: [{ text: "Маршрут Н → 3П", font: "bold" }, "->", { chip: "выведено", tone: "info" }] },
+      { props: [
+          ["Вид, класс", "поездной · приём на боковой путь"],
+          ["От — до", "входной Н — выходной Н3 (3П)"],
+          ["Секции", "НП · 1СП · 9СП · 11СП · 3П"],
+        ], label_width: 112 },
+      { row: [{ text: "Стрелки", dim: true, width: 112 }, { text: "1 «+» · 9 «−» · 11 «−»", font: "bold" }] },
+      { row: [{ gap: 110 }, { chip: "выведено: путь по TDB", tone: "info" }] },
+      { row: [{ text: "Охранные", dim: true, width: 112 }, { text: "3 «+»", font: "bold" }] },
+      { row: [{ gap: 110 }, { chip: "выведено: съезд 1–3", tone: "info" }] },
+      { row: [{ text: "Скорость", dim: true, width: 112 }, { input: "40 км/ч", width: 90 }] },
+      { row: [{ gap: 110 }, { chip: "выведено: стрелка 9, марка 1/9", tone: "info" }] },
+      { row: [{ text: "Включён", dim: true, width: 112 }, { check: "да", on: true }] },
+      { row: [{ text: "Автодействие", dim: true, width: 112 }, { check: "можно" }] },
+      { text: "приём на боковой: автодействие не даём по умолчанию", dim: true, indent: 118 },
+      { row: [{ text: "Выдержка", dim: true, width: 112 }, "3 мин (поезд у Н)"] },
+      { row: [{ text: "В .rtsdb", dim: true, width: 112 }, { icon: "check", tone: "ok" }, { text: "найден: «Н-3»", tone: "ok" }] },
+      { spacer: 4 },
+      { row: [{ button: "Проверить на схеме" }, { button: "Копировать" }] },
+    ] },
+
+    { id: "log", title: "Журнал", blocks: [
+      { table: {
+          columns: [{ title: "Время", width: 86 }, { title: "Откуда", width: 128 }, "Сообщение"],
+          rows: [
+            ["12:31:02", "Маршруты", "Берёзово: 23 маршрута сгенерированы по топологии; охранные — по съездам и стрелкам"],
+            ["12:31:02", "Маршруты", { text: "Сверка с .rtsdb: 21 совпал, 2 только у генератора (М4 → 5П, М1 → IIП)", tone: "warn" }],
+            ["12:37:20", "Маршруты", { text: "Правка: Н → 6П выключен (было: вкл) — приём нечётных на 6П по ТРА запрещён", tone: "warn" }],
+          ],
+      } },
+    ] },
+    { id: "assets", title: "Ассеты", blocks: [{ text: "Ассеты маршрута: окно редактора карт, на этом листе не показано.", dim: true }] },
+    { id: "edit", title: "Правка", blocks: [{ text: "Правка: 3D-вид редактора карт, на этом листе закрыт вкладкой топологии.", dim: true }] },
+    { id: "game", title: "Игра", blocks: [{ text: "Игра: запуск маршрута из редактора, на этом листе не идёт.", dim: true }] },
+
+    { id: "doc", title: "Топология: Берёзово", blocks: [
+      { active: 3, tabs: [
+        { title: "Секции и изостыки", blocks: [{ text: "Секции и изостыки — лист 41 плана.", dim: true }] },
+        { title: "Станция и парки", blocks: [{ text: "Станция и парки — лист 42 плана.", dim: true }] },
+        { title: "Раскладка схемы", blocks: [{ text: "Раскладка схемы ДСП — лист 43 плана.", dim: true }] },
+        { title: "Маршруты", blocks: [
+          { row: [
+              { text: "Маршруты станции · Берёзово", font: "title" },
+              "->",
+              { chip: "23 маршрута · правок 1 · из .rtsdb 21 из 23", tone: "info" },
+          ] },
+          { row: [
+              { radio: "Все (23)", on: true },
+              { radio: "Поездные (19)" },
+              { radio: "Маневровые (4)" },
+              { gap: 8 },
+              { combo: "От светофора: любой", width: 200, options: ["От светофора: любой", "От светофора: Н", "От светофора: Ч"] },
+              { check: "Только расхождения с .rtsdb" },
+              "->",
+              { input: "", hint: "поиск: Н → …", width: 200 },
+          ] },
+          { table: {
+              columns: [
+                { title: "Вкл.", width: 40, align: "m" },
+                { title: "Маршрут", width: 136 },
+                { title: "Вид", width: 104 },
+                { title: "Класс", width: 140 },
+                "Стрелки и положения",
+                { title: "Охранные", width: 90 },
+                { title: "Скорость", width: 84 },
+                { title: "Автодейств.", width: 110 },
+                { title: "Из .rtsdb", width: 96 },
+                { title: "Откуда", width: 178 },
+              ],
+              rows: [
+                [{ check: "", on: true }, "Н → IП", "поездной", "приём, главный", "1+ 9+", "3+", "уст.", "можно",
+                  [{ icon: "check", tone: "ok" }, { text: "найден", tone: "ok" }], { chip: "выведено", tone: "info" }],
+                { selected: true, cells: [{ check: "", on: true }, "Н → 3П", "поездной", "приём, боковой", "1+ 9− 11−", "3+", "40", "—",
+                  [{ icon: "check", tone: "ok" }, { text: "найден", tone: "ok" }], { chip: "выведено", tone: "info" }] },
+                [{ check: "", on: true }, "Н → 5П", "поездной", "приём, боковой", "1+ 9− 11+", "3+", "40", "—",
+                  [{ icon: "check", tone: "ok" }, { text: "найден", tone: "ok" }], { chip: "выведено", tone: "info" }],
+                [{ check: "", on: true }, "Н → IIП", "поездной", "приём, боковой", "1− 3− 5+", "9+", "40", "—",
+                  [{ icon: "check", tone: "ok" }, { text: "найден", tone: "ok" }], { chip: "выведено", tone: "info" }],
+                [{ check: "", on: true }, "Н → 4П", "поездной", "приём, боковой", "1− 3− 5− 7−", "9+", "40", "—",
+                  [{ icon: "check", tone: "ok" }, { text: "найден", tone: "ok" }], { chip: "выведено", tone: "info" }],
+                [{ check: "" }, "Н → 6П", "поездной", "приём, боковой", "1− 3− 5− 7+", "9+", "40", "—",
+                  [{ icon: "check", tone: "ok" }, { text: "найден", tone: "ok" }], { chip: "правка · было: вкл", tone: "warn" }],
+                [{ check: "", on: true }, "Ч → 4П", "поездной", "приём, боковой", "4+ 6− 8−", "2+", "40", "—",
+                  [{ icon: "check", tone: "ok" }, { text: "найден", tone: "ok" }], { chip: "выведено", tone: "info" }],
+                [{ check: "", on: true }, "НII → Липовая", "поездной", "отправление", "6+ 4− 2−", "10+", "40", "вкл",
+                  [{ icon: "check", tone: "ok" }, { text: "найден", tone: "ok" }], { chip: "выведено", tone: "info" }],
+                [{ check: "", on: true }, "Н3 → Липовая", "поездной", "отправление", "12− 10− 2+", "14+", "40", "—",
+                  [{ icon: "check", tone: "ok" }, { text: "найден", tone: "ok" }], { chip: "выведено", tone: "info" }],
+                [{ check: "", on: true }, "Н5 → 7П", "маневровый", "маневровый", "14+", "12+", "40", "—",
+                  [{ icon: "check", tone: "ok" }, { text: "найден", tone: "ok" }], { chip: "выведено", tone: "info" }],
+                [{ check: "", on: true }, "М4 → 5П", "маневровый", "маневровый", "14+", "—", "40", "—",
+                  [{ icon: "fail", tone: "warn" }, { text: "нет", tone: "warn" }], { chip: "только генератор", tone: "callout" }],
+              ],
+          } },
+          { text: "Показаны 11 из 23 — прокрутка; строки с «нет» есть только у генератора: в .rtsdb такого маршрута нет.", dim: true },
+          { columns: [
+            // ---- the chosen route on the diagram: its flank switch 3 framed
+            [
+              { diagram: {
+                  state: { routes: ["Н-3П"], signals: { "Н": "Y" }, selected: [["switch", "3"]] },
+                  view: [-2.9, -5.4, 31, 7.2],
+                  section_names: false,
+                  platforms: false,
+                  stretch_arrows: false,
+                  frame: true,
+                  overlays: [
+                    { label: "охранная 3 «+»", at: ["switch", "3"], corner: "tr", dx: 22, dy: -26, anchor: "lm", tone: "info" },
+                  ],
+                }, height: 336 },
+            ],
+            // ---- the routes hostile to it
+            [
+              { heading: "Враждебные к Н → 3П" },
+              { table: {
+                  columns: [{ title: "Маршрут", width: 156 }, "Почему"],
+                  rows: [
+                    ["Н → IП", "стрелка 9 нужна в «+»"],
+                    ["Н → 5П", "стрелка 11 нужна в «+»"],
+                    ["Н → IIП, 4П, 6П", "стрелка 1 нужна в «−»"],
+                    ["ЧI → Сосновка", "встречный по 1СП"],
+                    ["Ч3 → Сосновка", "встречный по 3П"],
+                    ["М1 → IIП", { text: "совместим: стрелка 3 «+» — та же, что охранная", tone: "dim" }],
+                  ],
+              } },
+            ],
+          ], widths: [1, 430], borders: true },
+        ] },
+        { title: "Перегоны", blocks: [{ text: "Перегон Берёзово — Липовая — лист 45 плана.", dim: true }] },
+      ] },
+    ] },
+  ],
+}

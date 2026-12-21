@@ -22,6 +22,7 @@ void DllWorldFeed::feed(LegacyWorld& world, const DllRoute& route, const DllTrai
     world.alsn_ahead.clear();
     world.alsn_behind.clear();
     world.alsn_passing.clear();
+    world.other_train_ahead = world.other_train_behind = -1.0f;
     world.electronic_map = {};
     world.route_database = nullptr;
     if (!place.train) return;
@@ -98,6 +99,20 @@ void DllWorldFeed::feed(LegacyWorld& world, const DllRoute& route, const DllTrai
         s.unit = unit_of(p.object);
         return s;
     };
+    // Another train standing between the ends and the signals (its first
+    // wheels shunt their codes; testers 2026-12-17): as far as the arrays'
+    // signals reach.
+    {
+        const auto farthest = [](const std::vector<simulation::SignalPosition>& list) {
+            double most = 0.0;
+            for (const auto& p : list) most = (std::max)(most, p.distance);
+            return most;
+        };
+        const auto ahead_list = signals->positions(train, true);
+        const auto behind_list = signals->positions(train, false);
+        if (const auto d = signals->other_train(train, true, farthest(ahead_list))) world.other_train_ahead = static_cast<float>(*d);
+        if (const auto d = signals->other_train(train, false, farthest(behind_list))) world.other_train_behind = static_cast<float>(*d);
+    }
     std::vector<dllhost::SignalInput> rear_passing;
     std::vector<std::uint32_t> passed; // the train signals the front passes this step (the map's)
     for (const auto& p : signals->positions(train, true)) {

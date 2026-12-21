@@ -159,6 +159,8 @@ public:
     [[nodiscard]] std::size_t without_brakes_dll() const { return driver_ ? driver_->consist().without_brakes_dll() : 0; }
     // Made with openRTS's САВПЭ: the cars' Usavp.dll not loaded.
     [[nodiscard]] bool savpe_stubbed() const { return driver_ && driver_->consist().savpe_stubbed(); }
+    // Usavp.dll kept for an ИТП, openRTS's САВПЭ beside it (LegacyConsist::savpe_beside).
+    [[nodiscard]] bool savpe_beside() const { return driver_ && driver_->consist().savpe_beside(); }
     [[nodiscard]] std::size_t take_restored() { return driver_ ? driver_->consist().take_restored() : 0; }
     bool reconsist(const core::Vfs& vfs, const std::vector<std::vector<LegacyCarRef>>& trains,
                    const std::vector<simulation::Train*>& sims);

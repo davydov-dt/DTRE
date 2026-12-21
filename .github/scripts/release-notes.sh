@@ -51,7 +51,22 @@ fi
 if [ -n "$section" ]; then
     echo "### Что нового / What's new"
     echo
-    printf '%s\n' "$section"
+    # GitHub takes a release text of at most 125000 characters (v0.74.3's
+    # section was 207 KB, and its release was refused): a long section is
+    # cut before an item past 100000 bytes, the rest in CHANGELOG.md (awk
+    # reads to the end: an early exit broke the pipe under pipefail).
+    max=100000
+    if [ "$(printf '%s' "$section" | wc -c)" -gt "$max" ]; then
+        printf '%s\n' "$section" | LC_ALL=C awk -v max="$max" '
+            stop { next }
+            { if (n + length($0) + 1 > max && $0 ~ /^(- |\*\*|$)/) { stop = 1; next } n += length($0) + 1; print }'
+        repo="${GITHUB_REPOSITORY:-SmileDoge/openRTS}"
+        echo
+        echo "… Полный список — в [CHANGELOG.md](https://github.com/$repo/blob/$tag/CHANGELOG.md)."
+        echo "The full list: [CHANGELOG.md](https://github.com/$repo/blob/$tag/CHANGELOG.md)."
+    else
+        printf '%s\n' "$section"
+    fi
     exit 0
 fi
 if [ -n "$prev" ]; then

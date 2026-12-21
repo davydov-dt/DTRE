@@ -1,0 +1,153 @@
+// Sheet 19 of the plan (docs/images/signalling/19-switch-aux.png): the
+// auxiliary throw of switch 9 under the falsely occupied section 9СП, a
+// responsible command as the dispatcher among the testers has it: the
+// directive, the switch, the right button, one window with «Подтвердить».
+// Below it what the console shows a second after: the notice with «Отменить
+// перевод» (the throw starts 3 s after the confirmation) and the list of the
+// responsible commands.
+{
+  base: "dsp-base.json5",
+  sheet: "19",
+  title: "Стрелка: вспомогательный перевод",
+  caption: "стрелка 9 под ложно занятой 9СП: окно после ПКМ — предупреждение, последствия, причина, «Подтвердить», счётчик 4 → 5; перевод — через 3 с, его можно отменить",
+
+  layout: "panels",
+  dock: ["station", "throat_n", "throat_ch"],
+  front: ["throat_n"],
+
+  // The whole station's tab (behind the throat's): the same moment.
+  state: {
+    trains: [{ number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 }],
+    occupied: ["9СП"],
+    signals: { "Н": "R", "1": "Y", "2": "Y" },
+    selected: [["switch", "9"]],
+  },
+  bell: { text: "Звонок: к Н — поезд 2403", tone: "warn", icon: "bell" },
+
+  windows: [
+    {
+      id: "throat_n",
+      title: "Горловина Н",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { toggle: "Номера поездов", on: true },
+            { toggle: "Имена секций", on: true },
+            { combo: "Масштаб: 200 %", options: ["Масштаб: по окну", "Масштаб: 100 %", "Масштаб: 150 %", "Масштаб: 200 %"], width: 176 },
+        ] },
+        { id: "throat",
+          diagram: {
+            view: [0.5, -5.6, 30.73, 7.3],
+            platforms: false,
+            stretches: false,
+            state: {
+              trains: [{ number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 }],
+              occupied: ["9СП"],
+              signals: { "Н": "R", "1": "Y", "2": "Y" },
+              selected: [["switch", "9"]],
+            },
+            overlays: [
+              { text: "← Сосновка", at: [3.05, 4.35], font: "heading", anchor: "lb" },
+              { text: "перегон 7,4 км · АБ", at: [3.05, 4.35], dy: 6, font: "sans", tone: "dim", anchor: "lt" },
+              // What the window is about: switch 9, under the red section with no train on it.
+              { leader: ["switch", "9"], to: [7.23, -2.16], tone: "callout" },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: "throat_ch",
+      title: "Горловина Ч",
+      no_scroll: true,
+      blocks: [
+        { diagram: {
+            view: [37.6, -5.0, 63.2, 7.2],
+            state: { signals: { "3": "G", "4": "Y" } },
+        } },
+      ],
+    },
+  ],
+
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Ответственных за смену: 4" },
+    { text: "Секция 9СП занята без поезда", tone: "error", right: true },
+    { text: "Время игры 12:44:21 · ×1", right: true },
+  ],
+
+  // The window of the responsible command over the dimmed console, and under
+  // it the console a second after «Подтвердить».
+  dim: 0.6,
+  marks: [
+    { n: 1, object: ["switch", "9"], diagram: "throat", corner: "c", dx: -236, dy: 128, text: "стрелка 9 в «+» · 9СП занята — поезда нет" },
+  ],
+  floats: [
+    {
+      id: "responsible",
+      close: false,
+      title: "Вспомогательный перевод стрелки 9 — ответственная команда",
+      rect: [1120, 30, 786, 580],
+      blocks: [
+        { text: "Вспомогательный перевод → стрелка 9 → ПКМ: окно ответственной (сервер уже проверил)", dim: true },
+        { banner: "", lead: "Стрелка под занятой секцией 9СП",
+          sub: "Занята с 12:43:02, поезда на ней нет по данным сервера; обычный перевод отказан. Переводите, только если убедились, что на стрелке 9 нет подвижного состава: перевод под составом — сход.",
+          tone: "error" },
+        { heading: "Что будет" },
+        { props: [
+            ["Стрелка 9", "«+» → «−» за 1,0 с; начнётся через 3 с после «Подтвердить», эти 3 с можно отменить"],
+            ["Контроль", "снимется на время перевода, вернётся в «−»; не вернулся — «без контроля» и запись в журнал"],
+            ["Секция", "9СП останется занятой: Н → 3П не задастся — 2403 принимать по пригласительному"],
+            ["Не изменится", "маршруты, замыкания и блокировки других стрелок"],
+          ], label_width: 128 },
+        { heading: "Причина и проверка" },
+        { row: [{ combo: "неисправность РЦ 9СП (ложная занятость)", options: ["неисправность РЦ 9СП (ложная занятость)", "потеря контроля стрелки", "другое (с текстом)"], width: 430, label: "Причина" }] },
+        { row: [{ input: "доклад составителя по радио в 12:44: «на стрелке 9 никого»", width: 660 }, "Пояснение"] },
+        { text: "Ответственных команд за смену: 4 → 5", font: "bold", tone: "warn" },
+        { text: "вспомогательных переводов: 0 → 1; счётчик растёт при «Подтвердить»", dim: true },
+        { spacer: -76 },
+        { text: "Проверено сервером 12:44:21 · окно действительно 0:24 · только эта команда", font: "small", dim: true },
+        { separator: true },
+        { row: [
+            { button: "Отмена (Esc)", width: 130 },
+            "->",
+            { button: "Подтвердить", sub: "перевод через 3 с после нажатия", responsible: true, chosen: true, width: 240, height: 40 },
+        ] },
+      ],
+    },
+    {
+      id: "after",
+      close: false,
+      title: "Через секунду после «Подтвердить»",
+      rect: [1112, 622, 800, 368],
+      blocks: [
+        { card: [
+            { row: [
+                { icon: "warn", tone: "warn" },
+                { text: "Вспомогательный перевод стрелки 9: через 2 с", font: "bold" },
+                "->",
+                { text: "12:44:23", font: "small", dim: true },
+            ] },
+            { text: "принято сервером, ответственная №5; перевод «+» → «−» начнётся в 12:44:26" },
+            { row: [
+                { button: "Отменить перевод" },
+                "->",
+                { countdown: 0.66, tone: "release", size: 24 },
+            ] },
+          ], tone: "warn" },
+        { heading: "Ответственные" },
+        { table: {
+            columns: [{ title: "Время", width: 84 }, { title: "№", width: 34, align: "m" }, "Событие"],
+            rows: [
+              ["12:44:23", "5", { text: "Вспомогательный перевод 9 «+» → «−»: подтверждён; причина: неисправность РЦ 9СП (ложная занятость); доклад: на стрелке 9 никого", tone: "warn" }],
+              ["12:44:21", "—", "ПКМ: команда проверена сервером (ревизии: 9 — r412, 9СП — r988), окно ответственной"],
+              ["12:44:02", "—", { text: "Перевод 9 в «−»: отказано — секция 9СП занята", tone: "error" }],
+              ["12:43:02", "—", { text: "Секция 9СП занята, поезда на ней нет — тревога «ложная занятость?»", tone: "warn" }],
+            ],
+        } },
+      ],
+    },
+  ],
+}

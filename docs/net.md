@@ -443,7 +443,8 @@ and start when the engineer stepped out (testers).
   every post, `docs/paths.md`); in single player by the cars as before.
 - **The line:** the snapshot's and play's `0x4646` (a substation off, its
   voltage), `0x4648` (phases), `0x4647` (a section's source: its own, one,
-  "отключено") and `0x4645` (a piece's own supply) go into
+  "отключено") and `0x4645` (a piece's own supply; openRTS's server sends
+  it for the current by the route, `electrification.md`) go into
   `simulation::Electrification`; our electric trains' draw goes to the
   dispatchers every 2 s window as `0x4649` (substation, phase, energy,
   seconds; 14 bytes as `rts1.exe` sends them).
@@ -705,6 +706,12 @@ sender's clock on its own:
   after standing) keeps the samples and eases the clock 10 % faster or
   slower to the new delay (1.55 s: some 15 s) instead of jumping.
 
+Since protocol v2 revision 3 (2026-12-18, "The world and the clock" below)
+the server adds its own time to every motion it sends (a trailing `u64`,
+36 bytes), and a client that knows the server's clock times every train's
+samples by it instead of the sender's clock and the arrivals; the rest
+(the delay drawn behind, the drawing clock) is as above.
+
 Checked 2026-11-26 with the server and two players on one computer
 (30 frames a second, a railcar sped up to 12 m/s and stopped): drawn 0.18
 to 0.25 s behind instead of 1.75 to 2.6 s, every frame's way within 0.07
@@ -899,7 +906,10 @@ answer has the chat always and the voice while it relays it (its setting
   talk (48 kHz mono, 24 kbit/s, Opus's in-band correction on): u32 the
   speaker (the server's user id; 0 from a player), u16 its number in the
   talk (from 0), u8 flags (bit 0 the talk ends, bit 1 a dispatcher, bit 2
-  aloud, not on the radio, bit 3 heard directly: the place follows),
+  aloud, not on the radio, bit 3 heard directly: the place follows, bit 4
+  a dispatcher's console on the selector, not on the radio: relayed to the
+  consoles in the same talk alone, native-signalling-implementation.md,
+  "The selector's voice"),
   text_u16 the speaker's nick, u8 gain and u8 signal (0..255 for 0..1, the
   server's for this listener), u32 the speaker's distance from this
   listener in metres (the server's, between two players' places;
@@ -1150,7 +1160,7 @@ skipped, so a newer peer's additions do not break an older one.
 | 3 | refuse | 1 reason, 2 text, 3 the server's oldest revision, 4 newest |
 | 4 | bye (either way) | 1 reason, 2 text |
 | 5 | ping (either way, every 2 s) | 1 sequence, 2 sent (µs, the sender's steady clock) |
-| 6 | pong | 1 sequence, 2 sent, 3 answered |
+| 6 | pong | 1 sequence, 2 sent, 3 answered (µs, the answerer's steady clock) |
 | 7 | legacy | 1 RTS package id, 2 its body, 3 and 4 a per-car package's stamp: the train and its structure version (2026-12-14) |
 | 16 | train_structure (server) | 1 train, 2 version, 3 lasting car numbers (packed), 4 RTS uids (packed), 5 turned cars' indices (packed) |
 | 17 | train_gone (server) | 1 train, 2 its last version |
@@ -1160,12 +1170,27 @@ skipped, so a newer peer's additions do not break an older one.
 | 21 | coupling_ask (client, revision 2) | 1 train (the asker's), 2 the other, 3 its front met, 4 the other's front met, 5 and 6 the structure versions the asker saw (absent: not known) |
 | 22 | cut_ask (client, revision 2) | 1 train, 2 car (cut before it), 3 the part that leaves is the cars before the cut, 4 close the end cocks, 5 hold the couplers open, 6 the structure version seen |
 | 23 | structure_refused (server, revision 2) | 1 the ask's type, 2 train, 3 reason (0 other, 1 not his, 2 no such train, 3 changed since, 4 too far, 5 the same train, 6 no coupling there, 7 moving), 4 text |
+| 24 | world (server, revision 3) | 1 the server's clock at its cut (µs), 2 a package each (a `legacy` body: from the empty 0x4600 to 0x4608, the weather, the clock, a console's signal units and segments), 3 a train's structure each (a `train_structure` body), 4 a look each (a `legacy` body) |
+| 25 | mod_event (either way, revision 3) | 1 name (`<mod>/<event>`), 2 its values packed as the mods pack them |
+| 26 | mod_event_latest (either way, revision 3) | as `mod_event`; unreliable: the sender keeps only the latest of a name |
+| 27 | mod_list (server, revision 3) | 1 a mod each: 1 id, 2 version, 3 name, 4 its bundle's hash (xxh3-128, 32 hex digits), 5 its size |
+| 28 | mod_ask (client, revision 3) | 1 id, 2 hash, 3 offset |
+| 29 | mod_part (server, revision 3) | 1 id, 2 hash, 3 offset, 4 the bundle's size, 5 data (64 KB at most), 6 error (`unknown`, `changed`, `offset`) |
+| 30 | form_open (server, revision 3) | 1 form, 2 the mod whose files its links read (absent: none), 3 the document's path there, 4 title, 5 document (RML), 6 model (a JSON5 object), 7 not closable, 8 width, 9 height |
+| 31 | form_model (server, revision 3) | 1 form, 2 the members changed (a JSON5 object) |
+| 32 | form_close (server, revision 3) | 1 form |
+| 33 | form_event (client, revision 3) | 1 form, 2 name, 3 value, 4 a field each (1 name, 2 value) |
+| 34 | form_closed (client, revision 3) | 1 form |
+| 35 | world_objects (server, revision 3) | the world's objects of the mods (`mods-api.md` §1.12): a JSON5 text the mods' host packs, not fields |
 
-The revision is 2 (1 until 2026-12-14). The hello offers a range; the
-server takes the newest both speak (`common_revision`) or refuses with its
-own range. Revision 2 adds the couplings and cuts asked of the server
+The revision is 3 (2 from 2026-12-14, 1 before). The hello offers a range;
+the server takes the newest both speak (`common_revision`) or refuses with
+its own range. Revision 2 adds the couplings and cuts asked of the server
 ("Couplings and cuts by the server" below); with revision 1 they go as
-before. Refusals:
+before. Revision 3 (2026-12-18) adds the world as one message and the
+server's clock ("The world and the clock" below); with revision 2 the world
+comes as before. Revision 3 carries the script mods' messages too (types
+25–35, "The script mods' messages" below; none to an older peer). Refusals:
 other, revision, not a hello, bad nick, nick busy, not admitted, full, wrong
 password, consoles off, not a dispatcher, broken. Goodbyes: other, kicked,
 flooding, the server stops, taken over (the nick logged in elsewhere),
@@ -1178,7 +1203,9 @@ the server's `TcpServer::send` wraps each RTS frame it is given, each with
 its own superseding key as before.
 
 **Pings.** Both sides ping every 2 s and answer at once from their reading
-threads (the round trip is not held up by a busy tick). A side that has
+threads (the round trip is not held up by a busy tick); the client's first
+ping goes at once and four more follow a quarter of a second apart (since
+revision 3: the server's clock from the start). A side that has
 heard nothing for 15 s ends the connection: the server says goodbye
 (timed out); the client shuts its socket and the game gets `server_down`.
 The players' panel shows the protocol and the ping; the server's player
@@ -1197,7 +1224,7 @@ server compares every train's cars (lasting numbers, uids, turns) with what
 it last published; a train that changed gets the next version and a
 `train_structure` to the v2 players in the game and the consoles; one that
 is no more, a `train_gone`. A player gets every train's structure right
-after the world. Every 5 s a digest lists every train's version; a client
+after the world (revision 3: in it). Every 5 s a digest lists every train's version; a client
 asks again (`structure_ask`) for those it has another version of. With
 revision 1 the clients still change trains' cars themselves (couplings,
 cuts), so the viewer only compares: a train whose cars differ at two
@@ -1307,6 +1334,117 @@ the server and moved by nobody. In the trains it steps:
   its last player's openRTS's) goes on from it (`own_state_into`: of the
   same cars only) instead of RTS's air from the start.
 
+**The world and the clock** (revision 3, 2026-12-18; step 2 of
+`net-protocol-v2.md`, items 4 and 5).
+
+- *The world in one message.* A player of revision 3 asks for the world as
+  before (`0x4608`); the server publishes every train's structure first and
+  cuts the world at that moment into one `world`: the snapshot's packages
+  from the empty `0x4600` to `0x4608`, the weather, the clock, a console's
+  signal units and segments, every train's structure with its version, and
+  the looks the server keeps (below). Nothing changes between its parts, and
+  the structures no longer come after it (`GameServer::send_world`). The
+  client's connection hands the parts on in order (`receive()`: the
+  packages, then the looks; `messages()`: the structures), so the game, the
+  bots and the console take it as before; `RtsConnection::world_taken()`
+  tells its size and parts, written to the log once. Revision 2 and RTS's
+  protocol: the packages one by one as before.
+- *The looks the server keeps* (item 4: never by asking the owner). Of each
+  train, as they last went out: each car's whole view (`openrts_car_view`,
+  served with its flag "whole"), its pantographs and engine (`car_state`),
+  its exterior sound's values and state (`sound_values`, `sound_state`,
+  slot 3), an RTS owner's lights one by one (`car_light`), the passenger
+  doors (`openrts_doors`). From the owner's packages as they pass (after
+  the writer's and the stamp's checks) and from the trains the server runs
+  as it sends theirs (`keep_look`); forgotten when the train's cars change
+  (its structure's next version). They are whole for a train the server
+  runs or nobody's, and for a player's once every car's view has come since
+  its cars last changed (every 5 s each car's whole view goes anyway).
+- *The ask for a look* (`state_request` mode 2, as `rts1.exe` and openRTS
+  ask when they lay a train out or it comes within 3 km again): answered by
+  the server from what it keeps while the looks are whole, the owner not
+  asked, for every player whatever his protocol, a revision 3 player's
+  right after his world too (the user, 2026-12-18: a client that resyncs is
+  answered from the server's keeping; there was a 30 s silence after the
+  world at first): at most once in 2 s a train to one player, one asked
+  sooner answered once the 2 s are up; else the owner is asked as before
+  (an RTS owner always: it sends no views). Before, a train the server runs was
+  not answered at all: its looks came with the next whole, within 5 s.
+- *The server's clock.* Its steady clock in µs, the one its pongs answer by.
+  The client takes every pong as a sample (`net::v2::ServerClock`): the
+  ping left at `sent`, the server answered at `answered`, the pong came back
+  at `back`; the server's clock read `answered` at the middle when both ways
+  took as long, at most half the round trip off. Of the last 8 the one with
+  the shortest round trip says it best (a pong held up behind the world only
+  lengthens its round trip). The offset used is the first pong's at once,
+  then moved at once into what the best one allows and within that eased to
+  its middle at most 0.5 ms a second, so the trains drawn by it never jump.
+  `RtsConnection::server_clock()`; the log says once how near it is known.
+- *Motion on one time line.* `0x45EE` gets a trailing `u64` from the server
+  (`OpenrtsMotion::server_us`; older readers skip it): the server's clock at
+  the place given. Its own trains': now less the step time due and not yet
+  stepped, so the stamps lie as far apart as the steps. A player's: put on
+  the server's clock as it came (`net::v2::SenderClock`, the receiver's
+  estimate above made once, on the server: the sender's times kept as they
+  are among themselves, placed by the earliest arrivals, eased at most 2 ms
+  a second; the arrival taken in the socket's thread, `NetEvent::at_us`).
+  The viewer times a remote train's samples by it (on its own clock by the
+  offset) once the clock is known: every train on one time line from its
+  first sample. Before, each train's first arrival set its clock, and a
+  joiner's first samples, held up behind the world, set the delay drawn
+  behind for minutes (eased 2 ms a second); now only how late they come
+  lately does (halved in some 14 s, at most 1 s), and of the backlog taken
+  in the frame of the first only the newest counts (on Kuban over the
+  loopback: drawn 0.28–0.44 s behind from the start, was 1 s for the first
+  20 s).
+- Not yet: interest management (the world carries every train's looks; the
+  relays stay within 3 km of a player's camera, as before).
+
+**The script mods' messages** (revision 3, 2026-12-18; `mods-api.md`
+§1.11). Added to revision 3 before its release, no revision of their own
+(the user, 2026-12-18). A peer of revision 2 gets none of them: the server
+sends them only to players of revision 3 (`GameServer::send_mods_message`);
+the game sends them only to a server of revision 3.
+
+- *A mod's net events* (`net`, `mods-api.md` §6.8): `mod_event` reliable,
+  in the stream's order with everything else; `mod_event_latest` for an
+  unreliable event: the sender keeps only the latest of a name waiting and
+  a receiver given several in one batch hands on the last. Both go over the
+  same TCP connection (no UDP yet). The server takes a player's as his and
+  checks it (`MaxSize`, `MaxRate`, the values unpacking) before a handler
+  sees it; it sends each player 64 KB a second of them at most (all the
+  mods together, 4 MB waiting at most).
+- *The server's mods' client parts:* each of its mods (all but `server/`
+  and the content folders) as one bundle, `<data>/server/mod_bundles/<id>.zip`,
+  named by its xxh3-128. `mod_list` goes to a player of revision 3 as he
+  comes and again when a mod is reloaded with other files; he asks for the
+  bundles he lacks piece by piece (`mod_ask`, 8 on their way at most, 16
+  waiting at the server), and the server answers each with one `mod_part`
+  of 64 KB at most, 2 MB a second a player. A bundle reloaded meanwhile is
+  answered `changed` (the new list has its new hash). The player checks the
+  hash and keeps it in `<user data>/server_mods/<hash>.zip`: a bundle kept
+  is not downloaded again.
+- *Forms:* a document in RML with a data model (a JSON5 object) the server
+  opens at a player: a server mod's (`ui.ShowTo`) or the server's own
+  (`FormService::open_own`, the dispatcher's blanks later). `form_open`
+  carries the document's text and its model; `form_model` the members
+  changed in a tick, one message a form; `form_close` closes it. The
+  player's button comes back as `form_event` (its name, value and the
+  form's fields), his closing as `form_closed`. The server takes a reply
+  only for a form of his own, 20 a second, 64 fields of 4 KB at most; a
+  player has 32 forms open at most, a document and a model 256 KB each.
+  A player who leaves has his forms closed.
+- *The world's objects* (`world_objects`, stage 4 of the mods, added
+  2026-12-18; `mods-api.md` §1.12): after each tick the server sends each
+  player his share of the server's mods' objects: those new to him whole
+  (their components and replicated fields), the changes of those he has,
+  the ids of those gone or no longer near him. The body is a JSON5 text the
+  mods' host packs and reads (`mods/src/object_modules.cpp`), 256 KB a
+  message at most, 512 KB a second a player; the objects go before the
+  mods' `net` events of that tick. Stage 5 (2026-12-18): the cars' mod
+  components go in it too, a record naming its car (`car`: its
+  `WagonId`).
+
 **Placements** keep each car's lasting number (an `id` line after its
 `car` line; older openRTS skips it), so a server restarted from its
 autosave, or a train lifted and put again, keeps its cars' numbers.
@@ -1328,7 +1466,11 @@ Headless players over the real protocol and sockets
   it answers pings, keeps the trains' structures and asks again for those a
   digest says it lacks, as the game's client does. `report()`: logged in, by
   protocol 2, in the world, gone, failed, the pings' median and worst, the
-  structures held, packages and messages received.
+  structures held, packages and messages received; since revision 3 the
+  bots that took the world as one message, from asking to having it (median
+  and worst), its size, the bots that know the server's clock, half their
+  best round trip at worst and the worst offset found (against a server on
+  the same computer, one steady clock, the offset is its error).
 - `LinkProxy`: a TCP relay that holds every byte `delay_ms` plus up to
   `jitter_ms` each way, never out of order, at most `bytes_per_second`.
   TCP loses nothing, so a bad link shows as delays, jitter and stalls.
@@ -1358,7 +1500,18 @@ Headless players over the real protocol and sockets
   fields (the Protocol Buffers example `08 96 01`), unknown fields skipped,
   broken data refused, frames fed byte by byte (a 100 KB one), the limits,
   every message there and back, a structure of 15 000 cars, revisions, the
-  number counter.
+  number counter; revision 3's world there and back (its parts in order, a
+  field not known yet skipped, a broken part refused); the server's clock by
+  the pongs (the first one held up 200 ms: its offset at once, then into the
+  best one's bounds and eased 0.5 ms a second, no jump; a minute of uneven
+  ways, some held up 400 ms: always within the best round trip of the
+  truth, at the end within 5 ms); a sender's clock put on the server's (past
+  its wrap, the spacing kept within 0.2 ms, at the earliest arrivals' delay,
+  an older one by UDP put before the last, taken anew after a pause); the
+  motion's server time read back, none in a client's 28 bytes; the mods'
+  messages there and back (an event's packed values, the list, a part and
+  its error, a form with its fields), one without its name or number
+  refused.
 - `openrts.server` (protocol 2): the hello welcomed, refused when it is not
   first, with no common revision, an RTS login on a v2 server; structures
   with the world, lasting car numbers, train_gone, a new number after a
@@ -1369,6 +1522,25 @@ Headless players over the real protocol and sockets
   through a link of 30–50 ms: all in by protocol 2, in the world with the
   train's structure, pings at both ends, the structure gone when the train
   is taken off; a placement keeps a car's lasting number.
+- `openrts.server` (revision 3, `world_for_joiners()`, `protocol_v2()`,
+  `over_tcp(2)`, the bots): the world as one message (nothing in packages of
+  its own; from the empty login to `0x4608`, the weather, the clock, every
+  structure, a train given a moment before too); the looks kept as they
+  pass: with one car's view of two the owner is asked, with both a joiner
+  of revision 3 has them in his world (the views whole, pantographs,
+  sounds, doors) and his ask for them goes unanswered, an older player's ask
+  is answered by the server, the owner not asked; after a cut the owner is
+  asked again; a player's motion on the server's clock (the first at its
+  arrival, then as far apart as sent); over the loopback the world as one
+  message and the server's clock within 5 ms; the 16 bots through the slow
+  link each with the world as one message and the server's clock.
+- `openrts.server` `mods_messages()`: a mod's event sent to a player of
+  revision 3 and not to one of revision 2, his messages to the session's
+  handler and the other's not; a form opened at a player and read back, none
+  at the older one, the server's own form; replies: his own taken, another's,
+  over 20 a second and too big dropped; a model change and a close sent; the
+  player's closing told; his forms closed when he leaves; 32 at a player at
+  most.
 - `openrts.server` `radio_call()`: a call filled in by the server (not as
   the client wrote it), its train's number and name, to a player 4 km off
   at the voice's level with the distance, to none 16 km off, to the

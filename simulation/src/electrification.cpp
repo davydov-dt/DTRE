@@ -5,6 +5,7 @@
 
 #include <openrts/simulation/track_network.hpp>
 #include <openrts/simulation/train.hpp>
+#include <openrts/simulation/train_route.hpp>
 
 namespace openrts::simulation {
 namespace {
@@ -433,6 +434,77 @@ void Electrification::set_piece_supply(const std::uint32_t node, const std::uint
     } else {
         piece_supply_[key] = source;
     }
+}
+
+int Electrification::piece_supply(const std::uint32_t node, const std::uint32_t piece) const {
+    const auto it = piece_supply_.find(static_cast<std::uint64_t>(node) << 32 | piece);
+    return it == piece_supply_.end() ? -1 : it->second;
+}
+
+std::vector<Electrification::PieceSupplyChange> Electrification::supply_route(const RouteLeg& leg, const double from, const double to,
+                                                                              const Train& train) {
+    std::vector<PieceSupplyChange> out;
+    if (mode_ != Mode::sections || own_voltage || !(to > from)) return out;
+    // The train's electric engines, the leading (first) one first.
+    std::vector<const formats::EngineDefinition*> engines;
+    for (const auto& car : train.cars())
+        if (electric(car)) engines.push_back(&*car.definition->engine);
+    if (engines.empty()) return out;
+    // A section's source for the train, by section index (-1: left as it is).
+    std::map<std::size_t, int> chosen;
+    const auto choose = [&](const std::size_t index) {
+        if (const auto it = chosen.find(index); it != chosen.end()) return it->second;
+        const auto& sources = data_.database.sections[index].sources;
+        int pick = -1;
+        if (sources.size() > 1) {
+            // The kinds of current every engine of the train works on.
+            std::vector<char> fits(sources.size(), 1);
+            for (std::size_t k = 0; k < sources.size(); ++k) {
+                const auto* sub = substation(sources[k].substation);
+                const LineSupply nominal{sub ? sub->voltage : 0.0f, source_frequency(sources[k])};
+                for (const auto* engine : engines) fits[k] = fits[k] && works_on(*engine, nominal);
+            }
+            if (!std::all_of(fits.begin(), fits.end(), [](const char f) { return f != 0; })) {
+                // As the activity's automatic choice: by the leading engine's
+                // ranges in order, the level too; else the first that fits.
+                for (const auto& range : engines.front()->line_voltages) {
+                    for (std::size_t k = 0; k < sources.size() && pick < 0; ++k) {
+                        const auto* sub = substation(sources[k].substation);
+                        if (fits[k] && sub && range.contains(sub->voltage, source_frequency(sources[k]))) pick = static_cast<int>(k);
+                    }
+                    if (pick >= 0) break;
+                }
+                for (std::size_t k = 0; k < sources.size() && pick < 0; ++k)
+                    if (fits[k]) pick = static_cast<int>(k);
+            }
+        }
+        chosen[index] = pick;
+        return pick;
+    };
+    for (const auto& span : leg.spans) {
+        const double s0 = span.start, s1 = span.start + span.length();
+        if (s1 <= from || s0 >= to) continue;
+        const auto* data = span.node < nodes_.size() ? nodes_[span.node] : nullptr;
+        if (!data) continue;
+        // The part of the span inside from..to, as node offsets.
+        const double a = (std::max)(from, s0) - s0, b = (std::min)(to, s1) - s0;
+        const double lo = span.forward ? span.from + a : span.from - b;
+        const double hi = span.forward ? span.from + b : span.from - a;
+        const auto& pieces = data->electricity;
+        // A piece runs from its start to the next one's (piece_at).
+        for (std::size_t k = 0; k < pieces.size(); ++k) {
+            const auto& piece = pieces[k];
+            if (piece.start > hi || (k + 1 < pieces.size() && pieces[k + 1].start <= lo)) continue;
+            if (piece.section == 0 || piece.section >= section_by_id_.size() || section_by_id_[piece.section] < 0) continue;
+            const int source = choose(static_cast<std::size_t>(section_by_id_[piece.section]));
+            if (source < 0) continue;
+            const auto key = static_cast<std::uint64_t>(span.node) << 32 | k;
+            if (const auto it = piece_supply_.find(key); it != piece_supply_.end() && it->second == source) continue;
+            piece_supply_[key] = source;
+            out.push_back({.node = span.node, .piece = static_cast<std::uint32_t>(k), .source = source});
+        }
+    }
+    return out;
 }
 
 int Electrification::current_source(const std::size_t section) const {

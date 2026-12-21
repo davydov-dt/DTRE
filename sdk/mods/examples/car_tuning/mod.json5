@@ -1,0 +1,28 @@
+// An example mod for docs/mods-api.md §6.5, "A car's data" (built
+// 2026-12-19): it runs now (openrts-server --mod car_tuning, the mod in
+// MODS_OPENRTS/car_tuning; in single player from MODS_OPENRTS too).
+//
+// A train appears — the server's side looks at its cars and, by the
+// settings' rule, sets values for those cars alone that otherwise come
+// from the car's file for every car of it: here the freight wagons get
+// worn brake shoes (a lower brake force) and the locomotives a higher
+// tension their couplers break at. The cars' files are not written; a
+// value set is read by the server's physics from the train's next step.
+{
+  id: "car_tuning",
+  name: "Настройка вагонов",
+  version: "1.0.0",
+  api: "1.0",
+  description: "Когда на карте появляется поезд, грузовым вагонам ставится меньшая тормозная сила (изношенные колодки), а локомотивам — более прочная сцепка. Пример: данные вагона из Luau (car:GetData, car:SetData).",
+  license: "GPL-3.0-or-later",
+
+  // Shown to the server's admin before the mod runs.
+  //   cardata: the cars' own data (car:SetData); it gives no control of trains
+  permissions: ["cardata"],
+
+  // MOD.Settings.BrakeForce, MOD.Settings.CouplerStrength in Luau.
+  settings: {
+    brake_force: { default: 85, label: "Тормозная сила грузовых вагонов, % от файла", min: 10, max: 150 },
+    coupler_strength: { default: 120, label: "Прочность сцепок локомотива, % от файла", min: 50, max: 300 },
+  },
+}

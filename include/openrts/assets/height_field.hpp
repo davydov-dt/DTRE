@@ -25,7 +25,8 @@
 
 namespace openrts::assets {
 
-// One tile's heights as the sampler reads them.
+// One tile's heights as the sampler reads them (an MSTS tile's hidden
+// quads, _f.raw's bit 0x04, its holes).
 struct HeightGrid {
     std::uint32_t samples = 0;       // a side
     std::uint32_t cells = 0;         // a side: MSTS's `samples` (its last ones the neighbours'), openRTS's samples - 1
@@ -52,6 +53,9 @@ public:
     // (tile_x, tile_z), the point in whichever tile holds it; nullopt off
     // the terrain or over a hole.
     [[nodiscard]] std::optional<float> height(std::int32_t tile_x, std::int32_t tile_z, double x, double z) const;
+    // The ground's triangles there whether a hole cuts them or not (a
+    // hole's edges are the ground beside it).
+    [[nodiscard]] std::optional<float> surface(std::int32_t tile_x, std::int32_t tile_z, double x, double z) const;
     // The same (the renderer's name).
     [[nodiscard]] std::optional<float> at(std::int32_t tile_x, std::int32_t tile_z, double x, double z) const { return height(tile_x, tile_z, x, z); }
     // The surface's normal there (x east, y up, z north; its triangle's).
@@ -79,6 +83,7 @@ public:
 
 private:
     [[nodiscard]] std::shared_ptr<const HeightGrid> load(std::int32_t tile_x, std::int32_t tile_z) const;
+    [[nodiscard]] std::optional<float> sample(std::int32_t tile_x, std::int32_t tile_z, double x, double z, bool cut) const;
 
     Loader loader_;
     mutable std::mutex mutex_;
@@ -91,8 +96,9 @@ private:
 // patches the patch layer (their texture coordinates as MSTS's: 16 to a
 // patch's side), its water patches (flags 0xC0) water cells with its
 // corners' heights (a corner given as 0 the south-west one's, as MSTS
-// spreads them). No layers, no holes. Empty heights when `msts` is not a
-// 256-sample tile of 16 x 16 patches.
+// spreads them), its hidden quads (`_f.raw`'s bit 0x04) holes of 4 x 4
+// cells. No layers. Empty heights when `msts` is not a 256-sample tile of
+// 16 x 16 patches.
 [[nodiscard]] TerrainTile terrain_tile_from_msts(const HeightField& msts_field, const formats::TerrainTile& msts);
 
 } // namespace openrts::assets

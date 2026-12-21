@@ -5,7 +5,8 @@ name: Docs
 on:
   push:
     branches: [master]
-    paths: ['docs/**', 'mkdocs.yml', 'tools/docs-site/**', '.github/workflows/docs.yml']
+    # The types file too: the API pages are checked against it (api_coverage.py).
+    paths: ['docs/**', 'mkdocs.yml', 'tools/docs-site/**', 'sdk/mods/openrts.d.luau', '.github/workflows/docs.yml']
   workflow_dispatch:
 
 permissions:

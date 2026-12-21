@@ -52,6 +52,7 @@
 #include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/user_data.hpp>
+#include <openrts/ui/text.hpp>
 
 #include "update.hpp"
 
@@ -74,23 +75,11 @@ struct Options {
     fs::path folder;
 };
 
-// The update's errors (update.cpp, English: the menu's tr() keys) in Russian.
-std::string russian(const std::string& error) {
-    static const std::pair<const char*, const char*> known[] = {
-        {"Could not ask GitHub for the latest version", "не удалось спросить у GitHub последнюю версию"},
-        {"Could not read the latest release", "не удалось прочитать последний релиз"},
-        {"The download failed", "загрузка не удалась"},
-        {"The download is incomplete", "файл загрузился не полностью"},
-        {"The download is damaged (its SHA-256 does not match)", "файл повреждён (SHA-256 не совпадает)"},
-        {"The update could not be installed", "обновление не удалось установить"},
-    };
-    for (const auto& [en, ru] : known)
-        if (error == en) return ru;
-    return error;
-}
-
+// The update's error (update.cpp, English: the menu's tr() key) in the
+// interface's language, the menu's text (ui/src/text.cpp); its detail
+// already is (a file not written, a disk short of room).
 std::string failure(const update::Updater::Status& status) {
-    return russian(status.error) + (status.detail.empty() ? std::string() : ": " + status.detail);
+    return std::string(openrts::ui::tr(status.error.c_str())) + (status.detail.empty() ? std::string() : ": " + status.detail);
 }
 
 std::string megabytes(const std::uint64_t bytes) {

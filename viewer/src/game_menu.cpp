@@ -27,6 +27,8 @@
 #include "ui_fonts.hpp"
 #include "ui_text.hpp"
 #include "viewer_scene.hpp"
+#include "thunder_view.hpp"
+#include "weather_cycle.hpp"
 #endif
 
 namespace openrts::viewer {
@@ -51,7 +53,7 @@ std::optional<GameMenuPage> parse_game_menu_page(const std::string_view name) {
     constexpr std::pair<std::string_view, GameMenuPage> pages[] = {
         {"main", GameMenuPage::main},         {"saves", GameMenuPage::saves},   {"graphics", GameMenuPage::graphics},
         {"screen", GameMenuPage::screen},     {"sound", GameMenuPage::sound},   {"game", GameMenuPage::game},
-        {"brakes", GameMenuPage::brakes},     {"controls", GameMenuPage::controls}, {"exit", GameMenuPage::exit},
+        {"brakes", GameMenuPage::brakes},     {"controls", GameMenuPage::controls}, {"exit", GameMenuPage::exit}, {"environment", GameMenuPage::environment},
     };
     for (const auto& [key, page] : pages) {
         if (key == name) return page;
@@ -304,9 +306,11 @@ struct Row {
     bool greyed = false; // works not now (its label dim), still set
     bool locked = false; // cannot be changed here
     std::function<void(const Row&)> apply;
+    std::function<std::string(const Row&)> text; // the value's own text (a time as 14:30), else `format`
 };
 
 std::string value_text(const Row& row) {
+    if (row.text) return row.text(row);
     if (!row.levels.empty()) return row.levels[static_cast<std::size_t>(std::clamp(row.level, 0, static_cast<int>(row.levels.size()) - 1))];
     char text[64];
     std::snprintf(text, sizeof text, row.format.c_str(), row.value);
@@ -430,7 +434,7 @@ int draw_rows(std::vector<Row>& rows, int& focus, const float height, const std:
 
 // The tiles' outline pictures (the players asked for big pictures on the
 // tiles, 2026-12-15), drawn with lines: no image files.
-enum class Icon { play, save, track, gear, keys, power };
+enum class Icon { play, save, track, gear, keys, power, sun, train };
 
 void draw_icon(ImDrawList* list, const Icon icon, const ImVec2 c, const float r, const ImU32 col) {
     constexpr float pi = 3.14159265f;
@@ -454,6 +458,23 @@ void draw_icon(ImDrawList* list, const Icon icon, const ImVec2 c, const float r,
         list->AddLine({c.x - r * 0.15f, siding}, {c.x + r * 0.45f, main}, col, t);
         list->AddLine({c.x + r * 0.75f, main - r * 0.2f}, {c.x + r * 0.75f, c.y - r * 0.45f}, col, t);
         list->AddCircleFilled({c.x + r * 0.75f, c.y - r * 0.62f}, r * 0.2f, col);
+        break;
+    }
+    case Icon::sun:
+        list->AddCircle(c, r * 0.4f, col, 0, t);
+        for (int i = 0; i < 8; ++i) {
+            const float a = static_cast<float>(i) * pi / 4.0f;
+            list->AddLine({c.x + std::cos(a) * r * 0.62f, c.y + std::sin(a) * r * 0.62f}, {c.x + std::cos(a) * r * 0.95f, c.y + std::sin(a) * r * 0.95f},
+                          col, t);
+        }
+        break;
+    case Icon::train: {
+        // A locomotive from the side: its body, the cab's window, the wheels, the rail.
+        const float top = c.y - r * 0.6f, bottom = c.y + r * 0.3f;
+        list->AddRect({c.x - r, top}, {c.x + r, bottom}, col, r * 0.12f, 0, t);
+        list->AddRect({c.x + r * 0.35f, top + r * 0.2f}, {c.x + r * 0.75f, top + r * 0.55f}, col, 0.0f, 0, t);
+        for (const float x : {-0.55f, 0.55f}) list->AddCircle({c.x + r * x, bottom + r * 0.27f}, r * 0.22f, col, 0, t);
+        list->AddLine({c.x - r * 1.1f, bottom + r * 0.55f}, {c.x + r * 1.1f, bottom + r * 0.55f}, col, t);
         break;
     }
     case Icon::gear:
@@ -641,8 +662,10 @@ void draw_main(GameMenuState& state, const ViewerScene& scene, const GameMenuFra
     }
     ImGui::Spacing();
     ImGui::Spacing();
+    // Four in a row (2026-12-18: the environment and the train got tiles of
+    // their own; the train's was a button under them).
     constexpr float gap = 14.0f;
-    const float w = std::floor((ImGui::GetContentRegionAvail().x - 2.0f * gap) / 3.0f);
+    const float w = std::floor((ImGui::GetContentRegionAvail().x - 3.0f * gap) / 4.0f);
     const ImVec2 size{w, 188.0f};
     const bool can_save = !scene.saves_folder().empty() || scene.networked();
     if (tile(tr("Continue"), tr("back to the game"), "Esc", size, true, Icon::play)) state.open = false;
@@ -657,10 +680,20 @@ void draw_main(GameMenuState& state, const ViewerScene& scene, const GameMenuFra
         result.track_control = true;
         state.open = false;
     }
+    ImGui::SameLine(0.0f, gap);
+    if (tile(tr("Environment"), tr("time of day, weather, season"), "", size, false, Icon::sun)) state.page = GameMenuPage::environment;
     ImGui::Dummy({0.0f, gap - ImGui::GetStyle().ItemSpacing.y});
     if (tile(tr("Settings"), tr("graphics, screen, sound, game, brakes"), "", size, false, Icon::gear)) state.page = GameMenuPage::graphics;
     ImGui::SameLine(0.0f, gap);
     if (tile(tr("Controls"), tr("every key of the cab and the camera"), "", size, false, Icon::keys)) state.page = GameMenuPage::controls;
+    ImGui::SameLine(0.0f, gap);
+    // The driven train's own window (the САВПЭ timetable maker, the tail's
+    // check, the brakes' state, ...): the old panel's Train tab, which the
+    // tiles hid (testers 2026-12-17).
+    if (tile(tr("Train"), tr("САВПЭ timetable, the tail's check, the brakes"), "", size, false, Icon::train, !scene.has_train_panel())) {
+        result.train_panel = true;
+        state.open = false;
+    }
     ImGui::SameLine(0.0f, gap);
     if (tile(tr("Exit"), tr("to the main menu or out of the game"), "", size, false, Icon::power)) state.page = GameMenuPage::exit;
     ImGui::Spacing();
@@ -1069,6 +1102,14 @@ std::vector<Row> game_rows() {
                                  set_head_motion(r.value / 100.0f);
                                  remember("head_motion", std::to_string(head_motion()));
                              }));
+    rows.push_back(value_row(tr("Head lean in curves"), std::round(head_curve_lean() * 100.0f), 0.0f, max_head_curve_lean * 100.0f, 5.0f,
+                             "%.0f %%",
+                             tr("How much the head leans in curves and on switches: 0 not at all, 100 the whole sideways push, as on a track "
+                                "without cant. The nods with speeding up, braking and joints stay as they are."),
+                             [](const Row& r) {
+                                 set_head_curve_lean(r.value / 100.0f);
+                                 remember("head_curve_lean", std::to_string(head_curve_lean()));
+                             }));
     {
         Row row;
         row.label = tr("Body motion");
@@ -1238,6 +1279,162 @@ void draw_settings(GameMenuState& state, GameMenuFrame& frame, GameMenuResult& r
         ImGui::Spacing();
         if (shown >= 0) about_box(rows[static_cast<std::size_t>(shown)], about_height);
     }
+    if (bottom_button(tr("Done"))) state.page = GameMenuPage::main;
+}
+
+// The time of day, its pace, the season and the weather; the dynamic
+// weather and the lightning (the full panel's "Time and weather", in the
+// menu's rows; changing the weather at once and the test strike stay there).
+void draw_environment(GameMenuState& state, GameMenuFrame& frame, GameMenuResult& result) {
+    if (back_header(tr("Environment"))) state.page = GameMenuPage::main;
+    auto& e = frame.environment;
+    if (e.networked) {
+        dim_text(tr("In a network game the server sets the time, its speed, the season and the weather."));
+        ImGui::Spacing();
+    }
+    auto& s = weather_cycle().settings;
+    int& focus = state.focus[static_cast<std::size_t>(state.page)];
+    std::vector<Row> rows;
+    {
+        Row row = value_row(tr("Time of day"), static_cast<float>(e.time_of_day / 3600.0), 0.0f, 24.0f, 0.25f, "", tr("The sun, the sky and the light follow it."),
+                            [&e, &result](const Row& r) {
+                                e.time_of_day = std::fmod(static_cast<double>(r.value) * 3600.0, 86400.0);
+                                result.environment = true;
+                            });
+        row.text = [](const Row& r) {
+            const int minutes = static_cast<int>(std::lround(r.value * 60.0f)) % 1440;
+            char text[16];
+            std::snprintf(text, sizeof text, "%02d:%02d", minutes / 60, minutes % 60);
+            return std::string(text);
+        };
+        row.group = tr("Time");
+        row.locked = e.networked;
+        if (e.fixed_light) row.note = tr("This route has no environment: its light stays as it is.");
+        rows.push_back(std::move(row));
+    }
+    {
+        static constexpr float speeds[] = {0.0f, 1.0f, 60.0f, 600.0f, 3600.0f};
+        Row row;
+        row.label = tr("How fast the time of day goes");
+        row.levels = {tr("stands"), "x1", "x60", "x600", "x3600"};
+        row.level = 1;
+        for (int i = 0; i < 5; ++i) {
+            if (e.speed == speeds[i]) row.level = i;
+        }
+        row.about = {tr("x1 as in life; x60: a game minute every second. Only the time of day goes faster: the trains run at their own pace.")};
+        row.locked = e.networked;
+        row.apply = [&e, &result](const Row& r) {
+            e.speed = speeds[std::clamp(r.level, 0, 4)];
+            result.environment = true;
+        };
+        rows.push_back(std::move(row));
+    }
+    {
+        Row row;
+        row.label = tr("Season");
+        row.levels = {tr("Spring"), tr("Summer"), tr("Autumn"), tr("Winter")};
+        row.level = e.season;
+        row.about = {tr("The ground, the trees and the dynamic weather's climate follow it, where the route has them.")};
+        row.group = tr("Weather");
+        row.locked = e.networked;
+        row.apply = [&e, &result](const Row& r) {
+            e.season = std::clamp(r.level, 0, 3);
+            result.environment = true;
+        };
+        rows.push_back(std::move(row));
+    }
+    {
+        Row row;
+        row.label = tr("Weather");
+        row.levels = {tr("Clear"), tr("Snow"), tr("Rain"), tr("Thunderstorm")};
+        row.level = e.weather;
+        row.about = {tr("The weather as in RTS: clear, snow, rain; a thunderstorm is rain with lightning.")};
+        row.greyed = s.dynamic;
+        if (s.dynamic) row.note = tr("The dynamic weather began from it and changes it by itself.");
+        row.locked = e.networked;
+        row.apply = [&e, &result](const Row& r) {
+            e.weather = std::clamp(r.level, 0, 3);
+            result.environment = true;
+        };
+        rows.push_back(std::move(row));
+    }
+    {
+        Row row = on_off(tr("Dynamic weather (openRTS)"), s.dynamic,
+                         {tr("Off: the weather chosen stays, as in RTS."),
+                          tr("Clouds, rain or snow and thunderstorms change by themselves. In a network game the server's weather stands.")},
+                         [&s](const Row& r) {
+                             s.dynamic = r.level == 1;
+                             remember("weather_dynamic", s.dynamic ? "1" : "0");
+                         });
+        row.locked = e.networked;
+        rows.push_back(std::move(row));
+    }
+    if (s.dynamic) {
+        Row row = on_off(tr("The climate by the season"), s.by_season,
+                         {tr("The climate below: the usual cloud cover, the rains and the thunderstorms."),
+                          tr("Winter overcast with snow; spring and autumn rainy; summer clearer, with thunderstorms.")},
+                         [&s](const Row& r) {
+                             s.by_season = r.level == 1;
+                             remember("weather_by_season", s.by_season ? "1" : "0");
+                         });
+        row.locked = e.networked;
+        rows.push_back(std::move(row));
+        const auto percent = [&](const char* label, float& value, const char* about, const char* key) {
+            Row r = value_row(label, std::round(value * 100.0f), 0.0f, 100.0f, 5.0f, "%.0f %%", about, [&value, key](const Row& x) {
+                value = x.value / 100.0f;
+                remember(key, std::to_string(value));
+            });
+            r.locked = e.networked;
+            rows.push_back(std::move(r));
+        };
+        if (!s.by_season) {
+            percent(tr("Usual cloud cover"), s.climate.cloudiness, tr("How much of the sky the clouds usually cover."), "weather_cloudiness");
+            percent(tr("Spells with rain or snow"), s.climate.wet, tr("How often a weather brings rain or snow."), "weather_wet");
+            percent(tr("Thunderstorms among the rains"), s.climate.storms, tr("How many of the rains are thunderstorms."), "weather_storms");
+        }
+        Row spell = value_row(tr("A weather lasts, game minutes"), std::round(s.spell_minutes), 10.0f, 240.0f, 5.0f, tr("%.0f min"),
+                              tr("How long one weather lasts before the next begins to come."), [&s](const Row& r) {
+                                  s.spell_minutes = r.value;
+                                  remember("weather_spell", std::to_string(s.spell_minutes));
+                              });
+        spell.locked = e.networked;
+        rows.push_back(std::move(spell));
+        Row change = value_row(tr("Turns into the next over, game minutes"), std::round(s.change_minutes), 1.0f, 60.0f, 1.0f, tr("%.0f min"),
+                               tr("How long one weather turns into the next (at most half a weather's time)."), [&s](const Row& r) {
+                                   s.change_minutes = r.value;
+                                   remember("weather_change", std::to_string(s.change_minutes));
+                               });
+        change.locked = e.networked;
+        rows.push_back(std::move(change));
+    }
+    if (e.weather == 3 || s.dynamic) {
+        Row strikes = value_row(tr("Lightning strikes a minute"), renderer::lightning_rate(), 0.0f, 30.0f, 1.0f, "%.0f",
+                                tr("On average, near the train: some minutes more, some fewer."), [](const Row& r) {
+                                    renderer::lightning_rate() = r.value;
+                                    remember("lightning_rate", std::to_string(r.value));
+                                });
+        strikes.group = tr("Thunderstorm");
+        rows.push_back(std::move(strikes));
+        rows.push_back(value_row(tr("Lightning brightness"), renderer::lightning_brightness(), 0.0f, 3.0f, 0.1f, "%.1f",
+                                 tr("Their light on the clouds, the ground and the channel; 1 as made."), [](const Row& r) {
+                                     renderer::lightning_brightness() = r.value;
+                                     remember("lightning_brightness", std::to_string(r.value));
+                                 }));
+        rows.push_back(value_row(tr("Thunder volume"), thunder_volume(), 0.0f, 2.0f, 0.1f, "%.1f", tr("The thunder's loudness; 1 as made."),
+                                 [](const Row& r) {
+                                     thunder_volume() = r.value;
+                                     remember("thunder_volume", std::to_string(r.value));
+                                 }));
+    }
+    // The hint under the box takes its lines from the rows, so "Done" keeps
+    // its place at the bottom as on the other pages (it was pushed to the
+    // window's edge, 2026-12-18).
+    const char* more = tr("More (changing the weather at once, a test lightning strike): the full panel, Shift+Esc, the General tab.");
+    const float more_height = ImGui::CalcTextSize(more, nullptr, false, ImGui::GetContentRegionAvail().x).y + ImGui::GetStyle().ItemSpacing.y;
+    const int shown = draw_rows(rows, focus, rows_height() - more_height);
+    ImGui::Spacing();
+    if (shown >= 0) about_box(rows[static_cast<std::size_t>(shown)], about_height);
+    dim_text(more);
     if (bottom_button(tr("Done"))) state.page = GameMenuPage::main;
 }
 
@@ -1415,7 +1612,7 @@ GameMenuResult draw_game_menu(GameMenuState& state, const ViewerScene& scene, Ga
     const ImVec2 room{(std::max)(io.DisplaySize.x - 40.0f, 320.0f), (std::max)(io.DisplaySize.y - 40.0f, 240.0f)};
     const bool fitted = state.page == GameMenuPage::exit;
     ImVec2 size{900.0f, 820.0f};
-    if (state.page == GameMenuPage::main) size = {920.0f, 560.0f};
+    if (state.page == GameMenuPage::main) size = {1180.0f, 560.0f};
     if (state.page == GameMenuPage::saves) size = {820.0f, 640.0f};
     if (fitted) size = {560.0f, 0.0f};
     size = {(std::min)(size.x, room.x), (std::min)(size.y, room.y)};
@@ -1444,6 +1641,7 @@ GameMenuResult draw_game_menu(GameMenuState& state, const ViewerScene& scene, Ga
         case GameMenuPage::saves: draw_saves(state, scene, frame, result); break;
         case GameMenuPage::controls: draw_controls(state); break;
         case GameMenuPage::exit: draw_exit(state, scene, frame, result); break;
+        case GameMenuPage::environment: draw_environment(state, frame, result); break;
         default: draw_settings(state, frame, result); break;
         }
     }

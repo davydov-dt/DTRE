@@ -5,6 +5,10 @@
 #include <openrts/assets/world_scene.hpp>
 #include <openrts/scene/scene_file.hpp>
 #include <openrts/core/json5.hpp>
+#include <openrts/formats/track_sections.hpp>
+#include <openrts/track/build.hpp>
+#include <openrts/track/library.hpp>
+#include <openrts/track/placements.hpp>
 
 #include <condition_variable>
 #include <cstdio>
@@ -157,6 +161,68 @@ struct RouteContent::Impl {
     mutable std::list<TileKey> uses; // the latest first
     mutable std::set<TileKey> reading;
     mutable Stats stats;
+    // A built route's track scene placed (refresh_track).
+    struct Track {
+        bool checked = false;
+        FileStamp stamp;
+        std::map<TileKey, std::vector<formats::WorldObjectPlacement>> tiles;
+        std::set<std::tuple<std::int32_t, std::int32_t, std::uint32_t>> replaced;
+    };
+    mutable Track track;
+    // The track scene read again when its file changed (the tiles kept
+    // then made again); true when it did.
+    bool refresh_track() const {
+        const auto file = route.resolve(std::string_view("Scenes/track.scene.json5.orc"));
+        const bool there = file && vfs->exists(*file);
+        const auto now = there ? stamp(*vfs, *file) : FileStamp{};
+        if (track.checked && now == track.stamp) return false;
+        const bool had = !track.tiles.empty() || !track.replaced.empty();
+        track = {};
+        track.checked = true;
+        track.stamp = now;
+        if (!there) return had;
+        std::string error;
+        const auto bytes = vfs->read(*file, &error);
+        const auto c = bytes ? read_container(*bytes, error) : std::nullopt;
+        const auto* section = c && c->type == AssetType::scene ? c->find(fourcc("SCEN")) : nullptr;
+        if (!section) return true;
+        const auto built = scene::load_built_scene(
+            std::span(reinterpret_cast<const std::uint8_t*>(section->bytes.data()), section->bytes.size()), world_registry());
+        if (!built.ok()) return true;
+        // The library's pieces (a line's crossovers, an own piece drawn as
+        // its paths: its file in the route's folder): read when first asked.
+        auto library = std::make_shared<std::optional<track::PieceSource>>();
+        const auto* v = vfs;
+        const auto r = route;
+        const track::PieceSource pieces = [library, v, r](const track::TrackPiece& piece) -> std::shared_ptr<const track::TrackPieceDefinition> {
+            if (!*library)
+                *library = track::library_piece_source(
+                    std::make_shared<const formats::TrackSectionLibrary>(formats::load_track_sections(*v, r)), nullptr, [v, r](const std::string& path) {
+                        const auto file = r.resolve(std::string_view(path));
+                        return file ? v->read(*file).value_or(std::string()) : std::string();
+                    });
+            return (**library)(piece);
+        };
+        track::TrackPlacer placer;
+        auto placed = placer.place(*built.scene, pieces);
+        for (auto& [tile, list] : placed.tiles)
+            for (auto& p : list) track.tiles[tile].push_back(std::move(p.placement));
+        track.replaced = std::move(placed.parts.replaced);
+        return true;
+    }
+    // A tile read with the track scene's objects in it.
+    void with_track(formats::WorldTile& tile) const {
+        if (!track.replaced.empty())
+            std::erase_if(tile.objects, [&](const formats::WorldObjectPlacement& p) {
+                return (p.kind == formats::WorldObjectKind::track || p.kind == formats::WorldObjectKind::dynamic_track
+                        || p.kind == formats::WorldObjectKind::signal || p.kind == formats::WorldObjectKind::speed_post
+                        || p.kind == formats::WorldObjectKind::level_crossing)
+                       && track.replaced.contains({tile.tile_x, tile.tile_z, p.uid});
+            });
+        if (const auto it = track.tiles.find({tile.tile_x, tile.tile_z}); it != track.tiles.end())
+            tile.objects.insert(tile.objects.end(), it->second.begin(), it->second.end());
+    }
+
     // The editor's live tiles (set_live).
     bool live = false;
     std::map<TileKey, std::shared_ptr<const formats::WorldTile>> live_tiles;
@@ -180,8 +246,8 @@ struct RouteContent::Impl {
         files.clear();
         scenes.clear();
         const auto world = route.resolve(std::string_view("WORLD"));
-        if (const auto tiles = route.resolve(std::string_view("Scenes/tiles"))) {
-            for (const auto& entry : vfs->list(*tiles)) {
+        if (const auto tile_scenes = route.resolve(std::string_view("Scenes/tiles"))) {
+            for (const auto& entry : vfs->list(*tile_scenes)) {
                 if (entry.directory || !std::string_view(entry.path.filename()).ends_with(".orc")) continue;
                 if (const auto key = parse_tile_scene_name(entry.path.filename())) scenes.emplace(*key, entry.path);
             }
@@ -199,7 +265,23 @@ struct RouteContent::Impl {
             if (world_name)
                 if (const auto name = world_name->resolve(world_file_name(key.first, key.second))) files.insert_or_assign(key, *name);
         manifest = read_route_manifest(*vfs, route);
+        // The track scene's tiles (a tile with nothing but track).
+        if (refresh_track()) {
+            tiles.clear();
+            uses.clear();
+        }
+        for (const auto& [key, _] : track.tiles)
+            if (!files.contains(key) && world_name)
+                if (const auto name = world_name->resolve(world_file_name(key.first, key.second))) files.emplace(key, *name);
         list_live();
+    }
+    // The track scene changed: the tiles kept and the listing made again.
+    void check_track() const {
+        if (!refresh_track()) return;
+        tiles.clear();
+        uses.clear();
+        scanned = false;
+        scan();
     }
 
     void touch(const TileKey key, Kept& kept) const {
@@ -314,6 +396,7 @@ std::shared_ptr<const formats::RouteDefinition> RouteContent::definition() const
 std::map<RouteContent::TileKey, core::VirtualPath> RouteContent::world_tiles() const {
     const std::lock_guard lock(impl_->mutex);
     impl_->scan();
+    impl_->check_track();
     return impl_->files;
 }
 
@@ -341,6 +424,7 @@ std::shared_ptr<const formats::WorldTile> RouteContent::world_tile(const core::V
     const auto key = *parsed_key;
     std::unique_lock lock(impl.mutex);
     impl.scan();
+    impl.check_track();
     // The editor's own.
     if (impl.live)
         if (const auto it = impl.live_tiles.find(key); it != impl.live_tiles.end()) return it->second;
@@ -361,12 +445,20 @@ std::shared_ptr<const formats::WorldTile> RouteContent::world_tile(const core::V
             impl.uses.erase(it->second.use);
             impl.tiles.erase(it);
         }
+        // A tile with nothing but track: no file.
+        const bool track_only = !scene_file && impl.track.tiles.contains(key) && !impl.vfs->exists(file);
         impl.reading.insert(key);
         lock.unlock();
-        std::shared_ptr<const formats::WorldTile> tile;
+        std::shared_ptr<formats::WorldTile> tile;
         try {
-            tile = std::make_shared<const formats::WorldTile>(scene_file ? load_tile_scene(*impl.vfs, *scene_file, key)
-                                                                          : formats::load_world_tile(*impl.vfs, file));
+            if (track_only) {
+                tile = std::make_shared<formats::WorldTile>();
+                tile->tile_x = key.first;
+                tile->tile_z = key.second;
+            } else {
+                tile = std::make_shared<formats::WorldTile>(scene_file ? load_tile_scene(*impl.vfs, *scene_file, key)
+                                                                       : formats::load_world_tile(*impl.vfs, file));
+            }
         } catch (...) {
             lock.lock();
             impl.reading.erase(key);
@@ -375,6 +467,7 @@ std::shared_ptr<const formats::WorldTile> RouteContent::world_tile(const core::V
         }
         lock.lock();
         impl.reading.erase(key);
+        impl.with_track(*tile);
         impl.uses.push_front(key);
         impl.tiles[key] = {tile, now, impl.uses.begin()};
         ++impl.stats.read;
@@ -394,12 +487,38 @@ formats::WorldTile RouteContent::read_world_tile(const core::VirtualPath& file) 
     if (key) {
         const std::lock_guard lock(impl.mutex);
         impl.scan();
+        impl.check_track();
         if (impl.live)
             if (const auto it = impl.live_tiles.find(*key); it != impl.live_tiles.end()) return *it->second;
         if (const auto it = impl.scenes.find(*key); it != impl.scenes.end()) scene_file = it->second;
     }
-    if (scene_file) return load_tile_scene(*impl.vfs, *scene_file, *key);
-    return formats::load_world_tile(*impl.vfs, file);
+    bool track_only = false;
+    if (key && !scene_file) {
+        const std::lock_guard lock(impl.mutex);
+        track_only = impl.track.tiles.contains(*key) && !impl.vfs->exists(file);
+    }
+    formats::WorldTile tile;
+    if (scene_file) {
+        tile = load_tile_scene(*impl.vfs, *scene_file, *key);
+    } else if (track_only) {
+        tile.tile_x = key->first;
+        tile.tile_z = key->second;
+    } else {
+        tile = formats::load_world_tile(*impl.vfs, file);
+    }
+    if (key) {
+        const std::lock_guard lock(impl.mutex);
+        impl.with_track(tile);
+    }
+    return tile;
+}
+
+std::vector<formats::WorldObjectPlacement> RouteContent::track_placements(const std::int32_t tile_x, const std::int32_t tile_z) const {
+    const std::lock_guard lock(impl_->mutex);
+    impl_->scan();
+    impl_->check_track();
+    const auto it = impl_->track.tiles.find({tile_x, tile_z});
+    return it == impl_->track.tiles.end() ? std::vector<formats::WorldObjectPlacement>{} : it->second;
 }
 
 formats::TrackDatabase RouteContent::track_database() const { return formats::load_track_database(*impl_->vfs, impl_->route); }

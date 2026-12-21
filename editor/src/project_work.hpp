@@ -60,10 +60,15 @@ public:
     bool open(const std::filesystem::path& folder, std::string& error);
     bool create(const std::filesystem::path& folder, const std::string& name, const std::string& id, std::string& error);
     void close();
+    // The track's limits (the checks', stage 4 part 5) set and project.json5
+    // written; false with `error`.
+    bool set_track_limits(const project::TrackLimits& limits, std::string& error);
 
     // File > Convert an RTS route: the route made a project in `folder` in
-    // the background (route_convert), then opened and built.
-    void convert(const std::string& route, const std::filesystem::path& folder, const std::string& id, bool with_mods);
+    // the background (route_convert), then opened and built; with
+    // `native_terrain` its terrain made openRTS's own too (3.5).
+    void convert(const std::string& route, const std::filesystem::path& folder, const std::string& id, bool with_mods,
+                 bool native_terrain = false);
     [[nodiscard]] bool converting() const noexcept { return converting_.load(); }
     // A conversion just ended with its project open (once).
     [[nodiscard]] bool take_converted() noexcept { return std::exchange(converted_now_, false); }
@@ -114,6 +119,19 @@ private:
         std::string error;
         std::size_t tiles = 0, objects = 0, copied = 0;
         std::vector<std::string> carried_tiles;
+        bool native_terrain = false;
+        std::size_t terrain_tiles = 0;
+        std::vector<std::string> terrain_failed;
+        // The track scene (docs/editor.md stage 4).
+        bool track_made = false;
+        std::string track_error;
+        std::size_t track_pieces = 0, track_alignments = 0, track_joints = 0, track_free_ends = 0;
+        std::size_t track_off = 0;  // TDB sections made alignments: object missing, shape unknown, off it
+        std::size_t track_left = 0; // TDB links not joined
+        std::size_t track_signals = 0, track_signal_heads = 0, track_signal_heads_kept = 0, track_signal_links_not_ahead = 0;
+        std::size_t track_speed_posts = 0, track_speed_post_items = 0, track_speed_post_items_kept = 0;
+        std::size_t track_platforms = 0, track_sidings = 0, track_spans_kept = 0;
+        std::size_t track_crossings = 0, track_crossing_items = 0, track_crossing_items_kept = 0;
     };
     std::optional<Converted> converted_;
     bool converted_now_ = false;

@@ -1,0 +1,20 @@
+// The station diagrams' builder's texts (diagram/, stage 1a): its report's
+// remarks and the derivation's notes (signalling/src/derive_stations.cpp).
+// Joined by dispatch_texts() (text_dispatch.cpp).
+
+#include "text_dispatch_parts.hpp"
+
+namespace openrts::ui {
+
+std::span<const TextPair> diagram_texts() {
+    static constexpr TextPair texts[] = {
+        {"junction %u has %zu branches: the first two are drawn", "у стрелки %u веток: %zu, на схеме первые две"},
+        {"the ends of «%s» are not joined by the track", "концы «%s» не соединены путём"},
+        {"station «%s»: no track of it found", "станция «%s»: её путей не найдено"},
+        {"the edit of «%s» is not applied: the station has no such object now", "правка «%s» не применена: такого объекта на станции больше нет"},
+        {"track %s has no piece of its own on the diagram", "у пути %s нет своего отрезка на схеме"},
+    };
+    return texts;
+}
+
+} // namespace openrts::ui

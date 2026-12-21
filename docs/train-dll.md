@@ -111,7 +111,10 @@ The cab belongs to `CabModel`, not to the plugin.
   - main locomotive DLLs (`vl10k.dll`, `ep1m.dll`, `te10.dll`, ...);
   - auxiliary libraries in `mdd_Libraries`:
     - `Brakes`, `Usavp`, `Usavpl` — safety devices and brakes;
-    - `RTSConnector`, which uses `WSOCK32`.
+    - `RTSConnector`, which uses `WSOCK32`: a link to an outside radio
+      program that never came out. openRTS does not load it (since v0.74.3):
+      it only opens a TCP server and prints its state, and runs with and
+      without it match.
 - **Linking in the .eng file** (`EngExtended`):
   - `LibraryModule ( "CAB/vl10k.dll" param )`;
   - `VariableStack ( n )`;
@@ -480,11 +483,11 @@ openRTS (x64)                                    openrts-dllhost32.exe (x86, sta
   126). The log says which folder was taken, or that none was found.
 - **MVer** (2026-12-06): `MVer` = 1 (a DWORD) in RTS's registry key,
   beside `Path` and `EXEPath` (`HKLM\SOFTWARE\WOW6432Node\Microsoft\Microsoft
-  Games\Train Simulator\1.0`): without it traction motors trip on some
-  trains. The game sets it at its start (`core::set_registry_mver`); the key
-  is the machine's, so without an administrator's rights the log says so
-  and the launcher's Settings have a button that sets it with the rights
-  Windows asks for.
+  Games\Train Simulator\1.0`): some trains' DLLs check it and, without it,
+  cut traction, keep the main breaker off or stop the diesel. That check is
+  the content's own. Since v0.74.2 openRTS only reads the value
+  (`core::registry_mver`) and, when it is missing, says so in the log and
+  in the launcher's Settings; it does not set it (until v0.74.1 it did).
 - **64-bit DLLs** (2026-12-10): `openrts-dllhost64.exe` is the same host
   built for x64 (`dllhost/` is built twice: the 32-bit build as before, the
   64-bit one as the `openrts_dllhost64` external project). `ts_abi.hpp`

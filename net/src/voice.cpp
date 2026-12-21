@@ -47,7 +47,8 @@ Bytes encode_voice(const VoiceFrame& frame) {
     WireWriter w;
     w.u32(frame.speaker);
     w.u16(frame.sequence);
-    w.u8(static_cast<std::uint8_t>((frame.last ? 1 : 0) | (frame.dispatcher ? 2 : 0) | (frame.aloud ? 4 : 0) | (frame.place ? 8 : 0)));
+    w.u8(static_cast<std::uint8_t>((frame.last ? 1 : 0) | (frame.dispatcher ? 2 : 0) | (frame.aloud ? 4 : 0) | (frame.place ? 8 : 0) |
+                                      (frame.selector ? 16 : 0)));
     w.text_u16(cut(frame.nick, 64));
     w.u8(level_byte(frame.gain));
     w.u8(level_byte(frame.signal));
@@ -92,6 +93,7 @@ std::optional<VoiceFrame> decode_voice(const ByteView body) {
     f.last = (flags & 1) != 0;
     f.dispatcher = (flags & 2) != 0;
     f.aloud = (flags & 4) != 0;
+    f.selector = (flags & 16) != 0;
     return f;
 }
 

@@ -82,6 +82,7 @@ bool model_file(const std::string& path) {
 }
 
 std::string tile_label(const SceneKey& key) {
+    if (key.track) return tr("The track scene");
     if (key.route) return tr("The route's scene");
     return trf("Tile %d, %d", key.tile_x, key.tile_z);
 }
@@ -89,7 +90,8 @@ std::string tile_label(const SceneKey& key) {
 // The objects' keys as MCP gives and takes them.
 json5::Value key_value(const ObjectKey& key) {
     std::vector<std::pair<std::string, json5::Value>> members;
-    if (!key.scene.route) {
+    if (key.scene.track) members.emplace_back("track", mcp::boolean_value(true));
+    else if (!key.scene.route) {
         members.emplace_back("tile_x", mcp::number_value(key.scene.tile_x));
         members.emplace_back("tile_z", mcp::number_value(key.scene.tile_z));
     }
@@ -103,7 +105,8 @@ std::optional<ObjectKey> key_of(const json5::Value& args) {
     const auto* x = args.find("tile_x");
     const auto* z = args.find("tile_z");
     SceneKey scene{.route = true};
-    if (x && z && x->is_number() && z->is_number()) scene = SceneKey::tile(static_cast<std::int32_t>(x->number), static_cast<std::int32_t>(z->number));
+    if (const auto* track = args.find("track"); track && track->is_boolean() && track->boolean) scene = SceneKey::track_scene();
+    else if (x && z && x->is_number() && z->is_number()) scene = SceneKey::tile(static_cast<std::int32_t>(x->number), static_cast<std::int32_t>(z->number));
     return ObjectKey{scene, static_cast<scene::ObjectId>(id->number)};
 }
 
@@ -173,6 +176,7 @@ std::string ObjectsEditor::status() const {
     std::string text = world_.choice().empty() ? std::string(tr("objects: nothing chosen")) : trf("objects: %zu chosen", world_.choice().size());
     if (unsaved > 0) text += "  " + trf("(%zu scenes unsaved, Ctrl+S)", unsaved);
     if (const auto lamps = world_.unsaved_models().size(); lamps > 0) text += "  " + trf("(the lamps of %zu models unsaved, Ctrl+S)", lamps);
+    if (const auto tiles = also_unsaved_ ? also_unsaved_() : 0; tiles > 0) text += "  " + trf("(%zu ground tiles unsaved, Ctrl+S)", tiles);
     return text;
 }
 
@@ -303,7 +307,12 @@ void ObjectsEditor::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
 
     // A click chooses what it meets, a drag a box (the GPU's ids); Alt
     // turns the view round, the right button flies it.
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyAlt && !gizmo_mouse && !ghost_) press_ = io.MousePos;
+    // (The Ground tool's clicks are its brushes'.)
+    // (The Track tool's are its pieces' and points'.)
+    // (The Track objects tool's place and drag signals.)
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyAlt && !gizmo_mouse && !ghost_ && frame_.tool != Tool::terrain
+        && frame_.tool != Tool::track && frame_.tool != Tool::track_objects)
+        press_ = io.MousePos;
     if (press_) {
         const ImVec2 d{io.MousePos.x - press_->x, io.MousePos.y - press_->y};
         if (!boxing_ && d.x * d.x + d.y * d.y > 25.0f) boxing_ = true;
@@ -678,6 +687,7 @@ void ObjectsEditor::draw_windows() {
         }
         std::stable_sort(scenes.begin(), scenes.end(), [&](const SceneKey& a, const SceneKey& b) {
             if (a.route != b.route) return a.route;
+            if (a.track != b.track) return !a.track;
             const auto da = std::max(std::abs(a.tile_x - cx), std::abs(a.tile_z - cz));
             const auto db = std::max(std::abs(b.tile_x - cx), std::abs(b.tile_z - cz));
             return da < db;
@@ -710,7 +720,7 @@ void ObjectsEditor::draw_windows() {
                 if (!key.route && key.tile_x == cx && key.tile_z == cz) label += "  " + std::string(tr("(the camera is here)"));
                 const auto error = world_.load_error(key);
                 if (!error.empty()) label += "  " + trf("(did not read: %s)", error.c_str());
-                ImGui::PushID(key.route ? -1 : (key.tile_x * 7919 + key.tile_z));
+                ImGui::PushID(key.track ? -2 : key.route ? -1 : (key.tile_x * 7919 + key.tile_z));
                 // The active choice's tile open.
                 if (scroll_to_ && scroll_to_->scene == key) ImGui::SetNextItemOpen(true);
                 const bool open = ImGui::TreeNodeEx("##scene", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", label.c_str());
@@ -906,7 +916,8 @@ void ObjectsEditor::paste(const bool at_cursor) {
 
 bool ObjectsEditor::save(std::string& error) {
     if (!world_.active()) return false;
-    const bool ok = world_.save(error);
+    bool ok = world_.save(error);
+    if (ok && also_save_) ok = also_save_(error);
     if (ok && saved_) saved_();
     return ok;
 }
@@ -1044,12 +1055,11 @@ std::vector<ObjectMark> ObjectsEditor::marks() {
                 ObjectMark mark;
                 mark.pose = *pose;
                 mark.active = active && *active == key && object == world_.find(key);
-                if (object->get<assets::MstsObject>())
-                    if (const auto* link = object->get<scene::MstsLink>()) {
-                        mark.tile_x = link->tile_x;
-                        mark.tile_z = link->tile_z;
-                        mark.uid = link->uid;
-                    }
+                if (const auto ref = world_.game_ref(k)) {
+                    mark.tile_x = ref->tile_x;
+                    mark.tile_z = ref->tile_z;
+                    mark.uid = ref->uid;
+                }
                 out.push_back(mark);
             }
             for (auto* child : object->children()) stack.push_back(child);
@@ -1069,6 +1079,7 @@ void ObjectsEditor::add_tools(mcp::Endpoint& endpoint) {
         std::vector<std::pair<std::string, json5::Value>> properties{
             {"tile_x", typed_schema("integer", "The tile scene's X (with tile_z); both left out: the route's scene.")},
             {"tile_z", typed_schema("integer", "The tile scene's Z.")},
+            {"track", typed_schema("boolean", "The track scene's object (docs/editor.md stage 4).")},
             {"id", typed_schema("integer", "The object's id in its scene.")},
         };
         for (auto& p : more) properties.push_back(std::move(p));
@@ -1107,12 +1118,14 @@ void ObjectsEditor::add_tools(mcp::Endpoint& endpoint) {
     endpoint.add_tool({
         .name = "objects_tree",
         .title = "The objects' tree",
-        .description = "The live world's scenes and objects (docs/editor.md 3.1). Without tile_x/tile_z: the scenes (the route's and the "
-                       "tiles' with a scene file), each with its key. With them (or route: true): that scene's objects in the hierarchy's "
-                       "order, a page at a time (offset, limit up to 500): id, name, label, parent, children, components.",
+        .description = "The live world's scenes and objects (docs/editor.md 3.1). Without tile_x/tile_z: the scenes (the route's, the "
+                       "track scene, the tiles' with a scene file), each with its key. With them (or route: true, track: true): that "
+                       "scene's objects in the hierarchy's order, a page at a time (offset, limit up to 500): id, name, label, parent, "
+                       "children, components.",
         .input_schema = object_schema({{"tile_x", typed_schema("integer", "A tile scene's X.")},
                                        {"tile_z", typed_schema("integer", "A tile scene's Z.")},
                                        {"route", typed_schema("boolean", "The route's scene.")},
+                                       {"track", typed_schema("boolean", "The track scene (docs/editor.md stage 4).")},
                                        {"offset", typed_schema("integer", "The first object (0 default).")},
                                        {"limit", typed_schema("integer", "How many (1..500, default 100).")}}),
         .call =
@@ -1121,11 +1134,14 @@ void ObjectsEditor::add_tools(mcp::Endpoint& endpoint) {
                 const auto* x = args.find("tile_x");
                 const auto* z = args.find("tile_z");
                 const auto* route = args.find("route");
-                if (!(x && z) && !(route && route->is_boolean() && route->boolean)) {
+                const auto* track = args.find("track");
+                const bool track_scene = track && track->is_boolean() && track->boolean;
+                if (!(x && z) && !(route && route->is_boolean() && route->boolean) && !track_scene) {
                     std::vector<json5::Value> list;
                     for (const auto& key : world_.scenes()) {
                         std::vector<std::pair<std::string, json5::Value>> m;
-                        if (key.route) m.emplace_back("route", mcp::boolean_value(true));
+                        if (key.track) m.emplace_back("track", mcp::boolean_value(true));
+                        else if (key.route) m.emplace_back("route", mcp::boolean_value(true));
                         else {
                             m.emplace_back("tile_x", mcp::number_value(key.tile_x));
                             m.emplace_back("tile_z", mcp::number_value(key.tile_z));
@@ -1136,7 +1152,8 @@ void ObjectsEditor::add_tools(mcp::Endpoint& endpoint) {
                     return reply(mcp::text_result(json5::write(mcp::array_value(std::move(list)), {.strict = true})));
                 }
                 SceneKey key{.route = true};
-                if (x && z && x->is_number() && z->is_number()) key = SceneKey::tile(static_cast<std::int32_t>(x->number), static_cast<std::int32_t>(z->number));
+                if (track_scene) key = SceneKey::track_scene();
+                else if (x && z && x->is_number() && z->is_number()) key = SceneKey::tile(static_cast<std::int32_t>(x->number), static_cast<std::int32_t>(z->number));
                 auto* s = world_.scene(key);
                 if (!s) return reply(mcp::text_result("the scene did not read: " + world_.load_error(key), true));
                 const auto all = s->ordered();
@@ -1507,7 +1524,8 @@ void ObjectsEditor::add_tools(mcp::Endpoint& endpoint) {
                                                                        {"undo_next", mcp::string_value(undo.undo_name())},
                                                                        {"redo_next", mcp::string_value(undo.redo_name())},
                                                                        {"unsaved_scenes", mcp::number_value(static_cast<double>(world_.unsaved().size()))},
-                                                                       {"unsaved_models", mcp::number_value(static_cast<double>(world_.unsaved_models().size()))}}),
+                                                                       {"unsaved_models", mcp::number_value(static_cast<double>(world_.unsaved_models().size()))},
+                                                                       {"unsaved_tiles", mcp::number_value(static_cast<double>(also_unsaved_ ? also_unsaved_() : 0))}}),
                                                     {.strict = true})));
             },
     });

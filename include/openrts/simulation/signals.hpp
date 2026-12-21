@@ -176,6 +176,13 @@ public:
     [[nodiscard]] std::vector<SignalPosition> positions(const Train& train, bool front) const;
     // Those ahead of its leading end (as its last step found it).
     [[nodiscard]] std::vector<SignalPosition> positions_ahead(const Train& train) const;
+    // How far (m) beyond the train's front end (`front`), or behind its
+    // rear end, the nearest car of another train stands on the way the
+    // switches are set, within `reach` (as the last update found them;
+    // none: no other train there). ALSN's codes come from the signal's end
+    // of the block and the first wheels they meet shunt them: a train
+    // standing between leaves an engine behind it without codes.
+    [[nodiscard]] std::optional<double> other_train(const Train& train, bool front, double reach) const;
     // Passes since the last call.
     [[nodiscard]] std::vector<SignalPass> take_passes();
     [[nodiscard]] const SignalStats& stats() const noexcept { return stats_; }

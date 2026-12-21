@@ -166,6 +166,17 @@ struct PhysicalAir::Built {
         pn::LinkId epk{};
         float main_set{}; // atm the main reservoir was set to this step
         const formats::WagonDefinition* definition = nullptr;
+        // The car and what of its description the network was built from:
+        // the same car with another description (its data set from Luau,
+        // car_data.hpp, points it at a copy of its own) keeps the network
+        // while these stay.
+        CarId id{};
+        float length{};
+        bool braked = false, engine = false;
+        DistributorKind kind{};
+        // Its own part of the network (Record::part) and what it is made of.
+        pn::Network::Mark begin, end;
+        std::uint32_t makeup{};
     };
     std::vector<Car> cars;
     std::vector<pn::LinkId> joints;
@@ -215,6 +226,12 @@ void PhysicalAir::build(const std::vector<CarState>& cars, const AirInputs& inpu
         auto& rec = records_[i];
         auto& c = b->cars[i];
         c.definition = car.definition;
+        c.id = car.id;
+        c.length = car_length(car);
+        c.braked = has_brakes(car);
+        c.engine = is_engine(car);
+        if (car.definition) c.kind = distributor_kind(*car.definition);
+        c.begin = net.mark();
         c.def = devices.car;
         c.def.length = car_length(car);
         pn::PipeDef pipe = c.def.pipe;
@@ -291,6 +308,9 @@ void PhysicalAir::build(const std::vector<CarState>& cars, const AirInputs& inpu
             c.epk_fitted = true;
             c.epk = net.add_orifice(c.parts.tee(), b->air, devices.parts.epk_exhaust, 0.0);
         }
+        c.end = net.mark();
+        c.makeup = (c.parts_483 ? 1u : 0u) | (c.parts_292 ? 2u : 0u) | (c.has_305 ? 4u : 0u) | (c.valve ? 8u : 0u) | (c.epk_fitted ? 16u : 0u) |
+                   (c.has_accelerator ? 32u : 0u) | (static_cast<std::uint32_t>(c.kind) << 8);
     }
     b->joints.resize(n > 0 ? n - 1 : 0);
     for (std::size_t i = 0; i + 1 < n; ++i) b->joints[i] = pn::couple_cars(net, b->cars[i].parts, b->cars[i].def, b->cars[i + 1].parts, b->cars[i + 1].def);
@@ -303,8 +323,31 @@ void PhysicalAir::build(const std::vector<CarState>& cars, const AirInputs& inpu
     if (!pending_.empty()) {
         if (!net.set_state(pending_)) report_once("brakes: the physical air's saved network does not fit the train; built from the cars' air");
         pending_.clear();
+    } else {
+        // Each car's own part as it stood in the network before this one
+        // (keep_parts): its makeup the same, it goes on where it was.
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& rec = records_[i];
+            const auto& c = b->cars[i];
+            if (!rec.part.empty() && rec.part_makeup == c.makeup)
+                (void)net.set_part_state(c.begin, c.end, rec.part, c.parts.pipe.cells.size(), rec.part_turned);
+        }
+    }
+    for (auto& rec : records_) {
+        rec.part.clear();
+        rec.part_turned = false;
     }
     built_ = std::move(b);
+}
+
+void PhysicalAir::keep_parts() {
+    if (!built_ || built_->cars.size() != records_.size()) return;
+    for (std::size_t i = 0; i < records_.size(); ++i) {
+        const auto& c = built_->cars[i];
+        records_[i].part = built_->net.part_state(c.begin, c.end);
+        records_[i].part_makeup = c.makeup;
+        records_[i].part_turned = false;
+    }
 }
 
 void PhysicalAir::step(std::vector<CarState>& cars, const AirInputs& inputs, const float dt) {
@@ -315,12 +358,23 @@ void PhysicalAir::step(std::vector<CarState>& cars, const AirInputs& inputs, con
     // Built again when a car's makeup changed under it.
     bool rebuild = !built_ || built_->cars.size() != n;
     for (std::size_t i = 0; !rebuild && i < n; ++i) {
-        const auto& c = built_->cars[i];
+        auto& c = built_->cars[i];
+        // The same car with another description (its data set from Luau):
+        // the network stays while what it was built from is the same. The
+        // old description may be gone by now: only what was noted of it is
+        // compared.
+        if (c.definition != cars[i].definition && cars[i].definition && c.id.valid() && c.id == cars[i].id && c.length == car_length(cars[i]) &&
+            c.braked == has_brakes(cars[i]) && c.engine == is_engine(cars[i]) && c.kind == distributor_kind(*cars[i].definition) &&
+            (!c.valve || !cars[i].definition->engine || c.main_volume == main_reservoir_volume(*cars[i].definition->engine)))
+            c.definition = cars[i].definition;
         rebuild = c.definition != cars[i].definition || c.parts_483 != parts_483(cars[i], records_[i], inputs) ||
                   c.parts_292 != parts_292(cars[i], records_[i], inputs) || c.valve != works_pipe(i, cars[i], inputs) ||
                   c.epk_fitted != controlled(i, cars[i], inputs);
     }
-    if (rebuild) build(cars, inputs);
+    if (rebuild) {
+        keep_parts();
+        build(cars, inputs);
+    }
     auto& b = *built_;
     auto& net = b.net;
     const auto& demands = *inputs.demands;
@@ -400,6 +454,12 @@ void PhysicalAir::step(std::vector<CarState>& cars, const AirInputs& inputs, con
                     const float cyl = gauge(net.pressure(c.parts.cylinder.chamber));
                     if (cyl > 0.0f)
                         net.set_pressure(c.parts.cylinder.chamber, absolute((std::max)(cyl - car.wear.cylinder_leak / 60.0f * (cyl / 3.8f) * h, 0.0f)));
+                }
+                // Its ЗР leaks (wear, testers 2026-12-18), as its pressure drives it.
+                if (car.wear.auxiliary_leak > 0.0f) {
+                    const float zr = gauge(net.pressure(c.parts.reservoir));
+                    if (zr > 0.0f)
+                        net.set_pressure(c.parts.reservoir, absolute((std::max)(zr - car.wear.auxiliary_leak / 60.0f * (zr / 5.0f) * h, 0.0f)));
                 }
             }
             if (c.parts_483) continue;
@@ -564,6 +624,8 @@ void PhysicalAir::step(std::vector<CarState>& cars, const AirInputs& inputs, con
                     a.reference -= lost / ratio;
                 }
             }
+            if (car.wear.auxiliary_leak > 0.0f && car.auxiliary > 0.0f)
+                car.auxiliary -= (std::min)(car.auxiliary, car.wear.auxiliary_leak / 60.0f * (car.auxiliary / 5.0f) * h);
         }
     }
     read_back(cars, dt);
@@ -718,7 +780,14 @@ std::optional<AirInspection> PhysicalAir::inspect(const std::vector<CarState>& c
     if (!c.parts_483 && !c.parts_292 && has_brakes(cars[i])) {
         out.old_distributor = true;
         out.chambers.push_back({.name = pn::part::auxiliary, .pressure = cars[i].auxiliary, .old_model = true});
-        out.chambers.push_back({.name = pn::part::cylinder, .pressure = cars[i].cylinder, .old_model = true});
+        // An engine's cylinder: the train brake's or the independent
+        // brake's, the higher, as F5 and the brake force take it; the
+        // independent one beside it (testers 2026-12-17: F5 said 4.00 with
+        // the independent brake on, the inspector 0).
+        const bool engine = is_engine(cars[i]);
+        const float cylinder = engine ? (std::max)(cars[i].cylinder, cars[i].independent) : cars[i].cylinder;
+        out.chambers.push_back({.name = pn::part::cylinder, .pressure = cylinder, .old_model = true});
+        if (engine) out.chambers.push_back({.name = pn::part::independent, .pressure = cars[i].independent, .old_model = true});
     }
     // Free air: kg/s to l/min at 1.204 kg/m³.
     constexpr double litres_a_minute = 60000.0 / 1.204;
@@ -830,7 +899,26 @@ void PhysicalAir::save(StateWriter& out) const {
         if (r.posed_292) out.put(key + ".292", r.extra, r.chamber_40, r.ep_working, r.pose_292[0], r.pose_292[1], r.pose_292[2], r.pose_292[3],
                                  r.pose_292[4], r.pose_292[5]);
     }
-    if (built_) out.put_list("pa.net", built_->net.state());
+    // The scheme itself. A save may come when it is not built: between a
+    // cut, a coupling, a turn or a car's air put anew and the next step
+    // (the game paused, the server's autosave between two ticks), or
+    // between a load and the first step. It cannot wait for that step (a
+    // paused game makes none), so what waits for the scheme built next is
+    // written instead: the loaded scheme not yet taken back, or each car's
+    // own part of the scheme that was taken apart.
+    if (built_) {
+        out.put_list("pa.net", built_->net.state());
+    } else if (!pending_.empty()) {
+        out.put_list("pa.net", pending_);
+    } else {
+        for (std::size_t i = 0; i < records_.size(); ++i) {
+            const auto& r = records_[i];
+            if (r.part.empty()) continue;
+            const std::string key = "pa" + std::to_string(i);
+            out.put(key + ".partof", r.part_makeup, r.part_turned);
+            out.put_list(key + ".part", r.part);
+        }
+    }
 }
 
 void PhysicalAir::restore(const StateReader& in) {
@@ -854,6 +942,11 @@ void PhysicalAir::restore(const StateReader& in) {
                              r.pose_292[4], r.pose_292[5]);
         if (!r.posed_292) r.extra = r.chamber_40 = r.ep_working = -1.0f;
         if (!in.get("a" + std::to_string(i) + ".auto", a.auto_control, a.auto_load)) a.auto_control = a.auto_load = -1.0f;
+        // The car's part of a scheme that was taken apart as the game was saved.
+        r.part.clear();
+        r.part_makeup = 0;
+        r.part_turned = false;
+        if (in.get(key + ".partof", r.part_makeup, r.part_turned)) in.get_list(key + ".part", r.part);
     }
     pending_.clear();
     in.get_list("pa.net", pending_);
@@ -862,9 +955,11 @@ void PhysicalAir::restore(const StateReader& in) {
 
 void PhysicalAir::set_car_air(const std::size_t car, const CarState& state) {
     pending_.clear();
+    keep_parts(); // the other cars go on as they stood
     built_.reset();
     if (car >= records_.size()) return;
     auto& r = records_[car];
+    r.part.clear();
     r.working = state.control;
     if (r.spool >= 0.0f) r.spool = (std::min)(r.spool, state.control);
     r.posed = false;
@@ -883,6 +978,7 @@ void PhysicalAir::cut(const std::vector<CarState>& cars, const std::size_t index
     rear.fired_.clear();
     rear.built_.reset();
     rear.pending_.clear();
+    keep_parts(); // each car's own part goes with it
     built_.reset();
     pending_.clear();
     if (index == 0 || index >= records_.size()) return;
@@ -893,6 +989,8 @@ void PhysicalAir::cut(const std::vector<CarState>& cars, const std::size_t index
 void PhysicalAir::join(const std::vector<CarState>& cars, PhysicalAir& other, const std::vector<CarState>& other_cars, const bool other_ahead) {
     if (records_.size() != cars.size()) reset(cars);
     if (other.records_.size() != other_cars.size()) other.reset(other_cars);
+    keep_parts();
+    other.keep_parts();
     if (other_ahead) {
         other.records_.insert(other.records_.end(), std::make_move_iterator(records_.begin()), std::make_move_iterator(records_.end()));
         records_ = std::move(other.records_);
@@ -908,8 +1006,13 @@ void PhysicalAir::join(const std::vector<CarState>& cars, PhysicalAir& other, co
 
 void PhysicalAir::reverse(const std::vector<CarState>& cars) {
     if (records_.size() != cars.size()) return;
+    keep_parts();
     std::reverse(records_.begin(), records_.end());
-    // A 483's pistons work across the car, not along it: they stay.
+    // A 483's pistons work across the car, not along it: they stay. Its
+    // pipe is taken end for end when its part is given back.
+    for (auto& r : records_) {
+        if (!r.part.empty()) r.part_turned = !r.part_turned;
+    }
     built_.reset();
     pending_.clear();
 }

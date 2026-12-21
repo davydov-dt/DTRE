@@ -260,13 +260,24 @@ void step_distributor(DistributorState& s, const DistributorCar& car, const floa
     rates.fill *= car.pace;
     rates.release *= car.pace;
     rates.emergency *= car.pace;
+    const bool evr = is_evr305(car.kind);
     if (s.emergency) {
         if (!s.braking) s.discharge = true;
         s.braking = true;
+        // The 305's РК goes by the line all the same: the 395's VI applies
+        // the ЭПТ with the pipe vented (its controller, Крылов 1983 §25), the
+        // wire dead lets it go. Until 2026-12-17 it stood where it was in an
+        // emergency and the ЭПТ added nothing in VI (testers).
+        if (evr) step_ep_chamber(s, car, ep, command, h);
         const float fill = (car.kind == DistributorKind::vr483 ? 0.45f * car.pace : rates.emergency) * h;
         const float rise = (std::min)(tc_max - s.cylinder, fill);
         if (rise > 0.0f && s.auxiliary > s.cylinder) take_for_cylinder(rise);
         s.channel = (std::min)(tc_max, s.channel + fill);
+        if (evr) {
+            // Its relay fills the ТЦ from the ЗР up to the РК beside the 292.
+            if (s.ep_chamber > s.cylinder && s.auxiliary > s.cylinder) take_for_cylinder((std::min)(s.ep_chamber - s.cylinder, ep_relay * h));
+            s.channel = (std::max)(s.channel, s.ep_chamber);
+        }
         if (s.cylinder >= s.ep_chamber) s.ep_side = false;
         s.spool = (std::min)(s.spool, p);
         s.plunger = false;
@@ -389,7 +400,6 @@ void step_distributor(DistributorState& s, const DistributorCar& car, const floa
     // reduction with the ЭПТ on braked nothing: the ЭП2Д, testers), and the
     // ЭПТ released at 0.35 atm/s, or at the 292 plug's rate once its demand
     // was 0.
-    const bool evr = is_evr305(car.kind);
     if (evr) step_ep_chamber(s, car, ep, command, h);
     // ВР 292: the ЗР is the reference; it flows back on a slow fall.
     if (!s.braking) {
@@ -508,7 +518,7 @@ StandReport run_stand(const DistributorCar& car, ScriptDistributor* script) {
 }
 
 struct ScriptDistributor::Impl {
-    script::Vm vm;
+    script::Vm vm{script::Kind::distributor};
     int car_ref = 0;
 };
 

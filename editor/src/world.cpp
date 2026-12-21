@@ -8,9 +8,20 @@
 #include <openrts/project/build.hpp>
 #include <openrts/scene/components.hpp>
 #include <openrts/scene/scene_file.hpp>
+#include <openrts/track/attach.hpp>
+#include <openrts/track/chainage.hpp>
+#include <openrts/track/build.hpp>
+#include <openrts/track/bundle.hpp>
+#include <openrts/track/components.hpp>
+#include <openrts/track/drawing.hpp>
+#include <openrts/track/formula.hpp>
+#include <openrts/track/items.hpp>
+#include <openrts/track/network.hpp>
+#include <openrts/track/placements.hpp>
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <iterator>
@@ -49,6 +60,18 @@ std::int32_t tiles_off(const double metres) {
     return static_cast<std::int32_t>(std::floor((metres + tile_half) / tile_size));
 }
 
+// An object on the track before a step: its place and its attachment.
+struct AttachedBefore {
+    glm::dvec3 position{0.0};
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    std::string attachment; // the component's fields as JSON5
+    track::TrackSpot spot;  // its place on the track (its items follow from it)
+};
+
+std::string attachment_text(const track::TrackAttachment& a) {
+    return json5::write(reflect::to_json5(a));
+}
+
 } // namespace
 
 struct World::Impl {
@@ -68,13 +91,102 @@ struct World::Impl {
     UndoStack undo;
     // The open step: each object's state before it (in the order touched).
     std::vector<std::pair<ObjectKey, std::string>> before;
+    // Others' parts of the step (the ground's: add_to_step).
+    struct Extra {
+        std::function<void()> undo, redo;
+        std::size_t bytes = 0;
+    };
+    std::vector<Extra> extras;
     std::set<ObjectKey> touched;
+    // The objects on the track touched in the open step, as they were.
+    std::map<ObjectKey, AttachedBefore> attached_before;
     std::set<SceneKey> pending; // changed since the last flush
     // What the game has of the tiles the editor changed: their placements
     // by UiD (the live tiles').
     std::map<std::pair<std::int32_t, std::int32_t>, std::map<std::uint32_t, formats::WorldObjectPlacement>> emitted;
     std::vector<PlacementChange> changes;
     std::map<SceneKey, std::uint32_t> next_uid;
+
+    // The track scene's objects as the game shows them (docs/editor.md
+    // stage 4, part 6: track/placements.hpp, as the built route places
+    // them): their placements in each tile's live placements, their UiDs
+    // there; the world objects they stand for (the tiles' copies of the
+    // converted TrackObj and Dyntrack: the TDB's, and every converted
+    // object's link) left out of the tiles.
+    using Tile = std::pair<std::int32_t, std::int32_t>;
+    std::map<Tile, std::vector<formats::WorldObjectPlacement>> track_placements;
+    std::map<Tile, std::map<std::uint32_t, scene::ObjectId>> track_uids;
+    std::map<scene::ObjectId, GameRef> track_refs;
+    std::set<std::tuple<std::int32_t, std::int32_t, std::uint32_t>> stood_for, replaced;
+    bool track_placed = false; // the first placing: against the built route's
+    bool track_tried = false;
+    track::TrackPlacer placer;
+    track::PieceSource pieces;
+
+    // The track scene into the tiles' placements; the tiles whose
+    // placements changed (the first time: those the built route has
+    // otherwise).
+    std::set<Tile> place_track(const scene::Scene& s) {
+        auto placed = placer.place(s, pieces);
+        std::map<Tile, std::vector<formats::WorldObjectPlacement>> now;
+        std::map<Tile, std::map<std::uint32_t, scene::ObjectId>> uids;
+        std::map<scene::ObjectId, GameRef> refs;
+        for (auto& [tile, list] : placed.tiles)
+            for (auto& p : list) {
+                uids[tile].emplace(p.part.uid, p.part.object);
+                refs.try_emplace(p.part.object, GameRef{tile.first, tile.second, p.part.uid});
+                const auto* object = s.find(p.part.object);
+                if (object && hidden_in_editor(*object)) continue;
+                now[tile].push_back(std::move(p.placement));
+            }
+        const auto same = [](const std::vector<formats::WorldObjectPlacement>& a, const std::vector<formats::WorldObjectPlacement>& b) {
+            if (a.size() != b.size()) return false;
+            for (std::size_t i = 0; i < a.size(); ++i)
+                if (a[i].uid != b[i].uid || !assets::same_placement(a[i], b[i])) return false;
+            return true;
+        };
+        std::set<Tile> changed;
+        if (!track_placed && content) {
+            // What the built route shows of it.
+            std::set<Tile> tiles;
+            for (const auto& [tile, _] : now) tiles.insert(tile);
+            for (const auto& [tile, _] : content->world_tiles()) tiles.insert(tile);
+            for (const auto& tile : tiles) {
+                const auto it = now.find(tile);
+                if (!same(it == now.end() ? std::vector<formats::WorldObjectPlacement>{} : it->second, content->track_placements(tile.first, tile.second)))
+                    changed.insert(tile);
+            }
+        } else {
+            for (const auto& [tile, list] : now) {
+                const auto it = track_placements.find(tile);
+                if (it == track_placements.end() || !same(it->second, list)) changed.insert(tile);
+            }
+            for (const auto& [tile, list] : track_placements)
+                if (!now.contains(tile)) changed.insert(tile);
+        }
+        // The tiles whose copies are now shown or not.
+        for (const auto& key : placed.parts.replaced)
+            if (!replaced.contains(key) && !stood_for.contains(key)) changed.emplace(std::get<0>(key), std::get<1>(key));
+        for (const auto& key : replaced)
+            if (!placed.parts.replaced.contains(key) && !stood_for.contains(key)) changed.emplace(std::get<0>(key), std::get<1>(key));
+        track_placed = true;
+        track_placements = std::move(now);
+        track_uids = std::move(uids);
+        track_refs = std::move(refs);
+        replaced = std::move(placed.parts.replaced);
+        return changed;
+    }
+    // A tile's world object the track scene stands for.
+    [[nodiscard]] bool stands_for(const std::int32_t tile_x, const std::int32_t tile_z, const formats::WorldObjectPlacement& p) const {
+        const std::tuple key{tile_x, tile_z, p.uid};
+        // A signal, a speed post or a level crossing the track scene holds
+        // (docs/editor.md stage 5).
+        if (p.kind == formats::WorldObjectKind::signal || p.kind == formats::WorldObjectKind::speed_post
+            || p.kind == formats::WorldObjectKind::level_crossing)
+            return replaced.contains(key);
+        if (p.kind != formats::WorldObjectKind::track && p.kind != formats::WorldObjectKind::dynamic_track) return false;
+        return stood_for.contains(key) || replaced.contains(key);
+    }
 
     // The models' lamps (docs/editor.md 3.1), by the model's file folded.
     struct ModelLamps {
@@ -134,7 +246,16 @@ struct World::Impl {
         tile.tile_z = key.tile_z;
         for (const auto* object : s.ordered()) {
             if (hidden_in_editor(*object)) continue;
-            if (auto p = assets::placement_of(*object, key.tile_x, key.tile_z)) tile.objects.push_back(std::move(*p));
+            if (auto p = assets::placement_of(*object, key.tile_x, key.tile_z); p && !stands_for(key.tile_x, key.tile_z, *p))
+                tile.objects.push_back(std::move(*p));
+        }
+        // The track scene's objects in it (the built route's while the
+        // track scene could not be read).
+        if (!track_placed && content) {
+            const auto built = content->track_placements(key.tile_x, key.tile_z);
+            tile.objects.insert(tile.objects.end(), built.begin(), built.end());
+        } else if (const auto it = track_placements.find({key.tile_x, key.tile_z}); it != track_placements.end()) {
+            tile.objects.insert(tile.objects.end(), it->second.begin(), it->second.end());
         }
         return tile;
     }
@@ -169,6 +290,26 @@ bool World::attach(const project::Project& project, std::shared_ptr<assets::Rout
     impl.listed.clear();
     impl.listed.insert(SceneKey{.route = true});
     std::error_code ec;
+    if (fs::exists(project.scenes() / "track.scene.json5", ec)) {
+        impl.listed.insert(SceneKey::track_scene());
+        // A converted route's TDB: the world objects its track scene stands for.
+        fs::path tdb;
+        for (const auto& entry : fs::directory_iterator(project.content(), ec)) {
+            auto extension = utf8(entry.path().extension());
+            for (auto& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (!entry.is_regular_file(ec) || extension != ".tdb") continue;
+            // The route's own name first (project/build.hpp's rule).
+            auto stem = utf8(entry.path().stem()), from = utf8(fs::path(project.converted_from).filename());
+            for (auto* text : {&stem, &from})
+                for (auto& c : *text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (tdb.empty() || stem == from) tdb = entry.path();
+        }
+        if (!tdb.empty()) {
+            std::ifstream input(tdb, std::ios::binary);
+            const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+            if (const auto parsed = formats::parse_track_database(bytes); parsed.ok()) impl.stood_for = track::track_database_objects(parsed);
+        }
+    }
     for (const auto& entry : fs::directory_iterator(project.scenes() / "tiles", ec)) {
         if (!entry.is_regular_file(ec)) continue;
         if (const auto tile = assets::parse_tile_scene_name(utf8(entry.path().filename()))) impl.listed.insert(SceneKey::tile(tile->first, tile->second));
@@ -204,11 +345,22 @@ void World::detach() {
     impl.touched.clear();
     impl.pending.clear();
     impl.next_uid.clear();
+    impl.track_placements.clear();
+    impl.track_uids.clear();
+    impl.track_refs.clear();
+    impl.placer.clear();
+    impl.replaced.clear();
+    impl.stood_for.clear();
+    impl.track_placed = false;
+    impl.track_tried = false;
+    track_changed_ = false;
+    ++track_revision_;
     impl.lamps.clear();
     impl.lamp_parents.clear();
     impl.lamps_before.clear();
     impl.lamps_touched.clear();
     impl.lamp_clean.clear();
+    impl.extras.clear();
     impl.undo.clear();
     choice_.clear();
     moved_.clear();
@@ -225,7 +377,8 @@ std::vector<SceneKey> World::scenes() const {
     for (const auto& [key, _] : impl_->scenes)
         if (!impl_->listed.contains(key)) out.push_back(key);
     std::sort(out.begin(), out.end(), [](const SceneKey& a, const SceneKey& b) {
-        if (a.route != b.route) return a.route;
+        const auto rank = [](const SceneKey& k) { return k.route ? (k.track ? 1 : 0) : 2; };
+        if (rank(a) != rank(b)) return rank(a) < rank(b);
         return std::pair{a.tile_x, a.tile_z} < std::pair{b.tile_x, b.tile_z};
     });
     return out;
@@ -233,6 +386,7 @@ std::vector<SceneKey> World::scenes() const {
 
 fs::path World::file_of(const SceneKey& key) const {
     if (!impl_->project) return {};
+    if (key.track) return impl_->project->scenes() / "track.scene.json5";
     if (key.route) return impl_->project->scenes() / "route.scene.json5";
     return impl_->project->scenes() / "tiles" / fs::path(std::u8string(
                                                      reinterpret_cast<const char8_t*>(assets::tile_scene_name(key.tile_x, key.tile_z).c_str())));
@@ -257,6 +411,12 @@ scene::Scene* World::scene(const SceneKey& key) {
         return nullptr;
     }
     loaded.scene = std::move(result.scene);
+    // The track scene's objects: placed as the game shows them.
+    if (key.track) {
+        const auto all = loaded.scene->ordered();
+        if (std::any_of(all.begin(), all.end(), [](const scene::Object* o) { return track::is_track_object(*o) || track::is_track_item_object(*o); }))
+            impl.pending.insert(key);
+    }
     // Hidden objects: the game shows the tile without them.
     if (!key.route)
         for (const auto* object : loaded.scene->ordered())
@@ -285,7 +445,19 @@ scene::Object* World::find(const ObjectKey& key) {
     return s ? s->find(key.id) : nullptr;
 }
 
+void World::ensure_track() {
+    auto& impl = *impl_;
+    if (!impl.content || impl.track_placed || impl.track_tried || !impl.listed.contains(SceneKey::track_scene())) return;
+    impl.track_tried = true;
+    if (auto* track_scene = scene(SceneKey::track_scene()))
+        for (const auto& [x, z] : impl.place_track(*track_scene)) impl.pending.insert(SceneKey::tile(x, z));
+}
+
 std::optional<ObjectKey> World::by_uid(const std::int32_t tile_x, const std::int32_t tile_z, const std::uint32_t uid) {
+    ensure_track();
+    // The track scene's (a converted piece keeps its world file's UiD).
+    if (const auto tile = impl_->track_uids.find({tile_x, tile_z}); tile != impl_->track_uids.end())
+        if (const auto it = tile->second.find(uid); it != tile->second.end()) return ObjectKey{SceneKey::track_scene(), it->second};
     const auto key = SceneKey::tile(tile_x, tile_z);
     auto* s = scene(key);
     if (!s) return std::nullopt;
@@ -302,6 +474,19 @@ std::optional<ObjectKey> World::by_uid(const std::int32_t tile_x, const std::int
     return ObjectKey{key, it->second};
 }
 
+std::optional<GameRef> World::game_ref(const ObjectKey& key) {
+    const auto* object = find(key);
+    if (!object) return std::nullopt;
+    if (key.scene.track) {
+        flush();
+        if (const auto it = impl_->track_refs.find(key.id); it != impl_->track_refs.end()) return it->second;
+        return std::nullopt;
+    }
+    if (key.scene.route || !object->get<assets::MstsObject>()) return std::nullopt;
+    if (const auto* link = object->get<scene::MstsLink>()) return GameRef{link->tile_x, link->tile_z, link->uid};
+    return std::nullopt;
+}
+
 std::string World::label(const scene::Object& object) {
     if (!object.name.empty()) return object.name;
     if (const auto* model = object.get<scene::Model>(); model && !model->file.path.empty()) {
@@ -315,9 +500,10 @@ std::string World::label(const scene::Object& object) {
 std::string World::why_fixed(const ObjectKey& key) {
     auto* object = find(key);
     if (!object) return tr("not found");
-    if (key.scene.route) return {};
+    if (key.scene.route && !key.scene.track) return {};
     for (const scene::Object* up = object; up; up = up->parent())
         if (const auto* state = up->get<scene::EditorState>(); state && state->locked) return tr("locked");
+    if (key.scene.track) return {};
     if (scene::derived(*object)) {
         const auto* model = object->parent() ? object->parent()->get<scene::Model>() : nullptr;
         const auto* entry = model ? impl_->lamps_of(model->file.path) : nullptr;
@@ -332,15 +518,33 @@ std::string World::why_fixed(const ObjectKey& key) {
         for (const scene::Object* up = o; up; up = up->parent())
             if (up == object) under = true;
         if (!under) continue;
-        if (const auto* msts = o->get<assets::MstsObject>(); msts && assets::tied_to_track(msts->kind))
+        if (const auto* msts = o->get<assets::MstsObject>(); msts && assets::tied_to_track(msts->kind)) {
+            // A converted TrackObj or Dyntrack: the track scene's object is it.
+            if (const auto* link = o->get<scene::MstsLink>();
+                link && (msts->kind == formats::WorldObjectKind::track || msts->kind == formats::WorldObjectKind::dynamic_track)
+                && (impl_->stood_for.contains({link->tile_x, link->tile_z, link->uid}) || impl_->replaced.contains({link->tile_x, link->tile_z, link->uid})))
+                return tr("the track scene's object stands for it (the game shows that one): edit the track there");
+            if (const auto* link = o->get<scene::MstsLink>();
+                link && msts->kind == formats::WorldObjectKind::signal && impl_->replaced.contains({link->tile_x, link->tile_z, link->uid}))
+                return tr("the track scene's signal stands for it (the game shows that one): edit it there");
+            if (const auto* link = o->get<scene::MstsLink>();
+                link && msts->kind == formats::WorldObjectKind::speed_post && impl_->replaced.contains({link->tile_x, link->tile_z, link->uid}))
+                return tr("the track scene's speed post stands for it (the game shows that one): edit it there");
+            if (const auto* link = o->get<scene::MstsLink>();
+                link && msts->kind == formats::WorldObjectKind::level_crossing && impl_->replaced.contains({link->tile_x, link->tile_z, link->uid}))
+                return tr("the track scene's level crossing stands for it (the game shows that one): edit it there");
             return trf("the track database refers to it (%s): it stays till the track stages", formats::to_string(msts->kind));
+        }
     }
     return {};
 }
 
 bool World::tied(const ObjectKey& key) {
     const auto* object = find(key);
-    if (!object || key.scene.route) return false;
+    if (!object) return false;
+    // The track's joints would not come along.
+    if (key.scene.track) return true;
+    if (key.scene.route) return false;
     std::vector<const scene::Object*> stack{object};
     while (!stack.empty()) {
         const auto* o = stack.back();
@@ -363,6 +567,54 @@ bool World::locked(const ObjectKey& key) {
 }
 
 // Models' lamps (docs/editor.md 3.1)
+
+void World::set_track_pieces(std::function<std::shared_ptr<const track::TrackPieceDefinition>(const track::TrackPiece&)> pieces) {
+    impl_->pieces = std::move(pieces);
+    impl_->pending.insert(SceneKey::track_scene());
+}
+
+std::function<std::shared_ptr<const track::TrackPieceDefinition>(const track::TrackPiece&)> World::track_pieces() const { return impl_->pieces; }
+
+void World::follow_track_edits() {
+    auto& impl = *impl_;
+    auto attached = std::move(impl.attached_before);
+    impl.attached_before.clear();
+    // The objects on the track touched: an attachment edited, put where it
+    // says; moved by hand, attached again where it stands.
+    std::set<scene::ObjectId> done;
+    for (const auto& [key, was] : attached) {
+        auto* object = find(key);
+        const auto* a = object ? object->get<track::TrackAttachment>() : nullptr;
+        if (!a) continue;
+        done.insert(key.id);
+        const auto& t = object->transform();
+        if (attachment_text(*a) != was.attachment) {
+            if (track::follow_track(*object, impl.pieces)) changed(key.scene);
+        } else if (glm::length(t.position - was.position) > 1e-6 || std::abs(glm::dot(t.rotation, was.rotation)) < 1.0f - 1e-7f) {
+            if (track::reattach(*object, impl.pieces, reattach_reach)) changed(key.scene);
+        }
+        // A speed post's items with it.
+        if (track::move_items(*object, impl.pieces, was.spot)) changed(key.scene);
+    }
+    // The track objects the step changed: the objects on them follow.
+    std::set<scene::ObjectId> tracks;
+    for (const auto& [key, state] : impl.before) {
+        if (!key.scene.track) continue;
+        const auto* object = find(key);
+        if (object && track::is_track_object(*object) && state_of(object) != state) tracks.insert(key.id);
+    }
+    if (tracks.empty()) return;
+    auto* s = scene(SceneKey::track_scene());
+    if (!s) return;
+    for (auto* object : s->ordered()) {
+        const auto* a = object->get<track::TrackAttachment>();
+        if (!a || done.contains(object->id()) || !tracks.contains(a->track.id)) continue;
+        const ObjectKey key{SceneKey::track_scene(), object->id()};
+        touch(key);
+        impl.attached_before.erase(key);
+        if (track::follow_track(*object, impl.pieces)) changed(key.scene);
+    }
+}
 
 void World::set_lamps(std::function<std::optional<LampSource>(const std::string& model_file)> source,
                       std::function<void(const std::string& shape, const std::vector<formats::ShapeLight>& lights)> sink) {
@@ -551,7 +803,11 @@ void World::touch(const ObjectKey& key) {
         return;
     }
     if (!impl.touched.insert(key).second) return;
-    impl.before.emplace_back(key, state_of(find(key)));
+    const auto* object = find(key);
+    impl.before.emplace_back(key, state_of(object));
+    if (const auto* a = object && key.scene.track ? object->get<track::TrackAttachment>() : nullptr)
+        impl.attached_before.emplace(key,
+                                     AttachedBefore{object->transform().position, object->transform().rotation, attachment_text(*a), track::spot_of(*a)});
 }
 
 void World::touch_tree(const ObjectKey& key) {
@@ -571,9 +827,21 @@ void World::touch_tree(const ObjectKey& key) {
     }
 }
 
+void World::track_pieces_changed() {
+    auto& impl = *impl_;
+    if (!impl.listed.contains(SceneKey::track_scene())) return;
+    impl.pending.insert(SceneKey::track_scene());
+    ++revision_;
+    ++track_revision_;
+}
+
 void World::changed(const SceneKey& scene_key) {
     auto& impl = *impl_;
     impl.pending.insert(scene_key);
+    if (scene_key.track) {
+        track_changed_ = true;
+        ++track_revision_;
+    }
     if (auto it = impl.scenes.find(scene_key); it != impl.scenes.end()) {
         it->second.dirty = true;
         it->second.uids_valid = false;
@@ -581,7 +849,11 @@ void World::changed(const SceneKey& scene_key) {
     ++revision_;
 }
 
-bool World::stepping() const noexcept { return !impl_->before.empty(); }
+bool World::stepping() const noexcept { return !impl_->before.empty() || !impl_->extras.empty(); }
+
+void World::add_to_step(std::function<void()> undo, std::function<void()> redo, const std::size_t bytes) {
+    impl_->extras.push_back({std::move(undo), std::move(redo), bytes});
+}
 
 bool World::commit(const std::string& name) {
     auto& impl = *impl_;
@@ -596,7 +868,10 @@ bool World::commit(const std::string& name) {
     impl.lamps_before.clear();
     impl.lamps_touched.clear();
     impl.keep_clean();
-    if (impl.before.empty() && lamp_steps.empty()) return false;
+    auto extras = std::make_shared<const std::vector<Impl::Extra>>(std::move(impl.extras));
+    impl.extras.clear();
+    if (impl.before.empty() && lamp_steps.empty() && extras->empty()) return false;
+    follow_track_edits();
     rehome_roots();
     // A placement made in this step without its link (a light, a component
     // added): its UiD in its tile.
@@ -624,19 +899,24 @@ bool World::commit(const std::string& name) {
         bytes += state.size() + now.size() + 64;
         after.emplace_back(key, std::move(now));
     }
-    if (!any && lamp_steps.empty()) return false;
+    if (!any && lamp_steps.empty() && extras->empty()) return false;
     for (const auto& [model, was, now] : lamp_steps) bytes += (was.size() + now.size()) * sizeof(formats::ShapeLight) + 64;
+    for (const auto& extra : *extras) bytes += extra.bytes;
     auto shared_before = std::make_shared<const std::vector<std::pair<ObjectKey, std::string>>>(std::move(before));
     auto shared_after = std::make_shared<const std::vector<std::pair<ObjectKey, std::string>>>(std::move(after));
     auto shared_lamps = std::make_shared<const std::vector<std::tuple<std::string, Lights, Lights>>>(std::move(lamp_steps));
     impl.undo.push({.name = step_prefix_ + name,
                     .undo =
-                        [this, shared_before, shared_lamps] {
+                        [this, shared_before, shared_lamps, extras] {
                             apply_states(*shared_before);
                             for (const auto& [model, was, now] : *shared_lamps) set_model_lights(model, was);
+                            for (auto it = extras->rbegin(); it != extras->rend(); ++it)
+                                if (it->undo) it->undo();
                         },
                     .redo =
-                        [this, shared_after, shared_lamps] {
+                        [this, shared_after, shared_lamps, extras] {
+                            for (const auto& extra : *extras)
+                                if (extra.redo) extra.redo();
                             apply_states(*shared_after);
                             for (const auto& [model, was, now] : *shared_lamps) set_model_lights(model, now);
                         },
@@ -652,9 +932,14 @@ void World::cancel() {
     impl.lamps_touched.clear();
     for (const auto& [model, lights] : lamps_before) set_model_lights(model, lights);
     impl.keep_clean();
+    const auto extras = std::move(impl.extras);
+    impl.extras.clear();
+    for (auto it = extras.rbegin(); it != extras.rend(); ++it)
+        if (it->undo) it->undo();
     auto before = std::move(impl.before);
     impl.before.clear();
     impl.touched.clear();
+    impl.attached_before.clear();
     apply_states(before);
 }
 
@@ -719,10 +1004,15 @@ void World::apply_states(const std::vector<std::pair<ObjectKey, std::string>>& s
 }
 
 std::uint32_t World::new_uid(const SceneKey& tile) {
+    ensure_track();
     auto& next = impl_->next_uid[tile];
     if (auto* s = scene(tile))
         for (const auto* object : s->ordered())
             if (const auto* link = object->get<scene::MstsLink>()) next = (std::max)(next, link->uid + 1);
+    // Nor one the track scene's converted objects keep there.
+    if (const auto it = impl_->track_uids.find({tile.tile_x, tile.tile_z}); it != impl_->track_uids.end())
+        for (const auto& [uid, _] : it->second)
+            if (uid < track::track_uid_base) next = (std::max)(next, uid + 1);
     if (next == 0) next = 1;
     return next++;
 }
@@ -730,6 +1020,16 @@ std::uint32_t World::new_uid(const SceneKey& tile) {
 // Objects that are placements in a tile's scene: their link that tile's,
 // their UiD their own there.
 void World::fix_links(const SceneKey& key, const std::span<scene::Object* const> objects) {
+    // A copy in the track scene is no converted object: its world file's
+    // link and the converter's note go (track/build.hpp would take it for
+    // the TDB's).
+    if (key.track) {
+        for (auto* object : objects) {
+            if (const auto* link = object->get<scene::MstsLink>()) object->remove(*link);
+            if (const auto* note = object->get<track::TrackConversionNote>()) object->remove(*note);
+        }
+        return;
+    }
     if (key.route) return;
     auto* s = scene(key);
     if (!s) return;
@@ -830,6 +1130,43 @@ std::vector<ObjectKey> World::duplicate(const std::span<const ObjectKey> keys) {
         const auto list = scene::objects_to_json5(one);
         auto pasted = scene::paste_objects(object->scene(), list, impl_->registry(), object->parent(), object->index() + 1);
         fix_links(key.scene, pasted.all);
+        // Track: a copy joined to nothing (its neighbours are the original's).
+        if (key.scene.track)
+            for (auto* o : pasted.all) {
+                if (auto* piece = o->get<track::TrackPiece>())
+                    for (auto& joint : piece->joints) joint = {};
+                if (auto* alignment = o->get<track::TrackAlignment>()) alignment->start = alignment->end = {};
+                if (auto* formula = o->get<track::TrackFormula>()) formula->start = formula->end = {};
+                if (auto* bundle = o->get<track::TrackBundle>())
+                    for (auto& t : bundle->tracks) t.start = t.end = {};
+                // A signal's copy: its heads' items new ones (the build's);
+                // a speed post's likewise.
+                if (auto* signal = o->get<track::TrackSignal>())
+                    for (auto& head : signal->heads) {
+                        head.item.reset();
+                        head.kept = false;
+                    }
+                if (auto* post = o->get<track::TrackSpeedPost>())
+                    for (auto& item : post->items) {
+                        item.item.reset();
+                        item.kept = false;
+                    }
+                if (auto* crossing = o->get<track::TrackLevelCrossing>())
+                    for (auto& item : crossing->items) {
+                        item.item.reset();
+                        item.kept = false;
+                    }
+                const auto new_ends = [](auto& span) {
+                    span.first_item.reset();
+                    span.last_item.reset();
+                    span.kept = false;
+                };
+                if (auto* platform = o->get<track::TrackPlatform>()) new_ends(*platform);
+                if (auto* siding = o->get<track::TrackSiding>()) new_ends(*siding);
+                // A generated post's copy: the user's own (its generator's
+                // next making does not delete it).
+                if (const auto* generated = o->get<track::TrackGenerated>()) o->remove(*generated);
+            }
         for (auto* o : pasted.all) touch({key.scene, o->id()});
         for (auto& [k, state] : impl_->before)
             if (k.scene == key.scene && std::any_of(pasted.all.begin(), pasted.all.end(), [&](auto* o) { return o->id() == k.id; }))
@@ -858,6 +1195,17 @@ void World::destroy(const std::span<const ObjectKey> keys) {
     for (const auto& key : gone) {
         auto* object = find(key);
         if (!object) continue; // under another deleted one
+        // Track: its neighbours' joints to it made free.
+        if (key.scene.track)
+            for (std::uint32_t c = 0; c < 64; ++c) {
+                const auto* joint = track::joint_of(static_cast<const scene::Object&>(*object), c);
+                if (!joint) break;
+                if (!joint->joined()) continue;
+                if (find({key.scene, joint->object.id})) touch({key.scene, joint->object.id});
+                touch(key);
+                track::unjoin(object->scene(), *object, c);
+                changed(key.scene);
+            }
         touch_tree(key);
         object->scene().destroy(*object);
         changed(key.scene);
@@ -1053,6 +1401,17 @@ std::optional<ObjectKey> World::create_model(const std::string& model_file, cons
     return made;
 }
 
+std::optional<ObjectKey> World::make_object(const SceneKey& scene_key, const std::string& name) {
+    auto* s = scene(scene_key);
+    if (!s) return std::nullopt;
+    auto& object = s->create(name);
+    const ObjectKey key{scene_key, object.id()};
+    touch(key);
+    impl_->before.back().second.clear(); // there was none
+    changed(scene_key);
+    return key;
+}
+
 std::optional<ObjectKey> World::create_empty(const RoutePose& at, const std::string& name, const std::optional<ObjectKey>& parent) {
     const auto key = parent ? parent->scene : SceneKey::tile(at.tile_x, at.tile_z);
     auto* s = scene(key);
@@ -1073,15 +1432,20 @@ std::optional<ObjectKey> World::create_empty(const RoutePose& at, const std::str
 }
 
 std::optional<RoutePose> World::route_pose(const ObjectKey& key) {
-    if (key.scene.route) return std::nullopt;
+    if (key.scene.route && !key.scene.track) return std::nullopt;
     const auto* object = find(key);
     if (!object) return std::nullopt;
     const auto pose = scene::world_pose(*object);
+    if (key.scene.track) {
+        // In the route's metres: the tile its origin is in.
+        const auto tx = tiles_off(pose.position.x), tz = tiles_off(pose.position.z);
+        return RoutePose{tx, tz, {pose.position.x - tx * tile_size, pose.position.y, pose.position.z - tz * tile_size}, pose.rotation, pose.scale};
+    }
     return RoutePose{key.scene.tile_x, key.scene.tile_z, pose.position, pose.rotation, pose.scale};
 }
 
 bool World::set_route_pose(const ObjectKey& key, const RoutePose& pose) {
-    if (key.scene.route) return false;
+    if (key.scene.route && !key.scene.track) return false;
     auto* object = find(key);
     if (!object) return false;
     scene::Pose p{pose.position, pose.rotation, pose.scale};
@@ -1156,9 +1520,16 @@ void World::flush() {
     auto& impl = *impl_;
     // A lamp being moved: the model's at every placement, and the game's.
     sync_lamps();
+    // The track scene placed before any tile shows again: the tiles' track
+    // is its.
+    ensure_track();
     if (!impl.content || impl.pending.empty()) return;
-    const auto pending = std::move(impl.pending);
+    auto pending = std::move(impl.pending);
     impl.pending.clear();
+    // The track scene's own objects: the tiles they are in, or were.
+    if (pending.contains(SceneKey::track_scene()))
+        if (auto* track_scene = scene(SceneKey::track_scene()))
+            for (const auto& [x, z] : impl.place_track(*track_scene)) pending.insert(SceneKey::tile(x, z));
     for (const auto& key : pending) {
         if (key.route) continue;
         auto* s = scene(key);

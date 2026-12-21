@@ -1,5 +1,6 @@
 #include <openrts/project/project.hpp>
 
+#include <array>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -30,6 +31,17 @@ std::string utf8(const fs::path& path) {
 }
 
 fs::path from_utf8(const std::string& text) { return fs::path(std::u8string(text.begin(), text.end())); }
+
+// The track limits' fields by their names in project.json5.
+std::array<std::pair<const char*, double*>, 7> track_limit_fields(TrackLimits& l) {
+    return {{{"min_radius_main", &l.min_radius_main},
+             {"min_radius_station", &l.min_radius_station},
+             {"max_grade_main", &l.max_grade_main},
+             {"max_grade_station", &l.max_grade_station},
+             {"max_cant", &l.max_cant},
+             {"max_cant_ramp", &l.max_cant_ramp},
+             {"transition_radius", &l.transition_radius}}};
+}
 
 } // namespace
 
@@ -104,6 +116,21 @@ std::optional<Project> load_project(const fs::path& folder, std::string& error) 
                 if (!folder_value.is_string()) return bad(folder_value, "drop_folders: a folder expected");
                 p.drop_folders[kind] = folder_value.string;
             }
+        } else if (key == "track_limits") {
+            if (!value.is_object()) return bad(value, "track_limits: an object expected");
+            for (const auto& [name, number] : value.members) {
+                if (name == "listed") {
+                    if (!number.is_boolean()) return bad(number, "track_limits: listed: true or false expected");
+                    p.track_limits.listed = number.boolean;
+                    continue;
+                }
+                double* field = nullptr;
+                for (const auto& [n, f] : track_limit_fields(p.track_limits))
+                    if (name == n) field = f;
+                if (!field) return bad(number, "track_limits: unknown field \"" + name + "\"");
+                if (!number.is_number() || !(number.number > 0.0)) return bad(number, "track_limits: " + name + ": a number over 0 expected");
+                *field = number.number;
+            }
         } else {
             return bad(value, "unknown field \"" + key + "\"");
         }
@@ -131,7 +158,22 @@ std::string project_text(const Project& p) {
         out << (first ? " " : ", ") << json5::key(kind) << ": " << json5::quote(folder);
         first = false;
     }
-    out << (first ? "}" : " }") << ",\n}\n";
+    out << (first ? "}" : " }") << ",\n";
+    if (p.track_limits != TrackLimits{}) {
+        auto limits = p.track_limits;
+        out << "  track_limits: {";
+        first = true;
+        if (limits.listed) {
+            out << " listed: true";
+            first = false;
+        }
+        for (const auto& [name, field] : track_limit_fields(limits)) {
+            out << (first ? " " : ", ") << name << ": " << json5::number(*field);
+            first = false;
+        }
+        out << " },\n";
+    }
+    out << "}\n";
     return out.str();
 }
 

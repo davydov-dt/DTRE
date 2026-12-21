@@ -1,0 +1,21 @@
+// An example mod for docs/mods-api.md §1.17 (built 2026-12-18): a client
+// mod with its own WGSL pass over the picture (render.PostEffect
+// "Shader"). Drawn only while the player's setting «Шейдеры модов: свои
+// проходы по картинке» (General) is on; it is off by default.
+{
+  id: "sepia_pass",
+  name: "Старая фотография",
+  version: "1.0.0",
+  api: "1.0",
+  description: "Картинка в тонах сепии, края чуть темнее; сила — в настройках мода.",
+  license: "GPL-3.0-or-later",
+
+  // A pass over the picture asks for no permission: it changes nothing
+  // in the world and only this player sees it.
+  permissions: [],
+
+  // MOD.Settings.Strength in Luau: in.params[0].x in the shader.
+  settings: {
+    strength: { default: 0.8, label: "Сила сепии", min: 0, max: 1 },
+  },
+}

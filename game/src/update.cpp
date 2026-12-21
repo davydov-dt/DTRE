@@ -2,13 +2,17 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <system_error>
 #include <utility>
 
 #include <openrts/core/zip_archive.hpp>
+#include <openrts/platform/http.hpp>
+#include <openrts/ui/text.hpp>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -19,7 +23,6 @@
 #endif
 #include <windows.h>
 #include <bcrypt.h>
-#include <winhttp.h>
 #endif
 
 namespace openrts::update {
@@ -284,7 +287,154 @@ private:
 
 [[nodiscard]] std::string message_of(const std::error_code& error) { return error.message(); }
 
+// The disk `path` is on, as the player knows it: "C:" (a mounted folder's
+// own path, a network share's \\server\share).
+[[nodiscard]] std::string drive_of(const fs::path& path) {
+    std::error_code error;
+    auto at = fs::absolute(path, error);
+    if (error) at = path;
+#ifdef _WIN32
+    std::wstring volume(MAX_PATH + 1, L'\0');
+    if (GetVolumePathNameW(at.c_str(), volume.data(), static_cast<DWORD>(volume.size()))) {
+        volume.resize(volume.find(L'\0'));
+        while (volume.size() > 1 && (volume.back() == L'\\' || volume.back() == L'/')) volume.pop_back();
+        if (!volume.empty()) return utf8(fs::path(volume));
+    }
+#endif
+    if (!at.root_name().empty()) return utf8(at.root_name());
+    return utf8(at.root_path().empty() ? at : at.root_path());
+}
+
+// The bytes free on `path`'s disk (the nearest folder of it that exists).
+[[nodiscard]] std::optional<std::uint64_t> free_space(fs::path path) {
+    std::error_code error;
+    path = fs::absolute(path, error);
+    while (!path.empty() && !fs::exists(path, error)) {
+        const auto parent = path.parent_path();
+        if (parent == path) break;
+        path = parent;
+    }
+    const auto info = fs::space(path, error);
+    if (error) return std::nullopt;
+    return static_cast<std::uint64_t>(info.available);
+}
+
+#ifdef _WIN32
+// The system's words for an error (in its language), else its number.
+[[nodiscard]] std::string system_message(const DWORD code) {
+    wchar_t* buffer = nullptr;
+    const DWORD length = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
+                                        code, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
+    std::string text;
+    if (length > 0 && buffer) text = utf8(fs::path(std::wstring(buffer, length)));
+    if (buffer) LocalFree(buffer);
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ' || text.back() == '.')) text.pop_back();
+    return text.empty() ? "error " + std::to_string(code) : text;
+}
+
+[[nodiscard]] bool full_disk_error(const DWORD code) { return code == ERROR_DISK_FULL || code == ERROR_HANDLE_DISK_FULL; }
+#endif
+
 } // namespace
+
+std::optional<DiskRoom> short_of_room(const fs::path& work, const std::uint64_t archive, const fs::path& folder, const std::uint64_t unpacked) {
+    struct Need {
+        const fs::path* at = nullptr;
+        std::string drive;
+        std::uint64_t bytes = 0;
+    };
+    std::vector<Need> needs;
+    if (archive > 0) needs.push_back({&work, drive_of(work), archive});
+    if (unpacked > 0) {
+        auto drive = drive_of(folder);
+        if (!needs.empty() && lower(needs.front().drive) == lower(drive)) needs.front().bytes += unpacked;
+        else needs.push_back({&folder, std::move(drive), unpacked});
+    }
+    for (const auto& need : needs) {
+        const auto available = free_space(*need.at);
+        if (!available) continue;
+        const auto needed = need.bytes + disk_reserve;
+        if (*available < needed) return DiskRoom{need.drive, needed, *available};
+    }
+    return std::nullopt;
+}
+
+std::string room_text(const DiskRoom& room) {
+    constexpr std::uint64_t mb = 1u << 20;
+    return ui::trf("%llu MB needed on drive %s, %llu MB free", static_cast<unsigned long long>((room.needed + mb - 1) / mb), room.drive.c_str(),
+                   static_cast<unsigned long long>(room.available / mb));
+}
+
+std::string cannot_write(const fs::path& file, const bool disk_full, const std::string& reason) {
+    if (disk_full) return ui::trf("no room left on drive %s (the file %s)", drive_of(file.parent_path()).c_str(), utf8(file).c_str());
+    return ui::trf("the file %s cannot be written: %s", utf8(file).c_str(), reason.c_str());
+}
+
+FileWriter::FileWriter(const fs::path& file) : file_(file) {
+#ifdef _WIN32
+    const HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD code = GetLastError();
+        fail(full_disk_error(code), system_message(code));
+        return;
+    }
+    handle_ = handle;
+#else
+    errno = 0;
+    handle_ = std::fopen(file.c_str(), "wb");
+    if (!handle_) fail(errno == ENOSPC, std::generic_category().message(errno));
+#endif
+}
+
+FileWriter::~FileWriter() { (void)finish(); }
+
+bool FileWriter::write(const char* data, std::size_t size) {
+    if (!failure_.empty() || !handle_) return false;
+#ifdef _WIN32
+    while (size > 0) {
+        const auto chunk = static_cast<DWORD>((std::min)(size, std::size_t{1} << 30));
+        DWORD written = 0;
+        if (!WriteFile(static_cast<HANDLE>(handle_), data, chunk, &written, nullptr)) {
+            const DWORD code = GetLastError();
+            fail(full_disk_error(code), system_message(code));
+            return false;
+        }
+        if (written == 0) {
+            fail(false, system_message(ERROR_WRITE_FAULT));
+            return false;
+        }
+        data += written;
+        size -= written;
+    }
+#else
+    errno = 0;
+    if (size > 0 && std::fwrite(data, 1, size, static_cast<std::FILE*>(handle_)) != size) {
+        fail(errno == ENOSPC, std::generic_category().message(errno));
+        return false;
+    }
+#endif
+    return true;
+}
+
+bool FileWriter::finish() {
+    if (handle_) {
+#ifdef _WIN32
+        if (!CloseHandle(static_cast<HANDLE>(handle_))) {
+            const DWORD code = GetLastError();
+            fail(full_disk_error(code), system_message(code));
+        }
+#else
+        errno = 0;
+        if (std::fclose(static_cast<std::FILE*>(handle_)) != 0) fail(errno == ENOSPC, std::generic_category().message(errno));
+#endif
+        handle_ = nullptr;
+    }
+    return failure_.empty();
+}
+
+void FileWriter::fail(const bool disk_full, const std::string& reason) {
+    if (failure_.empty()) failure_ = cannot_write(file_, disk_full, reason);
+}
 
 std::optional<Version> parse_version(std::string_view text) {
     if (!text.empty() && (text.front() == 'v' || text.front() == 'V')) text.remove_prefix(1);
@@ -542,6 +692,14 @@ bool install_archive(const fs::path& archive, const fs::path& folder, const fs::
         error = "not an openRTS archive (no openrts_game.exe)";
         return false;
     }
+    // Room for every new file beside the old ones (those are renamed aside,
+    // deleted only at the next start), before anything is unpacked.
+    std::uint64_t unpacked = 0;
+    for (const auto& item : items) unpacked += item.entry->size;
+    if (const auto room = short_of_room({}, 0, folder, unpacked)) {
+        error = room_text(*room);
+        return false;
+    }
 
     std::error_code fs_error;
     const auto drop_staged = [&] {
@@ -562,11 +720,10 @@ bool install_archive(const fs::path& archive, const fs::path& folder, const fs::
             drop_staged();
             return false;
         }
-        std::ofstream out(item.staged, std::ios::binary | std::ios::trunc);
-        out.write(data->data(), static_cast<std::streamsize>(data->size()));
-        out.close();
-        if (!out) {
-            error = "cannot write " + utf8(item.staged);
+        FileWriter out(item.staged);
+        out.write(data->data(), data->size());
+        if (!out.finish()) {
+            error = out.failure();
             drop_staged();
             return false;
         }
@@ -710,106 +867,27 @@ namespace {
     return out;
 }
 
-[[nodiscard]] std::string narrow(const std::wstring_view text) {
-    if (text.empty()) return {};
-    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    std::string out(static_cast<std::size_t>(size), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size, nullptr, nullptr);
-    return out;
-}
-
-// WinHTTP's own message for its error (in the system's language), else the number.
-[[nodiscard]] std::string winhttp_message(const DWORD code) {
-    wchar_t* buffer = nullptr;
-    const DWORD length = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_FROM_SYSTEM |
-                                            FORMAT_MESSAGE_IGNORE_INSERTS,
-                                        GetModuleHandleW(L"winhttp.dll"), code, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
-    std::string text;
-    if (length > 0 && buffer) {
-        text = narrow(std::wstring_view(buffer, length));
-        while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ' || text.back() == '.')) text.pop_back();
-    }
-    if (buffer) LocalFree(buffer);
-    return text.empty() ? "error " + std::to_string(code) : text + " (" + std::to_string(code) + ")";
-}
-
-struct Internet {
-    HINTERNET handle = nullptr;
-    explicit Internet(HINTERNET h) : handle(h) {}
-    ~Internet() {
-        if (handle) WinHttpCloseHandle(handle);
-    }
-    Internet(const Internet&) = delete;
-    Internet& operator=(const Internet&) = delete;
-};
-
-// One GET; `sink` takes the body as it comes (false: stop).
+// One GET (platform/http.hpp: WinHTTP, the system's proxy); `sink` takes
+// the body as it comes (false: stop). Anything but a 200 is an error.
 bool get(const std::string& url, const std::function<bool(const char*, std::size_t)>& sink, std::string& error) {
     if (!starts_with(url, "https://")) {
         error = "not an https address: " + url;
         return false;
     }
-    const auto wide = widen(url);
-    URL_COMPONENTS parts{};
-    parts.dwStructSize = sizeof(parts);
-    parts.dwHostNameLength = static_cast<DWORD>(-1);
-    parts.dwUrlPathLength = static_cast<DWORD>(-1);
-    parts.dwExtraInfoLength = static_cast<DWORD>(-1);
-    if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &parts)) {
-        error = winhttp_message(GetLastError());
-        return false;
-    }
-    const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
-    std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
-    if (parts.lpszExtraInfo) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
-
-    // The system's proxy (Windows 8.1 on), else the older default.
-    Internet session(WinHttpOpen(L"openRTS-updater", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!session.handle)
-        session.handle = WinHttpOpen(L"openRTS-updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session.handle) {
-        error = winhttp_message(GetLastError());
-        return false;
-    }
-    WinHttpSetTimeouts(session.handle, 10000, 10000, 15000, 30000);
-    Internet connection(WinHttpConnect(session.handle, host.c_str(), parts.nPort, 0));
-    Internet request(connection.handle ? WinHttpOpenRequest(connection.handle, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                                            WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
-                                       : nullptr);
-    if (!request.handle) {
-        error = winhttp_message(GetLastError());
-        return false;
-    }
     // GitHub's API asks for its own type; the archive itself is a plain download.
-    const bool api = host == L"api.github.com";
-    const wchar_t* headers = L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
-    if (!WinHttpSendRequest(request.handle, api ? headers : WINHTTP_NO_ADDITIONAL_HEADERS, api ? static_cast<DWORD>(-1L) : 0,
-                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(request.handle, nullptr)) {
-        error = winhttp_message(GetLastError());
+    std::vector<std::pair<std::string, std::string>> headers;
+    if (url.rfind("https://api.github.com/", 0) == 0)
+        headers = {{"Accept", "application/vnd.github+json"}, {"X-GitHub-Api-Version", "2022-11-28"}};
+    const auto response = platform::http_get({.url = url, .user_agent = "openRTS-updater", .headers = headers, .most = ~std::size_t{0}}, sink);
+    if (!response.error.empty()) {
+        error = response.error;
         return false;
     }
-    DWORD status = 0;
-    DWORD size = sizeof(status);
-    WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size,
-                        WINHTTP_NO_HEADER_INDEX);
-    if (status != 200) {
-        error = "HTTP " + std::to_string(status);
+    if (response.status != 200) {
+        error = "HTTP " + std::to_string(response.status);
         return false;
     }
-    std::vector<char> buffer(64 * 1024);
-    for (;;) {
-        DWORD read = 0;
-        if (!WinHttpReadData(request.handle, buffer.data(), static_cast<DWORD>(buffer.size()), &read)) {
-            error = winhttp_message(GetLastError());
-            return false;
-        }
-        if (read == 0) return true;
-        if (!sink(buffer.data(), read)) {
-            error = "cancelled";
-            return false;
-        }
-    }
+    return true;
 }
 
 } // namespace
@@ -817,11 +895,16 @@ bool get(const std::string& url, const std::function<bool(const char*, std::size
 std::optional<std::string> http_get(const std::string& url, std::string& error) {
     std::string body;
     constexpr std::size_t most = 8u << 20; // a release's JSON is a few kB
+    bool too_large = false;
     const bool ok = get(url, [&](const char* data, const std::size_t size) {
-        if (body.size() + size > most) return false;
+        if (body.size() + size > most) {
+            too_large = true;
+            return false;
+        }
         body.append(data, size);
         return true;
     }, error);
+    if (too_large) error = "the answer is larger than " + std::to_string(most) + " bytes";
     if (!ok) return std::nullopt;
     return body;
 }
@@ -831,21 +914,28 @@ bool download(const std::string& url, const fs::path& file, std::atomic<std::uin
     done = 0;
     bool ok = false;
     {
-        std::ofstream out(file, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            error = "cannot write " + utf8(file);
+        FileWriter out(file);
+        if (!out.failure().empty()) {
+            error = out.failure();
             return false;
         }
+        bool cancelled = false;
         ok = get(url, [&](const char* data, const std::size_t size) {
-            if (cancel) return false;
-            out.write(data, static_cast<std::streamsize>(size));
+            if (cancel) {
+                cancelled = true;
+                return false;
+            }
+            if (!out.write(data, size)) return false;
             done += size;
-            return static_cast<bool>(out);
+            return true;
         }, error);
-        out.close();
-        if (ok && !out) {
-            error = "cannot write " + utf8(file);
+        // Why it stopped is the sink's to tell: a file not written (a full
+        // disk was "cancelled" before, 2026-12-19), the player's cancel.
+        if (!out.finish()) {
+            error = out.failure();
             ok = false;
+        } else if (!ok && cancelled) {
+            error = "cancelled";
         }
     }
     if (!ok) {
@@ -1013,6 +1103,17 @@ void Updater::install(fs::path folder, fs::path work, fs::path old_list) {
         std::error_code fs_error;
         fs::create_directories(work, fs_error);
         const auto archive = work / from_utf8(release.archive_name);
+        // An earlier try's archive gives its room back (downloaded anew).
+        fs::remove(archive, fs_error);
+        // The room first (a player's C: had none left, 2026-12-19): the
+        // archive in `work`, its files unpacked in `folder` (twice the
+        // archive till their sizes are known: install_archive checks those).
+        if (release.archive_size > 0) {
+            if (const auto room = short_of_room(work, release.archive_size, folder, 2 * release.archive_size)) {
+                set_stage(Stage::failed, "Not enough free space to update", room_text(*room));
+                return;
+            }
+        }
         std::string detail;
         if (!download(release.archive_url, archive, done_, cancel_, detail)) {
             if (cancel_) set_stage(Stage::available);
@@ -1038,6 +1139,7 @@ void Updater::install(fs::path folder, fs::path work, fs::path old_list) {
             return;
         }
         if (!install_archive(archive, folder, old_list, detail)) {
+            fs::remove(archive, fs_error); // its room back: the next try downloads it again
             set_stage(Stage::failed, "The update could not be installed", detail);
             return;
         }

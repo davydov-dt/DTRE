@@ -31,6 +31,7 @@ class Vfs;
 }
 namespace openrts::assets {
 class RouteContent;
+struct TerrainTile;
 }
 
 namespace openrts::editor {
@@ -56,6 +57,7 @@ struct ShowFlags {
     bool tile_borders = true;
     bool labels = false;   // the junctions' and signals' names (the scene's L)
     bool selection = true; // the chosen object's frame
+    bool overlays = true;  // the map overlays (3.4)
 };
 
 struct Snapping {
@@ -116,6 +118,47 @@ struct ObjectMark {
     bool active = false;
 };
 
+// The ground the editor changed (docs/editor.md 3.3), for the game: a tile
+// of its own (in memory, the editor's) whose cells (row0, column0) ..
+// (row0 + rows, column0 + columns) changed their heights and/or their
+// layers' weights and holes; all of it (`whole`: the stroke's end, an
+// undo); or none any longer (`tile` null: the route's own ground back).
+struct TerrainUpdate {
+    std::int32_t tile_x = 0;
+    std::int32_t tile_z = 0;
+    std::shared_ptr<const assets::TerrainTile> tile;
+    bool whole = false;
+    bool heights = false;
+    bool cells = false;
+    std::uint32_t row0 = 0, column0 = 0, rows = 0, columns = 0;
+};
+
+// The Ground tool's brush under the cursor, for the game to draw over the
+// ground (a decal by the depth): its circle `radius` metres round
+// `centre`, full strength within `inner`; a ramp from `start` to `centre`,
+// its top `width` wide, its sides falling off over the radius.
+struct BrushMark {
+    bool shown = false;
+    bool active = false; // a stroke under way
+    formats::RoutePosition centre;
+    float radius = 0.0f;
+    float inner = 0.0f;
+    bool ramp = false;
+    formats::RoutePosition start;
+    float width = 0.0f;
+    glm::vec4 colour{1.0f};
+};
+
+// A map overlay's picture of a terrain tile (docs/editor.md 3.4), for the
+// game to draw over the ground: `size` x `size` texels (rows from the
+// north), premultiplied RGBA8 in sRGB, its mip levels down to 1 x 1.
+struct OverlayPicture {
+    std::int32_t tile_x = 0;
+    std::int32_t tile_z = 0;
+    std::uint32_t size = 0;
+    std::vector<std::vector<std::uint8_t>> levels;
+};
+
 // What the viewer tells the editor each frame.
 struct FrameState {
     ImTextureID game_texture = 0; // the game's picture (the last frame drawn)
@@ -168,7 +211,9 @@ struct Bridge {
     // The graphics device: its features (offered, enabled, seen to work)
     // and limits, a JSON object (renderer::capabilities_json).
     std::function<std::string()> capabilities;
-    std::function<void(mcp::Reply)> snapshot; // the next frame's picture of the game, a PNG
+    // The next frame's picture of the game, a PNG; `whole`: of the whole
+    // window, the editor's windows in it.
+    std::function<void(mcp::Reply, bool whole)> snapshot;
     std::function<std::string(const mcp::json5::Value& place)> set_camera; // "" done, else why not
     // A click of the Select tool in the Edit picture at x, y (0..1 from its
     // top left), or (`none`) nothing chosen; "" done, else why not.
@@ -193,6 +238,10 @@ struct Bridge {
     // model (World::set_lamps, docs/editor.md 3.1).
     std::function<std::optional<LampSource>(const std::string& model_file)> model_lamps;
     std::function<void(const std::string& shape, const std::vector<formats::ShapeLight>& lights)> set_model_lamps;
+    // The script mods' status and debugger: one JSON5 request, its answer
+    // (GameMods::command, docs/mods-api.md §1.14); `may_change` false:
+    // status and breakpoints only.
+    std::function<std::string(const std::string& request, bool may_change)> mods;
 };
 
 struct Options {
@@ -270,8 +319,17 @@ public:
     // The editor's windows have the mouse over the picture this frame (its
     // gizmo, a box being drawn): the game takes no click.
     [[nodiscard]] bool objects_have_mouse() const noexcept;
-    // Unsaved scenes (the window's close asks first).
+    // Unsaved scenes and ground (the window's close asks first).
     [[nodiscard]] bool unsaved_objects() const;
+    // The terrain tools (docs/editor.md 3.3): the tiles' changes for the
+    // game (once a frame), the tiles edited and not saved (given again
+    // after the game read the route's files again), the brush's mark.
+    [[nodiscard]] std::vector<TerrainUpdate> take_terrain_updates();
+    [[nodiscard]] std::vector<std::shared_ptr<const assets::TerrainTile>> edited_terrain_tiles();
+    [[nodiscard]] BrushMark brush_mark() const;
+    // The map overlays' pictures of the terrain tiles round the Edit camera
+    // (3.4; none while Show > Map overlays is off).
+    [[nodiscard]] std::vector<std::shared_ptr<const OverlayPicture>> overlay_pictures() const;
     // The undo stack, while a project is open (the inspector's lamps' steps
     // go on it too); none without one.
     [[nodiscard]] UndoStack* shared_undo() noexcept;

@@ -1,0 +1,110 @@
+// Sheet 02 of the plan (docs/images/signalling/02-dsp-route-start.png): setting
+// a train route. The start Н is chosen, the possible ends are framed, the
+// pointer is over track 3: the preview of Н → 3П with the switches of its path
+// and the positions they need.
+{
+  base: "dsp-base.json5",
+  sheet: "02",
+  title: "АРМ ДСП: задание поездного маршрута",
+  caption: "начало Н выбрано, возможные концы подсвечены, под курсором путь 3: предпросмотр Н → 3П через стрелки 1, 9, 11 с их нужными положениями",
+
+  mode: "Поездной маршрут: начало Н",
+  mode_hint: "выберите конец маршрута на схеме (подсвечены)",
+
+  bell: { text: "Звонок: к Н — поезд 2403", tone: "warn", icon: "bell" },
+  hint: { lead: "Конец маршрута:", text: "ЛКМ — конец маршрута, Shift+ЛКМ — через точку (вариантный), Esc — отмена" },
+
+  state: {
+    trains: [
+      { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+      { number: "6812", section: "6П", dir: -1, kind: "suburb", x: 30 },
+      { number: "ТЭМ2", section: "7П", dir: -1, kind: "shunt", x: 52.6, side: "below" },
+    ],
+    signals: { "Н": "R", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+    // 6814 on the stretch to Сосновка, 2-й путь (its cell below: red).
+    occupied: ["Л-II-2"],
+    candidates: {
+      tracks: ["3П", "4П", "IП", "IIП", "5П"],
+      signals: ["Н3", "Н4", "НI", "НII", "Н5"],
+    },
+    preview: ["Н-3П"],
+    selected: [["signal", "Н"]],
+  },
+  legend: [
+    ["line", "track", "свободно"],
+    ["line", "occupied", "занято"],
+    ["frame", "selected", "начало: Н"],
+    ["dashframe", "candidate", "возможный конец"],
+    ["dash", "preview", "путь под курсором"],
+    ["lens", "lamp_red", "огни как на месте"],
+  ],
+  // The switches of the previewed path: rings on the diagram and a note in the free corner; the pointer over track 3.
+  overlays: [
+    { ring: ["switch", "1"], tone: "preview" },
+    { ring: ["switch", "9"], tone: "preview" },
+    { ring: ["switch", "11"], tone: "preview" },
+    {
+      note: "Стрелки пути Н → 3П",
+      lines: ["1 — «+», уже на месте", ["9 — «−», переведётся", "preview"], ["11 — «−», переведётся", "preview"]],
+      at: [-0.3, -1.7],
+      tone: "preview",
+    },
+    { cursor: [30.5, -2] },
+  ],
+
+  // The route under the pointer.
+  object: {
+    title: "Маршрут Н → 3П",
+    chip: { text: "предпросмотр", tone: "preview" },
+    blocks: [
+      { text: "Маршрут Н → 3П: стрелки 1+, 9−, 11−; скорость 40 км/ч (1/11 по боковому); враждебных нет", tone: "preview" },
+      { props: [
+          ["Начало", "Н — входной, нечётный"],
+          ["Конец", "путь 3 под курсором (до выходного Н3)"],
+          ["Стрелки", "1 «+» на месте; 9 и 11 переведутся в «−»"],
+          ["Секции", "НП, 1СП, 9СП, 11СП, 3П — свободны"],
+          ["Огонь Н", "станет: два жёлтых (на боковой, Н3 закрыт)", "warn"],
+          ["Приближение", "занято: поезд 2403 — замыкание будет полным"],
+      ] },
+      { heading: "Возможные концы от Н" },
+      { table: {
+          columns: [{ title: "Конец", width: 70 }, { title: "Скорость", width: 82 }, "По боковому"],
+          rows: [
+            { cells: ["3П", "40 км/ч", "9, 11 (под курсором)"], selected: true },
+            ["5П", "40 км/ч", "9"],
+            ["IП", "80 км/ч", "нет — главный путь"],
+            ["IIП", "40 км/ч", "1, 3"],
+            ["4П", "40 км/ч", "1, 3, 5, 7"],
+            { cells: ["6П", "—", "нельзя: занят (6812)"], dim: true },
+          ],
+      } },
+      { buttons: [{ button: "Задать Н → 3П (ЛКМ по пути 3)" }, { button: "Отменить выбор (Esc)" }], per_row: 1 },
+      { text: "Сервер проверил путь под курсором (предпросмотр ничего не меняет). Маршрут задаётся только по щелчку; ответ сервера придёт в очередь и в журнал.", dim: true },
+    ],
+  },
+
+  queue: [
+    {
+      route: "Ч6 → Сосновка",
+      train: { number: "6812", kind: "suburb", dir: -1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "занят перегон Берёзово — Сосновка: поезд 6814 на 2-м блок-участке",
+      by: "ДСП",
+    },
+  ],
+  journal: [
+    { time: "12:36:40", who: "Сервер", text: "Н закрыт после прохода 6814", tone: "disabled" },
+    { time: "12:38:12", who: "ДСП", text: "Маршрут Ч6 → Сосновка поставлен в очередь" },
+    { time: "12:38:12", who: "Сервер", text: "Ч6 → Сосновка ждёт: занят перегон (6814)" },
+    { time: "12:39:47", who: "Сервер", text: "Искусственное размыкание 2СП выполнено (3 мин)" },
+    { time: "12:40:31", who: "Сервер", text: "Маневровый М4 → 7П закончен: ТЭМ2 на 7П" },
+    { time: "12:40:58", who: "Сервер", text: "Поезд 2403 вступил на приближение к Н — звонок", tone: "warn" },
+  ],
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Звонок приближения: к Н, поезд 2403", tone: "warn", right: true },
+    { text: "Время игры 12:41:02 · ×1", right: true },
+  ],
+}

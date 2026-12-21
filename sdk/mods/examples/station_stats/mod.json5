@@ -1,6 +1,7 @@
 // An example mod for docs/mods-api.md: what the stations did, for the
-// players and for an event's site. A draft of the PLANNED API: nothing here
-// runs yet. The manifest's form is proposed.
+// players and for an event's site. Stage 2's example: it runs since
+// 2026-12-18 (trains, track, players, net, storage); its cargo counts wait
+// for trains.CargoChanged, planned.
 {
   id: "station_stats",
   name: "Статистика станций",

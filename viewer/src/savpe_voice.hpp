@@ -22,11 +22,16 @@ class TrackNetwork;
 
 namespace openrts::viewer {
 
+// The САВПЭ's key beep when its library has no SAVPE_PICK.wav (the file its
+// script plays on a key, trigger 3499): a short pip, made here.
+[[nodiscard]] std::shared_ptr<const audio::AudioClip> make_savpe_beep();
+
 // openRTS's САВПЭ in the game (docs/savpe.md, stage 2): the device
 // (simulation::SavpeDevice) on the driven train's route, its voice from the
 // installed САВПЭ's script (Usavp.sms: the files of the stops' names and the
-// common phrases), each announcement's files played one after another in
-// the cab, as the salon's speaker heard there.
+// common phrases) and the route's own voices over it (sound files named by
+// the stops, simulation::savpe_voice_stops), each announcement's files
+// played one after another in the cab, as the salon's speaker heard there.
 class SavpeVoice {
 public:
     // The train and its route: made anew when either changes.
@@ -34,6 +39,7 @@ public:
         std::uint64_t train{};
         const simulation::TrainRoute* route = nullptr;
         core::VirtualPath script; // the САВПЭ's AuxLibrarySound
+        std::string route_folder; // the route's folder's name: its own voices (simulation::savpe_own_voice_folders)
         // A timetable made in the game (stage 4): its ticked stops only, its
         // times; `timetable_version` tells a new one.
         const simulation::SavpeTimetable* timetable = nullptr;
@@ -59,6 +65,14 @@ public:
     [[nodiscard]] const std::vector<simulation::SavpeStop>& all_stops() const noexcept { return all_stops_; }
     [[nodiscard]] const std::vector<double>& all_along() const noexcept { return all_along_; }
     [[nodiscard]] int line() const noexcept { return line_; }
+    // Where the stops' voices come from and which have none, for the Train
+    // window and the timetable maker (translated, a line or a few).
+    [[nodiscard]] const std::string& voices_text() const noexcept { return voices_text_; }
+    [[nodiscard]] std::size_t voiced() const noexcept { return voiced_; }
+    // The installed САВПЭ's codes of its stops' announcements (its
+    // script's timetables): a Usavp.dll kept for an ИТП is not heard saying
+    // them over openRTS's.
+    [[nodiscard]] const std::vector<std::uint32_t>& announcement_codes() const noexcept { return announcement_codes_; }
     // The timetable's times at the device's stops (s of the day, -1 none;
     // empty: no timetable).
     [[nodiscard]] const std::vector<double>& arrival() const noexcept { return arrival_; }
@@ -99,6 +113,10 @@ private:
     std::deque<core::VirtualPath> queue_; // files still to play, in order
     audio::VoiceId playing_{};
     std::vector<std::string> said_;
+    std::string voices_text_;
+    std::size_t voiced_ = 0;
+    std::vector<std::uint32_t> announcement_codes_;
+    bool told_off_ = false; // "switched off, not announced" told (till the power comes)
 };
 
 } // namespace openrts::viewer

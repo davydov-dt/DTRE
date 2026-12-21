@@ -211,4 +211,21 @@ TrackSectionLibrary load_track_sections(const core::Vfs& vfs, const core::Virtua
     return library;
 }
 
+std::string append_track_sections(const std::string_view bytes, const std::string_view more) {
+    constexpr std::string_view header = "SIMISA@@@@@@@@@@JINX0T0t______";
+    std::string error;
+    auto text = detail::decode_text(bytes, error).value_or(std::string());
+    // Its SIMISA line once, at the top.
+    if (const auto at = text.find("SIMISA@@"); at != std::string::npos && at < 8) {
+        const auto end = text.find('\n', at);
+        text.erase(0, end == std::string::npos ? text.size() : end + 1);
+    }
+    std::string out(header);
+    out += "\r\n\r\n";
+    out += text;
+    if (!text.empty() && text.back() != '\n') out += "\r\n";
+    out += more;
+    return out;
+}
+
 } // namespace openrts::formats

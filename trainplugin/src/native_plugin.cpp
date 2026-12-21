@@ -1,5 +1,7 @@
 #include <openrts/trainplugin/native_plugin.hpp>
 
+#include "script_plugin_internal.hpp"
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -194,6 +196,59 @@ std::unique_ptr<NativeLocomotive> NativeLocomotive::load(const std::filesystem::
     return loco;
 }
 
+std::unique_ptr<NativeLocomotive> NativeLocomotive::load_script(std::shared_ptr<const core::Vfs> vfs, const core::VirtualPath& file,
+                                                                const formats::WagonDefinition& engine,
+                                                                const formats::CabDescription* cab, std::string* error) {
+    std::unique_ptr<NativeLocomotive> loco(new NativeLocomotive(cab));
+    loco->engine_ = &engine;
+    loco->script_ = true;
+    loco->plugin_ = &detail::script_table();
+    loco->name_ = std::string(file.filename());
+    loco->outputs_.size = sizeof(OrtsTrainOutputs);
+    std::string why;
+    loco->context_ = detail::script_create(*loco, std::move(vfs), file, why);
+    if (!loco->context_) {
+        if (error) *error = why;
+        return nullptr;
+    }
+    return loco;
+}
+
+bool NativeLocomotive::is_script(const std::string_view file) noexcept {
+    return file.size() > 5 && lower(file.substr(file.size() - 5)) == ".luau";
+}
+
+void NativeLocomotive::set_fallback(std::unique_ptr<simulation::CarModule> module) {
+    fallback_ = std::move(module);
+}
+
+bool NativeLocomotive::failed() const noexcept {
+    return script_ && context_ && detail::script_failed(context_);
+}
+
+std::string NativeLocomotive::failure() const {
+    return script_ && context_ ? detail::script_failure(context_) : std::string();
+}
+
+void NativeLocomotive::save(simulation::StateWriter& out, const std::string_view prefix) const {
+    if (!script_ || !context_) return;
+    const auto text = detail::script_save(context_);
+    if (text.empty()) return;
+    std::vector<int> bytes(text.begin(), text.end());
+    for (auto& b : bytes) b &= 0xFF;
+    out.put_list(std::string(prefix) + "luau", bytes);
+}
+
+void NativeLocomotive::restore(const simulation::StateReader& in, const std::string_view prefix) {
+    if (!script_ || !context_) return;
+    std::vector<int> bytes;
+    if (!in.get_list(std::string(prefix) + "luau", bytes) || bytes.empty()) return;
+    std::string text;
+    text.reserve(bytes.size());
+    for (const auto b : bytes) text.push_back(static_cast<char>(b & 0xFF));
+    detail::script_load(context_, text);
+}
+
 NativeLocomotive::~NativeLocomotive() {
     if (plugin_ && context_ && plugin_->destroy) plugin_->destroy(context_);
     close_library(module_);
@@ -209,6 +264,15 @@ bool NativeLocomotive::operate(OrtsHandle handle, float state) {
 }
 
 void NativeLocomotive::step(double dt, const simulation::EngineInputs& inputs, simulation::EngineDemands& demands) {
+    // A Luau plugin that failed: the car's default module drives it.
+    const auto fall_back = [&] {
+        if (fallback_) fallback_->step(dt, inputs, demands);
+        else demands = {};
+    };
+    if (failed()) {
+        fall_back();
+        return;
+    }
     time_ += dt;
     OrtsTrainInputs in{};
     in.size = sizeof(in);
@@ -229,6 +293,10 @@ void NativeLocomotive::step(double dt, const simulation::EngineInputs& inputs, s
     out.ep_value = -1.0f;
     out.brake_systems = 1;
     plugin_->step(context_, dt, &in, &out);
+    if (failed()) {
+        fall_back();
+        return;
+    }
     outputs_ = out;
     // As RTS: after Run, the cab update moves the switches and reports the
     // ones that arrived (0x5031D8 step 11, 0x526CB0).

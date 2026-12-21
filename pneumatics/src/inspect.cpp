@@ -117,7 +117,7 @@ constexpr const char* from_292 = "switching valve: the 292's side";
 constexpr const char* names[] = {
     part::brake_pipe, part::pipe_ahead, part::pipe_behind, part::auxiliary, part::cylinder, part::main_reservoir, part::atmosphere,
     part::other_volume, part::cylinder_piston, part::pipe_line, part::hose_ahead, part::hose_behind, part::front_end, part::back_end,
-    part::stop_valve, part::release_valve, part::release_valve_292, part::epk, part::accelerator,
+    part::stop_valve, part::release_valve, part::release_valve_292, part::epk, part::accelerator, part::independent,
     magistral, spool, working, extra, cavity, cuff, ports, diaphragm, valve_29, softness, main_piston, equalising, branch, plunger, holes_27,
     valve_29_port, hole_32, valve_10, holes_25, cuff_lip, hole_21, hole_40, hole_41, exhaust, brake_valve, brake_ports, stem_hole,
     extra_channel, hole_44,

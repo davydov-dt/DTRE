@@ -2,6 +2,10 @@
 
 #include "assets_window.hpp"
 #include "objects.hpp"
+#include "overlay_tools.hpp"
+#include "terrain_tools.hpp"
+#include "track_object_tools.hpp"
+#include "track_tools.hpp"
 #include "project_work.hpp"
 
 #include <openrts/assets/route_content.hpp>
@@ -83,6 +87,9 @@ constexpr PreviewMode modes[] = {
 constexpr const char* tool_names[] = {"Selection", "Moving", "Turning", "Scaling", "Ground", "Track laying", "Track objects"};
 constexpr const char* tool_ids[] = {"select", "move", "rotate", "scale", "terrain", "track", "track_objects"};
 constexpr const char* tool_keys[] = {"Q", "W", "E", "R", "T", "Y", "U"};
+// The tools built so far: Select .. Scale, Ground (3.3), Track laying
+// (stage 4, part 2), Track objects (stage 5, part 2).
+constexpr int ready_tools = 7;
 
 [[nodiscard]] std::string random_token() {
     std::random_device device;
@@ -190,6 +197,8 @@ struct Host::Impl {
     std::uint32_t target_width = 0, target_height = 0;
     bool game_hovered = false;
     bool game_focused = false;
+    // "Play the new track": the route opened again once its build ends.
+    bool open_after_build = false;
     Commands commands;
     FrameState frame;
     ImGuiID dock_id = 0;
@@ -208,6 +217,7 @@ struct Host::Impl {
     int convert_route = -1;
     char convert_id[64]{}, convert_folder[512]{};
     bool convert_mods = false;
+    bool convert_terrain = false;
     char new_name[128]{}, new_id[64]{}, new_folder[512]{}, open_folder[512]{};
     std::string project_error;
 
@@ -256,6 +266,13 @@ struct Host::Impl {
     }
     // The live world's objects (3.1).
     ObjectsEditor objects;
+    // The terrain tools (3.3): their steps on the objects' undo.
+    TerrainTools terrain;
+    // Track laying (stage 4): its steps on the objects' undo.
+    TrackTools track;
+    // Objects on the track (stage 5): signals.
+    TrackObjectTools track_objects{track};
+    OverlayTools overlays;
     bool build_after_save = false; // Ctrl+S during a build: built again after it
     bool model_tab_seen = false;   // the viewer's Model window docked beside the Inspector
 
@@ -268,11 +285,15 @@ struct Host::Impl {
             if (parsed.ok() && parsed.value->is_object()) {
                 const auto& v = *parsed.value;
                 camera_speed = std::clamp(static_cast<float>(number_of(v.find("camera_speed"), 1.0)), 0.05f, 50.0f);
-                tool = static_cast<Tool>(std::clamp(static_cast<int>(number_of(v.find("tool"), 0)), 0, 3));
+                tool = static_cast<Tool>(std::clamp(static_cast<int>(number_of(v.find("tool"), 0)), 0, ready_tools - 1));
+                if (const auto* t = v.find("terrain")) terrain.load_settings(*t);
+                if (const auto* t = v.find("track")) track.load_settings(*t);
+                if (const auto* t = v.find("track_objects")) track_objects.load_settings(*t);
                 if (const auto* s = v.find("show"); s && s->is_object()) {
                     show.grid = bool_of(s->find("grid"), show.grid);
                     show.tile_borders = bool_of(s->find("tile_borders"), show.tile_borders);
                     show.selection = bool_of(s->find("selection"), show.selection);
+                    show.overlays = bool_of(s->find("overlays"), show.overlays);
                 }
                 if (const auto* s = v.find("snap"); s && s->is_object()) {
                     snap.on = bool_of(s->find("on"), snap.on);
@@ -319,7 +340,7 @@ struct Host::Impl {
             << "  camera_speed: " << json5::number(camera_speed, true) << ",\n"
             << "  tool: " << static_cast<int>(tool) << ",\n"
             << "  show: {grid: " << (show.grid ? "true" : "false") << ", tile_borders: " << (show.tile_borders ? "true" : "false")
-            << ", selection: " << (show.selection ? "true" : "false") << "},\n"
+            << ", selection: " << (show.selection ? "true" : "false") << ", overlays: " << (show.overlays ? "true" : "false") << "},\n"
             << "  snap: {on: " << (snap.on ? "true" : "false") << ", move: " << json5::number(snap.move, true)
             << ", rotate: " << json5::number(snap.rotate, true) << ", scale: " << json5::number(snap.scale, true)
             << ", space: " << static_cast<int>(snap.space) << ", pivot: " << static_cast<int>(snap.pivot)
@@ -329,6 +350,9 @@ struct Host::Impl {
             << "  assets_open: " << (assets_open ? "true" : "false") << ",\n"
             << "  assets_preview: {on: " << (assets.previews ? "true" : "false") << ", width: " << json5::number(assets.preview_width, true) << "},\n"
             << "  mcp_open: " << (mcp_open ? "true" : "false") << ",\n"
+            << "  terrain: " << json5::write(terrain.settings_json(), {.strict = false}) << ",\n"
+            << "  track: " << json5::write(track.settings_json(), {.strict = false}) << ",\n"
+            << "  track_objects: " << json5::write(track_objects.settings_json(), {.strict = false}) << ",\n"
             << "  recent_projects: [" << [&] {
                    std::string list;
                    for (std::size_t i = 0; i < project.recent.size(); ++i) list += (i ? ", " : "") + json5::quote(project.recent[i]);
@@ -353,8 +377,11 @@ struct Host::Impl {
                 "the 2048 m tile, MSTS axes, y up), switch preview modes, and play, pause or stop the game session. While the game "
                 "shows the open project's built route the live world's objects are edited (objects_tree, object_read, "
                 "object_create, object_set, objects_edit, objects_choose, objects_history): each change one step of the undo, "
-                "saved with objects_history save; asset_picture shows a model's or an image's picture before it is placed. Terrain and "
-                "track editing tools come with the editor's later stages.",
+                "saved with objects_history save; asset_picture shows a model's or an image's picture before it is placed. The ground "
+                "(the project's own terrain tiles): terrain_heights reads it, terrain_stroke runs a brush along route places "
+                "(raise, lower, smooth, flatten, set_height, noise, ramp, paint a layer, holes), terrain_import lays a heightmap "
+                "(preview, apply, cancel); each one step of the undo, saved with objects_history save. Track editing tools come "
+                "with the editor's later stages.",
         };
         endpoint = std::make_unique<mcp::Endpoint>(info, mcp.token, mcp.port);
         endpoint->set_post([this](std::function<void()> job) { post(std::move(job)); });
@@ -436,12 +463,14 @@ struct Host::Impl {
             .description = "Makes an openRTS project of an installed RTS route (File > Convert an RTS route..., docs/editor.md "
                            "2.5): in the background, then the project is opened and built. route: the route's folder in ROUTES; "
                            "id: the built route's folder name (default <route>_openrts); folder: where the project's folder "
-                           "<id> is made (default the projects folder); with_mods: the route as the game shows it. "
+                           "<id> is made (default the projects folder); with_mods: the route as the game shows it; "
+                           "native_terrain: its terrain made openRTS's own 2 m tiles too (docs/editor.md 3.5). "
                            "editor_state's project tells when it is open; open_project_route then shows it.",
             .input_schema = object_schema({{"route", typed_schema("string", "The RTS route's folder in ROUTES.")},
                                            {"id", typed_schema("string", "The built route's id (letters, digits, _ -).")},
                                            {"folder", typed_schema("string", "The folder the project is made in.")},
-                                           {"with_mods", typed_schema("boolean", "Convert the route as the game shows it, its mods on.")}},
+                                           {"with_mods", typed_schema("boolean", "Convert the route as the game shows it, its mods on.")},
+                                           {"native_terrain", typed_schema("boolean", "Make its terrain openRTS's own 2 m tiles too.")}},
                                           {"route"}),
             .changes = true,
             .call =
@@ -464,7 +493,9 @@ struct Host::Impl {
                     std::error_code error;
                     if (std::filesystem::exists(folder, error)) return reply(mcp::text_result("the folder is there already: " + utf8_path(folder), true));
                     const auto* mods = args.find("with_mods");
-                    project.convert(*found, folder, id, mods && mods->is_boolean() && mods->boolean);
+                    const auto* terrain = args.find("native_terrain");
+                    project.convert(*found, folder, id, mods && mods->is_boolean() && mods->boolean,
+                                    terrain && terrain->is_boolean() && terrain->boolean);
                     reply(mcp::text_result("the conversion started: " + utf8_path(folder)));
                 },
         });
@@ -498,16 +529,43 @@ struct Host::Impl {
                     reply(mcp::text_result(bridge.capabilities()));
                 },
         });
+        // The script mods (docs/mods-api.md §1.14): their status and the
+        // debugger's breakpoints; break, unbreak and run only when this
+        // endpoint takes changes.
+        endpoint->add_tool({
+            .name = "mods",
+            .title = "Script mods and their debugger",
+            .description = "The game's script mods (Luau): status (each mod's state, time, memory, last error), breakpoints (each with its "
+                           "passes, the last pass's stack and locals; the game never stops at one), break (mod, file as a path in the "
+                           "mod such as client/main.luau, line), unbreak (mod, file, line; no mod: all), run (mod, code: Luau run in "
+                           "the mod). side: player (default) or server (single player's server side, or the server's mods at this player). "
+                           "break, unbreak and run are refused in the read-only mode.",
+            .input_schema = object_schema({{"command", enum_schema({"status", "breakpoints", "break", "unbreak", "run"}, "What to do.")},
+                                           {"side", enum_schema({"player", "server"}, "Whose mods: the player's (default) or the server's.")},
+                                           {"mod", typed_schema("string", "The mod's id.")},
+                                           {"file", typed_schema("string", "A file of the mod, a path in it: client/main.luau.")},
+                                           {"line", typed_schema("integer", "A line from 1.")},
+                                           {"code", typed_schema("string", "Luau to run in the mod (run).")}},
+                                          {"command"}),
+            .call =
+                [this](const json5::Value& args, const mcp::Reply& reply) {
+                    if (!bridge.mods) return reply(mcp::text_result("no script mods here", true));
+                    const auto answer = bridge.mods(json5::write(args, {.strict = true}), !(endpoint && endpoint->read_only()));
+                    reply(mcp::text_result(answer, answer.find("ok: false") != std::string::npos || answer.find("\"ok\":false") != std::string::npos));
+                },
+        });
         endpoint->add_tool({
             .name = "snapshot",
             .title = "Snapshot of the view",
             .description = "A PNG of the game's view as the active tab (Edit or Play) shows it, taken from the next frame drawn, "
-                           "without the editor's windows.",
-            .input_schema = object_schema({}),
+                           "without the editor's windows; with windows true, of the whole editor window as drawn, its windows "
+                           "and menus in it.",
+            .input_schema = object_schema({{"windows", typed_schema("boolean", "The whole editor window, its windows in it (default false).")}}),
             .call =
-                [this](const json5::Value&, const mcp::Reply& reply) {
+                [this](const json5::Value& args, const mcp::Reply& reply) {
                     if (!bridge.snapshot) return reply(mcp::text_result("no picture here", true));
-                    bridge.snapshot(reply);
+                    const auto* windows = args.find("windows");
+                    bridge.snapshot(reply, windows && windows->is_boolean() && windows->boolean);
                 },
         });
         endpoint->add_tool({
@@ -590,8 +648,12 @@ struct Host::Impl {
             .name = "show_window",
             .title = "Show a window",
             .description = "Brings a docked window to the front of its tabs (a snapshot of the whole editor window then shows it): "
-                           "log (the Log, its kinds' ticks), assets (opened if closed), hierarchy, inspector.",
-            .input_schema = object_schema({{"window", enum_schema({"log", "assets", "hierarchy", "inspector"}, "Which window.")}}, {"window"}),
+                           "log (the Log, its kinds' ticks), assets (opened if closed), hierarchy, inspector, overlays (the map "
+                           "overlays' window, opened if closed), track (the Track window, opened if closed), problems (the "
+                           "track's Problems list, opened if closed), track_map (the Track map, opened if closed).",
+            .input_schema = object_schema({{"window", enum_schema({"log", "assets", "hierarchy", "inspector", "overlays", "track", "problems", "track_map"},
+                                                                  "Which window.")}},
+                                          {"window"}),
             .changes = false,
             .call =
                 [this](const json5::Value& args, const mcp::Reply& reply) {
@@ -601,7 +663,11 @@ struct Host::Impl {
                     else if (name == "assets") wanted_window = assets_window, assets_open = true;
                     else if (name == "hierarchy") wanted_window = "###inspector_tree";
                     else if (name == "inspector") wanted_window = "###inspector_properties";
-                    else return reply(mcp::text_result("window: log, assets, hierarchy or inspector", true));
+                    else if (name == "overlays") wanted_window = "###editor_overlays", overlays.open_window();
+                    else if (name == "track") wanted_window = "###editor_track", track.open_window();
+                    else if (name == "problems") wanted_window = "###editor_track_issues", track.open_problems();
+                    else if (name == "track_map") wanted_window = "###editor_track_map", track.open_track_map();
+                    else return reply(mcp::text_result("window: log, assets, hierarchy, inspector, overlays, track, problems or track_map", true));
                     reply(mcp::text_result("window: " + name + " (in front with the next frame)"));
                 },
         });
@@ -700,22 +766,30 @@ struct Host::Impl {
             .name = "set_tool",
             .title = "Choose the Edit tool",
             .description = "The Edit tab's tool: select, move or rotate (move and rotate work the chosen lamp's gizmo until objects "
-                           "move, stage 3), scale.",
-            .input_schema = object_schema({{"tool", enum_schema({"select", "move", "rotate", "scale"}, "The tool.")}}, {"tool"}),
+                           "move, stage 3), scale, terrain (the ground's brushes in the picture; terrain_stroke works without it), "
+                           "track (laying pieces and drawing track in the picture; track_lay_piece and track_draw work without it), "
+                           "track_objects (signals placed and dragged along the track in the picture; track_place_signal and "
+                           "track_object_attach work without it).",
+            .input_schema = object_schema({{"tool", enum_schema({"select", "move", "rotate", "scale", "terrain", "track", "track_objects"}, "The tool.")}},
+                                          {"tool"}),
             .changes = true,
             .call =
                 [this](const json5::Value& args, const mcp::Reply& reply) {
                     const auto* which = args.find("tool");
                     if (which && which->is_string())
-                        for (int i = 0; i < 4; ++i)
+                        for (int i = 0; i < ready_tools; ++i)
                             if (which->string == tool_ids[i]) {
                                 tool = static_cast<Tool>(i);
                                 return reply(mcp::text_result("tool: " + which->string));
                             }
-                    reply(mcp::text_result("tool: select, move, rotate or scale", true));
+                    reply(mcp::text_result("tool: select, move, rotate, scale, terrain, track or track_objects", true));
                 },
         });
         objects.add_tools(*endpoint);
+        terrain.add_tools(*endpoint);
+        track.add_tools(*endpoint);
+        track_objects.add_tools(*endpoint);
+        overlays.add_tools(*endpoint);
         endpoint->add_resource({
             .uri = "openrts://editor/state",
             .name = "Editor state",
@@ -747,14 +821,16 @@ struct Host::Impl {
             .uri_template = "openrts://editor/scene/{tile_x}/{tile_z}",
             .name = "A scene of the live world",
             .description = "A tile's scene as its file has it (JSON5), the edits not yet saved in it; "
-                           "openrts://editor/scene/route is the route's scene. objects_tree lists the scenes.",
+                           "openrts://editor/scene/route is the route's scene, openrts://editor/scene/track the track scene. objects_tree lists "
+                           "the scenes.",
             .mime_type = "application/json5",
             .read = [this](const std::string& uri) -> std::optional<std::string> {
                 auto& world = objects.world();
                 if (!world.active()) return std::nullopt;
                 const auto rest = uri.substr(std::string_view("openrts://editor/scene/").size());
                 SceneKey key{.route = true};
-                if (rest != "route") {
+                if (rest == "track") key = SceneKey::track_scene();
+                else if (rest != "route") {
                     const auto slash = rest.find('/');
                     if (slash == std::string::npos) return std::nullopt;
                     try {
@@ -917,6 +993,11 @@ struct Host::Impl {
                 {"unsaved_models", number(static_cast<double>(world.unsaved_models().size()))},
                 {"undo_next", mcp::string_value(world.undo().undo_name())},
             }));
+            auto& ground = const_cast<TerrainTools&>(terrain);
+            auto brush = ground.settings_json();
+            mcp::set_member(brush, "unsaved_tiles", number(static_cast<double>(ground.unsaved())));
+            mcp::set_member(brush, "previewing_heightmap", mcp::boolean_value(ground.previewing()));
+            mcp::set_member(state, "terrain", std::move(brush));
         }
         if (bridge.state) {
             const auto game = json5::parse(bridge.state());
@@ -978,7 +1059,7 @@ struct Host::Impl {
                 const std::string redo_label = undo.can_redo() ? trf("Redo: %s", undo.redo_name().c_str()) : std::string(tr("Redo"));
                 if (ImGui::MenuItem(undo_label.c_str(), "Ctrl+Z", false, undo.can_undo() && !world.stepping())) undo.undo();
                 if (ImGui::MenuItem(redo_label.c_str(), "Ctrl+Y", false, undo.can_redo() && !world.stepping())) undo.redo();
-                const auto unsaved = world.unsaved().size() + world.unsaved_models().size();
+                const auto unsaved = world.unsaved().size() + world.unsaved_models().size() + terrain.unsaved();
                 if (ImGui::MenuItem(unsaved ? trf("Save the scenes (%zu changed)", unsaved).c_str() : tr("Save the scenes"), "Ctrl+S", false, unsaved > 0)) {
                     std::string error;
                     objects.save(error);
@@ -1013,7 +1094,7 @@ struct Host::Impl {
         }
         if (ImGui::BeginMenu(tr("Tools"))) {
             for (int i = 0; i < 7; ++i) {
-                const bool ready = i < 4;
+                const bool ready = i < ready_tools;
                 const std::string name = std::string(tr(tool_names[i])) + (ready ? "" : tr(" (a later stage)"));
                 if (ImGui::MenuItem(name.c_str(), tool_keys[i], tool == static_cast<Tool>(i), ready)) tool = static_cast<Tool>(i);
             }
@@ -1061,6 +1142,30 @@ struct Host::Impl {
             ImGui::BeginDisabled(!project.project() || project.building());
             if (ImGui::Button(project.building() ? tr("Building...") : tr("Build"))) project.build();
             ImGui::EndDisabled();
+            // The track changed since the route was loaded: Play drives the
+            // track loaded with it (docs/editor.md stage 4, part 6); the new
+            // one once the route is built and opened again.
+            if (objects.world().track_changed() || open_after_build) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("|");
+                ImGui::SameLine();
+                ImGui::BeginDisabled(frame.session || open_after_build || !project.project());
+                if (ImGui::Button(open_after_build ? tr("The new track: building, then the route opens again")
+                                                   : tr("Play drives the track loaded; the new one: save, build, open again"))) {
+                    std::string error;
+                    if (objects.save(error)) {
+                        project.build();
+                        open_after_build = true;
+                    } else {
+                        std::fprintf(stderr, "%s\n", error.c_str());
+                    }
+                }
+                ImGui::EndDisabled();
+            }
+            if (open_after_build && !project.building()) {
+                open_after_build = false;
+                if (const auto report = project.last_report(); report && report->ok()) open_project_route();
+            }
         }
         ImGui::End();
     }
@@ -1078,6 +1183,9 @@ struct Host::Impl {
                 ImGui::TextDisabled("|");
                 if (!objects.active() && !objects.why_off().empty()) ImGui::TextUnformatted(tr("objects: not edited here (why: over the Edit picture)"));
                 else if (const auto objects_line = objects.status(); !objects_line.empty()) ImGui::TextUnformatted(objects_line.c_str());
+                else if (const auto ground_line = terrain.status(); !ground_line.empty()) ImGui::TextUnformatted(ground_line.c_str());
+                else if (const auto track_line = track.status(); !track_line.empty()) ImGui::TextUnformatted(track_line.c_str());
+                else if (const auto on_track_line = track_objects.status(); !on_track_line.empty()) ImGui::TextUnformatted(on_track_line.c_str());
                 else ImGui::TextUnformatted(frame.selection.empty() ? tr("nothing chosen") : trf("chosen: %s", frame.selection.c_str()).c_str());
                 ImGui::TextDisabled("|");
                 ImGui::TextUnformatted(project.status().c_str());
@@ -1132,7 +1240,7 @@ struct Host::Impl {
         };
 
         for (int i = 0; i < 7; ++i) {
-            const bool ready = i < 4;
+            const bool ready = i < ready_tools;
             const std::string label = std::string(tr(tool_names[i])) + " " + tool_keys[i] + "##tool" + std::to_string(i);
             flow(button_width(label.c_str()));
             if (toggle_button(label.c_str(), tool == static_cast<Tool>(i), ready)) tool = static_cast<Tool>(i);
@@ -1188,6 +1296,11 @@ struct Host::Impl {
             ImGui::MenuItem(tr("Grid"), nullptr, &show.grid);
             ImGui::MenuItem(tr("Tile borders"), nullptr, &show.tile_borders);
             ImGui::MenuItem(tr("The chosen object's frame"), nullptr, &show.selection);
+            ImGui::MenuItem(tr("Map overlays"), nullptr, &show.overlays);
+            if (ImGui::MenuItem(tr("Map overlays: the window"))) overlays.open_window();
+            if (ImGui::MenuItem(tr("Track: the window"))) track.open_window();
+            if (ImGui::MenuItem(tr("Problems: the track checked"))) track.open_problems();
+            if (ImGui::MenuItem(tr("Track map"))) track.open_track_map();
             if (ImGui::MenuItem(tr("Junction and signal names (L)"), nullptr, &show.labels)) commands.toggle_labels = true;
             ImGui::EndPopup();
         }
@@ -1332,7 +1445,13 @@ struct Host::Impl {
         target_height = h;
         ui::set_game_view({.pos = at, .size = size}, ImGui::GetWindowDrawList());
         // The live world's objects: the button the last item (a drop from the Assets).
-        if (which == Tab::edit) objects.draw_in_picture(at, size, game_hovered);
+        if (which == Tab::edit) {
+            objects.draw_in_picture(at, size, game_hovered);
+            terrain.draw_in_picture(at, size, game_hovered);
+            track.draw_in_picture(at, size, game_hovered);
+            track_objects.draw_in_picture(at, size, game_hovered);
+            overlays.draw_in_picture(at, size);
+        }
     }
 
     void maximized_panel(ImGuiViewport* viewport) {
@@ -1462,6 +1581,8 @@ struct Host::Impl {
             ImGui::InputText(tr("Route id (a folder name: letters, digits, _ -)"), convert_id, sizeof convert_id);
             ImGui::InputText(tr("Into the folder"), convert_folder, sizeof convert_folder);
             ImGui::Checkbox(tr("With the mods (the route as the game shows it)"), &convert_mods);
+            ImGui::Checkbox(tr("The terrain made openRTS's own too (2 m tiles with MSTS's holes, water and patches; takes more disk)"),
+                            &convert_terrain);
             const std::string id = convert_id;
             const auto folder = std::filesystem::path(std::u8string(convert_folder, convert_folder + std::strlen(convert_folder)))
                                 / std::filesystem::path(std::u8string(id.begin(), id.end()));
@@ -1470,7 +1591,7 @@ struct Host::Impl {
             const bool ready = convert_route >= 0 && project::valid_route_id(id);
             ImGui::BeginDisabled(!ready);
             if (ImGui::Button(tr("Convert"))) {
-                project.convert(convert_routes[static_cast<std::size_t>(convert_route)], folder, id, convert_mods);
+                project.convert(convert_routes[static_cast<std::size_t>(convert_route)], folder, id, convert_mods, convert_terrain);
                 ImGui::CloseCurrentPopup();
             }
             ImGui::EndDisabled();
@@ -1506,16 +1627,22 @@ struct Host::Impl {
         // Esc in Edit: the choice dropped, whichever of its windows has the
         // keys (an open menu or popup takes it first, to close).
         const bool escape = tab == Tab::edit && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-        if (escape && objects.active()) objects.escape();
+        if (escape && (terrain.escape() || track.escape() || track_objects.escape())) {
+        } else if (escape && objects.active()) objects.escape();
         else if (escape && !frame.selection.empty()) commands.deselect = true;
         objects.shortcuts(game_focused || game_hovered);
+        terrain.shortcuts(tab == Tab::edit && (game_focused || game_hovered));
+        track.shortcuts(tab == Tab::edit && (game_focused || game_hovered));
+        // The Track objects tool's Tab and F (F turns a chosen object on the
+        // track round instead of showing it).
+        const bool f_taken = track_objects.shortcuts(tab == Tab::edit && (game_focused || game_hovered));
         // The tools and F: in Edit, over the picture, the view not being
         // turned (then W A S D Q E fly it).
         if (tab != Tab::edit || !game_focused || ImGui::IsMouseDown(ImGuiMouseButton_Right) || io.KeyCtrl || io.KeyAlt) return;
-        static constexpr ImGuiKey keys[] = {ImGuiKey_Q, ImGuiKey_W, ImGuiKey_E, ImGuiKey_R};
-        for (int i = 0; i < 4; ++i)
+        static constexpr ImGuiKey keys[] = {ImGuiKey_Q, ImGuiKey_W, ImGuiKey_E, ImGuiKey_R, ImGuiKey_T, ImGuiKey_Y, ImGuiKey_U};
+        for (int i = 0; i < ready_tools; ++i)
             if (ImGui::IsKeyPressed(keys[i], false)) tool = static_cast<Tool>(i);
-        if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+        if (!f_taken && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
             if (objects.active()) objects.focus();
             else if (!frame.selection.empty()) commands.focus = true;
         }
@@ -1599,6 +1726,9 @@ Host::Host(Options options) : impl_(std::make_unique<Impl>()) {
     if (!impl_->options.project.empty()) impl_->open_project(Impl::utf8_path(impl_->options.project));
     impl_->dock_class = ImHashStr("openrts_editor");
     // Saved scenes built (a build under way: once it ends).
+    // Ctrl+S, the menu's Save, MCP's save: the ground's tiles with the scenes.
+    impl_->objects.set_also_save([impl = impl_.get()](std::string& error) { return impl->terrain.save(error); },
+                                 [impl = impl_.get()] { return impl->terrain.unsaved(); });
     impl_->objects.set_saved_callback([impl = impl_.get()] {
         if (!impl->project.project()) return;
         if (impl->project.building()) impl->build_after_save = true;
@@ -1624,6 +1754,38 @@ void Host::begin_frame(const FrameState& state) {
                          .tab = impl.tab,
                          .tool = impl.tool,
                          .snap = &impl.snap});
+    impl.terrain.update({.frame = &impl.frame,
+                         .bridge = &impl.bridge,
+                         .project = impl.project.project() ? &*impl.project.project() : nullptr,
+                         .world = &impl.objects.world(),
+                         .tab = impl.tab,
+                         .tool = impl.tool});
+    impl.track.update({.frame = &impl.frame,
+                       .bridge = &impl.bridge,
+                       .project = impl.project.project() ? &*impl.project.project() : nullptr,
+                       .world = &impl.objects.world(),
+                       .tab = impl.tab,
+                       .tool = impl.tool,
+                       .set_track_limits = [&impl](const project::TrackLimits& limits, std::string& error) {
+                           return impl.project.set_track_limits(limits, error);
+                       },
+                       .installation = impl.project.installation(),
+                       .output = impl.project.project() ? impl.project.output() : std::filesystem::path()});
+    impl.track_objects.update({.frame = &impl.frame,
+                               .bridge = &impl.bridge,
+                               .project = impl.project.project() ? &*impl.project.project() : nullptr,
+                               .world = &impl.objects.world(),
+                               .tab = impl.tab,
+                               .tool = impl.tool,
+                               .set_track_limits = [&impl](const project::TrackLimits& limits, std::string& error) {
+                                   return impl.project.set_track_limits(limits, error);
+                               },
+                               .installation = impl.project.installation(),
+                               .output = impl.project.project() ? impl.project.output() : std::filesystem::path()});
+    impl.overlays.update({.frame = &impl.frame,
+                          .bridge = &impl.bridge,
+                          .project = impl.project.project() ? &*impl.project.project() : nullptr,
+                          .shown = impl.show.overlays});
     ImGuiViewport* viewport = ImGui::GetMainViewport();
     impl.menu_bar();
     impl.toolbar(viewport);
@@ -1666,6 +1828,26 @@ void Host::end_frame(const core::Vfs* vfs) {
     }
     if (impl.maximized) return;
     impl.objects.draw_windows();
+    // The Ground window beside the Inspector the first time it shows.
+    if (!ImGui::FindWindowByName("###editor_terrain") && !ImGui::FindWindowSettingsByID(ImHashStr("###editor_terrain")))
+        if (const auto* inspector = ImGui::FindWindowByName("###inspector_properties"); inspector && inspector->DockId && impl.tool == Tool::terrain)
+            ImGui::DockBuilderDockWindow("###editor_terrain", inspector->DockId);
+    impl.terrain.draw_window();
+    // The Track window beside the Inspector the first time it shows.
+    if (!ImGui::FindWindowByName("###editor_track") && !ImGui::FindWindowSettingsByID(ImHashStr("###editor_track")))
+        if (const auto* inspector = ImGui::FindWindowByName("###inspector_properties"); inspector && inspector->DockId && impl.tool == Tool::track)
+            ImGui::DockBuilderDockWindow("###editor_track", inspector->DockId);
+    // The Problems window beside the Log the first time it shows.
+    if (!ImGui::FindWindowByName("###editor_track_issues") && !ImGui::FindWindowSettingsByID(ImHashStr("###editor_track_issues")))
+        if (const auto* log = ImGui::FindWindowByName("###console"); log && log->DockId)
+            ImGui::DockBuilderDockWindow("###editor_track_issues", log->DockId);
+    impl.track.draw_window();
+    // The Track objects window beside the Inspector the first time it shows.
+    if (!ImGui::FindWindowByName("###editor_track_objects") && !ImGui::FindWindowSettingsByID(ImHashStr("###editor_track_objects")))
+        if (const auto* inspector = ImGui::FindWindowByName("###inspector_properties"); inspector && inspector->DockId && impl.tool == Tool::track_objects)
+            ImGui::DockBuilderDockWindow("###editor_track_objects", inspector->DockId);
+    impl.track_objects.draw_window();
+    impl.overlays.draw_window();
     // The viewer's Model window (lamps, materials) beside the Inspector, the
     // first time it shows.
     if (impl.objects.active() && !ImGui::FindWindowByName("###inspector_model") && !ImGui::FindWindowSettingsByID(ImHashStr("###inspector_model")))
@@ -1789,11 +1971,27 @@ std::vector<ObjectMark> Host::object_marks() const {
 }
 
 bool Host::objects_have_mouse() const noexcept {
-    return impl_->objects.has_mouse();
+    return impl_->objects.has_mouse() || impl_->terrain.has_mouse() || impl_->track.has_mouse() || impl_->track_objects.has_mouse();
+}
+
+std::vector<TerrainUpdate> Host::take_terrain_updates() {
+    return impl_->terrain.take_updates();
+}
+
+std::vector<std::shared_ptr<const assets::TerrainTile>> Host::edited_terrain_tiles() {
+    return impl_->terrain.edited_tiles();
+}
+
+BrushMark Host::brush_mark() const {
+    return impl_->terrain.mark();
+}
+
+std::vector<std::shared_ptr<const OverlayPicture>> Host::overlay_pictures() const {
+    return impl_->overlays.pictures();
 }
 
 bool Host::unsaved_objects() const {
-    return !impl_->objects.world().unsaved().empty() || !impl_->objects.world().unsaved_models().empty();
+    return !impl_->objects.world().unsaved().empty() || !impl_->objects.world().unsaved_models().empty() || impl_->terrain.unsaved() > 0;
 }
 
 UndoStack* Host::shared_undo() noexcept {

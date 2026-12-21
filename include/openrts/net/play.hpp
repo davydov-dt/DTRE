@@ -352,6 +352,7 @@ struct SoundState {
 [[nodiscard]] Bytes encode_substation(const Substation& substation);
 [[nodiscard]] Bytes encode_section_source(const SectionSource& source);
 [[nodiscard]] std::optional<PieceSupply> decode_piece_supply(ByteView body);
+[[nodiscard]] Bytes encode_piece_supply(const PieceSupply& supply);
 
 // 0x464B track_object_value (RTS: both ways; from a dispatcher, to
 // everyone): a track retarder's point set (docs/reverse/track.md, "Track
@@ -547,6 +548,9 @@ struct ConsoleCar {
     // The server's lasting number of the car from a placement (protocol
     // v2), 0 a new one; never on the wire.
     std::uint64_t lasting{};
+    // What a placement kept set for this car alone (its "data" line), empty
+    // none; never on the wire.
+    std::string data;
 };
 struct ConsolePlace {
     std::u16string consist;  // its name, for the log
@@ -788,6 +792,12 @@ struct OpenrtsMotion {
     // Since 2026-11-29, a trailing u16: the car he drives from (the
     // train's head), 0-based in the train's cars; 0xFFFF (absent) unknown.
     std::uint16_t cab_car = 0xFFFF;
+    // Since 2026-12-18 (protocol v2 step 2, the one clock), from the server
+    // alone, a trailing u64 (low u32 first): the server's clock (µs, net/v2/clock.hpp) at
+    // the place given; 0 (absent) not told. Its own trains' at their step,
+    // a player's put on its clock as they came; the clients draw every
+    // train by it on one time line.
+    std::uint64_t server_us = 0;
 };
 [[nodiscard]] Bytes encode_openrts_motion(const OpenrtsMotion& motion);
 [[nodiscard]] std::optional<OpenrtsMotion> decode_openrts_motion(ByteView body);

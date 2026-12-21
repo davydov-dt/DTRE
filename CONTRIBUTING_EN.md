@@ -93,6 +93,12 @@ Documents in `docs/` are written in English, their Russian copies are in
 `docs/ru/`. Change one, change the other. Describe new behaviour next to
 the description of the behaviour around it.
 
+The pages for players (`docs/ru/players/`, `docs/ru/plain/`) are written
+in Russian first, their English copies go in `docs/players/`,
+`docs/plain/`. A new member of the mods' API in `sdk/mods/openrts.d.luau`
+is described in `docs/api/` and `docs/ru/api/`: the site's build warns
+about the ones missing.
+
 ## Where code and data come from
 
 - **Your own code.** Open Rails and other simulators serve as a reference

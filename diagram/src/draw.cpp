@@ -200,6 +200,8 @@ std::optional<Aspect> aspect_from(const std::string_view key) noexcept {
         {"G", Aspect::green},        {"Gf", Aspect::green_flashing},  {"Yf", Aspect::yellow_flashing},
         {"YfY", Aspect::yellow_flashing_yellow}, {"W", Aspect::white}, {"B", Aspect::blue},
         {"INV", Aspect::invitation}, {"OFF", Aspect::off},            {"?", Aspect::unknown},
+        {"YW", Aspect::yellow_white}, {"GW", Aspect::green_white},    {"YYW", Aspect::two_yellow_white},
+        {"YfYW", Aspect::yellow_flashing_yellow_white},
     };
     for (const auto& [k, a] : keys)
         if (k == key) return a;
@@ -242,6 +244,10 @@ void aspect_lenses(const Aspect aspect, const std::string_view lenses, std::set<
     case Aspect::white: lamps = {{"Б", 0, false}}; break;
     case Aspect::blue: lamps = {{"С", 0, false}}; break;
     case Aspect::invitation: lamps = {{"К", 0, false}, {"Б", 0, true}}; break;
+    case Aspect::yellow_white: lamps = {{"Ж", 0, false}, {"Б", 0, false}}; break;
+    case Aspect::green_white: lamps = {{"З", 0, false}, {"Б", 0, false}}; break;
+    case Aspect::two_yellow_white: lamps = {{"Ж", 0, false}, {"Ж", 1, false}, {"Б", 0, false}}; break;
+    case Aspect::yellow_flashing_yellow_white: lamps = {{"Ж", 0, true}, {"Ж", 1, false}, {"Б", 0, false}}; break;
     case Aspect::off:
     case Aspect::unknown: break;
     }
@@ -268,7 +274,8 @@ void LiveState::set_route(const RouteDef& route) {
 
 Fonts add_fonts() {
     auto& io = ImGui::GetIO();
-    static const ImWchar ranges[] = {0x0020, 0x00FF, 0x0400, 0x052F, 0x2010, 0x205E, 0x2116, 0x2116, 0x2190, 0x2193, 0};
+    // With every arrow and the mathematical operators (≥, ≈, −) the fonts have.
+    static const ImWchar ranges[] = {0x0020, 0x00FF, 0x0400, 0x052F, 0x2010, 0x205E, 0x2116, 0x2116, 0x2190, 0x21FF, 0x2200, 0x22FF, 0};
     const auto load = [&](std::vector<std::pair<float, ImFont*>>& list, std::initializer_list<const char*> files,
                           std::initializer_list<float> sizes) {
         list.clear();
@@ -324,6 +331,15 @@ void draw_icon(ImDrawList* list, const std::string_view name, const ImVec2 c, co
     (void)bg;
 }
 
+ImVec2 train_badge_size(const TrainTag& train, const float size) {
+    const Sized f = pick(mono_bold_sizes(), size);
+    const Sized small = pick(mono_bold_sizes(), 13.0f);
+    const float tw = f.font->CalcTextSizeA(f.size, FLT_MAX, 0.0f, train.number.c_str()).x;
+    const float aw = train.dir ? 10.0f : 0.0f;
+    const float dw = train.delay.empty() ? 0.0f : small.font->CalcTextSizeA(small.size, FLT_MAX, 0.0f, train.delay.c_str()).x + 7.0f;
+    return {tw + 10.0f + aw + dw, f.size + 7.0f};
+}
+
 ImRect draw_train_badge(ImDrawList* list, const ImVec2 centre, const TrainTag& train, const Fonts* fonts, const float size,
                         const ImU32 background, const bool dimmed, const bool top_left) {
     (void)fonts;
@@ -363,7 +379,8 @@ ImRect draw_train_badge(ImDrawList* list, const ImVec2 centre, const TrainTag& t
 }
 
 ImRect draw_signal_head(ImDrawList* list, const ImVec2 top_left, const std::string_view lenses, const std::set<int>& lit, const float r,
-                        const std::vector<std::string>& texts, ImFont* font, const ImU32 text_lit, const ImU32 text_dark) {
+                        const std::vector<std::string>& texts, ImFont* font, const ImU32 text_lit, const ImU32 text_dark,
+                        const std::set<int>& flashing, const bool flash_lit, const bool still) {
     const auto all = letters(lenses);
     const float pad = 5.0f;
     const float hw = 2 * r + 2 * pad;
@@ -380,9 +397,11 @@ ImRect draw_signal_head(ImDrawList* list, const ImVec2 top_left, const std::stri
     for (std::size_t i = 0; i < all.size(); ++i) {
         const float cy = y + pad + r + static_cast<float>(i) * (2 * r + 5);
         const ImU32 col = lens_colour(all[i]);
-        const bool on = lit.contains(static_cast<int>(i));
+        const bool flashes = flashing.contains(static_cast<int>(i));
+        const bool on = lit.contains(static_cast<int>(i)) && (!flashes || flash_lit || still);
         list->AddCircleFilled({x + hw / 2, cy}, r, on ? col : mix(col, rgb(22, 24, 28), 0.82f), 24);
         list->AddCircle({x + hw / 2, cy}, r, rgb(70, 74, 82), 24, 1.0f);
+        if (flashes && still) ring(list, {x + hw / 2, cy}, r + 3.0f, col);
         if (i < texts.size()) {
             const Sized f{font, font->FontSize};
             const auto box = text(list, f, {x + hw + 10, cy}, "lm", on ? text_lit : text_dark, texts[i]);
@@ -390,6 +409,38 @@ ImRect draw_signal_head(ImDrawList* list, const ImVec2 top_left, const std::stri
         }
     }
     return {{x, y}, {right, y + hh + 3 * r}};
+}
+
+std::optional<ImRect> object_box(const Layout& layout, const Geometry& g, const Pick& pick) {
+    const float LW = g.line;
+    switch (pick.kind) {
+    case PickKind::signal:
+        if (const auto it = g.signal_boxes.find(pick.key); it != g.signal_boxes.end()) return it->second;
+        return std::nullopt;
+    case PickKind::switch_:
+        if (const auto* s = layout.find_switch(pick.key)) {
+            const ImVec2 p = g.to_screen(s->at);
+            return ImRect{p - ImVec2{LW * 2.4f, LW * 2.4f}, p + ImVec2{LW * 2.4f, LW * 2.4f}};
+        }
+        return std::nullopt;
+    case PickKind::train:
+        if (const auto it = g.train_boxes.find(pick.key); it != g.train_boxes.end())
+            return ImRect{it->second.Min - ImVec2{2, 2}, it->second.Max + ImVec2{2, 2}};
+        return std::nullopt;
+    case PickKind::section: {
+        ImRect b{{FLT_MAX, FLT_MAX}, {-FLT_MAX, -FLT_MAX}};
+        bool any = false;
+        for (const auto& t : layout.tracks)
+            if (t.section == pick.key) {
+                b.Add(g.to_screen(t.a));
+                b.Add(g.to_screen(t.b));
+                any = true;
+            }
+        if (!any) return std::nullopt;
+        return ImRect{{b.Min.x - 4, b.Min.y - LW * 1.6f}, {b.Max.x + 4, b.Max.y + LW * 1.6f}};
+    }
+    }
+    return std::nullopt;
 }
 
 Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const LiveState& st, const DrawOptions& options,
@@ -400,14 +451,17 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
     Geometry g;
     const float vx = static_cast<float>(view[2] - view[0]);
     const float vy = static_cast<float>(view[3] - view[1]);
-    g.unit = std::min(w / vx, h / (vy * options.yscale));
-    g.unit_y = g.unit * options.yscale;
+    const float xscale = options.xscale > 0.0f ? options.xscale : 1.0f;
+    g.glyph = std::min(w / (vx * xscale), h / (vy * options.yscale));
+    g.unit = g.glyph * xscale;
+    g.unit_y = g.glyph * options.yscale;
     g.origin = {rect.Min.x + (w - vx * g.unit) / 2 - static_cast<float>(view[0]) * g.unit,
                 rect.Min.y + h / 2 + static_cast<float>((view[1] + view[3]) / 2) * g.unit_y};
-    const float U = g.unit;
+    const float U = g.glyph;
     const auto G = [&](const Point p) { return g.to_screen(p); };
     const ImU32 bg = options.background;
     const float LW = std::clamp(U * 0.2f, 3.0f, 8.0f);
+    g.line = LW;
     // Arial at the mock-ups' em sizes times 1.117 (ImGui's size is ascent to descent).
     constexpr float arial = 1.117f;
     const Sized f_track = pick(sans_bold_sizes(), std::clamp(U * 0.72f, 14.0f, 22.0f) * arial);
@@ -488,12 +542,17 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
     // Both branches red only when the switch has no control or is trailed (the
     // dispatcher, 2026-12-14: «Стрелка при занятости или ложной занятости
     // горит только в том направлении, в котором переведена!»).
+    // Found for a train's section too, occupied or not: its number stands on
+    // the set way (train_place below).
+    std::set<std::string, std::less<>> with_train;
+    for (const auto& t : st.trains)
+        if (!t.section.empty()) with_train.insert(t.section);
     std::set<const Layout::Piece*> unlit;
     for (const auto& s : layout.switches) {
         const auto& state = sw[s.number];
         if (state.position == SwitchPosition::no_control || state.position == SwitchPosition::trailed) continue;
         for (const auto& piece : pieces) {
-            if (!occupied.contains(piece.section)) continue;
+            if (!occupied.contains(piece.section) && !with_train.contains(piece.section)) continue;
             const bool at_a = distance(piece.a, s.at) < 1e-6;
             if (!at_a && distance(piece.b, s.at) >= 1e-6) continue;
             const Branch br = Layout::branch_of(s, s.at, at_a ? piece.b : piece.a);
@@ -583,8 +642,20 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         const double l = distance(piece.a, piece.b);
         const double ux = (piece.b.x - piece.a.x) / l;
         const double uy = (piece.b.y - piece.a.y) / l;
-        const Point p{piece.a.x + ux * d.da, piece.a.y + uy * d.da};
-        const Point q{piece.b.x - ux * d.db, piece.b.y - uy * d.db};
+        // The gaps are grid units along the piece. Where the columns are not a
+        // unit apart (a layout with its own spacing) they keep their size on
+        // the screen instead — the unit's part a level piece has on a square
+        // grid — or a crossover one column long would be all gap.
+        double da = d.da, db = d.db;
+        if (xscale != 1.0f) {
+            const double px = length(G(piece.b) - G(piece.a)) / l; // px per grid unit along it
+            if (px > 1e-6) {
+                da *= U * 1.1 / px;
+                db *= U * 1.1 / px;
+            }
+        }
+        const Point p{piece.a.x + ux * da, piece.a.y + uy * da};
+        const Point q{piece.b.x - ux * db, piece.b.y - uy * db};
         list->AddLine(G(p), G(q), d.colour, LW);
         for (const auto& e : d.caps) list->AddCircleFilled(G(e), LW / 2 - 0.2f, d.colour, 12);
         if (d.kind == release_) {
@@ -769,8 +840,8 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         if (st.candidate_signals.contains(s.name)) name_col = named("candidate");
         ImRect nb;
         if (s.name_ahead) { // past the head
-            const float far = d > 0 ? lens_x1 : lens_x0;
-            nb = text(list, f_sig, {far + d * 4, sy}, d > 0 ? "lm" : "rm", name_col, s.name);
+            const float beyond = d > 0 ? lens_x1 : lens_x0;
+            nb = text(list, f_sig, {beyond + d * 4, sy}, d > 0 ? "lm" : "rm", name_col, s.name);
         } else {
             nb = text(list, f_sig, {base.x - d * 4, sy}, d > 0 ? "rm" : "lm", name_col, s.name);
         }
@@ -800,12 +871,14 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
     }
     if (options.section_names) {
         for (const auto& l : layout.section_labels) {
-            if (st.release.contains(l.section)) continue;
+            // A release timer in the section's middle stands where its name is.
+            if (const auto r = st.release.find(l.section); r != st.release.end() && r->second.timer && !r->second.at) continue;
             text(list, f_sec, G(l.at), "mm", st.nodata.contains(l.section) ? named("nodata") : named("section_label"), l.text);
         }
     }
     for (const auto& [section, rv] : st.release) {
-        const auto mid = layout.section_middle(section);
+        if (!rv.timer) continue;
+        const auto mid = rv.at ? rv.at : layout.section_middle(section);
         if (!mid) continue;
         const ImVec2 p = G(*mid);
         const Sized f = pick(mono_bold_sizes(), 13.0f);
@@ -846,16 +919,53 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         triangle(list, {pa.x - k * d, yy - k * 0.8f}, {pa.x + k * d, yy}, {pa.x - k * d, yy + k * 0.8f}, colr);
     }
 
-    // Trains.
+    // Trains. In a switch section the number stands on the way the switch is
+    // set to, where the train is: the middle of the longest piece of that
+    // way, the level ones first (Layout::section_middle's rule). The testers,
+    // 2026-12-18: a train received onto track 6 had its number on the
+    // section's branch to track 4, beside the train that stood there. A
+    // section with no branch off its way (or a switch without control): its
+    // middle as ever.
+    const auto train_place = [&](const std::string& section) -> std::optional<Point> {
+        bool branch_off = false;
+        std::optional<std::pair<double, Point>> best;
+        for (const auto& piece : pieces) {
+            if (piece.section != section) continue;
+            if (unlit.contains(&piece)) {
+                branch_off = true;
+                continue;
+            }
+            const double l = distance(piece.a, piece.b) * (piece.a.y == piece.b.y ? 1.0 : 0.5);
+            if (!best || l > best->first + 1e-6) best = std::pair{l, Point{(piece.a.x + piece.b.x) / 2, (piece.a.y + piece.b.y) / 2}};
+        }
+        if (!branch_off || !best) return layout.section_middle(section);
+        return best->second;
+    };
     if (options.train_numbers) {
         for (const auto& t : st.trains) {
             Point at{0.0, 0.0};
-            const auto mid = t.section.empty() ? std::optional<Point>{} : layout.section_middle(t.section);
+            // A scene's own x is along the row of the section's middle, as it was drawn for.
+            const auto mid = t.section.empty() ? std::optional<Point>{} : t.x ? layout.section_middle(t.section) : train_place(t.section);
             if (mid) at = *mid;
             if (t.x) at.x = *t.x;
             ImVec2 p = G(at);
             if (t.side < 0) p.y -= LW / 2 + U * 0.62f;
             else if (t.side > 0) p.y += LW / 2 + U * 0.62f;
+            // Several trains in one section (a train and the cars it left, a move at cars): their plates
+            // side by side in the order given, the row centred on the section's place.
+            if (!t.x && !t.section.empty()) {
+                const float gap = 4.0f;
+                float before = 0.0f, total = 0.0f;
+                int count = 0;
+                for (const auto& o : st.trains) {
+                    if (o.x || o.section != t.section || o.side != t.side) continue;
+                    const float w = train_badge_size(o, badge_size).x;
+                    if (&o < &t) before += w + gap;
+                    total += w + (count > 0 ? gap : 0.0f);
+                    ++count;
+                }
+                if (count > 1) p.x += before + train_badge_size(t, badge_size).x / 2 - total / 2;
+            }
             g.train_boxes[t.number] = draw_train_badge(list, p, t, options.fonts, badge_size, rgb(12, 13, 16), nodata_all);
         }
     }
@@ -893,41 +1003,13 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
             if (hovered && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) interaction->clicked = hovered;
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) interaction->right_clicked = hovered;
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) interaction->middle_clicked = hovered;
             }
         }
     }
 
     // Frames: the chosen objects, and the one under the mouse.
-    const auto frame_of = [&](const Pick& pick) -> std::optional<ImRect> {
-        switch (pick.kind) {
-        case PickKind::signal:
-            if (const auto it = g.signal_boxes.find(pick.key); it != g.signal_boxes.end()) return it->second;
-            return std::nullopt;
-        case PickKind::switch_:
-            if (const auto* s = layout.find_switch(pick.key)) {
-                const ImVec2 p = G(s->at);
-                return ImRect{p - ImVec2{LW * 2.4f, LW * 2.4f}, p + ImVec2{LW * 2.4f, LW * 2.4f}};
-            }
-            return std::nullopt;
-        case PickKind::train:
-            if (const auto it = g.train_boxes.find(pick.key); it != g.train_boxes.end())
-                return ImRect{it->second.Min - ImVec2{2, 2}, it->second.Max + ImVec2{2, 2}};
-            return std::nullopt;
-        case PickKind::section: {
-            ImRect b{{FLT_MAX, FLT_MAX}, {-FLT_MAX, -FLT_MAX}};
-            bool any = false;
-            for (const auto& t : layout.tracks)
-                if (t.section == pick.key) {
-                    b.Add(G(t.a));
-                    b.Add(G(t.b));
-                    any = true;
-                }
-            if (!any) return std::nullopt;
-            return ImRect{{b.Min.x - 4, b.Min.y - LW * 1.6f}, {b.Max.x + 4, b.Max.y + LW * 1.6f}};
-        }
-        }
-        return std::nullopt;
-    };
+    const auto frame_of = [&](const Pick& pick) { return object_box(layout, g, pick); };
     for (const auto& pick : st.selected)
         if (const auto b = frame_of(pick)) list->AddRect(b->Min - ImVec2{2, 2}, b->Max + ImVec2{2, 2}, named("selected"), 3.0f, 0, 2.0f);
     if (hovered && std::find(st.selected.begin(), st.selected.end(), *hovered) == st.selected.end())

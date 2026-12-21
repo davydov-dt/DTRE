@@ -1,0 +1,110 @@
+// Sheet 52 of the plan (docs/images/signalling/52-dsp-selector.png): the
+// selector of a ДСП as a window of its own. The ДНЦ's channel: the ДСП joins
+// it with his button, hears everything said in it and speaks with the button
+// held. The neighbours by the stretches: a call only rings, the talk begins
+// after the answer and only the two hear it. The selector's journal of the
+// shift below. The live window is dispatch/src/line_desk.cpp (SelectorDesk).
+{
+  base: "dsp-base.json5",
+  sheet: "52",
+  title: "АРМ ДСП: селектор",
+  caption: "отдельное окно: канал ДНЦ — войти кнопкой и слушать, говорить с нажатой кнопкой; соседи — вызов звонит, разговор после ответа",
+
+  state: {
+    routes: ["Н-3П"],
+    trains: [
+      { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+      { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 30 },
+    ],
+    signals: { "Н": "YY" },
+    occupied: ["5П"],
+    queued: ["ЧII-Сосновка"],
+  },
+
+  chips: [{ text: "Селектор: вызывает Липовая", tone: "warn", icon: "bell" }],
+
+  queue: [
+    {
+      route: "ЧII → Сосновка",
+      train: { number: "6812", kind: "suburb", dir: -1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "занят перегон Берёзово — Сосновка: поезд 6814 на 2-м блок-участке",
+      by: "ДСП",
+    },
+  ],
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Селектор: вызывает Липовая", tone: "warn" },
+    { text: "Время игры 12:44:31 · ×1", right: true },
+  ],
+
+  floats: [
+    {
+      id: "selector",
+      title: "Селектор · ДСП Берёзово",
+      right: "голос: есть",
+      collapse: true,
+      rect: [560, 300],
+      width: 940,
+      blocks: [
+        { heading: "Канал ДНЦ участка" },
+        {
+          row: [
+            { chip: "вы в канале с 12:40:05", tone: "ok" },
+            { chip: "говорит: ДНЦ участка", tone: "info", icon: "bell" },
+          ],
+        },
+        {
+          props: [
+            ["В канале", "ДНЦ участка, ДСП Кедровой, вы (Берёзово)"],
+            ["Слышно", "всё, что говорят в канале: слова ДНЦ всем и ответы станций"],
+          ],
+          label_width: 120,
+        },
+        {
+          row: [
+            { button: "Говорить в канал — держите", tone: "ok", width: 300, height: 30 },
+            { button: "Выйти из канала", width: 180, height: 30 },
+          ],
+        },
+        { heading: "Соседние станции (по перегонам)" },
+        {
+          table: {
+            columns: [{ title: "Станция", width: 140 }, "Кто на станции", { title: "Связь", width: 200 }, { title: "", width: 236 }],
+            rows: [
+              ["Сосновка", "ДЦ — ДНЦ участка", "—", [{ button: "Вызвать", width: 220 }]],
+              {
+                cells: [
+                  "Липовая",
+                  "ДСП Липовой (игрок)",
+                  { chip: "звонит вам · 0:06", tone: "warn", icon: "bell" },
+                  [{ button: "Ответить", tone: "ok", width: 100 }, { button: "Сбросить", width: 112 }],
+                ],
+                selected: true,
+              },
+            ],
+          },
+        },
+        {
+          text: "Вызов звонит у соседа; говорить можно, только когда он ответит, и только с нажатой кнопкой «Говорить». Разговор с соседом слышите только вы двое; ДНЦ говорит только в свой канал — его слышат все ДСП в канале. Пока разговор идёт, строка показывает его время и кнопки «Говорить — держите» и «Положить трубку».",
+          dim: true,
+        },
+        { heading: "Журнал селектора за смену" },
+        {
+          table: {
+            columns: [{ title: "Время", width: 86 }, { title: "Кто", width: 220 }, "Что", { title: "Длилось", width: 86, align: "r" }],
+            rows: [
+              ["12:44:25", "Липовая → вы", { text: "вызов, ждёт ответа", tone: "warn" }, "—"],
+              ["12:44:02", "ДНЦ участка", "в канал", "0:21"],
+              ["12:40:05", "вы", "вошли в канал ДНЦ", "—"],
+              ["12:20:15", "ДНЦ участка → вы", "вызов, вы ответили", "—"],
+            ],
+          },
+        },
+        { text: "Слова пишутся, только если сервер записывает голос; иначе — кто, кому, когда и сколько.", dim: true },
+      ],
+    },
+  ],
+}

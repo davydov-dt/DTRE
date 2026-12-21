@@ -134,6 +134,11 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
 
         specular.w = 0.0;
         color = texel * max(input.colour, light_colour) + specular;
+        // A script mod's colours (render.MaterialParam): the RTS frame's
+        // display colour tinted, the emission added as display light.
+        if ((input.alpha_cut & 0xFF00u) != 0u) {
+            color = vec4<f32>(color.xyz * mod_tint(input.alpha_cut) + pow(mod_emission(input.alpha_cut), vec3<f32>(1.0 / 2.2)), color.w);
+        }
         if (input.fog.w > 0.0) {
             color = vec4<f32>(((1.0 - input.fog.w) * color + input.fog.w * input.fog).xyz, color.w);
         }

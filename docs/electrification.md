@@ -74,6 +74,28 @@ The option "a section with several sources feeds what the engine works on"
 is what RTS does in an activity: the first source whose substation voltage
 and frequency an engine works on, in its `WorksOnLineVoltages` order.
 
+**The current by the route** («ток по маршруту», 2026-12-18, as RTS's
+dispatcher sets it, testers): a route laid for a train gives the pieces of
+track it runs over, from under the train to the route's end, in sections
+with several sources, their own supply (the network's `0x4645`): the source
+the train's electric engines work on, the first in the leading engine's
+`WorksOnLineVoltages` order (`Electrification::supply_route`). The pieces
+keep it till a route of a train on the other kind of current is laid over
+them, so a DC train on track 3 and an AC one on track 5 of one docking
+section each have their own current. A dual-system engine's route, a
+diesel's, or a route off such sections changes nothing.
+- **Network game:** the dispatcher's routes on the server (the console's
+  routes, station routes, a route without a train once a train takes it);
+  each change goes to every player and console as `0x4645` and into the
+  snapshot of those who join later. RTS's clients take it as well.
+- **Single player:** a train on a path (an activity's, Track control's): the
+  way the dispatcher reserves for it, as it is reserved. A train driven
+  without a path sets nothing; the option above serves it. The pieces' state
+  is not saved: the paths set it again after a load.
+- The section's own switch (Track control, the server's `section`) still
+  chooses for the pieces no route has set; `-1` in `0x4645` gives a piece
+  back to its section.
+
 ## The current, the wire, the substations
 
 As RTS (`0x503CE4`, `0x5B6030`; details in `docs/train-systems.md` and

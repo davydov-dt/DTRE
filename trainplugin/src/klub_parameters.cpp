@@ -1,6 +1,6 @@
 // MaDaDev's Brakes.dll's КЛУБ parameters as openRTS's КЛУБ takes them
 // (legacy_consist.hpp, KlubParameters; docs/brakes-dll-replacement.md,
-// step 3; the parameters: docs/reverse/brakes-dll.md §11).
+// step 3; the parameters: docs/reverse/brakes-dll.md §2).
 #include <openrts/trainplugin/legacy_consist.hpp>
 
 #include <algorithm>

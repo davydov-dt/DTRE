@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -94,6 +95,25 @@ struct DynamicTrackSection {
     [[nodiscard]] float length() const noexcept { return curved ? (a < 0.0f ? -a : a) * b : a; }
 };
 
+// openRTS's own: track laid along any curve (the editor's track scene,
+// docs/editor.md stage 4: clothoids, vertical curves, cant), its centre
+// line sampled. Each sample: its distance along, its place from the
+// object's origin in the route's axes (x east, y up, z north; such an
+// object is not turned), its heading (radians from north towards east),
+// its grade (rise per metre) and its roll (radians, + the left rail up).
+// `hash` tells one curve from another (the model made once a curve).
+struct TrackCurveSample {
+    float s{};
+    std::array<float, 3> position{};
+    float heading{};
+    float grade{};
+    float roll{};
+};
+struct TrackCurve {
+    std::vector<TrackCurveSample> samples;
+    std::uint64_t hash{};
+};
+
 struct WorldObjectPlacement {
     WorldObjectKind kind = WorldObjectKind::static_object;
     std::uint32_t uid{};
@@ -145,6 +165,11 @@ struct WorldObjectPlacement {
     std::string speed_digit_texture;
     std::vector<std::array<float, 4>> speed_signs;
     std::array<float, 3> speed_text_size{};
+    // openRTS's (no world file has it): each plate's text in
+    // Speed_Sign_Shape's order, a two-sided post's (a kilometre post's
+    // kilometre that ends on each side); none: the game writes its item's
+    // number on every plate, as RTS does.
+    std::vector<std::string> speed_sign_texts;
     // Pickup (MSTS): PickupType ( type value ), SpeedRange ( min max ) m/s,
     // PickupCapacity ( stock rate ).
     std::uint16_t pickup_type{};
@@ -154,6 +179,9 @@ struct WorldObjectPlacement {
     // Dyntrack: its sections in order (the used ones), Elevation (read).
     std::vector<DynamicTrackSection> dynamic_track;
     float elevation{};
+    // A Dyntrack of openRTS's own: laid along this curve instead of the
+    // sections (never in a .w; the editor's live world).
+    std::shared_ptr<const TrackCurve> track_curve;
     // The object's fields openRTS does not read (VDbId, StaticDetailLevel,
     // ...), as the file has them: kept by the converter's scenes.
     std::vector<std::string> other_fields;

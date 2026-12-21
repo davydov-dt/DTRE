@@ -34,6 +34,15 @@ namespace openrts::simulation {
 // The speed the content's brake force is taken at, km/h.
 inline constexpr float shoe_reference_speed = 40.0f;
 
+// Other shoes put on a car than its own (`fitted_for`, shoe_of): the rigging
+// stays, so each shoe is pressed as hard as before (a full one: 30 kN cast
+// iron, 15 kN composite, 20 kN wood) and the force at 40 km/h changes by the
+// friction: `in_use`'s over `fitted_for`'s at that pressing. Cast iron to
+// composite about 2.1 times, composite to cast iron about half (testers
+// 2026-12-13: the shoes changed on a passenger car left the train's brake
+// pressing as it was). 1 for the same shoes or an unknown kind.
+[[nodiscard]] float shoe_swap_factor(formats::BrakeShoe fitted_for, formats::BrakeShoe in_use) noexcept;
+
 // The most a full brake gives at 40 km/h as a share of the weight on the
 // shoes, with TrainSettings::limit_brake_force: what keeps real stock's stop
 // at about half the dry adhesion (0.165 of the weight at no speed, as a

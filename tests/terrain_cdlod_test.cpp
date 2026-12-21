@@ -7,7 +7,9 @@
 // (an aligned block a run of indices), the MSTS checkerboard; an MSTS tile
 // made openRTS's own (assets::terrain_tile_from_msts) the ground MSTS draws;
 // MSTS's tile names read back (a world file .w, not its sounds .ws);
-// the own tile's mesh for rays, grass, water.
+// the own tile's mesh for rays, grass, water; two tiles side by side (an
+// edited tile beside an MSTS one the renderer made own as it read it) without
+// a crack along their shared edge, whatever levels either draws there.
 
 #include <algorithm>
 #include <cmath>
@@ -262,6 +264,130 @@ void selection_checks() {
     check(std::abs(centre2.y - diagonal2) < 1e-4f, "the next centre on the other diagonal");
 }
 
+// Tile (tile_x, 0) of one rolling ground (the samples a centimetre from
+// a floor of 0: two tiles' shared edge the same samples in both).
+[[nodiscard]] assets::TerrainTile rolling_at(const std::int32_t tile_x, const bool msts_like) {
+    auto tile = assets::flat_terrain_tile(tile_x, 0, 0.0);
+    tile.floor = 0.0;
+    tile.step = 0.01;
+    const auto ground = [&](const double x, const double z) {
+        return 60.0 + 25.0 * std::sin(x / 157.0) * std::cos(z / 231.0) + 0.3 * std::sin(x * 0.7 + z * 1.3);
+    };
+    for (std::uint32_t r = 0; r < assets::terrain_samples; ++r) {
+        for (std::uint32_t c = 0; c < assets::terrain_samples; ++c) {
+            double h = 0.0;
+            if (msts_like) {
+                // On 8 m triangles (an MSTS tile made own), the 2 m samples between.
+                const std::uint32_t r0 = (std::min)(r / 4 * 4, assets::terrain_cells - 4), c0 = (std::min)(c / 4 * 4, assets::terrain_cells - 4);
+                const double fr = (r - r0) / 4.0, fc = (c - c0) / 4.0;
+                const auto at = [&](const std::uint32_t rr, const std::uint32_t cc) {
+                    return ground(tile_x * 2048.0 + cc * 2.0 - 1024.0, 1024.0 - rr * 2.0);
+                };
+                const double a = at(r0, c0), b = at(r0, c0 + 4), cc = at(r0 + 4, c0), d = at(r0 + 4, c0 + 4);
+                if ((r0 / 4) % 2 == (c0 / 4) % 2) h = fc >= fr ? a + (b - a) * fc + (d - b) * fr : a + (cc - a) * fr + (d - cc) * fc;
+                else h = fc + fr <= 1.0 ? a + (b - a) * fc + (cc - a) * fr : d + (cc - d) * (1.0 - fc) + (b - d) * (1.0 - fr);
+            } else {
+                h = ground(tile_x * 2048.0 + c * 2.0 - 1024.0, 1024.0 - r * 2.0);
+            }
+            tile.heights[static_cast<std::size_t>(r) * assets::terrain_samples + c] = static_cast<std::uint16_t>(std::lround(h / tile.step));
+        }
+    }
+    assets::update_terrain_min_max(tile);
+    return tile;
+}
+
+// An area's vertices on the tile's west (column 0) or east (column 1024)
+// edge seen from `eye`: their rows and heights.
+[[nodiscard]] std::map<std::uint32_t, float> edge_vertices(const std::vector<CdlodArea>& areas, const CdlodHeights& heights, const std::uint32_t column,
+                                                           const glm::dvec3& eye, const CdlodRanges& ranges) {
+    std::map<std::uint32_t, float> out;
+    for (const auto& area : areas) {
+        const auto s = area.step();
+        const std::uint32_t side = area.cell_count == cdlod_grid_cells ? cdlod_grid : cdlod_grid / 2;
+        std::uint32_t gx = 0, gy = 0;
+        for (std::uint32_t bit = 0; bit < 8; ++bit) {
+            gx |= ((area.first_cell >> (2 * bit)) & 1u) << bit;
+            gy |= ((area.first_cell >> (2 * bit + 1)) & 1u) << bit;
+        }
+        std::uint32_t x = 0;
+        if (area.column + gx * s == column) x = gx;
+        else if (area.column + (gx + side) * s == column) x = gx + side;
+        else continue;
+        for (std::uint32_t y = gy; y <= gy + side; ++y) out[area.row + y * s] = cdlod_vertex(heights, area, x, y, eye, ranges).y;
+    }
+    return out;
+}
+
+// The worst gap between one side's edge vertices and the other side's
+// edge (its vertices joined by straight lines).
+[[nodiscard]] float edge_gap(const std::map<std::uint32_t, float>& from, const std::map<std::uint32_t, float>& onto) {
+    float worst = 0.0f;
+    for (const auto& [row, h] : from) {
+        const auto high = onto.lower_bound(row);
+        if (high == onto.end()) return 1e9f;
+        float there = high->second;
+        if (high->first != row) {
+            if (high == onto.begin()) return 1e9f;
+            const auto low = std::prev(high);
+            const float t = static_cast<float>(row - low->first) / static_cast<float>(high->first - low->first);
+            there = low->second + (high->second - low->second) * t;
+        }
+        worst = (std::max)(worst, std::abs(h - there));
+    }
+    return worst;
+}
+
+void neighbour_checks() {
+    const CdlodRanges ranges;
+    for (const bool msts_like : {false, true}) {
+        auto west = rolling_at(0, false);
+        const auto east = rolling_at(1, msts_like);
+        // The edited tile's edge the MSTS one's (the editor writes both).
+        for (std::uint32_t r = 0; r < assets::terrain_samples; ++r)
+            west.heights[static_cast<std::size_t>(r) * assets::terrain_samples + assets::terrain_cells] =
+                east.heights[static_cast<std::size_t>(r) * assets::terrain_samples];
+        assets::update_terrain_min_max(west);
+        bool same_edge = true;
+        for (std::uint32_t r = 0; r < assets::terrain_samples; ++r)
+            same_edge = same_edge && west.height(r, assets::terrain_cells) == east.height(r, 0);
+        check(same_edge, "the two tiles share their edge's samples");
+        // As the shader reads them: past a tile's edge the neighbour's.
+        const auto sample = [&](const std::int64_t row, const std::int64_t column) {
+            const auto r = static_cast<std::uint32_t>(std::clamp<std::int64_t>(row, 0, assets::terrain_cells));
+            const auto c = std::clamp<std::int64_t>(column, 0, 2 * assets::terrain_cells);
+            return c <= assets::terrain_cells ? static_cast<float>(west.height(r, static_cast<std::uint32_t>(c)))
+                                              : static_cast<float>(east.height(r, static_cast<std::uint32_t>(c - assets::terrain_cells)));
+        };
+        const CdlodHeights west_heights = [&](const std::int64_t row, const std::int64_t column) { return sample(row, column); };
+        const CdlodHeights east_heights = [&](const std::int64_t row, const std::int64_t column) { return sample(row, column + assets::terrain_cells); };
+        const auto west_exact = cdlod_exact_levels(west), east_exact = cdlod_exact_levels(east);
+        for (const bool exact : {false, true}) {
+            float worst = 0.0f;
+            std::size_t vertices = 0;
+            std::set<std::pair<std::uint32_t, std::uint32_t>> levels; // west's, east's on the edge
+            for (const auto& eye : std::vector<glm::dvec3>{{1024.0, 62.0, 0.0},   {900.0, 80.0, -700.0}, {1500.0, 70.0, 300.0}, {-300.0, 400.0, 250.0},
+                                                           {3000.0, 100.0, 0.0},  {1024.0, 61.0, 1000.0}, {2600.0, 65.0, -900.0}, {517.3, 61.0, 333.9},
+                                                           {-2500.0, 90.0, 0.0},  {1030.0, 300.0, -40.0}}) {
+                const glm::dvec3 east_eye{eye.x - 2048.0, eye.y, eye.z};
+                const auto west_areas = select_cdlod(west, eye, ranges, exact ? &west_exact : nullptr);
+                const auto east_areas = select_cdlod(east, east_eye, ranges, exact ? &east_exact : nullptr);
+                const auto a = edge_vertices(west_areas, west_heights, assets::terrain_cells, eye, ranges);
+                const auto b = edge_vertices(east_areas, east_heights, 0, east_eye, ranges);
+                vertices += a.size() + b.size();
+                worst = (std::max)({worst, edge_gap(a, b), edge_gap(b, a)});
+                for (const auto& area : west_areas)
+                    for (const auto& other : east_areas)
+                        if (area.column + 64u * area.step() >= assets::terrain_cells && other.column == 0) levels.insert({area.level, other.level});
+            }
+            const std::string what = std::string(msts_like ? "beside a tile made of MSTS's" : "beside a tile") + (exact ? ", exact levels" : "");
+            check(vertices > 0 && worst < (exact ? 0.016f : 1e-3f), "no crack along the tiles' shared edge, " + what + " (worst " + std::to_string(worst) + " m)");
+            check(levels.size() > 1, "the eyes make different levels meet along the edge, " + what);
+            std::cout << "shared edge, " << what << ": " << vertices << " vertices, " << levels.size() << " pairs of levels, worst " << worst * 1000.0f
+                      << " mm" << std::endl;
+        }
+    }
+}
+
 void grid_checks() {
     const auto vertices = cdlod_grid_vertices();
     const auto indices = cdlod_grid_indices();
@@ -417,6 +543,7 @@ void conversion_checks() {
 
 int main() {
     selection_checks();
+    neighbour_checks();
     grid_checks();
     conversion_checks();
     std::cout << (failures ? "FAILED" : "terrain CDLOD: all checks passed") << '\n';

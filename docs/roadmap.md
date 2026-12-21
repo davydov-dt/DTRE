@@ -573,12 +573,26 @@ What the openRTS tier means:
   2. The editor's stages 1 and 2: the shell; the representation of its
      own with the render's parity; projects and building; `RouteContent`;
      the converter.
-  3. The editor's stage 3: objects and terrain.
+  3. The editor's stage 3: objects and terrain. **Built 2026-12-18**
+     (3.1–3.5: objects, the terrain's format, CDLOD, tools, map
+     overlays, the terrain converter; `editor.md`).
   4. The network's stage 2: replicated fields on the cars' components
      (`scripting.md`, "Replication"), `openrts_car_view` its first user.
      It needs only step 1, so it comes earlier if the network game asks
      for it.
-  5. The editor's stages 4 and 5: track, the objects on the track.
+  5. The editor's stages 4 and 5: track, the objects on the track. Stage
+     4 part 1 (the track's model, the converter's track scene), part 2
+     (drawing and the magnet), part 3 (the section generator), part 4
+     (lines of several tracks), part 5 (the checks and the Problems
+     list), part 6 (the track built into the route) and part 7 (the
+     library of own pieces, the Track map) built 2026-12-18; stage 5
+     part 1 (RTS's signals on the track scene's objects: converted,
+     built into the TDB's signal items), part 2 (the signals' tools,
+     objects following their track, TrSignalDirs from the heads' ways,
+     "Check the signals"), part 3 (speed posts and the kilometre post
+     generator, two-sided posts), part 4 (platforms, sidings, level
+     crossings) and part 5 (turnouts by their parameters) built
+     2026-12-18.
   6. Mods, stages 1 and 2 (`scripting.md`, "Mods and their API"): the
      Luau base, server mods.
   7. Mods, stage 3: client mods and RmlUi (windows, the server's forms,

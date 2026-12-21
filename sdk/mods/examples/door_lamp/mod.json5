@@ -1,10 +1,12 @@
 // An example mod for docs/mods-api.md: a car component in Luau, the lamp
-// that burns on a passenger car's side while its doors are open. A draft of
-// the PLANNED API: nothing here runs yet. The manifest's form is proposed.
+// that burns on a passenger car's side while its doors are open. Built
+// (2026-12-18): the stock rule puts it on passenger cars, the server part
+// reads the car's Doors every tick and its Lit goes to the players near the
+// car, whose part blinks two lights (render.Light) on the car's sides.
 //
 // components/DoorLamp.luau is the component ("door_lamp/DoorLamp");
 // TRAINS/OPENRTS/STOCK/door_lamp.luau is a stock rule that puts it on the
-// cars (docs/scripting.md, "Stock rules"; its `components` list is proposed).
+// cars (docs/scripting.md, "Stock rules"; its `components` list, built).
 // A stock rule is the first and most general of the four levels a car's
 // components come from (decided 2026-12-14): the pack's configuration, then
 // the car's definition (.eng / .wag), the consist's rules and the car

@@ -24,7 +24,9 @@ constexpr const char* usage =
     "                    [--delay <ms>] [--jitter <ms>] [--rate <bytes a second>] [--protocol auto|1|2]\n"
     "                    [--drive [--hand <ms>]]\n"
     "  headless players: each logs in as <prefix><n>, comes in without a train, takes the world and keeps reading;\n"
-    "  a line a second: logged in, by protocol 2, in the world, gone, failed, the pings, the structures held.\n"
+    "  a line a second: logged in, by protocol 2, in the world, gone, failed, the pings, the structures held;\n"
+    "  the world as one message (revision 3: how many, from asking to having it, its size) and the server's clock\n"
+    "  (how many know it, how far off it may be at most, the worst offset: its error against a server on this computer).\n"
     "  --delay/--jitter/--rate put a slow link of their own between the bots and the server.\n"
     "  --drive: a bot given a train the server runs sits at its controls, says its car every second and puts its\n"
     "  hand on a control no cab has every --hand ms (200); the line adds the bots driving, their hands, the cabs\n"
@@ -92,6 +94,11 @@ int main(int argc, char** argv) {
                         "structures %zu; packages %llu, messages %llu\n",
                         elapsed(), r.logged_in, r.protocol2, r.in_world, r.gone, r.failed, r.ping_median_ms, r.ping_worst_ms, r.structures,
                         static_cast<unsigned long long>(r.packages), static_cast<unsigned long long>(r.messages));
+            if (r.by_world > 0 || r.clock_ready > 0)
+                std::printf("         the world as one message %zu (%.2f s median, %.2f worst, %zu KB); the server's clock known %zu, "
+                            "within %.1f ms, offset %.1f ms worst\n",
+                            r.by_world, r.join_median_s, r.join_worst_s, (r.world_bytes + 1023) / 1024, r.clock_ready, r.clock_error_worst_ms,
+                            r.clock_offset_worst_ms);
             if (bots.drive)
                 std::printf("         driving %zu; hands %llu, cabs %llu, their trains' places %llu\n", r.driving,
                             static_cast<unsigned long long>(r.hands), static_cast<unsigned long long>(r.cabs),

@@ -1,0 +1,36 @@
+# ED4M-0383, 4 cars, openRTS's cab brakes (--brakes openrts): the ЭПТ with
+# the cab's cocks shut and in VI (testers 2026-12-17). The head car's
+# Brakes.dll names its «Кран НМ» as the 367 (BR_367ID1 75, on at 1) and its
+# «Кран ТМ» as the separating cock (BR_RAZID1 76, open at 1). Both shut cut
+# the valve off the pipe, but not the ЭПТ: its controller is the handle's
+# wires, and each car's 305 fills its cylinder from its own ЗР. Until then
+# the lamps П and Т lit and the cylinders released. And VI applies the
+# ЭПТ as V does, the pipe vented besides: until then the line's command
+# was gone in VI and the ЭПТ added nothing to the emergency's filling.
+#
+#   openrts-train-check <RTS root> --dll consist "ED4M-0383 4 vag" --brakes openrts
+#       --script tests/data/ed4m_ept_cocks.script
+0    voltage 3000 0
+1    switch 2 1
+# The ЭПТ on (35).
+2    switch 35 1
+# Both cocks shut, then V for 2 s and IV: the ЭПТ's step, the pipe left alone.
+30   switch 75 0
+31   switch 76 0
+35   switch 2 5
+37   switch 2 3
+40   expect ep > 1.5
+40   expect cylinder > 1
+40   expect pipe > 4
+# II lets it go.
+42   switch 2 1
+52   expect cylinder < 0.1
+# The cocks open again, the pipe charged; VI 4 s: the line applies the
+# ЭПТ and the cylinder fills ahead of the 292's emergency (0.5 atm/s).
+55   switch 75 1
+56   switch 76 1
+90   switch 2 6
+94   expect ep > 2
+94   expect cylinder > 2.5
+95   switch 2 1
+96   expect alive == 1

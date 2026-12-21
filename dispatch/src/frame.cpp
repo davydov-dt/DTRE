@@ -8,6 +8,8 @@
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
+#include <utility>
+#include <vector>
 #include <cfloat>
 #include <filesystem>
 
@@ -25,63 +27,34 @@ Fonts load_fonts() {
     auto& io = ImGui::GetIO();
     fonts.ui = io.Fonts->Fonts.empty() ? nullptr : io.Fonts->Fonts[0];
     fonts.bold = ui::bold_font();
-    static const ImWchar ranges[] = {0x0020, 0x00FF, 0x0400, 0x052F, 0x2010, 0x205E, 0x2116, 0x2116, 0x2190, 0x2193, 0x2212, 0x2212, 0};
+    static const ImWchar ranges[] = {0x0020, 0x00FF, 0x0400, 0x052F, 0x2010, 0x205E, 0x2116, 0x2116, 0x2190, 0x21FF, 0x2200, 0x22FF, 0};
     if (const auto file = core::system_font_file({"seguisb.ttf", "Segoe UI Semibold", "segoeui.ttf", "Segoe UI", "arialbd.ttf", "Arial Bold", "DejaVuSans-Bold.ttf"})) {
         fonts.title = io.Fonts->AddFontFromFileTTF(file->c_str(), 27.0f, nullptr, ranges);
         fonts.heading = io.Fonts->AddFontFromFileTTF(file->c_str(), 24.0f, nullptr, ranges);
     }
+    // The consoles' signs the interface's ranges leave out: every arrow, the
+    // mathematical operators (≥, ≈), the check mark and the cross. From the
+    // font's own file first, then from the ones that have what it lacks (a
+    // font merged later fills only the gaps).
+    static const ImWchar signs[] = {0x2190, 0x21FF, 0x2200, 0x22FF, 0x2713, 0x2717, 0};
+    const auto widen = [&](ImFont* font, const float size, std::initializer_list<const char*> files) {
+        if (!font) return;
+        for (const auto& file : core::system_font_files(files)) {
+            ImFontConfig merge;
+            merge.MergeMode = true;
+            merge.DstFont = font;
+            io.Fonts->AddFontFromFileTTF(file.c_str(), size, &merge, signs);
+        }
+    };
+    widen(fonts.ui, 15.0f, {"consola.ttf", "Consolas", "seguisym.ttf", "Segoe UI Symbol", "DejaVuSansMono.ttf", "DejaVuSans.ttf"});
+    if (fonts.bold != fonts.ui) widen(fonts.bold, 15.0f, {"consolab.ttf", "Consolas Bold", "seguisym.ttf", "Segoe UI Symbol", "DejaVuSansMono-Bold.ttf"});
+    if (fonts.title != fonts.ui) widen(fonts.title, 27.0f, {"seguisym.ttf", "Segoe UI Symbol", "DejaVuSans-Bold.ttf"});
+    if (fonts.heading != fonts.ui) widen(fonts.heading, 24.0f, {"seguisym.ttf", "Segoe UI Symbol", "DejaVuSans-Bold.ttf"});
     fonts.diagram = diagram::add_fonts();
     if (!fonts.title) fonts.title = fonts.ui;
     if (!fonts.heading) fonts.heading = fonts.ui;
     if (!fonts.bold) fonts.bold = fonts.ui;
     return fonts;
-}
-
-unsigned int tone_colour(const Tone tone) {
-    switch (tone) {
-    case Tone::normal: return ImGui::GetColorU32(ImGuiCol_Text);
-    case Tone::ok: return diagram::colour("ok");
-    case Tone::warn: return diagram::colour("warn");
-    case Tone::error: return diagram::colour("error");
-    case Tone::info: return diagram::colour("info");
-    case Tone::neutral: return diagram::colour("neutral");
-    case Tone::disabled: return ImGui::GetColorU32(ImGuiCol_TextDisabled);
-    case Tone::moving: return IM_COL32(255, 204, 0, 255);
-    case Tone::blocked: return diagram::colour("blocked");
-    case Tone::local: return diagram::colour("local");
-    }
-    return ImGui::GetColorU32(ImGuiCol_Text);
-}
-
-float chip(const Chip& c, const float right_edge) {
-    const ImU32 col = tone_colour(c.tone);
-    const ImU32 base = ImGui::GetColorU32(ImGuiCol_WindowBg);
-    const float h = ImGui::GetFrameHeight() - 2.0f;
-    const float lead = h * 0.55f;
-    const float w = ImGui::CalcTextSize(c.text.c_str()).x + 14.0f + lead;
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    if (right_edge > 0.0f) p.x = right_edge - w;
-    p.y += 1.0f;
-    auto* list = ImGui::GetWindowDrawList();
-    list->AddRectFilled(p, {p.x + w, p.y + h}, diagram::mix(col, base, 0.78f), h / 2);
-    list->AddRect(p, {p.x + w, p.y + h}, diagram::mix(col, base, 0.35f), h / 2);
-    const ImVec2 mark{p.x + 7 + h * 0.2f, p.y + h / 2};
-    if (c.icon.empty()) {
-        list->AddCircleFilled(mark, h * 0.17f, col, 12);
-    } else {
-        diagram::draw_icon(list, c.icon, {p.x + 7 + h * 0.25f, p.y + h / 2}, h * 0.62f, col, base);
-    }
-    list->AddText({p.x + 7 + lead, p.y + (h - ImGui::GetTextLineHeight()) / 2}, diagram::mix(col, IM_COL32_WHITE, 0.4f), c.text.c_str());
-    if (right_edge <= 0.0f) ImGui::Dummy({w, h + 2.0f});
-    return w;
-}
-
-void number_mark(ImDrawList* list, const float x, const float y, const int number, const float radius) {
-    const ImU32 col = diagram::colour("callout");
-    list->AddCircleFilled({x, y}, radius, col, 24);
-    const std::string n = std::to_string(number);
-    const ImVec2 size = ImGui::CalcTextSize(n.c_str());
-    list->AddText({x - size.x / 2, y - size.y / 2}, IM_COL32(20, 12, 30, 255), n.c_str());
 }
 
 std::string command_bar_name() { return std::string(tr("Commands")) + "###commands"; }
@@ -198,6 +171,48 @@ float status_bar(const std::vector<StatusItem>& items) {
 
 namespace {
 
+// The rows of a status line `width` wide: where each item goes (x from the
+// left edge, its row), and how many rows there are.
+int flow_status(const std::vector<StatusItem>& items, const float width, std::vector<std::pair<float, int>>* places) {
+    const float gap = ImGui::CalcTextSize("   ").x;
+    float x = 0.0f;
+    int row = 0;
+    for (const auto& item : items) {
+        const float w = status_item_width(item);
+        if (x > 0.0f && x + w > width) {
+            x = 0.0f;
+            ++row;
+        }
+        if (places) places->emplace_back(x, row);
+        x += w + gap;
+    }
+    return items.empty() ? 0 : row + 1;
+}
+
+} // namespace
+
+float status_row_height(const std::vector<StatusItem>& items, const float width) {
+    const int rows = std::max(1, flow_status(items, width - 12.0f, nullptr));
+    return static_cast<float>(rows) * ImGui::GetTextLineHeightWithSpacing() + 6.0f;
+}
+
+void status_row(const std::vector<StatusItem>& items) {
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float height = status_row_height(items, width);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    auto* list = ImGui::GetWindowDrawList();
+    list->AddRectFilled(p, {p.x + width, p.y + height}, ImGui::GetColorU32(ImGuiCol_MenuBarBg));
+    std::vector<std::pair<float, int>> places;
+    flow_status(items, width - 12.0f, &places);
+    list->PushClipRect(p, {p.x + width, p.y + height}, true);
+    for (std::size_t i = 0; i < items.size(); ++i)
+        status_item(list, {p.x + 6.0f + places[i].first, p.y + 3.0f + static_cast<float>(places[i].second) * ImGui::GetTextLineHeightWithSpacing()}, items[i]);
+    list->PopClipRect();
+    ImGui::Dummy({width, height});
+}
+
+namespace {
+
 // A command of the bar: its name and the dim line under it; the chosen one
 // lit and framed, a responsible one red.
 bool command_button(const Command& c, const Fonts& fonts, const float height) {
@@ -209,9 +224,11 @@ bool command_button(const Command& c, const Fonts& fonts, const float height) {
     const float w = std::ceil(std::max(label_w, sub_w) + 2 * style.FramePadding.x + 8.0f);
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::PushID(c.label.c_str());
+    if (c.disabled) ImGui::BeginDisabled();
     const bool pressed = ImGui::InvisibleButton("##command", {w, height});
     const bool hovered = ImGui::IsItemHovered();
     const bool held = ImGui::IsItemActive();
+    if (c.disabled) ImGui::EndDisabled();
     ImGui::PopID();
     const ImU32 window = ImGui::GetColorU32(ImGuiCol_WindowBg);
     ImU32 fill;
@@ -221,10 +238,11 @@ bool command_button(const Command& c, const Fonts& fonts, const float height) {
     } else {
         fill = ImGui::GetColorU32(c.chosen || held ? ImGuiCol_ButtonActive : hovered ? ImGuiCol_ButtonHovered : ImGuiCol_Button);
     }
+    if (c.disabled) fill = diagram::mix(fill, window, 0.55f);
     auto* list = ImGui::GetWindowDrawList();
     list->AddRectFilled(p, {p.x + w, p.y + height}, fill, style.FrameRounding);
     if (c.chosen) list->AddRect(p, {p.x + w, p.y + height}, diagram::mix(ImGui::GetColorU32(ImGuiCol_Text), fill, 0.25f), style.FrameRounding);
-    const ImU32 text = ImGui::GetColorU32(ImGuiCol_Text);
+    const ImU32 text = ImGui::GetColorU32(c.disabled ? ImGuiCol_TextDisabled : ImGuiCol_Text);
     const float lines = ImGui::GetTextLineHeight() + small_size + 3.0f;
     const float top = p.y + (height - lines) / 2;
     list->AddText({p.x + (w - label_w) / 2, top}, text, c.label.c_str());
@@ -250,7 +268,9 @@ void command_bar(Console& console, const Fonts& fonts) {
         ImGui::SameLine(0.0f, 14.0f);
         ImGui::BeginGroup();
         ImGui::PushFont(fonts.bold);
+        ImGui::PushStyleColor(ImGuiCol_Text, tone_colour(console.mode_tone));
         ImGui::TextUnformatted(console.mode.c_str());
+        ImGui::PopStyleColor();
         ImGui::PopFont();
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetColorU32(ImGuiCol_TextDisabled));
         ImGui::PushTextWrapPos(0.0f);
@@ -259,6 +279,79 @@ void command_bar(Console& console, const Fonts& fonts) {
         ImGui::PopStyleColor();
         ImGui::EndGroup();
     }
+    ImGui::End();
+}
+
+void title_right(const std::string_view text) {
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (text.empty() || !window || window->DockIsActive || (window->Flags & ImGuiWindowFlags_NoTitleBar)) return;
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const ImRect bar = window->TitleBarRect();
+    float right = bar.Max.x - style.FramePadding.x;
+    if (window->HasCloseButton) right -= ImGui::GetFontSize() + style.ItemInnerSpacing.x;
+    const ImVec2 size = ImGui::CalcTextSize(text.data(), text.data() + text.size());
+    // Not over the title itself in a narrow window: what does not fit is cut at its left.
+    const char* title_end = ImGui::FindRenderedTextEnd(window->Name);
+    const float title_right_edge = bar.Min.x + style.FramePadding.x + ImGui::GetFontSize() + style.ItemInnerSpacing.x +
+                                   ImGui::CalcTextSize(window->Name, title_end).x + 12.0f;
+    ImDrawList* list = window->DrawList;
+    list->PushClipRect({std::max(bar.Min.x, title_right_edge), bar.Min.y}, bar.Max, false);
+    list->AddText({right - size.x, bar.Min.y + (bar.GetHeight() - size.y) * 0.5f}, diagram::mix(ImGui::GetColorU32(ImGuiCol_Text), ImGui::GetColorU32(ImGuiCol_TitleBgActive), 0.3f),
+                  text.data(), text.data() + text.size());
+    list->PopClipRect();
+}
+
+namespace {
+
+bool work_area_set = false;
+ImVec2 work_area_pos;
+ImVec2 work_area_size;
+bool consoles_keys = true;
+
+} // namespace
+
+void set_work_area(const ImVec2 pos, const ImVec2 size) {
+    work_area_set = true;
+    work_area_pos = pos;
+    work_area_size = size;
+}
+
+void reset_work_area() { work_area_set = false; }
+
+ImVec2 work_pos() { return work_area_set ? work_area_pos : ImGui::GetMainViewport()->WorkPos; }
+
+ImVec2 work_size() { return work_area_set ? work_area_size : ImGui::GetMainViewport()->WorkSize; }
+
+ImVec2 work_centre() {
+    const ImVec2 pos = work_pos();
+    const ImVec2 size = work_size();
+    return {pos.x + size.x * 0.5f, pos.y + size.y * 0.5f};
+}
+
+void set_keys_enabled(const bool enabled) { consoles_keys = enabled; }
+
+bool keys_enabled() { return consoles_keys; }
+
+bool key_pressed(const ImGuiKey key) { return consoles_keys && ImGui::IsKeyPressed(key, false); }
+
+void dim_behind(const float amount, const bool blocks_input) {
+    ImGui::SetNextWindowPos(work_pos());
+    ImGui::SetNextWindowSize(work_size());
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.0f, 0.0f, 0.0f, amount});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+                             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus;
+    if (!blocks_input) flags |= ImGuiWindowFlags_NoInputs;
+    ImGui::Begin("##dim_behind", nullptr, flags);
+    // Above the docked windows, under the dialog that is begun next.
+    if (ImGui::IsWindowAppearing()) ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
+void panel_window(const std::string& name, std::vector<Block>& blocks, Context& context, const int window_flags, bool* open) {
+    if (ImGui::Begin(name.c_str(), open, window_flags)) draw_blocks(blocks, context);
     ImGui::End();
 }
 

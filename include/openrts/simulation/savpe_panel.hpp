@@ -20,14 +20,17 @@
 namespace openrts::simulation {
 
 // The САВПЭ's switches, lamp and screen as the .eng's AuxLibrary names them
-// (its parameters USAVP_SW, USAVP_LAMP, USAVP_DISP, USAVP_STB, USAVP_F1B ...
+// (its parameters USAVP_SW, USAVP_LAMP, USAVP_DISP, USAVP_START, USAVP_STB, USAVP_F1B ...
 // USAVP_0B, USAVP_TRAIN): the same names on every train with this САВПЭ.
 // -1: none.
 struct SavpeControls {
     int power = -1;  // USAVP_SW: «САВПЭ Сеть»
     int lamp = -1;   // USAVP_LAMP: lit while it has power
     int screen = -1; // USAVP_DISP: its SCREEN display
-    int go = -1;     // USAVP_STB: «ПУСК»
+    int go = -1;     // USAVP_STB: «ПУСК» on its keys
+    // USAVP_START: «САВПЭ Пуск» on the desk (the cabs' ZT_00), the same ПУСК
+    // (testers 2026-12-18 on the ЭД2Т: ПУСК pressed, no way counted).
+    int go_desk = -1;
     int f1 = -1, f2 = -1;
     int limit = -1;  // OGRB: «ОГРАНИЧЕНИЕ»
     int extra = -1;  // DOPB: «ДОП.»

@@ -1,0 +1,132 @@
+// Sheet 06 of the plan (docs/images/signalling/06-dsp-section-menu.png): the
+// menu of the section 2СП, opened by the middle button (the wheel pressed).
+// The section stayed locked by the shunting route М2 → IП after ТЭМ2 left it:
+// the artificial release (a responsible command), closing for traffic, the
+// train number in a submenu.
+{
+  base: "dsp-base.json5",
+  sheet: "06",
+  title: "АРМ ДСП: меню секции",
+  caption: "СКМ по 2СП, оставшейся замкнутой после ТЭМ2: ИР (ответственная: секции, ПКМ, окно ответственной), закрытие, номер поезда в подменю",
+
+  bell: { text: "Звонок: к Н — поезд 2403", tone: "warn", icon: "bell" },
+
+  state: {
+    // Н → 3П set; what is left of the shunting route М2 → IП: 2СП free but still locked.
+    routes: ["Н-3П", { path: [[50, 0], [57.5, 0]], shunting: true, switches: { "2": "plus" } }],
+    trains: [
+      { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+      { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 30 },
+      { number: "ТЭМ2", section: "IП", dir: -1, kind: "shunt", x: 40 },
+    ],
+    signals: { "Н": "YY", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+    occupied: ["Л-II-2"],
+    selected: [["section", "2СП"]],
+  },
+  legend: [
+    ["line", "track", "свободно"],
+    ["line", "route", "поездной маршрут"],
+    ["line", "shunt_route", "маневровый"],
+    ["line", "occupied", "занято"],
+    ["frame", "selected", "выбрана: 2СП"],
+    ["lamp", ["lamp_yellow", "lamp_yellow"], "огни как на месте"],
+  ],
+
+  object: {
+    object: ["section", "2СП"],
+    title: "Секция 2СП",
+    chip: { text: "замкнута · свободна", tone: "warn" },
+    blocks: [
+      { props: [
+          ["Тип", "стрелочная: стрелка 2 и съезд 2-4"],
+          ["Занятость", "свободна с 12:40:46"],
+          ["Замкнута", "маневровым М2 → IП (экземпляр #1038)", "warn"],
+          ["Почему", "ТЭМ2 проследовал в 12:40:46, а секция не разомкнулась: вероятно, потеря шунта (лёгкий локомотив)"],
+          ["Мешает", "маршрутам через стрелку 2: НI → Липовая, Н3 → Липовая, М2 → IП"],
+      ] },
+      { heading: "Команды для 2СП" },
+      { buttons: [{ button: "Искусственное размыкание… (ответственная)", sub: "через 3 мин, если не будет занята; 2 шага", responsible: true }], per_row: 1 },
+      { buttons: [
+          { button: "Закрыть для движения" },
+          { button: "Почему замкнута?" },
+          { button: "Номер поезда…" },
+          { button: "Показать в 3D" },
+      ] },
+      { heading: "История 2СП" },
+      { table: {
+          columns: [{ title: "Время", width: 80 }, "Событие"],
+          rows: [
+            ["12:40:46", { text: "ТЭМ2 ушёл с секции — размыкания нет", tone: "warn" }],
+            ["12:40:31", "занята: ТЭМ2"],
+            ["12:40:20", "замкнута маневровым М2 → IП (#1038)"],
+            ["12:39:47", "разомкнута искусственно (3 мин)"],
+          ],
+      } },
+    ],
+  },
+
+  queue: [
+    {
+      route: "ЧII → Сосновка",
+      train: { number: "6812", kind: "suburb", dir: -1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "занят перегон Берёзово — Сосновка: поезд 6814 на 2-м блок-участке",
+      by: "ДСП",
+    },
+    {
+      route: "Н3 → Липовая",
+      train: { number: "2403", kind: "freight", dir: 1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "поезд 2403 ещё не прибыл на 3П; секция 2СП замкнута маневровым М2 → IП",
+      by: "ДСП",
+    },
+  ],
+  journal: [
+    { time: "12:40:20", who: "ДСП", text: "Маневровый М2 → IП задан; М2: лунно-белый" },
+    { time: "12:40:46", who: "Сервер", text: "ТЭМ2 на IП; 10СП разомкнута" },
+    { time: "12:40:46", who: "Сервер", text: "2СП свободна, но не разомкнулась (маневровый М2 → IП)", tone: "warn" },
+    { time: "12:40:58", who: "Сервер", text: "Поезд 2403 вступил на приближение к Н — звонок", tone: "warn" },
+    { time: "12:41:05", who: "ДСП", text: "Маршрут Н → 3П: команда принята" },
+    { time: "12:41:06", who: "Сервер", text: "Маршрут Н → 3П замкнут, Н: два жёлтых" },
+  ],
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Звонок приближения: к Н, поезд 2403", tone: "warn", right: true },
+    { text: "Время игры 12:42:20 · ×1", right: true },
+  ],
+
+  // The menu at 2СП; its submenu of the train number opens to the left (no room at the right).
+  floats: [
+    {
+      id: "menu",
+      at: { object: ["section", "2СП"], corner: "br", dx: 6, dy: 2 },
+      menu: {
+        title: "Секция 2СП · замкнута, свободна",
+        items: [
+          { text: "Искусственное размыкание… (ответственная)", responsible: true, key: "ИР" },
+          { text: "Закрыть для движения" },
+          { text: "Закрыть для электротяги", disabled: true, reason: "будет позже" },
+          "-",
+          { text: "Номер поезда", submenu: true, hovered: true },
+          { text: "Почему замкнута?" },
+          "-",
+          { text: "Свойства", key: "Alt+Enter" },
+        ],
+      },
+    },
+    {
+      id: "submenu",
+      at: { block: "float:menu", corner: "tl", dx: 4, dy: 104, anchor: "rt" },
+      menu: {
+        items: [
+          { text: "Поставить номер…", key: "Ins" },
+          { text: "Снять номер", disabled: true, reason: "номера нет" },
+          { text: "Исправить номер…", disabled: true, reason: "номера нет" },
+        ],
+      },
+    },
+  ],
+  marks: [{ cursor: true, block: "float:menu", corner: "tr", dx: -40, dy: 118 }],
+}

@@ -1,0 +1,179 @@
+// Sheet 49 of the plan (docs/images/signalling/49-dsp-stretch-tab.png): the
+// stretch's tab, Берёзово — Липовая block by block as on a real МПЦ console
+// (the dispatcher among the testers): the block signals with their numbers,
+// a dot at each joint, the way across; under each track the boards «РЦ» (a
+// track circuit's fault) and «КОД» (an АЛС coding fault), grey while all is
+// well, red when lit. The moment: 2П-4 shows occupied with no train and «РЦ»
+// of the 2-й путь is lit, 2408 stops at 6; «КОД» of the 1-й путь is lit for
+// 1П-3. Липовая's entry Н is the neighbour's: its aspect is not shown.
+{
+  base: "dsp-base.json5",
+  sheet: "49",
+  title: "АРМ ДСП: вкладка перегона",
+  caption: "Берёзово — Липовая по блок-участкам, как на пульте МПЦ: проходные с номерами, стыки, переход; под путями табло «РЦ» и «КОД» — горят «РЦ» 2-го пути и «КОД» 1-го",
+
+  stations: { "berezovo-lipovaya": "berezovo-lipovaya.layout.json5" },
+  command: "",
+  mode: "Вкладка перегона",
+  mode_hint: "Маршрутов на перегоне нет; смена направления — F8 или кнопки под схемой",
+  front: ["stretch_right", "stretch"],
+
+  // The station's own tab behind the stretch's: the same moment.
+  state: {
+    signals: { "Н": "R", "Ч": "R", "3": "R", "4": "Y" },
+    trains: [{ number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 30 }],
+  },
+
+  windows: [
+    {
+      id: "stretch_right",
+      title: "Перегон Берёзово — Липовая",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { toggle: "Номера поездов", on: true },
+            { toggle: "Имена блок-участков", on: true },
+            { combo: "Масштаб: по окну", options: ["Масштаб: по окну", "Масштаб: 100 %", "Масштаб: 150 %"], width: 176 },
+            "->",
+            { chip: "Неисправности: 2 — РЦ 2-го пути, КОД 1-го пути", tone: "error" },
+        ] },
+        { kind: "stretch_view", id: "stretch_diagram", height: -124,
+          view: [
+            { diagram: {
+                station: "berezovo-lipovaya",
+                stretch_arrows: false,
+                yscale: 1.22,
+                state: {
+                  // 2П-4 is red with no train on it: the track circuit's fault.
+                  occupied: ["2П-4"],
+                  trains: [
+                    { number: "2408", section: "2П-3", dir: -1, kind: "freight", x: 34.27 },
+                    { number: "2403", section: "1П-2", dir: 1, kind: "freight", x: 24.09 },
+                  ],
+                  signals: {
+                    "Ч": "R", "4": "Y", "6": "R", "8": "R", "10": "Y",
+                    "3": "R", "5": "G", "7": "G", "9": "Y",
+                    "Н": "OFF",
+                  },
+                },
+                // 1: the lit «РЦ» and the section red with no train; 2: the lit «КОД».
+                overlays: [
+                  { leader: [9.2, 1.45], to: [7.7, 1.25], tone: "callout" },
+                  { mark: 1, at: [7.7, 1.25] },
+                  { leader: [20.4, 3.2], to: [20.4, 1.5], tone: "callout" },
+                  { mark: 1, at: [20.4, 1.5] },
+                  { leader: [13.8, -5.75], to: [17.2, -6.1], tone: "callout" },
+                  { mark: 2, at: [17.2, -6.1] },
+                ],
+            } },
+          ],
+          tablo: [
+            { at: [10.2, 1.3], text: "РЦ", lit: true },
+            { at: [12.9, 1.3], text: "КОД" },
+            { at: [10.2, -5.9], text: "РЦ" },
+            { at: [12.9, -5.9], text: "КОД", lit: true },
+          ],
+          walkways: [{ x: 39.65, top: 3.3, bottom: -3.3, text: "ПЕРЕХОД" }],
+        },
+        { columns: [
+            [
+              { cells: [
+                  { title: "Направление (АБ на каждом пути)",
+                    tracks: [
+                      { track: "2-й путь", busy: true, dir: -1, role: "recv" },
+                      { track: "1-й путь", busy: true, dir: 1, role: "send" },
+                    ] },
+              ] },
+            ],
+            [
+              { card: [
+                  { text: "1 — «РЦ» 2-го пути: 2П-4 красный без поезда — неисправность рельсовой цепи, а не поезд; 6 закрыт, 2408 у него" },
+                  { text: "2 — «КОД» 1-го пути: в 1П-3 не идёт код АЛС; участок свободен, на нём у поезда будет белый на локомотивном" },
+                  { text: "КАБ и ДТ на пульте не рисуем: по ним ДСП ничего не делает", dim: true },
+                ], tone: "info" },
+            ],
+          ],
+          widths: [500, 1],
+        },
+        { kind: "symbols", items: [
+            ["line", "track", "свободно"],
+            ["line", "occupied", "занято"],
+            ["blocksig", "5", "проходной и его номер, точка — стык"],
+            ["tablo", "РЦ", "табло погашено"],
+            ["tablo_on", "РЦ", "табло горит — неисправность"],
+            ["walkway", "", "переход через пути"],
+        ] },
+      ],
+    },
+    {
+      id: "stretch",
+      title: "Перегон",
+      blocks: [
+        { title: "Берёзово — Липовая", chip: { text: "неисправности: 2", tone: "error" } },
+        { props: [
+            ["Длина", "9,1 км, блок-участков 10"],
+            ["Пути", "1-й — нечётный, двусторонний; 2-й — чётный"],
+            ["Блокировка", "АБ-3, проходные трёхзначные"],
+            ["Кодирование", "АЛСН 25 Гц"],
+            ["Направление", "1-й — отправление, 2-й — приём"],
+            ["Сосед", "Липовая · ДСП Липовая (игрок)"],
+          ], label_width: 112 },
+        { heading: "Табло" },
+        { table: {
+            columns: [{ title: "Путь", width: 54 }, { title: "Табло", width: 60 }, "Состояние"],
+            rows: [
+              ["2-й", "РЦ", { text: "горит с 12:43:51: 2П-4 занят без поезда", tone: "error" }],
+              ["2-й", "КОД", { text: "погашено", dim: true }],
+              ["1-й", "РЦ", { text: "погашено", dim: true }],
+              ["1-й", "КОД", { text: "горит с 12:44:02: 1П-3, код не идёт", tone: "error" }],
+            ],
+        } },
+        { heading: "Блок-участки 2-го пути" },
+        { table: {
+            columns: [{ title: "Блок", width: 54 }, { title: "Светофоры", width: 124 }, { title: "Длина", width: 64 }, "Состояние"],
+            rows: [
+              ["2П-1", "Липовая → 10", "1720 м", "свободен"],
+              ["2П-2", "10 → 8", "1900 м", "свободен"],
+              ["2П-3", "8 → 6", "1860 м", { text: "занят: 2408", tone: "error" }],
+              { cells: ["2П-4", "6 → 4", "1790 м", { text: "занят без поезда (РЦ)", tone: "error" }], selected: true },
+              ["2П-5", "4 → Ч", "1830 м", "свободен"],
+            ],
+        } },
+        { text: "Табло только сообщают о неисправности. Красный блок-участок при горящем «РЦ» может быть без поезда; «КОД» на схеме не видно — только на табло.", dim: true },
+      ],
+    },
+  ],
+
+  queue: [
+    {
+      route: "Ч → 4П",
+      train: { number: "2408", kind: "freight", dir: -1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "поезд 2408 на перегоне: 2П-3, у закрытого 6",
+      by: "ДСП",
+    },
+    {
+      route: "ЧII → Сосновка",
+      train: { number: "6812", kind: "suburb", dir: -1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "занят перегон Берёзово — Сосновка: поезд 6814 на 2-м блок-участке",
+      by: "ДСП",
+    },
+  ],
+
+  journal: [
+    { time: "12:42:40", who: "Сервер", text: "Поезд 2403 отправился на перегон Берёзово — Липовая, 1-й путь" },
+    { time: "12:43:12", who: "Сервер", text: "Поезд 2408 вступил на перегон с Липовой, 2-й путь (2П-1)" },
+    { time: "12:43:51", who: "Сервер", text: "Перегон Берёзово — Липовая, 2-й путь: неисправность рельсовой цепи 2П-4 (6–4) — занят без поезда; табло «РЦ»", tone: "error" },
+    { time: "12:44:02", who: "Сервер", text: "Перегон Берёзово — Липовая, 1-й путь: неисправность кодирования 1П-3 (5–7); табло «КОД»", tone: "error" },
+    { time: "12:44:10", who: "Сервер", text: "Проходной 6 закрыт: впереди занят 2П-4; поезд 2408 подходит к нему" },
+  ],
+
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Перегон на Липовую: РЦ 2-го пути, КОД 1-го пути", tone: "error", right: true },
+    { text: "Время игры 12:44:20 · ×1", right: true },
+  ],
+}

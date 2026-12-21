@@ -2,14 +2,41 @@
 // own on OpenGL (docs/native-signalling-implementation.md, "Modules"): it
 // never loads WebGPU, so it runs on an office PC.
 //
-// Today it shows the plan's screens drawn by the consoles' real windows:
+// With no arguments it is the simulator (dispatch/workplace.hpp): the consoles work with
+// the interlocking library and the simulator's trains in the same process,
+// no game and no server.
+//   openrts-arm                         the simulator, the ДСП of the line's first station of a person
+//   openrts-arm --seat dnc              the ДНЦ's seat; --seat Липовая: that station's ДСП
+//   openrts-arm --play file.json5       a recording played from its start, or a snapshot to go on from
+//   openrts-arm --play file.json5 --until-tick 4000 --capture out.png [--show graph,selector]
+//       [--select signal:Н] [--open faults,trains] [--script "desk.click:signal:Н;step:20"] [--live 5]
+//                                       a still picture of a recording's moment (--live: after its time
+//                                       has run for real that many seconds)
+//   openrts-arm --line file.json5 --records folder
+//   openrts-arm --connect host:800 --nick Иванов [--password text] [--seat Берёзово|dnc|dnc:section,section]
+//                                       a server's line in the simulator's place (the server: --signalling-line);
+//                                       the same is «Файл» › «Подключиться к серверу…» (not in the menu
+//                                       while a file trainer-only.txt lies beside the program)
+// The simulator's windows stay where they were left: their layout is kept in
+// the user's folder (arm/layout-1-dsp.ini, …-dnc.ini; «Вид» › «Расставить окна
+// заново» gives the usual one). A capture keeps none unless --layouts names a folder.
+// And the plan's screens drawn by the same windows from scenes:
 //   openrts-arm --demo 01               the АРМ ДСП's main screen, live
 //   openrts-arm --demo 17               the switch's legend
 //   openrts-arm --demo 01 --capture out.png [--size 1920x1080] [--no-caption]
-// The scenes are JSON5 files in arm-demo beside the program.
+//   openrts-arm --demo 01 --scenes arm/demo      the scenes straight from the sources (no build to see a change)
+// The scenes and the simulator's line are JSON5 files in arm-demo beside the program.
 
 #include "demo.hpp"
+#include "route_source.hpp"
+#include "server_link.hpp"
+#include "sound.hpp"
 
+#include <openrts/dispatch/workplace.hpp>
+
+#include <openrts/core/core.hpp>
+#include <openrts/core/installation.hpp>
+#include <openrts/core/user_data.hpp>
 #include <openrts/formats/png_file.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -25,9 +52,14 @@
 #include <imgui_impl_opengl3.h>
 
 #include <charconv>
+#include <chrono>
+#include <thread>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -40,23 +72,55 @@ namespace {
 using namespace openrts;
 
 struct Options {
+    bool demo = false; // a scene of the plan's screens; else the simulator
+    dispatch::WorkplaceOptions sim;
     std::string sheet = "01";
     std::string capture; // a PNG to write, then quit
     int width = 1920;
     int height = 1080;
     bool caption = true;
     bool list = false;
+    double live = 0.0; // with --capture of the simulator: seconds its time runs for real before the picture
+    double linger = 0.0; // with --capture and --connect: seconds the console stays on the server after the picture
+    bool sound = true;   // --no-sound: the bells are not played (an automatic run); a capture is never heard either
+    std::string scenes; // the scenes' folder when not arm-demo beside the program
 };
 
 void usage() {
-    std::fputs("openrts-arm --demo NN [--capture out.png] [--size WxH] [--no-caption] | --list\n", stderr);
+    std::fputs("openrts-arm [--seat dnc|station] [--play file] [--until-tick N] [--line file] [--records folder] [--layouts folder] [--no-sound]\n"
+               "            [--route name-or-folder [--root game-folder]]\n"
+               "            [--connect host[:port] --nick name [--password text]]\n"
+               "            [--capture out.png] [--size WxH] [--show ids] [--select kind:name] [--open parts] [--script steps]\n"
+               "openrts-arm --demo NN [--capture out.png] [--size WxH] [--no-caption] [--scenes folder] | --list\n",
+               stderr);
 }
 
 bool parse(int argc, char** argv, Options& o) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const bool more = i + 1 < argc;
-        if (a == "--demo" && more) o.sheet = argv[++i];
+        const auto path = [](const char* text) { return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(text))); };
+        if (a == "--demo" && more) {
+            o.sheet = argv[++i];
+            o.demo = true;
+        } else if (a == "--sim") o.demo = false;
+        else if (a == "--line" && more) o.sim.line = path(argv[++i]);
+        else if (a == "--root" && more) o.sim.route_root = path(argv[++i]);
+        else if (a == "--route" && more) o.sim.route = argv[++i];
+        else if (a == "--records" && more) o.sim.records = path(argv[++i]);
+        else if (a == "--layouts" && more) o.sim.layouts = path(argv[++i]);
+        else if (a == "--play" && more) o.sim.play = argv[++i];
+        else if (a == "--until-tick" && more) o.sim.until = std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--seat" && more) o.sim.seat = argv[++i];
+        else if (a == "--connect" && more) o.sim.connect = argv[++i];
+        else if (a == "--nick" && more) o.sim.nick = argv[++i];
+        else if (a == "--password" && more) o.sim.password = argv[++i];
+        else if (a == "--show" && more) o.sim.show = argv[++i];
+        else if (a == "--select" && more) o.sim.select = argv[++i];
+        else if (a == "--open" && more) o.sim.open = argv[++i];
+        else if (a == "--script" && more) o.sim.script = argv[++i];
+        else if (a == "--live" && more) o.live = std::strtod(argv[++i], nullptr);
+        else if (a == "--linger" && more) o.linger = std::strtod(argv[++i], nullptr);
         else if (a == "--capture" && more) o.capture = argv[++i];
         else if (a == "--size" && more) {
             const std::string size = argv[++i];
@@ -65,8 +129,10 @@ bool parse(int argc, char** argv, Options& o) {
             const auto w = std::from_chars(size.data(), size.data() + x, o.width);
             const auto h = std::from_chars(size.data() + x + 1, size.data() + size.size(), o.height);
             if (w.ec != std::errc{} || h.ec != std::errc{} || o.width < 320 || o.height < 240) return false;
-        } else if (a == "--no-caption") o.caption = false;
-        else if (a == "--list") o.list = true;
+        } else if (a == "--scenes" && more) o.scenes = argv[++i];
+        else if (a == "--no-caption") o.caption = false;
+        else if (a == "--no-sound") o.sound = false;
+        else if (a == "--list") o.list = o.demo = true;
         else return false;
     }
     if (o.sheet.size() == 1) o.sheet = "0" + o.sheet;
@@ -159,22 +225,25 @@ GLFWwindow* open_window(const Options& o, const std::string& title, const char**
 }
 
 int run(const Options& o) {
-    const auto folder = arm::demo_folder();
+    const auto folder = o.scenes.empty() ? arm::demo_folder() : std::filesystem::path(reinterpret_cast<const char8_t*>(o.scenes.c_str()));
     if (o.list) {
         for (const auto& s : arm::demo_sheets(folder)) std::printf("%s\n", s.c_str());
         return 0;
     }
     ui::set_ui_language(ui::UiLanguage::russian);
-    auto loaded = arm::load_scene(folder, o.sheet);
-    if (!loaded.scene) {
-        std::fprintf(stderr, "openrts-arm: %s\n", loaded.error.c_str());
-        return 2;
+    arm::SceneResult loaded;
+    if (o.demo) {
+        loaded = arm::load_scene(folder, o.sheet);
+        if (!loaded.scene) {
+            std::fprintf(stderr, "openrts-arm: %s\n", loaded.error.c_str());
+            return 2;
+        }
     }
     if (!glfwInit()) {
         std::fputs("openrts-arm: no GLFW\n", stderr);
         return 3;
     }
-    const std::string title = loaded.scene->console.title.empty() ? std::string("openRTS · АРМ") : loaded.scene->console.title;
+    const std::string title = !o.demo || loaded.scene->console.title.empty() ? std::string("openRTS · АРМ") : loaded.scene->console.title;
     const char* glsl = nullptr;
     GLFWwindow* window = open_window(o, title, &glsl);
     if (!window) {
@@ -188,7 +257,7 @@ int run(const Options& o) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     auto& io = ImGui::GetIO();
-    io.IniFilename = nullptr; // the demo's layout is its own every run
+    io.IniFilename = nullptr; // a scene's layout is its own every run; the simulator keeps its own files (Workplace::between_frames)
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
     ImGui::StyleColorsDark();
     const auto fonts = dispatch::load_fonts();
@@ -197,20 +266,78 @@ int run(const Options& o) {
 
     int status = 0;
     {
-        arm::DemoView view(std::move(*loaded.scene), fonts, o.caption);
+        std::unique_ptr<arm::DemoView> demo;
+        // The bells' device outlives the workplace that rings them.
+        std::unique_ptr<arm::DeviceSound> bells;
+        std::unique_ptr<dispatch::Workplace> sim;
+        if (o.demo) {
+            demo = std::make_unique<arm::DemoView>(std::move(*loaded.scene), fonts, o.caption);
+        } else {
+            std::string error;
+            // The windows stay where the person left them (a capture's are the usual ones every time).
+            dispatch::WorkplaceOptions options = o.sim;
+            if (options.layouts.empty() && o.capture.empty()) options.layouts = core::find_user_data_directory() / "arm";
+            // The simulator's line and the recordings' folder: beside the program unless told.
+            if (options.line.empty()) {
+                options.line = arm::demo_folder() / "sim-line.json5";
+                options.line_default = true; // the line chosen last in «Файл» → «Учебная линия», if any
+            }
+            if (options.records.empty()) options.records = arm::demo_folder().parent_path() / "arm-records";
+            // A real route as the trainer's line. «--route» alone with the route's own folder:
+            // the game's folder is the one two levels up (…/ROUTES/<route>).
+            options.routes.list = arm::list_routes;
+            options.routes.open = arm::open_route;
+            if (!options.route.empty() && options.route_root.empty()) {
+                const auto folder = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(options.route.data()), options.route.size()));
+                std::error_code ignored;
+                if (std::filesystem::is_directory(folder, ignored) && folder.has_parent_path() && folder.parent_path().has_parent_path()) {
+                    const auto name = folder.filename().u8string();
+                    options.route_root = folder.parent_path().parent_path();
+                    options.route.assign(reinterpret_cast<const char*>(name.data()), name.size());
+                }
+            }
+            options.connector = [](const dispatch::ServerAsk& ask) -> std::unique_ptr<dispatch::ServerConnection> { return std::make_unique<arm::ServerLink>(ask); };
+            // A capture (an automatic run) opens no sound device: its bells ring into a mixer nobody hears.
+            bells = std::make_unique<arm::DeviceSound>(o.sound, o.capture.empty());
+            options.sound = bells.get();
+            {
+                std::error_code ignored;
+                const auto program = core::program_directory();
+                options.trainer_only = !program.empty() && std::filesystem::exists(program / "trainer-only.txt", ignored);
+            }
+            sim = dispatch::Workplace::open(options, fonts, error);
+            if (!sim) {
+                std::fprintf(stderr, "openrts-arm: %s\n", error.c_str());
+#ifdef _WIN32
+                if (o.capture.empty()) {
+                    std::wstring wide(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, error.c_str(), -1, nullptr, 0)), L'\0');
+                    MultiByteToWideChar(CP_UTF8, 0, error.c_str(), -1, wide.data(), static_cast<int>(wide.size()));
+                    MessageBoxW(nullptr, wide.c_str(), L"openRTS · АРМ", MB_OK | MB_ICONERROR);
+                }
+#endif
+                status = 2;
+            } else {
+                glfwSetWindowTitle(window, sim->title().c_str());
+            }
+        }
         Capture capture;
         const bool capturing = !o.capture.empty();
-        if (capturing && !capture.open(o.width, o.height)) {
+        if (status == 0 && capturing && !capture.open(o.width, o.height)) {
             std::fputs("openrts-arm: no framebuffer for the capture\n", stderr);
             status = 4;
         }
         // A capture: a few frames for the layout and the windows' sizes to
         // settle, the last one written.
-        const int capture_frames = 8;
+        const int capture_frames = sim ? sim->settle_frames() : 8;
         int frame = 0;
+        double last = glfwGetTime();
+        const double live_until = sim && capturing ? last + o.live : 0.0;
+        std::string shown_title = sim ? sim->title() : std::string();
         while (status == 0 && !glfwWindowShouldClose(window)) {
-            if (capturing) glfwPollEvents();
-            else glfwWaitEventsTimeout(0.1); // lights blink: a frame each tenth
+            // The simulator's time runs: a frame each refresh; a scene's lights only blink: a frame each tenth.
+            if (capturing || (sim && !glfwGetWindowAttrib(window, GLFW_ICONIFIED))) glfwPollEvents();
+            else glfwWaitEventsTimeout(0.1);
+            if (sim) sim->between_frames();
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplGlfw_NewFrame();
             if (capturing) {
@@ -218,7 +345,17 @@ int run(const Options& o) {
                 io.DisplayFramebufferScale = {1.0f, 1.0f};
             }
             ImGui::NewFrame();
-            const bool open = view.frame(glfwGetTime(), capturing);
+            const double now = glfwGetTime();
+            // --live: the simulator's time runs as in a window, the picture is taken after it.
+            const bool live = capturing && now < live_until;
+            if (live) glfwWaitEventsTimeout(0.004);
+            const bool open = sim ? sim->frame(now, capturing && !live ? 0.0 : now - last, capturing && !live) : demo->frame(now, capturing);
+            last = now;
+            if (sim && !capturing)
+                if (auto wanted = sim->title(); wanted != shown_title) {
+                    glfwSetWindowTitle(window, wanted.c_str());
+                    shown_title = std::move(wanted);
+                }
             if (!capturing && ImGui::IsKeyPressed(ImGuiKey_F11, false)) {
                 // The window's own full screen is the OS's; F11 only maximises.
                 if (glfwGetWindowAttrib(window, GLFW_MAXIMIZED)) glfwRestoreWindow(window);
@@ -234,7 +371,7 @@ int run(const Options& o) {
             glClearColor(bg.x, bg.y, bg.z, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-            if (capturing && ++frame >= capture_frames) {
+            if (capturing && !live && ++frame >= capture_frames) {
                 const auto rgba = capture.read();
                 const auto png = formats::encode_png(static_cast<std::uint32_t>(o.width), static_cast<std::uint32_t>(o.height), rgba);
                 std::ofstream out(std::filesystem::path(reinterpret_cast<const char8_t*>(o.capture.c_str())), std::ios::binary);
@@ -245,11 +382,14 @@ int run(const Options& o) {
                 } else {
                     std::printf("%s\n", o.capture.c_str());
                 }
+                // Other consoles' pictures of the same moment still see this one on the server.
+                if (o.linger > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(o.linger));
                 break;
             }
             if (!capturing) glfwSwapBuffers(window);
             if (!open) break;
         }
+        if (sim) sim->save_layout();
     }
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
@@ -265,6 +405,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
 #endif
+    core::Utf8CommandLine command_line(argc, argv);
     Options options;
     if (!parse(argc, argv, options)) {
         usage();

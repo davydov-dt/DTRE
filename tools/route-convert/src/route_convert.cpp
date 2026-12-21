@@ -5,6 +5,7 @@
 #include <cctype>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -16,8 +17,11 @@
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/terrain.hpp>
+#include <openrts/formats/track_database.hpp>
+#include <openrts/formats/track_sections.hpp>
 #include <openrts/project/project.hpp>
 #include <openrts/scene/scene_file.hpp>
+#include <openrts/track/convert.hpp>
 
 namespace openrts::route_convert {
 
@@ -163,6 +167,8 @@ Report convert_route(const Options& options) {
 
     std::atomic<std::size_t> next{0}, done{0}, tiles{0}, objects{0}, copied{0};
     std::mutex mutex;
+    // The TrackObj and Dyntrack placements, for the track scene.
+    std::map<track::WorldKey, formats::WorldObjectPlacement> track_objects, track_signals;
     std::string first_error;
     const auto content = made->content(), scenes = made->scenes() / "tiles";
     const auto worker = [&] {
@@ -184,6 +190,14 @@ Report convert_route(const Options& options) {
                     }
                     tiles.fetch_add(1);
                     objects.fetch_add(tile.objects.size());
+                    const std::lock_guard lock(mutex);
+                    for (const auto& o : tile.objects) {
+                        if (o.kind == formats::WorldObjectKind::track || o.kind == formats::WorldObjectKind::dynamic_track)
+                            track_objects.emplace(track::WorldKey{tile.tile_x, tile.tile_z, o.uid}, o);
+                        else if (o.kind == formats::WorldObjectKind::signal || o.kind == formats::WorldObjectKind::speed_post
+                                 || o.kind == formats::WorldObjectKind::level_crossing)
+                            track_signals.emplace(track::WorldKey{tile.tile_x, tile.tile_z, o.uid}, o);
+                    }
                 } else {
                     carried = true;
                     const std::lock_guard lock(mutex);
@@ -227,6 +241,66 @@ Report convert_route(const Options& options) {
     if (!first_error.empty()) {
         report.error = first_error;
         return report;
+    }
+
+    // The track scene: the TDB, tsection.dat (GLOBAL's, then the route's)
+    // and the track objects (docs/editor.md stage 4).
+    if (const auto route_path = core::VirtualPath::parse("ROUTES/" + options.route)) {
+        core::Vfs own;
+        const core::Vfs* track_vfs = &vfs;
+        if (!options.with_mods) {
+            if (const auto global = core::VirtualPath::parse("GLOBAL"))
+                own.mount_directory(options.root / "GLOBAL", {.mount_point = *global});
+            own.mount_directory(source, {.mount_point = *route_path});
+            own.build_index();
+            track_vfs = &own;
+        }
+        bool has_tdb = false;
+        for (const auto& entry : track_vfs->list(*route_path))
+            has_tdb = has_tdb || (!entry.directory && core::fold_case(entry.path.extension()) == ".tdb");
+        if (has_tdb) {
+            const auto tdb = formats::load_track_database(*track_vfs, *route_path);
+            const auto sections = tdb.ok() ? formats::load_track_sections(*track_vfs, *route_path) : formats::TrackSectionLibrary{};
+            if (!tdb.ok()) {
+                report.track_error = tdb.error;
+            } else if (!sections.ok()) {
+                report.track_error = sections.error;
+            } else {
+                const auto converted = track::track_scene_from_msts(tdb, sections, track_objects, track_signals);
+                if (!write_text(made->scenes() / "track.scene.json5", scene::save_scene(*converted.scene))) {
+                    report.error = utf8(made->scenes() / "track.scene.json5") + ": cannot be written";
+                    return report;
+                }
+                report.track_made = true;
+                report.track_pieces = converted.pieces;
+                report.track_alignments = converted.alignments;
+                report.track_joints = converted.joints;
+                report.track_free_ends = converted.free_ends;
+                report.track_signals = converted.signals;
+                report.track_signal_heads = converted.signal_heads;
+                report.track_signal_heads_kept = converted.signal_heads_kept;
+                report.track_signal_ways = converted.signal_ways;
+                report.track_signal_links_not_ahead = converted.signal_links_not_ahead;
+                report.track_speed_posts = converted.speed_posts;
+                report.track_speed_post_items = converted.speed_post_items;
+                report.track_speed_post_items_kept = converted.speed_post_items_kept;
+                report.track_platforms = converted.platforms;
+                report.track_sidings = converted.sidings;
+                report.track_spans_kept = converted.spans_kept;
+                report.track_crossings = converted.crossings;
+                report.track_crossing_items = converted.crossing_items;
+                report.track_crossing_items_kept = converted.crossing_items_kept;
+                for (const auto& issue : converted.issues) {
+                    switch (issue.kind) {
+                    case track::ConversionIssueKind::missing_object: ++report.track_missing_objects; break;
+                    case track::ConversionIssueKind::unknown_shape: ++report.track_unknown_shapes; break;
+                    case track::ConversionIssueKind::off_object: ++report.track_off_objects; break;
+                    case track::ConversionIssueKind::joint_taken:
+                    case track::ConversionIssueKind::joint_apart: ++report.track_links_left; break;
+                    }
+                }
+            }
+        }
     }
 
     // The terrain made openRTS's own: each TILES/<name>.t a tile's sources.

@@ -1,0 +1,234 @@
+// Sheet 38 of the plan (docs/images/signalling/38-sig-editor.png): the editor of the entry
+// signal Ч in the map editor: its letter, station, functions, lenses, indicators and the cab
+// signalling's coding; at the right the head as the chosen situation lights it, the aspect
+// with its АЛС code, and the same situation on the station's diagram.
+{
+  base: "editor-base.json5",
+  sheet: "38",
+  title: "Редактор светофора",
+  caption: "входной Ч: литера и станция выведены, «маневровый» — правка автора; ситуация «на боковой, следующий закрыт» даёт два жёлтых, 40 км/ч, код Ж",
+
+  status: [
+    { text: "Выбрано: 1 — светофор Ч" },
+    { text: "Тайл −4493, 14580 · x 812,4 z 1033,9 м" },
+    { text: "45,2601° с. ш. 38,9672° в. д." },
+    { text: "MCP: выкл", right: true },
+    { text: "Собрано 12:31", right: true },
+  ],
+
+  windows: [
+    { id: "bar", title: "Главная панель", no_scroll: true, blocks: [
+      { kind: "editor_bar",
+        buttons: [
+          { icon: "play", text: "Играть", key: "Ctrl+P" },
+          { icon: "pause", text: "Пауза", disabled: true },
+          { icon: "stop", text: "Стоп", disabled: true },
+        ],
+        launch: "Запуск: ТЭМ2 · «отсюда» · 12:40 · лето · ясно",
+        after: [{ text: "Собрать маршрут", key: "Ctrl+B" }],
+        mode: "Режим: Правка · правок сигнализации: 2 (горячая перезагрузка: вкл)" },
+    ] },
+
+    { id: "hierarchy", title: "Иерархия", blocks: [
+      { row: [{ input: "", hint: "поиск по иерархии…", width: 262 }] },
+      { tree: [
+        { text: "Участок Сосновка — Кедровая", children: [
+          { text: "Мир", open: false, children: ["Тайл −4493, 14580"] },
+          { text: "Сигнализация (родная)", children: [
+            { text: "Станция Берёзово", children: [
+              { text: "Входные", children: [
+                "Н",
+                { text: "Ч  — 2 правки", selected: true },
+              ] },
+              { text: "Выходные (12)", open: false, children: ["Ч6", "Ч4", "ЧII", "ЧI", "Ч3", "Ч5", "Н6", "Н4", "НII", "НI", "Н3", "Н5"] },
+              { text: "Маневровые (4)", open: false, children: ["М1", "М2", "М3", "М4"] },
+              { text: "Проходные (4)", open: false, children: ["1", "2", "3", "4"] },
+              { text: "Маршруты (23)", open: false, children: ["Н → IП", "Н → 3П", "Н → 5П", "…"] },
+            ] },
+            { text: "Перегон Сосновка — Берёзово", open: false, children: ["Проходные"] },
+            { text: "Перегон Берёзово — Липовая", open: false, children: ["Проходные"] },
+            { text: "Станция Липовая", open: false, children: ["Входные"] },
+            { text: "Модели светофоров (9)", open: false, children: ["YG_RY_I-new", "YG_RY-new", "YG_R-new", "Yx_RY-new", "GR_YW-new", "WB-new", "WR-new", "Head_I-new", "PS45_Left_YGR_YGW"] },
+          ] },
+          { text: "Трафик", open: false, children: ["Поезда"] },
+        ] },
+      ] },
+    ] },
+
+    { id: "inspector", title: "Инспектор", blocks: [
+      { text: "Объект мира: Signal", font: "bold" },
+      { props: [
+          ["Модель", "T_Signal_Head_YG_RY_I-new.s"],
+          ["Ключ", "тайл −4493, 14580 · UiD 5103"],
+          ["Место", "узел 439, 310,1 м, против направления"],
+          ["Головы RTS", "YG_R-new, Yx_RY_I-new, Yx_xY-new — в родном режиме не исполняются"],
+        ], label_width: 104 },
+      { row: [{ text: "Компонент", dim: true, width: 104 }, { combo: "Signal: родной", width: 232, options: ["Signal: родной"] }] },
+      { heading: "Правки этого светофора" },
+      { text: "functions: + маневровый", tone: "warn" },
+      { text: "было: [входной]", dim: true },
+      { text: "таблица, строка 3: следующий «любой»", tone: "warn" },
+      { text: "было: «закрыт»; обе в ROUTES/…/signalling.json5", dim: true },
+      { buttons: [
+          { button: "Вернуть выведенное" },
+          { button: "Показать на карте (F)" },
+          { button: "Открыть в Track control" },
+        ], per_row: 1 },
+      { heading: "Метки" },
+      { row: [{ chip: "выведено: откуда", tone: "info" }] },
+      { row: [{ chip: "правка · было: прежнее", tone: "warn" }] },
+      { text: "выведенное пересчитывается при пересборке; правка хранится с прежним значением", dim: true },
+    ] },
+
+    { id: "log", title: "Журнал", blocks: [
+      { table: {
+          columns: [{ title: "Время", width: 86 }, { title: "Откуда", width: 128 }, "Сообщение"],
+          rows: [
+            ["12:40:12", "Сигнализация", { text: "Правка Ч: функции + маневровый (было: входной) — сохранено в signalling.json5", tone: "warn" }],
+            ["12:41:05", "Перезагрузка", "Правила Ч пересобраны на лету: 9 строк, недостижима 1 (строка 4) — см. «Таблица показаний»"],
+            ["12:41:30", "Проверка", "Сигнализация Берёзово: ошибок 0, предупреждений 3, сведений 2"],
+            ["12:42:02", "Предпросмотр", "Ч: два жёлтых (строка 3) — маршрут на боковой, следующий закрыт"],
+          ],
+      } },
+    ] },
+    { id: "assets", title: "Ассеты", blocks: [{ text: "Ассеты маршрута: окно редактора карт, на этом листе не показано.", dim: true }] },
+    { id: "edit", title: "Правка", blocks: [{ text: "Правка: 3D-вид редактора карт, на этом листе закрыт вкладкой светофора.", dim: true }] },
+    { id: "game", title: "Игра", blocks: [{ text: "Игра: запуск маршрута из редактора, на этом листе не идёт.", dim: true }] },
+
+    { id: "doc", title: "Светофор Ч", blocks: [
+      { active: 0, tabs: [
+        { title: "Свойства и предпросмотр", blocks: [
+          { columns: [
+            // ---- the form
+            [
+              { row: [
+                  { text: "Светофор Ч", font: "title" },
+                  { chip: "входной, чётный · станция Берёзово", tone: "info" },
+                  "->",
+                  { chip: "2 правки", tone: "warn" },
+              ] },
+              { row: [{ text: "Литера", dim: true, width: 120 }, { input: "Ч", width: 110 }, { chip: "выведено: .rtsdb, имя SignalUnit", tone: "info" }] },
+              { row: [
+                  { text: "Станция", dim: true, width: 120 },
+                  { combo: "Берёзово", width: 200, options: ["Берёзово", "Липовая", "Сосновка"] },
+                  { chip: "выведено: подписи «Берёзово п.N»", tone: "info" },
+              ] },
+              { row: [
+                  { text: "Направление", dim: true, width: 120 },
+                  "чётное, с перегона Берёзово — Липовая",
+                  "->",
+                  { chip: "выведено: TDB", tone: "info" },
+              ] },
+              { heading: "Функции" },
+              { columns: [
+                [
+                  { row: [{ check: "входной", on: true }, { chip: "выведено: UnitFlags 1", tone: "info" }] },
+                  { row: [{ check: "маршрутный" }] },
+                  { row: [{ check: "проходной" }] },
+                ],
+                [
+                  { row: [{ check: "выходной" }] },
+                  { row: [{ check: "маневровый", on: true }, { chip: "правка · было: нет", tone: "warn" }] },
+                  { row: [{ check: "заградительный" }] },
+                ],
+              ] },
+              { text: "Маневровый: лунно-белый Б горит ровно при маневровом маршруте от Ч (светофор совмещён с маневровым).", dim: true },
+              { heading: "Линзы сверху вниз — место на модели" },
+              { table: {
+                  columns: [
+                    { title: "№", width: 30, align: "m" },
+                    { title: "Линза", width: 74 },
+                    { title: "Цвет", width: 146 },
+                    { title: "x; y, м", width: 100 },
+                    { title: "Огней", width: 64 },
+                    "Назначение",
+                  ],
+                  rows: [
+                    ["1", "Ж (Ж1)", [{ lamp: "yellow" }, "жёлтый"], "0,00; 7,41", "3 → 1", "поездные показания"],
+                    ["2", "З", [{ lamp: "green" }, "зелёный"], "0,00; 7,12", "1", "поездные показания"],
+                    ["3", "К", [{ lamp: "red" }, "красный"], "0,00; 6,29", "2 → 1", "запрещающий"],
+                    ["4", "Ж (Ж2)", [{ lamp: "yellow" }, "жёлтый"], "0,00; 6,00", "2 → 1", "по боковому: два жёлтых"],
+                    ["5", "Б", [{ lamp: "white" }, "лунно-белый"], "0,00; 5,24", "1", "пригласительный, маневровый"],
+                  ],
+              } },
+              { row: [
+                  { chip: "выведено: огни голов sigcfg, сведены по месту (3 см по x и y, 12 см по z)", tone: "info" },
+                  "->",
+                  { button: "Линзы модели…", width: 150 },
+              ] },
+              { heading: "Указатели и кодирование АЛС" },
+              { row: [
+                  { text: "Указатель", dim: true, width: 120 },
+                  "нет: объект указателя рядом не найден",
+                  "->",
+                  { button: "Присоединить…", width: 150 },
+              ] },
+              { row: [
+                  { text: "Код АЛС", dim: true, width: 120 },
+                  { combo: "АЛСН · 25 Гц", width: 230, options: ["АЛСН · 25 Гц", "АЛСН · 50 Гц", "нет"] },
+                  { chip: "выведено: электротяга ~25 кВ", tone: "info" },
+              ] },
+              { text: "кодируется участок приближения к Ч (2П-5); коды З / Ж / КЖ — по показанию, столбец таблицы", dim: true, indent: 128 },
+              { row: [
+                  { text: "Шаблон", dim: true, width: 120 },
+                  { combo: "входной, трёхзначная АБ (cis.entry)", width: 340, options: ["входной, трёхзначная АБ (cis.entry)"] },
+                  "->",
+                  { button: "Таблица показаний…", width: 190 },
+              ] },
+              { heading: "Проверка светофора" },
+              { row: [{ icon: "ok", tone: "ok" }, { text: "Все показания шаблона есть в линзах модели: Ж, З, К, ЖЖ, К+Б миг, Б.", wrap: true }] },
+              { row: [
+                  { icon: "warn", tone: "warn" },
+                  { text: "Строка 4 таблицы недостижима: её перекрывает строка 3 (правка «следующий: любой»).", tone: "warn", wrap: true },
+              ] },
+              { row: [
+                  { icon: "info", tone: "info" },
+                  { text: "Маневровый Б и пригласительный Б — одна линза 5: при маневровом горит ровно, при пригласительном мигает.", wrap: true },
+              ] },
+            ],
+            // ---- the live preview
+            [
+              { heading: "Предпросмотр по ситуации" },
+              { columns: [
+                [
+                  { lights: "ЖЗКЖБ", lit: [0, 3], radius: 14, texts: ["Ж1 — горит", "З", "К", "Ж2 — горит", "Б"] },
+                ],
+                [
+                  { text: "Ситуация", font: "bold" },
+                  { text: "Маршрут от Ч", dim: true },
+                  { row: [{ radio: "нет" }] },
+                  { row: [{ radio: "на главный путь (IIП)" }] },
+                  { row: [{ radio: "на боковой путь (4П, стрелка 6 в «−»)", on: true }] },
+                  { text: "Свободных блок-участков", dim: true },
+                  { row: [{ slider: "1 из 3", fraction: 0.3333, width: 240 }] },
+                  { text: "входному не нужен: строки cis.entry его не читают", dim: true },
+                  { text: "Следующий светофор (Ч4)", dim: true },
+                  { row: [{ combo: "закрыт: красный", width: 230, options: ["закрыт: красный", "открыт: жёлтый", "открыт на боковой: два жёлтых", "свободно: зелёный", "погас / неисправен"] }] },
+                  { row: [{ check: "Пригласительный (команда ДСП)" }] },
+                ],
+              ], widths: [178, 1] },
+              { card: [
+                  { row: [{ text: "Показание:", dim: true }, { lamp: "yellow" }, { lamp: "yellow" }, { text: "два жёлтых", font: "bold", tone: "warn" }] },
+                  { text: "на боковой путь со скоростью 40 км/ч, следующий закрыт" },
+                  { props: [
+                      ["Код АЛС на 2П-5", "Ж (жёлтый)"],
+                      ["Сработала", "строка 3 таблицы cis.entry · RTS-аспект для DLL: APPROACH_1 (выведен)"],
+                    ], label_width: 130 },
+                ], tone: "warn" },
+              { text: "Та же ситуация на схеме станции: Ч → 4П задан, Ч4 закрыт", dim: true },
+              { diagram: {
+                  state: { routes: ["Ч-4П"], signals: { "Ч": "YY", "Ч4": "R", "4": "G" } },
+                  view: [38, -2.5, 63.2, 6.5],
+                  section_names: false,
+                  platforms: false,
+                  stretch_arrows: false,
+              } },
+            ],
+          ], widths: [704, 1], borders: true },
+        ] },
+        { title: "Таблица показаний", blocks: [{ text: "Таблица показаний светофора Ч — лист 39 плана.", dim: true }] },
+        { title: "Линзы модели", blocks: [{ text: "Линзы модели светофора — лист 40 плана.", dim: true }] },
+      ] },
+    ] },
+  ],
+}

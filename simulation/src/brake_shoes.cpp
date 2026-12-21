@@ -39,6 +39,13 @@ float shoe_force_limit(const formats::BrakeShoe shoe) noexcept {
     return rise > 0.0f ? standing / rise : standing;
 }
 
+float shoe_swap_factor(const formats::BrakeShoe fitted_for, const formats::BrakeShoe in_use) noexcept {
+    if (fitted_for == in_use || fitted_for == formats::BrakeShoe::unknown || in_use == formats::BrakeShoe::unknown) return 1.0f;
+    const float pressing = full_force(fitted_for);
+    const float own = shoe_friction(fitted_for, shoe_reference_speed, pressing);
+    return own > 0.0f ? shoe_friction(in_use, shoe_reference_speed, pressing) / own : 1.0f;
+}
+
 float shoe_factor(const formats::BrakeShoe shoe, const float speed_kmh, const float share) noexcept {
     const float full = full_force(shoe);
     const float reference = shoe_friction(shoe, shoe_reference_speed, full);

@@ -275,6 +275,7 @@ struct WindowOptions {
     // window's tape is printed.
     bool capture_tape = false;
     std::optional<std::size_t> capture_air_inspector; // --capture-air-inspector <car, from 1>
+    bool capture_scripts = false; // --capture-scripts: the "Scripts (mods)" window open (with the panels)
     bool capture_profile = false; // the profile strip (Ctrl+F4) on at 0.2 of capture_at
     // --frame-log <file>: a CSV line a frame (its time, the CPU stages, the
     // GPU's frame when measured, the lamps), for finding stutters.

@@ -1,0 +1,177 @@
+// Sheet 10 of the plan (docs/images/signalling/10-dsp-park-view.png): the
+// station by parks. The receiving park is open: a cut of Берёзово, tracks I, 3,
+// 5 with the throat Н; the crossover to track II and the tracks' far ends are
+// stubs to the neighbouring parks, each with the name of who controls it. A
+// park is chosen by the tabs above the diagram or by the list «Парк:».
+{
+  base: "dsp-base.json5",
+  sheet: "10",
+  title: "АРМ ДСП: станция по паркам",
+  caption: "открыт парк приёма (пути I, 3, 5 и горловина Н); парк отправления и горловина Ч свёрнуты в обрубки с именем распорядителя; выбор парка вкладками и списком",
+
+  tabs: [
+    { title: "Вся станция", id: "station" },
+    { title: "Парк приёма", id: "park" },
+    { title: "Парк отправления", id: "park_out" },
+    { title: "Горловина Ч", id: "throat" },
+  ],
+  // The ДСП's console with the parks' list first at the right.
+  dock: {
+    split: "up", size: 58,
+    a: { windows: ["commands"], no_tab_bar: true },
+    b: {
+      split: "right", size: 404,
+      a: ["parks", "object", "train"],
+      b: {
+        split: "down", size: 296,
+        a: { split: "left", ratio: 0.55, a: ["queue", "automation"], b: ["journal", "responsible"] },
+        b: ["station", "park", "park_out", "throat"],
+      },
+    },
+  },
+  front: ["park", "parks"],
+
+  bell: { text: "Звонок: к Н — поезд 2403", tone: "warn", icon: "bell" },
+  // The whole station, behind the park's tab.
+  state: {
+    routes: ["Н-3П"],
+    trains: [
+      { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+      { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 34 },
+    ],
+    signals: { "Н": "YY", "1": "R" },
+    selected: [["signal", "Н"]],
+  },
+
+  windows: [
+    {
+      id: "park",
+      title: "Парк приёма",
+      no_scroll: true,
+      blocks: [
+        { row: [
+            { combo: "Парк: приёма — пути I, 3, 5", width: 330,
+              options: ["Парк: приёма — пути I, 3, 5", "Парк: отправления — пути II, 4, 6", "Парк: горловина Ч — стрелки 2–14"] },
+            { toggle: "Номера поездов", on: true },
+            { toggle: "Имена секций", on: true },
+            "->",
+            { chip: "Управление парком: ДСП (вы)", tone: "info" },
+        ] },
+        // The cut: the park is x up to 46.6 and y up to 0.95 of the station; what is past it is covered, the
+        // stubs to the neighbouring parks are drawn there.
+        { id: "park_cut", height: 402, diagram: {
+            view: [-2.9, -5.9, 55.4, 2.9],
+            yscale: 1.75,
+            stretches: false,
+            state: {
+              routes: ["Н-3П"],
+              trains: [
+                { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", x: 1.25 },
+                { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 34 },
+              ],
+              signals: { "Н": "YY", "1": "R" },
+              selected: [["signal", "Н"]],
+            },
+            overlays: [
+              { dim: [[46.6, -9], [80, 6]], alpha: 1 },
+              { dim: [[-9, 0.95], [80, 6]], alpha: 1 },
+              { frame: [[-2.9, -5.9], [46.6, 0.95]], tone: "dim", pad: 0, width: 1 },
+              // Up: the crossover to track II (the departure park).
+              { line: [[7.95, 0.95], [8.4, 1.4], [8.4, 1.85]], dash: true, tone: "neutral", width: 3 },
+              { label: "→ парк отправления (ДСП-2: игрок_2)", at: [8.4, 2.3], tone: "neutral" },
+              // Right: tracks I, 3, 5 go on into the throat Ч.
+              { line: [[46.6, 0], [47.7, 0]], dash: true, tone: "neutral", width: 4 },
+              { line: [[46.6, -2], [47.7, -2]], dash: true, tone: "neutral", width: 4 },
+              { line: [[46.6, -4], [47.7, -4]], dash: true, tone: "neutral", width: 4 },
+              { line: [[48.0, 0.14], [48.35, 0.14], [48.35, -4.14], [48.0, -4.14]], tone: "neutral" },
+              { label: "→ горловина Ч", at: [48.8, -1.7], tone: "neutral", anchor: "lm" },
+              { text: "(ДЦ: ДНЦ участка)", at: [48.8, -2.25], tone: "dim", anchor: "lm" },
+              { text: "пути I, 3, 5", at: [48.8, -2.7], tone: "dim", anchor: "lm" },
+              // The stretch at the left, under line I.
+              { text: "← перегон Сосновка — Берёзово", at: [-0.5, -1.55], tone: "dim", font: "sans", anchor: "lm" },
+            ],
+        } },
+        { heading: "Парк приёма: что видно и что свёрнуто" },
+        { text: "Вид парка — вырезка схемы: пути I, 3, 5 и горловина Н. Соседние парки свёрнуты в обрубки с именем распорядителя; щелчок по обрубку открывает парк. Маршрут в чужой парк задаётся с согласия его распорядителя.", dim: true },
+        { spacer: -24 },
+        { legend: [
+            ["line", "track", "свободно"],
+            ["line", "route", "поездной маршрут"],
+            ["line", "occupied", "занято"],
+            ["dashed", "neutral", "обрубок: соседний парк"],
+            ["frame", "selected", "выбран: Н"],
+            ["lamp", ["lamp_yellow", "lamp_yellow"], "огни как на месте"],
+        ] },
+      ],
+    },
+    // The parks and who controls each.
+    {
+      id: "parks",
+      title: "Парки",
+      blocks: [
+        { title: "Парки Берёзово", chip: { text: "3 района", tone: "info" } },
+        { table: {
+            columns: ["Парк", { title: "Пути", width: 96 }, "Управляет"],
+            rows: [
+              { cells: ["Парк приёма", "I, 3, 5", { text: "ДСП (вы)", tone: "info" }], selected: true },
+              ["Парк отправления", "II, 4, 6", "ДСП-2: игрок_2"],
+              ["Горловина Ч", "стрелки 2–14", "ДЦ: ДНЦ участка"],
+            ],
+        } },
+        { text: "Выбор парка — вкладками над схемой или списком «Парк:» слева вверху.", dim: true },
+        { heading: "Парк приёма" },
+        { props: [
+            ["Пути", "I — 850 м, 3 — 830 м, 5 — 820 м (полезная длина)"],
+            ["Горловина", "Н: стрелки 1, 9, 11"],
+            ["Маршрутов", "1: Н → 3П (2403 на приближении)"],
+            ["Граница", "выходные Н3, НI, Н5; съезд 1-3 к парку отправления"],
+        ] },
+        { heading: "Обрубки" },
+        { props: [
+            ["Вверху", "съезд 1-3 → парк отправления, ДСП-2: игрок_2"],
+            ["Справа", "пути I, 3, 5 → горловина Ч, ДЦ: ДНЦ участка"],
+        ] },
+      ],
+    },
+    // The protocol filtered to the park's events.
+    {
+      id: "journal",
+      title: "Протокол",
+      blocks: [
+        { row: [
+            { combo: "События: мой парк", width: 190, options: ["События: все", "События: мой парк", "События: команды", "События: сервер"] },
+            { input: "", hint: "поиск по протоколу…", width: 462 },
+        ] },
+        { table: {
+            columns: [{ title: "Дата и время", width: 172 }, "Сообщение"],
+            rows: [
+              ["14.12.2026 12:40:02", "ДСП-2: Маневровый М1 → IIП задан (парк отправления)"],
+              ["14.12.2026 12:40:58", { text: "Поезд 2403 вступил на приближение к Н — звонок", tone: "warn" }],
+              ["14.12.2026 12:41:05", "Маршрут Н → 3П: команда принята"],
+              ["14.12.2026 12:41:06", "Маршрут Н → 3П замкнут, Н: два жёлтых"],
+              ["14.12.2026 12:41:12", "ДНЦ: Согласие: выход Н3 → Липовая через горловину Ч"],
+            ],
+          }, height: -2 },
+      ],
+    },
+  ],
+
+  queue: [
+    {
+      route: "Н3 → Липовая",
+      train: { number: "2403", kind: "freight", dir: 1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "поезд 2403 ещё не прибыл на 3П; выход через горловину Ч — согласие ДНЦ получено",
+      by: "ДСП",
+    },
+  ],
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Парк приёма: ДСП (вы)", tone: "info" },
+    { text: "Парк отправления: ДСП-2 (игрок_2)" },
+    { text: "Горловина Ч: ДЦ (ДНЦ участка)" },
+    { text: "Звонок приближения: к Н, поезд 2403", tone: "warn", right: true },
+    { text: "Время игры 12:42:07 · ×1", right: true },
+  ],
+}

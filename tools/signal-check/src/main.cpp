@@ -190,6 +190,7 @@ int run_route(const core::Vfs& vfs, const core::VirtualPath& route, const format
         driver->throttle = driver->notches / 3;
         const simulation::Train* list[] = {&train};
         std::size_t passed = 0, at_danger = 0, steps = 0, free_runs = 0, chain_runs = 0;
+        std::size_t white_marker_steps = 0, distance_steps = 0;
         double run_ms = 0.0;
         std::string first_seen;
         for (int i = 0; i < 20 * 180; ++i) {
@@ -204,6 +205,19 @@ int run_route(const core::Vfs& vfs, const core::VirtualPath& route, const format
             ++steps;
             free_runs += signals.stats().free_runs;
             chain_runs += signals.stats().chain_runs;
+            // A DISTANCE head at RESTRICTING before the first train signal
+            // (the КЛУБ's white marker, klub.cpp): seen this step.
+            {
+                bool seen = false;
+                for (const auto& p : signals.positions(train, true)) {
+                    if (p.flags & 1u) break;
+                    if ((p.flags & 2u) && p.aspect[1] == 2) seen = true;
+                }
+                if (seen) ++white_marker_steps;
+                bool has_distance = false;
+                for (const auto& p : signals.positions(train, true)) has_distance = has_distance || (p.flags & 2u);
+                if (has_distance) ++distance_steps;
+            }
             const auto ahead = signals.ahead(train);
             if (first_seen.empty() && ahead.valid) {
                 first_seen = std::string(formats::to_string(ahead.aspect)) + " at "
@@ -220,6 +234,7 @@ int run_route(const core::Vfs& vfs, const core::VirtualPath& route, const format
             }
             if (train.speed() == 0.0 && driver->brake == simulation::DriverHandles::BrakeHandle::emergency && i > 200) break;
         }
+        std::printf("  path %s: a white marker before the train signal %zu steps, a DISTANCE head ahead %zu\n", path.file.c_str(), white_marker_steps, distance_steps);
         std::printf("  path %s: first signal %s; passed %zu (%zu at danger); %.1f km/h at the end; %.3f ms/step, "
                     "%.1f free + %.1f chain runs/step\n",
                     path.file.c_str(), first_seen.empty() ? "none" : first_seen.c_str(), passed, at_danger,

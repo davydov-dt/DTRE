@@ -85,6 +85,14 @@ public:
         (void)voice;
         (void)on;
     }
+    // How fast the voice's source moves, m/s of game time, scene
+    // coordinates (SoundInputs::velocity): its Doppler shift is reckoned
+    // from it and the listener's (AudioEngine::set_listener), not from the
+    // frames' distances.
+    virtual void set_velocity(VoiceId voice, const glm::vec3& velocity) {
+        (void)voice;
+        (void)velocity;
+    }
 };
 
 enum class SoundCamera : std::uint8_t { external, cab, passenger };
@@ -132,6 +140,11 @@ struct SoundInputs {
     // or loop from the car's outside script out of step with the cab's own
     // (a flanger, testers 2026-12-05).
     bool with_listener = false;
+    // The source's velocity, m/s of game time, scene coordinates (a car's:
+    // its heading times its speed from the simulation; zero: standing).
+    // The Doppler shift goes by it, so neither the frames' times nor the
+    // time's acceleration change it (testers 2026-12-19).
+    glm::vec3 velocity{};
     // RTS sound object flag 0x20 (.ws sources and level crossings, 0x41B6D0
     // and 0x4210D9): every stream fades with the distance variable by its
     // Attenuation, the default rule when it has none (0x4A7764), unless its

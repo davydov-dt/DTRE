@@ -14,35 +14,23 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
 #include <glm/vec3.hpp>
 
 #include <openrts/formats/zds_route.hpp>
+#include <openrts/track/sections.hpp>
 
 #include "layout.hpp"
+#include "signal_set.hpp"
 
 namespace openrts::zds {
 
-struct SignalSet; // signal_set.hpp
-
-
 // One section of the fitted line, its start in MSTS axes (metres from the
-// origin tile's centre).
-struct FittedSection {
-    bool curved = false;
-    double length{}; // m, in plan
-    double radius{}; // m, curves
-    double angle{};  // radians, + to the right (as MSTS's tsection)
-    glm::dvec3 start{};
-    double heading{}; // radians, forward (sin, 0, cos)
-    double pitch{};   // radians, + downhill
-    // The forward run of the section along its start heading (its length
-    // for a straight, R sin|angle| for an arc): openRTS's and RTS's height
-    // goes down by sin(pitch) times it.
-    [[nodiscard]] double forward() const;
-};
+// origin tile's centre): track/sections.hpp's.
+using track::FittedSection;
 
 // One ZDS element: the sections from its start point to its end point.
 struct FittedElement {
@@ -64,10 +52,7 @@ enum class ElementKind { straight, curve, other };
 [[nodiscard]] std::vector<FittedElement> fit_track(const std::vector<glm::dvec3>& zds_points, const std::vector<ElementKind>& kinds = {});
 
 // A point `along` metres into the fitted line (MSTS axes): position and heading.
-struct LinePoint {
-    glm::dvec3 at{};
-    double heading{};
-};
+using track::LinePoint;
 [[nodiscard]] LinePoint point_along(const std::vector<FittedElement>& line, double along);
 
 // An object of the scenery (scenery.hpp): a shape of the route's SHAPES at a
@@ -118,6 +103,14 @@ struct WrittenRoute {
     // theirs), speed posts, platforms (a pair of items each).
     std::size_t signals{}, signals_at_models{}, speed_posts{}, platforms{};
     std::size_t closed_signals{}; // the scenery's signal models lit closed
+    // The signals' liters on their masts: a Static a signal (liter_plates),
+    // the shapes they name (signal_set.hpp's write_liter_plates makes them).
+    std::size_t liter_plates{};
+    std::map<std::string, LiterPlate> plates;
+    // The signs on masts (the pre-entry stripes): a Static each, their
+    // shapes (write_signal_signs makes them).
+    std::size_t signs{};
+    std::map<std::string, SignalSign> sign_shapes;
     std::size_t kilometre_posts{}; // the КЛУБ's coordinate: posts by the .trk's pickets, no sign
     // The electrification written: substations (an electrosection each),
     // track nodes with a wire, the kinds of current.

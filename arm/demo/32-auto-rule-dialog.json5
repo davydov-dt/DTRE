@@ -1,0 +1,247 @@
+// Sheet 32 of the plan (docs/images/signalling/32-auto-rule-dialog.png): the
+// dialog of a rule of the server's automation, «Грузовые нечётные 68** —
+// приём на 4П или 5П, отправление по плану»: the condition and the route at
+// the left, what it gives and the check (it overlaps rule 3) at the right.
+// Behind it the rules window of sheet 31, dimmed.
+{
+  base: "dsp-base.json5",
+  sheet: "32",
+  title: "Правило автоматики сервера",
+  caption: "«Грузовые нечётные 68** — приём на 4П или 5П, первый свободный; отправление по плану»; проверка: пересекается с правилом 3 и при равном приоритете не сработает",
+
+  commands: [
+    { label: "Поездной маршрут", sub: "F1" },
+    { label: "Маневровый", sub: "F2" },
+    { label: "Отмена маршрута", sub: "F3" },
+    { label: "Пригласительный", sub: "ответственная", responsible: true },
+    { label: "Стрелки", sub: "F5" },
+    { label: "Закрыть путь", sub: "F7" },
+    { label: "Смена направления", sub: "F8" },
+    { label: "Автодействие", sub: "вкл: 1 маршрут · F9" },
+    { label: "Автоматика", sub: "окно открыто · F10", chosen: true },
+  ],
+  command: "",
+  mode: "Правила автоматики: новое правило",
+  mode_hint: "диалог открыт — пульт под ним недоступен",
+
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Поручено автоматике: 3 поезда" },
+    { text: "Автоматика: работает", tone: "ok", right: true },
+    { text: "Время игры 12:42:07 · ×1", right: true },
+  ],
+
+  queue: [
+    {
+      route: "Н3 → Липовая",
+      train: { number: "2403", kind: "freight", dir: 1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "поезд 2403 ещё не прибыл на 3П",
+      by: "Автоматика",
+    },
+    {
+      route: "ЧII → Сосновка",
+      train: { number: "6812", kind: "suburb", dir: -1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "занят перегон Берёзово — Сосновка: поезд 6814",
+      by: "Автоматика",
+    },
+  ],
+
+  dock: {
+    split: "up", size: 58,
+    a: { windows: ["commands"], no_tab_bar: true },
+    b: {
+      split: "down", size: 452,
+      a: { split: "right", size: 780, a: ["rules_check"], b: ["rule_result"] },
+      b: ["rules", "automation", "queue"],
+    },
+  },
+  front: ["rules", "rule_result", "rules_check"],
+
+  windows: [
+    {
+      id: "rules",
+      title: "Правила автоматики",
+      no_scroll: true,
+      blocks: [
+        { title: "Правила автоматики сервера · станция Берёзово" },
+        { spacer: 6 },
+        { table: {
+            columns: [
+              { title: "№", width: 36, align: "m" },
+              { title: "Категория", width: 150 },
+              { title: "Маска номера", width: 130 },
+              { title: "Направление", width: 130 },
+              { title: "Время", width: 190 },
+              { title: "Приём: путь", weight: 0.5 },
+              { title: "Выход", weight: 0.5 },
+              { title: "Приоритет", width: 100, align: "m" },
+            ],
+            rows: [
+              ["1", "пассажирский", "24**", "нечётное", "любое", "3П, IП — по плану; без пути в плане: 3П", "по плану", "1"],
+              ["2", "пассажирский", "24**", "чётное", "любое", "IIП", "по плану: ЧII → Сосновка", "1"],
+              ["3", "грузовой", "6***", "нечётное", "любое", "5П, 3П — первый свободный", "по плану", "2"],
+              ["4", "грузовой", "****", "чётное", "любое", "4П, 6П — первый свободный", "по плану: Ч4 / Ч6 → Сосновка", "2"],
+              ["5", "любая", "*", "нечётное", "проход без остановки", "IП — сквозной пропуск", "НI → Липовая сразу", "3"],
+              ["6", "грузовой", "2410", "чётное", "12:00–14:00", "4П — указание ДНЦ 12:41", "выкл", "1"],
+              ["7", "маневровый", "ТЭМ*", "любое", "—", "не задавать", "выкл", "—"],
+              { cells: ["8", "грузовой", "68**", "нечётное", "любое", "4П, 5П — первый свободный (новое)", "по плану", "2"], selected: true },
+            ],
+          },
+          height: -1,
+        },
+      ],
+    },
+    {
+      id: "rule_result",
+      title: "Правило 8: что получится",
+      no_scroll: true,
+      blocks: [
+        { props: [
+            ["Подходят", "грузовые нечётные 6800–6899 без пути в плане"],
+            ["Приём", "Н → 4П или Н → 5П, первый свободный"],
+          ], label_width: 160 },
+        { diagram: {
+            section_names: false,
+            state: { candidates: { tracks: ["4П", "5П"] } },
+          },
+          height: -1,
+        },
+      ],
+    },
+    {
+      id: "rules_check",
+      title: "Проверка правил",
+      blocks: [
+        { row: [{ icon: "warn", tone: "warn" }, { text: "Правила 3 и 8 пересекаются: нечётные грузовые 6801–6899.", tone: "warn", wrap: true }] },
+        { row: [{ icon: "warn", tone: "warn" }, { text: "Правила 1 и 5 пересекаются: нечётный пассажирский без остановки.", tone: "warn", wrap: true }] },
+      ],
+    },
+  ],
+
+  // ---- the dialog, the console behind it dimmed
+  dim: 0.6,
+  floats: [
+    {
+      id: "rule",
+      close: false,
+      title: "Правило автоматики 8 (новое) · станция Берёзово",
+      rect: [300, 170, 1320, 656],
+      blocks: [
+        { columns: [
+            // the form
+            [
+              { columns: [
+                  [{ text: "Название", dim: true }],
+                  [
+                    { row: [{ input: "Грузовые нечётные 68**", width: 420 }] },
+                    { row: [{ check: "Правило включено", on: true }] },
+                  ],
+                ], widths: [196, 1] },
+              { heading: "Условие: каким поездам" },
+              { columns: [
+                  [{ text: "Категория", dim: true }],
+                  [{ row: [{ combo: "грузовой", width: 220, options: ["любая", "пассажирский", "грузовой", "маневровый"] }] }],
+                ], widths: [196, 1] },
+              { columns: [
+                  [{ text: "Маска номера", dim: true }],
+                  [
+                    { row: [{ input: "68**", width: 120 }] },
+                    { text: "* — любая цифра: подходят номера 6800–6899", dim: true },
+                  ],
+                ], widths: [196, 1] },
+              { columns: [
+                  [{ text: "Направление", dim: true }],
+                  [{ row: [{ radio: "нечётное", on: true }, { gap: 6 }, { radio: "чётное", on: false }, { gap: 6 }, { radio: "любое", on: false }] }],
+                ], widths: [196, 1] },
+              { columns: [
+                  [{ text: "Время", dim: true }],
+                  [
+                    { row: [{ combo: "любое", width: 220, options: ["любое", "проход без остановки", "интервал…"] }] },
+                    { row: [{ check: "Только поезда без пути в плане ГИД", on: true }] },
+                    { text: "путь из плана всё равно важнее любого правила", dim: true },
+                  ],
+                ], widths: [196, 1] },
+              { heading: "Маршрут: куда принять, как отправить" },
+              { columns: [
+                  [{ text: "Приём", dim: true }],
+                  [
+                    { row: [{ radio: "на путь из плана", on: false }] },
+                    { row: [{ radio: "на один из путей — первый свободный", on: true }] },
+                    { row: [
+                        { gap: 26 },
+                        { chip: "1. 4П  ×", tone: "info" },
+                        { chip: "2. 5П  ×", tone: "info" },
+                        { combo: "+ добавить путь", width: 180, options: ["3П", "6П", "IП", "IIП"] },
+                    ] },
+                    { text: "порядок — очерёдность: 4П, потом 5П", dim: true, indent: 26 },
+                    { row: [{ radio: "не задавать, оставить ДСП", on: false }] },
+                  ],
+                ], widths: [196, 1] },
+              { columns: [
+                  [{ text: "Путь занят", dim: true }],
+                  [
+                    { row: [{ check: "Только если путь свободен", on: true }] },
+                    { text: "иначе маршрут ждёт; причина видна в очереди", dim: true },
+                  ],
+                ], widths: [196, 1] },
+              { columns: [
+                  [{ text: "Отправление", dim: true }],
+                  [{ row: [{ combo: "по плану ГИД: выход и время из плана", width: 410, options: ["по плану ГИД: выход и время из плана", "сразу, на свободный перегон", "не задавать, оставить ДСП"] }] }],
+                ], widths: [196, 1] },
+              { columns: [
+                  [{ text: "Приоритет", dim: true }],
+                  [{ row: [
+                      { input: "2", width: 60 },
+                      { button: "−", width: 26 },
+                      { button: "+", width: 26 },
+                      { text: "1 — проверяется первым", dim: true },
+                  ] }],
+                ], widths: [196, 1] },
+              { columns: [
+                  [{ text: "Место в списке", dim: true }],
+                  [{ row: [{ combo: "в конец (после правила 7)", width: 410, options: ["в конец (после правила 7)", "выше правила 3"] }] }],
+                ], widths: [196, 1] },
+            ],
+            // what it gives and the check
+            [
+              { heading: "Что получится" },
+              { props: [
+                  ["1-й выбор", "Н → 4П: стрелки 1−, 3−, 5−, 7−; 40 км/ч"],
+                  ["2-й выбор", "Н → 5П: стрелки 1+, 9−, 11+; 40 км/ч"],
+                ], label_width: 110 },
+              { diagram: {
+                  view: [-2.9, -5.6, 44.6, 7.0],
+                  section_names: false,
+                  platforms: false,
+                  state: { preview: ["Н-4П"], candidates: { tracks: ["4П", "5П"] } },
+                },
+                height: 214,
+              },
+              { legend: [["frame", "candidate", "пути правила"], ["dash", "preview", "1-й выбор: Н → 4П"]] },
+              { heading: "Проверка" },
+              { card: [
+                  { row: [{ icon: "warn", tone: "warn" }, { text: "Пересекается с правилом 3 «Грузовые нечётные 6***»", font: "bold", tone: "warn" }] },
+                  { text: "Оба подходят нечётным грузовым 6801–6899. Приоритет у обоих 2, правило 3 выше в списке: сработает оно (5П, 3П), а это правило — никогда.", indent: 24 },
+                  { row: [{ gap: 16 }, { button: "Поставить выше правила 3" }, { button: "Приоритет 1" }, { button: "Показать правило 3" }] },
+                ], tone: "warn" },
+              { row: [{ icon: "ok", tone: "ok" }, { text: "Маршруты Н → 4П и Н → 5П есть в таблице маршрутов (оба найдены в .rtsdb).", wrap: true }] },
+              { row: [{ icon: "warn", tone: "warn" }, { text: "5П — 720 м полезной длины: поезду длиннее автоматика задаст 4П (850 м).", tone: "warn", wrap: true }] },
+              { row: [{ icon: "info", tone: "info" }, { text: "Поездов под правило в плане на 2 ч нет: 6812 и 6814 — чётные.", wrap: true }] },
+            ],
+          ], widths: [620, 1], borders: true },
+        { spacer: -36 },
+        { separator: true },
+        { row: [
+            { text: "Сохранённое правило уходит на сервер по «Отправить на сервер» в окне правил", dim: true },
+            "->",
+            { button: "Сохранить правило", tone: "ok" },
+            { button: "Отмена" },
+        ] },
+      ],
+    },
+  ],
+}

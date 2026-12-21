@@ -6,6 +6,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cmath>
 #include <map>
@@ -21,6 +23,14 @@ namespace openrts::audio {
 float doppler_pitch(const float receding_speed) noexcept {
     const float v = std::clamp(receding_speed, -90.0f, 90.0f);
     return speed_of_sound / (speed_of_sound + v);
+}
+
+float doppler_dead_zone(const float receding_speed) noexcept {
+    // Nothing below 1 m/s, all of it from 3 m/s, a smoothstep between: the
+    // speed given back grows with the speed in (v times a factor rising
+    // from 0 to 1), so the pitch never jumps at the zone's edge.
+    const float t = std::clamp((std::abs(receding_speed) - 1.0f) / 2.0f, 0.0f, 1.0f);
+    return receding_speed * t * t * (3.0f - 2.0f * t);
 }
 
 namespace {
@@ -92,11 +102,21 @@ struct AudioEngine::Impl {
         bool loops = false; // looping, not released
         bool held = false;  // stopped while silent (set)
         VoiceSpace space = VoiceSpace::flat;
-        // Doppler: the distance last set, when (the engine's clock), and the
-        // speed it changes at, smoothed.
-        float distance = -1.0f;
-        double distance_time = 0.0;
+        // Doppler (docs/sound.md): the source's velocity, m/s of game time,
+        // in miniaudio's space (X mirrored) as set_velocity gave it; a voice
+        // never given one (a mod's sound on a car) by its own positions,
+        // their last and when (the engine's clock), smoothed.
+        glm::vec3 velocity{0.0f};
+        bool velocity_given = false;
+        glm::vec3 last_position{0.0f};
+        double position_time = -1.0;
+        // The speed its distance to the listener grows at (dead zone
+        // applied), smoothed over a tenth of a second; started over for a
+        // new voice and when the listener jumped (listener_epoch).
         float receding = 0.0f;
+        double receding_time = -1.0;
+        std::uint32_t epoch = 0;
+        float doppler = 1.0f;       // the factor on its pitch now
         bool with_listener = false; // VoiceSink::set_with_listener: no Doppler
         SoundCategory category = SoundCategory::surroundings;
         float gain = 0.0f; // its own, before its category's volume (set)
@@ -115,6 +135,12 @@ struct AudioEngine::Impl {
     // The listener in miniaudio's axes (X mirrored), and its right.
     glm::vec3 listener{0.0f};
     glm::vec3 right{1.0f, 0.0f, 0.0f};
+    // The listener's velocity (miniaudio's space) and a count bumped when
+    // it jumped: put elsewhere, or a camera riding with something else (the
+    // voices' Doppler smoothing starts over).
+    glm::vec3 listener_velocity{0.0f};
+    bool listener_set = false;
+    std::uint32_t listener_epoch = 0;
 
     ma_engine engine{};
     bool initialized = false;
@@ -216,11 +242,20 @@ const std::string& AudioEngine::error() const noexcept {
     return impl_->error;
 }
 
-void AudioEngine::set_listener(const glm::vec3& position, const glm::vec3& forward) {
+void AudioEngine::set_listener(const glm::vec3& position, const glm::vec3& forward, const glm::vec3& velocity) {
     if (!ok()) return;
     ma_engine_listener_set_position(&impl_->engine, 0, -position.x, position.y, position.z);
     ma_engine_listener_set_direction(&impl_->engine, 0, -forward.x, forward.y, forward.z);
-    impl_->listener = {-position.x, position.y, position.z};
+    const glm::vec3 place{-position.x, position.y, position.z};
+    const glm::vec3 moving{-velocity.x, velocity.y, velocity.z};
+    // Put elsewhere (30 m at once: a camera switched, a jump to a train) or
+    // riding with something else (5 m/s at once: the camera taken off the
+    // train or put on another): the smoothing starts over.
+    if (impl_->listener_set && (glm::length(place - impl_->listener) > 30.0f || glm::length(moving - impl_->listener_velocity) > 5.0f))
+        ++impl_->listener_epoch;
+    impl_->listener_set = true;
+    impl_->listener_velocity = moving;
+    impl_->listener = place;
     // miniaudio's right: the direction across the world's up.
     const glm::vec3 across = glm::cross(glm::vec3{-forward.x, forward.y, forward.z}, glm::vec3{0.0f, 1.0f, 0.0f});
     if (glm::length(across) > 1e-4f) impl_->right = glm::normalize(across);
@@ -269,6 +304,30 @@ void AudioEngine::update() {
             it = impl_->remove(it);
         } else {
             ++it;
+        }
+    }
+    // OPENRTS_DOPPLER_TRACE=1 (automated runs): once a second of the output's
+    // clock, the listener's speed and the Doppler factors of the voices
+    // heard, by category (the player's train, the others, the world).
+    static const bool trace = std::getenv("OPENRTS_DOPPLER_TRACE") != nullptr;
+    if (trace && ok()) {
+        const double now = static_cast<double>(ma_engine_get_time_in_pcm_frames(&impl_->engine)) /
+                           static_cast<double>((std::max)(ma_engine_get_sample_rate(&impl_->engine), 1u));
+        static double next = 0.0;
+        if (now >= next) {
+            next = now + 1.0;
+            std::array<float, 3> low{2.0f, 2.0f, 2.0f}, high{0.0f, 0.0f, 0.0f};
+            std::array<int, 3> count{};
+            for (const auto& [id, voice] : impl_->voices) {
+                if (voice->space == VoiceSpace::flat || voice->held || voice->gain <= 0.0f) continue;
+                const std::size_t k = voice->category == SoundCategory::own_train ? 0 : voice->category == SoundCategory::other_trains ? 1 : 2;
+                low[k] = (std::min)(low[k], voice->doppler);
+                high[k] = (std::max)(high[k], voice->doppler);
+                ++count[k];
+            }
+            std::fprintf(stderr, "[doppler] %.1f s listener %.2f m/s own %d %.4f..%.4f others %d %.4f..%.4f world %d %.4f..%.4f\n", now,
+                         glm::length(impl_->listener_velocity), count[0], count[0] ? low[0] : 1.0f, count[0] ? high[0] : 1.0f, count[1],
+                         count[1] ? low[1] : 1.0f, count[1] ? high[1] : 1.0f, count[2], count[2] ? low[2] : 1.0f, count[2] ? high[2] : 1.0f);
         }
     }
 }
@@ -463,6 +522,22 @@ void AudioEngine::set_with_listener(const VoiceId id, const bool on) {
     if (const auto it = impl_->voices.find(id); it != impl_->voices.end()) it->second->with_listener = on;
 }
 
+void AudioEngine::set_velocity(const VoiceId id, const glm::vec3& velocity) {
+    if (const auto it = impl_->voices.find(id); it != impl_->voices.end()) {
+        it->second->velocity = {-velocity.x, velocity.y, velocity.z};
+        it->second->velocity_given = true;
+    }
+}
+
+void AudioEngine::reset_doppler() noexcept {
+    ++impl_->listener_epoch;
+}
+
+float AudioEngine::doppler_of(const VoiceId id) const {
+    const auto it = impl_->voices.find(id);
+    return it != impl_->voices.end() ? it->second->doppler : 1.0f;
+}
+
 void AudioEngine::stop(const VoiceId id) {
     if (const auto it = impl_->voices.find(id); it != impl_->voices.end()) impl_->remove(it);
 }
@@ -489,27 +564,49 @@ void AudioEngine::set(const VoiceId id, const float volume, const float pitch, c
     float pan = 0.0f;
     float doppler = 1.0f;
     if (voice.space != VoiceSpace::flat) {
-        const glm::vec3 away = glm::vec3{-position.x, position.y, position.z} - impl_->listener;
+        const glm::vec3 here{-position.x, position.y, position.z};
+        const glm::vec3 away = here - impl_->listener;
         const float distance = glm::length(away);
-        // How fast the distance changes, from one set to the next by the
-        // wall clock (a frame's step is noisy: smoothed over about 0.15 s).
-        // A jump (a camera put elsewhere, a voice started far away) starts
-        // over.
-        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        const double dt = now - voice.distance_time;
-        if (voice.distance >= 0.0f && dt > 1e-4 && dt < 0.5) {
-            const float speed = static_cast<float>((distance - voice.distance) / dt);
-            if (std::abs(speed) > 150.0f) {
-                voice.receding = 0.0f;
-            } else {
-                const float k = static_cast<float>(std::min(1.0, dt / 0.15));
-                voice.receding += (speed - voice.receding) * k;
+        // The output's own clock (the samples played): it stops while the
+        // output is paused and runs with the sound heard, not the frames.
+        const double now = static_cast<double>(ma_engine_get_time_in_pcm_frames(&impl_->engine)) /
+                           static_cast<double>((std::max)(ma_engine_get_sample_rate(&impl_->engine), 1u));
+        // The source's velocity: as given (a car's, from the simulation); a
+        // voice never given one by its own positions, set to set (a jump
+        // over 150 m/s: put elsewhere, standing from there).
+        glm::vec3 source = voice.velocity;
+        if (!voice.velocity_given) {
+            const double dt = now - voice.position_time;
+            if (voice.position_time < 0.0 || dt >= 0.5) {
+                voice.velocity = glm::vec3{0.0f};
+                voice.last_position = here;
+                voice.position_time = now;
+            } else if (dt > 1e-4) { // the clock moved on (it goes by the output's periods)
+                const glm::vec3 seen = (here - voice.last_position) / static_cast<float>(dt);
+                if (glm::length(seen) > 150.0f) {
+                    voice.velocity = glm::vec3{0.0f};
+                } else {
+                    voice.velocity += (seen - voice.velocity) * static_cast<float>(std::min(1.0, dt / 0.3));
+                }
+                voice.last_position = here;
+                voice.position_time = now;
             }
-        } else {
-            voice.receding = 0.0f;
+            source = voice.velocity;
         }
-        voice.distance = distance;
-        voice.distance_time = now;
+        // How fast the distance grows: the velocities' difference along the
+        // line from the listener (Doppler by the sound's way: what the
+        // simulation moves, not the frames' noise), with the dead zone.
+        const float along = distance > 1e-3f ? glm::dot(source - impl_->listener_velocity, away / distance) : 0.0f;
+        const float target = doppler_dead_zone(along);
+        const double dt = now - voice.receding_time;
+        if (voice.receding_time < 0.0 || voice.epoch != impl_->listener_epoch || dt >= 0.5) {
+            voice.receding = target;
+            voice.receding_time = now;
+        } else if (dt > 0.0) {
+            voice.receding += (target - voice.receding) * static_cast<float>(std::min(1.0, dt / 0.1));
+            voice.receding_time = now;
+        }
+        voice.epoch = impl_->listener_epoch;
         if (doppler_ && !voice.with_listener) doppler = doppler_pitch(voice.receding);
         if (distance > 1e-3f) pan = std::clamp(glm::dot(away / distance, impl_->right) * pan_depth, -1.0f, 1.0f);
         // Positional voices fall off as reference / distance beyond it.
@@ -520,6 +617,7 @@ void AudioEngine::set(const VoiceId id, const float volume, const float pitch, c
     voice.gain = gain;
     ma_sound_set_volume(&sound, gain * impl_->mix_of(voice.category));
     ma_sound_set_pan(&sound, pan);
+    voice.doppler = doppler;
     ma_sound_set_pitch(&sound, pitch * doppler);
 }
 

@@ -581,6 +581,11 @@ void SoundInstance::fire(Stream& stream, const std::size_t index, const float vo
                 sink.seek(id, start_frame);
             }
         }
+        // Its Doppler from its first set: riding with the listener or not,
+        // and its car's velocity (a voice set without them began with a
+        // shift glided off over a tenth of a second).
+        sink.set_with_listener(id, inputs.with_listener);
+        sink.set_velocity(id, inputs.velocity);
         sink.set(id, 0.0f, 1.0f, inputs.position); // real values follow in this update
         const bool region = playback == VoicePlayback::loop_region && clip->has_loop();
         // Fade brings a started loop in; a one-shot starts at its volume
@@ -1052,6 +1057,7 @@ void SoundInstance::update_streams(const float dt, const SoundInputs& raw_inputs
                 ? *frequency / static_cast<float>(voice.clip->sample_rate)
                 : 1.0f;
             sink.set_with_listener(voice.id, inputs.with_listener);
+            sink.set_velocity(voice.id, inputs.velocity);
             sink.set(voice.id, (std::max)(volume * voice.volume * voice.fade(), 0.0f), (std::max)(pitch, 0.01f),
                      inputs.position);
         };
@@ -1073,6 +1079,8 @@ void SoundInstance::update_streams(const float dt, const SoundInputs& raw_inputs
                 if (!clip) continue;
                 const auto id = sink.play(clip, VoicePlayback::once, voice.space);
                 if (!id) break;
+                sink.set_with_listener(id, inputs.with_listener);
+                sink.set_velocity(id, inputs.velocity);
                 sink.set(id, 0.0f, 1.0f, inputs.position);
                 voice.id = id;
                 voice.clip = std::move(clip);

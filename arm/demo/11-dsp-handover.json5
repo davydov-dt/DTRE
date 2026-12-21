@@ -1,0 +1,153 @@
+// Sheet 11 of the plan (docs/images/signalling/11-dsp-handover.png): the
+// station shared by two ДСП. The other one's district (the throat Н and the
+// tracks) is dimmed with his name on it; the dialog hands the throat Ч over:
+// to whom and when; switch 6 on the border is shared by both districts, its
+// owner is ДСП-1.
+{
+  base: "dsp-base.json5",
+  sheet: "11",
+  title: "АРМ ДСП: два района, передача управления",
+  caption: "горловина Н и пути у ДСП-2 — притушены с подписью; диалог передачи горловины Ч: кому и когда; общая для двух районов стрелка 6 — владелец ДСП-1",
+
+  // The ДСП's console with the districts' list first at the right.
+  dock: {
+    split: "up", size: 58,
+    a: { windows: ["commands"], no_tab_bar: true },
+    b: {
+      split: "right", size: 404,
+      a: ["districts", "object", "train"],
+      b: {
+        split: "down", size: 296,
+        a: { split: "left", ratio: 0.55, a: ["queue", "automation"], b: ["journal", "responsible"] },
+        b: ["station", "park", "stretch_left", "stretch_right"],
+      },
+    },
+  },
+  front: ["station", "districts"],
+
+  control: { text: "Управление: горловина Ч (вы)", tone: "info" },
+  bell: { text: "Звонок: к Ч — поезд 2406", tone: "warn", icon: "bell" },
+
+  state: {
+    routes: ["Н-3П", "Ч-4П"],
+    trains: [
+      { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+      { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 30 },
+      { number: "2406", section: "Пр-II-1", dir: -1, kind: "freight", side: "above", x: 58.75 },
+    ],
+    switches: { "6": { pos: "minus", shared: true } },
+    signals: { "Н": "YY", "Ч": "YY", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+    selected: [["switch", "6"]],
+  },
+  cells: [
+    {
+      title: "Перегон Сосновка — Берёзово (АБ на каждом пути)",
+      tracks: [
+        { track: "2-й путь", busy: false, dir: -1, role: "send" },
+        { track: "1-й путь", busy: true, dir: 1, role: "recv" },
+      ],
+    },
+    {
+      title: "Перегон Берёзово — Липовая (АБ на каждом пути)",
+      right: true,
+      tracks: [
+        { track: "2-й путь", busy: true, dir: -1, role: "recv" },
+        { track: "1-й путь", busy: false, dir: 1, role: "send" },
+      ],
+    },
+  ],
+  legend: [
+    ["line", "track", "свободно"],
+    ["line", "route", "поездной маршрут"],
+    ["line", "occupied", "занято"],
+    ["dim", "", "чужой район (притушен)"],
+    ["shared", "info", "общая стрелка"],
+    ["frame", "selected", "выбрана: стрелка 6"],
+  ],
+  overlays: [
+    // The other ДСП's district dimmed, its controller named; the border between the districts.
+    { dim: [[-4, 10], [44.6, -8]] },
+    { label: "управляет ДСП-2 (игрок_2)", at: [21.5, 7.9], tone: "normal" },
+    { line: [[44.6, 6.9], [44.6, -5.3]], dash: true, tone: "info", width: 1.6 },
+    // The shared switch on the border.
+    { label: "общая: владелец ДСП-1", at: [49.4, 5.9], to: ["switch", "6"], tone: "info", anchor: "lm" },
+  ],
+
+  windows: [
+    // The districts and the shared switch.
+    {
+      id: "districts",
+      title: "Районы",
+      blocks: [
+        { title: "Районы Берёзово", chip: { text: "2 ДСП", tone: "info" } },
+        { table: {
+            columns: [{ title: "Район", weight: 0.55 }, { title: "Управляет", weight: 0.45 }, { title: "Маршр.", width: 56, align: "r" }],
+            rows: [
+              { cells: ["Горловина Ч", { text: "ДСП-1 (вы)", tone: "info" }, "1"], selected: true },
+              ["Горловина Н и пути", "ДСП-2 (игрок_2)", "1"],
+            ],
+        } },
+        { heading: "Стрелка 6 — общая" },
+        { props: [
+            ["Владелец", "ДСП-1 (вы): переводит и замыкает только владелец", "info"],
+            ["Общая", "через неё маршруты обоих районов: НII, Н4, Н6 → Липовая (ДСП-2) и Ч → IIП, 4П, 6П (вы)"],
+            ["Сейчас", "«−», замкнута маршрутом Ч → 4П"],
+            ["Чужие маршруты", "через 6 — с согласия владельца: ДСП-2 получил его для Ч → 4П в 12:41:58"],
+          ], label_width: 128 },
+        { heading: "Команды" },
+        { buttons: [{ button: "Передать управление горловиной Ч…", chosen: true }, { button: "Запросить район ДСП-2…" }], per_row: 1 },
+        { text: "Объекты чужого района притушены: команды по ним недоступны, видно — кто управляет.", dim: true },
+      ],
+    },
+  ],
+
+  queue: [
+    {
+      route: "Ч → 4П",
+      train: { number: "2406", kind: "freight", dir: -1 },
+      state: { text: "задан", tone: "ok" },
+      why: "стрелки 4 «+», 6 и 8 «−»; путь 4 — район ДСП-2, согласие получено",
+      by: "ДСП-1",
+    },
+    {
+      route: "НII → Липовая",
+      train: { number: "2411", kind: "freight", dir: 1 },
+      state: { text: "ждёт", tone: "info" },
+      why: "ждёт согласия владельца стрелки 6 (ДСП-1)",
+      by: "ДСП-2",
+    },
+  ],
+  journal: [
+    { time: "12:41:58", who: "ДСП-2", text: "Согласие на Ч → 4П через путь 4" },
+    { time: "12:42:01", who: "ДСП-1", text: "Маршрут Ч → 4П: команда принята" },
+    { time: "12:42:06", who: "Сервер", text: "Ч → 4П замкнут; Ч: два жёлтых" },
+    { time: "12:42:30", who: "ДСП-2", text: "НII → Липовая: запрос согласия на стрелку 6" },
+  ],
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП-1 · ДСП Берёзово" },
+    { text: "Горловина Ч: вы", tone: "info" },
+    { text: "Горловина Н и пути: ДСП-2 (игрок_2)" },
+    { text: "Звонок приближения: к Ч, поезд 2406", tone: "warn", right: true },
+    { text: "Время игры 12:42:40 · ×1", right: true },
+  ],
+
+  // The dialog over the queue and the protocol: hand the throat Ч over.
+  floats: [
+    {
+      id: "handover",
+      collapse: true,
+      title: "Передать управление горловиной Ч",
+      rect: [300, 722, 780, 272],
+      blocks: [
+        { text: "Район: горловина Ч — стрелки 2–14, входной Ч, маневровые М2, М4 (выходные Н — у ДСП-2). Сейчас управляете вы (ДСП-1)." },
+        { row: [{ text: "Кому:", font: "bold", width: 62 }, { radio: "ДСП-2 (игрок_2)", on: true }, { gap: 10 }, { radio: "ДНЦ участка (ДЦ)" }] },
+        { row: [{ text: "Когда:", font: "bold", width: 62 }, { radio: "Сразу" }, { gap: 10 }, { radio: "После освобождения маршрутов", on: true }] },
+        { text: "В горловине задан Ч → 4П (2406 на приближении): передача — когда он разомкнётся; ждущие карточки перейдут к ДСП-2.", dim: true, indent: 70 },
+        { text: "ДСП-2 должен принять передачу; до ответа управляете вы. Общая стрелка 6 перейдёт вместе с горловиной.", dim: true },
+        { spacer: -30 },
+        { row: ["->", { button: "Передать ДСП-2 — после освобождения", tone: "ok" }, { button: "Отмена" }] },
+      ],
+    },
+  ],
+}

@@ -12,7 +12,13 @@
 // A route converted and built (2.5) has its tiles as built scenes,
 // Scenes/tiles/<x>_<z>.scene.json5.orc: they are listed under their WORLD
 // names and read through the bridge (world_scene.hpp), the readers do not
-// see the difference. The .trk and the TDB are still carried as they are.
+// see the difference. The .trk is made of the route scene.
+//
+// A built route with a track scene (Scenes/track.scene.json5.orc,
+// docs/editor.md stage 4, part 6): its track objects are placed into every
+// tile read (track/placements.hpp, the same places the editor and the
+// built TDB give them), the tile's own copies of the world objects they
+// stand for left out. Its TDB and tsection.dat are the build's.
 
 #include <openrts/core/hash.hpp>
 #include <openrts/core/vfs.hpp>
@@ -79,6 +85,9 @@ public:
     // the server), from its built scene on a built route.
     [[nodiscard]] formats::WorldTile read_world_tile(const core::VirtualPath& file) const;
     [[nodiscard]] formats::TrackDatabase track_database() const;
+    // A built route's track objects placed in a tile (above; none on a
+    // route without a track scene).
+    [[nodiscard]] std::vector<formats::WorldObjectPlacement> track_placements(std::int32_t tile_x, std::int32_t tile_z) const;
 
     // The editor's live world (docs/editor.md, 3.1): while it works on this
     // route's project, a tile set here is what every reader gets instead of

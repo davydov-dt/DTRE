@@ -109,6 +109,25 @@ void describe(reflect::Type<Light>& type) {
   (a getter: read only, not in the file; a getter and a setter: in the
   file) and `renamed` (an old field name still read). `type_of<T>()` makes
   the description once.
+- **Methods and events** (built 2026-12-19): `method` (a member function,
+  or a function with the object first, called by `reflect::Value`s: single
+  values in, one out, a trailing `std::optional` parameter may be left
+  out; or only its name, side, phase and signature when the caller binds
+  the body itself) and `event` (its name, side and signature). Each has a
+  side (`both`, `server`, `client`); a method a phase (`read`, `command`).
+  The Luau handles call and connect them by the description
+  (`mods-api.md` §6.4).
+- **Versions** (built 2026-12-19): `version(n)` and `migrate(from, step)`.
+  The members of a type above version 1 are written with `version: n`
+  first; a type of version 1 writes none, so the files there are stay as
+  they are. Reading an older version runs the steps from it up, in order,
+  on a copy of the members as the file has them (`rename_member`,
+  `take_member`, `set_member`, or the JSON5 by hand), then reads them; a
+  newer version's members are read as far as known, with an issue. A
+  versioned type has no member named `version`, and a step from a version
+  the type never left is a `std::logic_error` at the first `type_of<T>()`.
+  `Reading::live` reads the values of a running game (the network's) with
+  no migration.
 - **Values:** a member's `get` and `set` by `reflect::Value` (none, bool,
   whole, real, text, vector): a whole number out of its width, a name not
   among the choices, a read-only property refused. The inspector, the
@@ -118,14 +137,19 @@ void describe(reflect::Type<Light>& type) {
   its place, the default kept; a member not known kept for the caller).
   `reflect/binary.hpp`: a JSON5 tree as bytes (built scenes, undo's
   snapshots).
-- **The metadata** (label, unit, range, colour, replicated, the kind of
-  asset) is only for the inspector and the tools; the file holds names and
-  values. The labels and units are English, shown through `tr()`; their
+- **The metadata** (label, unit, range, colour, the kind of asset) is only
+  for the inspector and the tools; the file holds names and values.
+  `replicated` and `initial` say what the network sends
+  (`replicated_to_json5`: every replicated field of a new object, then the
+  changed ones; an `initial` one only the first time); `internal` keeps a
+  field (an index, a database node) out of Luau while it is saved and
+  edited as any other. The labels and units are English, shown through `tr()`; their
   Russian is in `ui/src/text_fields.cpp`, and `openrts.scene` checks every
   described type's.
 - **Described so far:** the scene's components; the cars' doors, lights,
-  pantographs and cargo (`car-architecture.md`). Methods and events come
-  with the mods' API (`scripting.md`).
+  pantographs and cargo (`car-architecture.md`); the track's components
+  and items. With methods and events: what Luau sees of an object, of a
+  component and of a `Visual` (`mods/src/object_modules.cpp`).
 
 ## The file
 
@@ -178,7 +202,12 @@ column. `<name>.scene.json5`.
   child (made a root), a component twice or with no type (left out).
 - **Version:** `version` for the whole file; a newer one is refused. A
   renamed field: `renamed()` in its `describe`; a renamed type:
-  `Registry::renamed()`.
+  `Registry::renamed()`. A component type's own version (built
+  2026-12-19): `version: n` among the component's members when its type is
+  above version 1, `{ type: "barrier/Barrier", version: 2, open: false }`;
+  an older one is migrated as it is read (the type's steps; a mod's class:
+  its `Migrate`), a newer one is kept whole with a warning, as a type not
+  known is, and written back as it was.
 - **Plain JSON** for MCP (`save_scene(scene, {.strict = true})`): keys
   quoted, no comment, no comma after the last item; it reads back the same.
 - **Source and built:** the JSON5 file is the source, kept in the project

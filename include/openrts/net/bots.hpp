@@ -80,6 +80,18 @@ struct BotReport {
     std::uint64_t hands{};
     std::uint64_t cabs{};
     std::uint64_t own_places{};
+    // Step 2 (revision 3): the bots that took the world as one message
+    // (World), from asking to having it (s: median, worst) and the largest
+    // (bytes). The server's clock: the bots that know it, how far it may be
+    // off at most (the worst half round trip of their best pongs, ms), and
+    // the worst offset found (ms): against a server on this computer (one
+    // steady clock: the truth is 0) its error.
+    std::size_t by_world{};
+    double join_median_s = -1.0, join_worst_s = -1.0;
+    std::size_t world_bytes{};
+    std::size_t clock_ready{};
+    double clock_error_worst_ms = -1.0;
+    double clock_offset_worst_ms = -1.0;
     std::vector<std::string> problems; // the first few, "botN: what"
 };
 

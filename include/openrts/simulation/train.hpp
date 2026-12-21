@@ -293,8 +293,10 @@ struct DriverHandles {
 // EPTvalue ramps up in VЭ and V, holds in III/IV, ramps down in I/II.
 // An engine's compressor as openRTS runs it (the keyboard controller, and
 // DLL engines under the realistic air, whose DLLs keep RTS's main reservoir):
-// on below 7.5 atm, off above 9; with the realistic air a КТ-6's 0.088
-// m³·atm/s into the real reservoir volume. The rate for MainResRate, atm/s.
+// on below 7.5 atm, off above 9; with the realistic air the .eng's
+// ORTSCompressorCapacity, else an electric multiple unit's car's (seats)
+// ЭК-7В 0.37 m³/min or any other's КТ-6 0.088 m³·atm/s, into the real
+// reservoir volume. The rate for MainResRate, atm/s.
 [[nodiscard]] float compressor_rate(bool& running, const EngineInputs& inputs);
 // The same compressor's delivery while it runs, whoever governs it, atm/s.
 [[nodiscard]] float compressor_delivery(const EngineInputs& inputs);
@@ -367,10 +369,11 @@ inline constexpr float coupler_swing_least = 50000.0f; // N
 // counted for this long, s.
 inline constexpr double coupler_swing_settle = 5.0;
 // The swing that breaks a coupler at the train's condition, N; 0 none
-// (testers: 0.45 MN at 1, 0.60 at 4, 2 and 3 between; from 5 up and with
-// the condition off only the force as before).
+// (testers: 0.45 MN at 1, 0.60 at 4, 2 and 3 between; 2026-12-18 0.65 at 5
+// and 0.70 at 6, even 0.6 hard to reach on purpose; from 7 up and with the
+// condition off only the force as before).
 [[nodiscard]] constexpr float coupler_swing_limit(const int condition) noexcept {
-    return condition >= 1 && condition <= 4 ? 450000.0f + 50000.0f * static_cast<float>(condition - 1) : 0.0f;
+    return condition >= 1 && condition <= 6 ? 450000.0f + 50000.0f * static_cast<float>(condition - 1) : 0.0f;
 }
 // A joint pulled out to its end at least this fast (m/s) is a jerk.
 inline constexpr float coupler_jerk_least = 0.05f;
@@ -450,6 +453,7 @@ struct BrakeWear {
     float pipe_leak{};      // atm/min its pipe loses by itself at 5 atm (over the file's TrainPipeLeakRate)
     float reservoir_leak{}; // atm/min an engine's main reservoir loses at 9 atm
     float cylinder_leak{};  // atm/min its cylinder loses at 3.8 atm
+    float auxiliary_leak{}; // atm/min its ЗР loses at 5 atm
     float pace = 1.0f;        // its distributor's fill and release, a factor
     float sensitivity = 1.0f; // the pipe's fall that applies it, a factor (> 1: a deeper one)
     float rigging = 1.0f;     // the rigging's share of the shoes' force
@@ -838,6 +842,12 @@ public:
     // RTS cargo: car `car` carries `mass_kg` of `id` (its catalog entry);
     // the physics adds it to the car's own mass. Zero clears the load.
     void set_cargo(std::size_t car, float mass_kg, std::string id, float capacity_kg = -1.0f);
+    // Where the car's values are read from, from the next step on: its own
+    // copy of its file's definition once a field was set for this car alone
+    // (car_data.hpp), the same car otherwise. Between steps only.
+    void set_car_definition(const std::size_t car, const formats::WagonDefinition* definition) noexcept {
+        if (car < cars_.size() && definition) cars_[car].definition = definition;
+    }
     // The train's cars by identity, front to rear: the ordered list the
     // train refers to its cars by (CarState::id, as cars()).
     [[nodiscard]] std::vector<CarId> car_ids() const;

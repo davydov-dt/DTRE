@@ -50,8 +50,10 @@ public:
     bool set_canvas(std::uint32_t id, std::uint32_t width, std::uint32_t height, const std::vector<std::uint8_t>& straight_rgba,
                     std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h);
 
-    // What a context's Render() draws between them goes into target `id`.
-    void begin(std::uint32_t id);
+    // What a context's Render() draws between them goes into target `id`:
+    // the part of the context from (x, y) (a script mod's HUD laid out on
+    // the whole screen, drawn in an image of its own size).
+    void begin(std::uint32_t id, int x = 0, int y = 0);
     void end();
     // Draws what was recorded into the targets (and their mipmaps).
     void encode(WGPUCommandEncoder encoder);

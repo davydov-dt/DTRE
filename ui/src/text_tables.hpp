@@ -36,5 +36,9 @@ struct TextPair {
 [[nodiscard]] std::span<const TextPair> benchmark_texts();
 // The game's menu on Esc and the graphics' short rows (text_menu.cpp).
 [[nodiscard]] std::span<const TextPair> menu_texts();
+// Script mods: their loading, their errors, the "Scripts" window (text_mods.cpp).
+[[nodiscard]] std::span<const TextPair> mods_texts();
+// The speed recorder tape: its analysis, table, rules (text_tape.cpp).
+[[nodiscard]] std::span<const TextPair> tape_texts();
 
 } // namespace openrts::ui

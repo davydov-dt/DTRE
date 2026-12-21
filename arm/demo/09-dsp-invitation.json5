@@ -1,0 +1,126 @@
+// Sheet 09 of the plan (docs/images/signalling/09-dsp-invitation.png): the
+// invitation signal on Н. The order (the dispatcher among the testers,
+// 2026-12-13/14, as in an МПЦ): ПС, the start signal, the end signal, the right
+// button, the window of a responsible command, «Подтвердить»; the route stands
+// as a yellow band, the lunar white flashes while the ДСП holds the right
+// button (no timer). 2403 is on the approach, the track circuit 9СП is faulty;
+// the switches locked by directive ИЗ show their position under the frame.
+{
+  base: "dsp-base.json5",
+  sheet: "09",
+  title: "АРМ ДСП: пригласительный",
+  caption: "ПС Н → Н3: жёлтая полоса, на Н мигает лунно-белый, пока держат ПКМ (0:47); 2403 на приближении, РЦ 9СП неисправна; стрелки ИЗ с положением под рамкой",
+
+  bell: { text: "Звонок: к Н — поезд 2403", tone: "warn", icon: "bell" },
+
+  state: {
+    // ПС Н → Н3: the band yellow; 9СП stays red, occupied by the faulty circuit.
+    routes: [{ path: [[2.5, 0], [11, 0], [13, -2], [42, -2]], shunting: true, switches: { "1": "plus", "9": "minus", "11": "minus" } }],
+    occupied: ["9СП", "Л-II-2"],
+    switches: {
+      "1": { pos: "plus", blocked: true },
+      "9": { pos: "minus", blocked: true },
+      "11": { pos: "minus", blocked: true },
+    },
+    trains: [
+      { number: "2403", section: "Л-I-1", dir: 1, kind: "freight", side: "above", x: 1.25 },
+      { number: "6812", section: "IIП", dir: -1, kind: "suburb", x: 30 },
+      { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 34 },
+    ],
+    signals: { "Н": "INV", "1": "R", "2": "Y", "3": "G", "4": "Y" },
+    selected: [["signal", "Н"]],
+  },
+  legend: [
+    ["line", "track", "свободно"],
+    ["line", "occupied", "занято"],
+    ["line", "shunt_route", "маршрут ПС"],
+    ["swframe", "sw_lock", "заблокирована (ИЗ)"],
+    ["lamp", ["lamp_red", "lamp_white"], "пригласительный (ПКМ)"],
+  ],
+  overlays: [
+    // The invitation held, under Н: no timer, it burns while the ДСП holds the right button.
+    { leader: ["signal", "Н"], corner: "b", to: [3.45, -1.6], tone: "normal" },
+    { pill: "пригласительный: ПКМ держится 0:47", at: ["signal", "Н"], corner: "b", dy: 26, fraction: 1, tone: "normal" },
+    // The faulty track circuit.
+    { note: "РЦ 9СП неисправна:", lines: ["занята без поезда", ["с 12:40:12", "dim"]], at: [1.0, -3.55], tone: "error" },
+  ],
+
+  // The signal Н with the invitation open.
+  object: {
+    object: ["signal", "Н"],
+    title: "Светофор Н",
+    chip: { text: "пригласительный", tone: "normal" },
+    blocks: [
+      { timer: "Горит, пока держите ПКМ: 0:47", sub: "отпустите — погаснет", lamp: "white" },
+      { props: [
+          ["Показание", "красный и лунно-белый мигающий: проследовать не более 20 км/ч, быть готовым к остановке", "warn"],
+          ["Открыт", "12:42:19, ДСП — ответственная №4: ПС, Н, конец Н3, ПКМ, окно, «Подтвердить»"],
+          ["Причина", "неисправность РЦ 9СП"],
+          ["Маршрут", "Н → Н3 (3П), жёлтая полоса; стрелки 1 «+», 9 «−», 11 «−» заблокированы ИЗ"],
+          ["Поезд", "2403 (пасс.) на приближении: голова у Н ≈ через 0:40 — держать до этого"],
+      ] },
+      { heading: "Огни на месте" },
+      { lights: "ЖЗКЖБ", lit: [2, 4], flashing: [4], radius: 8, texts: ["Ж", "З", "К — горит", "Ж", "Б — мигает: пригласительный"] },
+      { heading: "Команды для Н" },
+      { buttons: [{ button: "ПКМ: держу пригласительный — 0:47", responsible: true, chosen: true }], per_row: 1, height: 28 },
+      { text: "Отпустили ПКМ — гаснет сразу. Держать, пока голова поезда не проследует светофор (как в МПЦ), потом он закроется за головой сам. Пропала связь с сервером — тоже гаснет.", dim: true },
+    ],
+  },
+
+  // The queue with the refused route chosen: its commands here.
+  windows: [
+    {
+      id: "queue",
+      title: "Очередь маршрутов 2",
+      blocks: [
+        { row: [
+            { radio: "Все", on: true }, { radio: "Мои" }, { radio: "Автоматика" }, { gap: 10 }, { check: "Только ждущие" },
+            "->", { text: "порядок в списке — очерёдность", dim: true },
+        ] },
+        { table: {
+            columns: [
+              { title: "№", width: 26, align: "m" },
+              { title: "Маршрут", width: 122 },
+              { title: "Поезд", width: 76 },
+              { title: "Состояние", width: 156 },
+              "Что делается / почему ждёт",
+              { title: "Поставил", width: 96 },
+            ],
+            rows: [
+              { cells: [
+                  "1", "Н → 3П", { train: { number: "2403", kind: "freight", dir: 1 } }, { chip: "отказано", tone: "error" },
+                  "секция 9СП занята (поезда нет); 2403 принимается по пригласительному", "ДСП",
+                ], selected: true },
+              [
+                "2", "ЧII → Сосновка", { train: { number: "6812", kind: "suburb", dir: -1 } }, { chip: "ждёт", tone: "info" },
+                "занят перегон Берёзово — Сосновка: поезд 6814 на 2-м блок-участке", "ДСП",
+              ],
+            ],
+          }, height: -32 },
+        { row: [
+            { text: "Выбран: 1. Н → 3П", dim: true },
+            { button: "Убрать из очереди" },
+            { button: "Почему отказано?" },
+        ] },
+      ],
+    },
+  ],
+  journal: [
+    { time: "12:40:12", who: "Сервер", text: "9СП занята без поезда — возможна неисправность РЦ", tone: "warn" },
+    { time: "12:40:58", who: "Сервер", text: "Поезд 2403 вступил на приближение к Н — звонок", tone: "warn" },
+    { time: "12:41:10", who: "Сервер", text: "Маршрут Н → 3П не задан: секция 9СП занята", tone: "error" },
+    { time: "12:41:31", who: "ДСП", text: "ИЗ: стрелки 1, 9, 11 заблокированы (приём на 3П)" },
+    { time: "12:42:19", who: "ДСП", text: "Ответственная №4: ПС Н → Н3 подтверждена; причина: неисправность РЦ 9СП", tone: "warn" },
+    { time: "12:42:19", who: "Сервер", text: "Маршрут ПС Н → Н3 установлен; Н: красный и лунно-белый мигающий, пока держится ПКМ" },
+  ],
+  journal_selected: 4,
+  responsible: 4,
+  status: [
+    { text: "Сервер: связь есть · пинг 38 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Ответственных за смену: 4", tone: "warn" },
+    { text: "Звонок приближения: к Н, поезд 2403", tone: "warn", right: true },
+    { text: "Время игры 12:43:06 · ×1", right: true },
+  ],
+}

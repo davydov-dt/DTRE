@@ -3,7 +3,7 @@ add_executable(openrts_zds_convert src/main.cpp src/steam.cpp src/layout.cpp src
     src/electrification.cpp)
 set_target_properties(openrts_zds_convert PROPERTIES OUTPUT_NAME openrts-zds-convert)
 openrts_configure_target(openrts_zds_convert)
-target_link_libraries(openrts_zds_convert PRIVATE openrts_formats openrts_core glm::glm ZLIB::ZLIB)
+target_link_libraries(openrts_zds_convert PRIVATE openrts_formats openrts_core openrts_track glm::glm ZLIB::ZLIB)
 if(WIN32)
     target_link_libraries(openrts_zds_convert PRIVATE advapi32 shell32)
 endif()

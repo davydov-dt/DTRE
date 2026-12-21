@@ -1,0 +1,265 @@
+// Sheet 14 of the plan (docs/images/signalling/14-queue-why.png): the queue's
+// card «почему ждёт» opened: the conditions of the route Ч → 4П as a tree with
+// what holds and what does not, the reason with its object and the estimate.
+// «Показать на схеме» is on: what is in the way is marked in the throat Ч.
+// A minute before sheet 01: 6812 is being received on IIП by Ч → IIП, the
+// request Ч → 4П for 2406 waits for switch 6.
+{
+  base: "dsp-base.json5",
+  sheet: "14",
+  title: "Очередь: почему ждёт",
+  caption: "раскрытая карточка Ч → 4П: дерево условий — что выполнено, что нет; причина с объектом и оценкой, «Показать на схеме» — мешающее обведено в горловине Ч",
+
+  layout: "panels",
+  dock: {
+    split: "right", size: 800,
+    a: {
+      split: "up", size: 548,
+      a: ["station", "throat_ch"],
+      b: { split: "up", size: 196, a: ["history", "station_journal"], b: ["object", "train"] },
+    },
+    b: ["queue", "automation", "journal"],
+  },
+  front: ["throat_ch", "history", "object", "queue"],
+
+  // The whole station's tab (behind the throat's): the same moment.
+  state: {
+    routes: ["Ч-IIП"],
+    trains: [
+      { number: "6812", section: "Пр-II-1", dir: -1, kind: "suburb", x: 59.4, side: "above", selected: true },
+      { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 40.6 },
+    ],
+    signals: { "Ч": "Y", "4": "Y" },
+    queued: ["Ч-4П"],
+    selected: [["switch", "6"]],
+  },
+  bell: { text: "Звонок: к Ч — поезд 6812", tone: "warn", icon: "bell" },
+
+  windows: [
+    {
+      id: "queue",
+      title: "Очередь маршрутов 3",
+      blocks: [
+        { row: [
+            { text: "Показать:", dim: true },
+            { radio: "Мои" },
+            { radio: "Все", on: true },
+            { radio: "Автоматика" },
+            { gap: 10 },
+            { check: "Только ждущие" },
+            "->",
+            { text: "порядок сверху вниз — очерёдность", dim: true },
+        ] },
+        { card: [
+            { kind: "fold_row", open: false, row: [
+                { text: "1", font: "bold", dim: true }, { text: "Ч → IIП", font: "bold" }, { chip: "поездной" },
+                { train: { number: "6812", kind: "suburb", dir: -1 } }, { chip: "задан", tone: "ok" },
+                "->", { text: "поставил: ДСП · 12:39:38", dim: true },
+            ] },
+            { row: [
+                { icon: "ok", tone: "ok" },
+                { text: "задан 12:39:40: Ч — жёлтый (приём на главный, ЧII закрыт); 6812 на приближении к Ч", wrap: true },
+            ] },
+            { row: [
+                { gap: 20 }, { text: "приоритет не нужен: маршрут задан", dim: true },
+                "->", { button: "Отменить маршрут" },
+            ] },
+          ], tone: "ok" },
+        { card: [
+            { kind: "fold_row", open: true, row: [
+                { text: "2", font: "bold", dim: true }, { text: "Ч → 4П", font: "bold" }, { chip: "поездной" },
+                { train: { number: "2406", kind: "freight", dir: -1 } }, { chip: "ждёт", tone: "info" },
+                "->", { text: "поставил: ДСП · 12:40:31", dim: true },
+            ] },
+            { row: [
+                { icon: "clock", tone: "info" },
+                { text: "ждёт: маршрут Ч → IIП (поезд 6812) держит светофор Ч и стрелку 6 — оценка 1:10", wrap: true },
+            ] },
+            { row: [
+                { gap: 20 }, { text: "2-я в очереди", dim: true },
+                "->", { button: "↑ выше" }, { text: "последняя", dim: true }, { toggle: "Держать", on: false },
+                { button: "Убрать из очереди" }, { button: "Свернуть «почему»", chosen: true },
+            ] },
+            { separator: true },
+            { row: [
+                { text: "Почему ждёт: условия маршрута Ч → 4П", font: "bold" },
+                "->", { text: "проверено сервером 12:40:52 · тик 183 744", dim: true },
+            ] },
+            { tree: [
+                { text: "Ч → 4П ждёт: всё держит маршрут Ч → IIП (поезд 6812) — оценка 1:10", icon: "clock", tone: "info", open: true, children: [
+                    { text: "Секции маршрута свободны от поездов: 4СП, 6СП, 8СП, 4П", icon: "ok" },
+                    { text: "Стрелки свободны и встанут как нужно", icon: "fail", open: true, children: [
+                        { text: "4 — нужна «+», стоит «+», не замкнута", icon: "ok" },
+                        { text: "6 — нужна «−», стоит «+», замкнута маршрутом Ч → IIП", icon: "fail", selected: true, open: true, children: [
+                            { text: "освободится, когда 6812 пройдёт 6СП (посекционное размыкание): оценка 1:10 — по скорости 6812 (60 км/ч) и его длине 740 м", tone: "warn" },
+                        ] },
+                        { text: "8 — нужна «−», стоит «+», свободна: переведётся при установке", icon: "ok" },
+                    ] },
+                    { text: "Светофор Ч и секции 4СП, 6СП, 8СП не замкнуты другими маршрутами: Ч, 4СП, 6СП замкнуты тем же Ч → IIП — та же причина, разомкнутся за 6812", icon: "fail" },
+                    { text: "Враждебные маршруты на 4П и навстречу: Н → 4П, Н4 → Липовая, маневровые на 4П — не заданы", icon: "ok" },
+                    { text: "Направление перегона Липовая — Берёзово, II путь: на приём", icon: "ok" },
+                    { text: "Охранная стрелка 2: «+» вместе с 4 (съезд 4/2), свободна", icon: "ok" },
+                    { text: "Приближение к Ч занято поездом 6812 — для Ч → 4П не помеха", icon: "info" },
+                ] },
+            ] },
+            { separator: true },
+            { text: "Что будет дальше", font: "bold" },
+            { text: "Заявка задастся сама, когда 6СП разомкнётся: стрелка 6 переведётся в «−» (1,0 с), 8 — в «−», и Ч откроется на 4П двумя жёлтыми. Пока заявка ждёт, её начало (Ч) и конец (4П) мигают на схеме." },
+            { row: [
+                { button: "Показать на схеме", sub: "вкл: мешающее обведено", chosen: true },
+                { button: "Показать поезд 6812", sub: "схема, ГИД, 3D" },
+                { button: "Почему замкнута 6СП?", sub: "дерево маршрута Ч → IIП" },
+            ] },
+          ], tone: "info", selected: true },
+        { card: [
+            { kind: "fold_row", open: false, row: [
+                { text: "3", font: "bold", dim: true }, { text: "ЧII → Сосновка", font: "bold" }, { chip: "поездной" },
+                { train: { number: "6812", kind: "suburb", dir: -1 } }, { chip: "ждёт", tone: "info" },
+                "->", { text: "поставил: ДСП · 12:39:38", dim: true },
+            ] },
+            { row: [
+                { icon: "clock", tone: "info" },
+                { text: "ждёт: 6812 ещё не на IIП; занят перегон Берёзово — Сосновка (поезд 6814) — оценка 4:50", wrap: true },
+            ] },
+            { row: [
+                { gap: 20 }, { text: "3-я в очереди", dim: true },
+                "->", { button: "↑ выше" }, { text: "последняя", dim: true }, { toggle: "Держать", on: false },
+                { button: "Убрать из очереди" }, { button: "Почему ждёт?" },
+            ] },
+          ], tone: "info" },
+        { heading: "Состояния заявок" },
+        { row: [
+            { chip: "устанавливается", tone: "warn" },
+            { chip: "ждёт", tone: "info" },
+            { chip: "задан", tone: "ok" },
+            { chip: "отменяется", tone: "release" },
+            { chip: "приостановлен ДСП", tone: "neutral" },
+            { chip: "отказано", tone: "error" },
+        ] },
+        { text: "Ждущая заявка задаётся сама, как только условия выполнены; отказанная не ждёт — её нужно задать заново или убрать.", dim: true },
+      ],
+    },
+    {
+      id: "journal",
+      title: "Журнал",
+      blocks: [
+        { table: {
+            columns: [{ title: "Время", width: 84 }, { title: "Кто", width: 72 }, "Событие"],
+            rows: [
+              ["12:39:38", "ДСП", "Маршруты Ч → IIП и ЧII → Сосновка: команды отправлены"],
+              ["12:39:40", "Сервер", "Маршрут Ч → IIП задан: Ч — жёлтый"],
+              ["12:40:31", "ДСП", "Маршрут Ч → 4П: команда отправлена"],
+            ],
+        } },
+      ],
+    },
+    {
+      id: "throat_ch",
+      title: "Горловина Ч",
+      no_scroll: true,
+      blocks: [
+        { row: [{ chip: "Показано мешающее для заявки 2: Ч → 4П", tone: "info" }] },
+        { diagram: {
+            view: [37.6, -5.0, 63.2, 7.2],
+            state: {
+              routes: ["Ч-IIП"],
+              trains: [
+                { number: "6812", section: "Пр-II-1", dir: -1, kind: "suburb", x: 59.4, side: "above", selected: true },
+                { number: "ТЭМ2", section: "5П", dir: 1, kind: "shunt", x: 40.6 },
+              ],
+              signals: { "Ч": "Y", "4": "Y" },
+              queued: ["Ч-4П"],
+              selected: [["switch", "6"]],
+            },
+            // The tracks' numbers stand at x = 21, outside this view: they are named at its left edge.
+            overlays: [
+              { text: "6", at: [39.0, 6], dy: -6, font: "sans_bold", anchor: "mb" },
+              { text: "4", at: [39.0, 4], dy: -6, font: "sans_bold", anchor: "mb" },
+              { text: "II", at: [39.0, 2], dy: -6, font: "sans_bold", anchor: "mb" },
+              { text: "I", at: [39.0, 0], dy: -6, font: "sans_bold", anchor: "mb" },
+              { text: "3", at: [39.0, -2], dy: -6, font: "sans_bold", anchor: "mb" },
+              { text: "5", at: [39.0, -4], dy: -6, font: "sans_bold", anchor: "mb" },
+              { text: "← приём 2406 (в очереди)", at: [39.0, 4], dx: 22, dy: -6, font: "sans", tone: "info", anchor: "lb" },
+              { leader: ["switch", "6"], to: [47.0, 0.95], tone: "callout" },
+              { mark: 1, at: [47.0, 0.95] },
+              { leader: ["train", "6812"], to: [59.9, 0.95], tone: "callout" },
+              { mark: 2, at: [59.9, 0.95] },
+            ],
+          },
+          height: -52,
+        },
+        { columns: [
+            [
+              { row: [{ mark: 1 }, "стрелка 6: нужна «−», замкнута"] },
+              { row: [{ mark: 2 }, "поезд 6812: его маршрут держит Ч и 6"] },
+            ],
+            [
+              { legend: [["line", "route", "маршрут Ч → IIП (держит)"]] },
+              { legend: [["dots", "queued", "заявка Ч → 4П (ждёт)"]] },
+            ],
+        ] },
+      ],
+    },
+    {
+      id: "history",
+      title: "История заявки 2",
+      blocks: [
+        { table: {
+            columns: [{ title: "Время", width: 84 }, { title: "Кто", width: 72 }, "Событие"],
+            rows: [
+              ["12:40:31", "ДСП", "Маршрут Ч → 4П: команда отправлена"],
+              ["12:40:31", "Сервер", { text: "Ответ: ждёт — стрелка 6 замкнута маршрутом Ч → IIП; поставлен в очередь, оценка 1:31", tone: "info" }],
+              ["12:40:31", "Сервер", "Начало Ч и конец 4П мигают на схеме"],
+              ["12:40:52", "Сервер", "Оценка уточнена: 1:10 (6812 вступил на приближение к Ч)"],
+            ],
+        } },
+      ],
+    },
+    {
+      id: "station_journal",
+      title: "Журнал станции",
+      blocks: [
+        { table: {
+            columns: [{ title: "Время", width: 84 }, { title: "Кто", width: 72 }, "Событие"],
+            rows: [
+              ["12:39:40", "Сервер", "Маршрут Ч → IIП задан: Ч — жёлтый"],
+              ["12:40:31", "Сервер", "Маршрут Ч → 4П поставлен в очередь"],
+            ],
+        } },
+      ],
+    },
+    {
+      id: "object",
+      title: "Объект: стрелка 6",
+      blocks: [
+        { title: "Стрелка 6", chip: { text: "в плюсе · замкнута маршрутом", tone: "neutral" } },
+        { props: [
+            ["Положение", "«+», контроль есть"],
+            ["Замкнута", "маршрутом Ч → IIП (экземпляр #1038) с 12:39:40"],
+            ["Секция", "6СП: свободна, замкнута тем же маршрутом"],
+            ["Блокировка", "нет · управление: ДСП (центральное)"],
+            ["Нужна", "заявке 2 (Ч → 4П) в «−»: переведётся сама после размыкания 6СП", "info"],
+          ], label_width: 112 },
+      ],
+    },
+    {
+      id: "train",
+      title: "Поезд 6812",
+      blocks: [
+        { title: "Поезд 6812", chip: { text: "на приближении к Ч", tone: "info" } },
+        { props: [
+            ["Маршрут", "Ч → IIП задан 12:39:40; дальше ЧII → Сосновка (в очереди)"],
+            ["Скорость", "60 км/ч"],
+            ["Длина", "740 м"],
+          ], label_width: 112 },
+      ],
+    },
+  ],
+
+  status: [
+    { text: "Сервер: связь есть · пинг 41 мс", tone: "ok" },
+    { text: "Роль: ДСП · ДСП Берёзово" },
+    { text: "Управление станцией: ДСП (автономное)", tone: "info" },
+    { text: "Время игры 12:40:52 · ×1", right: true },
+  ],
+}

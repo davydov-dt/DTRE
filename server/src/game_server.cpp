@@ -1,11 +1,15 @@
 #include <openrts/server/game_server.hpp>
 
+#include <openrts/mods/train_spawn.hpp>
+
 #include <openrts/assets/route_content.hpp>
 #include <openrts/server/server_log.hpp>
 #include <openrts/server/voice_recorder.hpp>
 
 #include <openrts/net/datagram.hpp>
+#include <openrts/net/v2/clock.hpp>
 #include <openrts/net/v2/messages.hpp>
+#include <openrts/net/v2/signalling.hpp>
 
 #include <algorithm>
 #include <array>
@@ -29,6 +33,8 @@
 #include <openrts/simulation/track_network.hpp>
 #include <openrts/simulation/train.hpp>
 #include <openrts/simulation/train_route.hpp>
+#include <openrts/simulation/car_data.hpp>
+#include <openrts/core/json5.hpp>
 #include <openrts/simulation/dispatcher.hpp>
 #include <openrts/simulation/speed_limits.hpp>
 #include <openrts/simulation/train_run.hpp>
@@ -267,6 +273,11 @@ struct GameServer::User {
     double ping_at{};
     std::uint64_t ping_sequence{};
     double round_trip_ms = -1.0;
+    // Revision 3 (step 2): when the server last answered his ask for a
+    // train's looks from its keeping (the server's clock), and the trains he
+    // asked for again within look_ask_every of that: answered once it is up.
+    std::map<std::uint32_t, double> looks_given;
+    std::set<std::uint32_t> looks_owed;
     // A helper (docs/server.md, "Helpers"): the train he asked to help on,
     // its engineer not yet answering, or the train he helps on and whose it
     // was then (the help ends when it is another's).
@@ -285,6 +296,10 @@ struct GameServer::User {
     double voice_start{};
     std::uint32_t voice_count{};
     std::uint32_t talk_frames{}, talk_heard{};
+    // The selector: who heard his last frame and when (a talk's end comes
+    // after the button's own message: it goes to them).
+    std::vector<std::uint32_t> selector_heard;
+    double selector_at = -1e9;
     std::map<std::uint32_t, double> hearing;
     double call_at = -1e9; // his last radio call taken (net::v2::radio_call_interval)
     bool chat_told = false; // the chat's history sent (once: his openRTS says hello again in the game)
@@ -373,6 +388,19 @@ struct GameServer::Train {
     // all are sent again (a player who came later sees them).
     std::vector<std::pair<std::uint8_t, bool>> looks_sent;
     double next_looks_whole = 0.0;
+    // Protocol v2 step 2 (docs/net-protocol-v2.md items 4 and 5): its
+    // player's motion put on the server's clock as it came (0x45EE
+    // restamped), and its looks as they last went out, kept for those who
+    // come later (keep_look): by car the last whole view (openrts_car_view),
+    // pantographs and engine (car_state), sound values and sound state; an
+    // RTS owner's lights one by one (car_light); the passenger doors. For
+    // its cars as they are: forgotten when they change (publish_structures).
+    net::v2::SenderClock motion_clock;
+    struct Looks {
+        std::map<std::uint32_t, net::Bytes> views, states, values, sounds;
+        std::map<std::pair<std::uint32_t, std::uint32_t>, net::Bytes> lights;
+        net::Bytes doors;
+    } looks;
     double next_values = 0.0, next_view = 0.0, next_view_whole = 0.0, next_cars = 0.0;
     std::uint32_t owner{};                  // user id, 0 none
     std::uint32_t number{};
@@ -561,6 +589,9 @@ struct GameServer::Impl {
     simulation::Electrification* electro = nullptr;
     std::map<std::uint32_t, std::pair<bool, float>> substation_told;
     std::map<std::uint32_t, std::int16_t> section_told;
+    // «Ток по маршруту» (route_supply): pieces of track at a station of two
+    // kinds of current given a source by a train's route, node << 32 | piece.
+    std::map<std::uint64_t, std::int16_t> piece_told;
     // The track retarders the dispatchers set: by (ref ID, point) the
     // setting (%), and when each changed (its log line once it settles).
     std::map<std::pair<std::uint32_t, std::uint32_t>, float> retarder_told;
@@ -617,6 +648,12 @@ struct GameServer::Impl {
     // when its train is added, retired when it is deleted.
     // Never shared with a client's world.
     simulation::CarRegistry cars;
+    // What is set for a car alone over its file's values, by its lasting
+    // number (car_data.hpp); the cars it changed for, until asked.
+    simulation::CarDataStore car_data;
+    std::vector<std::uint64_t> car_data_changes;
+    // The mods' say on a train before it is built (set_spawning).
+    std::function<void(TrainDraft&)> spawning;
     std::uint32_t next_user = 1;
     // Each junction's branch as last told to the players (any change by the
     // server's own trains goes out too).
@@ -648,6 +685,12 @@ struct GameServer::Impl {
         std::string label;
     };
     std::map<std::uint32_t, GameServer::RouteRequest> requests; // train -> the map's request of its route
+    // One route system (GameServer::RouteSystem): the route's interlocking,
+    // asked for every way; null: the server's routes are their own.
+    GameServer::RouteSystem* route_system = nullptr;
+    [[nodiscard]] bool interlocked(const std::uint32_t junction) const { return route_system && route_system->owns_junction(junction); }
+    std::string way_text; // what the interlocking was asked for the way held last (hold_free_leg's result)
+    bool way_as_shunting = false; // the way refused last would stand as a shunting order (RouteSystem::Answer)
     // A route opens its manual signals facing the train (0x40918C: not those
     // whose aspect the dispatcher picked), the signals being run as
     // rts_server.exe runs them.
@@ -862,6 +905,7 @@ struct GameServer::Impl {
             const auto at = route.leg.locate(head.node, head.offset, 0, &span);
             if (!at || span >= route.leg.spans.size() || route.leg.spans[span].forward != head.forward) continue;
             done.insert(*unit);
+            if (route_system && route_system->owns_unit(*unit)) continue; // the interlocking opens it by its route
             if (signals->unit_mode(*unit) != simulation::UnitMode::manual || signals->unit_pinned(*unit)) continue;
             if (route.shunting || route.invitation) {
                 // The shunting white: RESTRICTING where its type has it; the
@@ -1188,6 +1232,9 @@ struct GameServer::Impl {
     // short of a signal of it ahead. Its signals are the caller's; said
     // in the log by tell_new_releasing. The one made, if any.
     Releasing* release_route(const std::uint32_t tid, const HeldRoute& old, const HeldRoute* kept) {
+        // One route system: a way whose switches were all the interlocking's leaves nothing held here;
+        // the interlocking cancels its routes with its own time delays.
+        if (route_system && old.junctions.empty()) return nullptr;
         const auto* t = train(tid);
         if (!t || !t->run.train || !t->run.train->placed()) return nullptr;
         const auto head = train_along(tid, old);
@@ -1489,9 +1536,15 @@ struct GameServer::Impl {
             if (block) *block = k;
         };
         kind(0);
+        bool on_interlocking = false;
         for (const auto& j : leg.junctions) {
             const auto* state = network.junction(j.junction);
             if (!state) continue;
+            // The interlocking's own: it answers for it when the way is asked.
+            if (interlocked(j.junction)) {
+                on_interlocking = true;
+                continue;
+            }
             if (locked.contains(j.junction)) return trf("junction %u is locked by the dispatcher", j.junction);
             // Held by a route given up with its train approaching; the
             // train's own route as it stands thrown under it, before that.
@@ -1539,6 +1592,8 @@ struct GameServer::Impl {
                 return trf("junction %u is occupied by a train", j.junction);
             }
         }
+        // Over the interlocking's track the stretch's direction and its routes say who runs which way.
+        if (on_interlocking) return std::nullopt;
         if (const auto other = oncoming_route(train, leg)) {
             busy = true;
             kind(1);
@@ -1549,8 +1604,8 @@ struct GameServer::Impl {
     }
     bool route_busy = false; // the last hold_leg failed for a reason that passes (leg_blocked's `busy`)
     // The way each console was last shown for a train's route (its request
-    // and the way), by console user and train: setting it compares (TME's
-    // "the way changed" idea, 2026-12-03: a train moved between the look and
+    // and the way), by console user and train: setting it compares ("the
+    // way changed", 2026-12-03: a train moved between the look and
     // the click, the shortest way went elsewhere and was set unseen).
     struct ShownWay {
         GameServer::RouteRequest request;
@@ -2170,7 +2225,16 @@ void GameServer::received_message(const ConnectionId connection, const std::uint
         if (const auto ask = net::v2::decode_cut_ask(body); ask && user->revision >= net::v2::structure_by_server_revision) cut_asked(*user, *ask);
         return;
     default:
-        // A message this server does not know (a newer client's): left.
+        // The dispatchers' consoles' own (net/v2/signalling.hpp): the signalling host's.
+        if (net::v2::is_signalling(type)) {
+            if (user->console && signalling_handler_) signalling_handler_(user->id, type, body);
+            return;
+        }
+        // The mods' messages (revision 3): the session's. A message this
+        // server does not know (a newer client's): left.
+        if (type >= static_cast<std::uint32_t>(MessageType::mod_event) && type <= static_cast<std::uint32_t>(MessageType::form_closed) &&
+            user->revision >= net::v2::mods_revision && mods_handler_)
+            mods_handler_(user->id, type, body);
         return;
     }
 }
@@ -2274,6 +2338,197 @@ void GameServer::send_all_structures(const User& user) {
     for (const auto& [tid, version] : impl_->published) send_structure(user, static_cast<net::v2::TrainId>(tid));
 }
 
+void GameServer::keep_look(Train& t, const std::uint16_t id, const net::ByteView body) {
+    auto& k = t.looks;
+    if (id == P(Package::openrts_doors)) {
+        k.doors.assign(body.begin(), body.end());
+        return;
+    }
+    net::WireReader r(body);
+    r.u32();
+    const auto car = r.u32();
+    if (!r.ok() || car >= t.record.cars.size()) return;
+    const net::Bytes bytes(body.begin(), body.end());
+    switch (id) {
+    case P(Package::openrts_car_view): k.views[car] = bytes; break;
+    case P(Package::car_state): k.states[car] = bytes; break;
+    // The exterior's sound (slot 3), the one another player hears.
+    case P(Package::sound_values):
+    case P(Package::sound_state):
+        if (r.u16() == 3 && r.ok()) (id == P(Package::sound_values) ? k.values : k.sounds)[car] = bytes;
+        break;
+    case P(Package::car_light):
+        if (const auto light = r.u32(); r.ok()) k.lights[{car, light}] = bytes;
+        break;
+    default: break;
+    }
+}
+
+bool GameServer::looks_whole(const Train& t) const {
+    // A train the server runs makes its looks here; nobody's sends none.
+    if (t.by_server || t.owner == 0) return true;
+    // An owner's openRTS sends each car's whole view every 5 s; an RTS
+    // owner none (its lights come one by one, never the ones off).
+    return !t.record.cars.empty() && t.looks.views.size() >= t.record.cars.size();
+}
+
+std::vector<std::pair<std::uint16_t, net::Bytes>> GameServer::kept_looks(const Train& t, const User& to) const {
+    std::vector<std::pair<std::uint16_t, net::Bytes>> out;
+    const auto& k = t.looks;
+    // As its owner's openRTS answers the ask: pantographs and engine, the
+    // view whole, the sound (its state, then the values as they last went).
+    for (const auto& [car, body] : k.states) out.emplace_back(P(Package::car_state), body);
+    if (to.views()) {
+        for (const auto& [car, body] : k.views) {
+            auto whole = body;
+            if (whole.size() > 8) whole[8] |= 1u; // the periodic whole's flag: all of it, as it is
+            out.emplace_back(P(Package::openrts_car_view), std::move(whole));
+        }
+    }
+    // The lights one by one (an RTS owner's), to whom they are the lights.
+    if (!to.views() || k.views.empty())
+        for (const auto& [key, body] : k.lights) out.emplace_back(P(Package::car_light), body);
+    for (const auto& [car, body] : k.sounds) out.emplace_back(P(Package::sound_state), body);
+    for (const auto& [car, body] : k.values) out.emplace_back(P(Package::sound_values), body);
+    if (!k.doors.empty() && (to.openrts || to.console)) out.emplace_back(P(Package::openrts_doors), k.doors);
+    return out;
+}
+
+void GameServer::send_world(User& user_ref) {
+    auto& impl = *impl_;
+    auto* user = &user_ref;
+    // Every train's structure as it is now (one given a moment ago too):
+    // the world and the structures of one moment.
+    publish_structures();
+    // The world's parts as RTS's server sends them, in order.
+    std::vector<net::Bytes> parts;
+    net::Snapshot s;
+    s.root = true;
+    s.complete = true;
+    s.time = static_cast<float>(time_);
+    s.junctions = impl.junction_states();
+    s.signals = impl.head_states();
+    // The line as the dispatcher set it (the rest as the route's files).
+    for (const auto& [sid, told] : impl.substation_told) {
+        const auto* sub = impl.electro ? impl.electro->substation(sid) : nullptr;
+        s.substations.push_back(
+            {.id = sid, .flags = told.first ? 1u : 0u, .voltage = told.second > 0.0f ? told.second : sub ? sub->voltage : 0.0f});
+    }
+    for (const auto& [section, source] : impl.section_told) s.sections.push_back({.section = section, .source = source});
+    for (const auto& [key, source] : impl.piece_told)
+        s.pieces.push_back({.node = static_cast<std::uint32_t>(key >> 32), .piece = static_cast<std::uint32_t>(key & 0xFFFFFFFFu), .source = source, .keep = 1});
+    // The retarders set (0x464B after the trains, as RTS's server).
+    for (const auto& [key, value] : impl.retarder_told)
+        s.other.push_back({P(Package::track_object_value), net::encode_track_object_value({.object = key.first, .index = key.second, .value = value})});
+    for (const auto& [tid, t] : impl.trains) {
+        auto record = t.record;
+        record.assign.reset();
+        if (t.owner == user->id) record.assign = net::TrainAssign{.mine = 1, .number = t.number, .subtype = record.subtype, .kind = record.kind};
+        s.trains.push_back(std::move(record));
+    }
+    for (const auto& [uid, other] : impl.users) {
+        if (uid == user->id || !other.playing || !other.position || other.position->size() < 44) continue;
+        // The record: the user's id, its place from the train on, its name (32 bytes).
+        net::WireWriter w;
+        w.u32(uid);
+        w.bytes(net::ByteView(*other.position).subspan(4, 40));
+        const auto name = other.nick.substr(0, 15);
+        for (std::size_t i = 0; i < 16; ++i) w.u16(i < name.size() ? static_cast<std::uint16_t>(name[i]) : 0);
+        net::WireReader r(w.data());
+        net::PlayerRecord p;
+        p.user = r.u32();
+        p.train = r.u32();
+        p.value_8 = r.u32();
+        p.value_12 = r.u32();
+        for (auto& v : p.position) v = r.f32();
+        p.value_28 = r.u32();
+        for (auto& v : p.direction) v = r.f32();
+        const auto bytes = r.bytes(p.name.size());
+        std::copy(bytes.begin(), bytes.end(), p.name.begin());
+        s.players.push_back(p);
+    }
+    if (paused_) s.pause = 1;
+    parts.push_back(net::write_snapshot(s));
+    if (user->openrts || user->console) {
+        parts.push_back(framed(P(Package::openrts_weather), net::encode_openrts_weather(weather_)));
+        parts.push_back(framed(P(Package::openrts_clock), net::encode_openrts_clock({.speed = speed_, .season = options_.season})));
+    }
+    // A console gets every signal unit's 0x4618 and every segment's
+    // 0x450B (rts_server.exe 0x41733C).
+    if (user->console && impl.signals && impl.signals->dispatched()) {
+        for (std::uint32_t u = 0; u < impl.signals->unit_count(); ++u) {
+            parts.push_back(framed(P(Package::signal_control), net::encode_signal_control(impl.control_of(u))));
+        }
+    }
+    if (user->console) {
+        for (std::size_t i = 0; i < impl.segments.size(); ++i) {
+            parts.push_back(framed(P(Package::route_segment), net::encode_route_segment(segment_record(i))));
+        }
+    }
+    user->playing = true;
+    user->played = true;
+    bool owns = false;
+    for (const auto& [_, t] : impl.trains) owns = owns || t.owner == user->id;
+    // A guest of a user-hosted room walks in without a train: the host
+    // hears in the chat that he connected and waits for an assignment.
+    if (!user->host && !user->console && !owns && !options_.host_nick.empty()) {
+        const auto notice_text = trf("Player %s connected and is waiting for assignment", utf8(user->nick).c_str());
+        const auto notice = framed(P(Package::openrts_chat),
+                                   net::encode_chat({.kind = net::ChatKind::server, .text = net::from_utf8(notice_text)}));
+        bool host_ready = false;
+        for (auto& [_, other] : impl.users) {
+            if (!other.host || !other.connection) continue;
+            if (other.chats()) {
+                transport_.send(other.connection, notice);
+                host_ready = true;
+            }
+        }
+        if (!host_ready) impl.host_notices.push_back(notice);
+    }
+    if (!user->v2 || user->revision < net::v2::world_revision) {
+        for (auto& part : parts) {
+            if (user->connection) transport_.send(user->connection, std::move(part));
+        }
+        // Protocol v2: every train's structure after the world it came in.
+        if (user->v2) send_all_structures(*user);
+        impl.note(trf("user %s got the world: %zu trains", utf8(user->nick).c_str(), s.trains.size()));
+        return;
+    }
+    // Revision 3 (step 2, item 4): one message cut at this moment, the
+    // structures and the looks the server keeps with it.
+    net::Bytes packages;
+    for (const auto& part : parts) packages.insert(packages.end(), part.begin(), part.end());
+    const auto frames = net::split_frames(packages);
+    net::v2::World world{.server_us = steady_us()};
+    world.packages.reserve(frames.frames.size());
+    for (const auto& f : frames.frames) world.packages.push_back({.id = f.id, .body = f.body});
+    for (const auto& [tid, version] : impl.published) {
+        const auto* t = impl.train(tid);
+        if (!t || t->version == 0) continue;
+        net::v2::TrainStructure st{.train = static_cast<net::v2::TrainId>(tid), .version = t->version};
+        st.cars.reserve(t->record.cars.size());
+        for (const auto& car : t->record.cars) st.cars.push_back({static_cast<net::v2::CarId>(car.lasting), car.uid, car.flipped()});
+        world.structures.push_back(std::move(st));
+    }
+    std::vector<std::pair<std::uint16_t, net::Bytes>> looks;
+    // His asks after it are answered from the server's keeping as any
+    // other's (the user, 2026-12-18: no 30 s of silence after the world; a
+    // client that needs them again gets them).
+    user->looks_given.clear();
+    for (const auto& [tid, t] : impl.trains) {
+        auto kept = kept_looks(t, *user);
+        if (kept.empty()) continue;
+        for (auto& look : kept) looks.push_back(std::move(look));
+    }
+    world.looks.reserve(looks.size());
+    for (const auto& [id, body] : looks) world.looks.push_back({.id = id, .body = body});
+    auto body = net::v2::encode(world);
+    const auto size = body.size();
+    if (user->connection) transport_.send_message(user->connection, static_cast<std::uint32_t>(net::v2::MessageType::world), std::move(body));
+    impl.note(trf("user %s got the world as one message: %zu trains, %zu packages, %zu looks, %zu KB", utf8(user->nick).c_str(), s.trains.size(),
+                  world.packages.size(), world.looks.size(), (size + 1023) / 1024));
+}
+
 namespace {
 
 // A train's structure as a number (FNV-1a over each car's lasting number,
@@ -2310,6 +2565,7 @@ void GameServer::publish_structures() {
         ++t.version;
         t.structure_hash = hash;
         impl.published[tid] = t.version;
+        t.looks = {}; // its cars' looks by index: of other cars now
         net::v2::TrainStructure s{.train = static_cast<net::v2::TrainId>(tid), .version = t.version};
         s.cars.reserve(t.record.cars.size());
         for (const auto& car : t.record.cars) s.cars.push_back({static_cast<net::v2::CarId>(car.lasting), car.uid, car.flipped()});
@@ -2326,14 +2582,16 @@ void GameServer::publish_structures() {
     }
 }
 
-void GameServer::received(const ConnectionId connection, const std::uint16_t id, const net::ByteView body, const net::v2::Stamp stamp) {
-    handle_package(connection, id, body, stamp);
+void GameServer::received(const ConnectionId connection, const std::uint16_t id, const net::ByteView body, const net::v2::Stamp stamp,
+                          const std::uint64_t arrived_us) {
+    handle_package(connection, id, body, stamp, arrived_us != 0 ? arrived_us : steady_us());
     // What it changed in the trains' cars, to the v2 users right after the
     // packages it caused (couplings, cuts).
     publish_structures();
 }
 
-void GameServer::handle_package(const ConnectionId connection, const std::uint16_t id, const net::ByteView body, const net::v2::Stamp stamp) {
+void GameServer::handle_package(const ConnectionId connection, const std::uint16_t id, const net::ByteView body, const net::v2::Stamp stamp,
+                                const std::uint64_t arrived_us) {
     auto& impl = *impl_;
     const auto send_to = [&](const User& user, net::Bytes bytes) {
         if (user.connection) transport_.send(user.connection, std::move(bytes));
@@ -2491,6 +2749,11 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
             user->voice_count = 0;
         }
         if (++user->voice_count > voice_most) return;
+        // A console on the selector: to the consoles in its talk, not on the radio.
+        if (frame->selector) {
+            if (user->console) relay_selector_voice(*user, std::move(*frame));
+            return;
+        }
         relay_voice(*user, std::move(*frame));
         return;
     }
@@ -2620,7 +2883,13 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
                 t->backing_set.reset(); // moving, its way is what it does
             }
         }
-        const auto bytes = framed(id, body);
+        // On the server's clock (protocol v2 step 2, the one clock): the
+        // sender's times kept as they are among themselves, put where the
+        // earliest arrivals say (SenderClock); the clients draw every train
+        // on that one time line.
+        auto stamped = *m;
+        stamped.server_us = t->motion_clock.place(m->sent_ms, arrived_us);
+        const auto bytes = framed(id, net::encode_openrts_motion(stamped));
         for (auto& [uid, other] : impl.users) {
             if (uid == user->id || !other.playing || !other.connection || !other.openrts) continue;
             // By UDP while that player's hellos come (experimental), else TCP.
@@ -2696,8 +2965,9 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
     // other openRTS players and the consoles (not to rts1.exe).
     if (id == P(Package::openrts_doors)) {
         net::WireReader r(body);
-        const auto* t = impl.train(r.u32());
+        auto* t = impl.train(r.u32());
         if (!r.ok() || !t || t->owner != user->id) return;
+        keep_look(*t, id, body);
         const auto bytes = framed(id, body);
         for (auto& [uid, other] : impl.users)
             if (uid != user->id && other.playing && other.connection && (other.openrts || other.console)) transport_.send(other.connection, bytes);
@@ -2732,88 +3002,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
             send_to(*user, code_only(P(Package::snapshot_again)));
             return;
         }
-        net::Snapshot s;
-        s.root = true;
-        s.complete = true;
-        s.time = static_cast<float>(time_);
-        s.junctions = impl.junction_states();
-        s.signals = impl.head_states();
-        // The line as the dispatcher set it (the rest as the route's files).
-        for (const auto& [sid, told] : impl.substation_told) {
-            const auto* sub = impl.electro ? impl.electro->substation(sid) : nullptr;
-            s.substations.push_back(
-                {.id = sid, .flags = told.first ? 1u : 0u, .voltage = told.second > 0.0f ? told.second : sub ? sub->voltage : 0.0f});
-        }
-        for (const auto& [section, source] : impl.section_told) s.sections.push_back({.section = section, .source = source});
-        // The retarders set (0x464B after the trains, as RTS's server).
-        for (const auto& [key, value] : impl.retarder_told)
-            s.other.push_back({P(Package::track_object_value), net::encode_track_object_value({.object = key.first, .index = key.second, .value = value})});
-        for (const auto& [tid, t] : impl.trains) {
-            auto record = t.record;
-            record.assign.reset();
-            if (t.owner == user->id) record.assign = net::TrainAssign{.mine = 1, .number = t.number, .subtype = record.subtype, .kind = record.kind};
-            s.trains.push_back(std::move(record));
-        }
-        for (const auto& [uid, other] : impl.users) {
-            if (uid == user->id || !other.playing || !other.position || other.position->size() < 44) continue;
-            // The record: the user's id, its place from the train on, its name (32 bytes).
-            net::WireWriter w;
-            w.u32(uid);
-            w.bytes(net::ByteView(*other.position).subspan(4, 40));
-            const auto name = other.nick.substr(0, 15);
-            for (std::size_t i = 0; i < 16; ++i) w.u16(i < name.size() ? static_cast<std::uint16_t>(name[i]) : 0);
-            net::WireReader r(w.data());
-            net::PlayerRecord p;
-            p.user = r.u32();
-            p.train = r.u32();
-            p.value_8 = r.u32();
-            p.value_12 = r.u32();
-            for (auto& v : p.position) v = r.f32();
-            p.value_28 = r.u32();
-            for (auto& v : p.direction) v = r.f32();
-            const auto bytes = r.bytes(p.name.size());
-            std::copy(bytes.begin(), bytes.end(), p.name.begin());
-            s.players.push_back(p);
-        }
-        if (paused_) s.pause = 1;
-        send_to(*user, net::write_snapshot(s));
-        if (user->openrts || user->console) {
-            send_to(*user, framed(P(Package::openrts_weather), net::encode_openrts_weather(weather_)));
-            send_to(*user, framed(P(Package::openrts_clock), net::encode_openrts_clock({.speed = speed_, .season = options_.season})));
-        }
-        // A console gets every signal unit's 0x4618 and every segment's
-        // 0x450B (rts_server.exe 0x41733C).
-        if (user->dispatches() && impl.signals && impl.signals->dispatched()) {
-            for (std::uint32_t u = 0; u < impl.signals->unit_count(); ++u) {
-                send_to(*user, framed(P(Package::signal_control), net::encode_signal_control(impl.control_of(u))));
-            }
-        }
-        if (user->dispatches()) {
-            for (std::size_t i = 0; i < impl.segments.size(); ++i) {
-                send_to(*user, framed(P(Package::route_segment), net::encode_route_segment(segment_record(i))));
-            }
-        }
-        user->playing = true;
-        user->played = true;
-        // A guest of a user-hosted room walks in without a train: the host
-        // hears in the chat that he connected and waits for an assignment.
-        if (!user->host && !user->console && !owns && !options_.host_nick.empty()) {
-            const auto notice_text = trf("Player %s connected and is waiting for assignment", utf8(user->nick).c_str());
-            const auto notice = framed(P(Package::openrts_chat),
-                                       net::encode_chat({.kind = net::ChatKind::server, .text = net::from_utf8(notice_text)}));
-            bool host_ready = false;
-            for (auto& [_, other] : impl.users) {
-                if (!other.host || !other.connection) continue;
-                if (other.chats()) {
-                    transport_.send(other.connection, notice);
-                    host_ready = true;
-                }
-            }
-            if (!host_ready) impl.host_notices.push_back(notice);
-        }
-        // Protocol v2: every train's structure after the world it came in.
-        if (user->v2) send_all_structures(*user);
-        impl.note(trf("user %s got the world: %zu trains", utf8(user->nick).c_str(), s.trains.size()));
+        send_world(*user);
         return;
     }
     if (!user->playing) return;
@@ -2909,6 +3098,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
         const auto flag = r.u8();
         if (!r.ok()) return;
         std::string result;
+        const RouteOrigin origin(*this, trf("player %s from the map", utf8(user->nick).c_str()));
         if (length < 0.0f) {
             if (!cancel_route(train, result)) impl.note(utf8(user->nick) + ": " + result);
         } else if (!lay_route(train, length, (flag & 1) != 0, result)) {
@@ -3007,6 +3197,7 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
             if (const auto it = impl.shown_ways.find(key); it != impl.shown_ways.end() && same_request(it->second.request, request))
                 shown = &it->second.leg;
             std::string result;
+            const RouteOrigin origin(*this, trf("player %s from the map", utf8(user->nick).c_str()));
             answer.ok = route_train == 0 ? set_free_route(request, result, shown).has_value() : set_requested_route(ask->train, request, result, shown);
             answer.message = net::from_utf8(result);
             if (!answer.ok) answer.block = preview_route(route_train, request).block;
@@ -3129,8 +3320,9 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
     case P(Package::sound_values):
     case P(Package::openrts_car_view): {
         net::WireReader r(body);
-        const auto* t = impl.train(r.u32());
+        auto* t = impl.train(r.u32());
         if (!t || !r.ok()) return; // RTS sends nothing for a train it does not know
+        keep_look(*t, id, body);
         const auto at = impl.where(*t);
         const auto bytes = framed(id, body);
         const bool view = id == P(Package::openrts_car_view);
@@ -3336,9 +3528,29 @@ void GameServer::handle_package(const ConnectionId connection, const std::uint16
     case P(Package::state_request): {
         // Forwarded to the train's owner (rts_server.exe 0x40FB90 takes mode 2).
         net::WireReader r(body);
-        r.u32();
+        const auto mode = r.u32();
         const auto* t = impl.train(r.u32());
-        if (!t || !r.ok() || !t->owner) return;
+        if (!t || !r.ok()) return;
+        // Protocol v2 step 2 (item 4): its look from the server, never by
+        // asking its owner, when the server keeps it whole (a train it runs,
+        // nobody's, or one whose owner's openRTS sent every car's view since
+        // its cars last changed). Always answered (the user, 2026-12-18: a
+        // client resyncing gets them from the server's keeping): at most once
+        // in look_ask_every a train to him, as its owner is asked; one asked
+        // within that is answered once it is up (the step's pass). Else its
+        // owner is asked, as before.
+        if (mode == 2 && (looks_whole(*t) || !t->owner)) {
+            if (const auto given = user->looks_given.find(t->record.id);
+                given != user->looks_given.end() && impl.now - given->second < look_ask_every) {
+                user->looks_owed.insert(t->record.id);
+                return;
+            }
+            for (auto& [look, look_body] : kept_looks(*t, *user)) send_to(*user, framed(look, look_body));
+            user->looks_given[t->record.id] = impl.now;
+            user->looks_owed.erase(t->record.id);
+            return;
+        }
+        if (!t->owner) return;
         if (const auto owner = impl.users.find(t->owner); owner != impl.users.end() && owner->second.playing) {
             std::erase_if(impl.asked, [&](const auto& entry) { return entry.second < impl.now; });
             impl.asked[{t->record.id, user->id}] = impl.now + 15.0;
@@ -3896,6 +4108,23 @@ void GameServer::tick(const double now) {
         }
         ++it;
     }
+    // The looks a player asked for again within look_ask_every of the
+    // server's last answer: from its keeping once that is up (still kept
+    // whole: else the next ask goes to the owner).
+    for (auto& [_, user] : impl.users) {
+        for (auto owed = user.looks_owed.begin(); owed != user.looks_owed.end();) {
+            const auto given = user.looks_given.find(*owed);
+            if (given != user.looks_given.end() && impl.now - given->second < look_ask_every) {
+                ++owed;
+                continue;
+            }
+            if (const auto* t = impl.train(*owed); t && (looks_whole(*t) || !t->owner) && user.connection) {
+                for (auto& [look, look_body] : kept_looks(*t, user)) transport_.send(user.connection, framed(look, look_body));
+                user.looks_given[*owed] = impl.now;
+            }
+            owed = user.looks_owed.erase(owed);
+        }
+    }
     if (paused_) return; // nothing at all goes out while paused (live capture)
     const auto to_playing = [&](const net::Bytes& bytes) {
         for (auto& [_, user] : impl.users) {
@@ -4030,10 +4259,12 @@ void GameServer::tick(const double now) {
                 ++it;
                 continue;
             }
+            route_supply(it->second.bound, it->second.leg); // the train that took it: its current
         }
         const auto* t = impl.train(free ? it->second.bound : it->first);
         if (!t) {
             if (free) impl.note(trf("route %s (no train): the train that took it is gone, its junctions free", it->second.label.c_str()));
+            if (impl.route_system) impl.route_system->cancel_way(it->first);
             impl.close_signals(it->second);
             impl.requests.erase(it->first);
             it = impl.routes.erase(it);
@@ -4077,6 +4308,7 @@ void GameServer::tick(const double now) {
                 impl.note(trf("route %s (no train): train %s has run through it", route.label.c_str(), impl.train_label(route.bound).c_str()));
                 impl.requests.erase(it->first);
             }
+            if (impl.route_system) impl.route_system->end_way(it->first);
             impl.close_signals(route);
             it = impl.routes.erase(it);
             continue;
@@ -5063,6 +5295,11 @@ void GameServer::step_own_trains(const double dt) {
             m.direction = pos->direction;
             m.speed = moving ? pos->speed : 0.0f;
             m.acceleration = moving ? pos->acceleration : 0.0f;
+            // The server's clock at this place (the one clock): now less
+            // what is due and not yet stepped, so the stamps are as far
+            // apart as the steps.
+            const double lag = speed_ > 0.0f ? impl.run_due / speed_ : 0.0;
+            m.server_us = steady_us() - static_cast<std::uint64_t>(std::llround(std::clamp(lag, 0.0, 1.0) * 1e6));
             // Its head: the engine its DLLs are driven from, facing the
             // train's rear when that car is turned.
             if (t->dlls) {
@@ -5238,7 +5475,9 @@ void GameServer::send_own_looks() {
                 }
                 impl.note(trf("train %u's passenger doors by car: %s", static_cast<unsigned>(id), shown.c_str()));
                 t.doors_sent = groups;
-                to_playing(framed(P(Package::openrts_doors), net::encode_openrts_doors({.train = id, .groups = std::move(groups)})), false);
+                const auto doors = net::encode_openrts_doors({.train = id, .groups = std::move(groups)});
+                keep_look(t, P(Package::openrts_doors), doors);
+                to_playing(framed(P(Package::openrts_doors), doors), false);
             }
         }
         // 1c. Each car's pantographs as its DLL raises them and a diesel's
@@ -5262,7 +5501,9 @@ void GameServer::send_own_looks() {
                 l.kind = static_cast<std::uint8_t>(kind);
                 l.pantographs = look.first;
                 l.running = look.second;
-                to_playing(framed(P(Package::car_state), net::encode_car_state(l)), false);
+                const auto state = net::encode_car_state(l);
+                keep_look(t, P(Package::car_state), state);
+                to_playing(framed(P(Package::car_state), state), false);
             }
         }
         // 2. The sounds' values (Var1..Var8 its DLLs set, the distance run).
@@ -5278,7 +5519,9 @@ void GameServer::send_own_looks() {
                 if (values == t.values_sent[car]) continue;
                 t.values_sent[car] = values;
                 net::SoundValues v{.train = id, .car = static_cast<std::uint32_t>(car), .vars = out->sms_ext, .travelled = values[8]};
-                to_playing(framed(P(Package::sound_values), net::encode_sound_values(v)), false);
+                const auto sound = net::encode_sound_values(v);
+                keep_look(t, P(Package::sound_values), sound);
+                to_playing(framed(P(Package::sound_values), sound), false);
             }
         }
         // 3. Each car's lights (its DLL's flags, else its conditions as a
@@ -5312,7 +5555,9 @@ void GameServer::send_own_looks() {
                 if (!whole && t.lights_sent[car] == view.lights && t.ends_sent[car] == ends) continue;
                 t.lights_sent[car] = view.lights;
                 t.ends_sent[car] = ends;
-                to_playing(framed(P(Package::openrts_car_view), net::encode_openrts_car_view(view)), true);
+                const auto shown = net::encode_openrts_car_view(view);
+                keep_look(t, P(Package::openrts_car_view), shown);
+                to_playing(framed(P(Package::openrts_car_view), shown), true);
             }
         }
         // 4. Its cars for its helpers' F5.
@@ -5426,37 +5671,79 @@ std::optional<std::uint32_t> GameServer::add_train(NewTrain made, std::string& e
             held.insert(car.lasting);
         }
     }
-    // Each car's identity in the server's world: a new one (the server is
-    // where the cars are made; the uids above are the network's names).
-    for (auto& car : made.cars) car.id = impl.cars.create();
-    t.run.train = std::make_unique<simulation::Train>(std::move(made.cars));
-    t.run.train->scatter_ep_fill(std::random_device{}()); // its ЭПТ's own pace (the server's for everyone)
-    // The records' chocks (0x100 / 0x200, RTS's PlaceDrag) hold it here too.
-    for (std::size_t i = 0; i < t.record.cars.size(); ++i) {
-        if (const auto chocks = static_cast<std::uint8_t>((t.record.cars[i].flags >> 8) & 3u); chocks != 0) {
-            t.run.train->set_car_flags(i, simulation::Train::CarFlags::chocks, chocks, true);
+    // The cars' data before the train is built (mods/train_spawn.hpp, the
+    // same steps as single player's): a car made is its file's, then what
+    // its placement kept for it; then the mods' say (trains.Spawning: they
+    // read and change the cars' data, Spawn fields too, each value checked
+    // as it is set); then the train is built from what stands. One that
+    // does not build as the mods changed it is built without their changes.
+    static constexpr const char* kinds[] = {"static", "player", "traffic", "loose"};
+    mods::SpawnTrain draft{.number = made.number, .name = net::to_utf8(made.name), .kind = kinds[made.kind < 4 ? made.kind : 0]};
+    for (std::size_t i = 0; i < made.cars.size(); ++i)
+        draft.cars.push_back({.number = t.record.cars[i].lasting,
+                              .file = made.cars[i].definition,
+                              .name = net::to_utf8(t.record.cars[i].file),
+                              .flipped = made.cars[i].flipped,
+                              .kept = i < made.data.size() ? made.data[i] : std::string()});
+    // The records as the files have the cars, and the setups: a build takes its own.
+    const auto file_records = t.record.cars;
+    const auto build = [&](const std::vector<const formats::WagonDefinition*>& cars, std::string& why) {
+        // The cars' records say what the cars are now (the players' stand-ins
+        // for cars whose files they lack, the consoles' lists).
+        t.record.cars = file_records;
+        auto setups = made.cars;
+        for (std::size_t i = 0; i < setups.size(); ++i) {
+            if (cars[i] != setups[i].definition && cars[i]) {
+                t.record.cars[i].mass = cars[i]->mass;
+                t.record.cars[i].length = cars[i]->length;
+                t.record.cars[i].width = cars[i]->width;
+                t.record.cars[i].height = cars[i]->height;
+            }
+            setups[i].definition = cars[i];
+            // Each car's identity in the server's world: a new one (the server is
+            // where the cars are made; the uids above are the network's names).
+            setups[i].id = impl.cars.create();
         }
-    }
-    // Not added: its cars never were.
-    const auto unmade = [&] {
-        for (const auto id : t.run.train->car_ids()) impl.cars.release(id);
-        return std::nullopt;
-    };
-    if (!t.run.train->place(impl.network, made.node, made.offset, made.forward, &error)) return unmade();
-    for (const auto& [other_id, other] : impl.trains) {
-        if (!other.run.train || !other.run.train->placed()) continue;
-        if (impl.covers(*t.run.train, *other.run.train) || impl.covers(*other.run.train, *t.run.train)) {
+        t.run.train = std::make_unique<simulation::Train>(std::move(setups));
+        t.run.train->scatter_ep_fill(std::random_device{}()); // its ЭПТ's own pace (the server's for everyone)
+        // The records' chocks (0x100 / 0x200, RTS's PlaceDrag) hold it here too.
+        for (std::size_t i = 0; i < t.record.cars.size(); ++i) {
+            if (const auto chocks = static_cast<std::uint8_t>((t.record.cars[i].flags >> 8) & 3u); chocks != 0) {
+                t.run.train->set_car_flags(i, simulation::Train::CarFlags::chocks, chocks, true);
+            }
+        }
+        // Not added: its cars never were.
+        const auto unmade = [&] {
+            for (const auto id : t.run.train->car_ids()) impl.cars.release(id);
+            return false;
+        };
+        if (!t.run.train->place(impl.network, made.node, made.offset, made.forward, &why)) return unmade();
+        for (const auto& [other_id, other] : impl.trains) {
+            if (!other.run.train || !other.run.train->placed()) continue;
+            if (impl.covers(*t.run.train, *other.run.train) || impl.covers(*other.run.train, *t.run.train)) {
+                t.run.train->vacate();
+                why = trf("occupied by train %u", static_cast<unsigned>(other_id));
+                return unmade();
+            }
+        }
+        const auto pos = net::position_of(*t.run.train);
+        if (!pos) {
             t.run.train->vacate();
-            error = trf("occupied by train %u", static_cast<unsigned>(other_id));
+            why = tr("the train could not be placed");
             return unmade();
         }
+        t.record.pos = *pos;
+        return true;
+    };
+    const auto outcome = mods::spawn_train(impl.car_data, draft, impl.spawning, build);
+    for (const auto& line : outcome.notes) impl.note(line);
+    for (const auto car : outcome.touched) impl.car_data_changes.push_back(car);
+    if (outcome.without_mods)
+        impl.note(trf("a train does not build as the mods changed it before it was made (%s): it is built without their changes", outcome.refused.c_str()));
+    if (!outcome.built) {
+        error = outcome.error;
+        return std::nullopt;
     }
-    const auto pos = net::position_of(*t.run.train);
-    if (!pos) {
-        error = tr("the train could not be placed");
-        return unmade();
-    }
-    t.record.pos = *pos;
     t.record.stands = true;
     t.stood_at = impl.now;
     t.placed_at = impl.now;
@@ -5469,6 +5756,10 @@ std::optional<std::uint32_t> GameServer::add_train(NewTrain made, std::string& e
     }
     impl.note(trf("train %u placed", static_cast<unsigned>(id)));
     return id;
+}
+
+void GameServer::set_spawning(std::function<void(TrainDraft&)> ask) {
+    impl_->spawning = std::move(ask);
 }
 
 bool GameServer::assign(const std::uint32_t train, const std::string_view nick, std::string& error) {
@@ -5970,6 +6261,125 @@ std::vector<simulation::CarId> GameServer::car_ids(const std::uint32_t train) co
     return it->second.run.train->car_ids();
 }
 
+std::vector<std::uint64_t> GameServer::car_numbers(const std::uint32_t train) const {
+    std::vector<std::uint64_t> out;
+    const auto it = impl_->trains.find(train);
+    if (it == impl_->trains.end() || !it->second.run.train || it->second.run.train->cars().size() != it->second.record.cars.size()) return out;
+    for (const auto& car : it->second.record.cars) out.push_back(car.lasting);
+    return out;
+}
+
+std::vector<const formats::WagonDefinition*> GameServer::car_definitions(const std::uint32_t train) const {
+    std::vector<const formats::WagonDefinition*> out;
+    const auto it = impl_->trains.find(train);
+    if (it == impl_->trains.end() || !it->second.run.train) return out;
+    for (const auto& car : it->second.run.train->cars()) out.push_back(car.definition);
+    return out;
+}
+
+namespace {
+
+// Why a car's value was not read or set, for the journal and the mods.
+using mods::car_data_refusal; // the same words as single player's (mods/train_spawn.hpp)
+
+} // namespace
+
+std::optional<core::json5::Value> GameServer::car_data(const std::uint32_t train, const std::uint64_t car, const std::string_view path,
+                                                       std::string& error) const {
+    const auto* t = impl_->train(train);
+    if (!t || !t->run.train) return std::nullopt;
+    const auto& cars = t->run.train->cars();
+    for (std::size_t i = 0; i < cars.size() && i < t->record.cars.size(); ++i) {
+        if (t->record.cars[i].lasting != car || !cars[i].definition) continue;
+        simulation::CarDataResult result;
+        auto value = simulation::CarDataStore::get(*cars[i].definition, path, result);
+        if (!value) error = car_data_refusal(result, path);
+        return value;
+    }
+    return std::nullopt;
+}
+
+bool GameServer::set_car_data(const std::uint32_t train, const std::uint64_t car, const std::string_view path, const core::json5::Value& value,
+                              std::string& error, const std::string_view by) {
+    auto& impl = *impl_;
+    auto* t = impl.train(train);
+    if (!t || !t->run.train) {
+        error = trf("train %u is gone", static_cast<unsigned>(train));
+        return false;
+    }
+    const auto& cars = t->run.train->cars();
+    for (std::size_t i = 0; i < cars.size() && i < t->record.cars.size(); ++i) {
+        if (t->record.cars[i].lasting != car) continue;
+        if (!cars[i].definition) break;
+        const auto result = impl.car_data.set(car, *cars[i].definition, path, value, by);
+        if (!result.ok()) {
+            error = car_data_refusal(result, path);
+            return false;
+        }
+        // The car reads its own copy from its next step on.
+        t->run.train->set_car_definition(i, impl.car_data.definition(car));
+        impl.car_data_changes.push_back(car);
+        return true;
+    }
+    error = trf("car %llu is not in train %u", static_cast<unsigned long long>(car), static_cast<unsigned>(train));
+    return false;
+}
+
+bool GameServer::reset_car_data(const std::uint32_t train, const std::uint64_t car, const std::string_view path, std::string& error) {
+    auto& impl = *impl_;
+    const auto* t = impl.train(train);
+    if (!t || !t->run.train) {
+        error = trf("train %u is gone", static_cast<unsigned>(train));
+        return false;
+    }
+    if (!impl.car_data.reset(car, path)) return false;
+    impl.car_data_changes.push_back(car);
+    return true;
+}
+
+std::string GameServer::car_data_set(const std::uint64_t car) const {
+    return core::json5::write(impl_->car_data.fields(car));
+}
+
+std::string GameServer::car_data_by(const std::uint64_t car) const {
+    return core::json5::write(impl_->car_data.sources(car));
+}
+
+std::vector<std::uint64_t> GameServer::take_car_data_changes() {
+    auto out = std::move(impl_->car_data_changes);
+    impl_->car_data_changes.clear();
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+std::optional<GameServer::CarLooks> GameServer::car_looks(const std::uint32_t train, const std::uint64_t car) const {
+    const auto it = impl_->trains.find(train);
+    if (it == impl_->trains.end()) return std::nullopt;
+    const auto& t = it->second;
+    std::size_t k = 0;
+    while (k < t.record.cars.size() && t.record.cars[k].lasting != car) ++k;
+    if (k == t.record.cars.size()) return std::nullopt;
+    CarLooks out;
+    if (!t.looks.doors.empty()) {
+        if (const auto doors = net::decode_openrts_doors(t.looks.doors); doors && k < doors->groups.size()) {
+            out.doors_known = true;
+            out.sides_open = doors->groups[k];
+        }
+    }
+    if (const auto state = t.looks.states.find(static_cast<std::uint32_t>(k)); state != t.looks.states.end()) {
+        if (const auto look = net::decode_car_state(state->second)) {
+            out.pantographs_known = true;
+            out.pantographs = look->pantographs;
+        }
+    }
+    for (const auto& [key, bytes] : t.looks.lights) {
+        if (key.first != k) continue;
+        if (const auto light = net::decode_car_light(bytes)) out.lights.emplace_back(light->light, light->lit);
+    }
+    return out;
+}
+
 const simulation::CarRegistry& GameServer::car_registry() const noexcept {
     return impl_->cars;
 }
@@ -6001,6 +6411,7 @@ bool GameServer::remove_train(const std::uint32_t train, std::string& error) {
         for (const auto id : t->run.train->car_ids()) impl.cars.release(id);
     }
     if (const auto route = impl.routes.find(train); route != impl.routes.end()) {
+        if (impl.route_system) impl.route_system->cancel_way(train);
         impl.close_signals(route->second);
         impl.routes.erase(route);
     }
@@ -6669,15 +7080,28 @@ bool GameServer::set_junction(const std::uint32_t node, const std::optional<std:
             error = trf("junction %u has %zu branches", static_cast<unsigned>(node), n->branch_count());
             return false;
         }
+        // One route system: the interlocking's switch is asked of it; the
+        // junction follows when the switch has arrived.
+        bool asked = false;
+        if (impl.route_system && state->selected != *branch) {
+            if (const auto answer = impl.route_system->throw_junction(node, *branch)) {
+                if (!answer->empty()) {
+                    error = *answer;
+                    return false;
+                }
+                asked = true;
+            }
+        }
         // Not out from under a train's route laid over it (the console's too;
         // testers 2026-11-21): cancel that route first. Not one a route given
         // up still holds, its train approaching (approach locking).
-        if (const auto* r = impl.release_lock(node, 0, std::nullopt); r && state->selected != *branch) {
+        if (asked) {
+        } else if (const auto* r = impl.release_lock(node, 0, std::nullopt); r && state->selected != *branch) {
             error = trf("junction %u is held %.0f s more: train %s approaches its route given up", static_cast<unsigned>(node), r->left,
                         impl.train_label(r->train).c_str());
             return false;
         }
-        if (const auto held = impl.holder(node); held && state->selected != *branch) {
+        if (const auto held = asked ? std::nullopt : impl.holder(node); held && state->selected != *branch) {
             for (const auto& [junction, wanted] : impl.routes.at(*held).junctions) {
                 if (junction == node && wanted != *branch) {
                     error = is_free_route(*held)
@@ -6687,7 +7111,7 @@ bool GameServer::set_junction(const std::uint32_t node, const std::optional<std:
                 }
             }
         }
-        if (state->selected != *branch && !impl.network.throw_junction(node, *branch)) {
+        if (!asked && state->selected != *branch && !impl.network.throw_junction(node, *branch)) {
             error = trf("junction %u is occupied or reserved", static_cast<unsigned>(node));
             return false;
         }
@@ -6702,6 +7126,10 @@ bool GameServer::set_junction(const std::uint32_t node, const std::optional<std:
         if (user.playing && user.connection) transport_.send(user.connection, bytes);
     }
     return true;
+}
+
+bool GameServer::junction_locked(const std::uint32_t node) const {
+    return impl_->locked.contains(node);
 }
 
 bool GameServer::set_signal(const std::uint32_t item, const std::optional<formats::SignalAspect> aspect, std::string& error) {
@@ -7048,6 +7476,21 @@ bool GameServer::hold_leg(const std::uint32_t train, const simulation::RouteLeg&
         impl.route_busy = busy;
         return false;
     }
+    // One route system: the interlocking is asked for the way; what it has
+    // of it is not thrown, held or opened here.
+    std::string interlocking;
+    if (impl.route_system) {
+        const auto kind = shunting ? RouteKind::shunting : invitation ? RouteKind::invitation : RouteKind::train;
+        const auto asked = impl.route_system->set_way(train, leg, kind, is_free_route(train));
+        impl.way_as_shunting = !asked.ok && asked.as_shunting;
+        if (!asked.ok) {
+            result = asked.text;
+            impl.route_busy = false;
+            return false;
+        }
+        interlocking = asked.text;
+        impl.way_text = asked.text;
+    }
     std::size_t thrown = 0;
     Impl::HeldRoute held{.leg = leg, .rear_first = from_rear, .shunting = shunting, .invitation = invitation};
     // A shunting order: the train's signal mode SHUNT (as an activity's
@@ -7062,9 +7505,11 @@ bool GameServer::hold_leg(const std::uint32_t train, const simulation::RouteLeg&
     for (const auto& j : leg.junctions) {
         const auto* state = impl.network.junction(j.junction);
         if (!state) continue;
+        if (impl.interlocked(j.junction)) continue;
         if (state->selected != j.branch) {
             if (!impl.network.throw_junction(j.junction, j.branch)) {
                 result = trf("junction %u could not be thrown", j.junction);
+                if (impl.route_system) impl.route_system->cancel_way(train);
                 return false;
             }
             ++thrown;
@@ -7092,11 +7537,35 @@ bool GameServer::hold_leg(const std::uint32_t train, const simulation::RouteLeg&
     const auto opened = held.opened.size();
     impl.routes[train] = std::move(held);
     if (is_free_route(train)) return true; // hold_free_leg names and tells it
+    route_supply(train, leg);
     send_route_left(train, static_cast<float>(leg.length()), from_rear);
     result = trf("train %s's route: %.0f m, %zu junctions (%zu thrown), held until its rear has passed them, %zu signals opened",
                  impl.train_label(train).c_str(), leg.length(), count, thrown, opened);
+    if (impl.route_system) result = trf("train %s's route: %.0f m; %s", impl.train_label(train).c_str(), leg.length(), interlocking.c_str());
     impl.note(result);
     return true;
+}
+
+// «Ток по маршруту» (testers 2026-12-18, as RTS's dispatcher): a train's
+// route over a station of two kinds of current gives the pieces of track it
+// runs over its engines' current (Electrification::supply_route); each
+// change goes to everyone as 0x4645 and into the snapshot of those who join
+// later. The pieces keep it till a route of a train on the other current.
+void GameServer::route_supply(const std::uint32_t train, const simulation::RouteLeg& leg) {
+    auto& impl = *impl_;
+    const auto* t = impl.train(train);
+    if (!impl.electro || !t || !t->run.train) return;
+    const auto changed = impl.electro->supply_route(leg, 0.0, leg.length(), *t->run.train);
+    if (changed.empty()) return;
+    for (const auto& c : changed) {
+        const auto source = static_cast<std::int16_t>(c.source);
+        impl.piece_told[static_cast<std::uint64_t>(c.node) << 32 | c.piece] = source;
+        const auto bytes = framed(P(Package::piece_supply), net::encode_piece_supply({.node = c.node, .piece = c.piece, .source = source, .keep = 1}));
+        for (auto& [_, user] : impl.users)
+            if ((user.playing || user.console) && user.connection) transport_.send(user.connection, bytes);
+    }
+    impl.note(trf("train %s's route: %zu pieces of track at a station of two kinds of current switched to its engines' current",
+                  impl.train_label(train).c_str(), changed.size()));
 }
 
 std::vector<simulation::CarPlacement> GameServer::train_cars(const std::uint32_t train) const {
@@ -7207,8 +7676,8 @@ GameServer::RoutePreview GameServer::preview_route(const std::uint32_t train, co
     auto built = held.size() > request.branches.size() ? attempt(request.rear_first, true, true, true) : std::nullopt;
     if (!found(built)) built = attempt(request.rear_first, true, true);
     if (!found(built)) {
-        // Why not, as plainly as it can be told (TME's console tries a second,
-        // looser way for it; 2026-12-03: "no free way" said nothing of what
+        // Why not, as plainly as it can be told (a second, looser way for it;
+        // 2026-12-03: "no free way" said nothing of what
         // was in the way).
         if (!start(request.rear_first)) {
             out.error = trf("train %s has no end on the track", impl.train_label(train).c_str());
@@ -7263,6 +7732,15 @@ GameServer::RoutePreview GameServer::preview_route(const std::uint32_t train, co
     bool busy = false;
     if (const auto why = impl.leg_blocked(train, out.leg, busy, &out.block)) out.warning = trf("cannot be set now: %s", why->c_str());
     else if (const auto own = free ? std::nullopt : impl.own_route_thrown(train, out.leg)) out.warning = trf("cannot be set now: %s", own->c_str());
+    else if (impl.route_system) {
+        const auto looked = impl.route_system->look_way(train, out.leg, kind, free);
+        if (!looked.ok) {
+            out.warning = trf("cannot be set now: %s", looked.text.c_str());
+            out.block = looked.block;
+        } else if (looked.waits) {
+            out.warning = looked.text;
+        }
+    }
     if (!occupied.empty()) {
         out.warning = out.warning.empty() ? occupied : out.warning + "; " + occupied;
         if (out.block == 0) out.block = 2;
@@ -7437,6 +7915,8 @@ std::optional<std::uint32_t> GameServer::hold_free_leg(const simulation::RouteLe
     held.label = to ? trf("No. %u (%s → %s)", number, from.c_str(), to->c_str()) : trf("No. %u (%s, %.0f m)", number, from.c_str(), leg.length());
     result = trf("route %s (no train): %.0f m, %zu junctions held, %zu signals opened; the first train onto it takes it", held.label.c_str(),
                  leg.length(), held.junctions.size(), held.opened.size() + held.shunt_units.size());
+    if (impl.route_system)
+        result = trf("route %s (no train): %.0f m; %s; the first train onto it takes it", held.label.c_str(), leg.length(), impl.way_text.c_str());
     if (kind == RouteKind::shunting) result += tr(" (shunting order)");
     else if (kind == RouteKind::invitation) result += tr(" (by the invitation signal)");
     impl.note(result);
@@ -7507,6 +7987,7 @@ bool GameServer::cancel_free_route(const std::uint32_t number, std::string& resu
     }
     if (held) held->told = true; // said here
     const auto label = route.label;
+    if (impl.route_system) impl.route_system->cancel_way(id);
     impl.close_signals(route);
     impl.requests.erase(id);
     impl.routes.erase(it);
@@ -7547,6 +8028,7 @@ bool GameServer::cancel_route(const std::uint32_t train, std::string& error) {
     const bool rear_first = it->second.rear_first;
     impl_->release_route(train, it->second, nullptr);
     impl_->tell_new_releasing();
+    if (impl_->route_system) impl_->route_system->cancel_way(train);
     impl_->close_signals(it->second);
     impl_->routes.erase(it);
     send_route_left(train, -1.0f, rear_first);
@@ -7605,6 +8087,12 @@ bool GameServer::lay_route(const std::uint32_t train, const double length, const
     if (!built.ok() || built.legs.size() != 1) {
         result = trf("the route could not be laid: %s", built.error.c_str());
         return false;
+    }
+    // One route system: held as every other way, the interlocking asked for it.
+    if (impl.route_system) {
+        if (!hold_leg(train, built.legs[0], rear_first, result)) return false;
+        if (!impl.retrying_route) impl.drop_waiting_route(train, tr("another route laid"));
+        return true;
     }
     Impl::HeldRoute held{.leg = built.legs[0], .rear_first = rear_first};
     for (const auto& j : held.leg.junctions) held.junctions.emplace_back(j.junction, j.distance);
@@ -7665,6 +8153,13 @@ std::vector<StandingTrain> GameServer::standing_trains() const {
         }
         s.own_state = t.own_state;
         s.cargo = train_cargo(id);
+        // What is set for its cars alone, kept with them.
+        for (std::size_t i = 0; i < t.record.cars.size(); ++i) {
+            auto fields = impl_->car_data.fields(t.record.cars[i].lasting);
+            if (fields.members.empty()) continue;
+            s.data.resize(t.record.cars.size());
+            s.data[i] = core::json5::write(fields);
+        }
         out.push_back(std::move(s));
     }
     return out;
@@ -7680,6 +8175,71 @@ std::vector<std::string> GameServer::car_names(const std::uint32_t train) const 
         if (const auto slash = name.find_last_of("\\/"); slash != std::string::npos) name.erase(0, slash + 1);
         if (const auto dot = name.rfind('.'); dot != std::string::npos && dot > 0) name.erase(dot);
         out.push_back(std::move(name));
+    }
+    return out;
+}
+
+std::vector<GameServer::TrainPlace> GameServer::train_places() const {
+    std::vector<TrainPlace> out;
+    const auto& impl = *impl_;
+    for (const auto& [id, t] : impl.trains) {
+        if (!t.run.train || !t.run.train->placed()) continue;
+        const auto rear = t.run.train->rear_end();
+        if (!rear) continue;
+        TrainPlace p{.id = id, .number = t.number, .kind = t.record.kind, .subtype = t.record.subtype};
+        const bool stepped_here = t.by_server || t.traffic_driven() || t.loose_here;
+        p.stands = stepped_here ? std::abs(t.run.train->speed()) < 0.05 : t.record.stands || !t.moving();
+        p.rear_first = t.rear_first();
+        p.by_server = t.by_server || t.traffic_driven();
+        p.speed = stepped_here ? std::abs(t.run.train->speed()) : t.record.pos ? std::abs(static_cast<double>(t.record.pos->speed)) : 0.0;
+        if (t.owner != 0)
+            if (const auto it = impl.users.find(t.owner); it != impl.users.end()) p.driver = utf8(it->second.nick);
+        p.silent = !stepped_here && t.owner != 0 && !p.stands && (t.placed_at < 0.0 || impl.now - t.placed_at > place_timeout) &&
+                   (t.motion_at < 0.0 || impl.now - t.motion_at > place_timeout);
+        // What it is made of. The axles as the brakes count them (auto_mode.cpp: NumWheels / 2 from 8
+        // wheels, NumWheels below that, 4 without it); the locomotive is the first vehicle with
+        // traction from the end the train runs with (its cars lie from its front).
+        p.length = t.run.train->length();
+        p.mass = t.run.train->mass();
+        const auto& cars = t.run.train->cars();
+        p.cars = static_cast<std::uint32_t>(cars.size());
+        bool all_known = !cars.empty();
+        for (const auto& car : cars) {
+            const auto* def = car.definition;
+            if (!def) {
+                all_known = false;
+                continue;
+            }
+            p.axles += def->wheels >= 8 ? def->wheels / 2u : def->wheels > 0 ? def->wheels : 4u;
+            if (def->engine) ++p.engines;
+        }
+        if (!all_known) p.axles = 0;
+        for (std::size_t k = 0; k < cars.size() && p.loco.empty(); ++k) {
+            const auto* def = cars[p.rear_first ? cars.size() - 1 - k : k].definition;
+            if (def && def->engine) p.loco = def->display_name.empty() ? def->name : def->display_name;
+        }
+        // As Impl::extent walks it, with the way each node is run.
+        auto node = rear->node();
+        auto offset = rear->offset();
+        bool forward = rear->forward();
+        double remaining = t.run.train->length();
+        for (int guard = 0; guard < 200 && remaining > 1e-6; ++guard) {
+            const auto* info = impl.network.node(node);
+            if (!info) break;
+            const double available = forward ? info->length - offset : offset;
+            const double take = (std::min)(available, remaining);
+            p.spans.push_back(forward ? TrainPlace::Span{node, offset, offset + take, true} : TrainPlace::Span{node, offset - take, offset, false});
+            remaining -= take;
+            if (remaining <= 1e-6) break;
+            simulation::MoveStop stop = simulation::MoveStop::completed;
+            const auto step = simulation::next_vector_node(impl.network, node, forward, stop);
+            if (!step) break;
+            node = step->node;
+            forward = step->forward;
+            const auto* next = impl.network.node(node);
+            offset = forward ? 0.0 : (next ? next->length : 0.0);
+        }
+        out.push_back(std::move(p));
     }
     return out;
 }
@@ -8234,16 +8794,21 @@ bool GameServer::cancel_segment(const std::uint32_t id, std::string& error) {
             impl.routes.erase(route);
             send_route_left(s.train, -1.0f, rear_first);
         }
+        // One route system: laid again to the previous segment's end, the
+        // interlocking keeps that part's routes and cancels the rest; no
+        // previous segment, the whole way is cancelled.
+        bool laid_again = false;
         if (const auto previous = impl.previous_segment(*index)) {
             const auto& p = impl.segments[*previous];
             const auto* leg = Impl::leg_of(p.path, p.reverse);
             if (leg && (p.state == 1 || p.state == 3)) {
                 if (const auto to = leg->at(leg->length())) {
                     std::string result;
-                    lay_route_to(p.train, *to, p.reversed, result);
+                    laid_again = lay_route_to(p.train, *to, p.reversed, result);
                 }
             }
         }
+        if (impl.route_system && !laid_again) impl.route_system->cancel_way(s.train);
         impl.tell_new_releasing(); // what the route laid again holds not said
     }
     send_segment(*index, P(Package::route_segment_cancel));
@@ -8363,6 +8928,51 @@ void GameServer::relay_voice(User& speaker, net::VoiceFrame frame) {
     speaker.talk_heard = (std::max)(speaker.talk_heard, heard);
     if (frame.last) {
         impl.note(trf("voice: %s talked %.1f s, heard by %u", utf8(speaker.nick).c_str(), speaker.talk_frames * 0.02,
+                      static_cast<unsigned>(speaker.talk_heard)));
+        speaker.talk_frames = speaker.talk_heard = 0;
+    }
+}
+
+void GameServer::relay_selector_voice(User& speaker, net::VoiceFrame frame) {
+    auto& impl = *impl_;
+    frame.speaker = speaker.id;
+    frame.dispatcher = true;
+    frame.selector = true;
+    frame.aloud = false;
+    frame.nick = speaker.nick;
+    frame.gain = 1.0f;
+    frame.signal = 1.0f;
+    frame.distance = net::voice_no_distance;
+    frame.place.reset();
+    // Who hears him is the selector's model's to say (the button he holds:
+    // the channel, a neighbour's line). The last words of a talk and the
+    // frame that ends it come when the button is already up (the console
+    // sends on for a moment): to those who heard the talk, for voice_quiet s.
+    auto listeners = selector_hears_ ? selector_hears_(speaker.id) : std::vector<std::uint32_t>{};
+    if (!listeners.empty()) {
+        speaker.selector_heard = listeners;
+        speaker.selector_at = impl.now;
+    } else if (impl.now - speaker.selector_at < voice_quiet) {
+        listeners = speaker.selector_heard;
+    }
+    if (frame.last) speaker.selector_heard.clear();
+    if (listeners.empty()) return;
+    const auto bytes = framed(P(Package::openrts_voice), net::encode_voice(frame));
+    std::uint32_t heard = 0;
+    for (const auto id : listeners) {
+        const auto it = impl.users.find(id);
+        if (it == impl.users.end() || id == speaker.id || !it->second.connection || !it->second.console) continue;
+        auto& other = it->second;
+        ++heard;
+        if (options_.udp_positions && other.udp_token != 0 && transport_.send_datagram(other.connection, bytes)) continue;
+        transport_.send(other.connection, bytes);
+    }
+    // The log: each talk once, when it ends. Not its words: the selector is not recorded.
+    if (frame.sequence == 0) speaker.talk_frames = speaker.talk_heard = 0;
+    ++speaker.talk_frames;
+    speaker.talk_heard = (std::max)(speaker.talk_heard, heard);
+    if (frame.last) {
+        impl.note(trf("selector: %s talked %.1f s, heard by %u", utf8(speaker.nick).c_str(), speaker.talk_frames * 0.02,
                       static_cast<unsigned>(speaker.talk_heard)));
         speaker.talk_frames = speaker.talk_heard = 0;
     }
@@ -8620,6 +9230,48 @@ bool GameServer::lay_route_to(const std::uint32_t train, const simulation::Track
     return lay_route(train, *distance, rear_first, result);
 }
 
+void GameServer::set_route_system(RouteSystem* system) noexcept {
+    impl_->route_system = system;
+}
+
+GameServer::RouteSystem* GameServer::route_system() const noexcept {
+    return impl_->route_system;
+}
+
+bool GameServer::lay_route_along(const std::uint32_t train, const simulation::TrackLocation& to, const bool rear_first,
+                                 const std::vector<std::pair<std::uint32_t, std::uint32_t>>& branches, std::string& result) {
+    auto& impl = *impl_;
+    const auto* t = impl.train(train);
+    if (!t || !t->run.train || !t->run.train->placed()) {
+        result = trf("train %u is not on the server's track", static_cast<unsigned>(train));
+        return false;
+    }
+    const auto end = rear_first ? t->run.train->rear_end() : t->run.train->front_end();
+    if (!end) {
+        result = trf("train %s has no end on the track", impl.train_label(train).c_str());
+        return false;
+    }
+    simulation::PathPlan plan;
+    plan.name = "route";
+    plan.start = {end->node(), end->offset(), rear_first ? !end->forward() : end->forward()};
+    simulation::PlanPoint point{.kind = simulation::PlanPointKind::end, .node = to.node, .offset = to.offset};
+    for (const auto& [node, branch] : branches) point.branches[node] = branch;
+    plan.points.push_back(std::move(point));
+    const auto built = simulation::build_route(impl.network, plan);
+    if (!built.ok() || built.legs.size() != 1 || built.legs[0].length() <= 0.5) {
+        result = trf("the route could not be laid: %s", built.error.c_str());
+        return false;
+    }
+    if (!hold_leg(train, built.legs[0], rear_first, result)) {
+        // A segment names no kind: a way the table has as shunting routes only is a shunting order.
+        if (!impl.way_as_shunting) return false;
+        if (!hold_leg(train, built.legs[0], rear_first, result, true)) return false;
+        result += tr(" (shunting order)");
+    }
+    if (!impl.retrying_route) impl.drop_waiting_route(train, tr("another route laid"));
+    return true;
+}
+
 bool GameServer::lay_free_route_to(const std::uint32_t train, const simulation::TrackLocation& to, const bool rear_first, std::string& result) {
     auto& impl = *impl_;
     const auto* t = impl.train(train);
@@ -8862,6 +9514,11 @@ void GameServer::step_segments() {
             std::string blocked, blocked_key; // the first junction not free: why
             for (std::size_t k = 0; k < junctions.size(); ++k) {
                 const auto node = junctions[k].first;
+                // The interlocking's own: it answers for it when the way is asked.
+                if (impl.interlocked(node)) {
+                    ++free;
+                    continue;
+                }
                 const auto holder = impl.holder(node);
                 if (impl.locked.contains(node)) {
                     blocked = trf("junction %u is locked by the dispatcher", static_cast<unsigned>(node));
@@ -8905,7 +9562,7 @@ void GameServer::step_segments() {
                 const auto [node, branch] = junctions[k];
                 const auto* state = impl.network.junction(node);
                 if (!state) break;
-                if (state->selected != branch) {
+                if (state->selected != branch && !impl.interlocked(node)) {
                     if (!impl.network.throw_junction(node, branch)) break;
                     const auto bytes = junction_package({.index = node - 1, .branch = branch,
                                                          .lock = static_cast<std::uint8_t>(impl.locked.contains(node) ? 1 : 0)});
@@ -8953,7 +9610,8 @@ void GameServer::step_segments() {
             std::string result;
             bool laid = false;
             if (to && again) {
-                if (lay_route_to(s.train, *to, s.reversed, result)) {
+                // One route system: the way by the segment's own branches, the interlocking throws them.
+                if (impl.route_system ? lay_route_along(s.train, *to, s.reversed, junctions, result) : lay_route_to(s.train, *to, s.reversed, result)) {
                     s.path = path;
                     s.state = thrown == junctions.size() ? 1 : 2;
                     s.laid_to = s.state == 2 ? target : -1.0;
@@ -8978,6 +9636,36 @@ void GameServer::step_segments() {
         }
         if (std::pair{s.state, s.thrown} != before) send_segment(i, P(Package::route_segment_state));
     }
+}
+
+// --- the mods' messages (protocol v2 revision 3) ------------------------------------
+
+bool GameServer::send_mods_message(const std::uint32_t user, const std::uint32_t type, const net::Bytes& body) {
+    const auto it = impl_->users.find(user);
+    if (it == impl_->users.end() || !it->second.connection || !it->second.v2 || it->second.revision < net::v2::mods_revision) return false;
+    transport_.send_message(it->second.connection, type, body);
+    return true;
+}
+
+void GameServer::set_mods_handler(std::function<void(std::uint32_t, std::uint32_t, net::ByteView)> handler) {
+    mods_handler_ = std::move(handler);
+}
+
+// --- the dispatchers' consoles' messages (protocol v2, 48 to 79) --------------------
+
+bool GameServer::send_signalling_message(const std::uint32_t user, const std::uint32_t type, const net::Bytes& body) {
+    const auto it = impl_->users.find(user);
+    if (it == impl_->users.end() || !it->second.connection || !it->second.v2 || !it->second.console) return false;
+    transport_.send_message(it->second.connection, type, body);
+    return true;
+}
+
+void GameServer::set_signalling_handler(std::function<void(std::uint32_t, std::uint32_t, net::ByteView)> handler) {
+    signalling_handler_ = std::move(handler);
+}
+
+void GameServer::set_selector_hears(std::function<std::vector<std::uint32_t>(std::uint32_t)> hears) {
+    selector_hears_ = std::move(hears);
 }
 
 } // namespace openrts::server

@@ -55,6 +55,8 @@
 #include <openrts/renderer/task_pool.hpp>
 
 #include <glm/gtc/matrix_inverse.hpp>
+#include <glm/packing.hpp>
+#include <glm/vector_relational.hpp>
 
 #include "rts_light_shapes.hpp"
 #include <webgpu/wgpu.h>
@@ -204,6 +206,10 @@ struct FrameUniform {
     // view_projection from the eye (placement() in model/interface.wgsl:
     // the vertices taken from the eye in float32).
     glm::mat4 view_projection_eye;
+    // A script mod's colours of an instance (set_material; the instance's
+    // flags bits 8-15 its slot + 1): the tint's r g, b and the emission's
+    // r, g b as half floats.
+    std::uint32_t mod_materials[mod_material_slots][4];
 };
 // WebGPU's least maxUniformBufferBindingSize.
 static_assert(sizeof(FrameUniform) <= 65536);
@@ -1435,6 +1441,7 @@ struct ModelRenderer::Impl {
         std::uint32_t static_flags = 0;
         bool transfer = false;
         std::uint32_t owner = 0; // set_owner
+        std::uint32_t material = 0; // set_material: its slot + 1, 0 none
         std::int32_t portal = 0; // set_portal
         bool moving = false;     // set_moving
         bool train = false;      // set_train
@@ -1636,6 +1643,8 @@ struct ModelRenderer::Impl {
     std::vector<TextureOverride> frame_overrides;
     std::vector<std::int32_t> frame_unlit;
     std::vector<std::int32_t> frame_hidden;
+    // The script mods' colours this frame (set_material): tint, emission.
+    std::vector<std::pair<glm::vec3, glm::vec3>> frame_materials;
     // Whether a queued instance leaves this draw out (a hidden node's own primitive).
     [[nodiscard]] bool hides(const QueuedModel& queued, const RenderModel::Impl::Draw& draw) const {
         for (std::uint32_t k = 0; k < queued.hidden_count; ++k) {
@@ -3217,6 +3226,7 @@ void ModelRenderer::begin_frame(const ModelFrameContext& frame) {
     impl_->prepared = false;
     impl_->uploaded = false;
     impl_->queue.clear();
+    impl_->frame_materials.clear();
     impl_->frame_overrides.clear();
     impl_->frame_unlit.clear();
     impl_->frame_hidden.clear();
@@ -3433,6 +3443,17 @@ void ModelRenderer::set_world_object(const std::uint32_t static_flags, const boo
 void ModelRenderer::set_owner(const std::uint32_t owner) {
     if (!impl_ || impl_->queue.empty()) return;
     impl_->queue.back().owner = owner;
+}
+
+void ModelRenderer::set_material(const glm::vec3& tint, const glm::vec3& emission) {
+    if (!impl_ || impl_->queue.empty() || impl_->frame_materials.size() >= mod_material_slots) return;
+    if (tint == glm::vec3{1.0f} && emission == glm::vec3{0.0f}) return;
+    const auto fits = [](const glm::vec3& v, const float most) {
+        return glm::all(glm::greaterThanEqual(v, glm::vec3{0.0f})) && glm::all(glm::lessThanEqual(v, glm::vec3{most}));
+    };
+    if (!fits(tint, 16.0f) || !fits(emission, 64.0f)) return;
+    impl_->frame_materials.emplace_back(tint, emission);
+    impl_->queue.back().material = static_cast<std::uint32_t>(impl_->frame_materials.size());
 }
 
 void ModelRenderer::set_portal(const std::int32_t code) {
@@ -3857,7 +3878,8 @@ void ModelRenderer::prepare() {
                 .normal = glm::mat4{glm::inverseTranspose(glm::mat3{submitted.transform})},
                 .locals = static_cast<std::int32_t>(submitted.matrices),
                 .ring = static_cast<std::int32_t>(rings.ring_for(centre, bounds.radius * scale)),
-                .flags = (submitted.transfer ? 1 : 0) | (submitted.train ? 2 : 0) | (submitted.last_pass ? 4 : 0),
+                .flags = (submitted.transfer ? 1 : 0) | (submitted.train ? 2 : 0) | (submitted.last_pass ? 4 : 0)
+                         | static_cast<std::int32_t>(submitted.material << 8),
                 .portal = submitted.portal,
             };
             impl_->instance_spheres[k] = glm::vec4{centre, bounds.radius * scale};
@@ -3886,6 +3908,13 @@ void ModelRenderer::prepare() {
     lighting.temporal[0] = !impl_->stochastic_alpha ? 0.0f : impl_->stochastic_except_trains ? 2.0f : 1.0f;
     lighting.temporal[1] = static_cast<float>(impl_->stochastic_frame % 1024u);
     lighting.temporal[2] = impl_->texture_lod_bias;
+    for (std::size_t k = 0; k < impl_->frame_materials.size() && k < mod_material_slots; ++k) {
+        const auto& [tint, emission] = impl_->frame_materials[k];
+        lighting.mod_materials[k][0] = glm::packHalf2x16(glm::vec2{tint.r, tint.g});
+        lighting.mod_materials[k][1] = glm::packHalf2x16(glm::vec2{tint.b, emission.r});
+        lighting.mod_materials[k][2] = glm::packHalf2x16(glm::vec2{emission.g, emission.b});
+        lighting.mod_materials[k][3] = 0;
+    }
     const auto queue = wgpuDeviceGetQueue(impl_->device);
     wgpuQueueWriteBuffer(queue, impl_->frame_buffer, 0, &lighting, sizeof(lighting));
     if (!instances.empty()) wgpuQueueWriteBuffer(queue, impl_->instance_buffer, 0, instances.data(), instances.size() * sizeof(GpuInstance));

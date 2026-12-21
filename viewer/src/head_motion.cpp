@@ -21,9 +21,13 @@ constexpr glm::vec3 damping{0.45f, 0.35f, 0.5f};
 constexpr float longest_step = 1.0f / 240.0f; // s
 constexpr float farthest = 0.12f;             // m: the lag at most (a hit, a derailment)
 // Radians per metre of lag: forward and aside the nod and the tilt (service
-// braking, 0.7 m/s^2, nods about 2 degrees), up and down a jolt's nod.
+// braking, 0.7 m/s^2, nods about 2 degrees), up and down a jolt's nod. The
+// tilt per metre of the view's lag, whose sideways part is head_aside_shift
+// times the neck's (train_view.cpp, move_head): 0.5 rad per metre of the
+// neck's lag; until 2026-12-19 1.5, and a switch rolled the view (testers: a
+// sharp swerve shifts the head aside, against it, rather than tilting it).
 constexpr float nod_per_metre = 1.5f;
-constexpr float tilt_per_metre = 1.5f;
+constexpr float tilt_per_metre = 0.25f;
 constexpr float jolt_per_metre = 2.5f;
 constexpr float widest = 0.2f; // radians: the nod and the tilt at most
 // The seat lean (seat_lean): smoothing, and per m/s^2 at the default setting.

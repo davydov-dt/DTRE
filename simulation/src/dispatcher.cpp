@@ -14,6 +14,10 @@ namespace {
     return speed * speed / (2.0 * 0.3) + 100.0;
 }
 
+// A train this far short of its path's start, on the start's track, is on
+// the path (its head before the start), m.
+constexpr double approach_tolerance = 50.0;
+
 } // namespace
 
 struct Dispatcher::Follower {
@@ -208,7 +212,26 @@ void Dispatcher::update(const std::span<const Train* const> trains) {
             std::optional<double> at_front, at_rear;
             if (front) at_front = leg.locate(front->node(), front->offset(), hint, &hint);
             if (rear) at_rear = leg.locate(rear->node(), rear->offset(), hint);
-            if (!at_front && !at_rear) return false;
+            if (!at_front && !at_rear) {
+                // Standing just short of the leg's start on its track (a path
+                // begun a metre or two ahead of the train, testers
+                // 2026-12-18): on it, its head that far before the start, so
+                // the junctions from the first on are reserved.
+                if (leg.spans.empty() || leg.spans.front().start > 1e-3) return false;
+                const auto& first = leg.spans.front();
+                const auto short_of = [&](const std::optional<TrackTraveller>& end) -> std::optional<double> {
+                    if (!end || end->node() != first.node) return std::nullopt;
+                    const double d = first.forward ? first.from - end->offset() : end->offset() - first.from;
+                    if (d < 0.0 || d > approach_tolerance) return std::nullopt;
+                    return d;
+                };
+                const auto d_front = short_of(front), d_rear = short_of(rear);
+                if (!d_front && !d_rear) return false;
+                front_leads = d_front && (!d_rear || *d_front <= *d_rear);
+                head = -(front_leads ? *d_front : *d_rear);
+                tail = head - train->length();
+                return true;
+            }
             if (at_front && at_rear) {
                 front_leads = *at_front >= *at_rear;
                 head = (std::max)(*at_front, *at_rear);

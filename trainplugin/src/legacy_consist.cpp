@@ -119,7 +119,7 @@ struct LegacyConsist::KlubCar {
     std::vector<SwitchState> switches;           // the cab's after the last step
     // Engine::ALSNOn: the ЭПК key last turned, of any cab (Brakes.dll's Switched).
     bool alsn_on = false;
-    float last_ur = 0.0f, last_pipe = 0.0f;      // the last step's (updateKLUB draws before the brakes)
+    float last_ur = 0.0f, last_pipe = 0.0f;      // the last step's (the КЛУБ draws before the brakes)
     float last_gauge = 0.0f;                     // the ТМ gauge's, Brakes.dll's var + 28, the last step's
     simulation::EkState ek;                      // openRTS's map for its entered track (LegacyWorld::electronic_map)
     std::uint32_t ek_entries = 0;                // KlubState::track_entries it is for (a new entry: afresh)
@@ -167,7 +167,7 @@ struct LegacyConsist::RecorderCar {
     std::map<std::int32_t, std::uint16_t> held_textures;  // its light's texture change
     std::map<std::pair<std::int32_t, std::uint32_t>, simulation::RecorderOutput::ScreenPart> held_parts; // its screens' parts
     // Brakes.dll not loaded: its ALSN delay (ALSN_DELAY) is openRTS's
-    // (docs/reverse/brakes-dll.md §11, "_Run before the КЛУБ"): a new aspect
+    // (as the installed КЛУБ has it): a new aspect
     // taken once it has stood that long; Б after КЖ shown as К.
     float alsn_delay = 0.0f;
     std::uint32_t accepted_aspect = 8, previous_aspect = 8;
@@ -179,8 +179,8 @@ struct LegacyConsist::RecorderCar {
     // What the cab shows without Brakes.dll: the accepted aspect (8: none yet).
     std::uint32_t shown_aspect = 8;
 
-    // Brakes.dll's _ALSN on the cab's aspect (docs/reverse/brakes-dll.md,
-    // "The signal"; before its Run, whatever its PB_SETUP): no code (0, 8) is
+    // Brakes.dll's _ALSN on the cab's aspect (before its Run, whatever its
+    // PB_SETUP): no code (0, 8) is
     // Б, unless the last code was КЖ, then the red stays. Without it a cab
     // with the speed recorder alone showed К and whistled where RTS shows Б
     // (a depot with no signal ahead; testers 2026-12-12).
@@ -1203,6 +1203,20 @@ bool is_brakes_module(const std::string& module) {
     return m == "brakes.dll" || (m.size() > 11 && (m.ends_with("/brakes.dll") || m.ends_with("\\brakes.dll")));
 }
 
+// RTSConnector.dll: a link from the cab to an outside program (a radio and
+// screens) that never came out. It only opens a TCP server and prints its
+// state ("[MDD RTS Environment] ..."); the game needs nothing from it, so
+// it is never loaded (its car's other libraries read its stack, kept).
+bool is_connector_module(const std::string& module) {
+    const auto m = core::fold_case(module);
+    for (const char* name : {"rtsconnector.dll", "rtsconnector_64.dll"}) {
+        const std::string n = name;
+        if (m == n || (m.size() > n.size() && m.ends_with(n) && (m[m.size() - n.size() - 1] == '/' || m[m.size() - n.size() - 1] == '\\')))
+            return true;
+    }
+    return false;
+}
+
 // An AnimNode as RTS gives it to the DLL (dllhost::AnimSpec).
 dllhost::AnimSpec anim_spec(const formats::CabAnimation& a) {
     std::string flags = a.flags;
@@ -1282,6 +1296,7 @@ BuiltCar build_spec(const core::Vfs& vfs, const std::filesystem::path& cache_roo
             }
             // openRTS's САВПЭ speaks in its place (TrainView's SavpeVoice).
             if (own_savpe && LegacyConsist::is_savpe_module(a.module)) aux.stub = true;
+            if (is_connector_module(a.module)) aux.stub = true;
             auto path = find_module(vfs, cache_root, car.file, a.module);
             if (!path) path = find_module64(vfs, cache_root, car.file, a.module);
             if (path) {
@@ -1496,6 +1511,10 @@ std::unique_ptr<LegacyConsist> LegacyConsist::create(const core::Vfs& vfs, const
     consist->savpe_stubbed_ = own_savpe_choice.load() && std::none_of(cars.begin(), cars.end(), [](const LegacyCar& c) {
         return c.definition && c.definition->engine && savpe_runs_itp(*c.definition->engine);
     });
+    // Kept for the ИТП, openRTS's САВПЭ still works beside it (testers
+    // 2026-12-17: the installed one under openRTS shows no distance and
+    // announces nothing).
+    consist->savpe_beside_ = own_savpe_choice.load() && !consist->savpe_stubbed_;
     SetupRequest setup;
     setup.rts_root = rts_root.u16string();
     setup.train_type = 1;
@@ -2378,7 +2397,7 @@ std::unique_ptr<simulation::CarModule> make_legacy_controller(std::weak_ptr<cons
 
 namespace {
 
-// Brakes.dll's air sounds (docs/reverse/brakes-dll.md §10): the valve's,
+// Brakes.dll's air sounds (docs/reverse/brakes-dll.md §7): the valve's,
 // the ЭПТ's, the pipe gauge's, the 4ВК's, and their 31xx forms.
 bool air_sound(const std::uint16_t code) { return (code >= 120 && code <= 137) || (code >= 3120 && code <= 3137); }
 
@@ -2491,7 +2510,7 @@ void LegacyConsist::klub_key(const std::size_t at, const std::uint32_t id) {
     if (at >= cars_.size()) return;
     const auto found = klub_.find(cars_[at].key);
     if (found == klub_.end() || !found->second || !found->second->on) return;
-    // The working cab's keys only (Brakes.dll's SwitchKLUB).
+    // The working cab's keys only (as Brakes.dll's КЛУБ takes them).
     const auto& p = found->second->parameters;
     const int cab = at < outputs_->cars.size() ? p.working_cab(outputs_->cars[at].switches) : 0;
     if (cab < 0) return;
@@ -2566,8 +2585,8 @@ void LegacyConsist::klub_before(StepRequest& request) {
         car->on = true;
         car->resume = false;
         ++klub_working_;
-        // Brakes.dll without its КЛУБ (updateKLUB, SwitchKLUB, the ЭПК part of
-        // Run); sent every step (a reconsist builds the parameters again).
+        // Brakes.dll without its КЛУБ (its КЛУБ, its keys and its
+        // ЭПК); sent every step (a reconsist builds the parameters again).
         // Brakes.dll without its ТСКБМ and САУТ too:
         // openRTS's run in the КЛУБ's step.
         request.aux_parameters.push_back({index, lib, setup, static_cast<float>(car->parameters.settings.setup & ~7u)});
@@ -2588,7 +2607,7 @@ void LegacyConsist::klub_before(StepRequest& request) {
             std::memcpy(&bits, &v, sizeof bits);
             put(offset, ~0u, bits, after_run);
         };
-        // Bit 4 every step where there is a КЛУБ (updateKLUB clears and sets
+        // Bit 4 every step where there is a КЛУБ (the КЛУБ clears and sets
         // it, PB_SETUP 2); without one (a ВЛ85 with САУТ alone, PB_SETUP 1) it
         // is the train's DLL's: cleared here, the recorder took the ALSN as
         // unpowered and whistled from the start, its РБ and РБС refused
@@ -2693,12 +2712,20 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
     // from an ЭП2Д's rear cab the КЛУБ read the signals behind the driver,
     // КЖ for good).
     std::vector<simulation::KlubSignal> signals;
+    // Another train standing between the engine and a signal: the codes
+    // come from the signal's end of the block and its first wheels shunt
+    // them, none reach the engine (the real rules; testers 2026-12-17: on a
+    // track a train occupied in front of the coding signal the КЛУБ took
+    // its codes).
+    const float other = request.train_direction ? world.other_train_ahead : world.other_train_behind;
     for (const auto& g : request.train_direction ? request.alsn_ahead : request.alsn_behind) {
         simulation::KlubSignal k;
         k.distance = g.distance;
         std::memcpy(k.aspect, g.aspect, sizeof k.aspect);
         k.flags = g.flags;
+        if (other >= 0.0f && g.distance > other && simulation::klub_real_rules()) k.flags |= 0x10u;
         k.speed_limit = g.speed_limit;
+        k.unit = g.unit; // the ЭК's target found by it (KlubState::stop_beyond)
         signals.push_back(k);
     }
     float limit = -1.0f;
@@ -2947,7 +2974,7 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
                     if (v == speed && std::abs(d - static_cast<double>(distance)) < 0.5) in.next_limit_switch = true;
             }
             in.ek = {.given = true, .matched = target.matched, .has_target = target.has_target, .distance = static_cast<float>(target.distance),
-                     .parity = car.ek.parity};
+                     .parity = car.ek.parity, .unit = target.unit};
             if (target.matched && target.has_target && world.route_database && target.unit >= 0
                 && static_cast<std::size_t>(target.unit) < world.route_database->signal_units.size())
                 target_name = u16(world.route_database->signal_units[static_cast<std::size_t>(target.unit)].name);
@@ -3028,7 +3055,7 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
         }
         car.keys.clear();
         car.saut_keys.clear();
-        // The screens and the lamps: each cab's (updateKLUB draws them all).
+        // The screens and the lamps: each cab's (the КЛУБ draws them all).
         car.screens.resize(p.cabs.size());
         simulation::KlubScreenInputs si;
         si.powered = in.powered;
@@ -3353,6 +3380,24 @@ void LegacyConsist::epk_watch(const StepRequest& request) {
 void LegacyConsist::recorder_after(const StepRequest& request, const LegacyWorld& world) {
     (void)world;
     if (outputs_->klub_vent.size() != outputs_->cars.size()) outputs_->klub_vent.assign(outputs_->cars.size(), 0);
+    // Without Brakes.dll the leading cab's aspect is RTS's next train
+    // signal's: a white marker before it (a DISTANCE head at RESTRICTING,
+    // the routes' "T_Always_W" on crossovers and dead ends) gives Б, as
+    // Brakes.dll's ALSN and openRTS's КЛУБ do (klub.cpp; testers
+    // 2026-12-18: on the cabs without a КЛУБ the next signal's aspect
+    // stayed, as if no marker stood there).
+    const std::size_t first = train_first_.size() > 1 ? train_first_[0] : 0;
+    const std::size_t end = train_first_.size() > 1 ? train_first_[1] : 0;
+    const std::size_t leading = request.train_direction ? first : (end > first ? end - 1 : first);
+    bool white_marker = false;
+    for (const auto& g : request.train_direction ? request.alsn_ahead : request.alsn_behind) {
+        if ((g.flags & 2u) && g.aspect[1] == 2) {
+            white_marker = true;
+            break;
+        }
+        if (g.flags & 1u) break;
+    }
+    const auto run_aspect = [&](const std::size_t i, const std::uint32_t aspect) { return i == leading && white_marker ? 2u : aspect; };
     for (std::size_t i = 0; i < cars_.size() && i < outputs_->cars.size() && i < request.cars.size(); ++i) {
         auto* found = recorder_car(i);
         if (!found || !found->on) continue;
@@ -3387,15 +3432,20 @@ void LegacyConsist::recorder_after(const StepRequest& request, const LegacyWorld
             // vigilance standing and whistle on (testers 2026-11-27).
             if (i < stubbed_.size() && stubbed_[i]) {
                 car.alsn_after_kzh = false;
-                car.accepted_aspect = car.previous_aspect = car.shown_aspect = car.alsn(out.run_aspect);
+                car.accepted_aspect = car.previous_aspect = car.shown_aspect = run_aspect(i, car.alsn(out.run_aspect));
                 car.delay_timer = 0.0f;
                 car.state.aspect_seen = static_cast<float>(car.accepted_aspect);
             }
             // Started on or on the move (a pantograph up, a diesel running):
             // the КПД-3 and the УКБМ powered as Brakes.dll left them (testers
             // 2026-11-25: the ВЛ60ПК's КПД-3 dark, no vigilance, until its
-            // switch was turned).
-            if (has_power(outputs_->cars)) {
+            // switch was turned). Only in the section the driver works (the
+            // leading one while nobody has entered a cab): the other section's
+            // recorder, powered with its ЭПК key out and its ALSN off, vented
+            // the pipe by "the ALSN off on the move" after 12 s running (testers'
+            // event check 2026-12-19: a ЧС7 started on stopped itself at 22 km/h).
+            const std::size_t worked = player_ < cars_.size() ? player_ : leading;
+            if (i == worked && has_power(outputs_->cars)) {
                 for (const auto& c : p.settings.cabs) {
                     for (const auto id : {c.kpd_power, c.ukbm_power}) {
                         if (id >= 0 && static_cast<std::size_t>(id) < out.switches.size() && out.switches[static_cast<std::size_t>(id)].state == 0)
@@ -3458,7 +3508,7 @@ void LegacyConsist::recorder_after(const StepRequest& request, const LegacyWorld
             // for the car's cab, as the train's DLL left it, without the ВК's
             // 2 written after: CarOutput::run_aspect) through openRTS's ALSN
             // delay.
-            std::uint32_t aspect = car.alsn(out.run_aspect);
+            std::uint32_t aspect = run_aspect(i, car.alsn(out.run_aspect));
             if (aspect == car.accepted_aspect) {
                 car.delay_timer = 0.0f;
             } else if (car.alsn_delay >= car.delay_timer) {
