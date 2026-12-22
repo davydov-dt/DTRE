@@ -137,7 +137,7 @@ the server's `mods` list every module with its file, its SHA-256 and its
 state.
 
 The DLL does not link Luau. It includes one header, `sdk/native/openrts_luau.h`
-(pure C), exports `orts_luau_module`, and works through the host's table:
+(pure C), exports `dtre_luau_module`, and works through the host's table:
 values, tables, its own functions and objects, errors, calls of Luau
 functions, kept values, and the API itself (`import`, `get_member`,
 `set_member`, `call_method`) with the mod's own rights, phases and command

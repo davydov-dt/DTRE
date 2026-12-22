@@ -96,7 +96,7 @@ main reservoir (`DriverHandles::horn`, `whistle`; `simulation::air_use_rate`,
 Sand (RTS `0x424488`): adhesion times the `.eng`'s `Adheasion` third value
 while sanding; `MaxSandingTime` seconds of sand (−1 unlimited); the sanded
 rail lasts the engine's length of travel after it stops. A DLL sands with
-`Engine::Sanding`, a native plugin with `OrtsTrainOutputs::sanding`.
+`Engine::Sanding`, a native plugin with `DtreTrainOutputs::sanding`.
 
 ## The cab
 
@@ -195,7 +195,7 @@ offers:
 
 ## Native plugins
 
-An engine with `EngExtended ( ORTSTrainPlugin ( "x.dll" ) )` (relative to
+An engine with `EngExtended ( DTRETrainPlugin ( "x.dll" ) )` (relative to
 its folder) runs that 64-bit plugin instead of an RTS DLL when it is the
 driven one: the plugin drives it, works its cab (`.sd` controls by name,
 the cab's `AssignKey` keys, the mouse, RTS's step rules) and its gauges and

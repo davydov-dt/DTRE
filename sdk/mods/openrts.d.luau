@@ -1076,7 +1076,7 @@ type InputModule = {
 ------------------------------------------------------------------------
 -- Train plugins (stage 5, built 2026-12-18): globals of a plugin's VM
 -- only, one VM a plugin (8 MB, 0.2 ms a step on average). The car's .eng
--- names it: ORTSTrainPlugin ( "logic.luau" ). It runs in its locomotive's
+-- names it: DTRETrainPlugin ( "logic.luau" ). It runs in its locomotive's
 -- step where the train is driven (single player, a train run at the
 -- player's); on the server with protocol v2's step 4. Loco and Engine are
 -- read live (not cached at load).
@@ -1089,7 +1089,7 @@ type CabContext = {
 	Display: (self: CabContext, name: string) -> CabDisplay,
 }
 
--- What the plugin gives the physics this step (OrtsTrainOutputs).
+-- What the plugin gives the physics this step (DtreTrainOutputs).
 type EngineContext = {
 	Force: number, -- N along the locomotive's front
 	BrakeForce: number, -- N, dynamic brake
@@ -1106,7 +1106,7 @@ type EngineContext = {
 	Reverse: number, -- the reverser: -1 back, 0 neutral, 1 forward (planned, no C ABI field yet)
 }
 
--- What the locomotive reads (OrtsTrainInputs, OrtsTrainSetup).
+-- What the locomotive reads (DtreTrainInputs, DtreTrainSetup).
 type LocoContext = {
 	Time: number,
 	Speed: number,

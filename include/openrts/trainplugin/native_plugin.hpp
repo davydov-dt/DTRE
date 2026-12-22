@@ -43,14 +43,14 @@ public:
         std::uint32_t state{};
     };
 
-    [[nodiscard]] OrtsHandle find_control(std::string_view name) const;
-    [[nodiscard]] OrtsHandle find_indicator(std::string_view name) const;
+    [[nodiscard]] DtreHandle find_control(std::string_view name) const;
+    [[nodiscard]] DtreHandle find_indicator(std::string_view name) const;
     [[nodiscard]] std::vector<Control>& controls() noexcept { return controls_; }
     [[nodiscard]] const std::vector<Control>& controls() const noexcept { return controls_; }
     [[nodiscard]] std::vector<Indicator>& indicators() noexcept { return indicators_; }
     [[nodiscard]] const std::vector<Indicator>& indicators() const noexcept { return indicators_; }
     // Moves the controls; returns those that arrived (handle, previous state).
-    std::vector<std::pair<OrtsHandle, float>> step(float dt);
+    std::vector<std::pair<DtreHandle, float>> step(float dt);
 
 private:
     std::vector<Control> controls_;
@@ -63,7 +63,7 @@ public:
     [[nodiscard]] static std::unique_ptr<NativeLocomotive> load(const std::filesystem::path& dll,
                                                                 const formats::WagonDefinition& engine,
                                                                 const formats::CabDescription* cab, std::string* error);
-    // A Luau plugin (ORTSTrainPlugin ( "logic.luau" ), docs/mods-api.md §7):
+    // A Luau plugin (DTRETrainPlugin ( "logic.luau" ), docs/mods-api.md §7):
     // the file and its require()s read through `vfs`, run in a sandboxed VM
     // of its own under script_plugin.hpp's limits; nullptr with `error`
     // when it does not compile, run or start (OnInit).
@@ -71,18 +71,18 @@ public:
                                                                        const core::VirtualPath& file,
                                                                        const formats::WagonDefinition& engine,
                                                                        const formats::CabDescription* cab, std::string* error);
-    // ORTSTrainPlugin names a Luau plugin (by its extension), not a DLL.
+    // DTRETrainPlugin names a Luau plugin (by its extension), not a DLL.
     [[nodiscard]] static bool is_script(std::string_view file) noexcept;
     ~NativeLocomotive() override;
 
     [[nodiscard]] std::string_view name() const override { return "plugin"; }
     void step(double dt, const simulation::EngineInputs& inputs, simulation::EngineDemands& demands) override;
     // The driver moves control `handle` to `state`: the plugin may refuse.
-    bool operate(OrtsHandle handle, float state);
+    bool operate(DtreHandle handle, float state);
     void set_player(bool player) noexcept { player_ = player; }
 
     [[nodiscard]] CabModel& cab() noexcept { return cab_; }
-    [[nodiscard]] const OrtsTrainOutputs& outputs() const noexcept { return outputs_; }
+    [[nodiscard]] const DtreTrainOutputs& outputs() const noexcept { return outputs_; }
     [[nodiscard]] std::vector<std::uint32_t> take_sounds(bool cab);
     [[nodiscard]] std::vector<std::string> take_messages();
     [[nodiscard]] const std::string& plugin_name() const noexcept { return name_; }
@@ -101,12 +101,12 @@ private:
     explicit NativeLocomotive(const formats::CabDescription* cab) : cab_(cab) {}
 
     void* module_ = nullptr;
-    const OrtsTrainPlugin* plugin_ = nullptr;
+    const DtreTrainPlugin* plugin_ = nullptr;
     void* context_ = nullptr;
-    OrtsHost host_{};
+    DtreHost host_{};
     CabModel cab_;
     const formats::WagonDefinition* engine_ = nullptr;
-    OrtsTrainOutputs outputs_{};
+    DtreTrainOutputs outputs_{};
     double time_{};
     bool player_ = true;
     std::vector<std::uint32_t> sounds_ext_, sounds_cab_;

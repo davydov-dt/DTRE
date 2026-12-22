@@ -9,7 +9,7 @@ interface. **Built**, except where marked.
 The car's `.eng` names it:
 
 ```
-EngExtended ( ORTSTrainPlugin ( "logic.luau" ) )
+EngExtended ( DTRETrainPlugin ( "logic.luau" ) )
 ```
 
 Without that line everything works as before. The file is read from the

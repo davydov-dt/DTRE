@@ -18,7 +18,7 @@ namespace detail {
 
 // The table NativeLocomotive calls a Luau plugin through (its context the
 // ScriptPlugin script_create made).
-[[nodiscard]] const OrtsTrainPlugin& script_table();
+[[nodiscard]] const DtreTrainPlugin& script_table();
 // Reads, compiles and runs `file`, then its OnInit; nullptr and `error`.
 [[nodiscard]] void* script_create(NativeLocomotive& loco, std::shared_ptr<const core::Vfs> vfs, const core::VirtualPath& file,
                                   std::string& error);

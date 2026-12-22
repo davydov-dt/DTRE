@@ -140,7 +140,7 @@ print(mylib.Greet("openRTS"))
 состоянием.
 
 DLL не линкуется с Luau. Она подключает один заголовок,
-`sdk/native/openrts_luau.h` (чистый C), экспортирует `orts_luau_module` и
+`sdk/native/openrts_luau.h` (чистый C), экспортирует `dtre_luau_module` и
 работает через таблицу хоста: значения, таблицы, свои функции и объекты,
 ошибки, вызовы функций Luau, сохранённые значения и сам API (`import`,
 `get_member`, `set_member`, `call_method`) с правами, фазами и политиками

@@ -59,7 +59,7 @@ the group: 0 V.
   the frequency; any when the engine lists none). The voltage level is not
   checked: real lines run outside the listed ranges near substations
   (Chernyshevsk reaches 3.8 kV against the VL10k's 2.5..3.5 kV).
-- Native plugins get it in `OrtsTrainInputs::line_voltage` / `line_frequency`.
+- Native plugins get it in `DtreTrainInputs::line_voltage` / `line_frequency`.
 
 The Train window's "each engine its own voltage" ignores the route's line
 (as an electrified route without an `.electrotype`): a DC engine such as

@@ -6,12 +6,12 @@
 -- locomotive's logic is its author's work; this file shows the API.
 --
 -- How it is named: a locomotive's .eng says
---     EngExtended ( ORTSTrainPlugin ( "logic.luau" ) )
+--     EngExtended ( DTRETrainPlugin ( "logic.luau" ) )
 -- for a file beside the .eng. This mod brings only the plugin (in
 -- TRAINS/TRAINSET/openRTS_SimpleLoco) and changes no train. To try it,
 -- copy a locomotive into a folder of your own (never change one that
 -- exists), name the plugin in the copy's .eng by its path from there,
---     EngExtended ( ORTSTrainPlugin ( "../openRTS_SimpleLoco/logic.luau" ) )
+--     EngExtended ( DTRETrainPlugin ( "../openRTS_SimpleLoco/logic.luau" ) )
 -- and put its cab's names (its .sd's Switch and Display names) in NAMES.
 --
 -- It runs in the openRTS that drives the locomotive (single player, a

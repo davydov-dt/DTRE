@@ -785,7 +785,7 @@ end)
    game. (`Migrate`: built 2026-12-19.)
 5. **Train plugins** on this base; the cars' components in the common
    form. **Built 2026-12-18** (`mods-api.md` §1.13): a car's `.eng` opts in
-   with `ORTSTrainPlugin ( "logic.luau" )`; one sandboxed VM a plugin
+   with `DTRETrainPlugin ( "logic.luau" )`; one sandboxed VM a plugin
    (8 MB, 10 000 operations a step on average, else steps skipped), the `Cab` /
    `Engine` / `Loco` context, wires, sounds, messages, `OnSave`/`OnLoad`
    in saved games and hot reloads; on an error the car's default module

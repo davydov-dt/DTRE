@@ -12,7 +12,7 @@
 Его называет `.eng` вагона:
 
 ```
-EngExtended ( ORTSTrainPlugin ( "logic.luau" ) )
+EngExtended ( DTRETrainPlugin ( "logic.luau" ) )
 ```
 
 Без этой строки всё работает как прежде. Файл читается из папки поезда;

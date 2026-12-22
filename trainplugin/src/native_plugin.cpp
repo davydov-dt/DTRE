@@ -75,22 +75,22 @@ CabModel::CabModel(const formats::CabDescription* description) {
     }
 }
 
-OrtsHandle CabModel::find_control(std::string_view name) const {
+DtreHandle CabModel::find_control(std::string_view name) const {
     const auto wanted = lower(name);
     for (std::size_t i = 0; i < controls_.size(); ++i)
-        if (lower(controls_[i].name) == wanted) return static_cast<OrtsHandle>(i);
+        if (lower(controls_[i].name) == wanted) return static_cast<DtreHandle>(i);
     return -1;
 }
 
-OrtsHandle CabModel::find_indicator(std::string_view name) const {
+DtreHandle CabModel::find_indicator(std::string_view name) const {
     const auto wanted = lower(name);
     for (std::size_t i = 0; i < indicators_.size(); ++i)
-        if (lower(indicators_[i].name) == wanted) return static_cast<OrtsHandle>(i);
+        if (lower(indicators_[i].name) == wanted) return static_cast<DtreHandle>(i);
     return -1;
 }
 
-std::vector<std::pair<OrtsHandle, float>> CabModel::step(const float dt) {
-    std::vector<std::pair<OrtsHandle, float>> arrived;
+std::vector<std::pair<DtreHandle, float>> CabModel::step(const float dt) {
+    std::vector<std::pair<DtreHandle, float>> arrived;
     for (std::size_t i = 0; i < controls_.size(); ++i) {
         auto& c = controls_[i];
         if (c.state == c.target) {
@@ -101,7 +101,7 @@ std::vector<std::pair<OrtsHandle, float>> CabModel::step(const float dt) {
         if (std::abs(c.target - c.frame) <= rate) {
             const float previous = c.state;
             c.frame = c.state = c.target;
-            arrived.emplace_back(static_cast<OrtsHandle>(i), previous);
+            arrived.emplace_back(static_cast<DtreHandle>(i), previous);
         } else {
             c.frame += c.target > c.frame ? rate : -rate;
         }
@@ -113,19 +113,19 @@ std::vector<std::pair<OrtsHandle, float>> CabModel::step(const float dt) {
 
 struct NativeHostCalls {
     static NativeLocomotive& self(void* ctx) { return *static_cast<NativeLocomotive*>(ctx); }
-    static OrtsHandle find_control(void* ctx, const char* name) { return name ? self(ctx).cab_.find_control(name) : -1; }
-    static float control(void* ctx, OrtsHandle h) {
+    static DtreHandle find_control(void* ctx, const char* name) { return name ? self(ctx).cab_.find_control(name) : -1; }
+    static float control(void* ctx, DtreHandle h) {
         auto& c = self(ctx).cab_.controls();
         return h >= 0 && static_cast<std::size_t>(h) < c.size() ? c[static_cast<std::size_t>(h)].state : 0.0f;
     }
-    static void set_control(void* ctx, OrtsHandle h, float state) {
+    static void set_control(void* ctx, DtreHandle h, float state) {
         auto& c = self(ctx).cab_.controls();
         if (h < 0 || static_cast<std::size_t>(h) >= c.size()) return;
         auto& x = c[static_cast<std::size_t>(h)];
         x.state = x.target = x.frame = state; // the plugin's own move: no request, no change event
     }
-    static OrtsHandle find_indicator(void* ctx, const char* name) { return name ? self(ctx).cab_.find_indicator(name) : -1; }
-    static void set_indicator(void* ctx, OrtsHandle h, float value, uint32_t state) {
+    static DtreHandle find_indicator(void* ctx, const char* name) { return name ? self(ctx).cab_.find_indicator(name) : -1; }
+    static void set_indicator(void* ctx, DtreHandle h, float value, uint32_t state) {
         auto& d = self(ctx).cab_.indicators();
         if (h < 0 || static_cast<std::size_t>(h) >= d.size()) return;
         d[static_cast<std::size_t>(h)].value = value;
@@ -163,16 +163,19 @@ std::unique_ptr<NativeLocomotive> NativeLocomotive::load(const std::filesystem::
     std::unique_ptr<NativeLocomotive> loco(new NativeLocomotive(cab));
     loco->module_ = open_library(dll);
     if (!loco->module_) return fail("cannot load " + dll.string());
-    auto* entry = reinterpret_cast<OrtsTrainPluginEntry>(symbol(loco->module_, "orts_train_plugin"));
-    if (!entry) return fail(dll.string() + ": no orts_train_plugin export");
-    loco->plugin_ = entry(ORTS_TRAIN_API_VERSION);
+    // New plugins export dtre_train_plugin; binaries built against the ORTS
+    // header export orts_train_plugin and keep working.
+    auto* entry = reinterpret_cast<DtreTrainPluginEntry>(symbol(loco->module_, "dtre_train_plugin"));
+    if (!entry) entry = reinterpret_cast<DtreTrainPluginEntry>(symbol(loco->module_, "orts_train_plugin"));
+    if (!entry) return fail(dll.string() + ": no dtre_train_plugin export (or legacy orts_train_plugin)");
+    loco->plugin_ = entry(DTRE_TRAIN_API_VERSION);
     const auto* p = loco->plugin_;
-    if (!p || p->size < sizeof(OrtsTrainPlugin) || !p->create || !p->step)
+    if (!p || p->size < sizeof(DtreTrainPlugin) || !p->create || !p->step)
         return fail(dll.string() + ": the plugin table is incomplete or newer than this openRTS");
     loco->name_ = p->name ? p->name : dll.filename().string();
     loco->engine_ = &engine;
     auto& h = loco->host_;
-    h.size = sizeof(OrtsHost);
+    h.size = sizeof(DtreHost);
     h.ctx = loco.get();
     h.find_control = &NativeHostCalls::find_control;
     h.control = &NativeHostCalls::control;
@@ -183,7 +186,7 @@ std::unique_ptr<NativeLocomotive> NativeLocomotive::load(const std::filesystem::
     h.parameter = &NativeHostCalls::parameter;
     h.message = &NativeHostCalls::message;
     h.log = &NativeHostCalls::log;
-    OrtsTrainSetup setup{};
+    DtreTrainSetup setup{};
     setup.size = sizeof(setup);
     setup.engine_name = engine.name.c_str();
     setup.engine_kind = engine.engine && engine.engine->kind == formats::EngineKind::diesel ? 2u : 1u;
@@ -192,7 +195,7 @@ std::unique_ptr<NativeLocomotive> NativeLocomotive::load(const std::filesystem::
     setup.mass = engine.mass;
     loco->context_ = p->create(&h, &setup);
     if (!loco->context_) return fail(loco->name_ + ": create failed");
-    loco->outputs_.size = sizeof(OrtsTrainOutputs);
+    loco->outputs_.size = sizeof(DtreTrainOutputs);
     return loco;
 }
 
@@ -204,7 +207,7 @@ std::unique_ptr<NativeLocomotive> NativeLocomotive::load_script(std::shared_ptr<
     loco->script_ = true;
     loco->plugin_ = &detail::script_table();
     loco->name_ = std::string(file.filename());
-    loco->outputs_.size = sizeof(OrtsTrainOutputs);
+    loco->outputs_.size = sizeof(DtreTrainOutputs);
     std::string why;
     loco->context_ = detail::script_create(*loco, std::move(vfs), file, why);
     if (!loco->context_) {
@@ -254,7 +257,7 @@ NativeLocomotive::~NativeLocomotive() {
     close_library(module_);
 }
 
-bool NativeLocomotive::operate(OrtsHandle handle, float state) {
+bool NativeLocomotive::operate(DtreHandle handle, float state) {
     auto& c = cab_.controls();
     if (handle < 0 || static_cast<std::size_t>(handle) >= c.size()) return false;
     auto& x = c[static_cast<std::size_t>(handle)];
@@ -274,7 +277,7 @@ void NativeLocomotive::step(double dt, const simulation::EngineInputs& inputs, s
         return;
     }
     time_ += dt;
-    OrtsTrainInputs in{};
+    DtreTrainInputs in{};
     in.size = sizeof(in);
     in.time = time_;
     in.speed = inputs.speed;
@@ -285,8 +288,8 @@ void NativeLocomotive::step(double dt, const simulation::EngineInputs& inputs, s
     // Without a modelled line (negative) the engine has the commonest DC one.
     in.line_voltage = inputs.line_voltage >= 0.0f ? inputs.line_voltage : 3000.0f;
     in.line_frequency = inputs.line_voltage >= 0.0f ? inputs.line_frequency : 0.0f;
-    in.flags = (player_ ? ORTS_INPUT_PLAYER : 0u) | (inputs.flipped ? ORTS_INPUT_FLIPPED : 0u) | ORTS_INPUT_MASTER;
-    OrtsTrainOutputs out{};
+    in.flags = (player_ ? DTRE_INPUT_PLAYER : 0u) | (inputs.flipped ? DTRE_INPUT_FLIPPED : 0u) | DTRE_INPUT_MASTER;
+    DtreTrainOutputs out{};
     out.size = sizeof(out);
     out.independent_brake = -1.0f;
     out.equalising = -1.0f;

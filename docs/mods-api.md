@@ -843,7 +843,7 @@ tests: `openrts.mods` ("stage 5": the plugins, the misbehaving plugins,
 sources).
 
 **Train plugins** (§7):
-- Only where a car's `.eng` names one: `ORTSTrainPlugin ( "logic.luau" )`,
+- Only where a car's `.eng` names one: `DTRETrainPlugin ( "logic.luau" )`,
   as a native plugin is named; the extension `.luau` chooses Luau, the
   file is read through the VFS (a mod's folder, a pack). A car without it
   runs as before.
@@ -1441,7 +1441,7 @@ one.
   server's mod's module is always listed, so the player sees what to
   install.
 - **The DLL does not link Luau.** Its only export is
-  `const OrtsLuauModule* orts_luau_module(uint32_t host_api_version)`,
+  `const DtreLuauModule* dtre_luau_module(uint32_t host_api_version)`,
   which gives `{size, api_version, open(host, state), close(state)}`.
   `open` gets the host's table of C functions, versioned as the train
   plugins' is (`include/openrts/plugin/train_plugin.h`): every struct
@@ -2836,7 +2836,7 @@ car, the train wires between cars; the shared modules (`util`, `time`) are
 theirs too. Named in the `.eng` as a native plugin is:
 
 ```
-EngExtended ( ORTSTrainPlugin ( "logic.luau" ) )
+EngExtended ( DTRETrainPlugin ( "logic.luau" ) )
 ```
 
 chosen by the extension, read through the VFS (**built 2026-12-18**,
@@ -2865,9 +2865,9 @@ back to the built-in one *(proposed)*.
 | `Cab:Switch(name) -> number` | a control's state, by the `.sd`'s name | `find_control`, `control` | **built 2026-12-18** |
 | `Cab:SetSwitch(name, state)` | moves it, no request | `set_control` | **built 2026-12-18** |
 | `Cab:Display(name).Value`, `.State`, `.Name` | a gauge or a lamp | `find_indicator`, `set_indicator` | **built 2026-12-18** |
-| `Engine.Force`, `BrakeForce`, `TrainPipeRate`, `MainReservoirRate`, `IndependentBrake`, `Equalising`, `EpValue`, `Sanding`, `Pantographs`, `MainSwitch`, `BrakeSystems`, `Emergency` | what it gives the physics | `OrtsTrainOutputs` | **built 2026-12-18** |
-| `Loco.Time`, `Speed`, `Acceleration`, `BrakePipe`, `BrakeCylinder`, `MainReservoir`, `Independent`, `LineVoltage`, `LineFrequency`, `Player`, `Flipped`, `Master` | what it reads, read only | `OrtsTrainInputs` | **built 2026-12-18** (`Acceleration` from the speed's change) |
-| `Loco.Name`, `Kind`, `Engines`, `Axles`, `Mass` | the locomotive | `OrtsTrainSetup` | **built 2026-12-18** |
+| `Engine.Force`, `BrakeForce`, `TrainPipeRate`, `MainReservoirRate`, `IndependentBrake`, `Equalising`, `EpValue`, `Sanding`, `Pantographs`, `MainSwitch`, `BrakeSystems`, `Emergency` | what it gives the physics | `DtreTrainOutputs` | **built 2026-12-18** |
+| `Loco.Time`, `Speed`, `Acceleration`, `BrakePipe`, `BrakeCylinder`, `MainReservoir`, `Independent`, `LineVoltage`, `LineFrequency`, `Player`, `Flipped`, `Master` | what it reads, read only | `DtreTrainInputs` | **built 2026-12-18** (`Acceleration` from the speed's change) |
+| `Loco.Name`, `Kind`, `Engines`, `Axles`, `Mass` | the locomotive | `DtreTrainSetup` | **built 2026-12-18** |
 | `Loco.LineCurrent` | the current it draws | none yet | planned |
 | `Sound:Post(trigger, inCab?)` | an SMS trigger | `sound_trigger` | **built 2026-12-18** (64 a step) |
 | `ShowMessage(text, kind?)` | a message to the crew | `message` | **built 2026-12-18** (5 a second) |
@@ -3015,7 +3015,7 @@ this reference:
 | `barrier` | stage 4 (runs in `openrts.mods`): a road barrier, a world object the server puts where the settings say (`world.Create` with `Model` and its component), its component `components/Barrier.luau` (`Fields`, `Relevance = "Near"`, `NetRate`, `Tick` on both sides, `FieldChanged`, `Save`/`Load`): closed on the server while a train is near, the arm swung at each player by `Visual`: the whole model, or with the setting `arm` that node (`Visual:Node`, §1.15) |
 | `door_lamp` | stages 5 and 6: a car component, the door warning lamp, put on passenger cars by the pack level (a stock rule); its server part reads the car's `Doors` and its `Lit` is replicated; at a player two `render.Light`s blink on the car's sides. A model's lamp glass can be posed or hidden by `Visual:Node` now (§1.15); the example has none |
 | `car_tuning` | a car's data (§1.18; runs in `openrts.mods`): when a train appears (`trains.Added`), the freight wagons get a share of their file's brake force and the locomotives stronger couplers, by the settings (`car:GetData`, `car:SetData`); no polling |
-| `simple_loco` | stage 5 (runs in `openrts.mods`): a teaching train plugin in the `Cab` / `Engine` / `Loco` style: main switch, pantograph, controller, reverser, a train wire, a toy brake valve and compressor, `OnSave`/`OnLoad`, `require` of `helpers.luau`; no real traction or brake model, and no car of the game names it (a car's `.eng` or companion opts in with `ORTSTrainPlugin`) |
+| `simple_loco` | stage 5 (runs in `openrts.mods`): a teaching train plugin in the `Cab` / `Engine` / `Loco` style: main switch, pantograph, controller, reverser, a train wire, a toy brake valve and compressor, `OnSave`/`OnLoad`, `require` of `helpers.luau`; no real traction or brake model, and no car of the game names it (a car's `.eng` or companion opts in with `DTRETrainPlugin`) |
 | `sepia_pass` | §1.17 (its shader checked in `openrts.mods`): a client mod's own WGSL pass over the picture (`render.PostEffect("Shader")`, `client/shaders/sepia.wgsl`), its strength a mod setting passed in `Params`; drawn only while the player's «Шейдеры модов» is on |
 | `day_clock` | stage 1 only (runs in `openrts.mods`): a server mod that speeds the clock up at night (`time.Step`, `time.SetSpeed` with `Finished`, `MOD.Settings`, `MOD.SettingsChanged`, `require` of `shared/clock.luau`, `trf` with `locale/ru.json5`); its hour and count kept across a hot reload by `MOD.Save` and `MOD.Load` (§1.9) |
 

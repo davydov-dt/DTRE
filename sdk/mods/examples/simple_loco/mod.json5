@@ -5,7 +5,7 @@
 //
 // The plugin is not started by the manifest: a locomotive's .eng names it,
 // as it names a native plugin (docs/train-systems.md, "Native plugins"):
-//     EngExtended ( ORTSTrainPlugin ( "logic.luau" ) )
+//     EngExtended ( DTRETrainPlugin ( "logic.luau" ) )
 // The mod's TRAINS/ folder joins the VFS, so the plugin lies in
 // TRAINS/TRAINSET/openRTS_SimpleLoco. The mod brings no .eng and changes no
 // train: copy a locomotive into a folder of your own and name the plugin in

@@ -35,9 +35,9 @@ constexpr float pipe_apply_rate = 0.25f;   // BRAKE_PIPE_APPL_RATE
 constexpr float pipe_emergency = -1.2f;    // BRAKE_PIPE_EMERGENCY
 constexpr float pipe_slow = -0.005f;       // PIPE_DISCHARGE_SLOW
 
-class Vl10kNative final : public orts::Locomotive {
+class Vl10kNative final : public dtre::Locomotive {
 public:
-    Vl10kNative(orts::Host host, const OrtsTrainSetup&) : orts::Locomotive(host) {
+    Vl10kNative(dtre::Host host, const DtreTrainSetup&) : dtre::Locomotive(host) {
         const auto& h = this->host();
         valve_ = h.control("C_394");
         independent_ = h.control("C_254");
@@ -82,7 +82,7 @@ public:
         ur_ = 5.0f;
     }
 
-    void step(double dt_in, const OrtsTrainInputs& in, OrtsTrainOutputs& out) override {
+    void step(double dt_in, const DtreTrainInputs& in, DtreTrainOutputs& out) override {
         const auto dt = static_cast<float>(dt_in);
         const auto& h = host();
         // The main circuit: a DC line of 2..4.5 kV through a raised
@@ -270,7 +270,7 @@ public:
         h.show(lamp_minus_, 0.0f, target_ < position_ ? 1u : 0u);
     }
 
-    bool request(OrtsHandle control, float, float to) override {
+    bool request(DtreHandle control, float, float to) override {
         // The reverser only with the controller at 0 (the DLL's CanSwitch).
         if ((control == forward_ || control == back_) && position_ != 0) {
             host().message(2, "Реверсор: сначала контроллер на 0");
@@ -284,7 +284,7 @@ public:
         return true;
     }
 
-    void changed(OrtsHandle control, float) override {
+    void changed(DtreHandle control, float) override {
         const auto& h = host();
         const float state = h.state(control);
         const bool pressed = state > 0.5f;
@@ -360,13 +360,13 @@ private:
         if (why && *why) host().message(2, why);
     }
 
-    OrtsHandle valve_ = -1, independent_ = -1, minus_ = -1, plus_ = -1, shunt_ = -1, sand_ = -1, horn_ = -1, whistle_ = -1;
-    OrtsHandle breaker_off_ = -1, breaker_on_ = -1, compressor_ = -1, current_setting_ = -1, forward_ = -1, back_ = -1;
-    OrtsHandle buttons_[5]{-1, -1, -1, -1, -1};
-    OrtsHandle panto_[2]{-1, -1};
-    OrtsHandle gauge_ur_ = -1, gauge_pipe_ = -1, gauge_main_ = -1, gauge_cylinder_ = -1;
-    OrtsHandle lamp_group_[4]{-1, -1, -1, -1};
-    OrtsHandle lamp_shunt_ = -1, lamp_plus_ = -1, lamp_minus_ = -1;
+    DtreHandle valve_ = -1, independent_ = -1, minus_ = -1, plus_ = -1, shunt_ = -1, sand_ = -1, horn_ = -1, whistle_ = -1;
+    DtreHandle breaker_off_ = -1, breaker_on_ = -1, compressor_ = -1, current_setting_ = -1, forward_ = -1, back_ = -1;
+    DtreHandle buttons_[5]{-1, -1, -1, -1, -1};
+    DtreHandle panto_[2]{-1, -1};
+    DtreHandle gauge_ur_ = -1, gauge_pipe_ = -1, gauge_main_ = -1, gauge_cylinder_ = -1;
+    DtreHandle lamp_group_[4]{-1, -1, -1, -1};
+    DtreHandle lamp_shunt_ = -1, lamp_plus_ = -1, lamp_minus_ = -1;
     int position_ = 0, target_ = 0, shunts_ = 0, reverse_ = 0;
     float clock_ = 0.0f, smoothed_ = 0.0f, current_ = 0.0f, ur_ = 5.0f, independent_target_ = 0.0f;
     float blast_[2]{};
@@ -376,4 +376,4 @@ private:
 
 } // namespace
 
-ORTS_TRAIN_PLUGIN(Vl10kNative, "ВЛ10к (openRTS native sample)")
+DTRE_TRAIN_PLUGIN(Vl10kNative, "ВЛ10к (openRTS native sample)")

@@ -79,8 +79,8 @@ struct NativeLib;
 // A module's own object: this header, then its bytes (16-aligned).
 struct ObjectHeader {
     NativeLib* lib;
-    const OrtsLuauType* type; // compared only: the DLL may be gone
-    void (*finalize)(OrtsLuauState*, void*);
+    const DtreLuauType* type; // compared only: the DLL may be gone
+    void (*finalize)(DtreLuauState*, void*);
     void* payload;
     ObjectHeader* previous;
     ObjectHeader* next;
@@ -90,7 +90,7 @@ struct ObjectHeader {
 // A module's function as Luau holds it (the closure's upvalue).
 struct FunctionRecord {
     NativeLib* lib;
-    OrtsLuauFunction function;
+    DtreLuauFunction function;
     void* data;
 };
 
@@ -102,14 +102,14 @@ struct NativeLib {
     std::string mod_id, name, file, folder, hash;
     std::filesystem::path shadow;
     void* handle = nullptr;
-    const OrtsLuauModule* module = nullptr;
+    const DtreLuauModule* module = nullptr;
     bool closed = false, close_pending = false;
     int active = 0; // its calls on the stack now
     std::deque<std::string> names; // the closures' debug names (Luau keeps the pointers)
     struct Kind {
         int meta = LUA_NOREF, methods = LUA_NOREF;
     };
-    std::map<const OrtsLuauType*, Kind> kinds;
+    std::map<const DtreLuauType*, Kind> kinds;
     std::map<std::uint32_t, int> refs;
     std::uint32_t next_ref = 1;
     std::map<std::string, int> callers; // "o:Name(...)" by the method's name
@@ -117,7 +117,7 @@ struct NativeLib {
 };
 
 // One call's values as the host has them.
-struct State : OrtsLuauState {
+struct State : DtreLuauState {
     lua_State* l = nullptr;
     NativeLib* lib = nullptr;
     int base = 0;         // the stack's index under the call's first value
@@ -139,13 +139,13 @@ struct NativeModules {
 
 namespace {
 
-const OrtsLuauHost& host_table();
+const DtreLuauHost& host_table();
 
 Mod* mod_by_key(const ModHost::Impl& impl, const std::size_t key) {
     return key < impl.keyed.size() ? impl.keyed[key] : nullptr;
 }
 
-State& state_of(OrtsLuauState* raw) {
+State& state_of(DtreLuauState* raw) {
     return *static_cast<State*>(raw);
 }
 
@@ -160,7 +160,7 @@ int absolute(const State& s, const int index) {
 // A host function's body: what the Luau API raises becomes 0 and the
 // reason, the stack as it was.
 template <typename Body>
-auto guarded(OrtsLuauState* raw, Body&& body) -> decltype(body(state_of(raw))) {
+auto guarded(DtreLuauState* raw, Body&& body) -> decltype(body(state_of(raw))) {
     auto& s = state_of(raw);
     s.error.clear();
     if (s.limited) {
@@ -232,12 +232,12 @@ void object_collected(lua_State* l, void* memory) {
 
 // --- the stack -----------------------------------------------------------------
 
-int h_top(OrtsLuauState* raw) {
+int h_top(DtreLuauState* raw) {
     const auto& s = state_of(raw);
     return lua_gettop(s.l) - s.base;
 }
 
-int h_set_top(OrtsLuauState* raw, const int top) {
+int h_set_top(DtreLuauState* raw, const int top) {
     return guarded(raw, [top](State& s) {
         if (top < 0) return fail(s, tr("no value at that index"));
         const int now = lua_gettop(s.l) - s.base;
@@ -247,7 +247,7 @@ int h_set_top(OrtsLuauState* raw, const int top) {
     });
 }
 
-int h_push_copy(OrtsLuauState* raw, const int index) {
+int h_push_copy(DtreLuauState* raw, const int index) {
     return guarded(raw, [index](State& s) {
         const int at = absolute(s, index);
         if (!at) return fail(s, tr("no value at that index"));
@@ -256,7 +256,7 @@ int h_push_copy(OrtsLuauState* raw, const int index) {
     });
 }
 
-int h_remove(OrtsLuauState* raw, const int index) {
+int h_remove(DtreLuauState* raw, const int index) {
     return guarded(raw, [index](State& s) {
         const int at = absolute(s, index);
         if (!at) return fail(s, tr("no value at that index"));
@@ -265,28 +265,28 @@ int h_remove(OrtsLuauState* raw, const int index) {
     });
 }
 
-int h_type(OrtsLuauState* raw, const int index) {
+int h_type(DtreLuauState* raw, const int index) {
     auto& s = state_of(raw);
     const int at = absolute(s, index);
-    if (!at) return ORTS_LUAU_NONE;
+    if (!at) return DTRE_LUAU_NONE;
     switch (lua_type(s.l, at)) {
-    case LUA_TNIL: return ORTS_LUAU_NIL;
-    case LUA_TBOOLEAN: return ORTS_LUAU_BOOLEAN;
-    case LUA_TNUMBER: return ORTS_LUAU_NUMBER;
-    case LUA_TSTRING: return ORTS_LUAU_STRING;
-    case LUA_TVECTOR: return ORTS_LUAU_VECTOR;
-    case LUA_TBUFFER: return ORTS_LUAU_BUFFER;
-    case LUA_TTABLE: return ORTS_LUAU_TABLE;
-    case LUA_TFUNCTION: return ORTS_LUAU_FUNCTION;
+    case LUA_TNIL: return DTRE_LUAU_NIL;
+    case LUA_TBOOLEAN: return DTRE_LUAU_BOOLEAN;
+    case LUA_TNUMBER: return DTRE_LUAU_NUMBER;
+    case LUA_TSTRING: return DTRE_LUAU_STRING;
+    case LUA_TVECTOR: return DTRE_LUAU_VECTOR;
+    case LUA_TBUFFER: return DTRE_LUAU_BUFFER;
+    case LUA_TTABLE: return DTRE_LUAU_TABLE;
+    case LUA_TFUNCTION: return DTRE_LUAU_FUNCTION;
     case LUA_TUSERDATA:
-        if (object_at(s.l, at)) return ORTS_LUAU_USERDATA;
-        if (lua_userdatatag(s.l, at) == tag_vector) return ORTS_LUAU_VECTOR;
-        return ORTS_LUAU_OBJECT;
-    default: return ORTS_LUAU_OBJECT;
+        if (object_at(s.l, at)) return DTRE_LUAU_USERDATA;
+        if (lua_userdatatag(s.l, at) == tag_vector) return DTRE_LUAU_VECTOR;
+        return DTRE_LUAU_OBJECT;
+    default: return DTRE_LUAU_OBJECT;
     }
 }
 
-const char* h_type_name(OrtsLuauState* raw, const int index) {
+const char* h_type_name(DtreLuauState* raw, const int index) {
     return guarded(raw, [index](State& s) -> const char* {
         const int at = absolute(s, index);
         if (!at) return "no value";
@@ -301,13 +301,13 @@ const char* h_type_name(OrtsLuauState* raw, const int index) {
 
 // --- reading -------------------------------------------------------------------
 
-int h_to_boolean(OrtsLuauState* raw, const int index) {
+int h_to_boolean(DtreLuauState* raw, const int index) {
     auto& s = state_of(raw);
     const int at = absolute(s, index);
     return at && lua_toboolean(s.l, at) ? 1 : 0;
 }
 
-int h_to_number(OrtsLuauState* raw, const int index, double* out) {
+int h_to_number(DtreLuauState* raw, const int index, double* out) {
     auto& s = state_of(raw);
     const int at = absolute(s, index);
     if (!at || lua_type(s.l, at) != LUA_TNUMBER) return 0;
@@ -315,7 +315,7 @@ int h_to_number(OrtsLuauState* raw, const int index, double* out) {
     return 1;
 }
 
-const char* h_to_string(OrtsLuauState* raw, const int index, size_t* length) {
+const char* h_to_string(DtreLuauState* raw, const int index, size_t* length) {
     auto& s = state_of(raw);
     const int at = absolute(s, index);
     if (!at || lua_type(s.l, at) != LUA_TSTRING) return nullptr;
@@ -325,7 +325,7 @@ const char* h_to_string(OrtsLuauState* raw, const int index, size_t* length) {
     return bytes;
 }
 
-int h_to_vector(OrtsLuauState* raw, const int index, double out[3]) {
+int h_to_vector(DtreLuauState* raw, const int index, double out[3]) {
     auto& s = state_of(raw);
     const int at = absolute(s, index);
     if (!at || !out) return 0;
@@ -339,7 +339,7 @@ int h_to_vector(OrtsLuauState* raw, const int index, double out[3]) {
     return 0;
 }
 
-void* h_to_buffer(OrtsLuauState* raw, const int index, size_t* size) {
+void* h_to_buffer(DtreLuauState* raw, const int index, size_t* size) {
     auto& s = state_of(raw);
     const int at = absolute(s, index);
     if (!at) return nullptr;
@@ -349,7 +349,7 @@ void* h_to_buffer(OrtsLuauState* raw, const int index, size_t* size) {
     return bytes;
 }
 
-void* h_to_userdata(OrtsLuauState* raw, const int index, const OrtsLuauType* type) {
+void* h_to_userdata(DtreLuauState* raw, const int index, const DtreLuauType* type) {
     auto& s = state_of(raw);
     const int at = absolute(s, index);
     auto* h = at ? object_at(s.l, at) : nullptr;
@@ -359,42 +359,42 @@ void* h_to_userdata(OrtsLuauState* raw, const int index, const OrtsLuauType* typ
 
 // --- pushing -------------------------------------------------------------------
 
-int h_push_nil(OrtsLuauState* raw) {
+int h_push_nil(DtreLuauState* raw) {
     return guarded(raw, [](State& s) {
         lua_pushnil(s.l);
         return 1;
     });
 }
 
-int h_push_boolean(OrtsLuauState* raw, const int value) {
+int h_push_boolean(DtreLuauState* raw, const int value) {
     return guarded(raw, [value](State& s) {
         lua_pushboolean(s.l, value != 0);
         return 1;
     });
 }
 
-int h_push_number(OrtsLuauState* raw, const double value) {
+int h_push_number(DtreLuauState* raw, const double value) {
     return guarded(raw, [value](State& s) {
         lua_pushnumber(s.l, value);
         return 1;
     });
 }
 
-int h_push_string(OrtsLuauState* raw, const char* bytes, const size_t length) {
+int h_push_string(DtreLuauState* raw, const char* bytes, const size_t length) {
     return guarded(raw, [bytes, length](State& s) {
         lua_pushlstring(s.l, bytes ? bytes : "", bytes ? length : 0);
         return 1;
     });
 }
 
-int h_push_vector(OrtsLuauState* raw, const double x, const double y, const double z) {
+int h_push_vector(DtreLuauState* raw, const double x, const double y, const double z) {
     return guarded(raw, [x, y, z](State& s) {
         push_vector(s.l, x, y, z);
         return 1;
     });
 }
 
-void* h_push_buffer(OrtsLuauState* raw, const size_t size) {
+void* h_push_buffer(DtreLuauState* raw, const size_t size) {
     return guarded(raw, [size](State& s) -> void* {
         void* bytes = lua_newbuffer(s.l, size);
         if (bytes && size) std::memset(bytes, 0, size);
@@ -402,7 +402,7 @@ void* h_push_buffer(OrtsLuauState* raw, const size_t size) {
     });
 }
 
-int h_push_table(OrtsLuauState* raw) {
+int h_push_table(DtreLuauState* raw) {
     return guarded(raw, [](State& s) {
         lua_newtable(s.l);
         return 1;
@@ -411,7 +411,7 @@ int h_push_table(OrtsLuauState* raw) {
 
 int native_call(lua_State* l);
 
-int h_push_function(OrtsLuauState* raw, const OrtsLuauFunction function, void* data, const char* name) {
+int h_push_function(DtreLuauState* raw, const DtreLuauFunction function, void* data, const char* name) {
     return guarded(raw, [function, data, name](State& s) {
         if (!function) return fail(s, tr("a function expected"));
         auto* record = static_cast<FunctionRecord*>(lua_newuserdata(s.l, sizeof(FunctionRecord)));
@@ -423,7 +423,7 @@ int h_push_function(OrtsLuauState* raw, const OrtsLuauFunction function, void* d
 }
 
 // The kind's metatable and its methods' table, made when first asked for.
-NativeLib::Kind* kind_of(State& s, const OrtsLuauType* type) {
+NativeLib::Kind* kind_of(State& s, const DtreLuauType* type) {
     if (!type || type->size < sizeof(std::uint32_t) + sizeof(const char*)) {
         s.error = tr("not a kind of this module's objects");
         return nullptr;
@@ -445,7 +445,7 @@ NativeLib::Kind* kind_of(State& s, const OrtsLuauType* type) {
     return &it->second;
 }
 
-void* h_push_userdata(OrtsLuauState* raw, const size_t size, const OrtsLuauType* type) {
+void* h_push_userdata(DtreLuauState* raw, const size_t size, const DtreLuauType* type) {
     return guarded(raw, [size, type](State& s) -> void* {
         const auto* kind = kind_of(s, type);
         if (!kind) return nullptr;
@@ -461,7 +461,7 @@ void* h_push_userdata(OrtsLuauState* raw, const size_t size, const OrtsLuauType*
         h->payload = reinterpret_cast<void*>((address + 15u) & ~std::uintptr_t{15});
         h->lib = s.lib;
         h->type = type;
-        h->finalize = type->size >= sizeof(OrtsLuauType) ? type->finalize : nullptr;
+        h->finalize = type->size >= sizeof(DtreLuauType) ? type->finalize : nullptr;
         h->next = s.lib->objects;
         if (h->next) h->next->previous = h;
         s.lib->objects = h;
@@ -471,7 +471,7 @@ void* h_push_userdata(OrtsLuauState* raw, const size_t size, const OrtsLuauType*
     });
 }
 
-int h_push_methods(OrtsLuauState* raw, const OrtsLuauType* type) {
+int h_push_methods(DtreLuauState* raw, const DtreLuauType* type) {
     return guarded(raw, [type](State& s) {
         const auto* kind = kind_of(s, type);
         if (!kind) return 0;
@@ -491,7 +491,7 @@ int table_at(State& s, const int index) {
     return at;
 }
 
-int h_get_field(OrtsLuauState* raw, const int table, const char* name) {
+int h_get_field(DtreLuauState* raw, const int table, const char* name) {
     return guarded(raw, [table, name](State& s) {
         const int at = table_at(s, table);
         if (!at || !name) return 0;
@@ -500,7 +500,7 @@ int h_get_field(OrtsLuauState* raw, const int table, const char* name) {
     });
 }
 
-int h_set_field(OrtsLuauState* raw, const int table, const char* name) {
+int h_set_field(DtreLuauState* raw, const int table, const char* name) {
     return guarded(raw, [table, name](State& s) {
         const int at = table_at(s, table);
         if (!at || !name || lua_gettop(s.l) <= s.base) return 0;
@@ -509,7 +509,7 @@ int h_set_field(OrtsLuauState* raw, const int table, const char* name) {
     });
 }
 
-int h_get_index(OrtsLuauState* raw, const int table, const int n) {
+int h_get_index(DtreLuauState* raw, const int table, const int n) {
     return guarded(raw, [table, n](State& s) {
         const int at = table_at(s, table);
         if (!at) return 0;
@@ -518,7 +518,7 @@ int h_get_index(OrtsLuauState* raw, const int table, const int n) {
     });
 }
 
-int h_set_index(OrtsLuauState* raw, const int table, const int n) {
+int h_set_index(DtreLuauState* raw, const int table, const int n) {
     return guarded(raw, [table, n](State& s) {
         const int at = table_at(s, table);
         if (!at || lua_gettop(s.l) <= s.base) return 0;
@@ -527,7 +527,7 @@ int h_set_index(OrtsLuauState* raw, const int table, const int n) {
     });
 }
 
-int h_get(OrtsLuauState* raw, const int table) {
+int h_get(DtreLuauState* raw, const int table) {
     return guarded(raw, [table](State& s) {
         const int at = table_at(s, table);
         if (!at || lua_gettop(s.l) <= s.base) return 0;
@@ -536,7 +536,7 @@ int h_get(OrtsLuauState* raw, const int table) {
     });
 }
 
-int h_set(OrtsLuauState* raw, const int table) {
+int h_set(DtreLuauState* raw, const int table) {
     return guarded(raw, [table](State& s) {
         const int at = table_at(s, table);
         if (!at || lua_gettop(s.l) < s.base + 2) return 0;
@@ -545,7 +545,7 @@ int h_set(OrtsLuauState* raw, const int table) {
     });
 }
 
-int h_length(OrtsLuauState* raw, const int index, size_t* out) {
+int h_length(DtreLuauState* raw, const int index, size_t* out) {
     return guarded(raw, [index, out](State& s) {
         const int at = absolute(s, index);
         if (!at) return fail(s, tr("no value at that index"));
@@ -561,7 +561,7 @@ int h_length(OrtsLuauState* raw, const int index, size_t* out) {
     });
 }
 
-int h_next(OrtsLuauState* raw, const int table, int* position) {
+int h_next(DtreLuauState* raw, const int table, int* position) {
     return guarded(raw, [table, position](State& s) {
         const int at = table_at(s, table);
         if (!at || !position) return 0;
@@ -595,7 +595,7 @@ int newindex_thunk(lua_State* l) {
     return 0;
 }
 
-int h_import(OrtsLuauState* raw, const char* module) {
+int h_import(DtreLuauState* raw, const char* module) {
     return guarded(raw, [module](State& s) {
         if (!module) return 0;
         lua_pushcfunction(s.l, import_thunk, "import");
@@ -604,7 +604,7 @@ int h_import(OrtsLuauState* raw, const char* module) {
     });
 }
 
-int h_get_member(OrtsLuauState* raw, const int object, const char* name) {
+int h_get_member(DtreLuauState* raw, const int object, const char* name) {
     return guarded(raw, [object, name](State& s) {
         const int at = absolute(s, object);
         if (!at || !name) return fail(s, tr("no value at that index"));
@@ -615,7 +615,7 @@ int h_get_member(OrtsLuauState* raw, const int object, const char* name) {
     });
 }
 
-int h_set_member(OrtsLuauState* raw, const int object, const char* name) {
+int h_set_member(DtreLuauState* raw, const int object, const char* name) {
     return guarded(raw, [object, name](State& s) {
         const int at = absolute(s, object);
         const int top = lua_gettop(s.l);
@@ -658,7 +658,7 @@ bool push_caller(State& s, const char* name) {
     return true;
 }
 
-int h_call_method(OrtsLuauState* raw, const int object, const char* name, const int arguments, const int results) {
+int h_call_method(DtreLuauState* raw, const int object, const char* name, const int arguments, const int results) {
     return guarded(raw, [object, name, arguments, results](State& s) {
         const int at = absolute(s, object);
         if (!at || arguments < 0 || lua_gettop(s.l) - s.base < arguments || at > lua_gettop(s.l) - arguments)
@@ -671,7 +671,7 @@ int h_call_method(OrtsLuauState* raw, const int object, const char* name, const 
     });
 }
 
-int h_call(OrtsLuauState* raw, const int arguments, const int results) {
+int h_call(DtreLuauState* raw, const int arguments, const int results) {
     return guarded(raw, [arguments, results](State& s) {
         if (arguments < 0 || lua_gettop(s.l) - s.base < arguments + 1) return fail(s, tr("no value at that index"));
         return called(s, lua_pcall(s.l, arguments, results < 0 ? LUA_MULTRET : results, 0)) ? 1 : 0;
@@ -680,7 +680,7 @@ int h_call(OrtsLuauState* raw, const int arguments, const int results) {
 
 // --- values kept between calls -------------------------------------------------
 
-uint32_t h_ref(OrtsLuauState* raw, const int index) {
+uint32_t h_ref(DtreLuauState* raw, const int index) {
     return guarded(raw, [index](State& s) -> uint32_t {
         const int at = absolute(s, index);
         if (!at) {
@@ -693,7 +693,7 @@ uint32_t h_ref(OrtsLuauState* raw, const int index) {
     });
 }
 
-int h_push_ref(OrtsLuauState* raw, const uint32_t ref) {
+int h_push_ref(DtreLuauState* raw, const uint32_t ref) {
     return guarded(raw, [ref](State& s) {
         const auto it = s.lib->refs.find(ref);
         if (it == s.lib->refs.end()) return fail(s, tr("no such ref"));
@@ -702,7 +702,7 @@ int h_push_ref(OrtsLuauState* raw, const uint32_t ref) {
     });
 }
 
-void h_unref(OrtsLuauState* raw, const uint32_t ref) {
+void h_unref(DtreLuauState* raw, const uint32_t ref) {
     auto& s = state_of(raw);
     if (!s.lib || s.lib->closed) return;
     const auto it = s.lib->refs.find(ref);
@@ -713,48 +713,48 @@ void h_unref(OrtsLuauState* raw, const uint32_t ref) {
 
 // --- errors, the journal, the time ---------------------------------------------
 
-int h_error(OrtsLuauState* raw, const char* text) {
+int h_error(DtreLuauState* raw, const char* text) {
     state_of(raw).raised = text && *text ? text : tr("an error that is not a text");
     return -1;
 }
 
-const char* h_last_error(OrtsLuauState* raw) {
+const char* h_last_error(DtreLuauState* raw) {
     return state_of(raw).error.c_str();
 }
 
-void h_log(OrtsLuauState* raw, const int level, const char* text) {
+void h_log(DtreLuauState* raw, const int level, const char* text) {
     auto& s = state_of(raw);
     if (!s.lib || !text) return;
     auto& impl = *s.lib->impl;
     Mod* mod = mod_by_key(impl, s.lib->mod);
     if (!mod) return;
     try {
-        impl.note(*mod, level == ORTS_LUAU_ERROR ? LogLevel::error : level == ORTS_LUAU_WARNING ? LogLevel::warning : LogLevel::info,
+        impl.note(*mod, level == DTRE_LUAU_ERROR ? LogLevel::error : level == DTRE_LUAU_WARNING ? LogLevel::warning : LogLevel::info,
                   s.lib->name + ": " + text);
     } catch (...) {
     }
 }
 
-double h_time(OrtsLuauState* raw) {
+double h_time(DtreLuauState* raw) {
     const auto& s = state_of(raw);
     return s.lib ? s.lib->impl->current.now : 0.0;
 }
 
-double h_clock(OrtsLuauState*) {
+double h_clock(DtreLuauState*) {
     static const auto began = Clock::now();
     return std::chrono::duration<double>(Clock::now() - began).count();
 }
 
-const char* h_folder(OrtsLuauState* raw) {
+const char* h_folder(DtreLuauState* raw) {
     const auto& s = state_of(raw);
     return s.lib ? s.lib->folder.c_str() : "";
 }
 
-const OrtsLuauHost& host_table() {
-    static const OrtsLuauHost table = [] {
-        OrtsLuauHost h{};
-        h.size = sizeof(OrtsLuauHost);
-        h.api_version = ORTS_LUAU_API_VERSION;
+const DtreLuauHost& host_table() {
+    static const DtreLuauHost table = [] {
+        DtreLuauHost h{};
+        h.size = sizeof(DtreLuauHost);
+        h.api_version = DTRE_LUAU_API_VERSION;
         h.top = h_top;
         h.set_top = h_set_top;
         h.push_copy = h_push_copy;
@@ -870,7 +870,7 @@ void close_lib(ModHost::Impl& impl, NativeLib& lib) {
     lua_State* l = impl.main;
     // Its objects still alive, then its own last word.
     while (lib.objects) finalize(l, *lib.objects);
-    if (lib.module && lib.module->size >= offsetof(OrtsLuauModule, close) + sizeof(lib.module->close) && lib.module->close) {
+    if (lib.module && lib.module->size >= offsetof(DtreLuauModule, close) + sizeof(lib.module->close) && lib.module->close) {
         State s;
         s.host = &host_table();
         s.l = l;
@@ -1148,7 +1148,7 @@ void native_require(lua_State* l, ModHost::Impl& impl, Mod& mod, const std::stri
     lib.folder = found.folder;
     lib.hash = found.status.hash;
     lib.shadow = shadow;
-    OrtsLuauModuleEntry entry = nullptr;
+    DtreLuauModuleEntry entry = nullptr;
 #ifdef _WIN32
     // A file the system cannot load (a damaged image, a DLL it needs that
     // is not there) is an error code here, not the system's window on the
@@ -1164,7 +1164,8 @@ void native_require(lua_State* l, ModHost::Impl& impl, Mod& mod, const std::stri
         std::filesystem::remove(shadow, ignored);
         refuse(ModHost::NativeState::refused, trf("native module %s: the system did not load it (error %lu)", name.c_str(), code));
     }
-    entry = reinterpret_cast<OrtsLuauModuleEntry>(reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(lib.handle), "orts_luau_module")));
+    entry = reinterpret_cast<DtreLuauModuleEntry>(reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(lib.handle), "dtre_luau_module")));
+    if (!entry) entry = reinterpret_cast<DtreLuauModuleEntry>(reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(lib.handle), "orts_luau_module")));
 #else
     lib.handle = dlopen(shadow.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!lib.handle) {
@@ -1172,23 +1173,24 @@ void native_require(lua_State* l, ModHost::Impl& impl, Mod& mod, const std::stri
         std::filesystem::remove(shadow, ignored);
         refuse(ModHost::NativeState::refused, trf("native module %s: the system did not load it (error %lu)", name.c_str(), 0ul));
     }
-    entry = reinterpret_cast<OrtsLuauModuleEntry>(dlsym(lib.handle, "orts_luau_module"));
+    entry = reinterpret_cast<DtreLuauModuleEntry>(dlsym(lib.handle, "dtre_luau_module"));
+    if (!entry) entry = reinterpret_cast<DtreLuauModuleEntry>(dlsym(lib.handle, "orts_luau_module"));
 #endif
     const auto unload = [&](std::string why) {
         free_library(lib);
         refuse(ModHost::NativeState::refused, std::move(why));
     };
-    if (!entry) unload(trf("native module %s: it has no export orts_luau_module", name.c_str()));
-    const OrtsLuauModule* module = nullptr;
+    if (!entry) unload(trf("native module %s: it has no export dtre_luau_module", name.c_str()));
+    const DtreLuauModule* module = nullptr;
     try {
-        module = entry(ORTS_LUAU_API_VERSION);
+        module = entry(DTRE_LUAU_API_VERSION);
     } catch (...) {
     }
     const unsigned its_version = module && module->size >= 2 * sizeof(std::uint32_t) ? module->api_version : 0;
-    if (!module || module->size < offsetof(OrtsLuauModule, open) + sizeof(module->open) || !module->open || its_version < 1 ||
-        its_version > ORTS_LUAU_API_VERSION)
+    if (!module || module->size < offsetof(DtreLuauModule, open) + sizeof(module->open) || !module->open || its_version < 1 ||
+        its_version > DTRE_LUAU_API_VERSION)
         unload(trf("native module %s: it does not work with this openRTS (its API version %u, the host's %u)", name.c_str(), its_version,
-                   static_cast<unsigned>(ORTS_LUAU_API_VERSION)));
+                   static_cast<unsigned>(DTRE_LUAU_API_VERSION)));
     lib.module = module;
     impl.native->libs.push_back(std::move(owned));
     // Its open(): the module's value, kept as a required file's is.

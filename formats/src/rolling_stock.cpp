@@ -467,7 +467,10 @@ void read_extended(std::string_view text, TextRange extended, EngineDefinition& 
     if (auto mask = values(text, "lowerpantoonstop", extended); mask.found()) {
         engine.lower_panto_on_stop = static_cast<std::uint8_t>(read_uint(mask));
     }
-    engine.train_plugin = values(text, "ortstrainplugin", extended).token();
+    // DTRETrainPlugin is the new spelling; ORTSTrainPlugin stays accepted for
+    // existing .eng files.
+    engine.train_plugin = values(text, "dtretrainplugin", extended).token();
+    if (engine.train_plugin.empty()) engine.train_plugin = values(text, "ortstrainplugin", extended).token();
     if (const auto aux = rts_find(text, "auxlibraries", extended)) {
         for (const auto lib : blocks(text, "auxlibrary", *aux)) {
             AuxLibraryDefinition a;

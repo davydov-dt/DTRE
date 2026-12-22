@@ -179,13 +179,13 @@ struct ScriptPlugin {
     bool failed = false;
     std::string error, reload_error;
     // Engine: what it gives the physics, kept from step to step.
-    OrtsTrainOutputs engine{};
-    OrtsTrainInputs inputs{};
+    DtreTrainOutputs engine{};
+    DtreTrainInputs inputs{};
     double acceleration = 0.0;
     float last_speed = 0.0f;
     bool have_speed = false;
     std::array<double, wire_count> wires_now{}, wires_next{};
-    std::unordered_map<std::string, OrtsHandle> control_names, indicator_names;
+    std::unordered_map<std::string, DtreHandle> control_names, indicator_names;
     // Its budgets (§1.6): the steps' average of operations (what skips a
     // step) and of the processor's ms (the load guard).
     double average_ops = 0.0;
@@ -209,16 +209,16 @@ struct ScriptPlugin {
     bool call(ScriptVm& v, int args, int results, std::uint64_t limit_ops, std::string& why);
     bool push_function(const char* name);
     void fail(const std::string& why);
-    void step(double dt, const OrtsTrainInputs* in, OrtsTrainOutputs* out);
-    bool request(OrtsHandle control, float from, float to);
-    void changed(OrtsHandle control, float previous);
+    void step(double dt, const DtreTrainInputs* in, DtreTrainOutputs* out);
+    bool request(DtreHandle control, float from, float to);
+    void changed(DtreHandle control, float previous);
     void refill_tokens();
     void add_line(std::string text);
     void check_files();
     std::string save_text();
     void load_text(std::string_view text);
     void publish(bool now);
-    std::string control_name(OrtsHandle h) const;
+    std::string control_name(DtreHandle h) const;
     // The locomotive's own lists (NativeLocomotive's friend is this struct).
     void post_sound(std::uint32_t trigger, bool cab) { (cab ? loco->sounds_cab_ : loco->sounds_ext_).push_back(trigger); }
     void post_message(std::string text) { loco->messages_.push_back(std::move(text)); }
@@ -331,7 +331,7 @@ std::string names_of(const std::vector<std::string>& names) {
     return out.empty() ? std::string(ui::tr("none")) : out;
 }
 
-OrtsHandle find_handle(lua_State* l, const bool control, const int index) {
+DtreHandle find_handle(lua_State* l, const bool control, const int index) {
     auto& p = plugin_of(l);
     std::size_t length = 0;
     const char* name = luaL_checklstring(l, index, &length);
@@ -339,7 +339,7 @@ OrtsHandle find_handle(lua_State* l, const bool control, const int index) {
     auto& cache = control ? p.control_names : p.indicator_names;
     if (const auto it = cache.find(key); it != cache.end()) return it->second;
     auto& cab = p.loco->cab();
-    const OrtsHandle h = control ? cab.find_control(key) : cab.find_indicator(key);
+    const DtreHandle h = control ? cab.find_control(key) : cab.find_indicator(key);
     if (h < 0) {
         std::vector<std::string> names;
         if (control)
@@ -377,14 +377,14 @@ int cab_display(lua_State* l) {
     lua_rawgeti(l, -1, h + 1);
     if (!lua_isnil(l, -1)) return 1;
     lua_pop(l, 1);
-    *static_cast<OrtsHandle*>(lua_newuserdatataggedwithmetatable(l, sizeof(OrtsHandle), tag_display)) = h;
+    *static_cast<DtreHandle*>(lua_newuserdatataggedwithmetatable(l, sizeof(DtreHandle), tag_display)) = h;
     lua_pushvalue(l, -1);
     lua_rawseti(l, -3, h + 1);
     return 1;
 }
 
 CabModel::Indicator& display_of(lua_State* l) {
-    auto* h = static_cast<OrtsHandle*>(lua_touserdatatagged(l, 1, tag_display));
+    auto* h = static_cast<DtreHandle*>(lua_touserdatatagged(l, 1, tag_display));
     if (!h) raise(l, ui::tr("a cab display expected"));
     return plugin_of(l).loco->cab().indicators()[static_cast<std::size_t>(*h)];
 }
@@ -513,9 +513,9 @@ int loco_index(lua_State* l) {
     else if (key == "Independent") lua_pushnumber(l, in.independent);
     else if (key == "LineVoltage") lua_pushnumber(l, in.line_voltage);
     else if (key == "LineFrequency") lua_pushnumber(l, in.line_frequency);
-    else if (key == "Player") lua_pushboolean(l, (in.flags & ORTS_INPUT_PLAYER) != 0);
-    else if (key == "Flipped") lua_pushboolean(l, (in.flags & ORTS_INPUT_FLIPPED) != 0);
-    else if (key == "Master") lua_pushboolean(l, (in.flags & ORTS_INPUT_MASTER) != 0);
+    else if (key == "Player") lua_pushboolean(l, (in.flags & DTRE_INPUT_PLAYER) != 0);
+    else if (key == "Flipped") lua_pushboolean(l, (in.flags & DTRE_INPUT_FLIPPED) != 0);
+    else if (key == "Master") lua_pushboolean(l, (in.flags & DTRE_INPUT_MASTER) != 0);
     else if (key == "Name") {
         const std::string name = definition ? definition->name : std::string();
         lua_pushlstring(l, name.data(), name.size());
@@ -791,15 +791,15 @@ void table_destroy(void* context) {
     delete static_cast<ScriptPlugin*>(context);
 }
 
-void table_step(void* context, const double dt, const OrtsTrainInputs* inputs, OrtsTrainOutputs* outputs) {
+void table_step(void* context, const double dt, const DtreTrainInputs* inputs, DtreTrainOutputs* outputs) {
     static_cast<ScriptPlugin*>(context)->step(dt, inputs, outputs);
 }
 
-int32_t table_request(void* context, const OrtsHandle control, const float from, const float to) {
+int32_t table_request(void* context, const DtreHandle control, const float from, const float to) {
     return static_cast<ScriptPlugin*>(context)->request(control, from, to) ? 1 : 0;
 }
 
-void table_changed(void* context, const OrtsHandle control, const float previous) {
+void table_changed(void* context, const DtreHandle control, const float previous) {
     static_cast<ScriptPlugin*>(context)->changed(control, previous);
 }
 
@@ -969,12 +969,12 @@ void ScriptPlugin::add_line(std::string text) {
     journal("[" + file.str() + "] " + text);
 }
 
-std::string ScriptPlugin::control_name(const OrtsHandle h) const {
+std::string ScriptPlugin::control_name(const DtreHandle h) const {
     const auto& c = loco->cab().controls();
     return h >= 0 && static_cast<std::size_t>(h) < c.size() ? c[static_cast<std::size_t>(h)].name : std::string();
 }
 
-void ScriptPlugin::step(const double dt, const OrtsTrainInputs* in, OrtsTrainOutputs* out) {
+void ScriptPlugin::step(const double dt, const DtreTrainInputs* in, DtreTrainOutputs* out) {
     const auto now = Clock::now();
     if (now >= next_check) {
         next_check = now + std::chrono::seconds(1);
@@ -1043,7 +1043,7 @@ void ScriptPlugin::step(const double dt, const OrtsTrainInputs* in, OrtsTrainOut
     publish(false);
 }
 
-bool ScriptPlugin::request(const OrtsHandle control, const float from, const float to) {
+bool ScriptPlugin::request(const DtreHandle control, const float from, const float to) {
     if (failed || !push_function("OnSwitchRequest")) return true;
     const auto name = control_name(control);
     lua_pushlstring(vm->thread, name.data(), name.size());
@@ -1060,7 +1060,7 @@ bool ScriptPlugin::request(const OrtsHandle control, const float from, const flo
     return !refused;
 }
 
-void ScriptPlugin::changed(const OrtsHandle control, const float previous) {
+void ScriptPlugin::changed(const DtreHandle control, const float previous) {
     if (failed || !push_function("OnSwitched")) return;
     const auto name = control_name(control);
     lua_pushlstring(vm->thread, name.data(), name.size());
@@ -1169,9 +1169,9 @@ void ScriptPlugin::publish(const bool now) {
 
 namespace detail {
 
-const OrtsTrainPlugin& script_table() {
-    static const OrtsTrainPlugin table{.size = sizeof(OrtsTrainPlugin),
-                                       .api_version = ORTS_TRAIN_API_VERSION,
+const DtreTrainPlugin& script_table() {
+    static const DtreTrainPlugin table{.size = sizeof(DtreTrainPlugin),
+                                       .api_version = DTRE_TRAIN_API_VERSION,
                                        .name = "Luau",
                                        .create = nullptr,
                                        .destroy = table_destroy,
@@ -1187,13 +1187,13 @@ void* script_create(NativeLocomotive& loco, std::shared_ptr<const core::Vfs> vfs
     p->vfs = std::move(vfs);
     p->file = file;
     p->limits = script_limits();
-    p->engine.size = sizeof(OrtsTrainOutputs);
+    p->engine.size = sizeof(DtreTrainOutputs);
     p->engine.independent_brake = -1.0f;
     p->engine.equalising = -1.0f;
     p->engine.ep_value = -1.0f;
     p->engine.brake_systems = 1;
-    p->inputs.size = sizeof(OrtsTrainInputs);
-    p->inputs.flags = ORTS_INPUT_PLAYER | ORTS_INPUT_MASTER;
+    p->inputs.size = sizeof(DtreTrainInputs);
+    p->inputs.flags = DTRE_INPUT_PLAYER | DTRE_INPUT_MASTER;
     p->generation = p->vfs ? p->vfs->generation() : 0;
     p->vm = p->make_vm(error);
     if (!p->vm || !p->run_file(*p->vm, error)) return nullptr;

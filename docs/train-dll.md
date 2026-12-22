@@ -8,7 +8,7 @@ refused as RTS refuses it), one consist per DLL runs through the host
 without a crash (29 consists), the VL10k drives the train simulation in a
 regression test. The native plugin API exists (`train_plugin.h`, C++
 layer, loader, a sample, a parity test against a legacy DLL), the game
-runs `ORTSTrainPlugin` engines, and the VL10k logic is a native example
+runs `DTRETrainPlugin` engines, and the VL10k logic is a native example
 (2026-11-04, `docs/train-systems.md`). The "how it works in RTS" notes
 are in `docs/reverse/train-dll.md`. Sources:
 - `TRAINS/TRAINSET/tsrLoco_VL80k-125/CAB/ts.h`, the header RTS ships for DLL
@@ -331,57 +331,57 @@ plugin implementing it, so the simulation knows one interface.
 ### Sketch
 
 ```c
-#define ORTS_TRAIN_API_VERSION 1
+#define DTRE_TRAIN_API_VERSION 1
 
-typedef struct OrtsTrainInputs {      /* size first; append-only */
+typedef struct DtreTrainInputs {      /* size first; append-only */
     uint32_t size;
     double   time;                    /* simulation time, s */
     float    speed, acceleration;     /* m/s, m/s^2, along the loco */
     float    brake_pipe, brake_cylinder, main_reservoir, equalising; /* bar */
     float    line_voltage, line_frequency;
     uint32_t flags;                   /* master, player inside, reversed, ... */
-} OrtsTrainInputs;
+} DtreTrainInputs;
 
-typedef struct OrtsTrainOutputs {
+typedef struct DtreTrainOutputs {
     uint32_t size;
     float    traction_force, dynamic_brake_force;   /* N */
     float    brake_pipe_rate, main_reservoir_rate, independent_brake; /* ... */
     float    sanding;
     uint32_t pantographs, main_switch;
-} OrtsTrainOutputs;
+} DtreTrainOutputs;
 
-typedef struct OrtsHost {             /* functions openRTS gives the plugin */
+typedef struct DtreHost {             /* functions openRTS gives the plugin */
     uint32_t size;
-    OrtsHandle (*find_control)(void* host, const char* name);
-    float      (*control_value)(void* host, OrtsHandle control);
-    void       (*set_control)(void* host, OrtsHandle control, float value);
-    void       (*set_indicator)(void* host, OrtsHandle indicator, float value, uint32_t state);
-    void       (*sound_trigger)(void* host, OrtsHandle sound, uint32_t trigger);
+    DtreHandle (*find_control)(void* host, const char* name);
+    float      (*control_value)(void* host, DtreHandle control);
+    void       (*set_control)(void* host, DtreHandle control, float value);
+    void       (*set_indicator)(void* host, DtreHandle indicator, float value, uint32_t state);
+    void       (*sound_trigger)(void* host, DtreHandle sound, uint32_t trigger);
     float      (*parameter)(void* host, const char* name, float fallback);
     uint32_t   (*track_items)(void* host, uint32_t kinds, float distance,
-                              OrtsTrackItem* out, uint32_t capacity);
+                              DtreTrackItem* out, uint32_t capacity);
     void       (*message)(void* host, uint32_t kind, const char* utf8);
     void       (*log)(void* host, uint32_t level, const char* utf8);
-} OrtsHost;
+} DtreHost;
 
-typedef struct OrtsTrainPlugin {      /* what the plugin exports */
+typedef struct DtreTrainPlugin {      /* what the plugin exports */
     uint32_t size, api_version;
-    void* (*create)(const OrtsHost* host, void* host_ctx, const OrtsTrainSetup* setup);
+    void* (*create)(const DtreHost* host, void* host_ctx, const DtreTrainSetup* setup);
     void  (*destroy)(void* ctx);
-    void  (*step)(void* ctx, double dt, const OrtsTrainInputs* in, OrtsTrainOutputs* out);
-    int   (*control_request)(void* ctx, OrtsHandle control, float from, float to); /* CanSwitch */
-    void  (*control_changed)(void* ctx, OrtsHandle control, float previous);     /* Switched */
-    void  (*consist_changed)(void* ctx, const OrtsConsistInfo* info); /* ChangeLoco / LostMaster */
-    void  (*signals)(void* ctx, const OrtsSignalView* view);          /* ALSN / SpeedLimit */
-    int   (*save)(void* ctx, OrtsWriter* w);                           /* state for saves and MP join */
-    int   (*load)(void* ctx, OrtsReader* r);
-} OrtsTrainPlugin;
+    void  (*step)(void* ctx, double dt, const DtreTrainInputs* in, DtreTrainOutputs* out);
+    int   (*control_request)(void* ctx, DtreHandle control, float from, float to); /* CanSwitch */
+    void  (*control_changed)(void* ctx, DtreHandle control, float previous);     /* Switched */
+    void  (*consist_changed)(void* ctx, const DtreConsistInfo* info); /* ChangeLoco / LostMaster */
+    void  (*signals)(void* ctx, const DtreSignalView* view);          /* ALSN / SpeedLimit */
+    int   (*save)(void* ctx, DtreWriter* w);                           /* state for saves and MP join */
+    int   (*load)(void* ctx, DtreReader* r);
+} DtreTrainPlugin;
 
 /* exported entry point */
-const OrtsTrainPlugin* orts_train_plugin(uint32_t host_api_version);
+const DtreTrainPlugin* dtre_train_plugin(uint32_t host_api_version);
 ```
 
-- **New content in the .eng:** declared as `ORTSTrainPlugin ( "file.dll" )`.
+- **New content in the .eng:** declared as `DTRETrainPlugin ( "file.dll" )`.
   The `LibraryModule` path keeps meaning a legacy DLL.
 
 ### One cab for both kinds of DLL (the user's requirement, 2026-11-01)
@@ -531,13 +531,13 @@ openRTS (x64)                                    openrts-dllhost32.exe (x86, sta
 
 - `include/openrts/plugin/train_plugin.h`: the C ABI (size-first structs,
   one context per locomotive, named controls); `train_plugin.hpp`: a C++
-  base class and `ORTS_TRAIN_PLUGIN(Class, "name")` for the export.
-- `trainplugin::NativeLocomotive` loads one (`orts_train_plugin`), keeps a
+  base class and `DTRE_TRAIN_PLUGIN(Class, "name")` for the export.
+- `trainplugin::NativeLocomotive` loads one (`dtre_train_plugin`), keeps a
   `CabModel` from the cab `.sd` (controls and indicators by name, RTS's
   movement and `Switched` order) and is the simulation's controller.
 - `sdk/samples/fake_native`: the fake DLL's logic on the native API; the
   parity test runs both through one script and compares every step.
-- The viewer runs the driven engine's `ORTSTrainPlugin ( "x.dll" )`
+- The viewer runs the driven engine's `DTRETrainPlugin ( "x.dll" )`
   (relative to the `.eng` folder): its controller, its cab (`.sd` keys,
   the mouse, RTS's step rules), gauges, lamps, sounds and messages; the
   3-D cab shows its state as a DLL's.

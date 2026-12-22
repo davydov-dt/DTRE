@@ -851,7 +851,7 @@ messages»), `openrts.net_v2` (поля сообщений).
 компоненты вагонов, нарушители среди них, источники уровней).
 
 **Поездные плагины** (§7):
-- Только там, где `.eng` вагона его называет: `ORTSTrainPlugin (
+- Только там, где `.eng` вагона его называет: `DTRETrainPlugin (
   "logic.luau" )`, как называют родной плагин; расширение `.luau` выбирает
   Luau, файл читается через VFS (папка мода, пак). Вагон без него работает
   как прежде.
@@ -1463,7 +1463,7 @@ return vec4<f32>(mix(c, vec3<f32>(g * 1.07, g * 0.74, g * 0.43), in.params[0].x)
   модуль мода сервера показывается всегда — чтобы игрок видел, что
   нужно установить.
 - **DLL не линкуется с Luau.** Её единственный экспорт —
-  `const OrtsLuauModule* orts_luau_module(uint32_t host_api_version)`,
+  `const DtreLuauModule* dtre_luau_module(uint32_t host_api_version)`,
   он даёт `{size, api_version, open(host, state), close(state)}`. `open`
   получает таблицу C-функций хоста с версией, как у поездных плагинов
   (`include/openrts/plugin/train_plugin.h`): каждая структура начинается
@@ -2861,7 +2861,7 @@ Command<nil>` (→4). `State`: `"waiting"`, `"set"` (1), `"partial"` (2:
 им. Задаётся в `.eng` так же, как родной плагин:
 
 ```
-EngExtended ( ORTSTrainPlugin ( "logic.luau" ) )
+EngExtended ( DTRETrainPlugin ( "logic.luau" ) )
 ```
 
 выбирается по расширению, читается через VFS (**сделано 2026-12-18**,
@@ -2891,9 +2891,9 @@ Luau возвращается к встроенному *(предложено)*
 | `Cab:Switch(name) -> number` | состояние органа управления по имени из `.sd` | `find_control`, `control` | **сделано 2026-12-18** |
 | `Cab:SetSwitch(name, state)` | двигает его без запроса | `set_control` | **сделано 2026-12-18** |
 | `Cab:Display(name).Value`, `.State`, `.Name` | прибор или лампа | `find_indicator`, `set_indicator` | **сделано 2026-12-18** |
-| `Engine.Force`, `BrakeForce`, `TrainPipeRate`, `MainReservoirRate`, `IndependentBrake`, `Equalising`, `EpValue`, `Sanding`, `Pantographs`, `MainSwitch`, `BrakeSystems`, `Emergency` | что он отдаёт физике | `OrtsTrainOutputs` | **сделано 2026-12-18** |
-| `Loco.Time`, `Speed`, `Acceleration`, `BrakePipe`, `BrakeCylinder`, `MainReservoir`, `Independent`, `LineVoltage`, `LineFrequency`, `Player`, `Flipped`, `Master` | что он читает, только чтение | `OrtsTrainInputs` | **сделано 2026-12-18** (`Acceleration` — по изменению скорости) |
-| `Loco.Name`, `Kind`, `Engines`, `Axles`, `Mass` | локомотив | `OrtsTrainSetup` | **сделано 2026-12-18** |
+| `Engine.Force`, `BrakeForce`, `TrainPipeRate`, `MainReservoirRate`, `IndependentBrake`, `Equalising`, `EpValue`, `Sanding`, `Pantographs`, `MainSwitch`, `BrakeSystems`, `Emergency` | что он отдаёт физике | `DtreTrainOutputs` | **сделано 2026-12-18** |
+| `Loco.Time`, `Speed`, `Acceleration`, `BrakePipe`, `BrakeCylinder`, `MainReservoir`, `Independent`, `LineVoltage`, `LineFrequency`, `Player`, `Flipped`, `Master` | что он читает, только чтение | `DtreTrainInputs` | **сделано 2026-12-18** (`Acceleration` — по изменению скорости) |
+| `Loco.Name`, `Kind`, `Engines`, `Axles`, `Mass` | локомотив | `DtreTrainSetup` | **сделано 2026-12-18** |
 | `Loco.LineCurrent` | ток, который он берёт | пока нет | в плане |
 | `Sound:Post(trigger, inCab?)` | триггер SMS | `sound_trigger` | **сделано 2026-12-18** (64 за шаг) |
 | `ShowMessage(text, kind?)` | сообщение бригаде | `message` | **сделано 2026-12-18** (5 в секунду) |
@@ -3043,7 +3043,7 @@ Luau возвращается к встроенному *(предложено)*
 | `barrier` | этап 4 (работает в `openrts.mods`): шлагбаум — объект мира, который сервер ставит, где сказано в настройках (`world.Create` с `Model` и его компонентом), его компонент `components/Barrier.luau` (`Fields`, `Relevance = "Near"`, `NetRate`, `Tick` на обеих сторонах, `FieldChanged`, `Save`/`Load`): опускается на сервере, пока поезд рядом, стрелу у каждого игрока поворачивает `Visual`: всю модель, а с настройкой `arm` — этот узел (`Visual:Node`, §1.15) |
 | `door_lamp` | этапы 5 и 6: компонент вагона, лампа открытых дверей, ставится на пассажирские вагоны уровнем пака (правилом подвижного состава); его серверная часть читает `Doors` вагона, `Lit` реплицируется; у игрока на боках вагона мигают два `render.Light`. Стекло лампы в модели теперь можно двигать или прятать через `Visual:Node` (§1.15); в примере его нет |
 | `car_tuning` | данные вагона (§1.18; работает в `openrts.mods`): когда поезд появляется (`trains.Added`), грузовые вагоны получают долю тормозной силы из файла, а локомотивы — более прочные сцепки, по настройкам (`car:GetData`, `car:SetData`); без опроса |
-| `simple_loco` | этап 5 (работает в `openrts.mods`): учебный поездной плагин в стиле `Cab` / `Engine` / `Loco`: ГВ, токоприёмник, контроллер, реверсор, поездной провод, игрушечный кран и компрессор, `OnSave`/`OnLoad`, `require` файла `helpers.luau`; без настоящей тяговой и тормозной модели, и ни один вагон игры его не называет (`.eng` вагона или его спутник включает его через `ORTSTrainPlugin`) |
+| `simple_loco` | этап 5 (работает в `openrts.mods`): учебный поездной плагин в стиле `Cab` / `Engine` / `Loco`: ГВ, токоприёмник, контроллер, реверсор, поездной провод, игрушечный кран и компрессор, `OnSave`/`OnLoad`, `require` файла `helpers.luau`; без настоящей тяговой и тормозной модели, и ни один вагон игры его не называет (`.eng` вагона или его спутник включает его через `DTRETrainPlugin`) |
 | `sepia_pass` | §1.17 (его шейдер проверяется в `openrts.mods`): свой проход мода игрока на WGSL по картинке (`render.PostEffect("Shader")`, `client/shaders/sepia.wgsl`), сила — настройка мода, передаётся в `Params`; рисуется, только пока у игрока включены «Шейдеры модов» |
 | `day_clock` | только этап 1 (работает в `openrts.mods`): серверный мод, который ночью ускоряет часы (`time.Step`, `time.SetSpeed` с `Finished`, `MOD.Settings`, `MOD.SettingsChanged`, `require` файла `shared/clock.luau`, `trf` с `locale/ru.json5`); час и счёт переживают горячую перезагрузку через `MOD.Save` и `MOD.Load` (§1.9) |
 

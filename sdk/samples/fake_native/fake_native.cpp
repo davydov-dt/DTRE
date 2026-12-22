@@ -8,31 +8,31 @@
 
 namespace {
 
-class FakeNative final : public orts::Locomotive {
+class FakeNative final : public dtre::Locomotive {
 public:
-    FakeNative(orts::Host host, const OrtsTrainSetup&) : orts::Locomotive(host) {
+    FakeNative(dtre::Host host, const DtreTrainSetup&) : dtre::Locomotive(host) {
         throttle_ = this->host().control("sw0");
         locked_ = this->host().control("sw1");
         reverser_ = this->host().control("sw2");
         this->host().set(throttle_, 1.0f); // as Init's SetSwitch(.., SetBoth): no change event
     }
 
-    void step(double, const OrtsTrainInputs& in, OrtsTrainOutputs& out) override {
+    void step(double, const DtreTrainInputs& in, DtreTrainOutputs& out) override {
         out.traction_force = 1000.0f * static_cast<float>(throttle_position_) * static_cast<float>(reverse_);
         out.brake_force = in.speed; // echo, as the fake DLL
         out.equalising = -1.0f;
         out.pantographs = 3;
         out.main_switch = 1;
-        if (!greeted_ && (in.flags & ORTS_INPUT_PLAYER)) {
+        if (!greeted_ && (in.flags & DTRE_INPUT_PLAYER)) {
             greeted_ = true;
             host().sound(7, true);
             host().message(2, "fake: init done");
         }
     }
 
-    bool request(OrtsHandle control, float, float to) override { return !(control == locked_ && to == 2.0f); }
+    bool request(DtreHandle control, float, float to) override { return !(control == locked_ && to == 2.0f); }
 
-    void changed(OrtsHandle control, float) override {
+    void changed(DtreHandle control, float) override {
         const float state = host().state(control);
         if (control == throttle_) throttle_position_ = static_cast<int>(state);
         if (control == reverser_) reverse_ = state == 1.0f ? 1 : (state == 2.0f ? -1 : 0);
@@ -40,7 +40,7 @@ public:
     }
 
 private:
-    OrtsHandle throttle_ = -1, locked_ = -1, reverser_ = -1;
+    DtreHandle throttle_ = -1, locked_ = -1, reverser_ = -1;
     int throttle_position_ = 0;
     int reverse_ = 0;
     bool greeted_ = false;
@@ -48,4 +48,4 @@ private:
 
 } // namespace
 
-ORTS_TRAIN_PLUGIN(FakeNative, "fake native locomotive")
+DTRE_TRAIN_PLUGIN(FakeNative, "fake native locomotive")

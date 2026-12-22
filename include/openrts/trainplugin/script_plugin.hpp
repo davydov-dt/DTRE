@@ -2,7 +2,7 @@
 
 // Train plugins in Luau (docs/mods-api.md §7, stage 5 of the mods' API): a
 // locomotive's logic named in its .eng as a native plugin is,
-//     EngExtended ( ORTSTrainPlugin ( "logic.luau" ) )
+//     EngExtended ( DTRETrainPlugin ( "logic.luau" ) )
 // chosen by the extension and read through the VFS. It runs behind the
 // native plugins' C ABI (include/openrts/plugin/train_plugin.h) in a Luau
 // VM of its own: NativeLocomotive::load_script makes one. Its globals are

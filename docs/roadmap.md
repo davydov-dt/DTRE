@@ -254,7 +254,7 @@ playable game. Order (the user's decisions, 2026-11-01):
 - 5 done: the realistic pneumatics (`simulation/src/realistic_air.cpp`) —
   since 2026-11-15 the only brake model (no RTS switch in the Train window).
 - 6 done: the API, the C++ layer, the loader, a sample and the parity
-  test; the `ORTSTrainPlugin` key in the game (cab, keys, mouse, gauges);
+  test; the `DTRETrainPlugin` key in the game (cab, keys, mouse, gauges);
   the VL10k logic as a native example (`sdk/samples/vl10k`, one section,
   no parity run against the DLL: the user's call, 2026-11-04).
 - 7 done: `v0.1.0`, then `v0.2.0` and `v0.3.0` (2026-11-04).
@@ -670,7 +670,7 @@ components on objects, one description of types in C++ —
 - one more implementation of the plugin interface (`train_plugin.h`), as
   the legacy bridge is. The simulation, `CabModel`, sound and network do not
   change;
-- in the `.eng` the same key: `ORTSTrainPlugin ( "logic.lua" )`, chosen by
+- in the `.eng` the same key: `DTRETrainPlugin ( "logic.lua" )`, chosen by
   the extension and read through the VFS (packs and mods work);
 - one `lua_State` per car. Cars talk only through the host's train wires,
   never through shared globals.
