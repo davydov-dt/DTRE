@@ -44,7 +44,7 @@ struct HttpResponse {
 };
 
 [[nodiscard]] HttpResponse request_json(const std::string& method, const std::string& url, const std::string& body,
-                                        const std::string& bearer) {
+                                        const std::string& bearer, const int timeout_ms = 0) {
     HttpResponse response;
     const auto address = wide(url);
     URL_COMPONENTS parts{};
@@ -67,7 +67,8 @@ struct HttpResponse {
         response.error = "Нет доступа к WinHTTP.";
         return response;
     }
-    WinHttpSetTimeouts(session.handle, 5000, 5000, 10000, 15000);
+    if (timeout_ms > 0) WinHttpSetTimeouts(session.handle, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+    else WinHttpSetTimeouts(session.handle, 5000, 5000, 10000, 15000);
     InternetHandle connection;
     connection.handle = WinHttpConnect(session.handle, host.c_str(), parts.nPort, 0);
     if (!connection.handle) {
@@ -117,7 +118,7 @@ struct HttpResponse {
     std::string error;
 };
 
-[[nodiscard]] HttpResponse request_json(const std::string&, const std::string&, const std::string&, const std::string&) {
+[[nodiscard]] HttpResponse request_json(const std::string&, const std::string&, const std::string&, const std::string&, const int = 0) {
     return {.error = "Комнаты доступны только в Windows."};
 }
 
@@ -506,7 +507,7 @@ RoomHeartbeat heartbeat_room(const std::string& token, const std::string& room_i
 }
 
 bool close_room(const std::string& token, const std::string& room_id, std::string* error) {
-    const auto response = request_json("POST", relay_api_base() + "/api/mp/rooms/" + room_id + "/close", "{}", token);
+    const auto response = request_json("POST", relay_api_base() + "/api/mp/rooms/" + room_id + "/close", "{}", token, 3000);
     if (!response.error.empty() || response.status != 200) {
         if (error) *error = error_of(response);
         return false;

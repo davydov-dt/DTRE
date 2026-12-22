@@ -858,6 +858,8 @@ struct Launcher::State {
     mp::RoomList rooms_result;
     std::chrono::steady_clock::time_point rooms_fetched{};
     bool rooms_fetched_once = false;
+    std::uint64_t rooms_generation = 0;
+    std::uint64_t rooms_future_generation = 0;
     std::string rooms_error;
     std::array<char, 24> room_code{};
     int room_visibility = 0; // 0 private, 1 public
@@ -1837,11 +1839,20 @@ struct Launcher::State {
 
     // Closes the prepared room: kills its local server at once and asks the
     // relay to remove the room (without waiting for the answer).
-    void close_host_room(const bool tell_relay) {
-        if (tell_relay && !account_token.empty() && !host_room.roomId.empty()) {
+    void close_host_room(const bool tell_relay, const bool wait = false) {
+        const std::string closed_room = host_room.roomId;
+        if (tell_relay && !account_token.empty() && !closed_room.empty()) {
             const std::string token = account_token;
-            const std::string room = host_room.roomId;
-            std::thread([token, room] { (void)mp::close_room(token, room); }).detach();
+            if (wait) {
+                (void)mp::close_room(token, closed_room);
+            } else {
+                std::thread([token, closed_room] { (void)mp::close_room(token, closed_room); }).detach();
+            }
+        }
+        if (!closed_room.empty()) {
+            ++rooms_generation;
+            rooms_fetched_once = false;
+            std::erase_if(rooms_result.rooms, [&](const mp::RoomSummary& room) { return room.id == closed_room; });
         }
         stop_host_server();
         host_room = HostRoom{};
@@ -2007,10 +2018,14 @@ struct Launcher::State {
     void poll_rooms() {
         const auto now = std::chrono::steady_clock::now();
         if (rooms_future.valid() && rooms_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-            rooms_result = rooms_future.get();
-            rooms_fetched = now;
-            rooms_fetched_once = true;
-            rooms_error = rooms_result.ok ? std::string() : rooms_result.error;
+            const auto generation = rooms_future_generation;
+            auto result = rooms_future.get();
+            if (generation == rooms_generation) {
+                rooms_result = std::move(result);
+                rooms_fetched = now;
+                rooms_fetched_once = true;
+                rooms_error = rooms_result.ok ? std::string() : rooms_result.error;
+            }
         }
         if (room_create_future.valid() && room_create_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             const auto result = room_create_future.get();
@@ -2029,6 +2044,8 @@ struct Launcher::State {
                 host_room.is_public = room_create_public;
                 host_room.maxPlayers = 9;
                 host_room.expiresAt = result.expiresAt;
+                ++rooms_generation;
+                rooms_fetched_once = false;
                 spawn_host_server();
             }
         }
@@ -2075,6 +2092,16 @@ struct Launcher::State {
                 // Keep the first error; the room will expire on the relay.
             }
         }
+        // The room lives while the host sends heartbeats: keep them going
+        // while the local server is still loading the route.
+        if (!host_room.roomId.empty()) {
+            if (now >= host_room.next_heartbeat && !room_heartbeat_future.valid()) {
+                host_room.next_heartbeat = now + std::chrono::seconds(10);
+                const std::string token = account_token;
+                const std::string room = host_room.roomId;
+                room_heartbeat_future = std::async(std::launch::async, [token, room] { return mp::heartbeat_room(token, room); });
+            }
+        }
         if (host_room.preparing) {
             if (now < host_room.next_port_check) return;
             host_room.next_port_check = now + std::chrono::milliseconds(100);
@@ -2093,20 +2120,12 @@ struct Launcher::State {
             if (host_room.localPort > 0 && local_port_open(static_cast<std::uint16_t>(host_room.localPort))) {
                 host_room.preparing = false;
                 host_room.ready = true;
-                host_room.next_heartbeat = now;
                 room_status.clear();
                 status = "Комната " + host_room.roomId + " готова.";
+                ++rooms_generation;
                 rooms_fetched_once = false;
             }
             return;
-        }
-        if (host_room.ready || host_room.active) {
-            if (now >= host_room.next_heartbeat && !room_heartbeat_future.valid()) {
-                host_room.next_heartbeat = now + std::chrono::seconds(10);
-                const std::string token = account_token;
-                const std::string room = host_room.roomId;
-                room_heartbeat_future = std::async(std::launch::async, [token, room] { return mp::heartbeat_room(token, room); });
-            }
         }
     }
 
@@ -2690,6 +2709,7 @@ void Launcher::State::draw_multiplayer() {
     } else if (!account_token.empty() && !rooms_future.valid() &&
                (!rooms_fetched_once || now - rooms_fetched > std::chrono::seconds(15))) {
         const std::string token = account_token;
+        rooms_future_generation = ++rooms_generation;
         rooms_future = std::async(std::launch::async, [token] { return mp::list_rooms(token); });
     }
 
@@ -4674,7 +4694,7 @@ std::string Launcher::summary() const {
 
 Launcher::~Launcher() {
 #ifdef _WIN32
-    if (state_ && !state_->host_room.roomId.empty()) state_->close_host_room(false);
+    if (state_ && !state_->host_room.roomId.empty()) state_->close_host_room(true, true);
     if (state_->process) CloseHandle(state_->process);
 #endif
 }
