@@ -138,6 +138,14 @@ HttpResponse http_get(const HttpRequest& request, const std::function<bool(const
         return response;
     }
     WinHttpSetTimeouts(session.handle, 10000, 10000, 15000, 30000);
+#ifdef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2
+    // GitHub and the accounts require TLS 1.2. Windows 8.1/10 have it in
+    // WinHTTP by default; Windows 7 needs the update that adds it, and
+    // asking for it explicitly keeps an older registry setting from falling
+    // back to TLS 1.0.
+    DWORD secure_protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+    WinHttpSetOption(session.handle, WINHTTP_OPTION_SECURE_PROTOCOLS, &secure_protocols, sizeof secure_protocols);
+#endif
 #ifdef WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL
     // HTTP/2 where the system has it (Windows 10 1607 on); refused quietly before.
     DWORD protocols = WINHTTP_PROTOCOL_FLAG_HTTP2;

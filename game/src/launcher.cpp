@@ -366,13 +366,26 @@ using viewer::trf;
     if (!write_resource_file(103, folder / name)) return {};
     extract_dllhosts(folder);
     std::error_code error;
-    for (const auto* dll : {L"wgpu_native.dll", L"openxr_loader.dll", L"libgcc_s_seh-1.dll", L"libstdc++-6.dll",
-                            L"libwinpthread-1.dll", L"libssp-0.dll"}) {
-        const auto source = exe_dir / dll;
-        const auto target = folder / dll;
-        if (!fs::is_regular_file(source, error)) continue;
-        if (fs::is_regular_file(target, error) && fs::file_size(target, error) == fs::file_size(source, error)) continue;
-        fs::copy_file(source, target, fs::copy_options::overwrite_existing, error);
+    // What the extracted server needs beside it: the WebGPU runtime, the
+    // MinGW (local development) or MSVC (win81: 14.44 + UCRT) runtime.
+    const auto runtime_dll = [](const std::wstring& name) {
+        if (name.rfind(L"api-ms-win-", 0) == 0) return true;
+        for (const auto* known : {L"wgpu_native.dll", L"wasmtime.dll", L"openxr_loader.dll", L"libgcc_s_seh-1.dll", L"libstdc++-6.dll",
+                                   L"libwinpthread-1.dll", L"libssp-0.dll", L"vcruntime140.dll", L"vcruntime140_1.dll",
+                                   L"vcruntime140_threads.dll", L"msvcp140.dll", L"msvcp140_1.dll", L"msvcp140_2.dll",
+                                   L"msvcp140_atomic_wait.dll", L"msvcp140_codecvt_ids.dll", L"concrt140.dll", L"vccorlib140.dll",
+                                   L"ucrtbase.dll"})
+            if (name == known) return true;
+        return false;
+    };
+    for (fs::directory_iterator it(exe_dir, error), end; !error && it != end; it.increment(error)) {
+        std::error_code entry_error;
+        if (!it->is_regular_file(entry_error)) continue;
+        const auto name = it->path().filename().wstring();
+        if (!runtime_dll(name)) continue;
+        const auto target = folder / name;
+        if (fs::is_regular_file(target, entry_error) && fs::file_size(target, entry_error) == it->file_size(entry_error)) continue;
+        fs::copy_file(it->path(), target, fs::copy_options::overwrite_existing, entry_error);
     }
     const auto packs = exe_dir / L"PACKS";
     if (fs::is_directory(packs, error)) {

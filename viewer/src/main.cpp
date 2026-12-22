@@ -326,6 +326,132 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             options.watch_displays = true;
             continue;
         }
+        // These options are apart from the chain below too: MSVC 14.44 (the
+        // win81 build) stops with C1061 on a longer if/else chain.
+        if (flags[i] == "--capture" && has_value) {
+            options.capture_path = std::string(flags[++i]);
+            continue;
+        }
+        if (flags[i] == "--capture-at" && has_value) {
+            options.capture_at = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
+            continue;
+        }
+        if (flags[i] == "--cloud-cover" && has_value) {
+            options.cloud_cover = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
+            continue;
+        }
+        if (flags[i] == "--capture-series" && has_value) {
+            options.capture_series = static_cast<std::uint32_t>(std::max(std::atoi(std::string(flags[++i]).c_str()), 0));
+            continue;
+        }
+        if (flags[i] == "--capture-switch" && i + 2 < flags.size()) {
+            const auto id = static_cast<std::uint32_t>(std::atoi(std::string(flags[++i]).c_str()));
+            const auto state = static_cast<std::uint32_t>(std::atoi(std::string(flags[++i]).c_str()));
+            options.capture_switches.emplace_back(id, state);
+            continue;
+        }
+        if (flags[i] == "--capture-switch-at" && i + 3 < flags.size()) {
+            openrts::viewer::WindowOptions::TimedSwitch s;
+            s.at = std::atof(std::string(flags[++i]).c_str());
+            s.id = static_cast<std::uint32_t>(std::atoi(std::string(flags[++i]).c_str()));
+            s.state = static_cast<std::uint32_t>(std::atoi(std::string(flags[++i]).c_str()));
+            options.capture_timed_switches.push_back(s);
+            continue;
+        }
+        if (flags[i] == "--capture-air") {
+            options.capture_air = true;
+            continue;
+        }
+        if (flags[i] == "--capture-menu" && has_value) {
+            const int item = std::atoi(std::string(flags[++i]).c_str());
+            if (options.capture_menu) options.capture_menu_more.push_back(item);
+            else options.capture_menu = item;
+            continue;
+        }
+        if (flags[i] == "--capture-inspect") {
+            options.capture_inspect = true;
+            continue;
+        }
+        if (flags[i] == "--capture-ok") {
+            options.capture_ok = true;
+            continue;
+        }
+        if (flags[i] == "--capture-report") {
+            options.capture_report = true;
+            continue;
+        }
+        if (flags[i] == "--capture-tape") {
+            options.capture_tape = true;
+            continue;
+        }
+        if (flags[i] == "--capture-profile") {
+            options.capture_profile = true;
+            continue;
+        }
+        if (flags[i] == "--capture-ui") {
+            options.capture_ui = true;
+            continue;
+        }
+        if (flags[i] == "--capture-boarding") {
+            options.capture_boarding = true;
+            continue;
+        }
+        if (flags[i] == "--capture-minimise") {
+            options.capture_minimise = true;
+            continue;
+        }
+        if (flags[i] == "--capture-size" && has_value) {
+            int width = 0, height = 0;
+            if (std::sscanf(std::string(flags[++i]).c_str(), "%dx%d", &width, &height) == 2 && width >= 320 && height >= 200)
+                options.capture_size = std::pair{width, height};
+            continue;
+        }
+        if (flags[i] == "--capture-uncouple" && has_value) {
+            options.capture_uncouple = static_cast<std::size_t>(std::atoi(std::string(flags[++i]).c_str()));
+            continue;
+        }
+        if (flags[i] == "--capture-couple" && has_value) {
+            options.capture_couple = std::string(flags[++i]) != "rear";
+            continue;
+        }
+        if (flags[i] == "--capture-screen-click" && has_value) {
+            const std::string value(flags[++i]);
+            const auto colon = value.find(':');
+            if (colon != std::string::npos)
+                options.capture_screen_click = std::pair{static_cast<std::uint32_t>(std::atoi(value.substr(0, colon).c_str())),
+                                                         static_cast<std::size_t>(std::atoi(value.substr(colon + 1).c_str()))};
+            continue;
+        }
+        if (flags[i] == "--capture-hand-switch") {
+            options.capture_hand_switch = true;
+            continue;
+        }
+        if (flags[i] == "--capture-board" && has_value) {
+            options.capture_board.push_back(static_cast<std::size_t>(std::atoi(std::string(flags[++i]).c_str())));
+            continue;
+        }
+        if (flags[i] == "--capture-passage" && has_value) {
+            options.capture_passage = static_cast<std::size_t>(std::atoi(std::string(flags[++i]).c_str()));
+            continue;
+        }
+        if (flags[i] == "--vr") {
+            options.vr = true;
+            continue;
+        }
+        if (flags[i] == "--vr-fake") {
+            options.vr = options.vr_fake = true;
+            unsigned w = 0, h = 0;
+            if (has_value && std::sscanf(std::string(flags[i + 1]).c_str(), "%ux%u", &w, &h) == 2) {
+                options.vr_fake_width = w;
+                options.vr_fake_height = h;
+                ++i;
+            }
+            continue;
+        }
+        if (flags[i] == "--vr-scale" && has_value) {
+            options.vr_scale = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
+            continue;
+        }
         if (flags[i] == "--view" && has_value) {
             ++i;
         } else if (flags[i] == "--root" && has_value) {
@@ -404,81 +530,6 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             options.editor_fps = openrts::viewer::clamp_fps_limit(std::atoi(std::string(flags[++i]).c_str()));
         } else if (flags[i] == "--sound-offline") {
             options.sound_offline = true;
-        } else if (flags[i] == "--capture" && has_value) {
-            options.capture_path = std::string(flags[++i]);
-        } else if (flags[i] == "--capture-at" && has_value) {
-            options.capture_at = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
-        } else if (flags[i] == "--cloud-cover" && has_value) {
-            options.cloud_cover = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
-        } else if (flags[i] == "--capture-series" && has_value) {
-            options.capture_series = static_cast<std::uint32_t>(std::max(std::atoi(std::string(flags[++i]).c_str()), 0));
-        } else if (flags[i] == "--capture-switch" && i + 2 < flags.size()) {
-            const auto id = static_cast<std::uint32_t>(std::atoi(std::string(flags[++i]).c_str()));
-            const auto state = static_cast<std::uint32_t>(std::atoi(std::string(flags[++i]).c_str()));
-            options.capture_switches.emplace_back(id, state);
-        } else if (flags[i] == "--capture-switch-at" && i + 3 < flags.size()) {
-            openrts::viewer::WindowOptions::TimedSwitch s;
-            s.at = std::atof(std::string(flags[++i]).c_str());
-            s.id = static_cast<std::uint32_t>(std::atoi(std::string(flags[++i]).c_str()));
-            s.state = static_cast<std::uint32_t>(std::atoi(std::string(flags[++i]).c_str()));
-            options.capture_timed_switches.push_back(s);
-        } else if (flags[i] == "--capture-air") {
-            options.capture_air = true;
-        } else if (flags[i] == "--capture-menu" && has_value) {
-            const int item = std::atoi(std::string(flags[++i]).c_str());
-            if (options.capture_menu) {
-                options.capture_menu_more.push_back(item);
-            } else {
-                options.capture_menu = item;
-            }
-        } else if (flags[i] == "--capture-inspect") {
-            options.capture_inspect = true;
-        } else if (flags[i] == "--capture-ok") {
-            options.capture_ok = true;
-        } else if (flags[i] == "--capture-report") {
-            options.capture_report = true;
-        } else if (flags[i] == "--capture-tape") {
-            options.capture_tape = true;
-        } else if (flags[i] == "--capture-profile") {
-            options.capture_profile = true;
-        } else if (flags[i] == "--capture-ui") {
-            options.capture_ui = true;
-        } else if (flags[i] == "--capture-boarding") {
-            options.capture_boarding = true;
-        } else if (flags[i] == "--capture-minimise") {
-            options.capture_minimise = true;
-        } else if (flags[i] == "--capture-size" && has_value) {
-            int width = 0, height = 0;
-            if (std::sscanf(std::string(flags[++i]).c_str(), "%dx%d", &width, &height) == 2 && width >= 320 && height >= 200)
-                options.capture_size = std::pair{width, height};
-        } else if (flags[i] == "--capture-uncouple" && has_value) {
-            options.capture_uncouple = static_cast<std::size_t>(std::atoi(std::string(flags[++i]).c_str()));
-        } else if (flags[i] == "--capture-couple" && has_value) {
-            options.capture_couple = std::string(flags[++i]) != "rear";
-        } else if (flags[i] == "--capture-screen-click" && has_value) {
-            const std::string value(flags[++i]);
-            const auto colon = value.find(':');
-            if (colon != std::string::npos)
-                options.capture_screen_click = std::pair{static_cast<std::uint32_t>(std::atoi(value.substr(0, colon).c_str())),
-                                                         static_cast<std::size_t>(std::atoi(value.substr(colon + 1).c_str()))};
-        } else if (flags[i] == "--capture-hand-switch") {
-            options.capture_hand_switch = true;
-        } else if (flags[i] == "--capture-board" && has_value) {
-            options.capture_board.push_back(static_cast<std::size_t>(std::atoi(std::string(flags[++i]).c_str())));
-        } else if (flags[i] == "--capture-passage" && has_value) {
-            options.capture_passage = static_cast<std::size_t>(std::atoi(std::string(flags[++i]).c_str()));
-        } else if (flags[i] == "--vr") {
-            options.vr = true;
-        } else if (flags[i] == "--vr-fake") {
-            options.vr = options.vr_fake = true;
-            unsigned w = 0, h = 0;
-            if (has_value && std::sscanf(std::string(flags[i + 1]).c_str(), "%ux%u", &w, &h) == 2) {
-                options.vr_fake_width = w;
-                options.vr_fake_height = h;
-                ++i;
-            }
-        } else if (flags[i] == "--vr-scale" && has_value) {
-            options.vr_scale = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
         } else if (flags[i] == "--fps-background") {
             options.fps_background = true;
         } else if (flags[i] == "--shadow-cache-check") {

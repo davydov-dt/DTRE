@@ -8,6 +8,29 @@ project(openRTS
 if(WIN32)
     # The programs' icon (resources/openrts.rc).
     enable_language(RC)
+
+    # Two Windows programs: modern (Windows 10/11, the current toolset and
+    # runtime) and win81 (Windows 7/8/8.1: MSVC 14.44, no D3D12, no VR/DLSS,
+    # VC runtime and UCRT next to the program). docs/ru/players/problems.md.
+    set(OPENRTS_WIN_FLAVOR "modern" CACHE STRING "Windows build flavor: modern (Windows 10+) or win81 (Windows 7/8.1)")
+    set_property(CACHE OPENRTS_WIN_FLAVOR PROPERTY STRINGS modern win81)
+    if(NOT OPENRTS_WIN_FLAVOR MATCHES "^(modern|win81)$")
+        message(FATAL_ERROR "OPENRTS_WIN_FLAVOR must be modern or win81.")
+    endif()
+    set(OPENRTS_WIN81 OFF)
+    if(OPENRTS_WIN_FLAVOR STREQUAL "win81")
+        set(OPENRTS_WIN81 ON)
+        if(MSVC AND MSVC_VERSION GREATER 1944)
+            message(FATAL_ERROR "OPENRTS_WIN_FLAVOR=win81 needs MSVC 14.44 (Visual Studio 2022 17.14) or older; "
+                "${CMAKE_CXX_COMPILER_VERSION} targets Windows 10+.")
+        endif()
+        # The oldest Windows the programs target. Newer APIs are reached only
+        # through GetProcAddress (SetThreadDescription, GetDpiForWindow, ...).
+        add_compile_definitions(OPENRTS_WIN81=1 _WIN32_WINNT=0x0603 WINVER=0x0603 NTDDI_VERSION=0x06030000)
+        message(STATUS "openRTS Windows flavor: win81 (Windows 7/8/8.1)")
+    else()
+        message(STATUS "openRTS Windows flavor: modern (Windows 10+)")
+    endif()
 endif()
 
 include(CTest)
@@ -182,6 +205,76 @@ function(openrts_add_icon target)
     if(WIN32)
         target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/resources/openrts.rc")
     endif()
+endfunction()
+
+# The win81 flavor carries its runtime: VC 14.44 and the UCRT go beside every
+# program, so a clean Windows 7/8.1 needs neither a redistributable installer
+# nor KB2999226. The DLLs come from the toolchain and the Windows SDK.
+set(OPENRTS_WIN81_RUNTIME_DIRS "")
+if(OPENRTS_WIN81 AND MSVC)
+    set(_crt_dirs "")
+    if(DEFINED ENV{VCToolsRedistDir})
+        file(GLOB _crt_dirs "$ENV{VCToolsRedistDir}/x64/Microsoft.VC*.CRT")
+    endif()
+    if(NOT _crt_dirs AND DEFINED ENV{VCToolsInstallDir})
+        get_filename_component(_vc_root "$ENV{VCToolsInstallDir}/../../.." ABSOLUTE)
+        file(GLOB _crt_dirs "${_vc_root}/Redist/MSVC/*/x64/Microsoft.VC*.CRT")
+    endif()
+    if(NOT _crt_dirs AND CMAKE_CXX_COMPILER)
+        # cl.exe: VC/Tools/MSVC/<ver>/bin/Hostx64/x64/cl.exe
+        get_filename_component(_cl_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        get_filename_component(_vc_root "${_cl_dir}/../../../../../.." ABSOLUTE)
+        file(GLOB _crt_dirs "${_vc_root}/Redist/MSVC/*/x64/Microsoft.VC*.CRT")
+    endif()
+    if(_crt_dirs AND MSVC_VERSION)
+        math(EXPR _msvc_minor "${MSVC_VERSION} - 1900")
+        set(_matching "")
+        foreach(_dir IN LISTS _crt_dirs)
+            if(_dir MATCHES "14\\.${_msvc_minor}\\.")
+                list(APPEND _matching "${_dir}")
+            endif()
+        endforeach()
+        if(_matching)
+            set(_crt_dirs "${_matching}")
+        endif()
+    endif()
+    if(_crt_dirs)
+        list(SORT _crt_dirs)
+        list(GET _crt_dirs -1 _crt_dir)
+        list(APPEND OPENRTS_WIN81_RUNTIME_DIRS "${_crt_dir}")
+    else()
+        message(WARNING "win81: VC 14.44 redistributable DLLs not found (configure from a vcvars environment); "
+            "the programs will need vcruntime140.dll/msvcp140.dll beside them.")
+    endif()
+
+    set(_ucrt_dir "")
+    if(DEFINED ENV{UniversalCRTSdkDir})
+        set(_ucrt_dir "$ENV{UniversalCRTSdkDir}/Redist/ucrt/DLLs/x64")
+    endif()
+    if(NOT EXISTS "${_ucrt_dir}" AND DEFINED ENV{WindowsSdkDir})
+        set(_ucrt_dir "$ENV{WindowsSdkDir}/Redist/ucrt/DLLs/x64")
+    endif()
+    if(NOT EXISTS "${_ucrt_dir}")
+        set(_ucrt_dir "C:/Program Files (x86)/Windows Kits/10/Redist/ucrt/DLLs/x64")
+    endif()
+    if(EXISTS "${_ucrt_dir}")
+        list(APPEND OPENRTS_WIN81_RUNTIME_DIRS "${_ucrt_dir}")
+    else()
+        message(WARNING "win81: UCRT redistributable DLLs not found; Windows 7/8.1 will need KB2999226.")
+    endif()
+endif()
+function(openrts_copy_win81_runtime target)
+    if(NOT OPENRTS_WIN81 OR NOT MSVC)
+        return()
+    endif()
+    foreach(runtime_dir IN LISTS OPENRTS_WIN81_RUNTIME_DIRS)
+        file(GLOB runtime_dlls "${runtime_dir}/*.dll")
+        if(runtime_dlls)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${runtime_dlls} "$<TARGET_FILE_DIR:${target}>"
+                COMMENT "Copying the win81 runtime beside ${target}")
+        endif()
+    endforeach()
 endfunction()
 
 # openrts-dllhost32.exe: legacy RTS locomotive DLLs are 32-bit, so they run

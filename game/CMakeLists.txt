@@ -20,6 +20,7 @@ target_link_libraries(openrts-updater PRIVATE openrts_update openrts_core openrt
 if(WIN32)
     target_link_libraries(openrts-updater PRIVATE shell32 comctl32)
 endif()
+openrts_copy_win81_runtime(openrts-updater)
 
 if(TARGET openrts_viewer_core)
     # The one game window: the menu, the route setup and the simulation live
@@ -52,6 +53,7 @@ if(TARGET openrts_viewer_core)
     openrts_copy_wgpu_runtime(openrts_game)
     openrts_copy_streamline(openrts_game)
     openrts_copy_wasmtime(openrts_game)
+    openrts_copy_win81_runtime(openrts_game)
     # The 32-bit host is embedded (openrts_embed_dllhost): no separate file.    # The menu's faces and pictures beside the program, so a build folder
     # starts as is.
     add_custom_command(TARGET openrts_game POST_BUILD
@@ -98,4 +100,9 @@ endif()
 if(WIN32 AND TARGET openrts_game)
     # The game is a GUI program: no console window appears when it starts.
     set_target_properties(openrts_game PROPERTIES WIN32_EXECUTABLE TRUE)
+    if(MSVC)
+        # main() is the entry point (the CRT startup calls it): MSVC's
+        # /SUBSYSTEM:WINDOWS otherwise looks for WinMain.
+        target_link_options(openrts_game PRIVATE /ENTRY:mainCRTStartup)
+    endif()
 endif()

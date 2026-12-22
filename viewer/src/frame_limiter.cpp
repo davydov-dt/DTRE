@@ -11,6 +11,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <timeapi.h>
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
@@ -33,14 +34,22 @@ int frame_limit(const int setting, const bool loading, const bool background) no
 
 FrameLimiter::FrameLimiter() {
 #ifdef _WIN32
-    // Windows 10 1803 and later; without it the wait is spun.
+    // Windows 10 1803 and later; on Windows 7/8.1 and older 10 builds the
+    // flag is refused, so a plain waitable timer and a 1 ms system timer
+    // resolution take its place (no busy spin, and 60/30 fps stay on time).
     timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer_) {
+        timer_period_ = timeBeginPeriod(1) == TIMERR_NOERROR;
+        timer_ = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        if (!timer_) timer_ = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    }
 #endif
 }
 
 FrameLimiter::~FrameLimiter() {
 #ifdef _WIN32
     if (timer_) CloseHandle(timer_);
+    if (timer_period_) timeEndPeriod(1);
 #endif
 }
 
@@ -71,6 +80,8 @@ void FrameLimiter::sleep_until(const Clock::time_point when) {
             due.QuadPart = -static_cast<LONGLONG>(std::chrono::duration_cast<std::chrono::nanoseconds>(left).count() / 100);
             if (SetWaitableTimerEx(timer_, &due, 0, nullptr, nullptr, nullptr, 0)) WaitForSingleObject(timer_, INFINITE);
         }
+    } else if (const auto left = when - Clock::now() - std::chrono::milliseconds(1); left > Clock::duration::zero()) {
+        std::this_thread::sleep_for(left);
     }
 #else
     if (const auto left = when - Clock::now() - std::chrono::milliseconds(1); left > Clock::duration::zero()) std::this_thread::sleep_for(left);

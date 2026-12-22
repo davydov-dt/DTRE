@@ -612,12 +612,13 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
                      result.error.c_str(), 10);
         std::fflush(stderr);
     }
-    // Automatic: DirectX 12 on Windows, else Vulkan, else OpenGL. A software
-    // adapter (Windows' Microsoft Basic Render Driver: Direct3D 12 drawn by
-    // the CPU, about a frame a second) only when no API has the video card: a
-    // card without Vulkan and Direct3D 12 drivers may have OpenGL's (testers
-    // 2026-12-13: a Radeon HD 7520G, an APU of 2012, ended on the software
-    // Direct3D 12 and OpenGL was never tried).
+    // Automatic: DirectX 12 on Windows 10/11, else Vulkan, else OpenGL. A
+    // software adapter (Windows' Microsoft Basic Render Driver: Direct3D 12
+    // drawn by the CPU, about a frame a second) only when no API has the
+    // video card: a card without Vulkan and Direct3D 12 drivers may have
+    // OpenGL's (testers 2026-12-13: a Radeon HD 7520G, an APU of 2012, ended
+    // on the software Direct3D 12 and OpenGL was never tried).
+    // The win81 program (Windows 7/8/8.1) has no Direct3D 12 at all.
     std::string error = "No WebGPU adapter.";
     WgpuDeviceContextResult software;
     // Software by its type, or by its name where the API does not say so:
@@ -633,7 +634,9 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
         wgpuAdapterInfoFreeMembers(info);
         return cpu;
     };
-#ifdef _WIN32
+#if defined(OPENRTS_WIN81)
+    constexpr GraphicsBackend automatic_order[] = {GraphicsBackend::vulkan, GraphicsBackend::opengl};
+#elif defined(_WIN32)
     constexpr GraphicsBackend automatic_order[] = {GraphicsBackend::d3d12, GraphicsBackend::vulkan, GraphicsBackend::opengl};
 #else
     constexpr GraphicsBackend automatic_order[] = {GraphicsBackend::vulkan, GraphicsBackend::d3d12, GraphicsBackend::opengl};

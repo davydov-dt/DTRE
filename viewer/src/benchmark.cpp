@@ -402,6 +402,12 @@ ComputerInfo computer_info() {
     }
     if (version.dwMajorVersion >= 10) {
         info.os = version.dwBuildNumber >= 22000 ? "Windows 11" : "Windows 10";
+    } else if (version.dwMajorVersion == 6 && version.dwMinorVersion == 3) {
+        info.os = "Windows 8.1";
+    } else if (version.dwMajorVersion == 6 && version.dwMinorVersion == 2) {
+        info.os = "Windows 8";
+    } else if (version.dwMajorVersion == 6 && version.dwMinorVersion == 1) {
+        info.os = "Windows 7";
     } else if (version.dwMajorVersion > 0) {
         info.os = "Windows " + std::to_string(version.dwMajorVersion) + "." + std::to_string(version.dwMinorVersion);
     } else {

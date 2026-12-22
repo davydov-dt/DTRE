@@ -45,6 +45,7 @@ private:
     Clock::duration period_{};
     Clock::time_point next_{};
     void* timer_ = nullptr; // a Windows waitable timer
+    bool timer_period_ = false; // timeBeginPeriod(1) on a system without a high-resolution timer
 };
 
 } // namespace openrts::viewer

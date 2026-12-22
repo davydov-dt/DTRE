@@ -5,6 +5,12 @@
 if(TARGET openrts_openxr_loader)
     return()
 endif()
+# The win81 program targets Windows 7/8/8.1: no OpenXR inside it (no
+# openxr_loader.dll import, no D3D11 shared-texture path).
+if(OPENRTS_WIN81)
+    set(OPENRTS_HAS_XR OFF CACHE INTERNAL "")
+    return()
+endif()
 include(FetchContent)
 FetchContent_Declare(openxr_loader
     URL https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/download/release-1.1.43/openxr_loader_windows-1.1.43.zip

@@ -160,6 +160,10 @@ struct HttpResponse {
         return response;
     }
     WinHttpSetTimeouts(session.handle, 8000, 8000, 10000, 20000);
+#ifdef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2
+    DWORD secure_protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+    WinHttpSetOption(session.handle, WINHTTP_OPTION_SECURE_PROTOCOLS, &secure_protocols, sizeof secure_protocols);
+#endif
     InternetHandle connection;
     connection.handle = WinHttpConnect(session.handle, host.c_str(), parts.nPort, 0);
     if (!connection.handle) {

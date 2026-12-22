@@ -121,7 +121,7 @@ if(TARGET openrts_imgui)
 endif()
 
 if(WIN32)
-    target_link_libraries(openrts_viewer_core PUBLIC comdlg32)
+    target_link_libraries(openrts_viewer_core PUBLIC comdlg32 winmm)
 endif()
 # VR seated in the cab (docs/vr.md), with openRTS's wgpu-native.
 target_sources(openrts_viewer_core PRIVATE src/vr_session.cpp)
@@ -171,3 +171,4 @@ openrts_copy_wgpu_runtime(openrts_viewer)
 openrts_copy_streamline(openrts_viewer)
 openrts_copy_dllhost(openrts_viewer)
 openrts_copy_wasmtime(openrts_viewer)
+openrts_copy_win81_runtime(openrts_viewer)

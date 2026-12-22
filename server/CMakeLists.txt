@@ -46,4 +46,5 @@ endif()
 # WebGPU runtime next to the program.
 if(OPENRTS_BUILD_VIEWER AND OPENRTS_ENABLE_GLFW AND OPENRTS_ENABLE_WGPU)
     openrts_copy_wgpu_runtime(openrts_server_app)
+    openrts_copy_win81_runtime(openrts_server_app)
 endif()

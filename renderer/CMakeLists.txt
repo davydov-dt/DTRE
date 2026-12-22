@@ -107,11 +107,15 @@ if(OPENRTS_ENABLE_WGPU)
     target_compile_definitions(openrts_renderer PUBLIC OPENRTS_HAS_WGPU=1)
     target_link_libraries(openrts_renderer PUBLIC openrts_wgpu_native)
     # VR (docs/vr.md): with openRTS's wgpu-native (third_party/wgpu-native).
-    if(WIN32)
+    # Not in the win81 program: no OpenXR loader import and no D3D11/DXGI
+    # VR dependency on Windows 7/8.1.
+    if(WIN32 AND NOT OPENRTS_WIN81)
         include("${PROJECT_SOURCE_DIR}/cmake/openxr.cmake")
         if(OPENRTS_HAS_XR)
             target_compile_definitions(openrts_renderer PUBLIC OPENRTS_HAS_XR=1)
         endif()
+    else()
+        set(OPENRTS_HAS_XR OFF CACHE INTERNAL "")
     endif()
     # Ray queries (ray-traced shadows): openRTS's wgpu-native from openrts.5 on.
     if(EXISTS "${OPENRTS_WGPU_INCLUDE_DIR}/webgpu/wgpu.h")
