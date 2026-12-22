@@ -100,7 +100,7 @@ Questions, discussion and bug reports: our
   adapters for older ts.h versions, ALSN with the full signal data, taking
   another cab (`ChangeLoco`). A DLL that crashes is switched off and the
   game goes on.
-- **openRTS native plugins** (64-bit DLLs, `ORTSTrainPlugin` in the
+- **openRTS native plugins** (64-bit DLLs, `DTRETrainPlugin` in the
   `.eng`) drive an engine, its cab, gauges and sound; the example is the
   VL10k's logic (`sdk/samples/vl10k`).
 - **The 3-D cab:**

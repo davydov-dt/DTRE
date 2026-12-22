@@ -541,6 +541,13 @@ openRTS (x64)                                    openrts-dllhost32.exe (x86, sta
   (relative to the `.eng` folder): its controller, its cab (`.sd` keys,
   the mouse, RTS's step rules), gauges, lamps, sounds and messages; the
   3-D cab shows its state as a DLL's.
+- **WebAssembly plugins** (2026-12-23): `DTRETrainPlugin ( "x.wasm" )` in
+  the same `.eng` slot. `include/openrts/plugin/dtre_wasm.h` is an
+  in-process Wasmtime ABI (`dtre.*` imports, `dtre_*` exports) shared by
+  wasm32 and 64-bit memory64 modules, with bounded linear memory, no WASI
+  imports, cached compiled modules and the car's default module as
+  fallback after a trap. The same `train_plugin.hpp` source builds a DLL
+  or a `.wasm` (under `__wasm__`). `docs/wasm-plugins.md`.
 - `sdk/samples/vl10k`: the VL10k's logic as an example (one section; no
   multiple units, regenerative braking, КЛУБ / САУТ).
 

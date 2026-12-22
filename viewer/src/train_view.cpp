@@ -2356,7 +2356,10 @@ void TrainView::attach_native() {
                 std::fprintf(stderr, "%s\n", trf("native plugin %s: not found %s", engine->train_plugin.c_str(), error.c_str()).c_str());
                 return;
             }
-            loaded = trainplugin::NativeLocomotive::load(*real, *car.definition, cab_ ? &cab_->description() : nullptr, &error);
+            if (trainplugin::NativeLocomotive::is_wasm(engine->train_plugin))
+                loaded = trainplugin::NativeLocomotive::load_wasm(*real, *car.definition, cab_ ? &cab_->description() : nullptr, &error);
+            else
+                loaded = trainplugin::NativeLocomotive::load(*real, *car.definition, cab_ ? &cab_->description() : nullptr, &error);
         }
         if (!loaded) {
             message_ = trf("native plugin: %s", error.substr(0, error.find('\n')).c_str());

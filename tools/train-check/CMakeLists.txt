@@ -4,6 +4,7 @@ set_target_properties(openrts_train_check PROPERTIES OUTPUT_NAME openrts-train-c
 openrts_configure_target(openrts_train_check)
 target_link_libraries(openrts_train_check PRIVATE openrts_trainplugin openrts_simulation openrts_audio openrts_formats openrts_core glm::glm)
 openrts_copy_dllhost(openrts_train_check)
+openrts_copy_wasmtime(openrts_train_check)
 if(WIN32)
     target_link_libraries(openrts_train_check PRIVATE shell32)
 endif()

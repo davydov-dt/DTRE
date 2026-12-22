@@ -71,8 +71,14 @@ public:
                                                                        const core::VirtualPath& file,
                                                                        const formats::WagonDefinition& engine,
                                                                        const formats::CabDescription* cab, std::string* error);
+    // A WebAssembly plugin (DTRETrainPlugin ( "logic.wasm" ), dtre_wasm.h):
+    // wasm32 or memory64, sandboxed in Wasmtime; nullptr with `error`.
+    [[nodiscard]] static std::unique_ptr<NativeLocomotive> load_wasm(const std::filesystem::path& wasm,
+                                                                    const formats::WagonDefinition& engine,
+                                                                    const formats::CabDescription* cab, std::string* error);
     // DTRETrainPlugin names a Luau plugin (by its extension), not a DLL.
     [[nodiscard]] static bool is_script(std::string_view file) noexcept;
+    [[nodiscard]] static bool is_wasm(std::string_view file) noexcept;
     ~NativeLocomotive() override;
 
     [[nodiscard]] std::string_view name() const override { return "plugin"; }
@@ -113,6 +119,7 @@ private:
     std::vector<std::string> messages_;
     std::string name_;
     bool script_ = false; // a Luau plugin (script_plugin.cpp's), context_ its state
+    bool wasm_ = false;   // a WebAssembly plugin (wasm_plugin.cpp's), context_ its state
     std::unique_ptr<simulation::CarModule> fallback_;
 
     friend struct NativeHostCalls;

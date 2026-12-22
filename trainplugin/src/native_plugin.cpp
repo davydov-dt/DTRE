@@ -1,6 +1,7 @@
 #include <openrts/trainplugin/native_plugin.hpp>
 
 #include "script_plugin_internal.hpp"
+#include "wasm_plugin_internal.hpp"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -153,6 +154,24 @@ struct NativeHostCalls {
 
 // --- NativeLocomotive ----------------------------------------------------------
 
+namespace {
+
+void fill_host(DtreHost& h, NativeLocomotive& loco) {
+    h.size = sizeof(DtreHost);
+    h.ctx = &loco;
+    h.find_control = &NativeHostCalls::find_control;
+    h.control = &NativeHostCalls::control;
+    h.set_control = &NativeHostCalls::set_control;
+    h.find_indicator = &NativeHostCalls::find_indicator;
+    h.set_indicator = &NativeHostCalls::set_indicator;
+    h.sound_trigger = &NativeHostCalls::sound_trigger;
+    h.parameter = &NativeHostCalls::parameter;
+    h.message = &NativeHostCalls::message;
+    h.log = &NativeHostCalls::log;
+}
+
+} // namespace
+
 std::unique_ptr<NativeLocomotive> NativeLocomotive::load(const std::filesystem::path& dll,
                                                          const formats::WagonDefinition& engine,
                                                          const formats::CabDescription* cab, std::string* error) {
@@ -174,18 +193,7 @@ std::unique_ptr<NativeLocomotive> NativeLocomotive::load(const std::filesystem::
         return fail(dll.string() + ": the plugin table is incomplete or newer than this openRTS");
     loco->name_ = p->name ? p->name : dll.filename().string();
     loco->engine_ = &engine;
-    auto& h = loco->host_;
-    h.size = sizeof(DtreHost);
-    h.ctx = loco.get();
-    h.find_control = &NativeHostCalls::find_control;
-    h.control = &NativeHostCalls::control;
-    h.set_control = &NativeHostCalls::set_control;
-    h.find_indicator = &NativeHostCalls::find_indicator;
-    h.set_indicator = &NativeHostCalls::set_indicator;
-    h.sound_trigger = &NativeHostCalls::sound_trigger;
-    h.parameter = &NativeHostCalls::parameter;
-    h.message = &NativeHostCalls::message;
-    h.log = &NativeHostCalls::log;
+    fill_host(loco->host_, *loco);
     DtreTrainSetup setup{};
     setup.size = sizeof(setup);
     setup.engine_name = engine.name.c_str();
@@ -193,8 +201,36 @@ std::unique_ptr<NativeLocomotive> NativeLocomotive::load(const std::filesystem::
     setup.num_engines = engine.engine ? engine.engine->num_engines : 0;
     setup.num_axles = engine.engine ? engine.engine->num_axles : 0;
     setup.mass = engine.mass;
-    loco->context_ = p->create(&h, &setup);
+    loco->context_ = p->create(&loco->host_, &setup);
     if (!loco->context_) return fail(loco->name_ + ": create failed");
+    loco->outputs_.size = sizeof(DtreTrainOutputs);
+    return loco;
+}
+
+std::unique_ptr<NativeLocomotive> NativeLocomotive::load_wasm(const std::filesystem::path& wasm,
+                                                              const formats::WagonDefinition& engine,
+                                                              const formats::CabDescription* cab, std::string* error) {
+    auto fail = [&](const std::string& why) -> std::unique_ptr<NativeLocomotive> {
+        if (error) *error = why;
+        return nullptr;
+    };
+    std::unique_ptr<NativeLocomotive> loco(new NativeLocomotive(cab));
+    loco->engine_ = &engine;
+    loco->wasm_ = true;
+    loco->plugin_ = &detail::wasm_table();
+    fill_host(loco->host_, *loco);
+    DtreTrainSetup setup{};
+    setup.size = sizeof(setup);
+    setup.engine_name = engine.name.c_str();
+    setup.engine_kind = engine.engine && engine.engine->kind == formats::EngineKind::diesel ? 2u : 1u;
+    setup.num_engines = engine.engine ? engine.engine->num_engines : 0;
+    setup.num_axles = engine.engine ? engine.engine->num_axles : 0;
+    setup.mass = engine.mass;
+    std::string name;
+    std::string why;
+    loco->context_ = detail::wasm_create(wasm, &loco->host_, &setup, name, why);
+    if (!loco->context_) return fail(why.empty() ? wasm.string() + ": cannot load WebAssembly plugin" : why);
+    loco->name_ = std::move(name);
     loco->outputs_.size = sizeof(DtreTrainOutputs);
     return loco;
 }
@@ -221,16 +257,24 @@ bool NativeLocomotive::is_script(const std::string_view file) noexcept {
     return file.size() > 5 && lower(file.substr(file.size() - 5)) == ".luau";
 }
 
+bool NativeLocomotive::is_wasm(const std::string_view file) noexcept {
+    return file.size() > 5 && lower(file.substr(file.size() - 5)) == ".wasm";
+}
+
 void NativeLocomotive::set_fallback(std::unique_ptr<simulation::CarModule> module) {
     fallback_ = std::move(module);
 }
 
 bool NativeLocomotive::failed() const noexcept {
-    return script_ && context_ && detail::script_failed(context_);
+    if (script_ && context_) return detail::script_failed(context_);
+    if (wasm_ && context_) return detail::wasm_failed(context_);
+    return false;
 }
 
 std::string NativeLocomotive::failure() const {
-    return script_ && context_ ? detail::script_failure(context_) : std::string();
+    if (script_ && context_) return detail::script_failure(context_);
+    if (wasm_ && context_) return detail::wasm_failure(context_);
+    return {};
 }
 
 void NativeLocomotive::save(simulation::StateWriter& out, const std::string_view prefix) const {

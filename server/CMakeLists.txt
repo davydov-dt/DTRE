@@ -37,6 +37,7 @@ target_link_libraries(openrts_server_app PRIVATE openrts_server)
 # The trains the server runs itself run their locomotive DLLs in the 32-bit
 # host beside it (docs/car-architecture.md, step 5 part 6).
 openrts_copy_dllhost(openrts_server_app)
+openrts_copy_wasmtime(openrts_server_app)
 if(WIN32)
     target_link_libraries(openrts_server_app PRIVATE shell32)
 endif()
