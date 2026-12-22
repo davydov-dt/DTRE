@@ -350,6 +350,8 @@ constexpr TextPair texts[] = {
     {"UDP positions off: the fast positions by TCP", "позиции по UDP выключены: быстрые позиции идут по TCP"},
     {"chat: %s to %s (personal)", "чат: %s → %s (лично)"},
     {"Player %s connected and is waiting for assignment", "Игрок %s подключился и ждёт назначения"},
+    {"Welcome to the server! Create the first locomotive and assign a player or yourself to it.",
+     "Добро пожаловать на сервер! Создайте первый локомотив и назначьте на него игрока или себя"},
     {"chat: the server: %s", "чат: сервер: %s"},
     {"chat: %s: %s", "чат: %s: %s"},
     {"voice: %s talked %.1f s, heard by %u", "голос: %s говорил %.1f с, слышали %u"},

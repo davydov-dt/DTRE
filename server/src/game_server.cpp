@@ -2469,6 +2469,15 @@ void GameServer::send_world(User& user_ref) {
     user->played = true;
     bool owns = false;
     for (const auto& [_, t] : impl.trains) owns = owns || t.owner == user->id;
+    // The host of a user-hosted room is welcomed in the chat when he enters
+    // the world; the first locomotive is his to create and assign.
+    if (user->host) {
+        const auto welcome = framed(P(Package::openrts_chat),
+                                    net::encode_chat({.kind = net::ChatKind::server,
+                                                      .text = net::from_utf8(tr("Welcome to the server! Create the first locomotive and assign a player or yourself to it."))}));
+        if (user->chats() && user->connection) transport_.send(user->connection, welcome);
+        else impl.host_notices.push_back(welcome);
+    }
     // A guest of a user-hosted room walks in without a train: the host
     // hears in the chat that he connected and waits for an assignment.
     if (!user->host && !user->console && !owns && !options_.host_nick.empty()) {
