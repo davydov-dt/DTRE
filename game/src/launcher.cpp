@@ -306,6 +306,89 @@ using viewer::trf;
     for (std::size_t i = 0; i < sizeof bytes; ++i) std::snprintf(text + i * 2, sizeof text - i * 2, "%02x", bytes[i]);
     return text;
 }
+
+// Writes one RCDATA resource of the running program to `file` (once; a file
+// of the same size is kept). The resource ids are CMake's: 101/102 the DLL
+// hosts, 103 openrts-server.exe.
+[[nodiscard]] bool write_resource_file(const int id, const fs::path& file) {
+    const auto module = GetModuleHandleW(nullptr);
+    const auto resource = FindResourceW(module, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));
+    if (!resource) return false;
+    const auto size = SizeofResource(module, resource);
+    const auto loaded = LoadResource(module, resource);
+    const auto* bytes = loaded ? static_cast<const unsigned char*>(LockResource(loaded)) : nullptr;
+    if (!bytes || size == 0) return false;
+    std::error_code error;
+    fs::create_directories(file.parent_path(), error);
+    if (error) return false;
+    if (fs::is_regular_file(file, error) && fs::file_size(file, error) == size) return true;
+    const auto temporary = file.parent_path() / (file.filename().wstring() + L".tmp." + std::to_wstring(GetCurrentProcessId()));
+    const HANDLE output = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (output == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const bool ok = WriteFile(output, bytes, size, &written, nullptr) && written == size;
+    CloseHandle(output);
+    if (!ok) {
+        fs::remove(temporary, error);
+        return false;
+    }
+    if (!MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (fs::is_regular_file(file, error) && fs::file_size(file, error) == size) {
+            fs::remove(temporary, error);
+            return true;
+        }
+        fs::remove(temporary, error);
+        return false;
+    }
+    return true;
+}
+
+// openrts-server.exe embedded in the game (resource 103). Beside the game is
+// preferred: its PACKS and runtime DLLs are there. A read-only game folder
+// falls back to the user data folder with the DLLs, PACKS and DLL hosts
+// copied beside the extracted server.
+[[nodiscard]] fs::path extract_embedded_server(const fs::path& exe_dir) {
+    const auto module = GetModuleHandleW(nullptr);
+    const auto resource = FindResourceW(module, MAKEINTRESOURCEW(103), MAKEINTRESOURCEW(10));
+    if (!resource) return {};
+    const auto size = SizeofResource(module, resource);
+    if (size == 0) return {};
+    const auto name = L"openrts-server-" + std::to_wstring(size) + L".exe";
+    const auto extract_dllhosts = [](const fs::path& folder) {
+        (void)write_resource_file(101, folder / L"openrts-dllhost32.exe");
+        (void)write_resource_file(102, folder / L"openrts-dllhost64.exe");
+    };
+    if (write_resource_file(103, exe_dir / name)) {
+        extract_dllhosts(exe_dir);
+        return exe_dir / name;
+    }
+    const auto folder = viewer::user_data_directory() / L"server";
+    if (!write_resource_file(103, folder / name)) return {};
+    extract_dllhosts(folder);
+    std::error_code error;
+    for (const auto* dll : {L"wgpu_native.dll", L"openxr_loader.dll", L"libgcc_s_seh-1.dll", L"libstdc++-6.dll",
+                            L"libwinpthread-1.dll", L"libssp-0.dll"}) {
+        const auto source = exe_dir / dll;
+        const auto target = folder / dll;
+        if (!fs::is_regular_file(source, error)) continue;
+        if (fs::is_regular_file(target, error) && fs::file_size(target, error) == fs::file_size(source, error)) continue;
+        fs::copy_file(source, target, fs::copy_options::overwrite_existing, error);
+    }
+    const auto packs = exe_dir / L"PACKS";
+    if (fs::is_directory(packs, error)) {
+        const auto target = folder / L"PACKS";
+        fs::create_directories(target, error);
+        for (fs::directory_iterator it(packs, error), end; !error && it != end; it.increment(error)) {
+            std::error_code entry_error;
+            if (!it->is_regular_file(entry_error)) continue;
+            const auto destination = target / it->path().filename();
+            if (fs::is_regular_file(destination, entry_error) && fs::file_size(destination, entry_error) == it->file_size(entry_error))
+                continue;
+            fs::copy_file(it->path(), destination, fs::copy_options::overwrite_existing, entry_error);
+        }
+    }
+    return folder / name;
+}
 #endif
 
 // A command-line argument for CreateProcess (the C runtime's parsing).
@@ -1815,9 +1898,12 @@ struct Launcher::State {
         return name;
     }
 
-    // openrts-server.exe: beside the game in a release, in build/server in a
-    // build folder.
+    // openrts-server.exe: embedded in the game, else beside the game in a
+    // release or in build/server in a build folder.
     [[nodiscard]] fs::path server_exe() const {
+#ifdef _WIN32
+        if (const auto embedded = extract_embedded_server(exe_dir); !embedded.empty()) return embedded;
+#endif
         std::error_code error;
         for (const auto& candidate : {exe_dir / "openrts-server.exe",
                                       exe_dir.parent_path() / "server" / "openrts-server.exe",

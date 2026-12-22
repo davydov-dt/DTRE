@@ -78,6 +78,22 @@ else()
     target_link_libraries(openrts_game PRIVATE openrts_assets openrts_renderer openrts_platform openrts_simulation)
 endif()
 
+# The embedded server inside the game too: openrts-server.exe as resource 103,
+# extracted beside the game (or into the user data folder when the game's
+# folder is read-only) on the first user-hosted room.
+if(WIN32 AND TARGET openrts_game AND TARGET openrts_server_app)
+    set(openrts_game_server_rc "${CMAKE_BINARY_DIR}/openrts_game_server.rc")
+    set(openrts_game_server_rc_script "${CMAKE_BINARY_DIR}/openrts_game_server_rc.cmake")
+    file(GENERATE OUTPUT "${openrts_game_server_rc_script}"
+         CONTENT "file(WRITE \"${openrts_game_server_rc}\" \"103 RCDATA \\\"$<TARGET_FILE:openrts_server_app>\\\"\\n\")\n")
+    add_custom_command(
+        OUTPUT "${openrts_game_server_rc}"
+        COMMAND ${CMAKE_COMMAND} -P "${openrts_game_server_rc_script}"
+        DEPENDS openrts_server_app "${openrts_game_server_rc_script}"
+        VERBATIM)
+    target_sources(openrts_game PRIVATE "${openrts_game_server_rc}")
+endif()
+
 if(WIN32 AND TARGET openrts_game)
     # The game is a GUI program: no console window appears when it starts.
     set_target_properties(openrts_game PROPERTIES WIN32_EXECUTABLE TRUE)
