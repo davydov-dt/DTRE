@@ -406,6 +406,8 @@ add_subdirectory(formats)
 add_subdirectory(track)
 add_subdirectory(assets)
 add_subdirectory(project)
+# Trainz CDP/content import (CDP readers, IM and GND).
+add_subdirectory(trainz)
 add_subdirectory(renderer)
 add_subdirectory(platform)
 # The component pneumatics (docs/pneumatics.md): no other openRTS library.
