@@ -701,10 +701,14 @@ struct MeshEntry {
     std::string att_parent;
     std::string att;
     std::array<float, 3> position{0.0f, 0.0f, 0.0f};
+    float scale = 1.0f;
+    int season = -1;
+    bool night = false;
+    bool auto_create = true;
 };
 
 std::vector<MeshEntry> mesh_entries(const std::vector<ChumpTag>& tags) {
-    std::vector<MeshEntry> out;
+    std::vector<MeshEntry> parsed;
     const auto* table = ChumpFile::find_tag(tags, "mesh-table");
     if (table && table->container()) {
         for (const auto& child : table->children) {
@@ -726,10 +730,37 @@ std::vector<MeshEntry> mesh_entries(const std::vector<ChumpTag>& tags) {
                 } else if (tag.name == "position") {
                     if (tag.type == trainz::TagType::float32) entry.position[0] = static_cast<float>(tag.number);
                     else if (tag.type == trainz::TagType::int32) entry.position[0] = static_cast<float>(tag.integer);
+                } else if (tag.name == "mesh-scale") {
+                    if (tag.type == trainz::TagType::float32) entry.scale = static_cast<float>(tag.number);
+                    else if (tag.type == trainz::TagType::int32) entry.scale = static_cast<float>(tag.integer);
+                } else if (tag.name == "mesh-season") {
+                    if (tag.type == trainz::TagType::int32) entry.season = static_cast<int>(tag.integer);
+                    else if (tag.type == trainz::TagType::float32) entry.season = static_cast<int>(tag.number);
+                } else if (tag.name == "night-mesh-base") {
+                    entry.night = true;
+                } else if (tag.name == "auto-create") {
+                    if (tag.type == trainz::TagType::int32) entry.auto_create = tag.integer != 0;
+                    else if (tag.type == trainz::TagType::float32) entry.auto_create = tag.number != 0.0;
                 }
             }
-            if (!entry.mesh.empty()) out.push_back(std::move(entry));
+            if (!entry.mesh.empty()) parsed.push_back(std::move(entry));
         }
+    }
+    std::vector<MeshEntry> out;
+    if (!parsed.empty()) {
+        int min_season = 1000;
+        for (const auto& entry : parsed)
+            if (entry.season >= 0) min_season = (std::min)(min_season, entry.season);
+        std::vector<MeshEntry> skipped;
+        for (auto& entry : parsed) {
+            const bool alternative_season = entry.season >= 0 && entry.season != min_season;
+            if (entry.night || !entry.auto_create || alternative_season) {
+                skipped.push_back(entry);
+                continue;
+            }
+            out.push_back(std::move(entry));
+        }
+        if (out.empty()) out = std::move(skipped);
     }
     if (out.empty()) {
         for (const auto& tag : tags) {
@@ -755,6 +786,13 @@ struct ModelTransform {
         out.m[3] = x;
         out.m[7] = y;
         out.m[11] = z;
+        return out;
+    }
+    static ModelTransform scaling(const float scale) {
+        ModelTransform out;
+        out.m[0] = scale;
+        out.m[5] = scale;
+        out.m[10] = scale;
         return out;
     }
     static ModelTransform rotation_z_degrees(const float degrees) {
@@ -957,7 +995,9 @@ ModelConversion convert_model(Conversion& conversion, const AssetLibrary::Locati
         if (found == entry_by_name.end()) return ModelTransform::identity();
         resolving.insert(key);
         const MeshEntry& entry = *found->second;
-        ModelTransform result = ModelTransform::translation(entry.position[0], entry.position[1], entry.position[2]);
+        ModelTransform result = compose_transform(
+            ModelTransform::translation(entry.position[0], entry.position[1], entry.position[2]),
+            ModelTransform::scaling(entry.scale));
         if (!entry.att_parent.empty()) {
             const ModelTransform parent = resolve_transform(entry.att_parent);
             ModelTransform attached; // identity, no att-parent mesh attachment found
@@ -1508,9 +1548,9 @@ double plan_heading(const glm::dvec2& v) { return std::atan2(v.x, v.y); }
 std::vector<track::AlignmentPoint> fit_plan(const std::vector<PlanSample>& samples) {
     std::vector<track::AlignmentPoint> out;
     if (samples.size() < 2) return out;
-    constexpr double tolerance = 0.1;
-    constexpr double heading_tolerance = 0.03;
-    constexpr double max_turn = track_pi / 2.0;
+    constexpr double tolerance = 0.02;
+    constexpr double heading_tolerance = 0.004;
+    constexpr double max_turn = track_pi / 4.0;
     constexpr double straight_length = 1e-5;
     constexpr double max_radius = 1e6;
     struct Arc {
@@ -1729,7 +1769,8 @@ void write_signal_files(Conversion& conversion,
     write_bytes(content / "sigscr.dat", scr.str());
     const auto png = light_texture_png();
     if (!png.empty()) write_bytes(content / "TEXTURES" / "dtre_signal.png", png);
-    write_bytes(content / "TEXTURES" / "dtre_signal.png.import.json5", texture_import_settings(conversion.options.max_texture_size));
+    if (conversion.options.max_texture_size != 0)
+        write_bytes(content / "TEXTURES" / "dtre_signal.png.import.json5", texture_import_settings(conversion.options.max_texture_size));
 }
 
 } // namespace
@@ -2247,83 +2288,355 @@ void convert_spline_ribbons(Conversion& conversion, const RouteTrackData& data,
         bool double_ribbon = false;
         float red = 0.5f, green = 0.5f, blue = 0.5f;
     };
-    const auto style_for = [&](const Kuid& kuid, const RouteTrackSegment& segment) -> Style {
-        (void)segment;
-        Style s;
-        std::string text;
-        std::string cls;
-        if (const auto location = conversion.library.locate(kuid)) {
-            AssetView view;
-            std::string error;
-            if (conversion.library.load_view(*location, view, error)) {
-                if (const auto* user = ChumpFile::find_tag(view.tags, "username")) text = lower(user->text);
-                if (const auto* c = ChumpFile::find_tag(view.tags, "category-class")) cls = lower(c->text);
-            }
-        }
-        if (text.find("invisible") != std::string::npos || text.find("невидим") != std::string::npos) {
-            s.id = -1;
-            return s;
-        }
-        if (kuid.user == 413547 || text.find("wire") != std::string::npos || text.find("lep") != std::string::npos ||
-            text.find("tros") != std::string::npos || text.find("contact") != std::string::npos || cls == "oc") {
-            s.id = 1; s.width = 0.06f; s.vertical = true; s.red = 0.18f; s.green = 0.20f; s.blue = 0.22f;
-            return s;
-        }
-        if (cls == "sf" || text.find("fence") != std::string::npos || text.find("забор") != std::string::npos) {
-            s.id = 3; s.width = 1.5f; s.vertical = true; s.red = 0.38f; s.green = 0.37f; s.blue = 0.34f;
-            return s;
-        }
-        if (cls == "sr" || text.find("road") != std::string::npos || text.find("asphalt") != std::string::npos ||
-            text.find("дорог") != std::string::npos) {
-            s.id = 0; s.width = 6.0f; s.red = 0.22f; s.green = 0.22f; s.blue = 0.23f;
-            return s;
-        }
-        if (cls == "sp" || text.find("platform") != std::string::npos) {
-            s.id = 4; s.width = 4.0f; s.red = 0.45f; s.green = 0.44f; s.blue = 0.41f;
-            return s;
-        }
-        s.id = 2; s.width = 0.12f; s.double_ribbon = true; s.red = 0.35f; s.green = 0.33f; s.blue = 0.30f;
-        return s;
+    struct MaterialData {
+        std::string name;
+        float diffuse[3]{0.5f, 0.5f, 0.5f};
+        float emissive[3]{0.0f, 0.0f, 0.0f};
+        float opacity = 1.0f;
+        bool two_sided = true;
+        bool alpha_mask = false;
+        std::string texture;
     };
     struct ChunkData {
-        Style style;
+        MaterialData material;
         std::vector<float> positions, normals, uvs;
         std::vector<std::uint32_t> indices;
     };
-    std::map<std::pair<int, int>, std::map<int, ChunkData>> tiles;
-    std::size_t used = 0;
+    struct SplineAsset {
+        bool loaded = false;
+        bool usable = false;
+        Style style;
+        trainz::ImModel model;
+        double y_min = 0.0, y_max = 1.0, mesh_length = 0.0;
+        std::vector<const AssetView*> contexts;
+        std::vector<MaterialData> materials;
+        bool materials_ready = false;
+    };
+
+    std::deque<AssetView> view_storage;
+    std::vector<std::pair<AssetLibrary::Location, const AssetView*>> loaded_views;
+    const auto load_view = [&](const AssetLibrary::Location location) -> const AssetView* {
+        for (const auto& [known, view] : loaded_views)
+            if (known.cdp == location.cdp && known.index == location.index && known.tzarc == location.tzarc) return view;
+        AssetView view;
+        std::string error;
+        if (!conversion.library.load_view(location, view, error)) return nullptr;
+        view_storage.push_back(std::move(view));
+        const AssetView* added = &view_storage.back();
+        loaded_views.emplace_back(location, added);
+        return added;
+    };
+
     std::unordered_map<std::string, Style> style_cache;
+    std::unordered_map<std::string, SplineAsset> assets;
+    std::unordered_set<std::string> spline_textures;
+    bool folder_ready = false;
+    std::error_code ec;
+    const auto folder = conversion.content / "Models" / "TrainzSplines";
+    const auto ensure_folder = [&] {
+        if (!folder_ready) {
+            fs::create_directories(folder, ec);
+            folder_ready = true;
+        }
+    };
+
+    const auto copy_spline_texture = [&](SplineAsset& asset, const std::string& source, const std::string& key,
+                                         std::string& out_name) -> bool {
+        std::string image_name;
+        std::string image_bytes;
+        if (!read_trained_texture(conversion, asset.contexts, source, image_name, image_bytes)) return false;
+        std::string name = "sp_" + sanitize_name(key) + "_" + lower(strip_ext(basename_of(image_name)));
+        auto ext = extension_of(image_name);
+        if (!is_image_extension(ext)) ext = ".png";
+        name += ext;
+        if (conversion.options.max_texture_size != 0) {
+            if (const auto changed = downscale_texture(image_bytes, image_name, conversion.options.max_texture_size)) {
+                name = "sp_" + sanitize_name(key) + "_" + changed->first;
+                image_bytes = changed->second;
+            }
+        }
+        {
+            const auto check = assets::import_image(image_bytes, extension_of(name));
+            if (!check.ok() || check.image.width == 0 || check.image.height == 0) return false;
+        }
+        if (spline_textures.insert(name).second) {
+            ensure_folder();
+            const auto file = folder / from_utf8(name);
+            if (!write_bytes(file, image_bytes)) {
+                conversion.warn(utf8(file) + ": cannot be written");
+                return false;
+            }
+            if (conversion.options.max_texture_size != 0)
+                write_bytes(folder / from_utf8(name + ".import.json5"),
+                            texture_import_settings(conversion.options.max_texture_size));
+            conversion.report.textures_copied++;
+        }
+        out_name = std::move(name);
+        return true;
+    };
+
+    const auto prepare_materials = [&](SplineAsset& asset, const std::string& key) {
+        if (asset.materials_ready) return;
+        asset.materials_ready = true;
+        asset.materials.resize(asset.model.chunks.size());
+        for (std::size_t ci = 0; ci < asset.model.chunks.size(); ++ci) {
+            const auto& chunk = asset.model.chunks[ci];
+            MaterialData material;
+            material.name = chunk.material.name.empty() ? "material_" + std::to_string(ci) : chunk.material.name;
+            material.name = sanitize_name(key + "_" + material.name);
+            for (int k = 0; k < 3; ++k) {
+                material.diffuse[k] = std::clamp(chunk.material.diffuse[k], 0.0f, 1.0f);
+                material.emissive[k] = std::clamp(chunk.material.emissive[k], 0.0f, 1.0f);
+            }
+            material.opacity = std::clamp(chunk.material.opacity, 0.0f, 1.0f);
+            material.two_sided = true;
+            material.alpha_mask = chunk.material.alpha_mask;
+            std::string diffuse_source;
+            for (const auto& slot : chunk.material.textures)
+                if (slot.slot_type == 1 && diffuse_source.empty()) diffuse_source = slot.source;
+            if (diffuse_source.empty()) {
+                for (const auto& slot : chunk.material.textures) {
+                    if (slot.slot_type == 6 || slot.slot_type == 2 || slot.slot_type == 3) {
+                        diffuse_source = slot.source;
+                        break;
+                    }
+                }
+            }
+            if (!diffuse_source.empty()) copy_spline_texture(asset, diffuse_source, key, material.texture);
+            asset.materials[ci] = std::move(material);
+        }
+    };
+
+    const auto get_asset = [&](const Kuid& kuid, const std::string& key) -> SplineAsset& {
+        auto& asset = assets[key];
+        if (asset.loaded) return asset;
+        asset.loaded = true;
+        std::string text, cls;
+        const AssetView* self = nullptr;
+        if (const auto location = conversion.library.locate(kuid)) {
+            self = load_view(*location);
+            if (self) {
+                if (const auto* user = ChumpFile::find_tag(self->tags, "username")) text = lower(user->text);
+                if (const auto* c = ChumpFile::find_tag(self->tags, "category-class")) cls = lower(c->text);
+            }
+        }
+        Style style;
+        if (text.find("invisible") != std::string::npos || text.find("невидим") != std::string::npos) {
+            style.id = -1;
+        } else if (kuid.user == 413547 || text.find("wire") != std::string::npos || text.find("lep") != std::string::npos ||
+                   text.find("tros") != std::string::npos || text.find("contact") != std::string::npos || cls == "oc") {
+            style.id = 1; style.width = 0.06f; style.vertical = true; style.red = 0.18f; style.green = 0.20f; style.blue = 0.22f;
+        } else if (cls == "sf" || text.find("fence") != std::string::npos || text.find("забор") != std::string::npos) {
+            style.id = 3; style.width = 1.5f; style.vertical = true; style.red = 0.38f; style.green = 0.37f; style.blue = 0.34f;
+        } else if (cls == "sr" || text.find("road") != std::string::npos || text.find("asphalt") != std::string::npos ||
+                   text.find("дорог") != std::string::npos) {
+            style.id = 0; style.width = 6.0f; style.red = 0.22f; style.green = 0.22f; style.blue = 0.23f;
+        } else if (cls == "sp" || text.find("platform") != std::string::npos) {
+            style.id = 4; style.width = 4.0f; style.red = 0.45f; style.green = 0.44f; style.blue = 0.41f;
+        } else {
+            style.id = 2; style.width = 0.12f; style.double_ribbon = true; style.red = 0.35f; style.green = 0.33f; style.blue = 0.30f;
+        }
+        asset.style = style;
+        if (style.id < 0 || !self) return asset;
+        const auto meshes = mesh_entries(self->tags);
+        if (meshes.empty()) return asset;
+        const MeshEntry& entry = meshes.front();
+        const AssetView* mesh_view = self;
+        if (entry.mesh_asset && !(entry.mesh_asset->user == kuid.user && entry.mesh_asset->content == kuid.content)) {
+            const auto location = conversion.library.locate(*entry.mesh_asset, "mesh");
+            if (!location) return asset;
+            mesh_view = load_view(*location);
+            if (!mesh_view) return asset;
+        }
+        std::string mesh_name = entry.mesh;
+        if (ends_with_ci(mesh_name, ".lm")) {
+            const auto* ref = mesh_view->find(mesh_name + ".txt");
+            std::string error;
+            const auto text_lm = ref ? conversion.library.read(*mesh_view, *ref, error) : std::nullopt;
+            if (!text_lm) return asset;
+            const auto lods = parse_lm_descriptor(*text_lm);
+            if (lods.empty()) return asset;
+            mesh_name = lods.front().second;
+        }
+        const auto* ref = mesh_view->find(mesh_name);
+        if (!ref) return asset;
+        const auto ext = lower(extension_of(mesh_name));
+        if (ext != ".im" && ext != ".trainzmesh" && ext != ".srt") return asset;
+        std::string read_error;
+        const auto bytes = conversion.library.read(*mesh_view, *ref, read_error);
+        if (!bytes) return asset;
+        trainz::ImModel model;
+        if (ext == ".im") model = trainz::parse_im(*bytes);
+        else if (ext == ".trainzmesh") model = trainz::parse_trainzmesh(*bytes);
+        else model = trainz::parse_srt(*bytes);
+        if (!model.ok()) return asset;
+        double y_min = 1e30, y_max = -1e30;
+        bool any = false;
+        const float entry_scale = std::isfinite(entry.scale) && entry.scale > 0.01f ? entry.scale : 1.0f;
+        for (const auto& chunk : model.chunks) {
+            if (!chunk.triangles() || chunk.indices.size() < 3) continue;
+            for (std::size_t v = 0; v + 2 < chunk.positions.size(); v += 3) {
+                const float y = chunk.positions[v + 1] * entry_scale;
+                if (!std::isfinite(y)) continue;
+                y_min = (std::min)(y_min, static_cast<double>(y));
+                y_max = (std::max)(y_max, static_cast<double>(y));
+                any = true;
+            }
+        }
+        if (!any || y_max - y_min < 0.01) return asset;
+        if (entry_scale != 1.0f) {
+            for (auto& chunk : model.chunks)
+                for (float& value : chunk.positions) value *= entry_scale;
+        }
+        double mesh_length = y_max - y_min;
+        if (const auto* track = ChumpFile::find_tag(self->tags, "track"); track && track->container()) {
+            for (const auto& child : track->children) {
+                if (child.name != "mesh-length") continue;
+                double value = 0.0;
+                if (child.type == trainz::TagType::float32) value = child.number;
+                else if (child.type == trainz::TagType::int32) value = static_cast<double>(child.integer);
+                if (value > 0.01) mesh_length = value * entry_scale;
+                break;
+            }
+        }
+        asset.model = std::move(model);
+        asset.y_min = y_min;
+        asset.y_max = y_max;
+        asset.mesh_length = mesh_length > 0.01 ? mesh_length : (y_max - y_min);
+        asset.contexts.push_back(mesh_view);
+        if (mesh_view != self) asset.contexts.push_back(self);
+        asset.usable = true;
+        return asset;
+    };
+
+    std::map<std::pair<int, int>, std::map<std::string, ChunkData>> tiles;
+    std::size_t used = 0;
     for (const auto& segment : data.splines) {
-        (void)segment;
         const auto va = data.vertices.find(segment.first);
         const auto vb = data.vertices.find(segment.second);
         if (va == data.vertices.end() || vb == data.vertices.end() || segment.first == segment.second) continue;
         const glm::dvec3 p0 = world_of(va->second);
         const glm::dvec3 p1 = world_of(vb->second);
         const auto key = trainz::kuid_key(segment.kuid);
-        auto style_found = style_cache.find(key);
-        if (style_found == style_cache.end()) style_found = style_cache.emplace(key, style_for(segment.kuid, segment)).first;
-        const Style style = style_found->second;
+        SplineAsset& asset = get_asset(segment.kuid, key);
+        const Style style = asset.style;
         if (style.id < 0) continue;
+        const double mid_x = (p0.x + p1.x) * 0.5, mid_z = (p0.z + p1.z) * 0.5;
+        const int tx = static_cast<int>(std::floor((mid_x + 1024.0) / 2048.0));
+        const int tz = static_cast<int>(std::floor((mid_z + 1024.0) / 2048.0));
+        const auto origin_x = static_cast<double>(tx) * 2048.0;
+        const auto origin_z = static_cast<double>(tz) * 2048.0;
+        if (asset.usable) {
+            const std::vector<glm::dvec3> samples = sample_curve(segment, p0, p1, 0.02, 1.5, 256);
+            if (samples.size() < 2) continue;
+            std::vector<double> cum(samples.size(), 0.0);
+            for (std::size_t i = 1; i < samples.size(); ++i)
+                cum[i] = cum[i - 1] + std::hypot(samples[i].x - samples[i - 1].x, samples[i].z - samples[i - 1].z);
+            const double total = cum.back();
+            if (total < 0.05) continue;
+            prepare_materials(asset, key);
+            auto& chunks = tiles[{tx, tz}];
+            const double span_y = asset.y_max - asset.y_min;
+            const double mesh_length = asset.mesh_length > 0.01 ? asset.mesh_length : span_y;
+            const int copies = (std::max)(1, static_cast<int>(std::llround(total / mesh_length)));
+            const double tile_len = total / static_cast<double>(copies);
+            for (std::size_t ci = 0; ci < asset.model.chunks.size(); ++ci) {
+                const auto& src = asset.model.chunks[ci];
+                if (!src.triangles() || src.indices.size() < 3) continue;
+                const std::size_t vc = src.vertex_count();
+                if (vc == 0 || src.positions.size() < vc * 3) continue;
+                const std::string chunk_key = "a" + key + "_" + std::to_string(ci);
+                auto& chunk = chunks[chunk_key];
+                if (chunk.positions.empty() && chunk.indices.empty()) {
+                    chunk.material = asset.materials[ci];
+                }
+                const bool has_normals = src.normals.size() >= vc * 3;
+                const bool has_uvs = src.uvs.size() >= vc * 2;
+                std::size_t cursor = 0;
+                for (int copy = 0; copy < copies; ++copy) {
+                    const std::size_t base_vertex = chunk.positions.size() / 3;
+                    for (std::size_t v = 0; v < vc; ++v) {
+                        const float mx = src.positions[v * 3];
+                        const float my = src.positions[v * 3 + 1];
+                        const float mz = src.positions[v * 3 + 2];
+                        if (!std::isfinite(mx) || !std::isfinite(my) || !std::isfinite(mz)) {
+                            chunk.positions.insert(chunk.positions.end(), {0.0f, 0.0f, 0.0f});
+                            chunk.normals.insert(chunk.normals.end(), {0.0f, 0.0f, 0.0f});
+                            chunk.uvs.insert(chunk.uvs.end(), {0.0f, 0.0f});
+                            continue;
+                        }
+                        const double t = std::clamp((static_cast<double>(my) - asset.y_min) / span_y, 0.0, 1.0);
+                        const double d = (static_cast<double>(copy) + t) * tile_len;
+                        while (cursor + 1 < cum.size() && cum[cursor + 1] <= d) ++cursor;
+                        std::size_t idx = cursor;
+                        if (idx + 1 >= samples.size()) idx = samples.size() - 2;
+                        const double seg_len = cum[idx + 1] - cum[idx];
+                        const double u = seg_len > 1e-12 ? (d - cum[idx]) / seg_len : 0.0;
+                        const glm::dvec3 p = samples[idx] + (samples[idx + 1] - samples[idx]) * u;
+                        glm::dvec3 forward = samples[idx + 1] - samples[idx];
+                        const double flen = glm::length(forward);
+                        forward = flen > 1e-12 ? forward / flen : glm::dvec3(0.0, 0.0, 1.0);
+                        glm::dvec3 right{forward.z, 0.0, -forward.x};
+                        const double rlen = glm::length(right);
+                        right = rlen > 1e-12 ? right / rlen : glm::dvec3(1.0, 0.0, 0.0);
+                        glm::dvec3 up = glm::cross(forward, right);
+                        const double ulen = glm::length(up);
+                        up = ulen > 1e-12 ? up / ulen : glm::dvec3(0.0, 1.0, 0.0);
+                        const glm::dvec3 q = p + right * static_cast<double>(mx) + up * static_cast<double>(mz);
+                        const float local_north = static_cast<float>(q.z - origin_z);
+                        const float local_east = static_cast<float>(q.x - origin_x);
+                        const float local_up = static_cast<float>(q.y);
+                        chunk.positions.insert(chunk.positions.end(), {-local_north, local_east, local_up});
+                        glm::dvec3 normal = up;
+                        if (has_normals) {
+                            const double nx = src.normals[v * 3], ny = src.normals[v * 3 + 1], nz = src.normals[v * 3 + 2];
+                            if (std::isfinite(nx) && std::isfinite(ny) && std::isfinite(nz)) {
+                                glm::dvec3 n = right * nx + forward * ny + up * nz;
+                                const double nl = glm::length(n);
+                                if (nl > 1e-9) normal = n / nl;
+                            }
+                        }
+                        chunk.normals.insert(chunk.normals.end(), {static_cast<float>(-normal.z), static_cast<float>(normal.x),
+                                                                   static_cast<float>(normal.y)});
+                        if (has_uvs)
+                            chunk.uvs.insert(chunk.uvs.end(), {src.uvs[v * 2], src.uvs[v * 2 + 1]});
+                        else
+                            chunk.uvs.insert(chunk.uvs.end(), {0.0f, 0.0f});
+                    }
+                    for (std::size_t t = 0; t + 2 < src.indices.size(); t += 3) {
+                        const std::uint32_t i0 = src.indices[t] < vc ? src.indices[t] : 0;
+                        const std::uint32_t i1 = src.indices[t + 1] < vc ? src.indices[t + 1] : 0;
+                        const std::uint32_t i2 = src.indices[t + 2] < vc ? src.indices[t + 2] : 0;
+                        chunk.indices.insert(chunk.indices.end(),
+                                             {static_cast<std::uint32_t>(base_vertex + i0), static_cast<std::uint32_t>(base_vertex + i1),
+                                              static_cast<std::uint32_t>(base_vertex + i2)});
+                    }
+                }
+            }
+            ++used;
+            continue;
+        }
         const bool wide = style.id == 0 || style.id == 4;
         std::vector<glm::dvec3> samples =
             wide ? sample_curve(segment, p0, p1, 0.03, 4.0, 32) : sample_curve(segment, p0, p1, 0.08, 8.0, 16);
         if (samples.size() < 2) continue;
-        const double mid_x = (p0.x + p1.x) * 0.5, mid_z = (p0.z + p1.z) * 0.5;
-        const int tx = static_cast<int>(std::floor((mid_x + 1024.0) / 2048.0));
-        const int tz = static_cast<int>(std::floor((mid_z + 1024.0) / 2048.0));
         auto& chunks = tiles[{tx, tz}];
-        auto& chunk = chunks[style.id];
+        auto& chunk = chunks[std::to_string(style.id)];
         if (chunk.positions.empty()) {
-            chunk.style = style;
-            chunk.style.id = style.id;
+            chunk.material.name = "trainz_spline_" + std::to_string(style.id);
+            chunk.material.diffuse[0] = style.red;
+            chunk.material.diffuse[1] = style.green;
+            chunk.material.diffuse[2] = style.blue;
+            chunk.material.opacity = 1.0f;
+            chunk.material.two_sided = true;
         }
-        const auto origin_x = static_cast<double>(tx) * 2048.0;
-        const auto origin_z = static_cast<double>(tz) * 2048.0;
         const auto add_ribbon = [&](const bool vertical) {
             const std::size_t base_vertex = chunk.positions.size() / 3;
             const std::size_t n = samples.size();
+            const bool ground_based = vertical && style.id == 3;
+            double along = 0.0;
             for (std::size_t i = 0; i < n; ++i) {
+                if (i > 0) along += glm::length(glm::dvec2(samples[i].x - samples[i - 1].x, samples[i].z - samples[i - 1].z));
                 glm::dvec3 tangent;
                 if (i == 0) tangent = samples[1] - samples[0];
                 else if (i + 1 == n) tangent = samples[n - 1] - samples[n - 2];
@@ -2340,9 +2653,15 @@ void convert_spline_ribbons(Conversion& conversion, const RouteTrackData& data,
                     offset_a = side * (style.width * 0.5);
                     offset_b = -offset_a;
                 }
-                const glm::dvec3 center = samples[i] + glm::dvec3(0.0, vertical ? 0.0 : 0.03, 0.0);
+                glm::dvec3 center = samples[i];
+                if (!vertical) center += glm::dvec3(0.0, 0.03, 0.0);
+                else if (ground_based) center += glm::dvec3(0.0, style.width * 0.5, 0.0);
                 const glm::dvec3 a = center + offset_a;
                 const glm::dvec3 b = center + offset_b;
+                // In IM input axes normals are (-north, east, up).
+                const float n0 = vertical ? static_cast<float>(-side.z) : 0.0f;
+                const float n1 = vertical ? static_cast<float>(side.x) : 0.0f;
+                const float n2 = vertical ? static_cast<float>(side.y) : 1.0f;
                 for (const auto& q : {a, b}) {
                     // IM axes (x south, y east, z up) -> openRTS (east, up, north).
                     const float local_north = static_cast<float>(q.z - origin_z);
@@ -2351,12 +2670,11 @@ void convert_spline_ribbons(Conversion& conversion, const RouteTrackData& data,
                     chunk.positions.push_back(-local_north);
                     chunk.positions.push_back(local_east);
                     chunk.positions.push_back(local_up);
-                    chunk.normals.push_back(0.0f);
-                    chunk.normals.push_back(0.0f);
-                    chunk.normals.push_back(1.0f);
+                    chunk.normals.push_back(n0);
+                    chunk.normals.push_back(n1);
+                    chunk.normals.push_back(n2);
                 }
-                const float v = static_cast<float>((samples[i].x - samples[0].x) * (samples[i].x - samples[0].x) +
-                                                   (samples[i].z - samples[0].z) * (samples[i].z - samples[0].z));
+                const float v = static_cast<float>(along);
                 chunk.uvs.insert(chunk.uvs.end(), {0.0f, v, 1.0f, v});
                 if (i + 1 < n) {
                     const std::uint32_t a0 = static_cast<std::uint32_t>(base_vertex + (i * 2));
@@ -2376,21 +2694,29 @@ void convert_spline_ribbons(Conversion& conversion, const RouteTrackData& data,
         ++used;
     }
     if (used == 0) return;
-    std::error_code ec;
-    const auto folder = conversion.content / "Models" / "TrainzSplines";
-    fs::create_directories(folder, ec);
+    ensure_folder();
     std::size_t models = 0;
     for (auto& [tile, chunks] : tiles) {
         trainz::ImModel model;
         for (auto& [id, chunk] : chunks) {
-            if (chunk.positions.empty()) continue;
+            (void)id;
+            if (chunk.positions.empty() || chunk.indices.empty()) continue;
             trainz::ImChunk im;
-            im.material.name = "trainz_spline_" + std::to_string(id);
-            im.material.diffuse[0] = chunk.style.red;
-            im.material.diffuse[1] = chunk.style.green;
-            im.material.diffuse[2] = chunk.style.blue;
-            im.material.two_sided = true;
-            im.material.opacity = 1.0f;
+            im.material.name = chunk.material.name.empty() ? "trainz_spline" : chunk.material.name;
+            for (int k = 0; k < 3; ++k) {
+                im.material.diffuse[k] = chunk.material.diffuse[k];
+                im.material.emissive[k] = chunk.material.emissive[k];
+            }
+            im.material.two_sided = chunk.material.two_sided;
+            im.material.opacity = chunk.material.opacity;
+            im.material.alpha_mask = chunk.material.alpha_mask;
+            if (!chunk.material.texture.empty()) {
+                trainz::ImTextureSlot slot;
+                slot.slot_type = 1;
+                slot.source = chunk.material.texture;
+                slot.amount = 1.0f;
+                im.material.textures.push_back(std::move(slot));
+            }
             im.primitive_flags = 4;
             im.positions = std::move(chunk.positions);
             im.normals = std::move(chunk.normals);
@@ -2405,7 +2731,10 @@ void convert_spline_ribbons(Conversion& conversion, const RouteTrackData& data,
         part.lod = 0;
         part.name = "splines";
         parts.push_back(part);
-        const auto written = trainz::write_im_gltf(parts, [](const std::string_view, const std::uint32_t) -> std::string { return {}; });
+        const auto written = trainz::write_im_gltf(parts, [&](const std::string_view source, const std::uint32_t) -> std::string {
+            const std::string name(source);
+            return spline_textures.contains(name) ? name : std::string{};
+        });
         if (written.json.empty()) continue;
         const std::string name = "tile_" + std::to_string(tile.first) + "_" + std::to_string(tile.second) + ".gltf";
         if (!write_bytes(folder / from_utf8(name), written.json)) continue;
@@ -2415,7 +2744,6 @@ void convert_spline_ribbons(Conversion& conversion, const RouteTrackData& data,
     conversion.report.spline_models = models;
     conversion.report.spline_chains = tiles.size();
 }
-
 } // namespace
 
 
@@ -2653,8 +2981,13 @@ Report convert(const Options& options) {
         for (auto& [board_key, board] : boards) {
             (void)board_key;
             board.slot_ground.assign(board.gnd.layers.size(), 0);
+            std::vector<char> used(board.gnd.layers.size(), 0);
+            for (const auto slot : board.gnd.cell_layer)
+                if (static_cast<std::size_t>(slot) < used.size()) used[static_cast<std::size_t>(slot)] = 1;
+            for (const auto slot : board.gnd.cell_second)
+                if (slot != 255 && static_cast<std::size_t>(slot) < used.size()) used[static_cast<std::size_t>(slot)] = 1;
             for (std::size_t slot = 0; slot < board.gnd.layers.size(); ++slot) {
-                if (!board.gnd.layers[slot].valid) continue;
+                if (!board.gnd.layers[slot].valid || !used[slot]) continue;
                 const auto& kuid = board.gnd.layers[slot].kuid;
                 const auto ground_key = trainz::kuid_key(kuid);
                 auto it = ground_ids.find(ground_key);
