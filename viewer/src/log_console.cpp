@@ -1,6 +1,7 @@
 ﻿#include "log_console.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -57,9 +58,16 @@ void keep(std::string text) {
 }
 
 // Each thread's line not ended yet, per stream (their characters arrive
-// between other threads' ones).
-thread_local std::string pending_out;
-thread_local std::string pending_err;
+// between other threads' ones). Plain character arrays: a thread_local
+// std::string on MinGW's emulated TLS frees its storage before the thread's
+// C++ destructors run (at thread exit), and the destructor then reads the
+// reused block (heap corruption when loading on several threads).
+struct PendingLine {
+    std::array<char, line_most> text{};
+    std::size_t size = 0;
+};
+thread_local PendingLine pending_out;
+thread_local PendingLine pending_err;
 
 // A stream's characters to where they went and, by lines, to the store.
 class TeeBuffer final : public std::streambuf {
@@ -96,10 +104,10 @@ private:
         for (std::size_t i = 0; i < n; ++i) {
             const char c = s[i];
             if (c == '\n') {
-                keep(std::move(pending));
-                pending.clear();
-            } else if (c != '\r' && pending.size() < line_most) {
-                pending += c;
+                keep(std::string(pending.text.data(), pending.size));
+                pending.size = 0;
+            } else if (c != '\r' && pending.size < line_most) {
+                pending.text[pending.size++] = c;
             }
         }
     }

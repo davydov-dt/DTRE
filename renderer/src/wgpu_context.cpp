@@ -6,6 +6,7 @@
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -49,10 +50,17 @@ void on_adapter(const WGPURequestAdapterStatus status, const WGPUAdapter adapter
 }
 
 // The errors of the calls made on this thread (GpuErrorCheck), those for
-// want of video memory of them, and whether it ran out anywhere.
+// want of video memory of them, and whether it ran out anywhere. Plain data:
+// a thread_local std::string on MinGW's emulated TLS has its storage freed
+// before its destructor runs at thread exit (heap corruption with threads
+// loading at once).
+struct ThreadErrorText {
+    std::array<char, 4096> text{};
+    std::size_t size = 0;
+};
 thread_local std::uint64_t thread_errors = 0;
 thread_local std::uint64_t thread_memory_errors = 0;
-thread_local std::string thread_last_error; // its text, for GpuErrorCheck::message
+thread_local ThreadErrorText thread_last_error; // its text, for GpuErrorCheck::message
 std::atomic<bool> memory_ran_out{false};
 
 // Validation and out-of-memory errors nobody caught: printed, so a broken
@@ -77,7 +85,8 @@ void on_uncaptured_error(WGPUDevice const*, const WGPUErrorType type, const WGPU
             return;
         }
     }
-    thread_last_error.assign(text.data(), (std::min)(text.size(), std::size_t{4096}));
+    thread_last_error.size = (std::min)(text.size(), thread_last_error.text.size());
+    if (thread_last_error.size > 0) std::memcpy(thread_last_error.text.data(), text.data(), thread_last_error.size);
     std::fprintf(stderr, "WebGPU error %d: %.*s\n", static_cast<int>(type), static_cast<int>(text.size()), text.data());
     std::fflush(stderr);
 }
@@ -170,7 +179,7 @@ bool GpuErrorCheck::out_of_memory() const noexcept {
 }
 
 std::string GpuErrorCheck::message() const {
-    return failed() ? thread_last_error : std::string{};
+    return failed() ? std::string(thread_last_error.text.data(), thread_last_error.size) : std::string{};
 }
 
 bool video_memory_ran_out() noexcept {
