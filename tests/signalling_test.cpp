@@ -20,6 +20,8 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -789,6 +791,358 @@ void test_automation(const std::shared_ptr<const sim::Line>& line) {
     faults.sim->act({sim::SimAction::Kind::repair_switch, "Берёзово:1", true});
     faults.run(2);
     check(!faults.st().switches[ix(faults.sw("1"))].run_through && faults.st().switches[ix(faults.sw("1"))].position != Position::lost, "and repaired");
+}
+
+// --- A train by the wrong track (request 2026-12-20-2, rules 13)
+//
+// A tester at the ДСП console: a train sent by the wrong track of a double-track stretch got no
+// green over the free stretch while the automation set the routes, until the dispatcher drew it a
+// route to the next station's entry signal by hand. The wrong way of such a track has no masts
+// (it is run by the cab signal: made borders), and the game's cab signal reads the next signal
+// facing the train, the entry signal from the wrong track at the far end. The automation set its
+// reception only two blocks before it (its approach). Now it is set for a train on any block of
+// that track coming its way, and as soon as the departure onto the track is set at the other end.
+
+void test_wrong_track_reception(const std::shared_ptr<const sim::Line>& line) {
+    // Берёзово (the person) sends 2003 to Липовая (nobody: the automation) by track II, the even one.
+    sim::Scenario scenario;
+    scenario.trains.push_back({"2003", 1, +1, 0, "Берёзово:IIП", 400, 70, {}, false});
+    Rig rig(line, scenario);
+    rig.run(2);
+    const auto stretch = rig.in().stretch("Берёзово — Липовая");
+    check(stretch != StretchId::none, "the stretch Берёзово — Липовая");
+    if (stretch == StretchId::none) return;
+    std::uint8_t track = 0;
+    for (std::size_t i = 0; i < rig.in().at(stretch).tracks.size(); ++i)
+        if (rig.in().at(stretch).tracks[i].name == "II") track = static_cast<std::uint8_t>(i);
+    const auto& two = rig.in().at(stretch).tracks[track];
+    const auto entry = rig.in().signal("Липовая:НД");
+    check(entry != SignalId::none && rig.in().at(entry).wrong_track, "Липовая's НД is the entry signal from the wrong track II");
+    if (entry == SignalId::none) return;
+    // Its way by the wrong track has no masts: the made borders of the cab signal.
+    bool masts = false;
+    for (const auto id : two.signals) masts = masts || (rig.in().at(id).dir > 0 && !rig.in().at(id).als_only);
+    check(!masts, "track II has no block signal for the odd way: a train there runs by its cab signal");
+    const auto reception = [&]() { return rig.st().from_signal(rig.in(), entry); };
+
+    auto reply = rig.command(ChangeDirection{stretch, track});
+    check(reply.outcome == Outcome::done, "Берёзово turns track II: " + rig.why(reply));
+    rig.run(70);
+    check(rig.st().stretches[ix(stretch)][track].dir == +1, "track II runs to Липовая");
+    rig.run(30);
+    check(reception() == nullptr, "nothing comes by track II yet: no reception at НД");
+    reply = rig.command(rig.route("НII", "Пр-II-1"));
+    check(reply.outcome == Outcome::done, "the departure НII by the wrong track is set: " + rig.why(reply));
+    rig.run(15);
+    // The train still stands at Берёзово: the reception at the far end is set already.
+    bool on_stretch = false;
+    for (const auto sec : two.sections) on_stretch = on_stretch || rig.st().sections[ix(sec)].occupancy != Occupancy::free;
+    check(!on_stretch, "2003 has not left Берёзово yet");
+    const auto* set = reception();
+    check(set != nullptr && set->by.role == Role::automation, "Липовая's automation sets the reception at НД for the train coming by the wrong track at once");
+    // The cab signal's last border before НД: green with НД open, not the yellow of a closed one.
+    SignalId last = SignalId::none;
+    for (const auto id : two.signals)
+        if (rig.in().at(id).dir > 0 && rig.in().at(id).next == entry) last = id;
+    check(last != SignalId::none, "the odd way's last border before НД");
+    rig.run(30);
+    if (last != SignalId::none) {
+        const auto shown = rig.st().signals[ix(last)].shown;
+        check(shown == Aspect::green || shown == Aspect::yellow_flashing,
+              "the border before НД shows a proceed over the free track, not the yellow of a closed НД: " + std::to_string(static_cast<int>(shown)));
+    }
+    // The train runs the whole stretch and is never stopped on it.
+    bool stood = false, arrived = false;
+    for (int i = 0; i < 6000 && !arrived; ++i) {
+        rig.run(1);
+        for (const auto& t : rig.st().trains) {
+            if (t.number != "2003" || t.sections.empty()) continue;
+            const auto& head = rig.in().at(t.sections.front());
+            if (head.stretch == stretch && t.standing) stood = true;
+            if (head.station == rig.in().station("Липовая") && head.stretch == StretchId::none) arrived = true;
+        }
+    }
+    check(arrived, "2003 comes into Липовая by the wrong track");
+    check(!stood, "and is not stopped on the free stretch");
+
+    // A train put on the wrong track running to Липовая against the stretch's direction (the direction
+    // cannot turn under it): its reception is set from any block of the track, not only the last two.
+    sim::Scenario placed;
+    placed.trains.push_back({"2005", 1, +1, 0, "Берёзово — Липовая:II:3", 400, 70, {}, false});
+    Rig there(line, placed);
+    there.run(5);
+    // Липовая's own departure by auto working onto track II stands in its way: no train has come to
+    // it, it gives way (its cancel takes its 4 s), and the reception is set.
+    check(there.st().from_signal(there.in(), there.in().signal("Липовая:ЧII")) != nullptr, "Липовая's through departure ЧII onto track II stands");
+    there.run(80);
+    check(there.st().from_signal(there.in(), there.in().signal("Липовая:ЧII")) == nullptr, "and gives way to the train coming in by track II");
+    check(there.st().stretches[ix(stretch)][track].dir == -1, "track II still runs the even way");
+    const auto* got = there.st().from_signal(there.in(), entry);
+    check(got != nullptr, "the automation receives at НД the train on the third block of the wrong track");
+
+    // One running away from Липовая by track II, the right way for it: no reception at НД.
+    sim::Scenario away;
+    away.trains.push_back({"2004", 1, -1, 0, "Берёзово — Липовая:II:4", 400, 70, {}, false});
+    Rig back(line, away);
+    back.run(25);
+    check(back.st().from_signal(back.in(), entry) == nullptr, "a train running away from НД by track II gets no reception there");
+
+    // The server's line: its automation runs the stations the server names, the trains are the game's
+    // (the field). A player's train on the wrong track's third block, running to Липовая.
+    sim::Scenario none;
+    none.controls.push_back({"Берёзово", Control::nobody, 0});
+    sim::Simulator server(line, none);
+    server.set_outside();
+    server.set_automation(server.infra().station("Липовая"), true);
+    Field field;
+    TrainExtent player;
+    player.train = static_cast<TrainId>(77);
+    player.number = "2007";
+    player.kind = 1;
+    player.dir = +1;
+    const auto third = server.infra().section("Берёзово — Липовая:II:3");
+    check(third != SectionId::none, "the third block of track II");
+    if (third == SectionId::none) return;
+    for (auto it = server.infra().at(third).edges.rbegin(); it != server.infra().at(third).edges.rend(); ++it) player.edges.push_back(*it);
+    field.extents.push_back(player);
+    for (int i = 0; i < 90; ++i) {
+        server.set_field(field);
+        (void)server.step();
+    }
+    check(server.world().state().from_signal(server.infra(), entry) != nullptr,
+          "on a server's line the automation receives at НД a player's train three blocks off on the wrong track");
+    // A station the server does not hand to the automation keeps what was set.
+    sim::Simulator idle(line, none);
+    idle.set_outside();
+    for (int i = 0; i < 90; ++i) {
+        idle.set_field(field);
+        (void)idle.step();
+    }
+    check(idle.world().state().from_signal(idle.infra(), entry) == nullptr, "where the server gives the automation nothing, nothing is set");
+}
+
+// --- A direction asked back only for a train (rules 14)
+//
+// The developer's decision on 2026-12-20: the automation asks for a stretch's track back only when a
+// train of its station waits to depart onto it; never twice while a request stands; a person's word
+// stands (his change of the direction for 5 minutes or until a train has gone over the track, his
+// refusal for 5 minutes); with trains waiting on both sides of a track both ways run on, the one that
+// has waited longer goes first once the track is free.
+
+std::uint8_t track_named(const Infrastructure& in, const StretchId stretch, const std::string& name) {
+    for (std::size_t i = 0; i < in.at(stretch).tracks.size(); ++i)
+        if (in.at(stretch).tracks[i].name == name) return static_cast<std::uint8_t>(i);
+    return 0;
+}
+
+void test_ask_back_for_a_train(const std::shared_ptr<const sim::Line>& line) {
+    // Берёзово (the person) turns track II and sends 2003 by it at 160 km/h; Липовая (nobody) has no
+    // train of its own for track II.
+    {
+        sim::Scenario scenario;
+        scenario.trains.push_back({"2003", 0, +1, 0, "Берёзово:IIП", 400, 160, {}, false});
+        Rig rig(line, scenario);
+        rig.run(2);
+        const auto stretch = rig.in().stretch("Берёзово — Липовая");
+        const auto track = track_named(rig.in(), stretch, "II");
+        const auto t = [&]() -> const StretchTrackState& { return rig.st().stretches[ix(stretch)][track]; };
+        auto reply = rig.command(ChangeDirection{stretch, track});
+        check(reply.outcome == Outcome::done, "Берёзово turns track II: " + rig.why(reply));
+        rig.run(80);
+        check(t().dir == +1 && t().asked == 0, "track II runs to Липовая and nobody asks it back: Липовая has no train for it");
+        reply = rig.command(rig.route("НII", "Пр-II-1"));
+        check(reply.outcome == Outcome::done, "2003 is sent by the wrong track: " + rig.why(reply));
+        bool on = false, left = false;
+        for (int i = 0; i < 6000 && !left; ++i) {
+            rig.run(1);
+            bool busy = false;
+            for (const auto sec : rig.in().at(stretch).tracks[track].sections) busy = busy || rig.st().sections[ix(sec)].occupancy != Occupancy::free;
+            on = on || busy;
+            left = on && !busy;
+        }
+        check(left, "2003 has run the stretch and left it");
+        rig.run(6000); // ten minutes
+        check(t().dir == +1 && t().asked == 0, "ten minutes on track II still runs to Липовая, no request: no train needs it (rules 13: asked back at once)");
+    }
+
+    // A train of Липовая waits for track II: asked back once, refused by the person, asked again five
+    // minutes later, given.
+    {
+        sim::Scenario scenario;
+        scenario.trains.push_back({"2003", 0, +1, 0, "Берёзово:IIП", 400, 160, {}, false});
+        scenario.trains.push_back({"2004", 1, -1, 40, "Липовая:IIП", 400, 70, {}, false});
+        Rig rig(line, scenario);
+        rig.run(2);
+        const auto stretch = rig.in().stretch("Берёзово — Липовая");
+        const auto track = track_named(rig.in(), stretch, "II");
+        const auto t = [&]() -> const StretchTrackState& { return rig.st().stretches[ix(stretch)][track]; };
+        const auto turned_at = rig.sim->tick();
+        (void)rig.command(ChangeDirection{stretch, track});
+        rig.run(80);
+        (void)rig.command(rig.route("НII", "Пр-II-1"));
+        // 2004 stands at ЧII from 40 s (2003 is received on track 4); the track is busy with 2003.
+        Tick freed = 0, asked = 0;
+        bool on = false;
+        for (int i = 0; i < 8000 && asked == 0; ++i) {
+            rig.run(1);
+            bool busy = false;
+            for (const auto sec : rig.in().at(stretch).tracks[track].sections) busy = busy || rig.st().sections[ix(sec)].occupancy != Occupancy::free;
+            on = on || busy;
+            if (on && !busy && freed == 0) freed = rig.sim->tick();
+            if (t().asked != 0 && t().changing_until == 0) asked = rig.sim->tick();
+            if (busy) check(t().asked == 0, "nothing is asked while 2003 is on the track");
+        }
+        check(freed != 0 && asked != 0 && asked >= freed && asked - freed <= 20,
+              "Липовая asks for track II as soon as 2003 has left it, for 2004: freed " + std::to_string(freed) + ", asked " + std::to_string(asked));
+        check(freed - turned_at < 3000, "within five minutes of the person's change: it stood only until a train had gone over the track");
+        int changes = 0;
+        for (const auto& e : rig.journal) changes += e.text.find("Смена направления") != std::string::npos || e.text.find("Change of direction") != std::string::npos;
+        rig.run(300);
+        int again = 0;
+        for (const auto& e : rig.journal) again += e.text.find("Смена направления") != std::string::npos || e.text.find("Change of direction") != std::string::npos;
+        check(again == changes, "the request stands: not asked again while it waits");
+        auto reply = rig.command(GiveConsent{stretch, track, false});
+        check(reply.outcome == Outcome::done && t().asked == 0, "the person refuses: " + rig.why(reply));
+        const auto refused = rig.sim->tick();
+        Tick next = 0;
+        for (int i = 0; i < 3600 && next == 0; ++i) {
+            rig.run(1);
+            if (t().asked != 0 && t().changing_until == 0) next = rig.sim->tick();
+        }
+        check(next != 0 && next - refused >= 3000 && next - refused <= 3020,
+              "after the refusal Липовая asks again five minutes later (rules 11 to 13: a minute): " + std::to_string(next - refused) + " ticks");
+        reply = rig.command(GiveConsent{stretch, track, true});
+        check(reply.outcome == Outcome::done, "the person gives the consent: " + rig.why(reply));
+        rig.run(100);
+        check(t().dir == -1, "track II runs to Берёзово again");
+        rig.run(100);
+        const auto* go = rig.st().from_signal(rig.in(), rig.in().signal("Липовая:ЧII"));
+        check(go != nullptr && rig.in().at(go->route).cls == RouteClass::departure, "and 2004 has its departure from ЧII by it");
+    }
+
+    // A person's change stands five minutes when no train goes over the track: Липовая's train waits
+    // from the start, the request comes only then.
+    {
+        sim::Scenario scenario;
+        scenario.trains.push_back({"2004", 1, -1, 30, "Липовая:4П", 400, 70, {}, false});
+        Rig rig(line, scenario);
+        rig.run(2);
+        const auto stretch = rig.in().stretch("Берёзово — Липовая");
+        const auto track = track_named(rig.in(), stretch, "II");
+        const auto t = [&]() -> const StretchTrackState& { return rig.st().stretches[ix(stretch)][track]; };
+        const auto turned_at = rig.sim->tick();
+        auto reply = rig.command(ChangeDirection{stretch, track});
+        check(reply.outcome == Outcome::done, "Берёзово turns the free track II: " + rig.why(reply));
+        // The hold and the wait are the simulator's state: a snapshot carries them.
+        rig.run(400);
+        std::string error;
+        const auto copy = sim::Simulator::restore(line, rig.sim->snapshot(), error);
+        check(copy && error.empty() && copy->hash() == rig.sim->hash(), "a snapshot with a person's hold and a waiting train restores to the same hash: " + error);
+        if (copy) {
+            const auto canon = copy->state_text();
+            check(canon.find("hand_holds") != std::string::npos && canon.find("waits") != std::string::npos, "the snapshot names the hold and the wait");
+        }
+        Tick asked = 0;
+        for (int i = 0; i < 3600 && asked == 0; ++i) {
+            rig.run(1);
+            if (t().asked != 0 && t().changing_until == 0) asked = rig.sim->tick();
+        }
+        check(asked != 0 && asked - turned_at >= 3000 && asked - turned_at <= 3020,
+              "with 2004 waiting from 30 s, Липовая asks for track II five minutes after the person turned it: " + std::to_string(asked - turned_at) + " ticks");
+    }
+}
+
+// The same rules on a single track both ways run on, in a whole line (dynamics): a line of two passing
+// stations made from the trainer's one with track II taken off the stretches.
+std::shared_ptr<const sim::Line> single_track_line() {
+    std::ifstream file(OPENRTS_SOURCE_DIR "/arm/demo/sim-passing.layout.json5", std::ios::binary);
+    std::string layout((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    // A checkout with CRLF line ends (CI's Windows runner, 2026-12-21): the lines below are matched with LF.
+    std::erase(layout, '\r');
+    bool ok = !layout.empty();
+    const auto cut = [&](const std::string& line_text) {
+        const auto at = layout.find(line_text);
+        if (at == std::string::npos) {
+            ok = false;
+            return;
+        }
+        layout.erase(at, line_text.size());
+    };
+    const auto swap = [&](const std::string& from, const std::string& to) {
+        const auto at = layout.find(from);
+        if (at == std::string::npos) {
+            ok = false;
+            return;
+        }
+        layout.replace(at, from.size(), to);
+    };
+    cut("    {section: \"Л-II-2\", a: [-2.5, 2], b: [0, 2], stretch: -1},\n");
+    cut("    {section: \"Л-II-1\", a: [0, 2], b: [2.5, 2], stretch: -1},\n");
+    cut("    {section: \"Пр-II-1\", a: [41.5, 2], b: [44, 2], stretch: -1},\n");
+    cut("    {section: \"Пр-II-2\", a: [44, 2], b: [46.5, 2], stretch: -1},\n");
+    cut("    {name: \"НД\", at: [2.5, 2], dir: +1, kind: \"entry\", wrong_track: true},\n");
+    cut("    {name: \"Ч\", at: [41.5, 2], dir: -1, kind: \"entry\"},\n");
+    swap("{name: \"ЧД\", at: [41.5, 0], dir: -1, kind: \"entry\", wrong_track: true}", "{name: \"Ч\", at: [41.5, 0], dir: -1, kind: \"entry\"}");
+    swap("{name: \"2\", at: [0, 2], dir: -1, kind: \"block\"}", "{name: \"2\", at: [0, 0], dir: -1, kind: \"block\"}");
+    swap("{name: \"4\", at: [44, 2], dir: -1, kind: \"block\"}", "{name: \"4\", at: [44, 0], dir: -1, kind: \"block\"}");
+    cut("    {stretch: \"left\", track: \"II\", at: [-2, 2], normal: -1},\n");
+    cut("    {stretch: \"right\", track: \"II\", at: [46, 2], normal: -1},\n");
+    check(ok, "the single-track station is made from the passing station's layout");
+    if (!ok) return nullptr;
+    sim::LineFiles files;
+    files.main = "single-track.json5";
+    files.texts.push_back({"single-track.json5", R"({
+  name: "Ясеневая — Рябиновая",
+  stations: [
+    {name: "Ясеневая", km: 0.0, layout: "single.layout.json5", axis: 22},
+    {name: "Рябиновая", km: 8.0, layout: "single.layout.json5", axis: 22},
+  ],
+  stretches: [
+    {name: "подход к Ясеневой", b: "Ясеневая", block_m: 1200},
+    {name: "Ясеневая — Рябиновая", a: "Ясеневая", b: "Рябиновая", middle: 2},
+    {name: "подход к Рябиновой", a: "Рябиновая", block_m: 1200},
+  ],
+  scenario: {start: "08:00", seed: 1, rules: "game"},
+})"});
+    files.texts.push_back({"single.layout.json5", layout});
+    auto loaded = sim::load_line(std::move(files));
+    check(loaded.ok(), "the single-track line loads: " + loaded.error);
+    return loaded.line;
+}
+
+void test_single_track_turns(const std::shared_ptr<const sim::Line>& line) {
+    if (!line) return;
+    const auto& in = *line->infra;
+    const auto stretch = in.stretch("Ясеневая — Рябиновая");
+    check(stretch != StretchId::none && in.at(stretch).tracks.size() == 1, "Ясеневая — Рябиновая is one track");
+    if (stretch == StretchId::none || in.at(stretch).tracks.size() != 1) return;
+    // Nobody at either station. 2001 and 2002 wait from the start, each at its side; 2003 comes to
+    // Ясеневая a minute later. The track runs to Рябиновая (its normal way): 2001 goes first (a tie,
+    // the normal way first), then 2002, which has waited longer than 2003 (rules 1 to 13: 2003 followed
+    // 2001 by the same way, and 2002 waited for the last of them).
+    const auto run_order = [&](const bool late_third) {
+        sim::Scenario scenario;
+        scenario.dynamics = true;
+        scenario.controls.push_back({"Ясеневая", Control::nobody, 0});
+        scenario.trains.push_back({"2001", 1, +1, 0, "Ясеневая:IП", 300, 80, {}, false});
+        scenario.trains.push_back({"2002", 1, -1, 0, "Рябиновая:IП", 300, 80, {}, false});
+        scenario.trains.push_back({"2003", 1, +1, late_third ? 60u : 0u, "Ясеневая:3П", 300, 80, {}, false});
+        Rig rig(line, scenario, "Ясеневая");
+        std::vector<std::string> order;
+        for (int i = 0; i < 40000 && order.size() < 3; ++i) {
+            rig.run(1);
+            for (const auto sec : rig.in().at(stretch).tracks[0].sections)
+                if (const auto* t = rig.st().train_in(sec); t && std::find(order.begin(), order.end(), t->number) == order.end()) order.push_back(t->number);
+        }
+        std::string text;
+        for (const auto& n : order) text += (text.empty() ? "" : ", ") + n;
+        return text;
+    };
+    const auto order = run_order(true);
+    check(order == "2001, 2002, 2003", "on the single track the train that waited longer goes first once it is free: " + order);
+    // All three waiting from the start: the normal way's two first, then the other way's.
+    const auto ties = run_order(false);
+    check(ties == "2001, 2003, 2002" || ties == "2003, 2001, 2002", "waiting as long, the track's normal way goes first: " + ties);
 }
 
 // --- The canonical form
@@ -2856,6 +3210,9 @@ int main(int argc, char** argv) {
     test_direction(loaded.line);
     test_control(loaded.line);
     test_automation(loaded.line);
+    test_wrong_track_reception(loaded.line);
+    test_ask_back_for_a_train(loaded.line);
+    test_single_track_turns(single_track_line());
     test_shunting_end(loaded.line);
     test_dead_end(loaded.line);
     test_reception_rule(loaded.line);

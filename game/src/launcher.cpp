@@ -960,6 +960,13 @@ struct Launcher::State {
     std::array<char, 24> room_code{};
     int room_visibility = 0; // 0 private, 1 public
     int room_route = -1;
+    int room_minutes = 12 * 60; // the room's clock, season and weather as the server starts
+    int room_season = 1;
+    int room_weather = 0;
+    bool room_dynamic_weather = false;
+    int room_players = 10; // the room's places, the host included (2..10)
+    int room_pending_minutes = 12 * 60, room_pending_season = 1, room_pending_weather = 0, room_pending_players = 10;
+    bool room_pending_dynamic_weather = false;
     int room_error_status = 0;
     std::string room_error;
     std::string room_status;
@@ -978,7 +985,12 @@ struct Launcher::State {
         int localPort = 0;
         int nativeDataPort = 0;
         int players = 0;
-        int maxPlayers = 9;
+        int maxPlayers = 9; // the guests' places (the relay's count); totalPlayers adds the host
+        int totalPlayers = 10;
+        int minutes = 12 * 60;
+        int season = 1;
+        int weather = 0;
+        bool dynamic_weather = false;
         long long expiresAt = 0;
 #ifdef _WIN32
         HANDLE server_process = nullptr;
@@ -1980,13 +1992,19 @@ struct Launcher::State {
         room_status = "Создаю комнату...";
         room_creating = true;
         room_create_public = room_visibility == 1;
+        room_pending_minutes = std::clamp(room_minutes, 0, 24 * 60 - 1);
+        room_pending_season = std::clamp(room_season, 0, 3);
+        room_pending_weather = std::clamp(room_weather, 0, 3);
+        room_pending_dynamic_weather = room_dynamic_weather;
+        room_pending_players = std::clamp(room_players, 2, 10);
         const std::string token = account_token;
         const std::string visibility = room_create_public ? "public" : "private";
         const std::string route = routes[static_cast<std::size_t>(room_route)];
         const std::string title = (account_nick().empty() ? std::string("Комната") : account_nick()) + ": " + route;
-        room_create_future = std::async(std::launch::async, [token, visibility, title, route] {
-            // The relay counts the guests; with the host a room holds 10 people.
-            return mp::create_room(token, visibility, title, route, 9);
+        const int guests = room_pending_players - 1;
+        room_create_future = std::async(std::launch::async, [token, visibility, title, route, guests] {
+            // The relay counts the guests; the host makes one more place.
+            return mp::create_room(token, visibility, title, route, guests);
         });
     }
 
@@ -2004,6 +2022,9 @@ struct Launcher::State {
         host_room.password = random_host_token();
         host_room.nick = account_nick();
         host_room.relayAddress = mp::relay_data_address(host_room.dataHost, host_room.nativeDataPort, 0);
+        char room_time[16];
+        std::snprintf(room_time, sizeof room_time, "%02d:%02d", host_room.minutes / 60, host_room.minutes % 60);
+        const int guests = std::clamp(host_room.totalPlayers - 1, 1, 9);
         std::vector<std::string> args{utf8(server),
                                       "--root",
                                       utf8(root),
@@ -2014,6 +2035,7 @@ struct Launcher::State {
                                       "--local",
                                       "--no-consoles",
                                       "--no-window",
+                                      "--client-runs-trains",
                                       "--autosave",
                                       "0",
                                       "--host-nick",
@@ -2021,12 +2043,19 @@ struct Launcher::State {
                                       "--host-token",
                                       host_room.password,
                                       "--max-players",
-                                      "10",
+                                      std::to_string(host_room.totalPlayers),
+                                      "--time",
+                                      room_time,
+                                      "--season",
+                                      season_keys[std::clamp(host_room.season, 0, 3)],
+                                      "--weather",
+                                      weather_keys[std::clamp(host_room.weather, 0, 3)],
                                       "--relay",
                                       host_room.relayAddress,
                                       host_room.roomId,
                                       host_room.hostSecret,
-                                      "8"};
+                                      std::to_string(guests)};
+        if (host_room.dynamic_weather) args.push_back("--weather-dynamic");
         std::string command;
         for (const auto& arg : args) command += (command.empty() ? "" : " ") + quoted(arg);
         auto wide = wide_text(command);
@@ -2095,6 +2124,9 @@ struct Launcher::State {
         request.console = false;
         request.host = true;
         request.password = host_room.password;
+        request.minutes = std::clamp(host_room.minutes, 0, 24 * 60 - 1);
+        request.season = std::clamp(host_room.season, 0, 3);
+        request.weather = std::clamp(host_room.weather, 0, 3);
         request.start_view = 1;
         request.sound = sound;
         request.volume = volume;
@@ -2141,7 +2173,12 @@ struct Launcher::State {
                 host_room.nativeDataPort = result.nativeDataPort > 0 ? result.nativeDataPort : result.dataPort;
                 host_room.route = room_route >= 0 && room_route < static_cast<int>(routes.size()) ? routes[static_cast<std::size_t>(room_route)] : std::string();
                 host_room.is_public = room_create_public;
-                host_room.maxPlayers = 9;
+                host_room.totalPlayers = room_pending_players;
+                host_room.maxPlayers = room_pending_players - 1;
+                host_room.minutes = room_pending_minutes;
+                host_room.season = room_pending_season;
+                host_room.weather = room_pending_weather;
+                host_room.dynamic_weather = room_pending_dynamic_weather;
                 host_room.expiresAt = result.expiresAt;
                 ++rooms_generation;
                 rooms_fetched_once = false;
@@ -2186,6 +2223,7 @@ struct Launcher::State {
             if (beat.ok) {
                 host_room.players = beat.players;
                 host_room.maxPlayers = beat.maxPlayers;
+                host_room.totalPlayers = beat.maxPlayers + 1;
                 host_room.expiresAt = beat.expiresAt;
             } else if (!host_room.active && !host_room.error.empty()) {
                 // Keep the first error; the room will expire on the relay.
@@ -3367,6 +3405,50 @@ void Launcher::State::draw_multiplayer() {
             ImGui::PopStyleColor(3);
             ImGui::PopStyleVar(2);
             y = combo_bottom + 10.0f * scale;
+            // The room's clock, season, weather and places (the host makes one
+            // of them): the server starts with them, the relay takes the guests.
+            {
+                const float label_width = 132.0f * scale;
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f * scale);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8.0f * scale, 6.0f * scale});
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4{1.0f, 1.0f, 1.0f, 0.06f});
+                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4{1.0f, 1.0f, 1.0f, 0.10f});
+                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4{1.0f, 1.0f, 1.0f, 0.12f});
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4{1.0f, 1.0f, 1.0f, 0.14f});
+                const auto row = [&](const char* label) {
+                    ImGui::SetCursorScreenPos({sx, y});
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted(label);
+                    ImGui::SetCursorScreenPos({sx + label_width, y});
+                    ImGui::SetNextItemWidth(panel_width - label_width);
+                };
+                char time_text[32];
+                std::snprintf(time_text, sizeof time_text, "Время %02d:%02d", room_minutes / 60, room_minutes % 60);
+                row(time_text);
+                ImGui::SliderInt("##room_time", &room_minutes, 0, 24 * 60 - 1, " ");
+                y = ImGui::GetItemRectMax().y + 6.0f * scale;
+                const char* seasons[4];
+                for (int i = 0; i < 4; ++i) seasons[i] = tr(season_names[i]);
+                row("Сезон");
+                menu_combo("##room_season", &room_season, seasons, 4);
+                y = ImGui::GetItemRectMax().y + 6.0f * scale;
+                const char* weathers[4];
+                for (int i = 0; i < 4; ++i) weathers[i] = tr(weather_names[i]);
+                row("Погода");
+                menu_combo("##room_weather", &room_weather, weathers, 4);
+                y = ImGui::GetItemRectMax().y + 6.0f * scale;
+                {
+                    ImGui::SetCursorScreenPos({sx + label_width, y});
+                    const std::string dynamic_label = std::string(tr("Dynamic weather")) + "##room_dynamic_weather";
+                    ImGui::Checkbox(dynamic_label.c_str(), &room_dynamic_weather);
+                    y = ImGui::GetItemRectMax().y + 6.0f * scale;
+                }
+                row("Игроков (2–10)");
+                ImGui::SliderInt("##room_players", &room_players, 2, 10, "%d");
+                y = ImGui::GetItemRectMax().y + 10.0f * scale;
+                ImGui::PopStyleColor(4);
+                ImGui::PopStyleVar(2);
+            }
             const Rect create_btn{{sx, y}, {sx + panel_width, y + 44.0f * scale}};
             if (plate("##room_create", create_btn, room_creating ? "Создаю комнату..." : "Создать комнату",
                       !room_blocked && !account_token.empty() && room_route >= 0, false))
@@ -4753,6 +4835,9 @@ void Launcher::show_tab(const std::string_view key) {
         state_->page = State::Page::multiplayer;
     } else if (key == "multiplayer") {
         state_->page = State::Page::multiplayer;
+    } else if (key == "rooms") {
+        state_->page = State::Page::multiplayer;
+        state_->mp_tab = 1;
     } else if (key == "info") {
         state_->page = State::Page::settings;
         state_->settings_section = 2;

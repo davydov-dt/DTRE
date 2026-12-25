@@ -339,6 +339,7 @@ constexpr TextPair texts[] = {
 
     // The server window (server/src/server_window.cpp): its «Моды» tab, the start form.
     {"Mods", "Моды"},
+    {"MODS_OPENRTS: not in openrts.ini's [Mods], so not used: %s", "MODS_OPENRTS: не записаны в [Mods] файла openrts.ini, поэтому не подключены: %s"},
     {"No script mods run on this server: their ids go in the start form's \"Script mods\" or after --mod (docs/mods-api.md).",
      "На этом сервере нет скриптовых модов: их id указываются в поле «Скриптовые моды» формы запуска или после --mod (docs/mods-api.md)."},
     {"Script mods (their ids, by spaces)", "Скриптовые моды (их id через пробел)"},

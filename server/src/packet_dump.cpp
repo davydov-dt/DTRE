@@ -67,6 +67,9 @@ bool PacketDump::start(std::filesystem::path file, std::string& error) {
     static constexpr char magic[8] = {'M', 'P', 'D', 'U', 'M', 'P', '1', '\0'};
     out_.write(magic, sizeof magic);
     file_ = std::move(file);
+    first_ = file_;
+    files_ = {file_};
+    next_number_ = 2;
     active_ = true;
     bytes_ = sizeof magic;
     frames_ = 0;
@@ -75,6 +78,49 @@ bool PacketDump::start(std::filesystem::path file, std::string& error) {
     const auto text = "openRTS server " + std::string(core::version_text()) + ", " + local_time("%Y-%m-%d %H:%M:%S");
     frame(6, 0, 0, static_cast<std::uint32_t>(text.size() + 6), reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
     return true;
+}
+
+void PacketDump::next_file_locked() {
+    // <first>_2.mpdump, _3, ...: the next number free.
+    const auto stem = first_.stem().u8string();
+    const auto extension = first_.extension().u8string();
+    std::filesystem::path next;
+    std::error_code ec;
+    for (;;) {
+        const auto number = std::to_string(next_number_++);
+        const auto name = stem + u8"_" + std::u8string(number.begin(), number.end()) + extension;
+        next = first_.parent_path() / std::filesystem::path(name);
+        if (!std::filesystem::exists(next, ec)) break;
+    }
+    const auto note = "continued in " + core::path_text(next);
+    frame(6, 0, 0, static_cast<std::uint32_t>(note.size() + 6), reinterpret_cast<const std::uint8_t*>(note.data()), note.size(), true);
+    out_.close();
+    const auto previous = file_;
+    out_.open(next, std::ios::binary | std::ios::trunc);
+    if (!out_) {
+        stopped_ = trf("the packet dump stopped: could not write %s", core::path_text(next).c_str());
+        active_ = false;
+        return;
+    }
+    static constexpr char magic[8] = {'M', 'P', 'D', 'U', 'M', 'P', '1', '\0'};
+    out_.write(magic, sizeof magic);
+    file_ = next;
+    files_.push_back(next);
+    bytes_ = sizeof magic;
+    // Its times go on from the first file's start.
+    const auto text = "openRTS server " + std::string(core::version_text()) + ", continued from " + core::path_text(previous);
+    frame(6, 0, 0, static_cast<std::uint32_t>(text.size() + 6), reinterpret_cast<const std::uint8_t*>(text.data()), text.size(), true);
+    std::string deleted;
+    while (files_.size() > keep_) {
+        std::filesystem::remove(files_.front(), ec);
+        if (!deleted.empty()) deleted += ", ";
+        deleted += core::path_text(files_.front());
+        files_.erase(files_.begin());
+    }
+    stopped_ = deleted.empty() ? trf("the packet dump reached %.0f MB, goes on in %s", static_cast<double>(limit_) / (1024.0 * 1024.0),
+                                     core::path_text(next).c_str())
+                               : trf("the packet dump reached %.0f MB, goes on in %s (its oldest file deleted: %s)",
+                                     static_cast<double>(limit_) / (1024.0 * 1024.0), core::path_text(next).c_str(), deleted.c_str());
 }
 
 void PacketDump::stop(const std::string_view why) {
@@ -119,6 +165,11 @@ void PacketDump::set_limit(const std::uint64_t bytes) {
     limit_ = bytes;
 }
 
+void PacketDump::set_keep(const unsigned files) {
+    std::lock_guard lock(mutex_);
+    keep_ = files;
+}
+
 std::string PacketDump::take_stopped() {
     std::lock_guard lock(mutex_);
     return std::exchange(stopped_, {});
@@ -145,6 +196,8 @@ void PacketDump::raw(const std::uint8_t kind, const ConnectionId connection, con
         stopped_ = trf("the packet dump stopped: could not write %s", core::path_text(file_).c_str());
         out_.close();
         active_ = false;
+    } else if (bytes_ >= limit_ && keep_ > 0) {
+        next_file_locked();
     } else if (bytes_ >= limit_) {
         stopped_ = trf("the packet dump stopped at its limit, %.0f MB: %s", static_cast<double>(limit_) / (1024.0 * 1024.0),
                        core::path_text(file_).c_str());
@@ -220,6 +273,13 @@ void DumpingTransport::send_message(const ConnectionId to, const std::uint32_t t
 void DumpingTransport::close(const ConnectionId to) {
     dump_.note(to, "closed by the server");
     inner_.close(to);
+}
+
+void DumpingTransport::drop(const ConnectionId to, net::Bytes last, const std::uint32_t type) {
+    if (type != 0) dump_.message(to, type, last, false);
+    else if (!last.empty()) dump_.sent(to, last);
+    dump_.note(to, "dropped by the server (its queue with it)");
+    inner_.drop(to, std::move(last), type);
 }
 
 bool DumpingTransport::send_datagram(const ConnectionId to, const net::Bytes& bytes) {

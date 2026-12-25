@@ -3,8 +3,8 @@
 // its place in the tick (n); time is for reading only. end: the tick and the hash
 // of the state it must end in when played again.
 {
-  format: 2,
-  rules: 12,
+  format: 3,
+  rules: 14,
   title: "Ложная занятость 9СП: пригласительный сигнал с удержанием и искусственное размыкание",
   line: "sim-line",
   infra: "99444ed00bc606cc3c80f3f571711a15",

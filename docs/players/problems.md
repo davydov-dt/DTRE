@@ -10,7 +10,10 @@
 | The window does not open, or the screen is black | Update the video card's driver. In the start menu: "Graphics" → "Graphics API" → DirectX 12 |
 | About one frame a second | The video card is not used: the processor draws. Install the video card's driver from its maker's site; if that does not help, "Graphics API" → OpenGL |
 | A locomotive with a DLL does not respond, the cab window is empty | `openrts-dllhost32.exe` must lie beside `openrts_viewer.exe`. An antivirus may stop it: add the openRTS folder to its exceptions |
+| In the cab the brake valve, the lights and the switches do nothing; an orange line says "This cab does not drive the train: car N's cab does" | The train is still worked from the other cab (for example its reverser key was put in there). Go to that cab, give it up as the locomotive wants it (usually the reverser key or handle to 0 and taken out), then come back |
+| A note says "Windows's registry has no MVer = 1 in RTS's key", and some trains lose traction or keep the main breaker off | That is the trains' own check. Start the game once from the launcher of the build those trains came with: it writes the key |
 | The settings are "broken" | Delete `viewer_state.ini` in `%LOCALAPPDATA%\openRTS`: everything goes back to the start |
+| Trains come off the rails on curves at the posted speed limit (often on routes converted from ZDSim, whose limits do not match their curves) | Esc → "Settings" → "Brakes" → "Derailment": Off (or the start menu's "Settings" → "Brakes"). In a network game the server decides: its host unticks "Сход с рельсов" in the server's start form or starts it with `--no-derail` |
 
 ## Low FPS
 

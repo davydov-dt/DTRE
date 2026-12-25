@@ -84,9 +84,10 @@ train put there can be driven by you from the keyboard.
 
 ## Graphics
 
-By default the picture is **as in RTS**. F10 switches to openRTS's
-renderer: shadows, every lamp, soft shade in corners, haze; if you like,
-ray tracing, DLSS, HDR. Details:
+By default the picture is **openRTS's** (since 2026-12-21; on graphics
+built into the processor as in RTS): shadows, every lamp, soft shade in
+corners, haze, HDR and physically based light; if you like, ray tracing,
+DLSS. F10 switches to the picture as in RTS. Details:
 [In plain words: graphics](../plain/graphics.md).
 
 ## Mods

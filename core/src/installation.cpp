@@ -225,12 +225,65 @@ void mount_installation(Vfs& vfs, const fs::path& root, const InstallationConfig
     vfs.build_index();
 }
 
+std::vector<std::string> unlisted_mods(const fs::path& root, const InstallationConfig& config) {
+    std::vector<std::string> out;
+    const auto mods = find_child(root, "MODS_OPENRTS");
+    if (!mods) return out;
+    std::set<std::string> listed;
+    for (const auto& name : config.mods) listed.insert(fold_case(trim(name)));
+    std::error_code error;
+    for (const auto& entry : fs::directory_iterator(*mods, error)) {
+        const auto spelled = entry.path().filename().u8string();
+        const std::string name(reinterpret_cast<const char*>(spelled.data()), spelled.size());
+        if (name.empty() || name.front() == '.') continue;
+        std::error_code e;
+        const bool zip = fold_case(name).ends_with(".zip") && entry.is_regular_file(e);
+        if (!entry.is_directory(e) && !zip) continue;
+        if (!listed.contains(fold_case(name))) out.push_back(name);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 std::size_t mount_new_built_routes(Vfs& vfs, const fs::path& root) {
     std::set<fs::path> mounted;
     for (const auto& source : vfs.sources()) mounted.insert(source.location.lexically_normal());
     const auto count = mount_built_routes(vfs, root, mounted);
     if (count > 0) vfs.build_index();
     return count;
+}
+
+std::vector<std::string> installation_routes(const Vfs& vfs, const std::string_view extension) {
+    const auto ascii_lower = [](std::string text) {
+        for (auto& c : text) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return text;
+    };
+    const auto wanted = ascii_lower(std::string(extension));
+    std::vector<std::string> names;
+    const auto folder = VirtualPath::parse("ROUTES");
+    if (!folder) return names;
+    for (const auto& entry : vfs.list(*folder)) {
+        if (!entry.directory) continue;
+        bool found = false;
+        for (const auto& file : vfs.list(entry.path)) {
+            if (!file.directory && ascii_lower(std::string(file.path.filename())).ends_with(wanted)) {
+                found = true;
+                break;
+            }
+        }
+        if (found) names.emplace_back(entry.path.filename());
+    }
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
+}
+
+std::vector<std::string> installation_routes(const fs::path& root, const std::string_view extension) {
+    Vfs vfs;
+    mount_installation(vfs, root, load_installation_config(root));
+    return installation_routes(vfs, extension);
 }
 
 std::optional<fs::path> registered_installation() {

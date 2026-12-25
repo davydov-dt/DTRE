@@ -29,6 +29,8 @@ struct Finder {
     std::vector<std::uint32_t> visits;
     std::vector<std::uint32_t> touched;
     std::size_t walks_dropped = 0;
+    // By section: a station track with a signal for trains (entry, exit, route) at an end, either way.
+    std::vector<char> for_trains;
     // The ways out past the entry signals, by their start and that signal (Route::beyond_entry).
     std::map<std::pair<SignalId, SignalId>, Route> beyond;
 
@@ -44,6 +46,19 @@ struct Finder {
     SectionId first_section(std::uint32_t at, int dir) const {
         const auto* out = in.out(at, dir);
         return out[0] == no_edge ? SectionId::none : in.edges[out[0]].section;
+    }
+
+    // A departure that runs along a station track with no signal for trains at either end (shunting
+    // signals only: a park's) goes round the tracks for trains and their exit signals: no route
+    // (testers 2026-12-22: Краснодар-2's НМIС to «ЧД» offered over the park's 14 or 12 and 12А, round
+    // НI, 1н's exit signal).
+    bool through_a_park(const std::vector<std::uint32_t>& path) const {
+        for (const auto e : path) {
+            const auto sec = in.edges[e].section;
+            const auto& section = in.sections[ix(sec)];
+            if (section.kind == SectionKind::track && !section.track.empty() && !for_trains[ix(sec)]) return true;
+        }
+        return false;
     }
 
     // The station's border for a walk from one of its signals: a stretch's block section, or
@@ -315,7 +330,8 @@ struct Finder {
                 if (step == Step::border) {
                     // The station's border.
                     if (walk.path.empty()) continue;
-                    if (kind == RouteKind::train && departure) add_route(start, kind, RouteClass::departure, walk, SectionId::none, sec, false, at, false);
+                    if (kind == RouteKind::train && departure && !through_a_park(walk.path))
+                        add_route(start, kind, RouteClass::departure, walk, SectionId::none, sec, false, at, false);
                     continue;
                 }
                 if (step == Step::onto_track) {
@@ -446,6 +462,15 @@ struct Finder {
     void routes() {
         best.assign(in.edges.size(), unreached);
         visits.assign(in.edges.size(), 0);
+        for_trains.assign(in.sections.size(), 0);
+        for (const auto& g : in.signals) {
+            if (g.kind != SignalKind::entry && g.kind != SignalKind::exit && g.kind != SignalKind::route) continue;
+            for (const int d : {+1, -1}) {
+                const auto* out = in.out(g.node, d);
+                for (int i = 0; i < 2; ++i)
+                    if (out[i] != no_edge) for_trains[ix(in.edges[out[i]].section)] = 1;
+            }
+        }
         if (report) report->stations.assign(in.stations.size(), {});
         for (std::size_t si = 0; si < in.stations.size(); ++si) {
             RouteSearchReport::Station counts;
@@ -496,6 +521,18 @@ struct Finder {
         // The ways out past the entry signals stand after the table (infrastructure.hpp, Route::beyond_entry).
         for (auto& [ends, route] : beyond) in.routes.push_back(std::move(route));
         beyond.clear();
+        // Routes still named alike (two signals of one station with one name in the route's data):
+        // the first keeps its name, the others are numbered in the order found, the same on every start.
+        std::map<std::string, std::uint32_t> alike;
+        for (const auto& r : in.routes) ++alike[r.key];
+        std::map<std::string, std::uint32_t> numbered;
+        for (auto& r : in.routes) {
+            if (alike[r.key] < 2) continue;
+            const auto n = ++numbered[r.key];
+            if (n == 1) continue;
+            r.name += " (" + std::to_string(n) + ")";
+            r.key += " №" + std::to_string(n);
+        }
         std::set<std::string> keys;
         for (const auto& r : in.routes)
             if (!keys.insert(r.key).second) fail("two routes are named " + r.key);

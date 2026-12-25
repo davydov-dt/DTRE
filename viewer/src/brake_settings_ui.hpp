@@ -34,13 +34,18 @@ struct BrakeSettings {
     int own_savpe = 1;
     int passenger_gear = 0;    // passenger_gear: under openRTS's couplers the passenger cars' and multiple units' draft gear: 0 the files' couplings, 1 Р-2П, 2 Р-5П (experimental)
     int own_couplers = 0;      // own_couplers: 1 openRTS's (draft gears), 0 RTS's springs         // own_savpe: 1 openRTS's САВПЭ (Usavp.dll not loaded)           // dll_64: the locomotive DLLs' 64-bit builds where a consist has them all (LegacyConsist::set_prefer_64bit_dlls)
+    // derailment: cars come off the rails (simulation::TrainSettings::derailment)
+    // in every train of a single player's world; on in both presets (RTS
+    // derails) and not part of them: a preset chosen keeps it. A network
+    // game's server decides for its trains (--no-derail), this not used there.
+    bool derailment = true;
     bool operator==(const BrakeSettings&) const = default;
 };
 
 enum class BrakePreset { openrts, rts, own };
 
 // The preset's settings (the КЛУБ's object line and map, the overcharge's
-// removal and the freight cars' auto mode stay as they are).
+// removal, the freight cars' auto mode and derailment stay as they are).
 [[nodiscard]] BrakeSettings brake_preset(BrakePreset preset, const BrakeSettings& now);
 [[nodiscard]] BrakePreset brake_preset_of(const BrakeSettings& settings);
 
@@ -55,6 +60,9 @@ struct BrakeSettingsStatus {
     std::string map;       // the ЭК's map
     std::string condition; // this train's wear
     std::string pressing;  // this train's shoes' force
+    // A network game: the server decides what is the world's (derailment);
+    // shown, not changed here.
+    bool network = false;
 };
 
 // Draws the section (ImGui); remembers what was changed. True when

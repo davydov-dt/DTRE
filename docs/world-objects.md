@@ -34,6 +34,18 @@ flashing lights on Kuban, Chernyshevsk, ДЖД and Kievskij hod
 (`R-rrcros_lighters.s`: 40 frames at 30 fps, placed as `Static`) stood
 dark before (testers 2026-12-03). openRTS: `viewer/src/viewer_scene.cpp`.
 
+**Objects without a model (2026-12-20):** an object whose shape is found
+neither in the route's `SHAPES` nor in `GLOBAL` is not drawn, by RTS or by
+openRTS, and neither says so (testers: objects carried from one route to
+another in TSRE came without their shapes). Once a route is loaded the
+game walks all its tiles in the background and, if there are such objects,
+writes `missing_models_<route>.txt` in its user data folder
+(`%LOCALAPPDATA%\openRTS`) and one line in the log. For each model: how
+many objects, the installed routes that have it, the textures it needs
+from there that the route lacks, and the objects by tile, UiD and place
+(the first 40). With none an old list of the route is removed.
+`viewer/src/missing_models.*`.
+
 ## Forests
 
 `Forest ( TreeTexture Area ScaleRange Population TreeSize )` (`0x41B6D0`):

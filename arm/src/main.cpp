@@ -38,6 +38,8 @@
 #include <openrts/core/installation.hpp>
 #include <openrts/core/user_data.hpp>
 #include <openrts/formats/png_file.hpp>
+#include <openrts/platform/power_throttling.hpp>
+#include <openrts/ui/layout.hpp>
 #include <openrts/ui/text.hpp>
 
 #ifdef _WIN32
@@ -231,6 +233,8 @@ int run(const Options& o) {
         return 0;
     }
     ui::set_ui_language(ui::UiLanguage::russian);
+    // Never slowed by Windows behind another window (power_throttling.hpp).
+    if (const auto line = platform::never_throttle_line(); !line.empty()) std::printf("%s\n", line.c_str());
     arm::SceneResult loaded;
     if (o.demo) {
         loaded = arm::load_scene(folder, o.sheet);
@@ -344,6 +348,7 @@ int run(const Options& o) {
                 io.DisplaySize = {static_cast<float>(o.width), static_cast<float>(o.height)};
                 io.DisplayFramebufferScale = {1.0f, 1.0f};
             }
+            openrts::ui::narrow_collapsed_windows();
             ImGui::NewFrame();
             const double now = glfwGetTime();
             // --live: the simulator's time runs as in a window, the picture is taken after it.

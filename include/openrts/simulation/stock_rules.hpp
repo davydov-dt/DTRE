@@ -23,9 +23,11 @@
 // `distributor` (the one named so far: "483", "292", "305-000", "305-001",
 // nil), `compressor_on` / `compressor_off` (the governor, atm; nil when the
 // file gives none), `compressor_capacity` (m³ of free air a minute, nil: a
-// КТ-6), `draft_gear` ("Ш-1-ТМ"; nil: the file's coupling). The script
-// sets `distributor`, `compressor_on`, `compressor_off`,
-// `compressor_capacity`, `draft_gear` ("none" or nil: the file's); scripts run in their names' order, each seeing what
+// КТ-6), `draft_gear` ("Ш-1-ТМ"; nil: the file's coupling), `passenger`
+// (a passenger train's car where nothing names the train's category). The
+// script sets `distributor`, `compressor_on`, `compressor_off`,
+// `compressor_capacity`, `draft_gear` ("none" or nil: the file's),
+// `passenger`; scripts run in their names' order, each seeing what
 // the one before set.
 namespace openrts::simulation {
 

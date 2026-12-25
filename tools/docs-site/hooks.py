@@ -63,7 +63,7 @@ AUDIENCES = [
 # Technical's side menu by topic: (English name, Russian name, documents by
 # file stem, in reading order). A document not listed goes to "Other".
 TOPICS = [
-    ("Overview", "Обзор", ["roadmap"]),
+    ("Overview", "Обзор", ["roadmap", "research-leads"]),
     ("Content and mods", "Контент и моды",
      ["vfs", "vfs-tutorial-ru", "assets", "pbr-materials", "inspector", "placements", "saves"]),
     ("Trains", "Поезда",
@@ -74,7 +74,7 @@ TOPICS = [
       "native-signalling-implementation", "signalling-recordings", "traffic", "activities",
       "electrification", "cargo", "passengers"]),
     ("World and graphics", "Мир и графика",
-     ["world-objects", "grass", "weather", "sound", "shaders", "experimental-effects",
+     ["world-objects", "grass", "vegetation", "animation", "weather", "sound", "shaders", "experimental-effects",
       "ray-tracing", "renderer-capabilities", "vr", "benchmark", "profiling"]),
     ("Multiplayer", "Сетевая игра",
      ["server", "net", "net-authority", "net-protocol-v2", "mp-event-2026-11-28"]),

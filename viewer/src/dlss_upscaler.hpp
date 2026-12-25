@@ -32,6 +32,9 @@ struct DlssFrame {
     glm::vec3 eye{0.0f};
     float near_plane = 0.1f, far_plane = 10000.0f, vertical_fov = 1.0f, aspect = 1.0f;
     bool reset = false; // no last frame (a cut)
+    // The tone curve's exposure (the set one times the auto exposure's
+    // factor): DLSS weighs the frame as it is shown. 0: it guesses itself.
+    float exposure = 0.0f;
 };
 
 class DlssUpscaler {

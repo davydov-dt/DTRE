@@ -252,6 +252,8 @@ void World::Impl::check(const Route& r, bool invitation, RouteInstanceId self, s
         else if (s.local) reasons.push_back(reason(ReasonCode::switch_local, ref(w.sw)));
         else if (occupied(def.section)) reasons.push_back(reason(ReasonCode::switch_occupied, ref(w.sw), ref(def.section), !invitation));
     }
+    if (&r >= in.routes.data() && &r < in.routes.data() + in.routes.size())
+        crossing_obstacles(r, static_cast<RouteId>(&r - in.routes.data()), invitation, self, reasons);
     if (r.cls == RouteClass::departure && r.stretch != StretchId::none) {
         const auto& t = st.stretches[ix(r.stretch)][r.stretch_track];
         if (t.changing_until != 0) reasons.push_back(reason(ReasonCode::stretch_changing, ref(r.stretch, r.stretch_track), {}, true));
@@ -265,6 +267,34 @@ void World::Impl::check(const Route& r, bool invitation, RouteInstanceId self, s
         if (!invitation && r.kind == RouteKind::train && r.beyond != SectionId::none && occupied(r.beyond))
             reasons.push_back(reason(ReasonCode::block_occupied, ref(r.beyond), {}, true));
     }
+}
+
+// A diamond crossing (Infrastructure::crossings) is one route's at a time: a route over its other
+// side that still locks its section there is a conflicting one, as one onto the same track from the
+// other end is; a train on the other side holds it as a train on a section of the route would.
+void World::Impl::crossing_obstacles(const Route& r, const RouteId id, const bool invitation, const RouteInstanceId self,
+                                     std::vector<Reason>& reasons) const {
+    const auto mine = in.crossings_of(id);
+    if (mine.empty()) return;
+    for (const auto& other : st.routes) {
+        if (other.id == self || other.phase == Phase::waiting) continue;
+        bool against = false;
+        for (const auto& p : mine)
+            for (const auto& q : in.crossings_of(other.route))
+                if (q.crossing == p.crossing && q.side != p.side)
+                    for (const auto sec : q.sections) against = against || st.sections[ix(sec)].locked_by == other.id;
+        if (against) reasons.push_back(reason(ReasonCode::conflicting_route, ref(other.route), {}, true));
+    }
+    if (invitation) return;
+    if (const auto sec = crossing_train(r, id); sec != SectionId::none) reasons.push_back(reason(ReasonCode::section_occupied, ref(sec), {}, true));
+}
+
+SectionId World::Impl::crossing_train(const Route&, const RouteId id) const {
+    for (const auto& p : in.crossings_of(id)) {
+        const auto at = static_cast<std::size_t>(p.crossing) * 2 + (p.side == 0 ? 1 : 0);
+        if (at < crossing_busy.size() && crossing_busy[at] != SectionId::none) return crossing_busy[at];
+    }
+    return SectionId::none;
 }
 
 SectionId World::Impl::past(SignalId entry) const {

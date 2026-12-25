@@ -10,6 +10,7 @@
 #include <openrts/formats/route_database.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
+#include <openrts/ui/weather_controls.hpp>
 
 #include "viewer_state.hpp"
 
@@ -483,11 +484,14 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
             dispatching(net, trains, map, chosen);
             ImGui::EndTabItem();
         }
-        // OPENRTS_CONSOLE_TAB=placement (automated captures): that tab, the generator open.
-        static bool placement_first = [] {
+        // OPENRTS_CONSOLE_TAB=placement|weather (automated captures): that tab,
+        // the generator (the weather) open.
+        static const std::string first_tab = [] {
             const char* tab = std::getenv("OPENRTS_CONSOLE_TAB");
-            return tab && std::string(tab) == "placement";
+            return std::string(tab ? tab : "");
         }();
+        static bool placement_first = first_tab == "placement";
+        static bool weather_first = first_tab == "weather";
         if (ImGui::BeginTabItem(tr("Trains and placement"), nullptr, placement_first ? ImGuiTabItemFlags_SetSelected : 0)) {
             if (state) {
                 if (ImGui::BeginTable("##trains", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY,
@@ -692,6 +696,33 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
                             ImGui::EndDisabled();
                         }
                     }
+                    // Its category, the speed limits it obeys, set by hand or
+                    // by its number and cars; its kept state reset (testers
+                    // 2026-12-21: the server's "category" and "resetstate").
+                    {
+                        const char* categories[] = {tr("Other"), tr("Passenger"), tr("Freight")};
+                        static constexpr const char* words[] = {"other", "passenger", "freight"};
+                        ImGui::TextUnformatted(trf("Category: %s", categories[chosen->subtype < 3 ? chosen->subtype : 0]).c_str());
+                        for (const int k : {1, 2, 0}) {
+                            ui::same_line_for(categories[k]);
+                            if (ImGui::SmallButton((std::string(categories[k]) + "##category").c_str())) net.send_command("category " + id + " " + words[k]);
+                        }
+                        ui::same_line_for(tr("By its number and cars"));
+                        if (ImGui::SmallButton(tr("By its number and cars"))) net.send_command("category " + id + " auto");
+                        const char* states[] = {tr("Cold, everything off"), tr("Switched on, standing"), tr("Running")};
+                        static constexpr const char* state_words[] = {"cold", "on", "running"};
+                        ImGui::TextUnformatted(tr("Reset its state:"));
+                        ImGui::BeginDisabled(chosen->owner != 0);
+                        for (int s = 0; s < 3; ++s) {
+                            ui::same_line_for(states[s]);
+                            if (ImGui::SmallButton((std::string(states[s]) + "##reset_state").c_str()))
+                                net.send_command("resetstate " + id + " " + state_words[s]);
+                        }
+                        ImGui::EndDisabled();
+                        ImGui::TextWrapped("%s", chosen->owner != 0 ? tr("Take it back from its player first to reset its state.")
+                                                                    : tr("What was kept of it (air, devices, the DLLs' memory) is dropped; its number "
+                                                                         "and place stay; its next driver gets it as chosen."));
+                    }
                     // A TRAFFIC train the server drives (RTS's ДСП: "Начать
                     // движение" / "Остановить", "Изменить направление",
                     // "Задать скорость", "Разрешить прицепку").
@@ -825,7 +856,7 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
             if (ImGui::CollapsingHeader(tr("Placements"))) placements(net, trains);
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem(tr("Server"))) {
+        if (ImGui::BeginTabItem(tr("Server"), nullptr, weather_first ? ImGuiTabItemFlags_SetSelected : 0)) {
             // The players.
             if (ImGui::CollapsingHeader(tr("Players"), ImGuiTreeNodeFlags_DefaultOpen) && state) {
                 if (ImGui::BeginTable("##users", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders, ImVec2(ui::visible_width(), 0.0f))) {
@@ -874,6 +905,8 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
                     net.send_command("admit on");
                 }
             }
+            if (weather_first) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+            if (ImGui::CollapsingHeader(tr("Weather##console"))) weather(net);
             if (ImGui::CollapsingHeader(tr("Signals"))) signals(net, trains);
             // What the server answered, and any command.
             if (ImGui::CollapsingHeader(tr("Log and commands"), ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -1430,6 +1463,65 @@ void ConsolePanel::set_picked(NetSession& net, const net::ConsoleNext& next) {
     net.send_command(line);
     picked_.reset();
     next_asked_ = -10.0;
+}
+
+void ConsolePanel::weather(NetSession& net) {
+    const auto& w = net.server_weather();
+    if (!w) {
+        ui::wrapped_hint(tr("The server has not told its weather yet (an older openRTS server tells none)."));
+        return;
+    }
+    // What stands, or the dynamic weather (the server's `weather`).
+    static constexpr const char* words[] = {"clear", "snow", "rain", "storm"};
+    const char* weathers[] = {tr("Clear"), tr("Snow"), tr("Rain"), tr("Thunderstorm")};
+    int kind = w->weather < 4 ? w->weather : 0;
+    ImGui::BeginDisabled(w->dynamic != 0);
+    ImGui::SetNextItemWidth(160.0f);
+    if (ImGui::Combo(tr("Weather"), &kind, weathers, 4)) net.send_command(std::string("weather ") + words[kind]);
+    ImGui::EndDisabled();
+    bool dynamic = w->dynamic != 0;
+    if (ui::wrapped_checkbox(tr("Dynamic weather (openRTS)"), &dynamic))
+        net.send_command(dynamic ? std::string("weather dynamic") : std::string("weather ") + words[kind]);
+
+    // How hard the rain and snow fall, the wind (`precipitation`, `wind`).
+    const auto& e = net.server_weather_effects();
+    if (!e) {
+        ui::wrapped_hint(tr("This server sets no rain and snow strength or wind (an older openRTS server)."));
+        return;
+    }
+    const ui::WeatherEffectsChoice server{
+        .strength = e->strength, .amount = e->amount, .wind_by_hand = e->wind != 0, .wind_speed = e->wind_speed, .wind_from = e->wind_from};
+    const auto same = [](const ui::WeatherEffectsChoice& a, const ui::WeatherEffectsChoice& b) {
+        return a.strength == b.strength && (a.strength != 4 || std::abs(a.amount - b.amount) < 0.01f) && a.wind_by_hand == b.wind_by_hand &&
+               (!a.wind_by_hand || (std::abs(a.wind_speed - b.wind_speed) < 0.05f && std::abs(a.wind_from - b.wind_from) < 0.5f));
+    };
+    const double now = ImGui::GetTime();
+    if (weather_sent_ && (same(*weather_sent_, server) || now - weather_sent_at_ > 3.0)) weather_sent_.reset();
+    if (!weather_editing_ && !weather_sent_) weather_edit_ = server;
+    const auto edit = ui::weather_effects_controls(weather_edit_);
+    weather_editing_ = edit.active;
+    if (edit.done && !same(weather_edit_, server)) {
+        const auto& c = weather_edit_;
+        char line[96];
+        if (c.strength != server.strength || (c.strength == 4 && std::abs(c.amount - server.amount) >= 0.01f)) {
+            static constexpr const char* strengths[] = {"weather", "drizzle", "rain", "downpour", "", "blizzard"};
+            if (c.strength == 4) std::snprintf(line, sizeof line, "precipitation %.2f", static_cast<double>(c.amount));
+            else std::snprintf(line, sizeof line, "precipitation %s", strengths[std::clamp(c.strength, 0, 5)]);
+            net.send_command(line);
+        }
+        const bool wind_changed = c.wind_by_hand != server.wind_by_hand ||
+                                  (c.wind_by_hand && (std::abs(c.wind_speed - server.wind_speed) >= 0.05f || std::abs(c.wind_from - server.wind_from) >= 0.5f));
+        if (wind_changed) {
+            if (c.wind_by_hand)
+                std::snprintf(line, sizeof line, "wind %.2f %.1f", static_cast<double>(c.wind_speed), static_cast<double>(c.wind_from));
+            else
+                std::snprintf(line, sizeof line, "wind env");
+            net.send_command(line);
+        }
+        weather_sent_ = c;
+        weather_sent_at_ = now;
+    }
+    ui::wrapped_hint(tr("The weather reaches openRTS players at once; RTS players keep the weather of their login."));
 }
 
 void ConsolePanel::signals(NetSession& net, const TrainView& trains) {

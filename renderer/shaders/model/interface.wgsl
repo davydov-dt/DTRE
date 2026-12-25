@@ -22,7 +22,7 @@ struct Frame {
     rain_side: vec4<f32>,   // xy the side drops' run (m, z y), zw their way now
     frost: vec4<f32>,       // x the ice on the cab's glass (0..1), y..w spare
     snow_cover: vec4<f32>,  // x how much of the snow maps' snow lies (0..1)
-    temporal: vec4<f32>,    // x 1: an alpha test's edge by noise; y the frame's number; z the textures' LOD bias (an upscaler's)
+    temporal: vec4<f32>,    // x 1: an alpha test's edge by noise; y the frame's number; z the textures' LOD bias (an upscaler's); w the thin wires' half width per metre (0 off)
     rain_wiped: array<vec4<f32>, 2048>, // each cell's last wipe (128 x 64, four a vec4)
     // view_projection from the eye: clip = this x (world - eye) (placement()).
     view_projection_eye: mat4x4<f32>,
@@ -383,6 +383,14 @@ struct Draw {
     extent: vec4<f32>,     // x the primitive's second largest extent (m), y 1: a snow map
     cut_out: vec2<f32>,    // x 1: a cut-out lit as an opaque surface (lit_as_opaque), y its texture's share kept
     mip_cut: vec2<u32>,    // its alpha's factor in mipmap levels 1 to 8, a byte each (255 not lowered: mip_alpha)
+    // The mask layers (MaterialUniform::layers, layer_data): each one's
+    // colour (linear) and strength; x their roughness, y their metallic (a
+    // byte a layer), z their flags (a byte a layer: bits 0-1 the channel, 2 a
+    // colour, 3 a roughness, 4 a metallic, 5 multiplied), w the count (bits
+    // 0-3) and the maps' UV sets (bits 8-13: ORM, normal, emission, height,
+    // snow, mask on the second).
+    layers: array<vec4<f32>, 4>,
+    layer_data: vec4<u32>,
 };
 
 struct Instance {
@@ -401,6 +409,11 @@ struct Local {
 
 // Alpha test is a pipeline variant: RTS toggles it between primitives.
 override alpha_test: bool = false;
+// The cut-outs' depth drawn first (cutout_depth_first): their shading after
+// it, with the depth EQUAL, keeps alpha_test (a cut-out's light,
+// lit_as_opaque; its coverage as the alpha) but cuts nothing: the depth did.
+// As a plain opaque shading, foliage was lit as a wall (its crown darker).
+override cut_before: bool = false;
 
 // Whether the drawn surface takes the scene's light as an opaque one does:
 // the sky seen by rays and the light thrown back (effects/ray_sky). Not
@@ -546,7 +559,8 @@ fn coverage_alpha(alpha: f32, cutoff: f32, width: f32, mip: f32) -> f32 {
 // openRTS's snow map (the material's `snow`): the snow's colour, its alpha
 // where it lies; laid over the texture as much as frame.snow_cover says.
 @group(0) @binding(7) var snow_texture: texture_2d<f32>;
-fn with_snow(texel: vec4<f32>, uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> vec4<f32> {
+// The snow's colour (as stored) and how much of it lies over `texel` (w).
+fn snow_at(texel: vec4<f32>, uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> vec4<f32> {
     let snow = textureSampleGrad(snow_texture, source_sampler, uv, uv_dx, uv_dy);
     let cover = select(0.0, frame.snow_cover.x, draw.extent.y > 0.5);
     // The cover grows from where the snow is thickest (its alpha highest).
@@ -554,7 +568,64 @@ fn with_snow(texel: vec4<f32>, uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>
     // ВЛ60ПК's SDW plane turned a white veil over its body).
     let solid = smoothstep(0.85, 0.98, texel.w);
     let lies = clamp((snow.w - (1.0 - cover)) / max(cover, 0.001), 0.0, 1.0) * select(0.0, 1.0, cover > 0.0) * solid;
-    return vec4<f32>(mix(texel.xyz, snow.xyz, lies), texel.w);
+    return vec4<f32>(snow.xyz, lies);
+}
+fn with_snow(texel: vec4<f32>, uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> vec4<f32> {
+    let snow = snow_at(texel, uv, uv_dx, uv_dy);
+    return vec4<f32>(mix(texel.xyz, snow.xyz, snow.w), texel.w);
+}
+// openRTS's mask (the material's `mask`): each channel a layer's weight
+// (formats::MaskLayer); a black stand-in without one.
+@group(0) @binding(8) var mask_texture: texture_2d<f32>;
+// Whether the draw's map `bit` (Draw::layer_data.w bits 8-13) is read by the
+// second UV set.
+fn on_second_uv(bit: u32) -> bool {
+    return (draw.layer_data.w & (1u << bit)) != 0u;
+}
+fn mask_layer_count() -> u32 {
+    return draw.layer_data.w & 15u;
+}
+// Each layer's weight where `mask` (the mask's texel) says: its channel
+// times its strength, at most 1.
+fn mask_weights(mask: vec4<f32>) -> vec4<f32> {
+    var weights = vec4<f32>(0.0);
+    let count = mask_layer_count();
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        if (i >= count) {
+            break;
+        }
+        let channel = (draw.layer_data.z >> (8u * i)) & 3u;
+        weights[i] = clamp(mask[channel] * draw.layers[i].w, 0.0, 1.0);
+    }
+    return weights;
+}
+// The base colour (linear) with the layers' colours laid over it in order.
+fn mask_colour(base: vec3<f32>, weights: vec4<f32>) -> vec3<f32> {
+    var colour = base;
+    for (var i = 0u; i < mask_layer_count(); i = i + 1u) {
+        let flags = (draw.layer_data.z >> (8u * i)) & 255u;
+        if ((flags & 4u) == 0u) {
+            continue;
+        }
+        let laid = select(draw.layers[i].xyz, colour * draw.layers[i].xyz, (flags & 32u) != 0u);
+        colour = mix(colour, laid, weights[i]);
+    }
+    return colour;
+}
+// The roughness and metallic (x, y of `surface`) with the layers' own.
+fn mask_surface(surface: vec4<f32>, weights: vec4<f32>) -> vec4<f32> {
+    var out = surface;
+    for (var i = 0u; i < mask_layer_count(); i = i + 1u) {
+        let flags = (draw.layer_data.z >> (8u * i)) & 255u;
+        let shift = 8u * i;
+        if ((flags & 8u) != 0u) {
+            out.x = mix(out.x, f32((draw.layer_data.x >> shift) & 255u) / 255.0, weights[i]);
+        }
+        if ((flags & 16u) != 0u) {
+            out.y = mix(out.y, f32((draw.layer_data.y >> shift) & 255u) / 255.0, weights[i]);
+        }
+    }
+    return out;
 }
 @group(1) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(1) var<storage, read> instances: array<Instance>;
@@ -626,7 +697,10 @@ struct VertexIn {
 };
 
 struct VertexOut {
-    @builtin(position) clip: vec4<f32>,
+    // Invariant: the cut-outs' depth drawn first and their shading with the
+    // depth EQUAL (cutout_depth_first) are two pipelines; their depths
+    // must come out to the bit.
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) world: vec4<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
@@ -639,7 +713,62 @@ struct VertexOut {
     // 1: the alpha test at its cut under the noise's frames (a train's when
     // set_stochastic_alpha keeps the trains': stochastic_alpha()).
     @location(9) @interpolate(flat) alpha_cut: u32,
+    // The second UV set (a map with uv 1; the first's again on a model
+    // without one, and in the RTS path).
+    @location(10) uv2: vec2<f32>,
+    // A thin wire's real half width and the one it is drawn at
+    // (widen_thin_wire; 0, 0: not a widened wire's).
+    @location(11) wire: vec2<f32>,
 };
+
+// openRTS: thin wires no thinner than a pixel (renderer/thin_wires.hpp;
+// testers 2026-12-20: wires rippled under the TAA and DLAA). A draw with
+// layer_data.w bit 16 keeps in its vertices' colours each one's way out
+// from its wire's axis (colour1: x, y; colour2: z, half floats, in the
+// vertex's space) and the wire's radius (colour2's high half; 0: none).
+// The ring about the axis is pushed out to `per_metre` times its depth at
+// least (frame.temporal.w: half a pixel's width there), in the thin wires'
+// own pipelines (thin_wire_pipeline: blended, after the opaque models, the
+// sky and the water); the fragment's alpha is the real width's share of
+// the drawn one (thin_wire_share). A share by the samples kept (alpha to
+// coverage) came in quarters at MSAA 4x and as noise without it: under the
+// TAA in motion it flickered more than the wires as they were.
+const thin_wire_draw: u32 = 0x10000u;
+override thin_wire_pipeline: bool = false;
+struct ThinWire {
+    at: vec3<f32>,
+    real: f32,
+    drawn: f32,
+};
+fn widen_thin_wire(at: vec3<f32>, model: mat4x4<f32>, colour1: vec4<f32>, colour2: vec4<f32>, per_metre: f32,
+                   view_projection: mat4x4<f32>) -> ThinWire {
+    var wire = ThinWire(at, 0.0, 0.0);
+    let a = unpack2x16float(pack4x8unorm(colour1));
+    let b = unpack2x16float(pack4x8unorm(colour2));
+    let local = vec3<f32>(a.x, a.y, b.x);
+    let local_length = length(local);
+    if (!(b.y > 0.0) || local_length <= 0.0 || per_metre <= 0.0) {
+        return wire;
+    }
+    let out = (model * vec4<f32>(local, 0.0)).xyz;
+    let radius = b.y * length(out) / local_length;
+    let centre = at - out;
+    let depth = (view_projection * vec4<f32>(centre, 1.0)).w;
+    let k = max(1.0, per_metre * max(depth, 0.0) / max(radius, 1e-9));
+    wire.at = centre + out * k;
+    wire.real = radius;
+    wire.drawn = radius * k;
+    return wire;
+}
+
+// A widened wire's real width's share of the drawn one (its fragment's
+// alpha, blended); 1 for one not widened.
+fn thin_wire_share(wire: vec2<f32>) -> f32 {
+    if (wire.y <= 0.0) {
+        return 1.0;
+    }
+    return clamp(wire.x / wire.y, 0.0, 1.0);
+}
 
 // openRTS: does the line from the eye to `world` pass through portal `p`
 // (a doorway, ModelPortal) before it gets there?

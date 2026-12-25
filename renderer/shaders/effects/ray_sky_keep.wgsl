@@ -72,6 +72,20 @@ fn car_of(point: vec3<f32>) -> i32 {
 const luma = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 // The world point (the effects' space) of pixel `p` (effects/ray_common's).
+// The rays' grid (SceneEffectSettings::ray_sky_half, effects.light.y): the
+// frame's pixels, or every second one on each axis; a pixel of it stands for
+// the frame's pixel at its 2 x 2 block's top left corner (the one
+// effects/radiance_keep reads too).
+fn sky_step() -> i32 {
+    return max(i32(effects.light.y + 0.5), 1);
+}
+fn frame_pixel(p: vec2<i32>) -> vec2<i32> {
+    return min(p * sky_step(), vec2<i32>(textureDimensions(scene_depth)) - vec2<i32>(1));
+}
+fn frame_size() -> vec2<f32> {
+    return vec2<f32>(textureDimensions(scene_depth));
+}
+
 fn keep_world_at(p: vec2<i32>, size: vec2<f32>) -> vec3<f32> {
     return keep_world_of(p, size, textureLoad(scene_depth, p, 0));
 }
@@ -105,7 +119,9 @@ fn kept_from(point: vec3<f32>) -> Kept {
     let ndc = clip.xy / clip.w;
     if (any(abs(ndc) > vec2<f32>(1.0))) { return k; }
     let size = vec2<i32>(textureDimensions(history));
-    let at = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * vec2<f32>(size) - vec2<f32>(0.5);
+    // In the grid's pixels: its pixel h stands for the frame's pixel
+    // h * step (its centre there).
+    let at = (vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame_size() - vec2<f32>(0.5)) / f32(sky_step());
     let corner = vec2<i32>(floor(at));
     let f = at - floor(at);
     let far = distance(point, effects.previous_eye.xyz);
@@ -142,22 +158,22 @@ fn ray_sky_keep(@builtin(global_invocation_id) id: vec3<u32>) {
     if (p.x >= dims.x || p.y >= dims.y) { return; }
     let now = textureLoad(fresh, p, 0, 0);
     let thrown_now = textureLoad(fresh, p, 1, 0).rgb;
-    let d = textureLoad(scene_depth, p, 0);
+    let d = textureLoad(scene_depth, frame_pixel(p), 0);
     // The sky itself: nothing to keep.
     if (d == 0.0 || d == 1.0) {
         textureStore(kept_out, p, 0, vec4<f32>(-1.0, now.g, now.g * now.g, 0.0));
         textureStore(kept_out, p, 1, vec4<f32>(thrown_now, 0.0));
         return;
     }
-    let world = keep_world_at(p, vec2<f32>(dims));
+    let world = keep_world_at(frame_pixel(p), frame_size());
     let far = distance(world, effects.eye.xyz);
     var kept = Kept(0.0, 0.0, 0.0, vec3<f32>(0.0), 0.0, 0.0);
     if (effects.sky_history.x > 0.5) {
         // A train's point: the trains' depth has it there too.
-        let md = textureLoad(moving_depth, p, 0);
+        let md = textureLoad(moving_depth, frame_pixel(p), 0);
         var train = false;
         if (md != 0.0 && md != 1.0) {
-            let train_far = distance(keep_world_of(p, vec2<f32>(dims), md), effects.eye.xyz);
+            let train_far = distance(keep_world_of(frame_pixel(p), frame_size(), md), effects.eye.xyz);
             train = abs(train_far - far) <= 0.005 * far + 0.01;
         }
         if (train) {
@@ -189,7 +205,7 @@ fn ray_sky_keep(@builtin(global_invocation_id) id: vec3<u32>) {
             for (var x = -1; x <= 1; x = x + 1) {
                 let q = p + vec2<i32>(x, y) * 5;
                 if (any(q < vec2<i32>(0)) || any(q >= dims)) { continue; }
-                let dq = textureLoad(scene_depth, q, 0);
+                let dq = textureLoad(scene_depth, frame_pixel(q), 0);
                 if (dq == 0.0 || dq == 1.0) { continue; }
                 let v = vec4<f32>(textureLoad(fresh, q, 1, 0).rgb, textureLoad(fresh, q, 0, 0).g);
                 mean = mean + v;

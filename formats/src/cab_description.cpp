@@ -620,14 +620,15 @@ ExteriorDetails parse_exterior_details(std::string_view bytes) {
         for (const auto& node : objects->children) {
             WagonObject object;
             object.kind = node.name;
-            // ChildNodes ( n name... ), StateKeyFrames ( n frame... ): the count first.
+            // ChildNodes ( n name... ): the count first. StateKeyFrames
+            // ( frame... ): a frame per state, no count.
             if (const auto* children = node.child("childnodes")) {
                 for (std::size_t k = 1; k < children->values.size(); ++k) object.nodes.push_back(children->values[k]);
             }
             object.num_states = static_cast<std::uint32_t>(number(node.child("numstates"), 0, 2.0f));
             object.first_state_invisible = number(node.child("firststateinvisible"), 0, 0.0f) != 0.0f;
             if (const auto* frames = node.child("statekeyframes")) {
-                for (std::size_t k = 1; k < frames->values.size(); ++k) object.state_key_frames.push_back(static_cast<float>(frames->number(k)));
+                for (std::size_t k = 0; k < frames->values.size(); ++k) object.state_key_frames.push_back(static_cast<float>(frames->number(k)));
             }
             object.anim_time = number(node.child("animtime"), 0, 0.0f);
             if (const auto* shape = node.child("shape"); shape && !shape->values.empty()) object.shape = shape->values[0];
@@ -639,6 +640,18 @@ ExteriorDetails parse_exterior_details(std::string_view bytes) {
         }
     }
     return out;
+}
+
+std::optional<float> WagonObject::state_frame(const std::uint32_t state, const float last_frame) const {
+    if (state < state_key_frames.size()) {
+        const float frame = state_key_frames[state];
+        if (frame < 0.0f) return std::nullopt;
+        return frame;
+    }
+    if (first_state_invisible && state == 0) return std::nullopt;
+    if (num_states < 2) return 0.0f;
+    const auto last_state = static_cast<float>(num_states - 1);
+    return (std::max)(last_frame, 0.0f) * static_cast<float>((std::min)(state, num_states - 1)) / last_state;
 }
 
 Repaint parse_repaint(std::string_view bytes) {

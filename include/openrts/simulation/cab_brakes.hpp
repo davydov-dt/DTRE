@@ -140,6 +140,12 @@ struct CabBrakeControls {
     // The 367 out of its working state also cuts the valve off its feed (the
     // main reservoir's line): its УР may fall (V, VI) but nothing raises it
     // (testers 2026-11-23: the ВЛ10's УР charged in I / II, the 367 shut).
+    // It falls because the valve lets its УР out through its own ports in
+    // VЭ, V and VI (Крылов 1983, pp. 101-102), and none of the 367's three
+    // valves (the feed, the pipe, the independent brake's line; §28, p. 117)
+    // nor the cocks under the valve stand on the УР's pipe. The 367 also
+    // shuts the independent brake valves off the cylinders: the caller
+    // gives none then (trainplugin::cab_brake_controls).
     bool unfed = false;
     // The pipe opened at the engine: the combined valve in emergency, ЭТ, a
     // stop valve, Brakes.dll's ЭПК tripped.
@@ -150,7 +156,9 @@ struct CabBrakeControls {
     bool epk = false;
     // The train's DLL keeps the УР where it was this step (var + 32 0x4000).
     bool keep_equalising = false;
-    // The independent brake valves (the higher one counts), the 4ВК.
+    // The independent brake valves (the higher one counts), the 4ВК. None:
+    // not fitted or shut off (its cock, the 367 off): the independent
+    // brake's target stays where it was.
     std::optional<IndependentPosition> independent, independent2;
     std::optional<Vk4Position> vk4;
     bool buffer_kvt = false;          // BR_BUFERKVT
@@ -198,6 +206,12 @@ struct CabBrakeAir {
     float main_reservoir{};
     float cylinder{};    // the train brake's
     float independent{}; // the independent brake's
+    // The engine's ЭВР 305's working chamber (the realistic air's
+    // CarState::ep_pressure; < 0: none): the ЭПТ's own air, which its
+    // apply and release sounds go by. The cylinder may be let off under it
+    // (the ОТ button, the 254's I) while the ЭПТ goes on braking the train;
+    // without the chamber they go by the cylinder.
+    float ep_chamber = -1.0f;
     // How fast the valve's relay fed the pipe at the engine over the last
     // step, atm/s (Train: CarState::valve_feed); Brakes.dll's air sounds
     // take it for its TrainPipeRate.
@@ -237,6 +251,13 @@ struct CabBrakeState {
     bool started = false;
     std::uint32_t sounds{}; // the air sounds playing, a bit each (docs/reverse/brakes-dll.md §7)
     float pipe_rise{};      // the pipe's rise at the engine, atm/s, smoothed over about a second
+    // The ЭПТ's air at the engine (its ЭВР's chamber, else its train brake
+    // cylinder: CabBrakeAir::ep_chamber): as last seen (< 0: not yet) and
+    // how fast it fills (> 0) or empties, atm/s, smoothed over some 0.1 s.
+    // The ЭПТ's sounds go by it: by the air, not by its command alone.
+    float last_cylinder = -1.0f;
+    float cylinder_rate{};
+    bool rate_by_chamber = false; // which of the two it was last
 };
 
 struct CabBrakeOutput {

@@ -36,6 +36,7 @@ struct ChainNode {
     float aspect{}; // obeyed aspect, filled from the far end
     float speed = -1.0f;
     float mode{};   // the object's signal mode (RTS chain node +12)
+    std::uint32_t head = SignalAhead::no_head; // the obeyed head giving `aspect`
 };
 
 struct TrainState {
@@ -846,12 +847,15 @@ void SignalSystem::update(const std::span<const Train* const> trains, const doub
             for (auto& c : chain) {
                 c.aspect = 0.0f;
                 c.speed = -1.0f;
+                c.head = SignalAhead::no_head;
                 for (const auto h : c.heads) {
                     const auto& head = heads_[h];
                     const int fn = head.type ? static_cast<int>(head.type->function) : 0;
                     if (fn != 1 && fn != c.min_function) continue;
+                    if (c.head == SignalAhead::no_head) c.head = h;
                     if (c.aspect < head.state) {
                         c.aspect = static_cast<float>(static_cast<std::int64_t>(head.state));
+                        c.head = h;
                         if (head.speed > c.speed || head.speed < 0.0f) c.speed = head.speed;
                     }
                 }
@@ -880,7 +884,8 @@ void SignalSystem::update(const std::span<const Train* const> trains, const doub
                                .object = c.object,
                                .distance = c.distance,
                                .aspect = static_cast<formats::SignalAspect>(std::clamp(static_cast<int>(c.aspect), 0, 9)),
-                               .speed = c.speed};
+                               .speed = c.speed,
+                               .head = c.head};
                 break;
             }
         }
@@ -1001,6 +1006,7 @@ void SignalSystem::update(const std::span<const Train* const> trains, const doub
             auto& chain_node = chain[k];
             chain_node.aspect = 0.0f;
             chain_node.speed = -1.0f;
+            chain_node.head = SignalAhead::no_head;
             float enabled = 2.0f;
             if (chain_node.min_function == 1) {
                 if (!seen_normal && count_reached) enabled = 0.0f;
@@ -1017,8 +1023,10 @@ void SignalSystem::update(const std::span<const Train* const> trains, const doub
                 impl.dirty[h] = 0;
                 const int fn = head.type ? static_cast<int>(head.type->function) : 0;
                 const bool obeyed = fn == 1 || (fn == chain_node.min_function && obeys(settings, fn));
+                if (obeyed && chain_node.head == SignalAhead::no_head) chain_node.head = h;
                 if (obeyed && chain_node.aspect < head.state) {
                     chain_node.aspect = static_cast<float>(static_cast<std::int64_t>(head.state));
+                    chain_node.head = h;
                     if (head.speed > chain_node.speed || head.speed < 0.0f) chain_node.speed = head.speed;
                 }
             }
@@ -1063,7 +1071,8 @@ void SignalSystem::update(const std::span<const Train* const> trains, const doub
                            .object = chain_node.object,
                            .distance = chain_node.distance,
                            .aspect = static_cast<formats::SignalAspect>(std::clamp(static_cast<int>(chain_node.aspect), 0, 9)),
-                           .speed = chain_node.speed};
+                           .speed = chain_node.speed,
+                           .head = chain_node.head};
             break;
         }
         const auto nearest = state.ahead.valid ? state.ahead.object : no_index;
@@ -1261,6 +1270,51 @@ bool head_dark(const SignalHead& head) {
     for (const auto& state : head.type->draw_states)
         if (state.index == draw) return state.lights.empty() && state.semaphore_position < 0.0f;
     return true;
+}
+
+// By hue, a light far from white; whitish ones (a route light's 255 215 183,
+// a white's 215 243 255) are white. The test install's LightsTabs: red
+// 255 20 28 .. 255 60 60, yellow 255 142 13 .. 255 220 0, green 0 255 130
+// and 60 255 60, blue 31 117 254 and 75 75 255 (2026-12-21).
+std::optional<LightColour> light_colour(const std::array<std::uint8_t, 4>& argb) {
+    const float r = argb[1], g = argb[2], b = argb[3];
+    const float high = (std::max)({r, g, b}), low = (std::min)({r, g, b});
+    if (argb[0] == 0 || high < 16.0f) return std::nullopt;
+    const float chroma = high - low;
+    if (chroma / high < 0.35f) return LightColour::white;
+    float hue;
+    if (high == r) hue = 60.0f * std::fmod((g - b) / chroma, 6.0f);
+    else if (high == g) hue = 60.0f * ((b - r) / chroma + 2.0f);
+    else hue = 60.0f * ((r - g) / chroma + 4.0f);
+    if (hue < 0.0f) hue += 360.0f;
+    if (hue < 18.0f || hue >= 320.0f) return LightColour::red;
+    if (hue < 75.0f) return LightColour::yellow;
+    if (hue < 175.0f) return LightColour::green;
+    if (hue < 265.0f) return LightColour::blue;
+    return LightColour::other;
+}
+
+std::vector<LitLight> head_lights(const SignalHead& head, const formats::SignalConfig& config) {
+    std::vector<LitLight> out;
+    if (!head.type || head.draw_state < 0.0f) return out;
+    const auto draw = static_cast<std::uint32_t>(head.draw_state);
+    const formats::SignalDrawState* state = nullptr;
+    for (const auto& candidate : head.type->draw_states)
+        if (candidate.index == draw) state = &candidate;
+    if (!state) return out;
+    for (const auto& lit : state->lights) {
+        const formats::SignalLight* light = nullptr;
+        for (const auto& candidate : head.type->lights)
+            if (candidate.index == lit.light) light = &candidate;
+        if (!light) continue;
+        const auto* colour = config.find_colour(light->colour);
+        if (!colour) continue;
+        const auto seen = light_colour(colour->argb);
+        if (!seen) continue;
+        out.push_back({.colour = *seen, .argb = colour->argb, .flashing = lit.flashing, .height = light->position[1]});
+    }
+    std::stable_sort(out.begin(), out.end(), [](const LitLight& a, const LitLight& b) { return a.height > b.height; });
+    return out;
 }
 
 // 0x402F80: per vector node in TDB order, per signal item in TrItemRefs

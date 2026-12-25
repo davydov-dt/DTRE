@@ -58,10 +58,12 @@ Details: [network play](network.md) and [your own server](own-server.md).
   layout, key hints at the bottom of the screen, mouse sensitivity and
   smoothing, the mouse lock, head motion in the cab.
 - **Sound:** on or off, the overall volume, sound in the background,
-  openRTS's own sounds, rail joints ("as RTS" or real: 25 m rails and
+  openRTS's own sounds (with the САВПЭ's speaker: clean, a car's, worn out), rail joints ("as RTS" or real: 25 m rails and
   welded strings), body motion.
 - **Brakes:** the set of brake settings (more in
-  [In plain words: brakes](../plain/brakes.md)).
+  [In plain words: brakes](../plain/brakes.md)) and "Derailment": off, no
+  train comes off the rails, for routes whose speed limits do not match
+  their curves (single player; in a network game the server decides).
 - **Settings and log:** the "Open the settings and log folder" button.
 - **Updates:** the version, checking for a new version at the start,
   "Check now".

@@ -34,6 +34,12 @@ struct SpeedLimit {
     float current = -1.0f;      // m/s, -1: none
     float ahead = -1.0f;        // m/s, the most restrictive post within the look-ahead (-1: none)
     double ahead_distance = 0.0; // m from the leading end
+    // m/s, -1: none. Where the leading end is, the rear not waited for:
+    // what a КЛУБ's map gives, the КЛУБ holding a rise for the entered
+    // length itself (testers 2026-12-20: with `current` it waited for the
+    // rear and then the length again, a 2ЭС6 of 1000 m held the limit far
+    // past its post).
+    float at_head = -1.0f;
 };
 
 // The limit as the order gives it (openRTS, testers 2026-11-18): many RTS

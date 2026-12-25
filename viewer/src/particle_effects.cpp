@@ -93,7 +93,7 @@ void PrecipitationView::set_lamps(const std::vector<renderer::SceneLight>& light
             const float radius = (std::min)((std::max)({entry.light.size.x, entry.light.size.y, entry.light.size.z}), 40.0f);
             if (radius < 0.5f || glm::distance(centre, eye) > box + radius) continue;
             const glm::vec3 colour = lit(entry.light, centre);
-            picks.push_back({(std::max)(glm::distance(centre, eye) - radius, 0.0f), {{centre, {0.0f, 1.0f, 0.0f}, radius, -1.0f}, colour}});
+            picks.push_back({(std::max)(glm::distance(centre, eye) - radius, 0.0f), {{centre, {0.0f, 1.0f, 0.0f}, radius, -1.0f}, colour, entry.light}});
             continue;
         }
         if (!cone || cone->reach < 5.0f) continue; // a cab's or a salon's lamp, not a beam
@@ -102,7 +102,7 @@ void PrecipitationView::set_lamps(const std::vector<renderer::SceneLight>& light
         const float distance = glm::length(cone->apex + cone->axis * t - eye);
         if (distance > box + cone->reach * cone->tangent) continue;
         const glm::vec3 colour = lit(entry.light, cone->apex);
-        picks.push_back({distance, {*cone, colour}});
+        picks.push_back({distance, {*cone, colour, entry.light}});
     }
     std::sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.distance < b.distance; });
     weather_.lamp_count = (std::min)(picks.size(), renderer::WeatherParticles::max_lamps);
@@ -217,18 +217,19 @@ void PrecipitationView::update(const float elapsed, const glm::vec3& eye, const 
 }
 
 void PrecipitationView::render(const WGPURenderPassEncoder pass, const glm::mat4& projection, const glm::mat4& view,
-                               const float viewport_height, const bool single_sample) {
+                               const float viewport_height, const bool single_sample, const WGPUBindGroup effects) {
     if (own_drawn_ && particles_) {
         weather_.viewport_height = viewport_height;
-        particles_->render(pass, projection, view, weather_, single_sample);
+        particles_->render(pass, projection, view, weather_, single_sample, effects);
         return;
     }
     if (single_sample || !drawn_ || drops_.empty()) return;
     sprites_->render(pass, projection, view, viewport_height, renderer::GlowBlend::over);
 }
 
-void PrecipitationView::simulate(const WGPUCommandEncoder encoder) {
+void PrecipitationView::simulate(const WGPUCommandEncoder encoder, const WGPUBindGroup effects) {
     if (particles_) particles_->update(encoder, own_drawn_ ? weather_ : renderer::WeatherParticles{});
+    if (particles_ && own_drawn_ && effects) particles_->light(encoder, weather_, effects);
 }
 
 bool PrecipitationView::air_on() const noexcept {

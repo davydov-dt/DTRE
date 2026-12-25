@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <utility>
 
 namespace openrts::simulation {
@@ -36,20 +37,68 @@ constexpr float suspension_height = 1.0f;
 // One channel of a node's errors: `waves` sines between `shortest` and
 // `longest` m, the longer ones larger (as measured track: the error grows
 // with the wavelength), `rms` m in all; each averaged over `wheelbase`.
-double channel(Sequence& s, const double offset, const double wheelbase, const double rms, const double shortest,
-               const double longest) {
-    double sum = 0.0;
-    double power = 0.0;
+struct Channel {
+    std::array<double, waves> wavelength{}, phase{}, amplitude{};
+    double rms = 0.0, power = 0.0, root = 0.0;
+};
+
+Channel channel_waves(Sequence& s, const double wheelbase, const double rms, const double shortest, const double longest) {
+    Channel c;
+    c.rms = rms;
     for (int k = 0; k < waves; ++k) {
         const double wavelength = shortest * std::pow(longest / shortest, (k + s.unit()) / waves);
         const double phase = 2.0 * pi * s.unit();
         const double weight = std::pow(wavelength / longest, 0.6);
         const double x = pi * wheelbase / wavelength;
         const double average = x > 1e-6 ? std::sin(x) / x : 1.0;
-        sum += weight * average * std::sin(2.0 * pi * offset / wavelength + phase);
-        power += weight * weight * 0.5;
+        c.wavelength[k] = wavelength;
+        c.phase[k] = phase;
+        c.amplitude[k] = weight * average;
+        c.power += weight * weight * 0.5;
     }
-    return power > 0.0 ? rms * sum / std::sqrt(power) : 0.0;
+    c.root = std::sqrt(c.power);
+    return c;
+}
+
+// The errors at `offset` along the node: the same sums as before the
+// waves were kept, to the last bit.
+double channel_at(const Channel& c, const double offset) {
+    double sum = 0.0;
+    for (int k = 0; k < waves; ++k) sum += c.amplitude[k] * std::sin(2.0 * pi * offset / c.wavelength[k] + c.phase[k]);
+    return c.power > 0.0 ? c.rms * sum / c.root : 0.0;
+}
+
+// A node's three channels for one wheelbase, worked out once. Every bogie
+// of every moving car asks each frame, a network game's other trains too:
+// 60 pow and sin a bogie were two thirds of the other trains' update in a
+// test with 60 trains (2026-12-21; owner's report of 2026-12-19: the
+// trains' part of the frame grew from 1 to 7 ms as some forty players
+// joined and drove). Only the sines along the node change with the
+// offset. Kept per thread (the trains may step on several), a small table
+// by node: a train's cars lie on a few nodes.
+struct NodeWaves {
+    std::uint32_t node = 0;
+    double wheelbase = -1.0; // none yet
+    std::array<Channel, 3> channels{};
+};
+
+const NodeWaves& node_waves(const std::uint32_t node, const double wheelbase) {
+    thread_local std::array<NodeWaves, 128> kept;
+    auto& w = kept[(static_cast<std::size_t>(node) * 2u + (wheelbase != 0.0 ? 1u : 0u)) % kept.size()];
+    if (w.node == node && w.wheelbase == wheelbase) return w;
+    Sequence s{(static_cast<std::uint64_t>(node) << 20) ^ track_salt};
+    // One average track everywhere (a tester who drove them, 2026-11-15:
+    // no good and bad lines for a start). Until then each node from good to
+    // worn (0.6..1.6) and a short one (jointed) 1.3 times rougher.
+    static_cast<void>(s.unit()); // the draw that chose the quality: the waves stay as they were
+    w.node = node;
+    w.wheelbase = wheelbase;
+    w.channels[0] = channel_waves(s, wheelbase, 0.0025, 6.0, 40.0);
+    w.channels[1] = channel_waves(s, wheelbase, 0.0025, 8.0, 50.0);
+    // The rails' level difference over the 1.5 m between them: 1.5 mm rms
+    // (2.5 until 2026-11-15; a tester: the roll is very small).
+    w.channels[2] = channel_waves(s, wheelbase, 0.0015, 6.0, 35.0);
+    return w;
 }
 
 [[nodiscard]] float smoothstep(const float from, const float to, const float x) {
@@ -130,18 +179,12 @@ TrackIrregularity bogie_irregularity(const std::uint32_t node, const double leng
     if (!(edge > 0.0)) return {};
     double fade = (std::min)(edge / taper, 1.0);
     fade = fade * fade * (3.0 - 2.0 * fade);
-    Sequence s{(static_cast<std::uint64_t>(node) << 20) ^ track_salt};
-    // One average track everywhere (a tester who drove them, 2026-11-15:
-    // no good and bad lines for a start). Until then each node from good to
-    // worn (0.6..1.6) and a short one (jointed) 1.3 times rougher.
-    static_cast<void>(s.unit()); // the draw that chose the quality: the waves stay as they were
+    const auto& w = node_waves(node, wheelbase);
     const double scale = fade;
     TrackIrregularity result;
-    result.vertical = static_cast<float>(channel(s, offset, wheelbase, 0.0025, 6.0, 40.0) * scale);
-    result.lateral = static_cast<float>(channel(s, offset, wheelbase, 0.0025, 8.0, 50.0) * scale);
-    // The rails' level difference over the 1.5 m between them: 1.5 mm rms
-    // (2.5 until 2026-11-15; a tester: the roll is very small).
-    result.cross_level = static_cast<float>(channel(s, offset, wheelbase, 0.0015, 6.0, 35.0) * scale / 1.5);
+    result.vertical = static_cast<float>(channel_at(w.channels[0], offset) * scale);
+    result.lateral = static_cast<float>(channel_at(w.channels[1], offset) * scale);
+    result.cross_level = static_cast<float>(channel_at(w.channels[2], offset) * scale / 1.5);
     return result;
 }
 

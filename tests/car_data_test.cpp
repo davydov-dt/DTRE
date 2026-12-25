@@ -122,7 +122,8 @@ void read_and_set() {
     check(store.set(7, wagon, "mass", number(61000.0)).ok(), "mass set for car 7");
     const auto* own = store.definition(7);
     check(own && own != &wagon && near(own->mass, 61000.0) && near(wagon.mass, 80000.0), "its own copy has it, the file's stays");
-    check(store.file(7) == &wagon && !store.definition(8), "car 8 of the same file: untouched");
+    check(store.file(7) && store.file(7) != &wagon && near(store.file(7)->mass, 80000.0) && !store.definition(8),
+          "car 8 of the same file: untouched; car 7's file kept as a copy of its own");
     check(store.set(7, *own, "brakes.max_brake_force", number(120000.0)).ok() && store.definition(7) == own, "a second value: the same copy, the same address");
     check(near(own->brakes.max_brake_force, 120000.0) && near(read(*own, "mass"), 61000.0), "both read back");
     check(store.set(7, *own, "couplings.2.break_tension", number(3e6)).ok() && near(own->couplings[1].break_tension, 3e6) &&

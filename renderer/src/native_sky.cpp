@@ -19,16 +19,32 @@
 namespace openrts::renderer {
 namespace {
 
-// The planet and its atmosphere (m, 1/m), as the shader has them.
+// The planet and its atmosphere (m, 1/m), as the shader has them. The air
+// of the Earth's clear day (Hillaire 2020's values): the Atmosphere
+// settings scale them (atmosphere_medium), the shader reads the result.
 constexpr double planet = 6360000.0;
 constexpr double atmosphere_top = 6460000.0;
 constexpr double rayleigh[3]{5.802e-6, 13.558e-6, 33.1e-6};
 constexpr double mie_scattering = 3.996e-6;
 constexpr double mie_extinction = 4.40e-6;
 constexpr double ozone[3]{0.650e-6, 1.881e-6, 0.085e-6};
+// The channels' wavelengths over 550 nm: 680, 550, 440 nm (the Rayleigh
+// coefficients' ratios, (680 / 440)^4 = 5.70).
+constexpr double wavelength[3]{680.0 / 550.0, 1.0, 440.0 / 550.0};
+// The volcanic layer's droplets (sulphate, about half a micrometre): their
+// Angstrom exponent.
+constexpr double volcanic_angstrom = 1.0;
 constexpr double pi = 3.14159265358979323846;
 constexpr int view_steps = 16;
 constexpr int light_steps = 8;
+// Any air but the Earth's: more steps, crowded near the point (16 towards
+// the sun, 32 along the view out to 600 km): a thick haze low down and a
+// thin layer high up fell between the even steps (the sun's light through
+// a haze of 25 times the Earth's came out 0.46 where it is 0.23).
+constexpr int fine_view_steps = 32;
+constexpr int fine_light_steps = 16;
+constexpr double view_reach = 300000.0;
+constexpr double fine_view_reach = 600000.0;
 
 struct DVec3 {
     double x, y, z;
@@ -49,26 +65,45 @@ std::array<double, 2> ray_sphere(const DVec3& origin, const DVec3& direction, co
     return {-b - s, -b + s};
 }
 
-std::array<double, 3> densities(const double height) {
+// The air, the haze, the ozone and the volcanic layer at a height (shares
+// of their peaks).
+std::array<double, 4> densities(const double height, const AtmosphereMedium& air) {
     const double h = (std::max)(height, 0.0);
-    return {std::exp(-h / 8000.0), std::exp(-h / 1200.0), (std::max)(0.0, 1.0 - std::abs(h - 25000.0) / 15000.0)};
+    double layer = 0.0; // none without a layer (the Earth's: not worked out)
+    if (air.layer[1] > 0.0) {
+        const double x = (h - air.layer_height) / volcanic_half_width;
+        layer = x * x < 1.0 ? (1.0 - x * x) * (1.0 - x * x) : 0.0;
+    }
+    return {std::exp(-h / 8000.0), std::exp(-h / air.haze_height), (std::max)(0.0, 1.0 - std::abs(h - 25000.0) / 15000.0), layer};
 }
 
-std::array<double, 3> extinction(const double height) {
-    const auto d = densities(height);
-    return {rayleigh[0] * d[0] + mie_extinction * d[1] + ozone[0] * d[2], rayleigh[1] * d[0] + mie_extinction * d[1] + ozone[1] * d[2],
-            rayleigh[2] * d[0] + mie_extinction * d[1] + ozone[2] * d[2]};
+std::array<double, 3> extinction(const double height, const AtmosphereMedium& air) {
+    const auto d = densities(height, air);
+    std::array<double, 3> e{};
+    for (int i = 0; i < 3; ++i) e[i] = air.rayleigh[i] * d[0] + air.mie_extinction[i] * d[1] + air.ozone[i] * d[2] + air.layer[i] * d[3];
+    return e;
 }
 
-std::array<double, 3> transmittance_from(const DVec3& point, const DVec3& to_sun) {
+std::array<double, 3> transmittance_from(const DVec3& point, const DVec3& to_sun, const AtmosphereMedium& air) {
     if (const auto ground = ray_sphere(point, to_sun, planet); ground[0] > 0.0) return {0.0, 0.0, 0.0};
     const double top = ray_sphere(point, to_sun, atmosphere_top)[1];
-    const double dt = top / light_steps;
     std::array<double, 3> depth{};
-    for (int k = 0; k < light_steps; ++k) {
-        const auto q = add(point, scale(to_sun, (k + 0.5) * dt));
-        const auto e = extinction(length(q) - planet);
-        for (int i = 0; i < 3; ++i) depth[i] += e[i] * dt;
+    if (air.earth) {
+        const double dt = top / light_steps;
+        for (int k = 0; k < light_steps; ++k) {
+            const auto q = add(point, scale(to_sun, (k + 0.5) * dt));
+            const auto e = extinction(length(q) - planet, air);
+            for (int i = 0; i < 3; ++i) depth[i] += e[i] * dt;
+        }
+    } else {
+        for (int k = 0; k < fine_light_steps; ++k) {
+            const double s0 = static_cast<double>(k) / fine_light_steps;
+            const double s1 = static_cast<double>(k + 1) / fine_light_steps;
+            const double dt = top * (s1 * s1 - s0 * s0);
+            const auto q = add(point, scale(to_sun, top * 0.5 * (s0 * s0 + s1 * s1)));
+            const auto e = extinction(length(q) - planet, air);
+            for (int i = 0; i < 3; ++i) depth[i] += e[i] * dt;
+        }
     }
     return {std::exp(-depth[0]), std::exp(-depth[1]), std::exp(-depth[2])};
 }
@@ -87,36 +122,117 @@ float shoulder(const float c) {
 
 } // namespace
 
-glm::vec3 atmosphere_transmittance(const float altitude, const glm::vec3& to_sun) {
-    const auto t = transmittance_from({0.0, planet + (std::max)(altitude, 1.0f), 0.0}, unit(to_sun));
+Atmosphere clamped(const Atmosphere& air) {
+    const auto hold = [](const float value, const AtmosphereRange range) { return std::clamp(value, range.low, range.high); };
+    return {.air = hold(air.air, atmosphere_air_range),
+            .haze = hold(air.haze, atmosphere_haze_range),
+            .haze_height = hold(air.haze_height, atmosphere_haze_height_range),
+            .particles = hold(air.particles, atmosphere_particles_range),
+            .soot = hold(air.soot, atmosphere_soot_range),
+            .ozone = hold(air.ozone, atmosphere_ozone_range),
+            .volcanic = hold(air.volcanic, atmosphere_volcanic_range),
+            .volcanic_height = hold(air.volcanic_height, atmosphere_volcanic_height_range)};
+}
+
+AtmosphereMedium atmosphere_medium(const Atmosphere& settings) {
+    const auto work_out = [](const Atmosphere& air) {
+        AtmosphereMedium medium;
+        // The Earth's own settings give its coefficients exactly (times 1,
+        // wavelength^-0), the sky as it always was.
+        medium.earth = air == Atmosphere{};
+        medium.haze_height = air.haze_height;
+        medium.layer_height = air.volcanic_height;
+        // The haze's albedo: the Earth's (its scattering as Hillaire's),
+        // else what the soot leaves of its extinction.
+        const bool earth_soot = air.soot == Atmosphere::earth_haze_absorption;
+        // The layer's peak: its column (straight up) over its profile's,
+        // 16/15 of the half width.
+        const double layer_peak = static_cast<double>(air.volcanic) / (volcanic_half_width * 16.0 / 15.0);
+        for (int i = 0; i < 3; ++i) {
+            const double haze = static_cast<double>(air.haze) * std::pow(wavelength[i], -static_cast<double>(air.particles));
+            medium.rayleigh[i] = rayleigh[i] * static_cast<double>(air.air);
+            medium.mie_extinction[i] = mie_extinction * haze;
+            medium.mie_scattering[i] = earth_soot ? mie_scattering * haze : mie_extinction * haze * (1.0 - static_cast<double>(air.soot));
+            medium.ozone[i] = ozone[i] * static_cast<double>(air.ozone);
+            medium.layer[i] = layer_peak * std::pow(wavelength[i], -volcanic_angstrom);
+        }
+        return medium;
+    };
+    // The Earth's (most calls, some 35 a frame): worked out once.
+    if (settings == Atmosphere{}) {
+        static const AtmosphereMedium earth = work_out(Atmosphere{});
+        return earth;
+    }
+    return work_out(clamped(settings));
+}
+
+namespace {
+
+// Haze: summer haze and dust, some 25 times the clear day's aerosol (an
+// optical depth of about 0.17), mid-sized particles. Smoke: forest fires'
+// (an optical depth near 1, small particles that redden, some soot).
+// Volcano: a stratospheric layer of 0.1 at 20 km (Pinatubo's was 0.1 to 0.2
+// in 1991-92). Mountain: the air at some 2.5 km (three quarters of it),
+// next to no dust. Raspberry: not the Earth's: seven times its ozone (it
+// takes green and orange, the long way at sunset most) under a volcanic
+// layer high up (24 km, lit longest after sunset) and some small-particle
+// haze: by day a lilac-blue sky, after sunset raspberry over a red horizon
+// (chosen with ACES, whose curve turns a bright red orange: the sky's red
+// had to come with blue, its green taken).
+constexpr std::array<AtmospherePreset, atmosphere_preset_count> presets{{
+    {"earth", Atmosphere{}},
+    {"haze", Atmosphere{.haze = 25.0f, .haze_height = 1500.0f, .particles = 1.0f, .soot = 0.12f}},
+    {"smoke", Atmosphere{.haze = 120.0f, .haze_height = 2500.0f, .particles = 1.8f, .soot = 0.25f}},
+    {"volcano", Atmosphere{.volcanic = 0.10f, .volcanic_height = 20000.0f}},
+    {"mountain", Atmosphere{.air = 0.75f, .haze = 0.2f}},
+    {"raspberry", Atmosphere{.haze = 2.0f, .particles = 1.5f, .ozone = 7.0f, .volcanic = 0.18f, .volcanic_height = 24000.0f}},
+}};
+
+} // namespace
+
+const AtmospherePreset& atmosphere_preset(const std::size_t index) {
+    return presets[(std::min)(index, presets.size() - 1)];
+}
+
+std::size_t matching_atmosphere_preset(const Atmosphere& air) {
+    for (std::size_t i = 0; i < presets.size(); ++i)
+        if (presets[i].air == air) return i;
+    return atmosphere_preset_count;
+}
+
+glm::vec3 atmosphere_transmittance(const float altitude, const glm::vec3& to_sun, const Atmosphere& settings) {
+    const auto air = atmosphere_medium(settings);
+    const auto t = transmittance_from({0.0, planet + (std::max)(altitude, 1.0f), 0.0}, unit(to_sun), air);
     return {static_cast<float>(t[0]), static_cast<float>(t[1]), static_cast<float>(t[2])};
 }
 
-glm::vec3 atmosphere_radiance(const float altitude, const glm::vec3& view_direction, const glm::vec3& to_sun_direction) {
+glm::vec3 atmosphere_radiance(const float altitude, const glm::vec3& view_direction, const glm::vec3& to_sun_direction, const Atmosphere& settings) {
+    const auto air = atmosphere_medium(settings);
     const DVec3 origin{0.0, planet + (std::max)(altitude, 1.0f), 0.0};
     const auto view = unit(view_direction);
     const auto sun = unit(to_sun_direction);
     double end = ray_sphere(origin, view, atmosphere_top)[1];
     if (const auto ground = ray_sphere(origin, view, planet); ground[0] > 0.0) end = ground[0];
-    end = (std::min)(end, 300000.0);
+    end = (std::min)(end, air.earth ? view_reach : fine_view_reach);
+    const int steps = air.earth ? view_steps : fine_view_steps;
     const double mu = dot(view, sun);
     const double phase_r = 3.0 / (16.0 * pi) * (1.0 + mu * mu);
     constexpr double g = 0.8;
     const double phase_m = 3.0 / (8.0 * pi) * ((1.0 - g * g) * (1.0 + mu * mu)) / ((2.0 + g * g) * std::pow(1.0 + g * g - 2.0 * g * mu, 1.5));
     std::array<double, 3> light{}, through{1.0, 1.0, 1.0};
     // Samples crowded near the eye, where the air is densest: t = end * s^2.
-    for (int k = 0; k < view_steps; ++k) {
-        const double s0 = static_cast<double>(k) / view_steps;
-        const double s1 = static_cast<double>(k + 1) / view_steps;
+    for (int k = 0; k < steps; ++k) {
+        const double s0 = static_cast<double>(k) / steps;
+        const double s1 = static_cast<double>(k + 1) / steps;
         const double t = end * 0.5 * (s0 * s0 + s1 * s1);
         const double dt = end * (s1 * s1 - s0 * s0);
         const auto q = add(origin, scale(view, t));
         const double h = length(q) - planet;
-        const auto d = densities(h);
-        const auto e = extinction(h);
-        const auto sun_t = transmittance_from(q, sun);
+        const auto d = densities(h, air);
+        const auto e = extinction(h, air);
+        const auto sun_t = transmittance_from(q, sun, air);
         for (int i = 0; i < 3; ++i) {
-            const double scatter = rayleigh[i] * d[0] * phase_r + mie_scattering * d[1] * phase_m;
+            const double scatter = air.rayleigh[i] * d[0] * phase_r + (air.mie_scattering[i] * d[1] + air.layer[i] * d[3]) * phase_m;
             const double step = std::exp(-e[i] * dt);
             light[i] += through[i] * sun_t[i] * scatter * (1.0 - step) / (std::max)(e[i], 1e-12);
             through[i] *= step;
@@ -185,6 +301,17 @@ struct SkyUniform {
     float shadow[4]{}; // the clouds' shadow map: xy its middle from the eye (m), z its half width (m), w its sharpness
     float flash[4]{};       // a lightning flash: xyz its place (planet-centred, m), w 1 / its spread (0: none)
     float flash_light[4]{}; // rgb its light now (fs_sky), w the flash texture's history: the new frame's weight (1: none)
+    // The air (atmosphere_medium, 1/m): rgb each part's coefficients.
+    // w: 1 the Earth's (its pipelines: 8 even steps towards the sun, 16 a
+    // view to 300 km), 0 another (fine_air: 16 crowded, 32 to 600 km).
+    float air_rayleigh[4]{};
+    float air_mie[4]{};      // rgb the haze's scattering, w its scale height (m)
+    float air_mie_extinction[4]{}; // w: the volcanic layer's middle (m)
+    float air_ozone[4]{};
+    float air_layer[4]{};    // rgb the volcanic layer's at its peak
+    // An overcast's light under it (linear, scaled), what the air shows past
+    // the clouds' fade instead of the clear sky's; w: how overcast (0..1).
+    float overcast[4]{};
 };
 static_assert(sizeof(SkyUniform) <= uniform_stride);
 
@@ -360,8 +487,9 @@ struct NativeSky::Impl {
     WGPUDevice device = nullptr;
     WGPUBindGroupLayout table_layout = nullptr;
     WGPUBindGroupLayout sky_layout = nullptr;
-    WGPURenderPipeline table_pipeline = nullptr;
-    WGPURenderPipeline sky_pipeline = nullptr;
+    // Each for the Earth's air [0] and another [1] (the shader's fine_air).
+    std::array<WGPURenderPipeline, 2> table_pipelines{};
+    std::array<WGPURenderPipeline, 2> sky_pipelines{};
     WGPURenderPipeline cloud_pipeline = nullptr;
     WGPURenderPipeline shadow_pipeline = nullptr;
     WGPUTexture shadow_map = nullptr;
@@ -406,6 +534,27 @@ struct NativeSky::Impl {
     glm::vec3 to_sun{0.0f, 1.0f, 0.0f};
     glm::vec3 horizon{0.6f};
     FogRing fog_ring;
+    glm::vec3 sun_tint{1.0f}; // the player's air's over the Earth's (sun_tint())
+    glm::vec3 sky_tint{1.0f};
+
+    // The air's light as update() measures it on the CPU (linear): the sun
+    // at the clouds' middle, the sky above them, the sun on the ground, the
+    // horizon's sum (8 ways), the fog ring's colours, the scene's tints.
+    struct AirLight {
+        glm::vec3 sun_light{0.0f}, above{0.0f}, ground_sun{0.0f}, horizon{0.0f};
+        std::array<glm::vec3, FogRing::count> ring{};
+        glm::vec3 sun_tint{1.0f}, sky_tint{1.0f};
+    };
+    // A player's air takes 32 x 16 steps a way, some 50 ways: half a
+    // millisecond a frame. It is kept while the air is the same, the sun
+    // has turned less than a tenth of a degree and the eye and the clouds'
+    // middle have moved less than 20 m (the Earth's is measured each frame,
+    // as before).
+    AirLight air_light;
+    bool air_light_kept = false;
+    Atmosphere air_light_air;
+    glm::vec3 air_light_sun{0.0f};
+    float air_light_altitude = 0.0f, air_light_middle = 0.0f;
 
     void release_clouds() {
         for (auto*& group : sky_bindings) {
@@ -450,7 +599,7 @@ struct NativeSky::Impl {
             if (sampler) wgpuSamplerRelease(sampler);
         }
         if (uniforms) wgpuBufferRelease(uniforms);
-        for (auto* pipeline : {table_pipeline, sky_pipeline, cloud_pipeline}) {
+        for (auto* pipeline : {table_pipelines[0], table_pipelines[1], sky_pipelines[0], sky_pipelines[1], cloud_pipeline}) {
             if (pipeline) wgpuRenderPipelineRelease(pipeline);
         }
         for (auto* layout : {table_layout, sky_layout}) {
@@ -626,12 +775,19 @@ NativeSky::NativeSky(const WGPUDevice device, const WGPUTextureFormat target_for
     const WGPUShaderModuleDescriptor module_descriptor{.nextInChain = &source.chain};
     const auto shader = wgpuDeviceCreateShaderModule(device, &module_descriptor);
 
-    // The table: one triangle over it, no depth, single sample.
-    {
+    // The table: one triangle over it, no depth, single sample. For the
+    // Earth's air and for another (fine_air: the player's Atmosphere).
+    for (int fine = 0; fine < 2; ++fine) {
         const WGPUPipelineLayoutDescriptor layout_descriptor{.bindGroupLayoutCount = 1, .bindGroupLayouts = &impl.table_layout};
         const auto layout = wgpuDeviceCreatePipelineLayout(device, &layout_descriptor);
         const WGPUColorTargetState target{.format = table_format, .writeMask = WGPUColorWriteMask_All};
-        const WGPUFragmentState fragment{.module = shader, .entryPoint = wgsl_name("fs_table"), .targetCount = 1, .targets = &target};
+        const WGPUConstantEntry fine_air{.key = wgsl_name("fine_air"), .value = static_cast<double>(fine)};
+        const WGPUFragmentState fragment{.module = shader,
+                                         .entryPoint = wgsl_name("fs_table"),
+                                         .constantCount = 1,
+                                         .constants = &fine_air,
+                                         .targetCount = 1,
+                                         .targets = &target};
         const WGPURenderPipelineDescriptor descriptor{
             .layout = layout,
             .vertex = {.module = shader, .entryPoint = wgsl_name("vs_table")},
@@ -639,11 +795,12 @@ NativeSky::NativeSky(const WGPUDevice device, const WGPUTextureFormat target_for
             .multisample = {.count = 1, .mask = ~0u, .alphaToCoverageEnabled = false},
             .fragment = &fragment,
         };
-        impl.table_pipeline = wgpuDeviceCreateRenderPipeline(device, &descriptor);
+        impl.table_pipelines[fine] = wgpuDeviceCreateRenderPipeline(device, &descriptor);
         wgpuPipelineLayoutRelease(layout);
     }
-    // The sky: where the depth is still the far plane's (reversed Z: 0), no writes.
-    {
+    // The sky: where the depth is still the far plane's (reversed Z: 0), no
+    // writes. For the Earth's air and another (its sun's disc through it).
+    for (int fine = 0; fine < 2; ++fine) {
         const WGPUPipelineLayoutDescriptor layout_descriptor{.bindGroupLayoutCount = 1, .bindGroupLayouts = &impl.sky_layout};
         const auto layout = wgpuDeviceCreatePipelineLayout(device, &layout_descriptor);
         constexpr WGPUStencilFaceState keep{
@@ -668,11 +825,14 @@ NativeSky::NativeSky(const WGPUDevice device, const WGPUTextureFormat target_for
             .alpha = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_One},
         };
         const WGPUColorTargetState target{.format = target_format, .blend = &over_satellites, .writeMask = WGPUColorWriteMask_All};
-        const WGPUConstantEntry hdr{.key = wgsl_name("hdr_output"), .value = scene_hdr() ? 1.0 : 0.0};
+        const std::array<WGPUConstantEntry, 2> constants{{
+            {.key = wgsl_name("hdr_output"), .value = scene_hdr() ? 1.0 : 0.0},
+            {.key = wgsl_name("fine_air"), .value = static_cast<double>(fine)},
+        }};
         const WGPUFragmentState fragment{.module = shader,
                                          .entryPoint = wgsl_name("fs_sky"),
-                                         .constantCount = 1,
-                                         .constants = &hdr,
+                                         .constantCount = constants.size(),
+                                         .constants = constants.data(),
                                          .targetCount = 1,
                                          .targets = &target};
         const WGPURenderPipelineDescriptor descriptor{
@@ -683,7 +843,7 @@ NativeSky::NativeSky(const WGPUDevice device, const WGPUTextureFormat target_for
             .multisample = scene_multisample(),
             .fragment = &fragment,
         };
-        impl.sky_pipeline = wgpuDeviceCreateRenderPipeline(device, &descriptor);
+        impl.sky_pipelines[fine] = wgpuDeviceCreateRenderPipeline(device, &descriptor);
         wgpuPipelineLayoutRelease(layout);
     }
     // The clouds' texture: one triangle over it, no depth, single sample.
@@ -735,7 +895,8 @@ NativeSky::NativeSky(const WGPUDevice device, const WGPUTextureFormat target_for
 NativeSky::~NativeSky() = default;
 
 bool NativeSky::ready() const noexcept {
-    return impl_ && impl_->table_pipeline && impl_->sky_pipeline && impl_->cloud_pipeline && impl_->sky_bindings[0]
+    return impl_ && impl_->table_pipelines[0] && impl_->table_pipelines[1] && impl_->sky_pipelines[0] && impl_->sky_pipelines[1]
+        && impl_->cloud_pipeline && impl_->sky_bindings[0]
         && impl_->sky_bindings[1] && impl_->table_binding && impl_->uniforms;
 }
 
@@ -800,28 +961,135 @@ void NativeSky::update(const NativeSkyFrame& input) {
     // Each frame's samples shifted on by the golden ratio's fraction.
     f.field[2] = static_cast<float>(std::fmod(static_cast<double>(impl.frames) * 0.6180339887498949, 1.0));
 
-    // The clouds' light: the sun through the air above their middle, the
-    // sky above them (its average over the upper half), the ground below
-    // (a fifth of the sun on it, lit by the sky too); the night's own glow.
-    const float middle = (base + top) * 0.5f;
-    const auto sun_light = atmosphere_transmittance(middle, to_sun) * native_sky_sun;
-    glm::vec3 above{0.0f};
-    int count = 0;
-    for (const float elevation : {15.0f, 45.0f, 80.0f}) {
-        for (int k = 0; k < 4; ++k) {
-            const float a = glm::radians(45.0f + 90.0f * static_cast<float>(k));
-            const float e = glm::radians(elevation);
-            above += atmosphere_radiance(middle, {std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a)}, to_sun);
-            ++count;
-        }
-    }
-    above /= static_cast<float>(count);
-    const glm::vec3 night_glow = glm::vec3{0.004f, 0.006f, 0.012f} * night;
-    const auto ground_sun = atmosphere_transmittance(altitude, to_sun) * native_sky_sun * (std::max)(to_sun.y, 0.0f);
-    // Under a storm the land below is in its shadow: little light from below.
-    const auto below = (ground_sun * 0.2f / 3.14159265f + above * 0.3f) * 0.5f * (1.0f - 0.65f * storm);
+    // The air: the player's Atmosphere (the Earth's by default), its
+    // coefficients for the shader.
+    const auto air = clamped(atmosphere());
+    const auto medium = atmosphere_medium(air);
     for (int i = 0; i < 3; ++i) {
-        f.sun_at_clouds[i] = sun_light[i];
+        f.air_rayleigh[i] = static_cast<float>(medium.rayleigh[i]);
+        f.air_mie[i] = static_cast<float>(medium.mie_scattering[i]);
+        f.air_mie_extinction[i] = static_cast<float>(medium.mie_extinction[i]);
+        f.air_ozone[i] = static_cast<float>(medium.ozone[i]);
+        f.air_layer[i] = static_cast<float>(medium.layer[i]);
+    }
+    f.air_rayleigh[3] = medium.earth ? 1.0f : 0.0f;
+    f.air_mie[3] = static_cast<float>(medium.haze_height);
+    f.air_mie_extinction[3] = static_cast<float>(medium.layer_height);
+
+    // The air's light, measured (Impl::AirLight; a player's air's kept while
+    // nothing has moved much). The clouds' light: the sun through the air
+    // above their middle, the sky above them (its average over the upper
+    // half), the ground below (a fifth of the sun on it, lit by the sky
+    // too). The horizon's average 2 degrees up; the fog ring's colours (the
+    // horizon half a degree up at the ring's angles from the sun's way);
+    // the scene's tints.
+    const float middle = (base + top) * 0.5f;
+    glm::vec2 way{to_sun.x, to_sun.z};
+    way = glm::length(way) > 1e-4f ? glm::normalize(way) : glm::vec2{0.0f, 1.0f};
+    const auto measure = [&] {
+        Impl::AirLight m;
+        m.sun_light = atmosphere_transmittance(middle, to_sun, air) * native_sky_sun;
+        int count = 0;
+        for (const float elevation : {15.0f, 45.0f, 80.0f}) {
+            for (int k = 0; k < 4; ++k) {
+                const float a = glm::radians(45.0f + 90.0f * static_cast<float>(k));
+                const float e = glm::radians(elevation);
+                m.above += atmosphere_radiance(middle, {std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a)}, to_sun, air);
+                ++count;
+            }
+        }
+        m.above /= static_cast<float>(count);
+        m.ground_sun = atmosphere_transmittance(altitude, to_sun, air) * native_sky_sun * (std::max)(to_sun.y, 0.0f);
+        for (int k = 0; k < 8; ++k) {
+            const float a = glm::radians(22.5f + 45.0f * static_cast<float>(k));
+            const float e = glm::radians(2.0f);
+            m.horizon += atmosphere_radiance(altitude, {std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a)}, to_sun, air);
+        }
+        const float up = glm::radians(0.5f);
+        for (std::size_t i = 0; i < FogRing::count; ++i) {
+            const float a = fog_ring_angle(i);
+            const glm::vec2 d{way.x * std::cos(a) - way.y * std::sin(a), way.x * std::sin(a) + way.y * std::cos(a)};
+            const glm::vec3 view{std::cos(up) * d.x, std::sin(up), std::cos(up) * d.y};
+            m.ring[i] = atmosphere_radiance(altitude, view, to_sun, air);
+        }
+        // The scene's light follows the air: RTS's sun and sky colours light
+        // the land, the player's air over the Earth's scales them (the sun
+        // through it, the sky's light on a surface facing up). For a sun at
+        // least 2 degrees up (lower the two are tiny and their ratio wild),
+        // within 0 .. 2, and as they are at night (the moon's light).
+        if (!medium.earth) {
+            glm::vec3 raised = to_sun;
+            if (raised.y < 0.035f) {
+                const glm::vec2 flat{raised.x, raised.z};
+                const glm::vec2 along = glm::length(flat) > 1e-4f ? glm::normalize(flat) : glm::vec2{0.0f, 1.0f};
+                raised = glm::vec3{along.x * 0.99939f, 0.035f, along.y * 0.99939f};
+            }
+            const auto mine = atmosphere_transmittance(altitude, raised, air);
+            const auto earth = atmosphere_transmittance(altitude, raised);
+            glm::vec3 sky_mine{0.0f}, sky_earth{0.0f};
+            for (const float elevation : {20.0f, 60.0f}) {
+                for (int k = 0; k < 4; ++k) {
+                    const float a = glm::radians(45.0f + 90.0f * static_cast<float>(k));
+                    const float e = glm::radians(elevation);
+                    const glm::vec3 view{std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a)};
+                    sky_mine += atmosphere_radiance(altitude, view, raised, air) * std::sin(e);
+                    sky_earth += atmosphere_radiance(altitude, view, raised) * std::sin(e);
+                }
+            }
+            const float day = 1.0f - night;
+            for (int i = 0; i < 3; ++i) {
+                const float sun_ratio = std::clamp(mine[i] / (std::max)(earth[i], 1e-4f), 0.0f, 2.0f);
+                const float sky_ratio = std::clamp(sky_mine[i] / (std::max)(sky_earth[i], 1e-5f), 0.0f, 2.0f);
+                m.sun_tint[i] = 1.0f + (sun_ratio - 1.0f) * day;
+                m.sky_tint[i] = 1.0f + (sky_ratio - 1.0f) * day;
+            }
+        }
+        return m;
+    };
+    if (medium.earth) {
+        impl.air_light = measure();
+        impl.air_light_kept = false;
+    } else if (!impl.air_light_kept || !(impl.air_light_air == air) || glm::dot(impl.air_light_sun, to_sun) < 0.9999985f ||
+               std::abs(impl.air_light_altitude - altitude) > 20.0f || std::abs(impl.air_light_middle - middle) > 20.0f) {
+        impl.air_light = measure();
+        impl.air_light_kept = true;
+        impl.air_light_air = air;
+        impl.air_light_sun = to_sun;
+        impl.air_light_altitude = altitude;
+        impl.air_light_middle = middle;
+    }
+    const auto& measured = impl.air_light;
+    const auto& sun_light = measured.sun_light;
+    const auto& above = measured.above;
+    const auto& ground_sun = measured.ground_sun;
+    const glm::vec3 night_glow = glm::vec3{0.004f, 0.006f, 0.012f} * night;
+    // An overcast's light under it: what lights its haze, its falling snow
+    // and the land's end, and what the air past its clouds' fade shows
+    // (fs_sky). Not the clear sky's horizon: towards a low sun that is its
+    // glow, orange and some thirty times the cloud deck's light, and at a
+    // snowy sunrise everything (the haze, the trees and the snow lying
+    // through it) went orange (testers 2026-12-20). A thick deck lets
+    // through about a third of the light on its top, diffuse and as grey
+    // as that light: the sun's (its colour, by how high it stands: a low
+    // sun's is little) and the clear sky's above it (blue), so grey and
+    // bright at noon, dim and grey-blue at sunrise; a storm's darker.
+    const float overcast = overcast_share(input.coverage);
+    const glm::vec3 overcast_light = (sun_light * (std::max)(to_sun.y, 0.0f) / 3.14159265f + above) * 0.35f * (1.0f - 0.65f * storm);
+    for (int i = 0; i < 3; ++i) f.overcast[i] = overcast_light[i];
+    f.overcast[3] = overcast;
+    // Under a storm the land below is in its shadow: little light from
+    // below. Under an overcast the land is lit by the light through the
+    // deck, not by the sun (a fifth of it thrown back).
+    auto ground = ground_sun * 0.2f / 3.14159265f;
+    if (overcast > 0.0f) ground += (overcast_light * 0.2f - ground) * overcast;
+    const auto below = (ground + above * 0.3f) * 0.5f * (1.0f - 0.65f * storm);
+    // A low sun reaches an overcast deck only through tens of kilometres of
+    // it (the march towards the sun sees the first 2.6 km, and lit its thin
+    // base red from the side at sunrise): its light on the clouds fades with
+    // it below some 15 degrees, as far as it is overcast.
+    const float side_lit = 1.0f - overcast * (1.0f - glm::smoothstep(0.0f, 0.25f, to_sun.y));
+    for (int i = 0; i < 3; ++i) {
+        f.sun_at_clouds[i] = sun_light[i] * side_lit;
         f.ambient_top[i] = above[i] + night_glow[i];
         f.ambient_bottom[i] = below[i] + night_glow[i];
     }
@@ -854,39 +1122,37 @@ void NativeSky::update(const NativeSkyFrame& input) {
         return result;
     };
 
+    // The overcast's light (above) as the fog takes it.
+    const glm::vec3 overcast_display = display(overcast_light + night_glow);
+
     // The horizon's average colour: RTS's fog colour while this sky is
     // drawn (what has no direction: the clear colour, the water's sky).
-    glm::vec3 horizon{0.0f};
-    for (int k = 0; k < 8; ++k) {
-        const float a = glm::radians(22.5f + 45.0f * static_cast<float>(k));
-        const float e = glm::radians(2.0f);
-        horizon += atmosphere_radiance(altitude, {std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a)}, to_sun);
-    }
-    impl.horizon = display(horizon / 8.0f + night_glow);
+    impl.horizon = display(measured.horizon / 8.0f + night_glow);
+    if (overcast > 0.0f) impl.horizon += (overcast_display - impl.horizon) * overcast;
 
     // The fog's colour by direction (FogRing): the horizon half a degree up
     // (what a long way through the air turns to; the sky below it is that
     // too, fs_sky) at the ring's angles from the sun's way.
-    glm::vec2 way{to_sun.x, to_sun.z};
-    way = glm::length(way) > 1e-4f ? glm::normalize(way) : glm::vec2{0.0f, 1.0f};
     impl.fog_ring.on = true;
     impl.fog_ring.sun = way;
-    const float up = glm::radians(0.5f);
-    for (std::size_t i = 0; i < FogRing::count; ++i) {
-        const float a = fog_ring_angle(i);
-        const glm::vec2 d{way.x * std::cos(a) - way.y * std::sin(a), way.x * std::sin(a) + way.y * std::cos(a)};
-        const glm::vec3 view{std::cos(up) * d.x, std::sin(up), std::cos(up) * d.y};
-        impl.fog_ring.colours[i] = display(atmosphere_radiance(altitude, view, to_sun) + night_glow);
-    }
+    for (std::size_t i = 0; i < FogRing::count; ++i) impl.fog_ring.colours[i] = display(measured.ring[i] + night_glow);
     // Overcast: the clear sky's glow towards the sun (its forward scatter)
-    // is not seen under the layer; the haze the same all round (testers
-    // 2026-12-05: with snow the trees towards a low sun glowed orange).
-    if (const float overcast = overcast_share(input.coverage); overcast > 0.0f) {
-        glm::vec3 mean{0.0f};
-        for (const auto& c : impl.fog_ring.colours) mean += c;
-        mean /= static_cast<float>(FogRing::count);
-        for (auto& c : impl.fog_ring.colours) c += (mean - c) * overcast;
+    // is not seen under the layer (testers 2026-12-05: with snow the trees
+    // towards a low sun glowed orange); the haze all round takes the
+    // overcast's own light (above), as far as it is overcast.
+    if (overcast > 0.0f) {
+        for (auto& c : impl.fog_ring.colours) c += (overcast_display - c) * overcast;
     }
+    // A haze thicker than the Earth's clear air (the Atmosphere): its
+    // extinction near the ground over the Earth's, at 550 nm, added to the
+    // aerial perspective's (which is several times the Earth's air's, for
+    // the look); a clearer one takes some off.
+    impl.fog_ring.haze = medium.earth ? 0.0f
+                                      : static_cast<float>(medium.rayleigh[1] + medium.mie_extinction[1] - rayleigh[1] - mie_extinction);
+
+    // The scene's light follows the air (measured above: 1 for the Earth's).
+    impl.sun_tint = measured.sun_tint;
+    impl.sky_tint = measured.sky_tint;
 }
 
 void NativeSky::render_table(const WGPUCommandEncoder encoder) {
@@ -905,7 +1171,7 @@ void NativeSky::render_table(const WGPUCommandEncoder encoder) {
         .colorAttachmentCount = 1, .colorAttachments = &colour, .timestampWrites = timestamps ? &*timestamps : nullptr};
     const auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
     const std::uint32_t offset = table_slot * static_cast<std::uint32_t>(uniform_stride);
-    wgpuRenderPassEncoderSetPipeline(pass, impl.table_pipeline);
+    wgpuRenderPassEncoderSetPipeline(pass, impl.table_pipelines[impl.frame.air_rayleigh[3] > 0.5f ? 0 : 1]);
     wgpuRenderPassEncoderSetBindGroup(pass, 0, impl.table_binding, 1, &offset);
     wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
     wgpuRenderPassEncoderEnd(pass);
@@ -1027,7 +1293,7 @@ void NativeSky::render(const WGPURenderPassEncoder pass, const glm::mat4& projec
     impl.frame.eye[2] = 0.0f;
     if (slot == frame_slot) impl.clouds_this_frame = false;
     const std::uint32_t offset = slot * static_cast<std::uint32_t>(uniform_stride);
-    wgpuRenderPassEncoderSetPipeline(pass, impl.sky_pipeline);
+    wgpuRenderPassEncoderSetPipeline(pass, impl.sky_pipelines[impl.frame.air_rayleigh[3] > 0.5f ? 0 : 1]);
     wgpuRenderPassEncoderSetBindGroup(pass, 0, impl.sky_bindings[impl.cloud_current], 1, &offset);
     wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
 }
@@ -1081,6 +1347,14 @@ FogRing NativeSky::fog_ring() const noexcept {
 
 glm::vec3 NativeSky::horizon_colour() const noexcept {
     return impl_ ? impl_->horizon : glm::vec3{0.6f};
+}
+
+glm::vec3 NativeSky::sun_tint() const noexcept {
+    return impl_ ? impl_->sun_tint : glm::vec3{1.0f};
+}
+
+glm::vec3 NativeSky::sky_tint() const noexcept {
+    return impl_ ? impl_->sky_tint : glm::vec3{1.0f};
 }
 
 } // namespace openrts::renderer

@@ -162,13 +162,21 @@ fn beams_in_air(eye: vec3<f32>, dir: vec3<f32>, nearest: f32, jitter: f32) -> ve
 
 @fragment
 fn fs_march(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    // The nearest of the four full-size texels under this one.
+    // The nearest of the four full-size texels under this one, or the
+    // farthest on every other texel (a checkerboard): a railing's bars or a
+    // wire in each 2 x 2 left no texel for the sky between them, whose
+    // pixels took the bars' short march (blocks of dim light between the
+    // bars, and a dim band round each wire jumping with the TAA's jitter;
+    // the developer's report 2026-12-20). The blurs and the way up keep to
+    // texels at about the pixel's distance, so each finds its own kind.
     let size = vec2<i32>(textureDimensions(scene_depth));
     let base = vec2<i32>(position.xy) * 2;
-    var nearest = 1.0e6;
+    let farthest_here = ((u32(position.x) + u32(position.y)) & 1u) == 1u;
+    var nearest = select(1.0e6, 0.0, farthest_here);
     for (var k = 0; k < 4; k = k + 1) {
         let texel = min(base + vec2<i32>(k & 1, k >> 1), size - vec2<i32>(1));
-        nearest = min(nearest, distance_at(texel));
+        let d = distance_at(texel);
+        nearest = select(min(nearest, d), max(nearest, d), farthest_here);
     }
     let count = u32(effects.shadow.x);
     let uv = (vec2<f32>(base) + vec2<f32>(1.0)) / shafts.sizes.zw;

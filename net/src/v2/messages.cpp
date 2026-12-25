@@ -1,5 +1,8 @@
 #include <openrts/net/v2/messages.hpp>
 
+#include <cmath>
+#include <cstring>
+
 namespace openrts::net::v2 {
 
 std::string_view message_name(const std::uint32_t type) noexcept {
@@ -31,6 +34,8 @@ std::string_view message_name(const std::uint32_t type) noexcept {
     case MessageType::form_event: return "form_event";
     case MessageType::form_closed: return "form_closed";
     case MessageType::world_objects: return "world_objects";
+    case MessageType::train_sound: return "train_sound";
+    case MessageType::player_place: return "player_place";
     }
     return {};
 }
@@ -93,7 +98,8 @@ std::optional<Hello> decode_hello(const ByteView body) {
 }
 
 // Welcome: 1 revision, 2 program, 3 user, 4 route, 5 description, 6 season,
-// 7 weather, 8 counts (packed), 9 largest frame.
+// 7 weather, 8 counts (packed), 9 largest frame, 10 the server's silence
+// limit (ms).
 Bytes encode(const Welcome& m) {
     Writer w;
     w.uint(1, m.revision);
@@ -106,6 +112,7 @@ Bytes encode(const Welcome& m) {
     const std::uint64_t counts[4] = {m.counts[0], m.counts[1], m.counts[2], m.counts[3]};
     w.uints(8, counts);
     w.uint_if(9, m.largest_frame);
+    w.uint_if(10, m.silence_ms);
     return w.take();
 }
 
@@ -128,6 +135,7 @@ std::optional<Welcome> decode_welcome(const ByteView body) {
             break;
         }
         case 9: m.largest_frame = r.uint(); break;
+        case 10: m.silence_ms = static_cast<std::uint32_t>(r.uint()); break;
         default: break;
         }
     }
@@ -796,6 +804,105 @@ std::optional<FormEvent> decode_form_event(const ByteView body) {
         }
     }
     if (m.form == 0 || m.name.empty()) return std::nullopt;
+    return done(r, std::move(m));
+}
+
+// TrainSound: 1 train, 2 version, 3 a car each (1 car, 2 slot (absent: 3),
+// 3 Var1..8 as eight little-endian f32 in one bytes field, 4 travelled,
+// 5 volume (absent: 1)).
+Bytes encode(const TrainSound& m) {
+    Writer w;
+    w.uint_if(1, m.train);
+    w.uint_if(2, m.version);
+    for (const auto& c : m.cars) {
+        Writer one;
+        one.uint_if(1, c.car);
+        if (c.slot != 3) one.uint(2, c.slot);
+        std::uint8_t vars[8 * 4];
+        for (std::size_t i = 0; i < 8; ++i) {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &c.vars[i], 4);
+            for (std::size_t b = 0; b < 4; ++b) vars[i * 4 + b] = static_cast<std::uint8_t>(bits >> (8 * b));
+        }
+        one.bytes(3, ByteView(vars, sizeof vars));
+        one.f32(4, c.travelled);
+        if (c.volume != 1.0f) one.f32(5, c.volume);
+        w.message(3, one);
+    }
+    return w.take();
+}
+
+std::optional<TrainSound> decode_train_sound(const ByteView body) {
+    TrainSound m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.train = static_cast<std::uint32_t>(r.uint()); break;
+        case 2: m.version = r.uint(); break;
+        case 3: {
+            CarSound c;
+            Reader one = r.message();
+            while (one.next()) {
+                switch (one.field()) {
+                case 1: c.car = static_cast<std::uint32_t>(one.uint()); break;
+                case 2: c.slot = static_cast<std::uint16_t>(one.uint()); break;
+                case 3: {
+                    const auto vars = one.bytes();
+                    for (std::size_t i = 0; i < 8 && (i + 1) * 4 <= vars.size(); ++i) {
+                        std::uint32_t bits = 0;
+                        for (std::size_t b = 0; b < 4; ++b) bits |= static_cast<std::uint32_t>(vars[i * 4 + b]) << (8 * b);
+                        std::memcpy(&c.vars[i], &bits, 4);
+                    }
+                    break;
+                }
+                case 4: c.travelled = one.f32(); break;
+                case 5: c.volume = one.f32(); break;
+                default: break;
+                }
+            }
+            if (!one.ok()) return std::nullopt;
+            m.cars.push_back(c);
+            break;
+        }
+        default: break;
+        }
+    }
+    if (m.train == 0) return std::nullopt;
+    return done(r, std::move(m));
+}
+
+// PlayerPlace: 1 user, 2 train, 3 car, 4 x, 5 y, 6 z, 7 heading (f32).
+Bytes encode(const PlayerPlace& m) {
+    Writer w;
+    w.uint_if(1, m.user);
+    w.uint_if(2, m.train);
+    w.uint_if(3, m.car);
+    if (m.train != 0) {
+        w.f32(4, m.x);
+        w.f32(5, m.y);
+        w.f32(6, m.z);
+        w.f32(7, m.heading);
+    }
+    return w.take();
+}
+
+std::optional<PlayerPlace> decode_player_place(const ByteView body) {
+    PlayerPlace m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.user = static_cast<std::uint32_t>(r.uint()); break;
+        case 2: m.train = static_cast<std::uint32_t>(r.uint()); break;
+        case 3: m.car = static_cast<std::uint32_t>(r.uint()); break;
+        case 4: m.x = r.f32(); break;
+        case 5: m.y = r.f32(); break;
+        case 6: m.z = r.f32(); break;
+        case 7: m.heading = r.f32(); break;
+        default: break;
+        }
+    }
+    for (const float v : {m.x, m.y, m.z, m.heading})
+        if (!std::isfinite(v)) return std::nullopt;
     return done(r, std::move(m));
 }
 

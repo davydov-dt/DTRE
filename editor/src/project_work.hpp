@@ -63,6 +63,11 @@ public:
     // The track's limits (the checks', stage 4 part 5) set and project.json5
     // written; false with `error`.
     bool set_track_limits(const project::TrackLimits& limits, std::string& error);
+    // What "Add ground" gives a new tile set and project.json5 written.
+    bool set_new_ground(const project::NewGround& ground, std::string& error);
+    // project.json5's start_tile set (and written): the first ground made
+    // by relief from geodata in a project with none (docs/editor.md stage 7).
+    bool set_start_tile(std::int32_t tile_x, std::int32_t tile_z, std::string& error);
 
     // File > Convert an RTS route: the route made a project in `folder` in
     // the background (route_convert), then opened and built; with

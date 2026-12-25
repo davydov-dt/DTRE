@@ -19,7 +19,14 @@ fn vs_main(input: VertexIn) -> VertexOut {
     out.draw_slot = instance_ids[input.instance].y;
     draw = draws[out.draw_slot];
     let place = placement(input.instance);
-    let from_eye = place.model * vec4<f32>(input.position, 1.0);
+    var from_eye = place.model * vec4<f32>(input.position, 1.0);
+    // openRTS: a thin wire no thinner than a pixel (widen_thin_wire), in
+    // its own pipelines (blended by its share).
+    if (thin_wire_pipeline && frame.temporal.w > 0.0 && (draw.layer_data.w & thin_wire_draw) != 0u) {
+        let wire = widen_thin_wire(from_eye.xyz, place.model, input.colour1, input.colour2, frame.temporal.w, frame.view_projection_eye);
+        from_eye = vec4<f32>(wire.at, from_eye.w);
+        out.wire = vec2<f32>(wire.real, wire.drawn);
+    }
     out.clip = frame.view_projection_eye * from_eye;
     out.world = vec4<f32>(from_eye.xyz + frame.eye.xyz, from_eye.w);
     // openRTS: a transfer lies in the terrain's own triangles' planes
@@ -32,6 +39,7 @@ fn vs_main(input: VertexIn) -> VertexOut {
         out.clip.z = out.clip.z * 1.0001;
     }
     out.uv = input.uv;
+    out.uv2 = input.uv;
     out.ring = u32(clamp(instances[instance_ids[input.instance].x].ring, 0, 9));
     out.portal = instances[instance_ids[input.instance].x].portal;
     out.normal = (place.normal_matrix * vec4<f32>(input.normal, 0.0)).xyz;
@@ -158,8 +166,64 @@ fn parallax_uv(uv: vec2<f32>, view: vec3<f32>, n: vec3<f32>, depth: f32, referen
     return mix(at, previous_at, weight);
 }
 
+// The benchmark's study of the cut-outs (docs/benchmark.md; model_renderer
+// StudyPipeline): the alpha test right after the texture's read as well,
+// before the relief, the snow and the mask layers (the test below then keeps
+// every fragment it sees). Off in every pipeline but the study's.
+override early_alpha_test: bool = false;
+
+// The study's cut-outs' depth alone, with the alpha test as fs_main has it
+// (its coverage the alpha-to-coverage's), before they are shaded with the
+// depth test EQUAL (StudyPipeline::prepass; no colour written). Without the
+// alpha test (the cab's opaque primitives' depth first, render_cab_depth)
+// all of the primitive, as fs_main draws an opaque one.
+@fragment
+fn fs_prepass(input: VertexOut) -> @location(0) vec4<f32> {
+    if (!portal_keeps(input.portal, input.world.xyz)) {
+        discard;
+    }
+    if (!alpha_test) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    draw = draws[input.draw_slot];
+    draw.lod_bias = draw.lod_bias + frame.temporal.z;
+    let uv_in = keep_inside(input.uv);
+    let alpha = textureSampleBias(source_texture, source_sampler, uv_in, draw.lod_bias).w * draw.base_color.w;
+    let alpha_width = fwidth(alpha);
+    let texels = uv_in * vec2<f32>(textureDimensions(source_texture));
+    cuts_kept_open = (input.alpha_cut & 2u) != 0u;
+    let alpha_mip = cut_mip(dpdx(texels), dpdy(texels));
+    let cutoff = draw.extent.w;
+    var coverage = alpha;
+    if (alpha_to_coverage) {
+        coverage = coverage_alpha(alpha, cutoff, alpha_width, alpha_mip);
+        if (coverage <= 0.0) {
+            discard;
+        }
+    } else if (stochastic_alpha(input.alpha_cut)) {
+        if (!stochastic_keep(coverage_alpha(alpha, cutoff, alpha_width, alpha_mip), input.clip.xy)) {
+            discard;
+        }
+        coverage = 1.0;
+    } else if (!(mip_cut_alpha(alpha, cutoff, alpha_mip) > cutoff)) {
+        discard;
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, coverage);
+}
+
+// The shaded fragment; a widened thin wire's alpha its share of the pixel
+// (thin_wire_share), blended in its own pipelines.
 @fragment
 fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
+    let colour = shade_model(input);
+    // A thin wire's pipeline: its share of the drawn width as its alpha.
+    if (thin_wire_pipeline) {
+        return vec4<f32>(colour.rgb, thin_wire_share(input.wire));
+    }
+    return colour;
+}
+
+fn shade_model(input: VertexOut) -> vec4<f32> {
     if (!portal_keeps(input.portal, input.world.xyz)) {
         discard;
     }
@@ -170,10 +234,39 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     // The texture as RTS reads it (its LOD bias); the material's maps with
     // these gradients (in any branch).
     var sampled = textureSampleBias(source_texture, source_sampler, uv_in, draw.lod_bias);
+    // The study's early alpha test (early_alpha_test): the same test as the
+    // one below on the same alpha (the relief keeps the unshifted one, the
+    // snow does not change it).
+    if (alpha_test && early_alpha_test) {
+        let early_alpha = sampled.w * draw.base_color.w;
+        let early_width = fwidth(early_alpha);
+        let early_texels = uv_in * vec2<f32>(textureDimensions(source_texture));
+        cuts_kept_open = (input.alpha_cut & 2u) != 0u;
+        let early_mip = cut_mip(dpdx(early_texels), dpdy(early_texels));
+        let early_cutoff = draw.extent.w;
+        if (alpha_to_coverage) {
+            if (coverage_alpha(early_alpha, early_cutoff, early_width, early_mip) <= 0.0) {
+                discard;
+            }
+        } else if (stochastic_alpha(input.alpha_cut)) {
+            if (!stochastic_keep(coverage_alpha(early_alpha, early_cutoff, early_width, early_mip), input.clip.xy)) {
+                discard;
+            }
+        } else if (!(mip_cut_alpha(early_alpha, early_cutoff, early_mip) > early_cutoff)) {
+            discard;
+        }
+    }
     let uv_step_x = dpdx(uv_in);
     let uv_step_y = dpdy(uv_in);
     let uv_dx = uv_step_x * exp2(draw.lod_bias);
     let uv_dy = uv_step_y * exp2(draw.lod_bias);
+    // The second UV set's (the maps with uv 1: MaterialMap::uv; the first
+    // set again on a model without one).
+    let uv2_in = input.uv2;
+    let uv2_step_x = dpdx(uv2_in);
+    let uv2_step_y = dpdy(uv2_in);
+    let uv2_dx = uv2_step_x * exp2(draw.lod_bias);
+    let uv2_dy = uv2_step_y * exp2(draw.lod_bias);
     let world_dx = dpdx(input.world.xyz);
     let world_dy = dpdy(input.world.xyz);
     // The height map's relief (effects.views.y its reach, faded out over its
@@ -182,19 +275,36 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     // coordinates' own would jump at the relief's steps). Its alpha stays
     // the unshifted one: a cut-out (a body's windows) is the model's edge,
     // as the depth pre-pass has it. Not for blended surfaces (glass).
+    // A height map on the second UV set shifts that set's maps alone.
     var uv = uv_in;
+    var uv2 = uv2_in;
     if (!blended && draw.height.y > 0.5 && effects.views.y > 0.0) {
         let to_eye = frame.eye.xyz - input.world.xyz;
         let distance = length(to_eye);
         let fade = 1.0 - smoothstep(effects.views.y * 0.75, effects.views.y, distance);
         if (fade > 0.0) {
-            uv = parallax_uv(uv_in, to_eye / max(distance, 1e-4), normalize(input.normal), draw.height.x * fade, draw.height.z, world_dx,
-                             world_dy, uv_step_x, uv_step_y, uv_dx, uv_dy, effects.views.z);
-            sampled = vec4<f32>(textureSampleGrad(source_texture, source_sampler, uv, uv_dx, uv_dy).xyz, sampled.w);
+            if (on_second_uv(11u)) {
+                uv2 = parallax_uv(uv2_in, to_eye / max(distance, 1e-4), normalize(input.normal), draw.height.x * fade, draw.height.z, world_dx,
+                                  world_dy, uv2_step_x, uv2_step_y, uv2_dx, uv2_dy, effects.views.z);
+            } else {
+                uv = parallax_uv(uv_in, to_eye / max(distance, 1e-4), normalize(input.normal), draw.height.x * fade, draw.height.z, world_dx,
+                                 world_dy, uv_step_x, uv_step_y, uv_dx, uv_dy, effects.views.z);
+                sampled = vec4<f32>(textureSampleGrad(source_texture, source_sampler, uv, uv_dx, uv_dy).xyz, sampled.w);
+            }
         }
     }
     // The material's base colour factor (openRTS's material; 1 without one).
-    let texel = with_snow(vec4<f32>(sampled.xyz, sampled.w * draw.base_color.w), uv, uv_dx, uv_dy);
+    let own = vec4<f32>(sampled.xyz, sampled.w * draw.base_color.w);
+    let snow = snow_at(own, select(uv, uv2, on_second_uv(12u)), select(uv_dx, uv2_dx, on_second_uv(12u)), select(uv_dy, uv2_dy, on_second_uv(12u)));
+    let texel = vec4<f32>(mix(own.xyz, snow.xyz, snow.w), own.w);
+    // The mask's layers (the material's `mask` and `layers`): their weights
+    // here, for the colour below and the roughness and metallic.
+    var layer_weights = vec4<f32>(0.0);
+    if (mask_layer_count() > 0u) {
+        let second = on_second_uv(13u);
+        layer_weights = mask_weights(textureSampleGrad(mask_texture, source_sampler, select(uv, uv2, second), select(uv_dx, uv2_dx, second),
+                                                       select(uv_dy, uv2_dy, second)));
+    }
     let alpha_width = fwidth(texel.w);
     let texels = uv_in * vec2<f32>(textureDimensions(source_texture));
     let texels_dx = dpdx(texels);
@@ -208,15 +318,15 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         let cutoff = draw.extent.w;
         if (alpha_to_coverage) {
             coverage = coverage_alpha(texel.w, cutoff, alpha_width, alpha_mip);
-            if (coverage <= 0.0) {
+            if (coverage <= 0.0 && !cut_before) {
                 discard;
             }
         } else if (stochastic_alpha(input.alpha_cut)) {
-            if (!stochastic_keep(coverage_alpha(texel.w, cutoff, alpha_width, alpha_mip), input.clip.xy)) {
+            if (!cut_before && !stochastic_keep(coverage_alpha(texel.w, cutoff, alpha_width, alpha_mip), input.clip.xy)) {
                 discard;
             }
             coverage = 1.0;
-        } else if (!(mip_cut_alpha(texel.w, cutoff, alpha_mip) > cutoff)) {
+        } else if (!cut_before && !(mip_cut_alpha(texel.w, cutoff, alpha_mip) > cutoff)) {
             discard;
         }
     }
@@ -228,7 +338,15 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     let unlit = shader == 1 || shader == 3 || shader == 6 || material == -8 || material == -16;
     // Debug view 10 (the editor's "lighting only"): a mid grey for every
     // base colour, the light alone seen.
-    let base = select(to_linear(texel.xyz) * draw.base_color.xyz * mod_tint(input.alpha_cut), vec3<f32>(0.18),
+    // The layers go on the surface under the snow: its colour times the
+    // factor, the layers over it, then the snow as before (the same
+    // without layers).
+    var surface_colour = to_linear(texel.xyz) * draw.base_color.xyz;
+    if (mask_layer_count() > 0u) {
+        let layered = mask_colour(to_linear(own.xyz) * draw.base_color.xyz, layer_weights);
+        surface_colour = mix(layered, to_linear(snow.xyz) * draw.base_color.xyz, snow.w);
+    }
+    let base = select(surface_colour * mod_tint(input.alpha_cut), vec3<f32>(0.18),
                       effects.views.x > 9.5 && effects.views.x < 13.5);
     var colour = base;
     if (effects.views.x > 0.5 && effects.views.x < 1.5) {
@@ -255,13 +373,21 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         var material_surface = draw.surface;
         var material_ao = 1.0;
         if (draw.maps.z > 0.5) {
-            let orm = textureSampleGrad(orm_texture, source_sampler, uv, uv_dx, uv_dy).xyz;
+            let second = on_second_uv(8u);
+            let orm = textureSampleGrad(orm_texture, source_sampler, select(uv, uv2, second), select(uv_dx, uv2_dx, second),
+                                        select(uv_dy, uv2_dy, second)).xyz;
             material_surface.x = material_surface.x * orm.y;
             material_surface.y = material_surface.y * orm.z;
             material_ao = mix(1.0, orm.x, draw.maps.x);
         }
+        // The mask's layers' roughness and metallic over the map's.
+        if (mask_layer_count() > 0u) {
+            material_surface = mask_surface(material_surface, layer_weights);
+        }
         if (draw.maps.w > 0.5 && material != -9 && dot(input.tangent.xyz, input.tangent.xyz) > 1e-10) {
-            let mapped = textureSampleGrad(normal_texture, source_sampler, uv, uv_dx, uv_dy).xy * 2.0 - 1.0;
+            let second = on_second_uv(9u);
+            let mapped = textureSampleGrad(normal_texture, source_sampler, select(uv, uv2, second), select(uv_dx, uv2_dx, second),
+                                           select(uv_dy, uv2_dy, second)).xy * 2.0 - 1.0;
             let xy = mapped * draw.maps.y;
             let z = sqrt(max(1.0 - dot(mapped, mapped), 0.0));
             let t = normalize(input.tangent.xyz - n * dot(n, input.tangent.xyz));
@@ -518,7 +644,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     if (any(draw.emissive.xyz > vec3<f32>(0.0))) {
         var glow = draw.emissive.xyz;
         if (draw.emissive.w > 0.5) {
-            glow = glow * to_linear(textureSampleGrad(emissive_texture, source_sampler, uv, uv_dx, uv_dy).xyz);
+            let second = on_second_uv(10u);
+            glow = glow * to_linear(textureSampleGrad(emissive_texture, source_sampler, select(uv, uv2, second), select(uv_dx, uv2_dx, second),
+                                                      select(uv_dy, uv2_dy, second)).xyz);
         }
         colour = colour + glow;
     }

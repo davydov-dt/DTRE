@@ -5,6 +5,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <cmath>
 #include <windows.h>
 #include <d3d11_4.h>
 #include <dxgi1_2.h>
@@ -108,6 +109,7 @@ struct DlssUpscaler::Impl {
     std::uint64_t fence_value = 0;
     bool vram_warned = false; // eWarnOutOfVRAM told once
     Shared colour, motion, depth, output;
+    ID3D11Texture2D* exposure = nullptr; // 1 x 1, the tone curve's exposure (DlssFrame::exposure)
     std::uint32_t width = 0, height = 0;
     std::uint32_t frame = 0;
     WGPUBindGroupLayout depth_layout = nullptr;
@@ -115,6 +117,7 @@ struct DlssUpscaler::Impl {
 
     ~Impl() {
         release_textures();
+        if (exposure) exposure->Release();
         if (initialised && sl_free) sl_free(sl::kFeatureDLSS, sl::ViewportHandle(0));
         if (initialised && sl_shutdown) sl_shutdown();
         if (swapchain) swapchain->Release();
@@ -513,7 +516,29 @@ WGPUTextureView DlssUpscaler::evaluate(const DlssFrame& frame, const WGPUQueue q
     options.outputWidth = s.output_width;
     options.outputHeight = s.output_height;
     options.colorBuffersHDR = sl::Boolean::eTrue;
-    options.useAutoExposure = sl::Boolean::eTrue;
+    // The tone curve's exposure in a 1 x 1 texture: DLSS weighs the frame as
+    // it is shown (its own guess against the sun was not ours, and thin
+    // wires and railings flickered there). None: its own guess.
+    bool exposure_given = false;
+    if (frame.exposure > 0.0f && frame.exposure < 1e4f && std::isfinite(frame.exposure)) {
+        if (!s.exposure) {
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = 1;
+            desc.Height = 1;
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.Format = DXGI_FORMAT_R32_FLOAT;
+            desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(s.d3d->CreateTexture2D(&desc, nullptr, &s.exposure))) s.exposure = nullptr;
+        }
+        if (s.exposure) {
+            s.context->UpdateSubresource(s.exposure, 0, nullptr, &frame.exposure, sizeof(float), sizeof(float));
+            exposure_given = true;
+        }
+    }
+    options.useAutoExposure = exposure_given ? sl::Boolean::eFalse : sl::Boolean::eTrue;
     s.sl_dlss_options(viewport, options);
 
     // glm's column-major matrices (column vectors) are Streamline's
@@ -561,15 +586,18 @@ WGPUTextureView DlssUpscaler::evaluate(const DlssFrame& frame, const WGPUQueue q
     sl::Resource motion{sl::ResourceType::eTex2d, s.motion.d3d, nullptr, nullptr};
     sl::Resource depth{sl::ResourceType::eTex2d, s.depth.d3d, nullptr, nullptr};
     sl::Resource output{sl::ResourceType::eTex2d, s.output.d3d, nullptr, nullptr};
+    sl::Resource exposure{sl::ResourceType::eTex2d, s.exposure, nullptr, nullptr};
     const sl::Extent extent{0, 0, s.width, s.height};
     const sl::Extent output_extent{0, 0, s.output_width, s.output_height};
+    const sl::Extent exposure_extent{0, 0, 1, 1};
     const sl::ResourceTag tags[] = {
         sl::ResourceTag(&colour, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilPresent, &extent),
         sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &extent),
         sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &extent),
         sl::ResourceTag(&output, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilPresent, &output_extent),
+        sl::ResourceTag(&exposure, sl::kBufferTypeExposure, sl::ResourceLifecycle::eValidUntilPresent, &exposure_extent),
     };
-    if (const auto result = s.sl_set_tags(*token, viewport, tags, 4, reinterpret_cast<sl::CommandBuffer*>(s.context));
+    if (const auto result = s.sl_set_tags(*token, viewport, tags, exposure_given ? 5 : 4, reinterpret_cast<sl::CommandBuffer*>(s.context));
         result != sl::Result::eOk) {
         std::cout << trf("DLSS: slSetTagForFrame failed (%d)", static_cast<int>(result)) << std::endl;
         return nullptr;

@@ -32,6 +32,10 @@ so. The wait can be cancelled.
 The servers you have joined are listed under "Servers joined before": a
 click puts the address in.
 
+**The project's server** is `game.openrts.dev` (port 800). If the name
+does not work (the game cannot find or reach it), try its address
+instead: `91.231.182.3:800`. It is the same server.
+
 ## In the game
 
 - **Chat:** Tab, the text, Enter sends it to everyone; `/л <nick> <text>`
@@ -76,6 +80,8 @@ only on an openRTS server.
 
 - Check the address and the port. Ask the server's owner whether the port
   is open.
+- The project's server by its name `game.openrts.dev` does not answer:
+  try its address `91.231.182.3:800`.
 - "The server takes no new players: all its places are taken, or it lets
   nobody new in."
 - "The server speaks another protocol version": update openRTS (or ask

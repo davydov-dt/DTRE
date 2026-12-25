@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -386,13 +387,19 @@ struct ExteriorLedge {
 
 // A car's object shown by its state (an RTS .sd's ESD_Exterior_Details
 // WagonObjects): DragA / DragB, the wheel chocks; EndValveA, BrakePipeA,
-// ChargingPipeA and their B: the end cocks and hoses.
+// ChargingPipeA and their B: the end cocks and hoses; HVCable, SMECable,
+// EPBrake, CouplingLock (A / B) and Handbrake. A is the car's own front
+// (its shape's +z end), B its rear (docs/animation.md).
 struct WagonObject {
     std::string kind;               // lower case: "draga", "dragb", "endvalvea", ...
     std::vector<std::string> nodes; // ChildNodes
     std::uint32_t num_states = 2;
     bool first_state_invisible = false; // state 0: the nodes are not drawn
-    std::vector<float> state_key_frames; // StateKeyFrames, after its count
+    // StateKeyFrames ( f0 f1 .. ): the frame of each state, no count before
+    // them (RTSFileReference: "as many values as the object has states",
+    // -1 not drawn; every car of the test install has NumStates values;
+    // until 2026-12-21 the first was taken for a count and dropped).
+    std::vector<float> state_key_frames;
     float anim_time{};
     // Or a shape of its own (most cars' chocks: Shape ( DRAG.s 0 )), placed
     // at Position in the car's shape, turned by Direction (degrees about x,
@@ -400,6 +407,16 @@ struct WagonObject {
     std::string shape;
     std::array<float, 3> position{};
     std::array<float, 3> direction{};
+
+    // The frame its nodes take in state `state`, or none when they are not
+    // drawn. StateKeyFrames rule where they name the state (-1: not
+    // drawn); FirstStateInvisible then does not hide state 0, as the hoses
+    // of many cars need (ChildNodes ( TM_CLOSE TM_OPEN ), StateKeyFrames
+    // ( 1 0 ), FirstStateInvisible ( 1 ): TM_OPEN, the joined hose, is
+    // only on its place at frame 1, state 0). Without them FirstStateInvisible
+    // hides state 0 and the states spread over frames 0 .. `last_frame`
+    // (an end cock turning over its key frames; 2026-12-21).
+    [[nodiscard]] std::optional<float> state_frame(std::uint32_t state, float last_frame) const;
 };
 
 struct ExteriorDetails {

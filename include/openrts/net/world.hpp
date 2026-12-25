@@ -132,6 +132,10 @@ public:
     static constexpr double margin = 0.25;
     [[nodiscard]] double delay() const noexcept { return timed_ ? timed_delay_ : interval_ + margin; }
     [[nodiscard]] bool empty() const noexcept { return samples_.empty(); }
+    // The positions kept (at most timed_samples; a test's check that a long
+    // game does not grow them).
+    [[nodiscard]] std::size_t samples() const noexcept { return samples_.size(); }
+    static constexpr std::size_t timed_samples = 64;
 
 private:
     struct Sample {

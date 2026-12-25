@@ -57,7 +57,7 @@ test('rooms: validation errors are clear', () => {
         [{ visibility: 'hidden', title: 'x', route: 'r' }, 'bad_request'],
         [{ visibility: 'public', title: '   ', route: 'r' }, 'bad_request'],
         [{ visibility: 'public', title: 'x', route: '' }, 'bad_request'],
-        [{ visibility: 'public', title: 'x', route: 'r', maxPlayers: 1 }, 'bad_request'],
+        [{ visibility: 'public', title: 'x', route: 'r', maxPlayers: 0 }, 'bad_request'],
         [{ visibility: 'public', title: 'x', route: 'r', maxPlayers: 33 }, 'bad_request'],
         [{ visibility: 'public', title: 'x', route: 'r', maxPlayers: 2.5 }, 'bad_request'],
         [{ visibility: 'public', title: 'x'.repeat(81), route: 'r' }, 'bad_request'],
@@ -67,6 +67,8 @@ test('rooms: validation errors are clear', () => {
             (error) => error instanceof RelayError && error.code === code,
         );
     }
+    // A room of two people: the host and one guest.
+    assert.equal(registry.createRoom(ALICE, { visibility: 'public', title: 'two', route: 'r', maxPlayers: 1 }).room.maxPlayers, 1);
     assert.throws(() => registry.createRoom({}, { title: 'x', route: 'r' }), (error) => error.status === 401);
 });
 

@@ -224,7 +224,8 @@ public:
     // openRTS's own tiles (docs/editor.md 3.2; Terrain/<x>_<z>.terrain.json5.orc
     // of a built route, read in place of the MSTS tile), drawn by CDLOD.
     // A tile given in place of the route's (the editor's, in memory; it
-    // stays till the route's is read again by reload_tile).
+    // stays till the route's is read again by reload_tile, drawn again
+    // from memory when the eye comes back from afar).
     void set_own_tile(std::shared_ptr<const assets::TerrainTile> tile);
     // An edit of a tile set_own_tile gave: the heights of its cells (row0,
     // column0) .. (row0 + rows, column0 + columns) sent again; `tile` the
@@ -234,6 +235,9 @@ public:
     // The same for its cells' layers' weights and holes (painted, cut).
     void update_own_cells(std::shared_ptr<const assets::TerrainTile> tile, std::uint32_t row0, std::uint32_t column0, std::uint32_t rows,
                           std::uint32_t columns);
+    // No ground drawn at a tile (the editor's: a tile removed, a made one
+    // undone), whatever the route has there, till reload_tile or set_own_tile.
+    void set_no_tile(std::int32_t tile_x, std::int32_t tile_z);
     // A tile read again from the route on the next update().
     void reload_tile(std::int32_t tile_x, std::int32_t tile_z);
     // The content's changed files (Vfs::poll_changes): own tiles among

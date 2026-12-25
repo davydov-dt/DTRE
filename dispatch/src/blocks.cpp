@@ -1564,24 +1564,71 @@ namespace {
 // A stretch's cells: per track the control lamp, the two direction lamps,
 // the state in words, «Смена направления» and «Дача согласия». The tracks'
 // names in `bold` (the diagram's bold sans), the rest in the current font.
+// A stretch's cells' columns: the tracks' names, the words, the two buttons; their whole width.
+struct CellColumns {
+    float label_w = 0.0f, word_w = 0.0f, b1 = 0.0f, b2 = 0.0f, width = 0.0f;
+};
+
+CellColumns cell_columns(const StretchCells& cells, ImFont* bold) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    if (!bold) bold = ImGui::GetFont();
+    const auto bold_width = [&](const std::string& s) { return bold->CalcTextSizeA(bold->FontSize, FLT_MAX, 0.0f, s.c_str()).x; };
+    CellColumns c;
+    for (const auto& t : cells.tracks) c.label_w = std::max(c.label_w, bold_width(t.track));
+    c.label_w += 10.0f;
+    for (const char* w : {tr("receiving"), tr("sending"), tr("waits for consent"), tr("direction changing")})
+        c.word_w = std::max(c.word_w, ImGui::CalcTextSize(w).x);
+    c.word_w += 12.0f;
+    c.b1 = ImGui::CalcTextSize(tr("Change the stretch's direction")).x + 2 * style.FramePadding.x;
+    c.b2 = ImGui::CalcTextSize(tr("Give consent")).x + 2 * style.FramePadding.x;
+    c.width = std::max(c.label_w + 22 + 46 + c.word_w + c.b1 + 6 + c.b2, ImGui::CalcTextSize(cells.title.c_str()).x);
+    for (const auto& k : cells.keys) {
+        const float bw = k.button.empty() ? 0.0f : ImGui::CalcTextSize(k.button.c_str()).x + 2 * style.FramePadding.x + 8.0f;
+        c.width = std::max(c.width, ImGui::CalcTextSize(k.text.c_str()).x + bw);
+    }
+    return c;
+}
+
+float cell_height(const StretchCells& cells) {
+    return ImGui::GetTextLineHeight() + 5.0f + static_cast<float>(cells.tracks.size() + cells.keys.size()) * 28.0f + 6.0f;
+}
+
+// Where draw_cells lays the cells in `width`: side by side (the left ones from the left edge, the
+// right ones from the right edge), or one under another where they do not fit across.
+struct CellsPlan {
+    bool stacked = false;
+    float width = 0.0f;  // the widest row of them
+    float height = 0.0f;
+};
+
+CellsPlan cells_plan(const std::vector<StretchCells>& cells, const float width, ImFont* bold) {
+    CellsPlan plan;
+    float left = 0.0f, right = 0.0f, tallest = 0.0f, total = 0.0f;
+    for (const auto& c : cells) {
+        const float w = cell_columns(c, bold).width;
+        (c.right ? right : left) = std::max(c.right ? right : left, w);
+        tallest = std::max(tallest, cell_height(c));
+        total += cell_height(c);
+        plan.width = std::max(plan.width, w + 24.0f);
+    }
+    std::size_t lefts = 0, rights = 0;
+    for (const auto& c : cells) ++(c.right ? rights : lefts);
+    plan.stacked = lefts > 1 || rights > 1 || (lefts > 0 && rights > 0 && left + right + 24.0f + 32.0f > width);
+    plan.height = plan.stacked ? total : tallest;
+    if (!plan.stacked) plan.width = left + right + 24.0f + 32.0f;
+    return plan;
+}
+
 void stretch_cells(StretchCells& cells, const float x, const float y, const bool right, ImFont* bold, Context& context) {
     auto* list = ImGui::GetWindowDrawList();
     const ImGuiStyle& style = ImGui::GetStyle();
     const float rh = 28.0f;
     if (!bold) bold = ImGui::GetFont();
-    const auto bold_width = [&](const std::string& s) { return bold->CalcTextSizeA(bold->FontSize, FLT_MAX, 0.0f, s.c_str()).x; };
-    float label_w = 0.0f;
-    for (const auto& t : cells.tracks) label_w = std::max(label_w, bold_width(t.track));
-    label_w += 10.0f;
-    float word_w = 0.0f;
-    for (const char* w : {tr("receiving"), tr("sending"), tr("waits for consent"), tr("direction changing")})
-        word_w = std::max(word_w, ImGui::CalcTextSize(w).x);
-    word_w += 12.0f;
+    const auto columns = cell_columns(cells, bold);
+    const float label_w = columns.label_w, word_w = columns.word_w, b1 = columns.b1;
     const char* change = tr("Change the stretch's direction");
     const char* consent = tr("Give consent");
-    const float b1 = ImGui::CalcTextSize(change).x + 2 * style.FramePadding.x;
-    const float b2 = ImGui::CalcTextSize(consent).x + 2 * style.FramePadding.x;
-    const float width = label_w + 22 + 46 + word_w + b1 + 6 + b2;
+    const float width = label_w + 22 + 46 + word_w + b1 + 6 + columns.b2;
     const float x0 = right ? x - width : x;
     list->AddText({x0, y}, ImGui::GetColorU32(ImGuiCol_TextDisabled), cells.title.c_str());
     float yy = y + ImGui::GetTextLineHeight() + 5.0f;
@@ -1645,21 +1692,100 @@ void stretch_cells(StretchCells& cells, const float x, const float y, const bool
 
 } // namespace
 
+float cells_height(const std::vector<StretchCells>& cells, const float width, const Context& context) {
+    if (cells.empty()) return 0.0f;
+    ImFont* sans = context.fonts ? context.fonts->diagram.sans : nullptr;
+    if (sans) ImGui::PushFont(sans);
+    const auto plan = cells_plan(cells, width, context.fonts ? context.fonts->diagram.sans_bold : nullptr);
+    if (sans) ImGui::PopFont();
+    return plan.height;
+}
+
 void draw_cells(std::vector<StretchCells>& cells, Context& context) {
     if (cells.empty()) return;
     const ImVec2 start = ImGui::GetCursorScreenPos();
-    const float width = ImGui::GetContentRegionAvail().x;
-    std::size_t rows = 0;
-    for (const auto& c : cells) rows = std::max(rows, c.tracks.size() + c.keys.size());
-    const float h = ImGui::GetTextLineHeight() + 5.0f + static_cast<float>(rows) * 28.0f + 6.0f;
+    float width = ImGui::GetContentRegionAvail().x;
     ImFont* sans = context.fonts ? context.fonts->diagram.sans : nullptr;
+    ImFont* bold = context.fonts ? context.fonts->diagram.sans_bold : nullptr;
     if (sans) ImGui::PushFont(sans);
-    for (auto& c : cells)
-        stretch_cells(c, c.right ? start.x + width - 12.0f : start.x + 12.0f, start.y + 2.0f, c.right,
-                      context.fonts ? context.fonts->diagram.sans_bold : nullptr, context);
+    const auto plan = cells_plan(cells, width, bold);
+    // Too narrow even for one cell: it scrolls sideways (with the window's scrollbar) rather than going past the edge.
+    width = std::max(width, plan.width);
+    float y = start.y + 2.0f;
+    for (auto& c : cells) {
+        stretch_cells(c, c.right ? start.x + width - 12.0f : start.x + 12.0f, y, c.right, bold, context);
+        if (plan.stacked) y += cell_height(c);
+    }
     if (sans) ImGui::PopFont();
     ImGui::SetCursorScreenPos(start);
-    ImGui::Dummy({width, h});
+    ImGui::Dummy({width, plan.height});
+}
+
+namespace {
+
+// The folded line laid from `at` (drawn into `list`, or only measured with none): its width.
+float cells_line(const std::vector<StretchCells>& cells, ImFont* bold, ImDrawList* list, const ImVec2 at, const Context& context) {
+    if (!bold) bold = ImGui::GetFont();
+    const float th = ImGui::GetTextLineHeight();
+    const float cy = at.y + 12.0f;
+    const bool phase = context.still || std::fmod(context.time, 1.0) < 0.6;
+    float x = at.x + 12.0f;
+    for (std::size_t ci = 0; ci < cells.size(); ++ci) {
+        const auto& c = cells[ci];
+        if (ci > 0) x += 28.0f;
+        if (list) list->AddText({x, cy - th / 2}, ImGui::GetColorU32(ImGuiCol_TextDisabled), c.title.c_str());
+        x += ImGui::CalcTextSize(c.title.c_str()).x + 10.0f;
+        for (std::size_t ti = 0; ti < c.tracks.size(); ++ti) {
+            const auto& t = c.tracks[ti];
+            if (ti > 0) x += 14.0f;
+            if (list) list->AddText(bold, bold->FontSize, {x, cy - bold->FontSize / 2}, ImGui::GetColorU32(ImGuiCol_Text), t.track.c_str());
+            x += bold->CalcTextSizeA(bold->FontSize, FLT_MAX, 0.0f, t.track.c_str()).x + 6.0f;
+            if (list) {
+                list->AddCircleFilled({x + 5.5f, cy}, 5.5f, t.busy ? diagram::colour("lamp_red") : IM_COL32(96, 102, 112, 255), 16);
+                list->AddCircle({x + 5.5f, cy}, 5.5f, IM_COL32(150, 156, 166, 255), 16, 1.0f);
+            }
+            x += 15.0f;
+            const bool wait = !t.pending.empty();
+            if (list) {
+                const float ax = x + 7.0f;
+                const ImU32 col = t.receiving ? diagram::colour("lamp_yellow") : diagram::colour("lamp_green");
+                const ImU32 fill = !wait || phase ? col : diagram::colour("lamp_off");
+                const auto d = static_cast<float>(t.dir);
+                const ImVec2 a{ax + d * 6.0f, cy}, b{ax - d * 5.0f, cy - 5.5f}, e{ax - d * 5.0f, cy + 5.5f};
+                list->AddTriangleFilled(a, b, e, fill);
+                list->AddTriangle(a, b, e, IM_COL32(150, 156, 166, 255), 1.0f);
+            }
+            x += 16.0f;
+            if (wait) {
+                const char* word = t.pending == "changing" ? tr("direction changing") : tr("waits for consent");
+                if (list) list->AddText({x, cy - th / 2}, diagram::colour("lamp_yellow"), word);
+                x += ImGui::CalcTextSize(word).x + 4.0f;
+            }
+        }
+    }
+    return x + 12.0f - at.x;
+}
+
+} // namespace
+
+ImVec2 cells_line_size(const std::vector<StretchCells>& cells, const Context& context) {
+    if (cells.empty()) return {0.0f, 0.0f};
+    ImFont* sans = context.fonts ? context.fonts->diagram.sans : nullptr;
+    if (sans) ImGui::PushFont(sans);
+    const float width = cells_line(cells, context.fonts ? context.fonts->diagram.sans_bold : nullptr, nullptr, {0.0f, 0.0f}, context);
+    if (sans) ImGui::PopFont();
+    return {width, 24.0f};
+}
+
+void draw_cells_line(const std::vector<StretchCells>& cells, Context& context) {
+    if (cells.empty()) return;
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    ImFont* sans = context.fonts ? context.fonts->diagram.sans : nullptr;
+    if (sans) ImGui::PushFont(sans);
+    const float width = cells_line(cells, context.fonts ? context.fonts->diagram.sans_bold : nullptr, ImGui::GetWindowDrawList(), start, context);
+    if (sans) ImGui::PopFont();
+    ImGui::SetCursorScreenPos(start);
+    ImGui::Dummy({std::max(width, ImGui::GetContentRegionAvail().x), 24.0f});
 }
 
 } // namespace openrts::dispatch

@@ -28,6 +28,7 @@
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/core/virtual_path.hpp>
+#include <openrts/platform/power_throttling.hpp>
 #include <openrts/formats/activity.hpp>
 #include <openrts/formats/ace_file.hpp>
 #include <openrts/formats/environment.hpp>
@@ -53,6 +54,7 @@
 #include <shellapi.h>
 #endif
 #include "benchmark.hpp"
+#include <openrts/renderer/benchmark_overrides.hpp>
 #include "debug_view.hpp"
 #include "viewer_scene.hpp"
 #include "viewer_state.hpp"
@@ -179,8 +181,14 @@ struct ContentTarget {
 // extra mod-layer source), `--no-hot-reload`, `--consist <name>` and `--path <name>` (a train to drive, on a
 // route path start, or by Track control), `--track-control` (open the
 // Track control window at start), (
-// the route start), `--experimental`, `--backend auto|vulkan|dx12|opengl`, `--reshade-depth on|off`, `--situation <name|file>`, `--spawn cab|car|above`, `--realistic-air` (every train on the openRTS realistic air), `--physical-air` (the same with the pneumatics of parts, docs/pneumatics.md), `--no-vsync`, `--no-batching`, `--msaa 1|2|4|8` (default 4; 2 and 8 where the video card takes them, else 4), `--no-sound`, `--no-discord` (nothing in the Discord profile), `--sound-offline`, `--volume <0..1>` (default 0.5),
+// the route start), `--experimental`, `--experimental-auto` (the same, but on graphics built into the processor as RTS draws: the start menu's default the player never changed), `--backend auto|vulkan|dx12|opengl`, `--reshade-depth on|off`, `--situation <name|file>`, `--spawn cab|car|above`, `--realistic-air` (every train on the openRTS realistic air), `--physical-air` (the same with the pneumatics of parts, docs/pneumatics.md), `--no-derail` (no train of this single player run comes off the rails, over the remembered setting; a network game's server decides), `--no-vsync`, `--no-batching`, `--msaa 1|2|4|8` (default 4; 2 and 8 where the video card takes them, else 4), `--no-sound`, `--no-discord` (nothing in the Discord profile), `--sound-offline`, `--volume <0..1>` (default 0.5),
 // `--benchmark <scene> <file>` (with `--view`: the frames measured after the loading, the result written, the game closed; docs/benchmark.md),
+// `--benchmark-full` (with --benchmark: the RTS renderer, then the new one at each preset, one part each; the player's settings untouched),
+// `--benchmark-ab` (with --benchmark: the A/B run on High, a change a part; its part without MSAA in a second start, `--benchmark-ab-msaa`),
+// `--benchmark-seconds <s>` (each measure's seconds, for short checks),
+// `--benchmark-ignore-busy` (started even with other programs on the video card; the launcher's after its own check),
+// `--benchmark-ab-study` (with --benchmark: the A/B run's study of the cut-outs, the fragments counted),
+// `--benchmark-ab-height <lines>` (with --benchmark-ab: every part drawn at that height),
 // `--time HH:MM[:SS]`, `--speed <multiplier>`, `--paused` (start paused),
 // `--window-mode windowed|borderless|fullscreen`, `--shader-dir <folder>`
 // (the renderer's WGSL read from there, docs/shaders.md),
@@ -190,11 +198,19 @@ using openrts::viewer::report_status;
 using openrts::viewer::wait_for_world;
 
 int run_window(std::string_view mode, std::string_view path, const std::vector<std::string_view>& flags) {
+    // The full benchmark switches the renderer and the presets: from the
+    // start on nothing is written to viewer_state.ini (docs/benchmark.md).
+    if (std::find(flags.begin(), flags.end(), "--benchmark-full") != flags.end()
+        || std::find(flags.begin(), flags.end(), "--benchmark-ab") != flags.end()
+        || std::find(flags.begin(), flags.end(), "--benchmark-ab-study") != flags.end())
+        openrts::viewer::freeze_remembered();
     openrts::viewer::apply_settings_defaults();
     // The interface language chosen last time (Russian by default): the
     // log's lines from here on are in it.
     openrts::viewer::set_ui_language(openrts::viewer::remembered("language").value_or("ru") == "en" ? openrts::viewer::UiLanguage::english
                                                                                                      : openrts::viewer::UiLanguage::russian);
+    // Never slowed by Windows with the window behind another (power_throttling.hpp).
+    if (const auto line = openrts::platform::never_throttle_line(); !line.empty()) std::cout << line << std::endl;
     openrts::viewer::WindowOptions options;
     // The volume last set (viewer panel or the start menu); --volume overrides it.
     if (const auto volume = openrts::viewer::remembered("volume")) {
@@ -249,6 +265,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     int start_view = 0;              // --spawn
     bool realistic_air = false;      // --realistic-air
     bool physical_air = false;       // --physical-air
+    bool no_derail = false;          // --no-derail
     std::string save_situation;      // --save-situation
     std::filesystem::path mp_snapshot; // --mp-snapshot
     std::string mp_connect;          // --mp-connect host:port
@@ -267,6 +284,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     bool weather_given = false;
     std::string activity_name;       // --activity: an RTS scenario of the route (RTS_ACT)
     std::filesystem::path load_game; // --load: a saved game to start from (docs/saves.md)
+    bool benchmark_ignore_busy = false; // --benchmark-ignore-busy
     for (std::size_t i = 0; i < flags.size(); ++i) {
         const bool has_value = i + 1 < flags.size();
         // Apart from the chain below (MSVC's limit of nested blocks).
@@ -296,6 +314,36 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             options.benchmark_file = std::string(flags[++i]);
             if (options.fly_speed <= 0.0f) options.fly_speed = scene->speed;
             options.fps_background = true;
+            continue;
+        }
+        if (flags[i] == "--benchmark-full") {
+            // The same on every computer: MSAA 4x, HDR (not to the screen).
+            options.benchmark_full = true;
+            continue;
+        }
+        if (flags[i] == "--benchmark-ab") {
+            options.benchmark_ab = true;
+            continue;
+        }
+        if (flags[i] == "--benchmark-ab-msaa") {
+            options.benchmark_ab_msaa = true;
+            continue;
+        }
+        if (flags[i] == "--benchmark-ignore-busy") {
+            benchmark_ignore_busy = true;
+            continue;
+        }
+        if (flags[i] == "--benchmark-ab-study") {
+            options.benchmark_ab = true;
+            options.benchmark_ab_study = true;
+            continue;
+        }
+        if (flags[i] == "--benchmark-ab-height" && has_value) {
+            options.benchmark_ab_height = std::clamp(std::atoi(std::string(flags[++i]).c_str()), 0, 4320);
+            continue;
+        }
+        if (flags[i] == "--benchmark-seconds" && has_value) {
+            options.benchmark_seconds = std::clamp(std::atoi(std::string(flags[++i]).c_str()), 1, 3600);
             continue;
         }
         if (flags[i] == "--capture-scripts") {
@@ -502,10 +550,14 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             mp_snapshot = std::filesystem::path(std::u8string(value.begin(), value.end()));
         } else if (flags[i] == "--save-situation" && has_value) {
             save_situation = std::string(flags[++i]);
-        } else if (flags[i] == "--realistic-air" || flags[i] == "--physical-air") {
+        } else if (flags[i] == "--realistic-air" || flags[i] == "--physical-air" || flags[i] == "--no-derail") {
             // One branch: the chain is at the compiler's nesting limit.
-            realistic_air = true;
-            if (flags[i] == "--physical-air") physical_air = true;
+            if (flags[i] == "--no-derail") {
+                no_derail = true;
+            } else {
+                realistic_air = true;
+                if (flags[i] == "--physical-air") physical_air = true;
+            }
         } else if (flags[i] == "--spawn" && has_value) {
             const auto value = std::string(flags[++i]);
             start_view = value == "cab" ? 1 : value == "car" ? 2 : value == "above" ? 3 : 0;
@@ -696,8 +748,10 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
         } else if (flags[i] == "--effects-later" && i + 2 < flags.size()) {
             const double seconds = std::atof(std::string(flags[++i]).c_str());
             options.effects_later = std::pair{seconds, std::string(flags[++i])};
-        } else if (flags[i] == "--experimental") {
+        } else if (flags[i] == "--experimental" || flags[i] == "--experimental-auto") {
+            // One branch for both: the chain is at MSVC's nesting limit.
             options.shading = openrts::renderer::ShadingPath::experimental;
+            options.shading_auto = flags[i] == "--experimental-auto";
         } else if (flags[i] == "--time" && has_value) {
             options.time_of_day = openrts::formats::parse_time_of_day(std::string(flags[++i]));
             time_given = true;
@@ -764,6 +818,61 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     // A debug view with a train: its saved game, unless --load gives one.
     if (load_game.empty() && !view_save.empty()) load_game = view_save;
 
+    // Other programs on the video card (docs/benchmark.md): 2 s of readings
+    // before a benchmark; busy, it does not start without
+    // --benchmark-ignore-busy (the launcher passes it after asking). The A/B
+    // run's second start: its first was checked.
+    if (!options.benchmark_scene.empty() && !benchmark_ignore_busy && !options.benchmark_ab_msaa) {
+        const auto check = openrts::viewer::check_gpu_busy();
+        if (check.busy) {
+            std::cerr << trf("benchmark: not started: %s", openrts::viewer::gpu_busy_text(check).c_str()) << '\n'
+                      << tr("benchmark: --benchmark-ignore-busy starts it anyway.") << '\n';
+            return exit_code::gpu_busy;
+        }
+    }
+
+    // The study of the cut-outs (docs/benchmark.md): its analyses on before
+    // the models load, the fragments' counting before the device is made.
+    if (options.benchmark_ab_study && !options.benchmark_scene.empty()) {
+        openrts::renderer::benchmark_cutout_study() = true;
+        openrts::renderer::benchmark_count_fragments() = true;
+    }
+    // One of its experiments for the whole run, for looking at it
+    // (captures): OPENRTS_CUTOUT_STUDY=opaque|early|prepass; any other
+    // value (count) only counts the cut-outs (the "perf cut-outs" line).
+    if (const char* experiment = std::getenv("OPENRTS_CUTOUT_STUDY"); experiment && *experiment) {
+        const std::string_view which(experiment);
+        openrts::renderer::benchmark_cutout_study() = true;
+        openrts::renderer::benchmark_cutouts_as_opaque() = which == "opaque";
+        openrts::renderer::benchmark_early_alpha_test() = which == "early";
+        openrts::renderer::cutout_depth_first() = which == "prepass";
+        std::cout << "cut-outs' study: " << which << " for the whole run" << std::endl;
+    }
+    // The cut-outs' depth first off for the whole run (on by default).
+    if (const char* depth_first = std::getenv("OPENRTS_CUTOUT_DEPTH_FIRST"); depth_first && std::string_view(depth_first) == "off") {
+        openrts::renderer::cutout_depth_first() = false;
+        std::cout << "cut-outs' depth first: off for the whole run" << std::endl;
+    }
+    // The cab's depth first off for the whole run (on by default; the A/B).
+    if (const char* cab_first = std::getenv("OPENRTS_CAB_DEPTH_FIRST"); cab_first && std::string_view(cab_first) == "off") {
+        openrts::renderer::cab_depth_first() = false;
+        std::cout << "cab's depth first: off for the whole run" << std::endl;
+    }
+
+    // The full benchmark: the same on every computer (docs/benchmark.md),
+    // MSAA 4x and HDR whatever was given.
+    if (options.benchmark_full || options.benchmark_ab) {
+        options.msaa = 4;
+        options.hdr = true;
+        options.hdr_output = false;
+        // The A/B run: the new renderer from the start (no reloading at its
+        // first part); its part without MSAA, in its own start.
+        if (options.benchmark_ab) {
+            options.shading = openrts::renderer::ShadingPath::experimental;
+            if (options.benchmark_ab_msaa) options.msaa = 1;
+        }
+    }
+
     // --load: a saved game (docs/saves.md). Its header names the route, the
     // scenario and the clock: the world starts so, the save goes over it.
     if (!load_game.empty()) {
@@ -825,6 +934,13 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
                                              : openrts::core::InstallationConfig{};
     if (target->installation) {
         openrts::core::mount_installation(*vfs, target->root, config);
+        // Mods lying in MODS_OPENRTS but not on (testers 2026-12-21: own
+        // САВПЭ voices in a mod never read, nothing told).
+        if (const auto unused = openrts::core::unlisted_mods(target->root, config); !unused.empty()) {
+            std::string names;
+            for (const auto& name : unused) names += (names.empty() ? "" : ", ") + name;
+            std::cout << trf("MODS_OPENRTS: not in openrts.ini's [Mods], so not used: %s", names.c_str()) << '\n';
+        }
     } else {
         vfs->mount_directory(target->root, {.layer = openrts::core::VfsLayer::folder});
     }
@@ -903,8 +1019,12 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
                      stats.files)
               << '\n';
     // MVer = 1 in RTS's registry key (core/installation.hpp): only told, not
-    // set; the check is the content's own.
-    if (openrts::core::registry_mver() == false) std::cout << tr("RTS's registry key has no MVer = 1: some trains' DLLs then cut traction, keep the main breaker off or stop the diesel. That is their content's own check, and openRTS does not change it: start the game once from the launcher of the build those trains came with.") << '\n';
+    // set; the check is the content's own. No key at all (an install from
+    // packs, RTS never installed: testers 2026-12-21, an ЭД9М without
+    // traction) is told too.
+#ifdef _WIN32
+    if (openrts::core::registry_mver() != true) std::cout << tr("Windows's registry has no MVer = 1 in RTS's key (or no such key at all, where RTS was never installed): some trains' DLLs then cut traction, keep the main breaker off or stop the diesel. That is their content's own check, and openRTS does not change it: start the game once from the launcher of the build those trains came with.") << '\n';
+#endif
     for (const auto& source : vfs->sources()) {
         // The layer's name as the log's language has it.
         const char* layer = openrts::core::to_string(source.layer);
@@ -1008,9 +1128,9 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
     const openrts::viewer::SceneContent content{
         .vfs = vfs, .watching = watching, .consist = consist, .path = train_path, .track_control = track_control,
         .start_state = start_state, .start_chocks = start_chocks, .situation = situation, .start_view = start_view, .realistic_air = realistic_air,
-        .physical_air = physical_air,
+        .physical_air = physical_air, .no_derail = no_derail,
         .save_situation = save_situation, .root = target->root, .snapshot = snapshot, .connection = connection,
-        .server_address = mp_connect,
+        .server_address = mp_connect, .server_nick = mp_nick, .server_password = mp_password,
         .early = std::move(early), .console = mp_console, .host = mp_host, .activity = activity, .activity_folder = activity_folder,
         .load_game = load_game, .activity_name = activity_name};
     auto loaded = mode == "--shape" ? openrts::viewer::load_shape_scene(content, target->path)
@@ -1065,6 +1185,40 @@ std::wstring wide_text(const std::string_view text) {
     return out;
 }
 #endif
+
+// The A/B run's part without MSAA (docs/benchmark.md): this program again
+// with the same arguments and --benchmark-ab-msaa, waited for; its exit
+// code (the first start's when it does not start).
+int run_benchmark_msaa_part(const std::vector<std::string>& args, const int first_code) {
+#ifdef _WIN32
+    std::wstring exe(32768, L'\0');
+    exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
+    std::wstring line = command_argument(exe);
+    for (const auto& a : args) line += L" " + command_argument(wide_text(a));
+    line += L" --benchmark-ab-msaa";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION info{};
+    const DWORD creation = GetConsoleWindow() ? 0 : CREATE_NO_WINDOW;
+    if (!CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, TRUE, creation, nullptr, nullptr, &startup, &info)) {
+        std::cerr << trf("benchmark: the part without MSAA could not start (error %lu)", static_cast<unsigned long>(GetLastError())) << '\n';
+        return first_code;
+    }
+    CloseHandle(info.hThread);
+    WaitForSingleObject(info.hProcess, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(info.hProcess, &code);
+    CloseHandle(info.hProcess);
+    return static_cast<int>(code);
+#else
+    static_cast<void>(args);
+    return first_code;
+#endif
+}
 
 // The map editor once more, on its project's built route (the Edit panel's
 // "Open the project's route"): the same flags, the route and the project
@@ -1156,7 +1310,10 @@ int main(const int argc, char* argv[]) {
     if (args.size() == 2 && args[0] == "--ace") return run_ace_upload_check(args[1]);
     // `--window --view <file|name|last>` reopens a saved debug view.
     if (args.size() >= 3 && args[0] == "--window" && args[1] == "--view") {
-        return run_window("--view", {}, {args.begin() + 1, args.end()});
+        const int code = run_window("--view", {}, {args.begin() + 1, args.end()});
+        // The A/B run's part without MSAA: a second start, waited for.
+        if (openrts::viewer::take_benchmark_msaa_part()) return run_benchmark_msaa_part({args.begin(), args.end()}, code);
+        return code;
     }
     // `--window ... --mp-connect <address> ...` without --route: the route is
     // the server's (the flags in any order).

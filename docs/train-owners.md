@@ -82,7 +82,9 @@ differs.
    `helper` command adds an owner for a newer one.
 4. **The host leaves: another owner runs it** (not started), from the
    state kept on the server (`0x45FB`).
-5. **The server runs the trains by default** (after rides).
+5. **The server runs the trains by default** (after rides; on in
+   v0.74.0–v0.76.1, off by default again since 2026-12-23: the trains'
+   DLLs on the server gave many bugs).
 
 ## The wire
 

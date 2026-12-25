@@ -87,6 +87,9 @@ struct WgpuDeviceContextResult {
 // it (the surface's calls would abort in wgpu-native); the viewer ends.
 [[nodiscard]] bool device_lost() noexcept;
 [[nodiscard]] std::string device_lost_reason();
+// Forgotten once its device is let go and a new one made (the server's
+// window draws on after its device was lost).
+void forget_device_lost() noexcept;
 
 // Requests an adapter of that API and a device, without a surface (a windowed
 // viewer creates its surface on this instance). A chosen API that has no

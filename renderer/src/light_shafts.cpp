@@ -5,6 +5,8 @@
 #include <array>
 #include <string>
 
+#include <glm/geometric.hpp>
+
 #include <openrts/renderer/gpu_pass_timer.hpp>
 #include <openrts/renderer/scene_effects.hpp>
 #include "shader_code.hpp"
@@ -26,6 +28,7 @@ struct ShaftUniform {
     glm::vec4 march{};
     glm::vec4 beams[12]{}; // each: apex + reach, axis + tangent, colour
     glm::vec4 beam{};      // x: beams, y: the air's scattering (per metre)
+    glm::vec4 history{};   // x: 1 with the last frame's shafts and the motion, y: the history's weight
 };
 
 constexpr WGPUTextureFormat shaft_format = WGPUTextureFormat_RGBA16Float;
@@ -64,32 +67,44 @@ struct Image {
 
 struct LightShaftRenderer::Impl {
     WGPUDevice device = nullptr;
-    WGPUBindGroupLayout layout = nullptr;         // group 0 of every pass
+    WGPUBindGroupLayout layout = nullptr;         // group 0 of every pass but the way up
+    WGPUBindGroupLayout up_layout = nullptr;      // group 0 of the way up (the history, the motion)
+    WGPUSampler sampler = nullptr;                // the history's
     WGPUBindGroupLayout effects_layout = nullptr; // group 1 of the march (the effects')
     WGPURenderPipeline march = nullptr;
     WGPURenderPipeline blur_x = nullptr;
     WGPURenderPipeline blur_y = nullptr;
     WGPURenderPipeline up = nullptr;
     WGPUBuffer uniform = nullptr;
-    Image a, b, full;
+    Image a, b;
+    // The frame's shafts, this one's and the last one's in turn (`current`
+    // the last written); `still` stands for the motion without one.
+    std::array<Image, 2> full;
+    std::size_t current = 0;
+    Image still;
+    bool had_last = false;
+    glm::vec3 last_eye{};
 
     ~Impl() {
         a.release();
         b.release();
-        full.release();
+        for (auto& f : full) f.release();
+        still.release();
         for (auto* p : {march, blur_x, blur_y, up})
             if (p) wgpuRenderPipelineRelease(p);
         if (uniform) wgpuBufferRelease(uniform);
+        if (sampler) wgpuSamplerRelease(sampler);
         if (effects_layout) wgpuBindGroupLayoutRelease(effects_layout);
+        if (up_layout) wgpuBindGroupLayoutRelease(up_layout);
         if (layout) wgpuBindGroupLayoutRelease(layout);
     }
 
-    WGPURenderPipeline pipeline(const std::string& code, const char* entry, const bool with_effects) {
+    WGPURenderPipeline pipeline(const std::string& code, const char* entry, const bool with_effects, WGPUBindGroupLayout own = nullptr) {
         const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {.data = code.c_str(), .length = code.size()}};
         const WGPUShaderModuleDescriptor shader_descriptor{.nextInChain = &source.chain, .label = wgsl_name("light shafts")};
         const auto shader = wgpuDeviceCreateShaderModule(device, &shader_descriptor);
         if (!shader) return nullptr;
-        const WGPUBindGroupLayout layouts[] = {layout, effects_layout};
+        const WGPUBindGroupLayout layouts[] = {own ? own : layout, effects_layout};
         const WGPUPipelineLayoutDescriptor layout_descriptor{.bindGroupLayoutCount = with_effects ? 2u : 1u, .bindGroupLayouts = layouts};
         const auto pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &layout_descriptor);
         const WGPUColorTargetState target{.format = shaft_format, .writeMask = WGPUColorWriteMask_All};
@@ -118,6 +133,26 @@ struct LightShaftRenderer::Impl {
         entries[2].binding = 2;
         entries[2].textureView = input;
         const WGPUBindGroupDescriptor descriptor{.layout = layout, .entryCount = entries.size(), .entries = entries.data()};
+        return wgpuDeviceCreateBindGroup(device, &descriptor);
+    }
+
+    [[nodiscard]] WGPUBindGroup up_group(const WGPUTextureView depth, const WGPUTextureView input, const WGPUTextureView history,
+                                         const WGPUTextureView motion) const {
+        std::array<WGPUBindGroupEntry, 6> entries{};
+        entries[0].binding = 0;
+        entries[0].buffer = uniform;
+        entries[0].size = sizeof(ShaftUniform);
+        entries[1].binding = 1;
+        entries[1].textureView = depth;
+        entries[2].binding = 2;
+        entries[2].textureView = input;
+        entries[3].binding = 3;
+        entries[3].textureView = history;
+        entries[4].binding = 4;
+        entries[4].textureView = motion;
+        entries[5].binding = 5;
+        entries[5].sampler = sampler;
+        const WGPUBindGroupDescriptor descriptor{.layout = up_layout, .entryCount = entries.size(), .entries = entries.data()};
         return wgpuDeviceCreateBindGroup(device, &descriptor);
     }
 
@@ -161,22 +196,51 @@ LightShaftRenderer::LightShaftRenderer(const WGPUDevice device) : impl_(std::mak
     entries[2].texture.viewDimension = WGPUTextureViewDimension_2D;
     const WGPUBindGroupLayoutDescriptor layout_descriptor{.entryCount = entries.size(), .entries = entries.data()};
     impl.layout = wgpuDeviceCreateBindGroupLayout(device, &layout_descriptor);
+    // The way up's: the same three, the last frame's shafts (filtered), the
+    // motion and a sampler.
+    std::array<WGPUBindGroupLayoutEntry, 6> up_entries{};
+    std::copy(entries.begin(), entries.end(), up_entries.begin());
+    up_entries[3].binding = 3;
+    up_entries[3].visibility = WGPUShaderStage_Fragment;
+    up_entries[3].texture.sampleType = WGPUTextureSampleType_Float;
+    up_entries[3].texture.viewDimension = WGPUTextureViewDimension_2D;
+    up_entries[4].binding = 4;
+    up_entries[4].visibility = WGPUShaderStage_Fragment;
+    up_entries[4].texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+    up_entries[4].texture.viewDimension = WGPUTextureViewDimension_2D;
+    up_entries[5].binding = 5;
+    up_entries[5].visibility = WGPUShaderStage_Fragment;
+    up_entries[5].sampler.type = WGPUSamplerBindingType_Filtering;
+    const WGPUBindGroupLayoutDescriptor up_descriptor{.entryCount = up_entries.size(), .entries = up_entries.data()};
+    impl.up_layout = wgpuDeviceCreateBindGroupLayout(device, &up_descriptor);
+    const WGPUSamplerDescriptor sampler{.addressModeU = WGPUAddressMode_ClampToEdge,
+                                        .addressModeV = WGPUAddressMode_ClampToEdge,
+                                        .addressModeW = WGPUAddressMode_ClampToEdge,
+                                        .magFilter = WGPUFilterMode_Linear,
+                                        .minFilter = WGPUFilterMode_Linear,
+                                        .mipmapFilter = WGPUMipmapFilterMode_Nearest,
+                                        .lodMinClamp = 0.0f,
+                                        .lodMaxClamp = 1.0f,
+                                        .maxAnisotropy = 1};
+    impl.sampler = wgpuDeviceCreateSampler(device, &sampler);
+    impl.still.ensure(device, 1, 1, "light shafts: no motion");
     impl.effects_layout = create_scene_effects_layout(device);
     const WGPUBufferDescriptor buffer{.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, .size = sizeof(ShaftUniform)};
     impl.uniform = wgpuDeviceCreateBuffer(device, &buffer);
-    if (!impl.layout || !impl.effects_layout || !impl.uniform) return;
+    if (!impl.layout || !impl.up_layout || !impl.sampler || !impl.still.view || !impl.effects_layout || !impl.uniform) return;
     const std::string march = std::string(detail::shader_code("common/effects_struct")) + detail::shader_code("effects/light_shafts_common") + detail::shader_code("effects/light_shafts_march");
     const std::string filter = std::string(detail::shader_code("effects/light_shafts_common")) + detail::shader_code("effects/light_shafts_filter");
+    const std::string up = std::string(detail::shader_code("effects/light_shafts_common")) + detail::shader_code("effects/light_shafts_up");
     impl.march = impl.pipeline(march, "fs_march", true);
     impl.blur_x = impl.pipeline(filter, "fs_blur_x", false);
     impl.blur_y = impl.pipeline(filter, "fs_blur_y", false);
-    impl.up = impl.pipeline(filter, "fs_up", false);
+    impl.up = impl.pipeline(up, "fs_up", false, impl.up_layout);
 }
 
 LightShaftRenderer::~LightShaftRenderer() = default;
 
 WGPUTexture LightShaftRenderer::texture() const noexcept {
-    return impl_->full.texture;
+    return impl_->full[impl_->current].texture;
 }
 
 bool LightShaftRenderer::ready() const noexcept {
@@ -191,8 +255,14 @@ WGPUTextureView LightShaftRenderer::render(const WGPUCommandEncoder encoder, con
     const std::uint32_t half_w = (std::max)((frame.width + 1) / 2, 1u), half_h = (std::max)((frame.height + 1) / 2, 1u);
     impl.a.ensure(impl.device, half_w, half_h, "light shafts a");
     impl.b.ensure(impl.device, half_w, half_h, "light shafts b");
-    impl.full.ensure(impl.device, frame.width, frame.height, "light shafts");
-    if (!impl.a.view || !impl.b.view || !impl.full.view) return nullptr;
+    const bool same_size = impl.full[0].width == frame.width && impl.full[0].height == frame.height;
+    impl.full[0].ensure(impl.device, frame.width, frame.height, "light shafts");
+    impl.full[1].ensure(impl.device, frame.width, frame.height, "light shafts (the last frame's)");
+    if (!impl.a.view || !impl.b.view || !impl.full[0].view || !impl.full[1].view) return nullptr;
+    // This frame's into the other image, the last one's read: with the
+    // motion, the same size, and no jump of the eye (a cut).
+    const std::size_t now = impl.current ^ 1u;
+    const bool history = frame.motion && impl.had_last && same_size && glm::distance(frame.eye, impl.last_eye) < 30.0f;
 
     const float strength = std::clamp(frame.strength, 0.0f, 4.0f);
     const float fog_end = frame.fog_end > 1.0f ? frame.fog_end : 3000.0f;
@@ -222,6 +292,8 @@ WGPUTextureView LightShaftRenderer::render(const WGPUCommandEncoder encoder, con
         u.beams[k * 3 + 2] = glm::vec4{b.colour, 0.0f};
     }
     u.beam = glm::vec4{frame.beams.air > 0.0f ? static_cast<float>(beams) : 0.0f, frame.beams.air, 0.0f, 0.0f};
+    // 0.9 of the last: about ten frames, more than the jitter's 8 phases.
+    u.history = glm::vec4{history ? 1.0f : 0.0f, 0.9f, 0.0f, 0.0f};
     if (const auto queue = wgpuDeviceGetQueue(impl.device)) {
         wgpuQueueWriteBuffer(queue, impl.uniform, 0, &u, sizeof(u));
         wgpuQueueRelease(queue);
@@ -229,14 +301,17 @@ WGPUTextureView LightShaftRenderer::render(const WGPUCommandEncoder encoder, con
     const auto march_group = impl.group(depth, impl.b.view);
     const auto blur_x_group = impl.group(depth, impl.a.view);
     const auto blur_y_group = impl.group(depth, impl.b.view);
-    const auto up_group = impl.group(depth, impl.a.view);
+    const auto up_group = impl.up_group(depth, impl.a.view, impl.full[impl.current].view, frame.motion ? frame.motion : impl.still.view);
     impl.pass(encoder, impl.a.view, impl.march, march_group, effects, true);
     impl.pass(encoder, impl.b.view, impl.blur_x, blur_x_group, nullptr, false);
     impl.pass(encoder, impl.a.view, impl.blur_y, blur_y_group, nullptr, false);
-    impl.pass(encoder, impl.full.view, impl.up, up_group, nullptr, false);
+    impl.pass(encoder, impl.full[now].view, impl.up, up_group, nullptr, false);
     for (auto* g : {march_group, blur_x_group, blur_y_group, up_group})
         if (g) wgpuBindGroupRelease(g);
-    return impl.full.view;
+    impl.current = now;
+    impl.had_last = true;
+    impl.last_eye = frame.eye;
+    return impl.full[now].view;
 }
 
 } // namespace openrts::renderer

@@ -564,6 +564,10 @@ struct ScenarioEditor::Impl {
     }
 
     std::filesystem::path recent_file() const {
+#ifdef _WIN32
+        if (const wchar_t* appdata = _wgetenv(L"APPDATA"); appdata && *appdata)
+            return std::filesystem::path(appdata) / L"openRTS" / L"recent_scenarios.txt";
+#endif
         if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata)
             return std::filesystem::path(appdata) / "openRTS" / "recent_scenarios.txt";
         std::error_code error;

@@ -488,6 +488,14 @@ openRTS (x64)                                    openrts-dllhost32.exe (x86, sta
   the content's own. Since v0.74.2 openRTS only reads the value
   (`core::registry_mver`) and, when it is missing, says so in the log and
   in the launcher's Settings; it does not set it (until v0.74.1 it did).
+  Since 2026-12-21 a missing key (an install from packs on a computer where
+  RTS was never installed) is told too, and the game says it once on the
+  screen when it takes a train with DLLs.
+- **A cab that does not drive** (2026-12-21): who is master is the DLL's
+  choice (LocoFlags 1). While the player is in a driving cab of a DLL train
+  and another cab of it is master, the game keeps an orange line on the
+  screen saying which car's cab drives and to give that one up
+  (`TrainView::cab_not_driving`); before, the cab change said it once.
 - **64-bit DLLs** (2026-12-10): `openrts-dllhost64.exe` is the same host
   built for x64 (`dllhost/` is built twice: the 32-bit build as before, the
   64-bit one as the `openrts_dllhost64` external project). `ts_abi.hpp`

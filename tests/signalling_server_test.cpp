@@ -6,6 +6,7 @@
 // game is a throw asked of the interlocking, one it holds is put back.
 //
 //   openrts_signalling_server_test <game folder>
+//   openrts_signalling_server_test <game folder> <route> [<stretch>]   the stretches' report (stretch_report)
 
 #include <algorithm>
 #include <cstdlib>
@@ -17,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include <openrts/core/core.hpp>
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/net/packages.hpp>
 #include <openrts/server/console.hpp>
@@ -873,12 +875,94 @@ void run(const std::filesystem::path& root) {
     check(mean < 1.0, "the interlocking's step takes under a millisecond on average");
 }
 
+// A route's stretches as the game runs them (`openrts_signalling_server_test <game folder> <route>
+// [<part of a stretch's name>]`): each track's block signals along its normal way and against it,
+// with their units' modes from the route database (automatic block, open, manual) and the borders
+// the line made where no mast stands (a way run by the cab signal); for the stretches named, each
+// signal and the entry signals at the ends of each track with their routes. Found with it
+// (request 2026-12-20-2): Novokuznetsk's Томусинская — Тальжино, track II has no mast for the odd
+// way, so a train sent there by the wrong track has Тальжино's НД as the next signal it sees.
+void stretch_report(const std::filesystem::path& root, const std::string& route_id, const std::string& only) {
+    std::string error;
+    const auto data = openrts::tests::test_temp_folder("openrts_signalling_server_test_stretches");
+    auto route = server::ServerRoute::load(root, route_id, error, data);
+    if (!route || !route->signals()) {
+        std::cout << "stretches: " << route_id << " not loaded (" << error << ")\n";
+        return;
+    }
+    Recorder rec;
+    server::ServerOptions options;
+    options.route_id = route_id;
+    options.counts = route->counts();
+    options.consoles = true;
+    server::GameServer game(rec, options, route->network(), route->signals());
+    game.set_content(&route->vfs(), route->route_path(), &route->route_database());
+    game.set_station_routes(&route->station_routes());
+    auto& signals = *route->signals();
+    std::vector<std::string> lines;
+    auto host = server::SignallingRouteHost::start(game, route->network(), &signals, route->route_database(), route_id, data, error, lines);
+    if (!host) {
+        std::cout << "stretches: no interlocking: " << error << '\n';
+        return;
+    }
+    const auto& line = host->line();
+    const auto& in = *line.infra;
+    std::size_t counts[2][4]{}; // along/against; automatic, open, manual, no unit
+    for (std::size_t s = 0; s < in.stretches.size(); ++s) {
+        const auto& stretch = in.stretches[s];
+        const bool shown = !only.empty() && stretch.name.find(only) != std::string::npos;
+        if (shown) std::cout << "stretch " << s << " " << stretch.name << '\n';
+        for (std::size_t k = 0; k < stretch.tracks.size(); ++k) {
+            const auto& track = stretch.tracks[k];
+            if (shown) std::cout << "  track " << track.name << " normal " << int(track.normal_dir) << (track.one_way ? " one way" : "") << ", "
+                                 << track.sections.size() << " blocks\n";
+            for (const auto id : track.signals) {
+                const auto& g = in.at(id);
+                if (g.kind != sg::SignalKind::block) continue;
+                const int side = g.dir == track.normal_dir ? 0 : 1;
+                std::optional<std::uint32_t> unit;
+                for (const auto item : line.binding.signal_items[ix(id)])
+                    if (!unit) unit = signals.unit_of_item(item);
+                const int kind = g.als_only ? 3 : !unit ? 3 : signals.unit_mode(*unit) == simulation::UnitMode::automatic ? 0
+                                                    : signals.unit_mode(*unit) == simulation::UnitMode::open             ? 1
+                                                                                                                         : 2;
+                if (!g.als_only) ++counts[side][kind];
+                if (shown)
+                    std::cout << "    " << (side == 0 ? "along  " : "against") << " dir " << int(g.dir) << " " << g.key << " '" << g.name << "'"
+                              << (g.als_only ? " (made: no mast)" : "") << " unit " << (unit ? std::to_string(*unit) : "-") << " mode "
+                              << (kind == 0 ? "automatic" : kind == 1 ? "open" : kind == 2 ? "manual" : "-") << '\n';
+            }
+            if (shown)
+                for (std::size_t i = 0; i < in.signals.size(); ++i) {
+                    const auto& g = in.signals[i];
+                    if (g.kind != sg::SignalKind::entry || g.approach.empty()) continue;
+                    if (std::find(track.sections.begin(), track.sections.end(), g.approach.front()) == track.sections.end()) continue;
+                    std::cout << "    entry " << g.key << " dir " << int(g.dir) << (g.wrong_track ? " wrong track" : "") << " unit "
+                              << (host->unit_of(static_cast<std::uint32_t>(i)) ? std::to_string(*host->unit_of(static_cast<std::uint32_t>(i))) : "-")
+                              << ", next " << (g.next != sg::SignalId::none ? in.at(g.next).key : "-") << ", routes:";
+                    for (const auto r : in.routes_from(static_cast<sg::SignalId>(i)))
+                        std::cout << " " << in.at(r).name << (in.at(r).diverging ? "(div)" : "");
+                    std::cout << '\n';
+                }
+        }
+    }
+    std::cout << "stretches of " << route_id << ": " << in.stretches.size() << "; block signals along the normal way: automatic " << counts[0][0]
+              << ", open " << counts[0][1] << ", manual " << counts[0][2] << ", no unit " << counts[0][3] << "; against it: automatic " << counts[1][0]
+              << ", open " << counts[1][1] << ", manual " << counts[1][2] << ", no unit " << counts[1][3] << '\n';
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     ui::set_ui_language(ui::UiLanguage::english);
     if (argc < 2) {
         std::cout << "signalling server: no game folder given, skipped\n";
+        return 0;
+    }
+    if (argc >= 3) {
+        core::Utf8CommandLine command_line(argc, argv);
+        core::utf8_console();
+        stretch_report(std::filesystem::path(argv[1]), argv[2], argc >= 4 ? argv[3] : "");
         return 0;
     }
     run(std::filesystem::path(argv[1]));

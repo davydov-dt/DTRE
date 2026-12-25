@@ -90,7 +90,9 @@ fn radiance_keep(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(kept, out, vec4<f32>(light, select(far, -far, train)));
     // Within the light thrown back's reach (effects/ray_sky's sky_far).
     if (effects.cache.x != 0u && far < 400.0 && count > 0.0) {
-        let n = textureLoad(guide, first, 0).xyz;
+        // The rays' grid at half the size (effects.light.y 2,
+        // SceneEffectSettings::ray_sky_half): its pixel `out` is this one.
+        let n = textureLoad(guide, select(first, min(out, vec2<i32>(textureDimensions(guide)) - vec2<i32>(1)), effects.light.y > 1.5), 0).xyz;
         if (dot(n, n) > 0.25) {
             let salt = cache_unit(cache_mix(u32(out.x) * 7919u + u32(out.y)) ^ effects.cache.y);
             cache_add(world, normalize(n), light, salt);

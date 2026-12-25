@@ -9,7 +9,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <set>
+#include <string>
+#include <tuple>
 #include <utility>
 
 namespace openrts::diagram::detail {
@@ -120,20 +123,32 @@ std::vector<Polyline> drawn_edges(const Work& w) {
     return out;
 }
 
-void count_crossings(const Work& w, Report& report) {
-    // On site: the plan's lines.
+std::set<std::pair<std::uint32_t, std::uint32_t>> real_crossing_edges(const Work& w) {
     std::vector<std::vector<P>> world;
+    world.reserve(w.edges.size());
     for (const auto& e : w.edges) {
         std::vector<P> l;
         for (const auto& p : e.line) l.push_back({p[0], p[1]});
         if (l.size() == 1) l.push_back(l.front());
         world.push_back(std::move(l));
     }
-    std::set<std::pair<std::uint32_t, std::uint32_t>> real_edges;
-    contacts(w, boxes_of(std::move(world)), 1e-9, real_edges, nullptr);
+    std::set<std::pair<std::uint32_t, std::uint32_t>> pairs;
+    contacts(w, boxes_of(std::move(world)), 1e-9, pairs, nullptr);
+    return pairs;
+}
+
+void count_crossings(const Work& w, Report& report) {
+    // On site: the plan's lines, worked out once a build (Work::real_edge_pairs: the plan's
+    // long lines, segment by segment, took most of a station's time when every count of a
+    // drawing worked them out again).
+    std::set<std::pair<std::uint32_t, std::uint32_t>> worked_out;
+    if (!w.real_edge_pairs) worked_out = real_crossing_edges(w);
+    const auto& real_edges = w.real_edge_pairs ? *w.real_edge_pairs : worked_out;
     // On the diagram.
+    const auto lines = drawn_edges(w);
     std::vector<std::vector<P>> drawn;
-    for (const auto& pl : drawn_edges(w)) {
+    drawn.reserve(lines.size());
+    for (const auto& pl : lines) {
         std::vector<P> l;
         for (const auto& p : pl.points) l.push_back({p.x, p.y});
         drawn.push_back(std::move(l));
@@ -158,14 +173,62 @@ void count_crossings(const Work& w, Report& report) {
         if (real.contains(p)) ++report.kept_crossings;
         else ++report.extra_crossings;
     }
+    // A double slip's two curves meet at its centre, drawn so.
+    std::erase_if(touching, [&](const auto& p) { return w.edges[p.first].slip_curve && w.edges[p.second].slip_curve; });
     report.overlaps = by_run(touching).size();
+    // Where (for checks): each pair of lines once, by their ends, and a point of one on the other.
+    report.overlap_places.clear();
+    if (!touching.empty()) {
+        const auto& pieces = lines;
+        const auto end_name = [&](const std::uint32_t v) -> std::string {
+            const auto& n = w.nodes[v];
+            if (n.kind == Node::Kind::switch_) return n.number.empty() ? std::string("?") : n.number;
+            return n.kind == Node::Kind::cut ? "cut" : "end";
+        };
+        const auto line_name = [&](const std::uint32_t e) {
+            const auto& E = w.edges[e];
+            if (E.run == none || E.run >= w.runs.size()) return end_name(E.a) + "-" + end_name(E.b);
+            const auto& R = w.runs[E.run];
+            std::string t = end_name(R.first) + "-" + end_name(R.last);
+            if (R.track >= 0 && w.slice && static_cast<std::size_t>(R.track) < w.slice->tracks.size())
+                t = w.slice->tracks[static_cast<std::size_t>(R.track)].number + " (" + t + ")";
+            return t;
+        };
+        const auto on_segment = [](const Point p, const Point a, const Point b) {
+            const double o = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+            return std::abs(o) <= 1e-9 && std::min(a.x, b.x) - 1e-9 <= p.x && p.x <= std::max(a.x, b.x) + 1e-9 &&
+                   std::min(a.y, b.y) - 1e-9 <= p.y && p.y <= std::max(a.y, b.y) + 1e-9;
+        };
+        std::set<std::pair<std::uint32_t, std::uint32_t>> told;
+        for (const auto& [a, b] : touching) {
+            const auto ra = w.edges[a].run, rb = w.edges[b].run;
+            if (ra == rb || !told.insert({std::min(ra, rb), std::max(ra, rb)}).second) continue;
+            if (report.overlap_places.size() >= 8) break;
+            const auto& pa = pieces[a].points;
+            const auto& pb = pieces[b].points;
+            Point at = pa.front();
+            bool found = false;
+            for (std::size_t i = 0; i + 1 < pa.size() && !found; ++i)
+                for (std::size_t j = 0; j + 1 < pb.size() && !found; ++j)
+                    for (const auto& [p, s0, s1] : {std::tuple{pa[i], pb[j], pb[j + 1]}, std::tuple{pa[i + 1], pb[j], pb[j + 1]},
+                                                    std::tuple{pb[j], pa[i], pa[i + 1]}, std::tuple{pb[j + 1], pa[i], pa[i + 1]}})
+                        if (!found && on_segment(p, s0, s1)) {
+                            at = p;
+                            found = true;
+                        }
+            char where[64];
+            std::snprintf(where, sizeof where, " at %.1f,%.1f", at.x, at.y);
+            report.overlap_places.push_back(line_name(a) + " / " + line_name(b) + where);
+        }
+    }
+    std::set<std::uint32_t> slip_switches; // their ways leave them along the slip's X
+    for (const auto& sp : w.slips) slip_switches.insert({sp.lw, sp.le, sp.dw, sp.de});
     // A switch whose ways leave it the same way.
-    const auto lines = drawn_edges(w);
     std::size_t bad = 0;
     report.bad_switch_numbers.clear();
     for (std::uint32_t v = 0; v < w.nodes.size(); ++v) {
         const auto& n = w.nodes[v];
-        if (n.kind != Node::Kind::switch_) continue;
+        if (n.kind != Node::Kind::switch_ || slip_switches.contains(v)) continue;
         const auto first = [&](const std::uint32_t e) -> std::array<double, 2> {
             if (e == none) return {0.0, 0.0};
             const auto& pts = lines[e].points;

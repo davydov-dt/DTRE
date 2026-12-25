@@ -55,7 +55,10 @@ minutes.
 
 Ctrl+Alt+F7 or the "Track map" tile. It is the route's track map from
 above: trains, switches, signals, platforms, station names and you (a
-figure with an arrow where you look). The wheel zooms. A right click
+figure with an arrow where you look). The wheel zooms. Names do not
+cover each other: one with no room is moved aside (with a thin line to
+its train or station), or left out until you zoom in; the picked train's
+name is always shown. A right click
 opens what can be done at that place:
 
 - put a consist on the track (first you see where it will stand and where

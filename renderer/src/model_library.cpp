@@ -4,6 +4,7 @@
 
 #include <openrts/renderer/bc7.hpp>
 #include <openrts/renderer/depth.hpp>
+#include <openrts/renderer/video_memory.hpp>
 #include <openrts/ui/text.hpp>
 
 #ifdef OPENRTS_HAS_WGPU
@@ -303,7 +304,8 @@ struct ModelLibrary::Impl {
         }
         ++statistics.reload_batches;
         settle_size_reloads();
-        for (const auto& error : statistics.errors) std::cout << ui::trf("hot reload: %s", error.c_str()) << '\n';
+        for (const auto& error : statistics.errors)
+            if (memory_line_wanted(MemoryLine::reload_kept_old)) std::cout << ui::trf("hot reload: %s", error.c_str()) << '\n';
         std::cout << ui::trf("hot reload: %zu model(s), %zu texture(s)", next.size(), pinned.size()) << std::endl;
     }
 
@@ -458,7 +460,9 @@ void ModelLibrary::update(const std::size_t uploads) {
                 ++impl.changes.made;
             } else if (model) {
                 impl.renderer.retire(std::move(model));
-            } else if (!it->stale) {
+            } else if (!it->stale && memory_line_wanted(MemoryLine::model_not_made)) {
+                // Once the video memory ran short, the first few and a count
+                // (video_memory.hpp; testers 2026-12-21: 157 of these on a 4 GB card).
                 std::cout << ui::trf("model '%s': not made (no geometry, or the video memory is full)", it->source.str().c_str()) << std::endl;
             }
             impl.waiting_bytes -= it->bytes;
@@ -487,7 +491,11 @@ void ModelLibrary::update(const std::size_t uploads) {
                 try {
                     return make_timed(renderer, std::move(asset));
                 } catch (const std::exception& e) {
-                    std::cout << ui::trf("model '%s': not made: %s", source.str().c_str(), e.what()) << std::endl;
+                    // "bad allocation" by the hundred on a 4 GB card short of
+                    // video memory (testers 2026-12-21): a want of memory too.
+                    if (dynamic_cast<const std::bad_alloc*>(&e)) mark_video_memory_short();
+                    if (memory_line_wanted(MemoryLine::model_not_made))
+                        std::cout << ui::trf("model '%s': not made: %s", source.str().c_str(), e.what()) << std::endl;
                     return decltype(renderer.create_model(std::move(asset))){};
                 }
             });
@@ -553,7 +561,7 @@ void ModelLibrary::update(const std::size_t uploads) {
             impl.want_experimental(model);
             impl.models.emplace(key, std::move(model));
             ++impl.changes.made;
-        } else {
+        } else if (memory_line_wanted(MemoryLine::model_not_made)) {
             std::cout << ui::trf("model '%s': not made (no geometry, or the video memory is full)", source.str().c_str()) << std::endl;
         }
     }

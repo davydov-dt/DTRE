@@ -147,7 +147,12 @@ void TimetableDesk::begin(std::shared_ptr<const sim::Line> line, const sim::Simu
     model_ = sim::line_model(*line_, &issues_);
     if (line_->extras) issues_.insert(issues_.begin(), line_->extras->issues.begin(), line_->extras->issues.end());
     for (const auto& issue : checks_)
-        if (issue.kind == tt::Issue::Kind::station_unserved) issues_.push_back({sim::DataIssue::Area::timetable, false, issue.station, issue.text});
+        if (issue.kind == tt::Issue::Kind::station_unserved) {
+            // A block post is passed, never called at: a timetable names none.
+            const auto id = line_->infra->station(issue.station);
+            if (id != sg::StationId::none && line_->infra->at(id).block_post()) continue;
+            issues_.push_back({sim::DataIssue::Area::timetable, false, issue.station, issue.text});
+        }
     std::stable_sort(issues_.begin(), issues_.end(), [](const sim::DataIssue& a, const sim::DataIssue& b) { return a.serious > b.serious; });
 }
 

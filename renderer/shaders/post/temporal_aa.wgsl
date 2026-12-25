@@ -6,6 +6,9 @@ struct Params {
     view: vec4<f32>,   // x: what to show (TemporalAAFrame::view), 0 the result; y: 1 a history to take; z: 1 the reactive mask
     input: vec4<f32>,  // the scene's (the depth's, the motion's) size, as `size`; smaller: upscaling (TAAU)
     jitter: vec4<f32>, // xy: this frame's jitter (MotionVectors::jitter, the scene's pixels)
+    // x: the tone curve's exposure (1: the frame shown as drawn); y: 1 times
+    // the auto exposure's factor (exposure_state)
+    exposure: vec4<f32>,
 };
 
 // The views for looking into it (TemporalAAView).
@@ -39,6 +42,24 @@ fn shown(mode: f32, motion_pixels: vec2<f32>, is_moving: bool, depth: f32, raw: 
 // How much of this frame to take over the history (the rain and snow, which
 // have no motion of their own: TemporalAAFrame::reactive), the scene's size.
 @group(0) @binding(6) var reactive: texture_2d<f32>;
+// The auto exposure's state (AutoExposure::state: adapted, factor, measured, valid).
+@group(0) @binding(7) var<storage, read> exposure_state: vec4<f32>;
+
+// The frame's exposure as the tone curve gives it: the blend is in the
+// light as shown, not as drawn (against the sun the drawn light is so
+// bright that a wire and the sky came out alike and the wire flickered).
+var<private> exposed: f32 = 1.0;
+
+fn frame_exposure() -> f32 {
+    var e = params.exposure.x;
+    if (params.exposure.y > 0.5 && exposure_state.w > 0.5) {
+        e = e * exposure_state.y;
+    }
+    if (!(e > 1e-4 && e < 1e4)) {
+        return 1.0;
+    }
+    return e;
+}
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -76,11 +97,12 @@ fn clip_to_box(past: vec3<f32>, low: vec3<f32>, high: vec3<f32>) -> vec3<f32> {
 
 // Blended in a space where the bright do not outweigh the rest (HDR).
 fn squeeze(c: vec3<f32>) -> vec3<f32> {
-    return c / (1.0 + luma(c));
+    let e = c * exposed;
+    return e / (1.0 + luma(e));
 }
 
 fn unsqueeze(c: vec3<f32>) -> vec3<f32> {
-    return c / max(1.0 - luma(c), 1e-4);
+    return c / max(1.0 - luma(c), 1e-4) / exposed;
 }
 
 // A colour fit to keep: no NaN, no infinity, nothing below 0 (one such
@@ -150,6 +172,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> Out {
     // it lies without the jitter (the jitter moved the picture by (-x, +y)
     // of the scene's pixels), filtered; its neighbours, depth and motion are
     // the scene's pixels round it. The same size: the pixel itself.
+    exposed = frame_exposure();
     let upscaling = params.input.x < params.size.x - 0.5;
     let uv = position.xy * params.size.zw;
     let sample_at = uv * params.input.xy + vec2<f32>(-params.jitter.x, params.jitter.y);
@@ -201,12 +224,22 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> Out {
         return both(vec4<f32>(unsqueeze(current), 1.0));
     }
     let raw = squeeze(history_at(previous_uv));
+    // How still the point is: under a tenth of a pixel's motion and not a
+    // train's. A still point's history is a thin wire's or a railing's bar
+    // the jitter catches in some frames only: clipped to the neighbours'
+    // spread in the frames it missed them, it was let go and gathered again
+    // (the developer 2026-12-20: under the TAA wires and railings rippled
+    // wherever he looked; DLSS and DLAA kept them).
+    let pixels = length(motion * params.size.xy);
+    let still = select(1.0 - smoothstep(0.1, 0.5, pixels), 0.0, is_moving);
     // Clipped (YCoCg) to the neighbours' box (the mean and 1.25 of the
-    // spread, within their range): what was not here is let go.
+    // spread, within their range): what was not here is let go. A still
+    // point's box is their whole range: what the jitter shows of them.
     let mean = m1 / 9.0;
     let spread = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
-    let box_low = max(low, mean - 1.25 * spread);
-    let box_high = min(high, mean + 1.25 * spread);
+    let gamma = mix(1.25, 4.0, still);
+    let box_low = max(low, mean - gamma * spread);
+    let box_high = min(high, mean + gamma * spread);
     let past = from_ycocg(clip_to_box(to_ycocg(raw), box_low, box_high));
     // The new frame's share: small where the history and the frame agree
     // (still things stay still, thin wires do not flicker), larger where
@@ -215,8 +248,8 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> Out {
     let b = luma(past);
     let differ = abs(a - b) / max(max(a, b), 0.2);
     let agree = (1.0 - differ) * (1.0 - differ);
-    var weight = mix(0.15, 0.05, agree);
-    let pixels = length(motion * params.size.xy);
+    // A still point: no quicker for differing (the jitter's own flicker).
+    var weight = mix(mix(0.15, 0.05, agree), 0.06, still);
     weight = mix(weight, 0.25, clamp(pixels / 24.0, 0.0, 1.0));
     if (is_moving) {
         weight = max(weight, 0.15);

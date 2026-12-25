@@ -93,8 +93,22 @@ namespace openrts::signalling {
 // timetable's times (a stop's `arrive`, `depart`, `pass`, `end`). A scenario
 // without `dynamics`, as every one before, moves its trains as rules 12 did,
 // so the rules' version stands: no recording made before changes its end.
+// Rules 13 (2026-12-20): a station's automation receives a train coming by
+// the wrong track of a stretch (at an entry signal НД, ЧД) as soon as the
+// train is on any block of that track running its way, or its departure
+// onto the track is set at the other end (rules 1 to 12: only once it was in
+// the signal's approach, its last two blocks); its own departure by auto
+// working onto that track, no train come to it, gives way to such a train,
+// and it sets no departure onto a track a train comes in by.
+// Rules 14 (2026-12-20, the developer's decision): the automation asks for a
+// stretch's track the other way only for a train of its station waiting to
+// depart onto it (rules 1 to 13: back to its normal way as soon as it was
+// free, a train or none); never while a request stands; a person's change of
+// the direction stands 5 minutes or until a train has gone over the track,
+// his refusal 5 minutes (rules 11 to 13: a minute); on a track both ways run
+// on, the train that has waited longer goes first once it is free.
 inline constexpr int format_version = 3;
-inline constexpr int rules_version = 12;
+inline constexpr int rules_version = 14;
 
 [[nodiscard]] core::json5::Value state_value(const State& state, const Infrastructure& infra);
 // Empty on success, else what is wrong.

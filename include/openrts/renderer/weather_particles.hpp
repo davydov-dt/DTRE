@@ -18,7 +18,11 @@
 //   under the trains are its particles as well.
 //
 // Both lit by the scene's light and the nearest headlights' beams, depth-tested without writing depth (a cab's
-// walls, a tunnel's roof hide them), blended over the frame.
+// walls, a tunnel's roof hide them), blended over the frame. In the
+// experimental path's linear HDR frame lit as the surfaces are instead,
+// the flakes each of its own size, shape, turn and tumbling (render()'s
+// `effects`, docs/weather.md "Lit as the surfaces are"); the falling ones
+// lit once each before the scene (light()).
 
 #ifdef OPENRTS_HAS_WGPU
 #include <array>
@@ -70,6 +74,8 @@ inline bool& snow_eddies() {
 // The wind near the ground this run (--wind, m/s; < 0: the weather's): every
 // layer of the environment's wind blowing so, its direction kept (none: along
 // x). The rain, the snow, the smoke take it; the clouds keep the weather's.
+// A wind set by hand (the World tab's "set by hand", or the server's in a
+// network game; viewer/src/weather_cycle.hpp, scene_wind) is taken instead.
 inline float& wind_override() {
     static float speed = -1.0f;
     return speed;
@@ -89,6 +95,9 @@ inline float& wind_override() {
 struct ParticleLamp {
     ExtraLightCone cone;
     glm::vec3 colour{1.0f};
+    // The light itself: the experimental path's look lights the flakes by
+    // its shape and fall-off as the surfaces' shaders do (linear, unclamped).
+    ModelExtraLight light{};
 };
 
 struct WeatherParticles {
@@ -155,6 +164,8 @@ public:
     WeatherParticleRenderer& operator=(const WeatherParticleRenderer&) = delete;
 
     [[nodiscard]] bool ready() const noexcept;
+    // The lit look's pipelines (render()'s `effects`) built too.
+    [[nodiscard]] bool lit_ready() const noexcept;
     // The air round the eye (weather.volume): whether the snow's shelters
     // are drawn again this frame (draw_cover), the renderer's still casters
     // wanted this far round the eye then (m; the shadow casters' choice).
@@ -179,9 +190,20 @@ public:
     void update(WGPUCommandEncoder encoder, const WeatherParticles& weather);
     // `single_sample`: into a one-sample frame of the target format over
     // the camera's depth pre-pass (an upscaler's output: DLAA), not the
-    // scene's pass.
+    // scene's pass. `effects`: SceneEffects::bind_group() of the
+    // experimental path's linear HDR frame: the drops and flakes lit as the
+    // surfaces are (the sky's probe, the sun through its shadows and the
+    // clouds, the lamps' fall-off, the aerial perspective; the lit look's
+    // flakes of their own sizes and shapes, weather_particles_lit.wgsl);
+    // none: RTS's look (the scene's light on a surface facing up, display).
     void render(WGPURenderPassEncoder pass, const glm::mat4& projection, const glm::mat4& view, const WeatherParticles& weather,
-                bool single_sample = false);
+                bool single_sample = false, WGPUBindGroup effects = nullptr);
+    // Before the frame's passes, for render() with the same `effects` this
+    // frame: the falling drops and flakes lit once each (a pass into
+    // `encoder`; render() then draws them with that light instead of
+    // lighting them at each vertex: GpuPass::snow_light). It reads the
+    // uniform render() writes this frame. Nothing without `effects`.
+    void light(WGPUCommandEncoder encoder, const WeatherParticles& weather, WGPUBindGroup effects);
     // After render() this frame: the same particles into an R8 mask, one
     // sample, over the camera's depth pre-pass (depth_format, read only):
     // how much of each pixel they cover, for the temporal AA and DLSS to

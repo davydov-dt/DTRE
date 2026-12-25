@@ -214,8 +214,8 @@ openRTS gives ReShade the scene depth. Effects such as depth of field
    OpenGL.
 2. Install ReShade on `openrts_viewer.exe`: that is the game,
    `openrts_game.exe` is only the menu. In the installer choose the same
-   API as the game. Automatic usually means Vulkan; the openRTS panel shows
-   it next to "Graphics API".
+   API as the game. Automatic usually means Vulkan (DirectX 12 on Intel's
+   integrated graphics); the openRTS panel shows it next to "Graphics API".
 3. In ReShade, under "Edit global preprocessor definitions", set:
 
    | Setting | Value | Why |

@@ -140,6 +140,7 @@ mod's folder, a pack) sees every car as it loads (`formats::load_wagon`,
 | `compressor_on`, `compressor_off` | the governor's cut-in and cut-out, atm |
 | `compressor_capacity` | the compressor's delivery under the realistic air, m³ of free air a minute (none: an electric engine with seats an ЭК-7В's 0.37, any other a КТ-6's 5.3; the multiple units' rule gives 0.37) |
 | `draft_gear` | the draft gear under openRTS's couplers (docs/train.md "Couplers"): `"Ш-1-ТМ"`, `"Р-2П"`, `"Р-5П"`, `"passenger"` (the Train window's passenger cars' gear), or `"none"` / nil for the file's coupling; freight cars and locomotives get the Ш-1-ТМ, passenger cars and the multiple units `passenger` |
+| `passenger` | `true`: a passenger train's car where nothing names the train's category (the scenario, the server, the "Train type" of a spawn), for the speed posts; the multiple units' rule gives it (2026-12-23, testers: their cars are all `Type ( Engine )`, and an ЭД4М obeyed the freight trains' posts) |
 
 The script defines `car(c)`; `c` holds the car as read so far: `folder`,
 `file` (with its `.eng` / `.wag`), `name` (the file's Name), `engine` (an

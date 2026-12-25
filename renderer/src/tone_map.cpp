@@ -31,8 +31,8 @@ struct SettingsUniform {
     float vignette = 0.0f;
     float vignette_radius = 0.8f;
     float mods = 0.0f; // 1: any of them
-    float tint_r = 1.0f, tint_g = 1.0f, tint_b = 1.0f, pad0 = 0.0f;
-    float vignette_r = 0.0f, vignette_g = 0.0f, vignette_b = 0.0f, pad1 = 0.0f;
+    float tint_r = 1.0f, tint_g = 1.0f, tint_b = 1.0f, scene_scale_x = 0.0f; // ToneSettings::scene_scale
+    float vignette_r = 0.0f, vignette_g = 0.0f, vignette_b = 0.0f, scene_scale_y = 0.0f;
 };
 static_assert(sizeof(SettingsUniform) == 96);
 
@@ -188,9 +188,11 @@ void ToneMapper::render(const WGPUCommandEncoder encoder, const WGPUTextureView 
                                    .tint_r = tone.tint[0],
                                    .tint_g = tone.tint[1],
                                    .tint_b = tone.tint[2],
+                                   .scene_scale_x = tone.scene_scale[0] > 0.0f && tone.scene_scale[1] > 0.0f ? tone.scene_scale[0] : 0.0f,
                                    .vignette_r = tone.vignette_colour[0],
                                    .vignette_g = tone.vignette_colour[1],
-                                   .vignette_b = tone.vignette_colour[2]};
+                                   .vignette_b = tone.vignette_colour[2],
+                                   .scene_scale_y = tone.scene_scale[1]};
     if (const auto queue = wgpuDeviceGetQueue(impl.device)) {
         wgpuQueueWriteBuffer(queue, impl.settings, 0, &settings, sizeof(settings));
         wgpuQueueRelease(queue);

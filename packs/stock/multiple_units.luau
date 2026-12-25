@@ -18,6 +18,9 @@
 --
 -- - Not a locomotive's Ш-1-ТМ (draft_gears.luau): a passenger car's gear,
 --   the Train window's setting (Р-2П, Р-5П or the files' couplings).
+-- - A passenger train where nothing names its category (testers
+--   2026-12-23: its cars all Type ( Engine ), an ЭД4М obeyed the freight
+--   trains' speed posts).
 --
 -- A car the menu gave another distributor keeps it (the player's choice,
 -- in a mod, wins over these rules).
@@ -44,6 +47,7 @@ function car(c)
     -- Not a locomotive's draft gear (draft_gears.luau): a passenger car's,
     -- by the setting.
     c.draft_gear = "passenger"
+    c.passenger = true
     if c.ep then
         c.distributor = "305-001"
     end

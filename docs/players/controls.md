@@ -49,7 +49,7 @@ RTS cannot drive a train without a DLL. openRTS can, from the keyboard:
 |---|---|
 | Arrows, Shift, End | walk, run, slower |
 | Enter (openRTS: Enter or E) | a door, a window, the chair, a switch at hand |
-| Ctrl+Enter (openRTS: Ctrl+Enter or Shift+E) | climb in, go out, go through, a ladder |
+| Ctrl+Enter (openRTS: Ctrl+Enter or Shift+E) | climb in, go out, go through, a ladder. From a platform at the height of the floor inside (up to half a metre lower or higher) just walk into an open door: no key |
 | Num0 / "-" | open the window |
 | Num1 / "=" | lean out of the window |
 | Num3 / E or "`" | the car menu at the coupling or bogie under the cursor (outside) |

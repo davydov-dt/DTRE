@@ -30,7 +30,13 @@ namespace openrts::net::v2 {
 // revision carries the script mods' messages (docs/mods-api.md, stage 3):
 // their net events, the server's mods' client parts the players download,
 // and forms (a document with a data model the server opens at a player).
-inline constexpr std::uint32_t revision = 3;
+// Revision 4 (2026-12-20, after the event of 2026-12-19): a train's sound
+// values for all its cars in one message (TrainSound) instead of a package
+// a car every 200 ms; the server converts it for peers of an older revision.
+// The same unreleased revision (2026-12-21): a player in a train told by
+// his place in its car (PlayerPlace), the others drawing him on their own
+// copy of the car; to an older peer nothing (the world place as before).
+inline constexpr std::uint32_t revision = 4;
 inline constexpr std::uint32_t oldest_revision = 1;
 // The revision from which the server alone couples and cuts trains.
 inline constexpr std::uint32_t structure_by_server_revision = 2;
@@ -38,6 +44,10 @@ inline constexpr std::uint32_t structure_by_server_revision = 2;
 inline constexpr std::uint32_t world_revision = 3;
 // The revision from which the mods' events, the mods' client parts and forms cross.
 inline constexpr std::uint32_t mods_revision = 3;
+// The revision from which a train's sound values cross as one TrainSound.
+inline constexpr std::uint32_t train_sound_revision = 4;
+// The revision from which a player's place in a train's car crosses (PlayerPlace).
+inline constexpr std::uint32_t player_place_revision = 4;
 
 enum class MessageType : std::uint32_t {
     hello = 1,   // client -> server, first
@@ -73,6 +83,10 @@ enum class MessageType : std::uint32_t {
     // host's own (a JSON5 text, mods/src/object_modules.cpp), as a mod
     // event's is.
     world_objects = 35,     // server -> client
+    // Revision 4: a train's exterior sound values, every car in one message.
+    train_sound = 36,       // both ways
+    // Revision 4: a player's place in the car of a train he rides in.
+    player_place = 37,      // both ways
 };
 
 [[nodiscard]] std::string_view message_name(std::uint32_t type) noexcept;
@@ -99,6 +113,10 @@ struct Welcome {
     std::uint8_t weather{};
     std::array<std::uint32_t, 4> counts{}; // junctions, signals, substations, sections
     std::uint64_t largest_frame = 0;       // the largest frame the server takes
+    // After how long without a word from the client the server closes its
+    // connection (ms; 0: not said, a server before 2026-12-20): the client
+    // waits at least as long before it gives the server up.
+    std::uint32_t silence_ms = 0;
 };
 
 enum class RefuseReason : std::uint32_t {
@@ -387,6 +405,46 @@ struct FormClosed {
     std::uint64_t form{};
 };
 
+// Revision 4 (2026-12-20): a train's exterior sound values (RTS's 0x463D,
+// net/play.hpp SoundValues) for all its cars at once, instead of a package
+// a car every 200 ms (the event of 2026-12-19: 200 to 240 packages a second
+// from each driver, almost all of them sound). The driver's client sends it
+// with the structure version its cars match (the stamp); the server keeps
+// each car's values and relays it within 3 km as it does the packages: as
+// this message to a peer of revision 4, as a package a car to an older one.
+// A client of revision 4 hands its cars on as packages (receive()).
+struct CarSound {
+    std::uint32_t car{};          // its place in the train, front first
+    std::uint16_t slot = 3;       // RTS's sound slot (3: the exterior)
+    std::array<float, 8> vars{};  // Var1..8
+    float travelled{};            // m
+    float volume = 1.0f;
+};
+
+struct TrainSound {
+    std::uint32_t train{};
+    std::uint64_t version{}; // the structure version its cars were written for (0: no stamp)
+    std::vector<CarSound> cars;
+};
+
+// A player riding in a train (a cab or a car, seated, standing or on its
+// outside) told by his car, not by his place in the world (revision 4,
+// testers 2026-12-21: placed by the world place 4 times a second, people
+// in a moving train lagged behind it and jumped, the train itself drawn
+// smoothly). The client sends it with each player_pos (which stays: the
+// server's map, the relays' 3 km, older peers); train 0: in no train (on
+// foot, the free camera), sent once after riding. The server fills in
+// the user and relays it to the players of revision 4; they draw him on
+// their own drawn car every frame, by the world place when they lack the
+// car.
+struct PlayerPlace {
+    std::uint32_t user{};  // the server's, who (a client's own: absent)
+    std::uint32_t train{}; // the server's train, 0 none
+    std::uint32_t car{};   // its index in the train (the server's order)
+    float x{}, y{}, z{};   // the eye in the car's shape space (m: x right, y up, z its front)
+    float heading{};       // where he faces in it (rad about its up axis, 0 its +z)
+};
+
 [[nodiscard]] Bytes encode(const Hello& m);
 [[nodiscard]] Bytes encode(const Welcome& m);
 [[nodiscard]] Bytes encode(const Refuse& m);
@@ -412,6 +470,8 @@ struct FormClosed {
 [[nodiscard]] Bytes encode(const FormClose& m);
 [[nodiscard]] Bytes encode(const FormEvent& m);
 [[nodiscard]] Bytes encode(const FormClosed& m);
+[[nodiscard]] Bytes encode(const TrainSound& m);
+[[nodiscard]] Bytes encode(const PlayerPlace& m);
 
 [[nodiscard]] std::optional<Hello> decode_hello(ByteView body);
 [[nodiscard]] std::optional<Welcome> decode_welcome(ByteView body);
@@ -439,6 +499,9 @@ struct FormClosed {
 [[nodiscard]] std::optional<FormClose> decode_form_close(ByteView body);
 [[nodiscard]] std::optional<FormEvent> decode_form_event(ByteView body);
 [[nodiscard]] std::optional<FormClosed> decode_form_closed(ByteView body);
+[[nodiscard]] std::optional<TrainSound> decode_train_sound(ByteView body);
+// None for a place that is not finite (a broken peer).
+[[nodiscard]] std::optional<PlayerPlace> decode_player_place(ByteView body);
 
 // A whole frame of a message (frames.hpp).
 template <class M>

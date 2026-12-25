@@ -312,6 +312,20 @@ user's PC).
    their changes; 512 KB a second a player. Stage 5 (2026-12-18) put the
    cars' mod components in the same message (a record names its car), no
    new message or revision.
+
+   **Revision 4** (2026-12-20, after the event of 2026-12-19; `net.md`,
+   "Keep-alive and drops"): no step of its own, the connection's
+   steadiness. A train's sound values go as one message (`train_sound`,
+   36) instead of a package a car, sent only to a peer of revision 4; the
+   server turns it into packages for older players and older drivers'
+   packages reach everyone as before. The welcome carries the server's
+   silence limit (field 10; 45 s by default, 15 s before). Beside the
+   revision and working with any peer: a v2 player's flood judged by his
+   rate over seconds (token buckets), not by a burst after a stall; TCP
+   stuck while UDP comes found by both sides; a connection let go is
+   freed at once; the client's queue keeps the newest value of each key;
+   the game logs in again by itself for a minute and gets its train back;
+   RTS's login only after a server's explicit legacy refusal.
 3. All motion on the server: the driver's client sends its hands, moves
    them at once and draws its own train smoothly from the server's state;
    couplings, contacts, nobody's cars and handovers on the server (6–8). It

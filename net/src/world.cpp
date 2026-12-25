@@ -288,6 +288,11 @@ void RemoteMotion::add_timed(simulation::TrackNetwork& network, double time, con
         at = samples_.insert(at, late);
         auto& next = *(at + 1);
         next.from_previous = track_distance(network, front, next.front, 50.0 + 2.0 * (next.time - time) * 112.0);
+        // Kept to the same 64 as the others: each late one stayed for good
+        // (the next on time let only one go), and a long game by UDP grew
+        // every train's samples, scanned each frame (owner's report of
+        // 2026-12-19: the trains' time grew over hours).
+        while (samples_.size() > timed_samples) samples_.erase(samples_.begin());
         return;
     }
     if (!samples_.empty() && std::abs(samples_.back().time - time) < 1e-4) return;
@@ -305,7 +310,7 @@ void RemoteMotion::add_timed(simulation::TrackNetwork& network, double time, con
     samples_.push_back(sample);
     // Three seconds of them (20 a second by UDP): the delay stays under it,
     // also while it eases down from the RTS positions' 1.75 s.
-    if (samples_.size() > 64) samples_.erase(samples_.begin());
+    while (samples_.size() > timed_samples) samples_.erase(samples_.begin());
 }
 
 void RemoteMotion::untimed() {

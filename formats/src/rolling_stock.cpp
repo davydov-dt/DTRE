@@ -931,6 +931,7 @@ WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, 
         }
         if (wagon.engine && !own_capacity && given.compressor_capacity) wagon.engine->compressor_capacity = *given.compressor_capacity;
         if (!file_gear && !own_gear && given.draft_gear) wagon.draft_gear = *given.draft_gear;
+        if (given.passenger_train) wagon.passenger_train = *given.passenger_train;
         wagon.pack_components = std::move(given.components);
     }
     // openRTS: a distributor script, next to the file.

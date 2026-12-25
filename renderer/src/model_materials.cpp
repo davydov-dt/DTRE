@@ -271,6 +271,14 @@ std::shared_ptr<const formats::AceDecodeResult> build_map(const core::Vfs& vfs, 
         if (!image) return failed(error);
         return finished(std::move(*image));
     }
+    case MaterialMapKind::mask: {
+        // Each channel a layer's weight, read as stored (no gamma); blocks
+        // as they are (BC7 for four channels, BC1 for three).
+        if (auto ready = prebuilt(*m.mask, {})) return ready;
+        auto image = one(*m.mask);
+        if (!image) return failed(error);
+        return finished(std::move(*image));
+    }
     case MaterialMapKind::normal: {
         // Its x and y (the shader makes z): BC5's red and green, or BC7's.
         if (m.normal_y == formats::NormalY::up) {
@@ -371,6 +379,7 @@ std::shared_ptr<const formats::AceDecodeResult> build_map(const core::Vfs& vfs, 
     case MaterialMapKind::normal: return std::string("material normal ") + formats::normal_y_name(m.normal_y) + " " + file(m.normal);
     case MaterialMapKind::height: return "material height " + file(m.height);
     case MaterialMapKind::snow: return "material snow " + file(m.snow);
+    case MaterialMapKind::mask: return "material mask " + file(m.mask);
     case MaterialMapKind::orm:
         return std::string("material orm ") + formats::layout_name(m.layout) + " " + file(m.orm) + " " + file(m.ao_map) + " "
             + file(m.roughness_map) + " " + file(m.metallic_map);
@@ -384,6 +393,7 @@ std::shared_ptr<const formats::AceDecodeResult> build_map(const core::Vfs& vfs, 
 struct Tangents {
     const assets::Model* model = nullptr;
     std::vector<std::uint32_t> faces;            // each triangle's first index in model->indices
+    std::vector<std::uint8_t> second;            // each triangle's normal map on the second UV set
     std::vector<std::array<float, 4>> corners;   // MikkTSpace's tangent of each corner (faces x 3)
 
     [[nodiscard]] const formats::ShapeMeshVertex& vertex(const int face, const int corner) const {
@@ -406,8 +416,10 @@ void mikk_normal(const SMikkTSpaceContext* context, float out[], const int face,
     out[0] = v.normal[0], out[1] = v.normal[1], out[2] = v.normal[2];
 }
 void mikk_uv(const SMikkTSpaceContext* context, float out[], const int face, const int corner) {
-    const auto& v = static_cast<const Tangents*>(context->m_pUserData)->vertex(face, corner);
-    out[0] = v.uv[0], out[1] = 1.0f - v.uv[1];
+    const auto& t = *static_cast<const Tangents*>(context->m_pUserData);
+    const auto& v = t.vertex(face, corner);
+    const auto* uv = t.second[static_cast<std::size_t>(face)] ? v.uv2 : v.uv;
+    out[0] = uv[0], out[1] = 1.0f - uv[1];
 }
 void mikk_set(const SMikkTSpaceContext* context, const float tangent[], const float sign, const int face, const int corner) {
     auto& t = *static_cast<Tangents*>(context->m_pUserData);
@@ -448,24 +460,27 @@ std::shared_ptr<const formats::AceDecodeResult> hold_map(const std::string& key,
 
 } // namespace
 
-MaterialTangents make_material_tangents(assets::Model& model, const std::vector<bool>& normal_mapped) {
+MaterialTangents make_material_tangents(assets::Model& model, const std::vector<bool>& normal_mapped, const std::vector<bool>& second_uv) {
     MaterialTangents result;
     Tangents tangents{.model = &model};
     for (const auto& draw : model.draws) {
         if (draw.material >= normal_mapped.size() || !normal_mapped[draw.material]) continue;
+        // The normal map's UV set: the tangents follow its image.
+        const bool second = model.second_uv && draw.material < second_uv.size() && second_uv[draw.material];
         const auto end = std::min<std::size_t>(std::size_t{draw.first_index} + draw.index_count, model.indices.size());
         for (std::size_t first = draw.first_index; first + 3 <= end; first += 3) {
             const auto a = model.indices[first], b = model.indices[first + 1], c = model.indices[first + 2];
             if (a >= model.vertices.size() || b >= model.vertices.size() || c >= model.vertices.size()) continue;
-            const auto& va = model.vertices[a].uv;
-            const auto& vb = model.vertices[b].uv;
-            const auto& vc = model.vertices[c].uv;
+            const auto& va = second ? model.vertices[a].uv2 : model.vertices[a].uv;
+            const auto& vb = second ? model.vertices[b].uv2 : model.vertices[b].uv;
+            const auto& vc = second ? model.vertices[c].uv2 : model.vertices[c].uv;
             const auto area = (vb[0] - va[0]) * (vc[1] - va[1]) - (vc[0] - va[0]) * (vb[1] - va[1]);
             if (std::abs(area) < 1e-12f) {
                 ++result.degenerate; // no tangent from it: the normal map left off there
                 continue;
             }
             tangents.faces.push_back(static_cast<std::uint32_t>(first));
+            tangents.second.push_back(second ? 1 : 0);
         }
     }
     if (tangents.faces.empty()) return result;
@@ -618,7 +633,18 @@ void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, Textu
         }
         if (const auto file = base_folder.resolve(std::string_view(name))) {
             asset.material_files.push_back(*file);
-            if (auto patch = read_texture_material(vfs, *file, messages)) by_image[i].emplace_back(formats::MaterialLayer::texture, std::move(*patch));
+            if (auto patch = read_texture_material(vfs, *file, messages)) {
+                // A season's own image (WINTER\, SNOW\...) keeps its colour:
+                // the material beside the summer texture gives it the rest
+                // (roughness, normal, relief), never the summer's picture
+                // nor its tint (testers 2026-12-19: a route's own switch
+                // textures with a material stayed summer in the winter).
+                if (variant && folder_name != "night") {
+                    patch->base_color.reset();
+                    patch->base_color_factor.reset();
+                }
+                if (!patch->empty()) by_image[i].emplace_back(formats::MaterialLayer::texture, std::move(*patch));
+            }
         }
         if (variant) {
             if (const auto file = folder.resolve(std::string_view(name))) {
@@ -653,7 +679,7 @@ void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, Textu
     for (std::size_t p = 0; p < own.size(); ++p) {
         own[p] = model.material_patches[p];
         for (auto* map : {&own[p].base_color, &own[p].orm, &own[p].ao_map, &own[p].roughness_map, &own[p].metallic_map, &own[p].normal,
-                          &own[p].emissive, &own[p].height, &own[p].snow})
+                          &own[p].emissive, &own[p].height, &own[p].snow, &own[p].mask})
             if (*map && (*map)->from.empty()) (*map)->from = asset.source_path.str();
     }
     const bool any = std::any_of(by_image.begin(), by_image.end(), [](const auto& layers) { return !layers.empty(); })
@@ -666,7 +692,8 @@ void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, Textu
             const auto key = map_key(kind, m);
             if (const auto it = map_index.find(key); it != map_index.end()) return it->second;
             // The maps' files are dependencies whether they load or not.
-            for (const auto* map : {&m.base_color, &m.orm, &m.ao_map, &m.roughness_map, &m.metallic_map, &m.normal, &m.emissive, &m.height, &m.snow}) {
+            for (const auto* map : {&m.base_color, &m.orm, &m.ao_map, &m.roughness_map, &m.metallic_map, &m.normal, &m.emissive, &m.height, &m.snow,
+                                    &m.mask}) {
                 if (*map) {
                     if (const auto path = map_path(**map)) asset.material_files.push_back(*path);
                 }
@@ -723,13 +750,17 @@ void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, Textu
             if (m.emissive) out.emissive = add_map(MaterialMapKind::emissive, m);
             if (m.height) out.height = add_map(MaterialMapKind::height, m);
             if (m.snow) out.snow = add_map(MaterialMapKind::snow, m);
+            if (m.mask && !m.layers.empty()) out.mask = add_map(MaterialMapKind::mask, m);
         }
 
         // Tangents for the primitives with a normal map.
-        std::vector<bool> normal_mapped(model.materials.size(), false);
-        for (std::size_t p = 0; p < asset.materials.size(); ++p) normal_mapped[p] = asset.materials[p].normal >= 0;
+        std::vector<bool> normal_mapped(model.materials.size(), false), normal_second(model.materials.size(), false);
+        for (std::size_t p = 0; p < asset.materials.size(); ++p) {
+            normal_mapped[p] = asset.materials[p].normal >= 0;
+            normal_second[p] = asset.materials[p].material.normal && asset.materials[p].material.normal->uv == 1;
+        }
         if (std::find(normal_mapped.begin(), normal_mapped.end(), true) != normal_mapped.end()) {
-            auto made = make_material_tangents(model, normal_mapped);
+            auto made = make_material_tangents(model, normal_mapped, normal_second);
             if (made.failed) {
                 messages.push_back(ui::trf("%s: the tangents could not be made; its normal maps are left off", asset.source_path.str().c_str()));
             } else {

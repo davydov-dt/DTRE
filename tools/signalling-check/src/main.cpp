@@ -12,6 +12,31 @@
 //       reads it, openrts-arm shows it); each park's view as a picture
 //   openrts-signalling --root <game> --route Kuban_RTS --all [--png-folder dir]
 //       every station laid out, a line each and the totals
+//   openrts-signalling --root <game> --route Kuban_RTS --diamonds [--flyovers N]
+//       the diamond crossings found (simulation/diamonds.hpp): each with its
+//       place, angle, height, the spans, the stations or stretches it lies
+//       in, the signals near; the interlocking's section there and the
+//       routes over each track; for each, a route over one track set in a
+//       World and one over the other asked after it (it must not stand);
+//       the first N crossings in plan rejected as flyovers
+//       [--no-crossings]  the line built as before: no crossing in the interlocking
+//       [--items 10750,10753,...]  TDB signal items: each one's signal, its
+//       nearest diamond, the routes from it over a diamond; every pair of
+//       those over the two tracks of one diamond tried in a World
+//   openrts-signalling --root <game> --route Uspensk_RTS --stretches
+//       the line built as the server builds it: its places in order (each
+//       with its switches and signals), its stretches with their tracks and
+//       blocks, the infrastructure's hash
+//   openrts-signalling --root <game> --route Uspensk_RTS --near "пост 1009"
+//       the labels and platforms whose text has it: where they lie, and the
+//       switches and named signals within 2 km of them (metres, as the crow flies)
+//   openrts-signalling --root <game> --route Kuban_RTS --platforms
+//   openrts-signalling --root <game> --route "*" --platforms
+//       every platform of every station (of every route in ROUTES with "*") as
+//       the station's console draws it (diagram::check_platforms): the ones
+//       missing, on the wrong side, off their track's line or short; and every
+//       platform in the route's TDB by where it lies: on a console, a stop's, a
+//       place's name, at a place with no console, outside its station's area
 //
 // A tool for checking: its output is English.
 
@@ -25,7 +50,11 @@
 #include <openrts/diagram/builder.hpp>
 #include <openrts/formats/png_file.hpp>
 #include <openrts/formats/route_database.hpp>
+#include <openrts/signalling/canonical.hpp>
 #include <openrts/signalling/derive_stations.hpp>
+#include <openrts/signalling/route_line.hpp>
+#include <openrts/signalling/world.hpp>
+#include <openrts/simulation/diamonds.hpp>
 #include <openrts/simulation/track_network.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -55,15 +84,26 @@ struct Options {
     std::string json;
     std::string parks;
     std::string edits;
+    std::string slice_json; // the slice's geometry with the builder's numbers and places, for checking by eye
     bool caption = false;
     bool console = false; // the layout as the consoles of a real route get it
+    bool diamonds = false;
+    std::size_t flyovers = 10;
+    std::vector<std::uint32_t> items;
+    bool no_crossings = false; // the line built with no diamond crossings, to compare
+    bool stretches = false;    // the places and stretches of the line, its infrastructure's hash
+    std::string near;          // the marks with this text and what lies near them
+    bool platforms = false;    // every station's platforms checked as their consoles draw them
     int width = 1920, height = 1080;
 };
 
 void usage() {
-    std::fputs("openrts-signalling --root <game> --route <name> (--stations | --layout <station> | --all)\n"
+    std::fputs("openrts-signalling --root <game> --route <name> (--stations | --layout <station> | --all | --diamonds [--flyovers N] [--items a,b,...])\n"
                "  [--png out.png] [--json out.layout.json5] [--size WxH] [--parks folder] [--edits file] [--caption] [--png-folder dir]\n"
-               "  [--console]  the layout as the consoles of a real route get it (its own spacing)\n",
+               "  [--console]  the layout as the consoles of a real route get it (its own spacing)\n"
+               "  [--slice file.json]  the station's slice (nodes, pieces, signals: metres) with the switches' numbers and places\n"
+               "openrts-signalling --root <game> --route <name or \"*\"> --platforms\n"
+               "  every station's platforms as their consoles draw them; \"*\": every route in ROUTES\n",
                stderr);
 }
 
@@ -119,6 +159,47 @@ void print_report(const diagram::Report& r) {
         for (const auto& n : r.bad_switch_numbers) std::printf(" %s", n.c_str());
         std::printf("\n");
     }
+    for (const auto& o : r.overlap_places) std::printf("    overlap of lines: %s\n", o.c_str());
+    {
+        using Result = diagram::Report::SoftRows::Result;
+        const auto& s = r.soft_rows;
+        const char* why = s.result == Result::kept          ? "kept"
+                          : s.result == Result::no_links    ? "no tail or curve"
+                          : s.result == Result::taller      ? "taller"
+                          : s.result == Result::not_closer  ? "rows not closer"
+                          : s.result == Result::more_faults ? "more faults"
+                          : s.result == Result::more_labels ? "more labels over one another"
+                                                            : "not tried";
+        std::printf("  soft rows %s: links %zu, step %d, rows %d / %d, energy %.2f / %.2f, faults %zu %zu %zu / %zu %zu %zu, labels %zu / %zu\n", why,
+                    s.links, s.step, s.rows, s.rows_whole, s.energy, s.energy_whole, s.extra, s.bad, s.overlaps, s.extra_whole, s.bad_whole,
+                    s.overlaps_whole, s.labels, s.labels_whole);
+        for (const auto& o : s.overlap_places) std::printf("    its overlap of lines: %s\n", o.c_str());
+    }
+    if (r.platform_gaps.wide > 0) {
+        using Result = diagram::Report::PlatformGaps::Result;
+        const auto& g = r.platform_gaps;
+        const char* what = g.result == Result::kept           ? "kept"
+                           : g.result == Result::more_faults  ? "not kept: more faults"
+                           : g.result == Result::more_labels  ? "not kept: more labels over one another"
+                           : g.result == Result::lengths_lost ? "not kept: the tracks' lengths lost"
+                                                              : "no block to move";
+        std::printf("  platforms' gaps over two rows: %zu, blocks moved a row %zu, left %zu; %s\n", g.wide, g.moves, g.left, what);
+    }
+    if (r.island_gaps.wide > 0) {
+        using Result = diagram::Report::PlatformGaps::Result;
+        const auto& g = r.island_gaps;
+        const char* what = g.result == Result::kept           ? "kept"
+                           : g.result == Result::more_faults  ? "not kept: more faults"
+                           : g.result == Result::more_labels  ? "not kept: more labels over one another"
+                           : g.result == Result::lengths_lost ? "not kept: the tracks' lengths lost"
+                           : g.result == Result::no_closer    ? "not kept: no island closer"
+                                                              : "no block to move";
+        std::printf("  islands' gaps over one row (others' over two): %zu, blocks moved a row %zu, left %zu; %s\n", g.wide, g.moves, g.left, what);
+    }
+    {
+        const char* last = r.last_pass == 2 ? "labels off the bars and the station's scale" : r.last_pass == 1 ? "the station's scale alone" : "neither";
+        std::printf("  last pass: %s; labels over one another %zu (before it %zu)\n", last, r.labels_last, r.labels_before_last);
+    }
     std::printf("  orientation conflicts %zu, s residual %.2f m, relations dropped %zu, constraints dropped %zu\n", r.orientation_conflicts,
                 r.s_residual_max, r.dropped_relations, r.dropped_constraints);
     std::printf("  labels at 1920x1080: %zu, overlapping pairs %zu, over lamps %zu; %.1f px/column; fonts (ImGui px): tracks %.0f, signals %.0f, "
@@ -128,6 +209,517 @@ void print_report(const diagram::Report& r) {
     for (const auto& p : r.whole.pairs) std::printf("    overlap: %s\n", p.c_str());
     if (r.edits_applied || r.edits_lost) std::printf("  edits applied %zu, lost %zu\n", r.edits_applied, r.edits_lost);
     for (const auto& l : r.lines) std::printf("  %s\n", l.c_str());
+}
+
+// The slice as plain JSON: its nodes (a switch with its number and place on
+// the grid), its pieces with their lines (metres) and its named signals.
+std::string slice_text(const diagram::Slice& sl, const diagram::BuildResult& built) {
+    std::string out = "{\"nodes\": [";
+    char buf[256];
+    std::vector<int> glyph(sl.nodes.size(), -1);
+    for (std::size_t k = 0; k < built.source.switches.size(); ++k)
+        if (built.source.switches[k].node < sl.nodes.size()) glyph[built.source.switches[k].node] = static_cast<int>(k);
+    for (std::size_t i = 0; i < sl.nodes.size(); ++i) {
+        const auto& n = sl.nodes[i];
+        const char* kind = n.kind == diagram::Slice::Node::Kind::switch_ ? "switch" : n.kind == diagram::Slice::Node::Kind::cut ? "cut" : "end";
+        std::snprintf(buf, sizeof buf, "%s{\"i\": %zu, \"kind\": \"%s\", \"x\": %.3f, \"z\": %.3f, \"tdb\": %u, \"edges\": [%d, %d, %d]", i ? ",\n" : "\n",
+                      i, kind, n.x, n.z, n.tdb, n.edges[0] == diagram::no_edge ? -1 : static_cast<int>(n.edges[0]),
+                      n.edges[1] == diagram::no_edge ? -1 : static_cast<int>(n.edges[1]), n.edges[2] == diagram::no_edge ? -1 : static_cast<int>(n.edges[2]));
+        out += buf;
+        if (glyph[i] >= 0) {
+            const auto& g = built.layout.switches[static_cast<std::size_t>(glyph[i])];
+            std::snprintf(buf, sizeof buf, ", \"number\": \"%s\", \"col\": %.3f, \"row\": %.3f", g.number.c_str(), g.at.x, g.at.y);
+            out += buf;
+        }
+        out += "}";
+    }
+    out += "],\n\"edges\": [";
+    for (std::size_t i = 0; i < sl.edges.size(); ++i) {
+        const auto& e = sl.edges[i];
+        std::snprintf(buf, sizeof buf, "%s{\"i\": %zu, \"a\": %u, \"b\": %u, \"length\": %.3f, \"tdb\": %u, \"from\": %.3f, \"to\": %.3f, \"track\": \"%s\", \"line\": [",
+                      i ? ",\n" : "\n", i, e.a, e.b, e.length, e.tdb, e.from, e.to, e.track >= 0 ? sl.tracks[static_cast<std::size_t>(e.track)].number.c_str() : "");
+        out += buf;
+        for (std::size_t k = 0; k < e.line.size(); ++k) {
+            std::snprintf(buf, sizeof buf, "%s[%.3f, %.3f]", k ? ", " : "", e.line[k][0], e.line[k][1]);
+            out += buf;
+        }
+        out += "]}";
+    }
+    out += "],\n\"signals\": [";
+    for (std::size_t i = 0; i < sl.signals.size(); ++i) {
+        const auto& g = sl.signals[i];
+        std::snprintf(buf, sizeof buf, "%s{\"name\": \"%s\", \"edge\": %u, \"at\": %.3f, \"dir\": %d}", i ? ",\n" : "\n", g.name.c_str(), g.edge, g.at, g.dir);
+        out += buf;
+    }
+    out += "]}\n";
+    return out;
+}
+
+// The diamonds of a route: what was found, what the interlocking made of each, and that two routes over
+// its two tracks do not stand together.
+int diamonds_report(const simulation::TrackNetwork& network, const formats::RouteDatabase& database, const std::size_t flyovers,
+                    const std::vector<std::uint32_t>& items, const bool no_crossings) {
+    namespace sg = signalling;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto search = simulation::find_diamonds(network);
+    const auto t1 = std::chrono::steady_clock::now();
+    std::printf("diamonds %zu (named by CrossoverItems %zu; item pairs %zu, of them with no crossing found %zu); flyovers left out %zu, "
+                "shallow crossings left out %zu, crossings of island tracks (turntables) left out %zu, of a switch's legs %zu; searched in %.0f ms\n",
+                search.diamonds.size(),
+                static_cast<std::size_t>(std::count_if(search.diamonds.begin(), search.diamonds.end(), [](const auto& d) { return d.items; })),
+                search.item_pairs, search.items_unmatched, search.flyovers.size(), search.shallow, search.islands, search.switch_legs, std::chrono::duration<double, std::milli>(t1 - t0).count());
+    sg::RouteBuildOptions build_options;
+    build_options.diamonds = !no_crossings;
+    const auto built = sg::build_route_line(network, database, {}, build_options);
+    if (built.ok())
+        std::printf("the interlocking: %zu diamond crossings (%zu off its graph)%s\n", built.line->report.diamonds, built.line->report.diamonds_left_out,
+                    no_crossings ? "; built with none, to compare" : "");
+    if (!built.ok()) std::printf("the line does not build: %s\n", built.error.c_str());
+    const auto* line = built.line.get();
+    const auto place_text = [](const auto& d) {
+        return std::to_string(d.tile_x) + " " + std::to_string(d.tile_z) + " / " + std::to_string(static_cast<int>(std::lround(d.x))) + " " +
+               std::to_string(static_cast<int>(std::lround(d.z)));
+    };
+    std::size_t refused = 0, checked = 0;
+    // By diamond (the ones the line has): the routes over each track.
+    std::vector<std::vector<std::vector<sg::RouteId>>> over_of;
+    // One route set in a fresh World, a second asked after it: whether each stands.
+    const auto pair_check = [&](const sg::RouteId a, const sg::RouteId b) {
+        const auto& in = *line->infra;
+        sg::World world(line->infra, sg::game_settings(), 1);
+        sg::Field field;
+        sg::TickOutput out;
+        world.tick(field, out);
+        const auto ask = [&](const sg::RouteId r, const std::uint64_t id) {
+            sg::Command c;
+            c.id = id;
+            c.actor = sg::Actor{0, 0, sg::Role::server};
+            sg::SetRoute set;
+            set.start = in.at(r).start;
+            set.kind = in.at(r).kind;
+            set.route = r;
+            c.body = set;
+            world.submit(c);
+            for (int n = 0; n < 31; ++n) world.tick(field, out);
+            for (const auto& x : world.state().routes)
+                if (x.route == r && (x.phase == sg::Phase::open || x.phase == sg::Phase::throwing || x.phase == sg::Phase::locked_full ||
+                                     x.phase == sg::Phase::locked_preliminary))
+                    return true;
+            return false;
+        };
+        const bool first = ask(a, 1);
+        return std::pair{first, ask(b, 2)};
+    };
+    for (std::size_t i = 0; i < search.diamonds.size(); ++i) {
+        const auto& d = search.diamonds[i];
+        std::printf("diamond %zu: tile/metres %s, height %.1f m; %.1f deg, %+.2f m between the lines%s\n", i + 1, place_text(d).c_str(), d.y,
+                    d.angle_deg, d.height_m, !d.items ? "" : d.crossing ? "; CrossoverItems" : "; CrossoverItems only (the lines do not cross)");
+        // What each track's node runs between (junction or end nodes) and its length.
+        const auto ends_text = [&](const std::uint32_t node) {
+            std::string text;
+            if (const auto* n = network.node(node)) {
+                text = std::to_string(static_cast<int>(std::lround(n->length))) + " m long, from";
+                for (std::size_t k = 0; k < n->pins.size() && k < 2; ++k) {
+                    const auto* e = network.node(n->pins[k].node);
+                    text += (k == 0 ? " " : " to ") + std::string(e && e->kind == formats::TrackNodeKind::junction ? "junction " : "end ") +
+                            std::to_string(n->pins[k].node);
+                }
+            }
+            return text;
+        };
+        if (!line) {
+            for (int k = 0; k < 2; ++k)
+                std::printf("  track %c: TDB node %u at %.1f m, span %.1f .. %.1f m (%.1f m); %s\n", k == 0 ? 'A' : 'B', d.side[k].node, d.side[k].at,
+                            d.side[k].from, d.side[k].to, d.side[k].to - d.side[k].from, ends_text(d.side[k].node).c_str());
+            continue;
+        }
+        const auto& t = line->track;
+        const auto& in = *line->infra;
+        std::vector<sg::SectionId> sections;
+        std::vector<std::vector<sg::RouteId>> over(2);
+        for (int k = 0; k < 2; ++k) {
+            const auto& s = d.side[k];
+            // Its stations by area.
+            std::string where;
+            for (const auto& st : line->stations.stations)
+                for (const auto& a : st.area)
+                    if (a.piece < t.pieces.size() && t.pieces[a.piece].tdb == s.node && s.at >= std::min(a.from, a.to) - 0.5 &&
+                        s.at <= std::max(a.from, a.to) + 0.5 && where.find(st.name) == std::string::npos)
+                        where += (where.empty() ? "" : ", ") + st.name;
+            if (where.empty()) where = "no station's area";
+            std::printf("  track %c: TDB node %u at %.1f m, span %.1f .. %.1f m (%.1f m); %s\n", k == 0 ? 'A' : 'B', s.node, s.at, s.from, s.to,
+                        s.to - s.from, where.c_str());
+            // The named signals within 400 m on it.
+            for (const auto& sig : t.signals) {
+                if (sig.piece >= t.pieces.size() || t.pieces[sig.piece].tdb != s.node || std::abs(sig.offset - s.at) > 400.0 || sig.name.empty()) continue;
+                std::string ids;
+                for (const auto it : sig.items) ids += " " + std::to_string(it);
+                std::printf("    signal %s (%s) at %.0f m, %s; items%s\n", sig.name.c_str(), sg::to_string(sig.function), sig.offset,
+                            sig.dir > 0 ? "a→b" : "b→a", ids.c_str());
+            }
+            // The interlocking's section there and the routes over this track's span.
+            const auto e = line->binding.edge_at(s.node, s.at);
+            if (e == sg::no_edge) continue;
+            const auto sec = in.edges[e].section;
+            if (std::find(sections.begin(), sections.end(), sec) == sections.end()) sections.push_back(sec);
+            std::vector<std::uint32_t> edges;
+            if (const auto it = line->binding.pieces.find(s.node); it != line->binding.pieces.end())
+                for (const auto& span : it->second)
+                    if (span.from < s.to && span.to > s.from) edges.push_back(span.edge);
+            for (std::size_t r = 0; r < in.table_routes(); ++r)
+                for (const auto pe : in.routes[r].path)
+                    if (std::find(edges.begin(), edges.end(), pe) != edges.end()) {
+                        over[static_cast<std::size_t>(k)].push_back(static_cast<sg::RouteId>(r));
+                        break;
+                    }
+        }
+        for (const auto sec : sections) {
+            const auto& s = in.at(sec);
+            const char* kind = s.kind == sg::SectionKind::switch_area ? "switch" : s.kind == sg::SectionKind::block ? "block" : "track";
+            std::printf("  section %s (%s, %zu edges)\n", s.key.c_str(), kind, s.edges.size());
+        }
+        for (int k = 0; k < 2; ++k) {
+            const auto& list = over[static_cast<std::size_t>(k)];
+            std::string names;
+            std::size_t shown = 0;
+            for (const auto r : list) {
+                if (shown++ == 14) {
+                    names += " …";
+                    break;
+                }
+                names += " [" + in.at(r).key + "]";
+            }
+            std::printf("  routes over track %c: %zu%s\n", k == 0 ? 'A' : 'B', list.size(), names.c_str());
+        }
+        over_of.push_back(over);
+        if (over[0].empty() || over[1].empty()) continue;
+        // A pair of routes that share no section and want no switch the other way round, so that only the
+        // diamond stands between them; tried in a fresh interlocking until the first one stands (a
+        // departure may wait there for its stretch's direction).
+        std::size_t candidates = 0, tried = 0;
+        bool done = false;
+        for (const auto ra : over[0]) {
+            for (const auto rb : over[1]) {
+                bool shared = ra == rb;
+                for (const auto& wa : in.at(ra).switches)
+                    for (const auto& wb : in.at(rb).switches) shared = shared || (wa.sw == wb.sw && wa.minus != wb.minus);
+                for (const auto sa : in.at(ra).sections)
+                    for (const auto sb : in.at(rb).sections) shared = shared || sa == sb;
+                if (shared) continue;
+                ++candidates;
+                if (tried >= 12) continue;
+                ++tried;
+                const auto [first, second] = pair_check(ra, rb);
+                if (!first) continue;
+                ++checked;
+                if (!second) ++refused;
+                std::printf("  check: %s set stands; then %s %s\n", in.at(ra).name.c_str(), in.at(rb).name.c_str(),
+                            second ? "STANDS TOO" : "waits (does not stand)");
+                done = true;
+                break;
+            }
+            if (done) break;
+        }
+        if (candidates == 0)
+            std::printf("  every pair of routes over the two tracks shares a section or wants a switch the other way: they never stood together\n");
+        else if (!done)
+            std::printf("  of %zu pairs only the diamond stands between, %zu tried: the first route did not stand alone\n", candidates, tried);
+    }
+    std::printf("checked %zu diamonds by two routes: the second waited at %zu\n", checked, refused);
+    // The signals asked about by their TDB items.
+    if (line && !items.empty()) {
+        const auto& t = line->track;
+        const auto& in = *line->infra;
+        std::vector<std::pair<sg::RouteId, int>> theirs; // a route from one of them over a diamond's track; the diamond * 2 + its side
+        std::vector<sg::SignalId> listed;
+        for (const auto item : items) {
+            const signalling::RouteTrack::Signal* found = nullptr;
+            for (const auto& sig : t.signals)
+                if (std::find(sig.items.begin(), sig.items.end(), item) != sig.items.end()) found = &sig;
+            if (!found) {
+                std::printf("item %u: no signal of the track has it\n", item);
+                continue;
+            }
+            const auto node = t.pieces[found->piece].tdb;
+            std::string near_text = "no diamond";
+            if (const auto p = network.point(node, found->offset)) {
+                double best = 1e300;
+                std::size_t at = 0;
+                for (std::size_t i = 0; i < search.diamonds.size(); ++i) {
+                    const auto& d = search.diamonds[i];
+                    const double dx = (d.tile_x - p->tile_x) * 2048.0 + d.x - p->x, dz = (d.tile_z - p->tile_z) * 2048.0 + d.z - p->z;
+                    if (std::hypot(dx, dz) < best) {
+                        best = std::hypot(dx, dz);
+                        at = i;
+                    }
+                }
+                if (best < 1e300) near_text = "diamond " + std::to_string(at + 1) + " at " + std::to_string(static_cast<int>(std::lround(best))) + " m";
+            }
+            sg::SignalId id = sg::SignalId::none;
+            for (std::size_t si = 0; si < line->binding.signal_items.size(); ++si)
+                for (const auto it : line->binding.signal_items[si])
+                    if (it == item) id = static_cast<sg::SignalId>(si);
+            std::printf("item %u: signal %s (%s), TDB node %u at %.0f m; nearest %s; %s\n", item, found->name.c_str(), sg::to_string(found->function), node,
+                        found->offset, near_text.c_str(), id == sg::SignalId::none ? "not in the interlocking" : in.at(id).key.c_str());
+            if (id == sg::SignalId::none || std::find(listed.begin(), listed.end(), id) != listed.end()) continue;
+            listed.push_back(id);
+            for (std::size_t di = 0; di < over_of.size(); ++di)
+                for (int k = 0; k < 2; ++k)
+                    for (const auto r : over_of[di][static_cast<std::size_t>(k)])
+                        if (in.at(r).start == id) {
+                            theirs.push_back({r, static_cast<int>(di) * 2 + k});
+                            std::printf("  route %s over track %c of diamond %zu\n", in.at(r).name.c_str(), k == 0 ? 'A' : 'B', di + 1);
+                        }
+        }
+        std::size_t pairs = 0, waited = 0;
+        for (const auto& [ra, sa] : theirs)
+            for (const auto& [rb, sb] : theirs) {
+                if (sa / 2 != sb / 2 || sa % 2 != 0 || sb % 2 != 1 || in.at(ra).start == in.at(rb).start) continue;
+                ++pairs;
+                const auto [first, second] = pair_check(ra, rb);
+                if (first && !second) ++waited;
+                std::printf("pair at diamond %d: %s set %s; then %s %s\n", sa / 2 + 1, in.at(ra).name.c_str(), first ? "stands" : "DOES NOT STAND",
+                            in.at(rb).name.c_str(), second ? "STANDS TOO" : "waits (does not stand)");
+            }
+        std::printf("pairs of these signals' routes over one diamond's two tracks: %zu, the second waited at %zu\n", pairs, waited);
+    }
+    for (std::size_t i = 0; i < search.flyovers.size() && i < flyovers; ++i) {
+        const auto& d = search.flyovers[i];
+        std::printf("flyover %zu: TDB nodes %u at %.1f m and %u at %.1f m; tile/metres %s, %.1f deg, %+.1f m between the lines\n", i + 1, d.side[0].node,
+                    d.side[0].at, d.side[1].node, d.side[1].at, place_text(d).c_str(), d.angle_deg, d.height_m);
+    }
+    return checked == refused ? 0 : 1;
+}
+
+// The line as the server builds it: its places, its stretches, its infrastructure's hash.
+int stretches_report(const simulation::TrackNetwork& network, const formats::RouteDatabase& database) {
+    namespace sg = signalling;
+    const auto built = sg::build_route_line(network, database);
+    if (!built.ok()) {
+        std::printf("the line does not build: %s\n", built.error.c_str());
+        return 1;
+    }
+    const auto& in = *built.line->infra;
+    const auto ix = [](const auto id) { return static_cast<std::size_t>(id); };
+    std::printf("places %zu, stretches %zu; infrastructure hash %s\n", in.stations.size(), in.stretches.size(),
+                sg::hash_text(sg::canonical_text(sg::infrastructure_value(in, {}))).c_str());
+    std::printf("switches outside every area (given to the nearest station) %zu, runs of blocks ending at one (no stretch) %zu, joined through them %zu, "
+                "back to their own place (no stretch) %zu, bad junctions %zu\n",
+                built.line->report.switches_off_station, built.line->report.chains_stray, built.line->report.chains_joined,
+                built.line->report.chains_looped, built.line->report.bad_junctions);
+    for (const auto& st : in.stations) {
+        std::size_t main_signals = 0;
+        for (const auto s : st.signals)
+            if (in.signals[ix(s)].kind != sg::SignalKind::shunt) ++main_signals;
+        std::printf("place %s: %zu switches, %zu signals (%zu train), %zu sections, %zu tracks; left %s, right %s\n", st.name.c_str(),
+                    st.switches.size(), st.signals.size(), main_signals, st.sections.size(), st.tracks.size(),
+                    st.left == sg::StretchId::none ? "-" : in.stretches[ix(st.left)].name.c_str(),
+                    st.right == sg::StretchId::none ? "-" : in.stretches[ix(st.right)].name.c_str());
+    }
+    for (const auto& st : in.stretches) {
+        std::string tracks;
+        for (const auto& tr : st.tracks)
+            tracks += " " + tr.name + (tr.normal_dir > 0 ? "(odd," : "(even,") + std::to_string(tr.sections.size()) + " blocks)";
+        std::printf("stretch %s:%s\n", st.name.c_str(), tracks.c_str());
+        // A stretch of many tracks: where its tracks lie.
+        if (st.tracks.size() <= 4) continue;
+        const auto& line = *built.line;
+        for (std::size_t k = 0; k < st.tracks.size() && k < 8; ++k) {
+            const auto& tr = st.tracks[k];
+            if (tr.sections.empty() || in.at(tr.sections.front()).edges.empty()) continue;
+            const auto edge = in.at(tr.sections.front()).edges.front();
+            for (const auto& [tdb, spans] : line.binding.pieces)
+                for (const auto& span : spans) {
+                    if (span.edge != edge) continue;
+                    for (std::uint32_t pi = 0; pi < line.track.pieces.size(); ++pi)
+                        if (line.track.pieces[pi].tdb == tdb) {
+                            const auto p = line.track.point(pi, (span.from + span.to) / 2);
+                            const auto& P = line.track.pieces[pi];
+                            std::printf("  track %s: TDB %u (piece %u, %.0f m, nodes %u%s -> %u%s) %.0f..%.0f m, at %.0f %.0f\n", tr.name.c_str(), tdb, pi,
+                                        P.length, P.a, line.track.nodes[P.a].junction ? "J" : "E", P.b, line.track.nodes[P.b].junction ? "J" : "E", span.from,
+                                        span.to, p[0], p[1]);
+                        }
+                }
+        }
+    }
+    return 0;
+}
+
+// Every platform of every station as the station's console draws it (diagram::check_platforms;
+// dispatchers 2026-12-24, «проверь платформы везде»): the ones not drawn on their side within
+// diagram::platform_margin of their track's line over 3/4 of their length at least. And every
+// platform item in the route's TDB by where it lies (diagram::slice: a station's platform is one
+// in its area, whatever its name): on a console; a stop's (diagram::stop_platform) in a station's
+// area or on a stretch; a place's name, shorter than diagram::shortest_platform; at a place with
+// no console (a halt on a stretch, or a station none of whose tracks the route names); a
+// station's with a console but outside its area (to look into); in an area but on no console.
+struct PlatformTotals {
+    std::size_t routes = 0, stations = 0, platforms = 0, not_told = 0;
+    std::size_t faults[5] = {}; // by PlatformCheck::Fault
+    std::size_t items = 0, drawn = 0, twice = 0, stops_in_area = 0, stops_on_stretch = 0, names = 0, no_console = 0, outside = 0, lost = 0;
+    void add(const PlatformTotals& o) {
+        routes += o.routes;
+        stations += o.stations;
+        platforms += o.platforms;
+        not_told += o.not_told;
+        for (std::size_t k = 0; k < 5; ++k) faults[k] += o.faults[k];
+        items += o.items;
+        drawn += o.drawn;
+        twice += o.twice;
+        stops_in_area += o.stops_in_area;
+        stops_on_stretch += o.stops_on_stretch;
+        names += o.names;
+        no_console += o.no_console;
+        outside += o.outside;
+        lost += o.lost;
+    }
+};
+
+void print_platform_totals(const char* what, const PlatformTotals& t) {
+    std::printf("%s%zu stations with platforms, %zu platforms on their consoles: %zu drawn on their side by their line, missing %zu, wrong side %zu, off their "
+                "line %zu, short %zu; the ground does not tell the side of %zu. Platform items %zu: on consoles %zu (on two or more %zu); stops' in a station's "
+                "area %zu, on stretches %zu; places' names %zu; at places with no console %zu; a station's outside its area %zu; in an area, on no console %zu\n",
+                what, t.stations, t.platforms, t.faults[0], t.faults[1], t.faults[2], t.faults[3], t.faults[4], t.not_told, t.items, t.drawn, t.twice,
+                t.stops_in_area, t.stops_on_stretch, t.names, t.no_console, t.outside, t.lost);
+}
+
+int platforms_report(core::Vfs& vfs, const std::string& name, PlatformTotals& all) {
+    using diagram::PlatformCheck;
+    using signalling::RouteTrack;
+    const auto route = core::VirtualPath::parse("ROUTES/" + name);
+    std::string error;
+    const auto network = route ? simulation::TrackNetwork::load(vfs, *route, &error) : nullptr;
+    if (!network) {
+        std::printf("%s: the route's track does not load: %s\n", name.c_str(), error.c_str());
+        return 1;
+    }
+    const auto database = formats::load_route_database(vfs, *route);
+    const auto track = signalling::route_track(*network, database);
+    const auto stations = signalling::derive_stations(track, *network, database);
+    PlatformTotals here;
+    here.routes = 1;
+    // The place a platform names: its station, else its text before « п.», else its text.
+    const auto named = [&](const RouteTrack::Mark& m) {
+        if (!m.station.empty()) return m.station;
+        const auto at = m.text.find(" п.");
+        return at != std::string::npos ? m.text.substr(0, at) : m.text;
+    };
+    // The station whose area holds half a platform's length at least (-1: none).
+    std::vector<std::vector<std::pair<std::size_t, RouteTrack::Span>>> area_of(track.pieces.size());
+    for (std::size_t si = 0; si < stations.stations.size(); ++si)
+        for (const auto& a : stations.stations[si].area)
+            if (a.piece < area_of.size()) area_of[a.piece].push_back({si, a});
+    const auto length_of = [](const RouteTrack::Mark& m) {
+        double total = 0.0;
+        for (const auto& sp : m.spans) total += std::abs(sp.to - sp.from);
+        return total;
+    };
+    const auto holder = [&](const RouteTrack::Mark& m) {
+        std::vector<double> in(stations.stations.size(), 0.0);
+        for (const auto& sp : m.spans) {
+            if (sp.piece >= area_of.size()) continue;
+            const double lo = std::min(sp.from, sp.to), hi = std::max(sp.from, sp.to);
+            for (const auto& [si, a] : area_of[sp.piece]) in[si] += std::max(0.0, std::min(hi, std::max(a.from, a.to)) - std::max(lo, std::min(a.from, a.to)));
+        }
+        int best = -1;
+        for (std::size_t si = 0; si < in.size(); ++si)
+            if (in[si] >= 0.5 * length_of(m) && in[si] > 0.0 && (best < 0 || in[si] > in[static_cast<std::size_t>(best)])) best = static_cast<int>(si);
+        return best;
+    };
+    std::vector<std::string> consoles(track.marks.size()); // the stations whose consoles draw each mark
+    std::vector<int> times(track.marks.size(), 0);
+    for (const auto& st : stations.stations) {
+        try {
+            const auto sl = diagram::slice(track, st);
+            if (sl.platforms.empty()) continue;
+            ++here.stations;
+            for (const auto& P : sl.platforms) {
+                if (P.mark >= track.marks.size()) continue;
+                consoles[P.mark] += (times[P.mark]++ ? ", " : "") + st.name;
+                const auto& m = track.marks[P.mark];
+                const auto* own = stations.find(named(m));
+                if (own != &st)
+                    std::printf("  %s: «%s» drawn here; its name says «%s»%s\n", st.name.c_str(), m.text.c_str(), named(m).c_str(),
+                                own ? "" : " (no station of the route)");
+            }
+            if (sl.edges.empty()) continue;
+            const auto built = diagram::build(sl, {}, diagram::console_spacing);
+            for (const auto& c : diagram::check_platforms(sl, built)) {
+                ++here.platforms;
+                ++here.faults[static_cast<std::size_t>(c.fault)];
+                if (c.side == 0) ++here.not_told;
+                if (c.fault == PlatformCheck::Fault::none) continue;
+                const auto& P = sl.platforms[c.platform];
+                const std::string number = P.track >= 0 && static_cast<std::size_t>(P.track) < sl.tracks.size() ? sl.tracks[static_cast<std::size_t>(P.track)].number : "?";
+                char nearest[40] = "none";
+                if (c.nearest >= 0.0) std::snprintf(nearest, sizeof nearest, "%.2f rows off", c.nearest);
+                std::printf("  %s: «%s» (track %s) %s: on its side (%s) %.1f of %.1f columns within the margin, %.1f at any offset; nearest bar %s\n",
+                            st.name.c_str(), P.text.c_str(), number.c_str(), diagram::to_string(c.fault),
+                            c.side > 0 ? "above" : c.side < 0 ? "below" : "the ground does not tell", c.drawn, c.want, c.any, nearest);
+            }
+        } catch (const std::exception& e) {
+            std::printf("  %s: ERROR %s\n", st.name.c_str(), e.what());
+        }
+    }
+    // Every platform item by where it lies.
+    std::vector<std::string> stops_in(stations.stations.size()); // a station's area: its stops' platforms
+    std::vector<std::pair<std::string, int>> places;             // at places with no console: each place, its platforms
+    for (std::size_t mi = 0; mi < track.marks.size(); ++mi) {
+        const auto& m = track.marks[mi];
+        if (m.kind != RouteTrack::Mark::Kind::platform || m.spans.empty()) continue;
+        ++here.items;
+        if (times[mi] > 0) {
+            ++here.drawn;
+            if (times[mi] > 1) {
+                ++here.twice;
+                std::printf("  «%s» on %d consoles: %s\n", m.text.c_str(), times[mi], consoles[mi].c_str());
+            }
+            continue;
+        }
+        const int in = holder(m);
+        if (diagram::stop_platform(m.station, m.text)) {
+            if (in < 0) {
+                ++here.stops_on_stretch;
+                continue;
+            }
+            ++here.stops_in_area;
+            auto& list = stops_in[static_cast<std::size_t>(in)];
+            list += (list.empty() ? "«" : ", «") + m.text + "»";
+            continue;
+        }
+        if (length_of(m) < diagram::shortest_platform) {
+            ++here.names;
+            std::printf("  «%s» (%s): %.0f m, a place's name, no platform\n", m.text.c_str(), in >= 0 ? stations.stations[static_cast<std::size_t>(in)].name.c_str() : "on a stretch",
+                        length_of(m));
+            continue;
+        }
+        if (in >= 0) {
+            ++here.lost;
+            std::printf("  %s: «%s» in its area, on no console\n", stations.stations[static_cast<std::size_t>(in)].name.c_str(), m.text.c_str());
+            continue;
+        }
+        const auto* own = stations.find(named(m));
+        if (own && !own->area.empty()) {
+            ++here.outside;
+            std::printf("  %s: «%s» outside the station's area\n", own->name.c_str(), m.text.c_str());
+            continue;
+        }
+        ++here.no_console;
+        const std::string place = own ? own->name : named(m);
+        const auto it = std::find_if(places.begin(), places.end(), [&](const auto& x) { return x.first == place; });
+        if (it == places.end()) places.emplace_back(place, 1);
+        else ++it->second;
+    }
+    for (std::size_t si = 0; si < stops_in.size(); ++si)
+        if (!stops_in[si].empty()) std::printf("  %s: stops' platforms in its area, not drawn: %s\n", stations.stations[si].name.c_str(), stops_in[si].c_str());
+    if (!places.empty()) {
+        std::string list;
+        for (const auto& [place, count] : places) list += (list.empty() ? "«" : ", «") + place + "» " + std::to_string(count);
+        std::printf("  at places with no console (halts on stretches, stations none of whose tracks the route names): %s\n", list.c_str());
+    }
+    print_platform_totals((name + ": ").c_str(), here);
+    all.add(here);
+    return 0;
 }
 
 } // namespace
@@ -150,8 +742,20 @@ int main(int argc, char** argv) {
         else if (a == "--json" && more) o.json = argv[++i];
         else if (a == "--parks" && more) o.parks = argv[++i];
         else if (a == "--edits" && more) o.edits = argv[++i];
+        else if (a == "--slice" && more) o.slice_json = argv[++i];
         else if (a == "--caption") o.caption = true;
         else if (a == "--console") o.console = true;
+        else if (a == "--diamonds") o.diamonds = true;
+        else if (a == "--stretches") o.stretches = true;
+        else if (a == "--near" && more) o.near = argv[++i];
+        else if (a == "--platforms") o.platforms = true;
+        else if (a == "--no-crossings") o.no_crossings = true;
+        else if (a == "--flyovers" && more) o.flyovers = static_cast<std::size_t>(std::atoi(argv[++i]));
+        else if (a == "--items" && more) {
+            std::stringstream list(argv[++i]);
+            for (std::string item; std::getline(list, item, ',');)
+                if (!item.empty()) o.items.push_back(static_cast<std::uint32_t>(std::strtoul(item.c_str(), nullptr, 10)));
+        }
         else if (a == "--size" && more) {
             const std::string s = argv[++i];
             const auto x = s.find('x');
@@ -164,7 +768,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (o.route.empty() || (!o.stations && !o.all && o.station.empty())) {
+    if (o.route.empty() || (!o.stations && !o.all && !o.diamonds && !o.stretches && !o.platforms && o.near.empty() && o.station.empty())) {
         usage();
         return 2;
     }
@@ -172,6 +776,19 @@ int main(int argc, char** argv) {
     core::Vfs vfs;
     core::mount_installation(vfs, o.root, core::load_installation_config(o.root));
     vfs.build_index();
+    if (o.platforms) {
+        PlatformTotals all;
+        int failed = 0;
+        if (o.route != "*") return platforms_report(vfs, o.route, all);
+        std::vector<std::string> routes;
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(o.root / "ROUTES", ec))
+            if (entry.is_directory(ec)) routes.push_back(core::path_text(entry.path().filename()));
+        std::sort(routes.begin(), routes.end());
+        for (const auto& name : routes) failed += platforms_report(vfs, name, all);
+        print_platform_totals(("every route: " + std::to_string(all.routes) + " routes, ").c_str(), all);
+        return failed ? 1 : 0;
+    }
     const auto route = core::VirtualPath::parse("ROUTES/" + o.route);
     if (!route) {
         std::fprintf(stderr, "no route %s\n", o.route.c_str());
@@ -184,6 +801,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     const auto database = formats::load_route_database(vfs, *route);
+    if (o.diamonds) return diamonds_report(*network, database, o.flyovers, o.items, o.no_crossings);
+    if (o.stretches) return stretches_report(*network, database);
     const auto t1 = std::chrono::steady_clock::now();
     const auto track = signalling::route_track(*network, database);
     const auto stations = signalling::derive_stations(track, *network, database);
@@ -197,6 +816,40 @@ int main(int argc, char** argv) {
                 stations.stations.size(), stations.labels, stations.platforms, stations.rtsdb_tracks, stations.saut_marks, stations.stops,
                 stations.unparsed.size());
     for (const auto& n : track.notes) std::printf("  note: %s\n", n.c_str());
+    for (const auto& n : stations.notes) std::printf("  stations note: %s\n", n.c_str());
+
+    if (!o.near.empty()) {
+        const auto key = signalling::station_key(o.near);
+        for (const auto& m : track.marks) {
+            if (signalling::station_key(m.text).find(key) == std::string::npos && signalling::station_key(m.station).find(key) == std::string::npos) continue;
+            for (const auto& sp : m.spans) {
+                const auto p = track.point(sp.piece, (sp.from + sp.to) / 2);
+                std::printf("%s «%s» (%s): piece %u (TDB %u, %.0f m long) %.0f..%.0f m, at %.0f %.0f\n",
+                            m.kind == signalling::RouteTrack::Mark::Kind::platform ? "platform" : "label", m.text.c_str(), m.station.c_str(), sp.piece,
+                            track.pieces[sp.piece].tdb, track.pieces[sp.piece].length, sp.from, sp.to, p[0], p[1]);
+                for (std::uint32_t n = 0; n < track.nodes.size(); ++n) {
+                    const auto& N = track.nodes[n];
+                    const double d = std::hypot(N.x - p[0], N.z - p[1]);
+                    if (!N.junction || d > 2000.0) continue;
+                    std::printf("  switch node %u at %.0f %.0f (%.0f m): pieces %u %u %u\n", n, N.x, N.z, d, N.pieces[0], N.pieces[1], N.pieces[2]);
+                }
+                for (const auto& sig : track.signals) {
+                    const auto q = track.point(sig.piece, sig.offset);
+                    const double d = std::hypot(q[0] - p[0], q[1] - p[1]);
+                    if (d > 2000.0 || sig.name.empty()) continue;
+                    std::printf("  signal %s (%s) piece %u at %.0f m %s, at %.0f %.0f (%.0f m)\n", sig.name.c_str(), signalling::to_string(sig.function),
+                                sig.piece, sig.offset, sig.dir > 0 ? "a->b" : "b->a", q[0], q[1], d);
+                }
+                for (std::uint32_t pi = 0; pi < track.pieces.size(); ++pi) {
+                    const auto& P = track.pieces[pi];
+                    const auto a = track.point(pi, 0.0), b = track.point(pi, P.length);
+                    if (std::hypot(a[0] - p[0], a[1] - p[1]) > 2000.0 && std::hypot(b[0] - p[0], b[1] - p[1]) > 2000.0) continue;
+                    std::printf("  piece %u: nodes %u -> %u, %.0f m\n", pi, P.a, P.b, P.length);
+                }
+            }
+        }
+        return 0;
+    }
 
     if (o.stations) {
         for (const auto& s : stations.stations) {
@@ -233,10 +886,10 @@ int main(int argc, char** argv) {
                 const bool good = r.switches_placed == r.switches && built.layout.tracks.size() > 0;
                 good ? ++ok : ++failed;
                 worst_ms = std::max(worst_ms, r.milliseconds);
-                std::printf("%-32s %4d x %-3d sw %3zu/%-3zu tr %3zu/%-3zu sig %3zu  cross real %zu kept %zu extra %zu  overlaps %zu bad %zu  labels %zu/%zu  %.1f ms%s\n",
+                std::printf("%-32s %4d x %-3d sw %3zu/%-3zu tr %3zu/%-3zu sig %3zu  cross real %zu kept %zu extra %zu  overlaps %zu bad %zu  labels %zu/%zu on tracks %zu  %.1f ms%s\n",
                             st.name.c_str(), r.columns, r.rows, r.switches_placed, r.switches, r.tracks_placed, r.tracks, r.signals_placed,
                             r.real_crossings, r.kept_crossings, r.extra_crossings, r.overlaps, r.bad_switches, r.whole.overlaps, r.whole.labels,
-                            r.milliseconds, good ? "" : "  ERROR");
+                            r.whole.on_tracks, r.milliseconds, good ? "" : "  ERROR");
                 if (!o.png_folder.empty()) {
                     std::filesystem::create_directories(core::utf8_path(o.png_folder));
                     const auto pic = tools::draw_layout(built.layout, o.width, o.height, {}, o.caption ? st.name : std::string{});
@@ -271,10 +924,12 @@ int main(int argc, char** argv) {
         window.yscale = built.layout.yscale;
         window.switch_numbers = true;
         const auto count = diagram::count_labels(built.layout, window);
-        std::printf("  console %dx%d: unit %.1f px, %.1f px/column; labels %zu, overlapping pairs %zu, over lamps %zu\n", o.width, o.height,
-                    count.glyph, count.unit, count.labels, count.overlaps, count.over_lamps);
+        std::printf("  console %dx%d: unit %.1f px, %.1f px/column; labels %zu, overlapping pairs %zu, over lamps %zu, over a track's line %zu\n",
+                    o.width, o.height, count.glyph, count.unit, count.labels, count.overlaps, count.over_lamps, count.on_tracks);
         for (const auto& p : count.pairs) std::printf("    overlap: %s\n", p.c_str());
     }
+    if (!o.slice_json.empty() && !write_file(core::utf8_path(o.slice_json), slice_text(sl, built)))
+        std::fprintf(stderr, "cannot write %s\n", o.slice_json.c_str());
     if (!o.json.empty()) {
         const std::string comment = st->name + " (" + o.route + "), laid out by openrts-signalling (stage 1a): no hand edits.";
         if (!write_file(core::utf8_path(o.json), diagram::write_layout(built.layout, &built.source, comment)))

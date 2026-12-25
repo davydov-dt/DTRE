@@ -288,6 +288,67 @@ bool doorway_in_reach(const CabView& cab, const glm::vec3& feet, const glm::vec3
     return true;
 }
 
+// Where he stands once in through an outer door (cab coordinates): 0.45 m
+// inside its face, on the floor there.
+glm::vec3 door_inside(const CabView& cab, const formats::CabDoor& d) {
+    glm::vec3 inner = door_face(cab, d) - outward(cab, d) * 0.45f;
+    const float plane = d.plane.a[1] != 0.0f || d.plane.b[1] != 0.0f ? (d.plane.a[1] + d.plane.b[1]) * 0.5f : d.position[1] - 1.0f;
+    inner.y = plane;
+    if (walks_on_planes(cab)) {
+        // On the plane inside the doorway, up to 1.6 m above the doorway's
+        // (RTS runs the door's Trajectory up the steps to it): the ER9P's
+        // outer doors' planes go from 1.0 down to 0.0, the vestibule's is
+        // at 1.0. The CHS4t's point inside lies 0.013 m off its plane.
+        const float below = plane + 1.6f;
+        if (const auto at = footing(cab, inner.x, inner.z, below); at.kind != Footing::Kind::none) {
+            inner.y = at.y;
+        } else if (const auto near = nearest_plane_point(cab, inner.x, inner.z, below, 0.6f)) {
+            inner = *near;
+        }
+    } else if (const auto* surfaces = cab.collision()) {
+        // Up the steps when the doorway's floor is the lowest step: the
+        // ER9PK's cab doors (cabklub.sd DOOR1 / DOOR2) have their plane at
+        // 0.50, the vestibule's floor at 1.39; he stood under it, and no
+        // step of his reached it (2026-11-11).
+        auto floor = surfaces->floor(inner.x, inner.z, plane - 0.6f, plane + 0.8f, cab.skip());
+        if (!floor) floor = surfaces->floor(inner.x, inner.z, plane - 0.6f, plane + 1.6f, cab.skip());
+        if (floor) inner.y = *floor;
+    }
+    return inner;
+}
+
+// From a platform at the doors' height straight in (2026-12-21): the open
+// outer door (or doorway) a step toward the cab reaches, from `feet` by
+// `going` (cab coordinates, he outside), his front at its face and inside
+// its width, his feet at most 0.5 m off the floor inside it. From the
+// ground that floor is a metre and more up: there Ctrl+Enter climbs the
+// steps as before.
+std::optional<std::size_t> walked_in(const CabView& cab, const glm::vec3& feet, const glm::vec3& going) {
+    const glm::vec2 g{going.x, going.z};
+    if (glm::length(g) < 1e-6f) return std::nullopt;
+    const auto& doors = cab.description().doors;
+    for (std::size_t i = 0; i < doors.size(); ++i) {
+        const auto& d = doors[i];
+        if (!get_on_door(cab, d) || !(cab.door_open(i) || cab.doorway(i))) continue;
+        const glm::vec3 out3 = outward(cab, d);
+        const glm::vec2 out{out3.x, out3.z};
+        if (glm::dot(glm::normalize(g), out) >= -0.2f) continue; // not walking in
+        const glm::vec3 face = door_face(cab, d);
+        const glm::vec2 from_mid = glm::vec2{feet.x + going.x, feet.z + going.z} - glm::vec2{face.x, face.z};
+        const float ahead = glm::dot(from_mid, out); // > 0: outside the face
+        // His front at the face, or as near as the car's side lets him
+        // (the platform's edge and the body's side stand a little apart).
+        if (ahead > radius + 0.45f || ahead < -0.3f) continue;
+        const glm::vec2 across{-out.y, out.x};
+        float half = 0.45f; // a door with only a point: about a doorway
+        if (has_plane(d)) half = std::abs(glm::dot(glm::vec2{d.plane.a[0] - d.plane.b[0], d.plane.a[2] - d.plane.b[2]}, across)) * 0.5f;
+        if (std::abs(glm::dot(from_mid, across)) > half + 0.1f) continue;
+        if (std::abs(feet.y - door_inside(cab, d).y) > 0.5f) continue;
+        return i;
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 std::vector<std::pair<std::size_t, glm::vec3>> Engineer::get_on_points(const CabView& cab) {
@@ -740,30 +801,7 @@ void Engineer::get_on(CabView& cab, const std::size_t door) {
     const auto& d = cab.description().doors[door];
     // A passenger door (CanBeOpened 0) is opened by the train, not by him.
     if (d.can_be_opened) cab.open_door(door);
-    glm::vec3 inner = door_face(cab, d) - outward(cab, d) * 0.45f;
-    const float plane = d.plane.a[1] != 0.0f || d.plane.b[1] != 0.0f ? (d.plane.a[1] + d.plane.b[1]) * 0.5f : d.position[1] - 1.0f;
-    inner.y = plane;
-    if (walks_on_planes(cab)) {
-        // On the plane inside the doorway, up to 1.6 m above the doorway's
-        // (RTS runs the door's Trajectory up the steps to it): the ER9P's
-        // outer doors' planes go from 1.0 down to 0.0, the vestibule's is
-        // at 1.0. The CHS4t's point inside lies 0.013 m off its plane.
-        const float below = plane + 1.6f;
-        if (const auto at = footing(cab, inner.x, inner.z, below); at.kind != Footing::Kind::none) {
-            inner.y = at.y;
-        } else if (const auto near = nearest_plane_point(cab, inner.x, inner.z, below, 0.6f)) {
-            inner = *near;
-        }
-    } else if (const auto* surfaces = cab.collision()) {
-        // Up the steps when the doorway's floor is the lowest step: the
-        // ER9PK's cab doors (cabklub.sd DOOR1 / DOOR2) have their plane at
-        // 0.50, the vestibule's floor at 1.39; he stood under it, and no
-        // step of his reached it (2026-11-11).
-        auto floor = surfaces->floor(inner.x, inner.z, plane - 0.6f, plane + 0.8f, cab.skip());
-        if (!floor) floor = surfaces->floor(inner.x, inner.z, plane - 0.6f, plane + 1.6f, cab.skip());
-        if (floor) inner.y = *floor;
-    }
-    feet_ = inner;
+    feet_ = door_inside(cab, d);
     mode_ = Mode::standing;
     blend_ = 1.0f;
     head_out_ = false;
@@ -1080,6 +1118,17 @@ void Engineer::update(CabView& cab, const EngineerControls& controls, const glm:
                     if (glm::dot(going, outward(cab, cab.description().doors[*passage])) > 0.0f) pass_ = passage;
                 }
             }
+        }
+    }
+    // From a platform at the doors' height: in as soon as he walks into an
+    // open door's doorway, no Ctrl+Enter (2026-12-21).
+    if (mode_ == Mode::outside && !passage_.active()) {
+        const glm::vec3 step = walk_step(controls, camera.yaw, elapsed);
+        const glm::vec3 feet_car{to_car * glm::vec4(feet_, 1.0f)};
+        const glm::vec3 step_car{to_car * glm::vec4(step, 0.0f)};
+        if (const auto door = walked_in(cab, feet_car, step_car)) {
+            get_on(cab, *door);
+            look_yaw_ = camera.yaw - base;
         }
     }
     if (mode_ == Mode::outside) move_outside(controls, outdoors, elapsed, camera);

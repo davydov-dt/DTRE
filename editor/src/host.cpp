@@ -769,13 +769,22 @@ struct Host::Impl {
                            "move, stage 3), scale, terrain (the ground's brushes in the picture; terrain_stroke works without it), "
                            "track (laying pieces and drawing track in the picture; track_lay_piece and track_draw work without it), "
                            "track_objects (signals placed and dragged along the track in the picture; track_place_signal and "
-                           "track_object_attach work without it).",
-            .input_schema = object_schema({{"tool", enum_schema({"select", "move", "rotate", "scale", "terrain", "track", "track_objects"}, "The tool.")}},
+                           "track_object_attach work without it). terrain_mode (with terrain): the Ground window's mode, brushes, "
+                           "add_tiles (a grid of the empty squares in the picture, a click makes ground), remove_tiles (a click "
+                           "removes the tile under it) or geodata (a click loads the tile's relief from elevation data); "
+                           "terrain_add_tiles, terrain_remove_tile and terrain_geodata work without it.",
+            .input_schema = object_schema({{"tool", enum_schema({"select", "move", "rotate", "scale", "terrain", "track", "track_objects"}, "The tool.")},
+                                           {"terrain_mode", enum_schema({"brushes", "add_tiles", "remove_tiles", "geodata"}, "The Ground window's mode.")}},
                                           {"tool"}),
             .changes = true,
             .call =
                 [this](const json5::Value& args, const mcp::Reply& reply) {
                     const auto* which = args.find("tool");
+                    if (const auto* mode = args.find("terrain_mode"); mode && mode->is_string()) {
+                        constexpr const char* modes[] = {"brushes", "add_tiles", "remove_tiles", "geodata"};
+                        for (std::size_t m = 0; m < std::size(modes); ++m)
+                            if (mode->string == modes[m]) terrain.set_mode(static_cast<TerrainMode>(m));
+                    }
                     if (which && which->is_string())
                         for (int i = 0; i < ready_tools; ++i)
                             if (which->string == tool_ids[i]) {
@@ -997,6 +1006,10 @@ struct Host::Impl {
             auto brush = ground.settings_json();
             mcp::set_member(brush, "unsaved_tiles", number(static_cast<double>(ground.unsaved())));
             mcp::set_member(brush, "previewing_heightmap", mcp::boolean_value(ground.previewing()));
+            constexpr const char* modes[] = {"brushes", "add_tiles", "remove_tiles", "geodata"};
+            mcp::set_member(brush, "mode", mcp::string_value(modes[static_cast<std::size_t>(ground.mode())]));
+            mcp::set_member(brush, "new_tile_height", number(ground.new_tile_height));
+            mcp::set_member(brush, "trash_items", number(static_cast<double>(ground.trash().size())));
             mcp::set_member(state, "terrain", std::move(brush));
         }
         if (bridge.state) {
@@ -1759,7 +1772,29 @@ void Host::begin_frame(const FrameState& state) {
                          .project = impl.project.project() ? &*impl.project.project() : nullptr,
                          .world = &impl.objects.world(),
                          .tab = impl.tab,
-                         .tool = impl.tool});
+                         .tool = impl.tool,
+                         .set_new_ground = [&impl](const project::NewGround& ground, std::string& error) {
+                             return impl.project.set_new_ground(ground, error);
+                         },
+                         .set_start_tile = [&impl](const std::int32_t tile_x, const std::int32_t tile_z, std::string& error) {
+                             return impl.project.set_start_tile(tile_x, tile_z, error);
+                         },
+                         // Saved (the save builds it), opened again once built.
+                         .save_build_open = [&impl](std::string& error) {
+                             if (!impl.project.project()) {
+                                 error = tr("No project is open.");
+                                 return false;
+                             }
+                             if (!impl.objects.save(error)) {
+                                 if (!error.empty()) return false;
+                                 // No scene open: the ground saved alone, then built.
+                                 if (!impl.terrain.save(error)) return false;
+                                 if (impl.project.building()) impl.build_after_save = true;
+                                 else impl.project.build();
+                             }
+                             impl.open_after_build = true;
+                             return true;
+                         }});
     impl.track.update({.frame = &impl.frame,
                        .bridge = &impl.bridge,
                        .project = impl.project.project() ? &*impl.project.project() : nullptr,
@@ -1978,8 +2013,8 @@ std::vector<TerrainUpdate> Host::take_terrain_updates() {
     return impl_->terrain.take_updates();
 }
 
-std::vector<std::shared_ptr<const assets::TerrainTile>> Host::edited_terrain_tiles() {
-    return impl_->terrain.edited_tiles();
+std::vector<TerrainUpdate> Host::edited_terrain_updates() {
+    return impl_->terrain.edited_updates();
 }
 
 BrushMark Host::brush_mark() const {

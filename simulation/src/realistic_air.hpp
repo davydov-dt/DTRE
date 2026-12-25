@@ -158,6 +158,14 @@ public:
     void step(std::vector<CarState>& cars, const AirInputs& inputs, float dt);
     [[nodiscard]] const std::vector<AirCar>& state() const noexcept { return air_; }
     [[nodiscard]] std::vector<AirCar>& state() noexcept { return air_; }
+    // Air set on car `car` from outside (Train::set_air: another player's
+    // state over the network, a train put down): a 483 takes its РК from
+    // `control`, its ЗК from the pipe at the next step, braking while its
+    // cylinder holds air; every car's last pipe and УК from it, so the jump
+    // fires no quick service nor accelerator (2026-12-23: the РК the model
+    // had kept stayed, and a 483 with the air set 0.4 lower braked). Before
+    // the first step nothing: the reset takes the cars then.
+    void set_car_air(std::size_t car, const CarState& state);
     // A saved game: each car's distributor state ("a3.braking" ...).
     void save(StateWriter& out) const;
     void restore(const StateReader& in);

@@ -82,6 +82,7 @@ std::string write_layout(const Layout& layout, const LayoutSource* source, const
         o += "    {number: " + str(s.number) + ", at: " + pt(s.at) + ", stem: " + pt(s.stem) + ", plus: " + pt(s.plus) + ", minus: " + pt(s.minus);
         if (std::abs(s.stroke_from - 0.32f) > 1e-4f || std::abs(s.stroke_to - 1.0f) > 1e-4f)
             o += ", stroke: [" + num(s.stroke_from) + ", " + num(s.stroke_to) + "]";
+        if (s.other_side) o += ", other_side: true";
         if (source && i < source->switches.size()) {
             const auto& w = source->switches[i];
             o += ", junction: " + std::to_string(w.tdb) + ", place: " + str(std::to_string(w.tile_x) + "," + std::to_string(w.tile_z) + "," + std::to_string(w.uid));
@@ -95,6 +96,7 @@ std::string write_layout(const Layout& layout, const LayoutSource* source, const
         if (!s.lenses.empty()) o += ", lenses: " + str(s.lenses);
         if (s.wrong_track) o += ", wrong_track: true";
         if (s.name_ahead) o += ", name_ahead: true";
+        if (s.other_side) o += ", other_side: true";
         if (source && i < source->signals.size() && !source->signals[i].items.empty()) {
             o += ", items: [";
             for (std::size_t k = 0; k < source->signals[i].items.size(); ++k) o += (k ? ", " : "") + std::to_string(source->signals[i].items[k]);
@@ -108,6 +110,7 @@ std::string write_layout(const Layout& layout, const LayoutSource* source, const
         for (const auto& l : list) {
             o += "    {text: " + str(l.text) + ", at: " + pt(l.at) + ", section: " + str(l.section);
             if (l.small) o += ", small: true";
+            if (l.below) o += ", below: true";
             o += "},\n";
         }
         o += "  ],\n";

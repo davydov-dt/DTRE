@@ -194,6 +194,20 @@ Value infrastructure_value(const Infrastructure& in, const RouteSearch& search) 
         stretches.items.push_back(std::move(r));
     }
     canon::put(root, "stretches", std::move(stretches));
+    // The diamond crossings: each side's edges.
+    if (!in.crossings.empty()) {
+        Value crossings = canon::array();
+        for (const auto& c : in.crossings) {
+            Value r = canon::array();
+            for (const auto& side : c.sides) {
+                Value list = canon::array();
+                for (const auto e : side) list.items.push_back(edge_value(e));
+                r.items.push_back(std::move(list));
+            }
+            crossings.items.push_back(std::move(r));
+        }
+        canon::put(root, "crossings", std::move(crossings));
+    }
     return root;
 }
 
@@ -355,6 +369,24 @@ std::string infrastructure_from(const Value& root, std::shared_ptr<Infrastructur
             }
             if (!r.ok) return bad("stretch", i);
             in.stretches.push_back(std::move(s));
+            ++i;
+        }
+    i = 0;
+    if (const auto* list = root.find("crossings"); list && list->is_array())
+        for (const auto& item : list->items) {
+            Crossing c;
+            bool ok = item.is_array() && item.items.size() == 2;
+            for (std::size_t k = 0; ok && k < 2; ++k) {
+                const auto& side = item.items[k];
+                ok = side.is_array() && !side.items.empty();
+                for (std::size_t j = 0; ok && j < side.items.size(); ++j) {
+                    const auto& v = side.items[j];
+                    ok = v.is_number() && v.number >= 0 && v.number < static_cast<double>(n_edges) && std::floor(v.number) == v.number;
+                    if (ok) c.sides[k].push_back(static_cast<std::uint32_t>(v.number));
+                }
+            }
+            if (!ok) return bad("crossing", i);
+            in.crossings.push_back(std::move(c));
             ++i;
         }
     if (auto error = find_routes(in, search); !error.empty()) return error;

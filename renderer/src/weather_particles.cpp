@@ -3,15 +3,18 @@
 #ifdef OPENRTS_HAS_WGPU
 #include <openrts/renderer/depth.hpp>
 #include <openrts/renderer/gpu_pass_timer.hpp>
+#include <openrts/renderer/scene_effects.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
 #include <glm/matrix.hpp>
 #include <glm/vector_relational.hpp>
+#include "rts_light_shapes.hpp"
 #include "shader_code.hpp"
 #include "snow_air.hpp"
 
@@ -53,7 +56,22 @@ struct Uniform {
         float low[4];
         float high[4];
     } cars[max_cars];
+    // The lit look (weather_particles_lit.wgsl): x 1 on, y 1 the lamps'
+    // physical fall-off, z the night's sky light factor, w how mild the
+    // weather is for big flakes; the lamps as the surfaces' shaders take them.
+    float lit[4];
+    float lying[4]; // x the snow lying (0..1), y its reflectance
+    detail::GpuLight lights[WeatherParticles::max_lamps];
+    float baked[4]; // the flakes' light texture (light()): x its width, y its rows, z 1 drawn from it
 };
+static_assert(sizeof(Uniform) % 16 == 0);
+
+// How mild the weather is for big wet flakes (0..1): a calm (under some
+// 2 m/s, none from 5) and a light snow (none from a heavy one, 1.8).
+float mild_weather(const WeatherParticles& weather) {
+    const float wind = glm::length(glm::vec2{weather.wind.x, weather.wind.z});
+    return std::clamp(1.8f - weather.amount, 0.0f, 1.0f) * std::clamp((5.0f - wind) / 3.0f, 0.0f, 1.0f);
+}
 
 // weather_flow.wgsl's Flow.
 struct FlowUniform {
@@ -83,6 +101,12 @@ static_assert(sizeof(EmitterGpu) == 48);
 
 // The snow thrown up: grains in a ring (48 bytes each), the emitters a step.
 constexpr std::uint32_t powder_pool = 65536;
+// The quads' index buffer: as many quads, drawn again from each next
+// first vertex for more (draw_quads).
+constexpr std::uint32_t quad_chunk = 65536;
+// The falling flakes' light lit once each (light()): its texture's width,
+// a texel a flake.
+constexpr std::uint32_t baked_width = 2048;
 constexpr std::uint32_t powder_grain_bytes = 48;
 constexpr std::uint32_t most_emitters = 64;
 // weather_particles.wgsl's powder_base: its vertices from there.
@@ -218,6 +242,25 @@ struct WeatherParticleRenderer::Impl {
     WGPURenderPipeline pipeline = nullptr;
     WGPURenderPipeline mask_pipeline = nullptr; // render_mask: R8, one sample
     WGPURenderPipeline single_pipeline = nullptr; // render(..., single_sample): over an upscaler's output
+    // The lit look's (render()'s `effects`: SceneEffects' group as group 1):
+    // the frame's, over an upscaler's output, the mask.
+    WGPUBindGroupLayout effects_layout = nullptr;
+    WGPURenderPipeline lit_pipeline = nullptr;
+    WGPURenderPipeline lit_single_pipeline = nullptr;
+    WGPURenderPipeline lit_mask_pipeline = nullptr;
+    bool lit_drawn = false; // render() drew the lit look this frame (render_mask the same)
+    // The falling flakes lit once each before the scene (light()): a point a
+    // flake into a texel of `baked` (rgba16float, baked_width wide), then
+    // drawn with it (vs_baked): their light taken once, not at each vertex.
+    WGPUBindGroupLayout baked_layout = nullptr;
+    WGPURenderPipeline light_pipeline = nullptr;
+    WGPURenderPipeline baked_pipeline = nullptr;
+    WGPURenderPipeline baked_single_pipeline = nullptr;
+    WGPUTexture baked = nullptr;
+    WGPUTextureView baked_view = nullptr;
+    WGPUBindGroup baked_group = nullptr;
+    std::uint32_t baked_rows = 0;  // its rows
+    std::uint32_t baked_count = 0; // the flakes light() lit this frame (render() draws them so)
     std::uint32_t drawn = 0;                    // render()'s particles this frame
     // Snow in the wind's eddies: the flakes kept (two vec4 each; a small
     // one bound while there are none), the noise, the pass moving them.
@@ -266,6 +309,9 @@ struct WeatherParticleRenderer::Impl {
         std::uint32_t count, first;
     };
     std::vector<Draw> draws;
+    // Each quad's corners 0 1 2, 0 2 5 (quad(): 3 is 0, 4 is 2): 4 vertices
+    // a flake, not 6, the index of each its vertex_index as drawn unindexed.
+    WGPUBuffer quads = nullptr;
 
     // The drawing's bindings: the uniform, the flakes (or none), the grains
     // (or none); the flakes' pass's.
@@ -351,12 +397,43 @@ struct WeatherParticleRenderer::Impl {
         if (noise) wgpuTextureRelease(noise);
         if (mask_pipeline) wgpuRenderPipelineRelease(mask_pipeline);
         if (single_pipeline) wgpuRenderPipelineRelease(single_pipeline);
+        for (auto p : {lit_pipeline, lit_single_pipeline, lit_mask_pipeline, light_pipeline, baked_pipeline, baked_single_pipeline})
+            if (p) wgpuRenderPipelineRelease(p);
+        release_baked();
+        if (baked_layout) wgpuBindGroupLayoutRelease(baked_layout);
+        if (effects_layout) wgpuBindGroupLayoutRelease(effects_layout);
         if (pipeline) wgpuRenderPipelineRelease(pipeline);
         if (group) wgpuBindGroupRelease(group);
         if (uniform) wgpuBufferRelease(uniform);
+        if (quads) wgpuBufferRelease(quads);
         if (layout) wgpuBindGroupLayoutRelease(layout);
     }
+
+    void release_baked() {
+        if (baked_group) wgpuBindGroupRelease(baked_group);
+        if (baked_view) wgpuTextureViewRelease(baked_view);
+        if (baked) wgpuTextureRelease(baked);
+        baked_group = nullptr;
+        baked_view = nullptr;
+        baked = nullptr;
+        baked_rows = 0;
+    }
 };
+
+namespace {
+
+// One of render()'s draws `d` as indexed `quads` (Impl's), quad_chunk at a
+// time.
+template <class Draw>
+void draw_quads(const WGPURenderPassEncoder pass, const WGPUBuffer quads, const Draw& d) {
+    wgpuRenderPassEncoderSetIndexBuffer(pass, quads, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+    for (std::uint32_t done = 0; done < d.count; done += quad_chunk * 6u) {
+        const std::uint32_t count = (std::min)(d.count - done, quad_chunk * 6u);
+        wgpuRenderPassEncoderDrawIndexed(pass, count, 1, 0, static_cast<std::int32_t>(d.first + done), 0);
+    }
+}
+
+} // namespace
 
 std::uint32_t WeatherParticleRenderer::count(const float amount, const bool snow) noexcept {
     // A blizzard (snow past 2) thickens fast: 3 is 300 000 flakes.
@@ -397,6 +474,19 @@ WeatherParticleRenderer::WeatherParticleRenderer(const WGPUDevice device, const 
     impl.no_emitters = wgpuDeviceCreateBuffer(device, &no_grains);
     const WGPUBufferDescriptor no_cover{.usage = WGPUBufferUsage_Storage, .size = 16};
     impl.no_cover = wgpuDeviceCreateBuffer(device, &no_cover);
+    {
+        std::vector<std::uint32_t> indices(std::size_t{quad_chunk} * 6u);
+        constexpr std::array<std::uint32_t, 6> corners{0u, 1u, 2u, 0u, 2u, 5u};
+        for (std::uint32_t q = 0; q < quad_chunk; ++q)
+            for (std::uint32_t k = 0; k < 6u; ++k) indices[std::size_t{q} * 6u + k] = q * 6u + corners[k];
+        const WGPUBufferDescriptor quads{.label = name("weather-quads"),
+                                         .usage = WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst,
+                                         .size = indices.size() * sizeof(std::uint32_t)};
+        impl.quads = wgpuDeviceCreateBuffer(device, &quads);
+        const auto queue = wgpuDeviceGetQueue(device);
+        if (impl.quads && queue) wgpuQueueWriteBuffer(queue, impl.quads, 0, indices.data(), quads.size);
+        if (queue) wgpuQueueRelease(queue);
+    }
     {
         // The air's stand-in while there is none (never read then).
         const WGPUTextureDescriptor texture{
@@ -505,7 +595,12 @@ WeatherParticleRenderer::WeatherParticleRenderer(const WGPUDevice device, const 
         impl.bind();
     }
 
-    const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = name(detail::shader_code("world/weather_particles"))};
+    // The lamps' Light (common/light_shapes) in the uniform; the lit look's
+    // module with the effects' struct and its own light after it.
+    const std::string code = std::string(detail::shader_code("common/light_shapes")) + detail::shader_code("world/weather_particles");
+    const std::string lit_code = std::string(detail::shader_code("common/light_shapes")) + detail::shader_code("common/effects_struct")
+                                 + detail::shader_code("world/weather_particles") + detail::shader_code("world/weather_particles_lit");
+    const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {code.data(), code.size()}};
     const WGPUShaderModuleDescriptor shader_descriptor{.nextInChain = &source.chain};
     const auto module = wgpuDeviceCreateShaderModule(device, &shader_descriptor);
     const WGPUPipelineLayoutDescriptor pipeline_layout_descriptor{.bindGroupLayoutCount = 1, .bindGroupLayouts = &impl.layout};
@@ -556,6 +651,67 @@ WeatherParticleRenderer::WeatherParticleRenderer(const WGPUDevice device, const 
     WGPURenderPipelineDescriptor single_descriptor = descriptor;
     single_descriptor.multisample = {.count = 1, .mask = ~0u};
     impl.single_pipeline = wgpuDeviceCreateRenderPipeline(device, &single_descriptor);
+
+    // The lit look: SceneEffects' group as group 1 (as the light shafts
+    // take it); its mask reads none of it.
+    impl.effects_layout = create_scene_effects_layout(device);
+    if (impl.effects_layout) {
+        const WGPUShaderSourceWGSL lit_source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {lit_code.data(), lit_code.size()}};
+        const WGPUShaderModuleDescriptor lit_descriptor{.nextInChain = &lit_source.chain};
+        const auto lit_module = wgpuDeviceCreateShaderModule(device, &lit_descriptor);
+        const WGPUBindGroupLayout lit_layouts[2] = {impl.layout, impl.effects_layout};
+        const WGPUPipelineLayoutDescriptor lit_layout_descriptor{.bindGroupLayoutCount = 2, .bindGroupLayouts = lit_layouts};
+        const auto lit_layout = wgpuDeviceCreatePipelineLayout(device, &lit_layout_descriptor);
+        const WGPUFragmentState lit_fragment{.module = lit_module, .entryPoint = name("fs_lit"), .targetCount = 1, .targets = &target};
+        WGPURenderPipelineDescriptor lit = descriptor;
+        lit.layout = lit_layout;
+        lit.vertex = {.module = lit_module, .entryPoint = name("vs_lit")};
+        lit.fragment = &lit_fragment;
+        impl.lit_pipeline = wgpuDeviceCreateRenderPipeline(device, &lit);
+        WGPURenderPipelineDescriptor lit_single = lit;
+        lit_single.multisample = {.count = 1, .mask = ~0u};
+        impl.lit_single_pipeline = wgpuDeviceCreateRenderPipeline(device, &lit_single);
+        const WGPUFragmentState lit_mask_fragment{.module = lit_module, .entryPoint = name("fs_mask_lit"), .targetCount = 1, .targets = &mask_target};
+        WGPURenderPipelineDescriptor lit_mask = mask_descriptor;
+        lit_mask.vertex = {.module = lit_module, .entryPoint = name("vs_lit_mask")};
+        lit_mask.fragment = &lit_mask_fragment;
+        impl.lit_mask_pipeline = wgpuDeviceCreateRenderPipeline(device, &lit_mask);
+        // The falling flakes lit once each (light()): a point a flake into its
+        // texel, no depth, then drawn with their texels (group 2).
+        WGPUBindGroupLayoutEntry baked_entry{};
+        baked_entry.binding = 0;
+        baked_entry.visibility = WGPUShaderStage_Vertex;
+        baked_entry.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+        baked_entry.texture.viewDimension = WGPUTextureViewDimension_2D;
+        const WGPUBindGroupLayoutDescriptor baked_layout_descriptor{.entryCount = 1, .entries = &baked_entry};
+        impl.baked_layout = wgpuDeviceCreateBindGroupLayout(device, &baked_layout_descriptor);
+        if (impl.baked_layout) {
+            const WGPUColorTargetState light_target{.format = WGPUTextureFormat_RGBA16Float, .writeMask = WGPUColorWriteMask_All};
+            const WGPUFragmentState light_fragment{.module = lit_module, .entryPoint = name("fs_light"), .targetCount = 1, .targets = &light_target};
+            const WGPURenderPipelineDescriptor light{
+                .layout = lit_layout,
+                .vertex = {.module = lit_module, .entryPoint = name("vs_light")},
+                .primitive = {.topology = WGPUPrimitiveTopology_PointList},
+                .multisample = {.count = 1, .mask = ~0u},
+                .fragment = &light_fragment,
+            };
+            impl.light_pipeline = wgpuDeviceCreateRenderPipeline(device, &light);
+            const WGPUBindGroupLayout baked_layouts[3] = {impl.layout, impl.effects_layout, impl.baked_layout};
+            const WGPUPipelineLayoutDescriptor baked_layout_descriptor3{.bindGroupLayoutCount = 3, .bindGroupLayouts = baked_layouts};
+            const auto baked_pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &baked_layout_descriptor3);
+            const WGPUFragmentState baked_fragment{.module = lit_module, .entryPoint = name("fs_baked"), .targetCount = 1, .targets = &target};
+            WGPURenderPipelineDescriptor baked = lit;
+            baked.layout = baked_pipeline_layout;
+            baked.vertex = {.module = lit_module, .entryPoint = name("vs_baked")};
+            baked.fragment = &baked_fragment;
+            impl.baked_pipeline = wgpuDeviceCreateRenderPipeline(device, &baked);
+            baked.multisample = {.count = 1, .mask = ~0u};
+            impl.baked_single_pipeline = wgpuDeviceCreateRenderPipeline(device, &baked);
+            wgpuPipelineLayoutRelease(baked_pipeline_layout);
+        }
+        wgpuPipelineLayoutRelease(lit_layout);
+        wgpuShaderModuleRelease(lit_module);
+    }
     wgpuPipelineLayoutRelease(pipeline_layout);
     wgpuShaderModuleRelease(module);
 }
@@ -599,7 +755,12 @@ void update_weather_ground(WeatherParticles& weather, const std::function<std::o
 }
 
 bool WeatherParticleRenderer::ready() const noexcept {
-    return impl_->pipeline && impl_->group;
+    return impl_->pipeline && impl_->group && impl_->quads;
+}
+
+bool WeatherParticleRenderer::lit_ready() const noexcept {
+    return impl_->lit_pipeline && impl_->lit_single_pipeline && impl_->lit_mask_pipeline && impl_->light_pipeline && impl_->baked_pipeline
+           && impl_->baked_single_pipeline;
 }
 
 float WeatherParticleRenderer::drift_strength(const WeatherParticles& weather) noexcept {
@@ -808,11 +969,12 @@ void WeatherParticleRenderer::update(const WGPUCommandEncoder encoder, const Wea
 }
 
 void WeatherParticleRenderer::render(const WGPURenderPassEncoder pass, const glm::mat4& projection, const glm::mat4& view,
-                                     const WeatherParticles& weather, const bool single_sample) {
+                                     const WeatherParticles& weather, const bool single_sample, const WGPUBindGroup effects) {
     auto& impl = *impl_;
     const auto n = count(weather.amount, weather.snow);
     impl.draws.clear();
     impl.drawn = 0;
+    impl.lit_drawn = false;
     const bool drift = weather.volume && impl.drift_drawn > 0;
     const bool powder = weather.volume && impl.powder_on;
     if (!ready() || (n == 0 && !drift && !powder) || weather.viewport_height <= 0.0f) return;
@@ -868,6 +1030,25 @@ void WeatherParticleRenderer::render(const WGPURenderPassEncoder pass, const glm
             for (int k = 0; k < 4; ++k) u.lamps[i][r][k] = rows[r][k];
     }
     u.lamp_count[0] = static_cast<float>(lamps);
+    // The lit look: the experimental path's linear frame with its effects.
+    const auto lit_pipeline = single_sample ? impl.lit_single_pipeline : impl.lit_pipeline;
+    const bool lit = effects != nullptr && lit_pipeline != nullptr && impl.lit_mask_pipeline != nullptr && frame_linear();
+    if (lit) {
+        u.lit[0] = 1.0f;
+        u.lit[1] = physical_light_falloff() ? 1.0f : 0.0f;
+        u.lit[2] = night_ambient_scale();
+        u.lit[3] = mild_weather(weather);
+        u.lying[0] = std::clamp(weather.snow_cover, 0.0f, 1.0f);
+        u.lying[1] = 0.8f; // snow's
+        for (std::size_t i = 0; i < lamps; ++i) detail::pack_light(u.lights[i], weather.lamps[i].light);
+        // light()'s texture, as it lit them this frame (it reads this
+        // uniform too: written before the frame is sent).
+        u.baked[0] = static_cast<float>(baked_width);
+        u.baked[1] = static_cast<float>(impl.baked_rows);
+    }
+    const bool baked = lit && n > 0 && impl.baked_count == n && impl.baked_group != nullptr;
+    const auto baked_pipeline = single_sample ? impl.baked_single_pipeline : impl.baked_pipeline;
+    u.baked[2] = baked ? 1.0f : 0.0f;
     // The ground round the eye, as update_weather_ground took it.
     if (const auto& g = weather.ground; g.valid && g.shift == weather.origin_shift) {
         u.ground[0] = static_cast<float>(g.first.x) * g.step;
@@ -918,23 +1099,85 @@ void WeatherParticleRenderer::render(const WGPURenderPassEncoder pass, const glm
     if (!queue) return;
     wgpuQueueWriteBuffer(queue, impl.uniform, 0, &u, sizeof(u));
     wgpuQueueRelease(queue);
-    const auto pipeline = single_sample ? impl.single_pipeline : impl.pipeline;
+    const auto pipeline = lit ? lit_pipeline : single_sample ? impl.single_pipeline : impl.pipeline;
     if (!pipeline) return;
     if (n > 0) impl.draws.push_back({n * 6u, 0u});
     if (drift) impl.draws.push_back({impl.drift_drawn * 6u, impl.flake_room * 6u});
     if (powder) impl.draws.push_back({powder_pool * 6u, powder_base * 6u});
-    wgpuRenderPassEncoderSetPipeline(pass, pipeline);
     wgpuRenderPassEncoderSetBindGroup(pass, 0, impl.group, 0, nullptr);
-    for (const auto& d : impl.draws) wgpuRenderPassEncoderDraw(pass, d.count, 1, d.first, 0);
+    if (lit) wgpuRenderPassEncoderSetBindGroup(pass, 1, effects, 0, nullptr);
+    if (baked) wgpuRenderPassEncoderSetBindGroup(pass, 2, impl.baked_group, 0, nullptr);
+    // The falling ones (the first draw) with light()'s light when it lit
+    // them, the rest lit at their vertices.
+    for (std::size_t k = 0; k < impl.draws.size(); ++k) {
+        wgpuRenderPassEncoderSetPipeline(pass, baked && k == 0 ? baked_pipeline : pipeline);
+        draw_quads(pass, impl.quads, impl.draws[k]);
+    }
     impl.drawn = n;
+    impl.lit_drawn = lit;
+    impl.baked_count = 0;
+}
+
+void WeatherParticleRenderer::light(const WGPUCommandEncoder encoder, const WeatherParticles& weather, const WGPUBindGroup effects) {
+    auto& impl = *impl_;
+    impl.baked_count = 0;
+    const auto n = count(weather.amount, weather.snow);
+    if (!encoder || !effects || !ready() || !lit_ready() || !frame_linear() || n == 0) return;
+    const std::uint32_t rows = (n + baked_width - 1u) / baked_width;
+    if (rows > impl.baked_rows) {
+        impl.release_baked();
+        const std::uint32_t room = (rows + 63u) / 64u * 64u;
+        const WGPUTextureDescriptor texture{
+            .label = name("weather-light"),
+            .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding,
+            .dimension = WGPUTextureDimension_2D,
+            .size = {.width = baked_width, .height = room, .depthOrArrayLayers = 1},
+            .format = WGPUTextureFormat_RGBA16Float,
+            .mipLevelCount = 1,
+            .sampleCount = 1,
+        };
+        impl.baked = wgpuDeviceCreateTexture(impl.device, &texture);
+        if (impl.baked) impl.baked_view = wgpuTextureCreateView(impl.baked, nullptr);
+        if (impl.baked_view) {
+            const WGPUBindGroupEntry entry{.binding = 0, .textureView = impl.baked_view};
+            const WGPUBindGroupDescriptor descriptor{.layout = impl.baked_layout, .entryCount = 1, .entries = &entry};
+            impl.baked_group = wgpuDeviceCreateBindGroup(impl.device, &descriptor);
+        }
+        if (!impl.baked_group) {
+            impl.release_baked();
+            return;
+        }
+        impl.baked_rows = room;
+    }
+    const WGPURenderPassColorAttachment colour{
+        .view = impl.baked_view,
+        .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
+        .loadOp = WGPULoadOp_Clear,
+        .storeOp = WGPUStoreOp_Store,
+        .clearValue = {0.0, 0.0, 0.0, 0.0},
+    };
+    const auto timestamps = render_pass_timestamps(GpuPass::snow_light);
+    const WGPURenderPassDescriptor descriptor{.label = name("weather-light"),
+                                              .colorAttachmentCount = 1,
+                                              .colorAttachments = &colour,
+                                              .timestampWrites = timestamps ? &*timestamps : nullptr};
+    const auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+    wgpuRenderPassEncoderSetPipeline(pass, impl.light_pipeline);
+    wgpuRenderPassEncoderSetBindGroup(pass, 0, impl.group, 0, nullptr);
+    wgpuRenderPassEncoderSetBindGroup(pass, 1, effects, 0, nullptr);
+    wgpuRenderPassEncoderDraw(pass, n, 1, 0, 0);
+    wgpuRenderPassEncoderEnd(pass);
+    wgpuRenderPassEncoderRelease(pass);
+    impl.baked_count = n;
 }
 
 bool WeatherParticleRenderer::render_mask(const WGPURenderPassEncoder pass) {
     auto& impl = *impl_;
-    if (!impl.mask_pipeline || impl.draws.empty()) return false;
-    wgpuRenderPassEncoderSetPipeline(pass, impl.mask_pipeline);
+    const auto mask = impl.lit_drawn ? impl.lit_mask_pipeline : impl.mask_pipeline;
+    if (!mask || impl.draws.empty()) return false;
+    wgpuRenderPassEncoderSetPipeline(pass, mask);
     wgpuRenderPassEncoderSetBindGroup(pass, 0, impl.group, 0, nullptr);
-    for (const auto& d : impl.draws) wgpuRenderPassEncoderDraw(pass, d.count, 1, d.first, 0);
+    for (const auto& d : impl.draws) draw_quads(pass, impl.quads, d);
     impl.draws.clear();
     impl.drawn = 0;
     return true;

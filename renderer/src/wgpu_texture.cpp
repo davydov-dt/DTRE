@@ -1,5 +1,6 @@
 #include <openrts/renderer/webgpu_texture.hpp>
 #include <openrts/renderer/webgpu_context.hpp>
+#include <openrts/renderer/gpu_work.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -53,6 +54,8 @@ std::uint64_t uploaded_texture_bytes() noexcept {
 
 WgpuTexture::WgpuTexture(const WGPUTexture texture, const std::uint64_t bytes) noexcept : texture_(texture), bytes_(bytes) {
     live_bytes += bytes_;
+    // Uploaded: the benchmark's loading during the measure (gpu_work.hpp).
+    if (texture_) count_texture_upload(bytes_);
 }
 
 WgpuTexture::~WgpuTexture() {

@@ -160,6 +160,7 @@ struct Line {
     // The pieces of an odd train's way from the stretch onto track 3.
     std::uint32_t p_in = 0, p_13 = 0, p_i = 0, p_3 = 0;
     std::uint32_t p_56 = 0, p_out = 0; // and on from track 3 onto the stretch's track I
+    std::uint32_t p_ii = 0;            // track II
 };
 
 Line double_track(const bool shunt_at_edge, const bool second_station = true) {
@@ -196,6 +197,7 @@ Line double_track(const bool shunt_at_edge, const bool second_station = true) {
     l.p_3 = p_3;
     l.p_56 = p_56;
     l.p_out = p_out1;
+    l.p_ii = p_ii;
     using F = sg::SignalFunction;
     // The entry signals at x = 2000 and x = 4000, a block signal on each track of each stretch.
     m.signal(p_in1, 2000, +1, "Н", F::entry);
@@ -347,6 +349,132 @@ void test_station() {
         for (const auto& span : built.binding.pieces.at(piece_i)) mm += in.edges[span.edge].length_mm;
         check(mm == 1000000, "the edges of a piece add up to its length (" + std::to_string(mm) + " mm)");
     }
+}
+
+// A park of a station joining a stretch's main track out on the line (testers 2026-12-21, Kuban's
+// Краснодар-1 — Краснодар-2: Краснодар-2's yard of tracks 31–35 on main track I took the track as
+// its area, the stretch kept only track II). The stations derived from labels, the line built:
+//
+//   II  ─НД──────[А II]──────Ч────────────────2────────────────НД──────[Б II]──────Ч──
+//   I   ─Н──<a1>─[А I]─<a2>──ЧД─────────<j>─────────1──────────Н──<b1>─[Б I]─<b2>──ЧД──
+//            \──[А 3]──/                /                          \──[Б 3]──/
+//                          [Б 31]──<p>─/
+//                          [Б 32]──/
+void test_park_on_stretch() {
+    Maker m;
+    using F = sg::SignalFunction;
+    // Track I.
+    const auto w1 = m.end(0, 0);
+    const auto a1 = m.sw(1200, 0); // its stem west, track 3 on its minus
+    const auto a2 = m.sw(1800, 0); // its stem east
+    const auto j = m.sw(5000, 0);  // the park's junction: its stem east, the line west on its plus, the park on its minus
+    const auto b1 = m.sw(9200, 0);
+    const auto b2 = m.sw(9800, 0);
+    const auto e1 = m.end(11000, 0);
+    const auto p_w1 = m.piece(w1, 0, a1, 0);
+    const auto p_ai = m.piece(a1, 1, a2, 1);
+    const auto p_a3 = m.piece(a1, 2, a2, 2, 610);
+    const auto p_line_w = m.piece(a2, 0, j, 1);
+    const auto p_line_e = m.piece(j, 0, b1, 0);
+    const auto p_bi = m.piece(b1, 1, b2, 1);
+    const auto p_b3 = m.piece(b1, 2, b2, 2, 610);
+    const auto p_e1 = m.piece(b2, 0, e1, 0);
+    // The park: its switch 300 m off the junction, its two tracks.
+    const auto p = m.sw(4700, -40); // its stem toward the junction
+    const auto end31 = m.end(4400, -40);
+    const auto end32 = m.end(4400, -46);
+    const auto p_conn = m.piece(j, 2, p, 0);
+    const auto p_31 = m.piece(p, 1, end31, 0);
+    const auto p_32 = m.piece(p, 2, end32, 0);
+    // Track II, no switch.
+    const auto w2 = m.end(0, 5);
+    const auto e2 = m.end(11000, 5);
+    const auto p_ii = m.piece(w2, 0, e2, 0);
+    // The entry signals; a block signal on each track of the stretch, track I's between the junction and Б.
+    m.signal(p_w1, 900, +1, "Н", F::entry);
+    m.signal(p_line_w, 300, -1, "ЧД", F::entry, true);
+    m.signal(p_line_e, 2000, +1, "1", F::block);
+    m.signal(p_line_e, 3900, +1, "Н", F::entry);
+    m.signal(p_line_e, 7, -1, "МС", F::shunt); // the junction's shunting signal, 7 m before it
+    m.signal(p_e1, 300, -1, "ЧД", F::entry, true);
+    m.signal(p_ii, 900, +1, "НД", F::entry, true);
+    m.signal(p_ii, 2100, -1, "Ч", F::entry);
+    m.signal(p_ii, 5500, -1, "2", F::block);
+    m.signal(p_ii, 8900, +1, "НД", F::entry, true);
+    m.signal(p_ii, 10100, -1, "Ч", F::entry);
+    m.signal(p_ai, 550, +1, "НI", F::exit);
+    m.signal(p_ai, 50, -1, "ЧI", F::exit);
+    m.signal(p_bi, 550, +1, "НI", F::exit);
+    m.signal(p_bi, 50, -1, "ЧI", F::exit);
+    // The labels the stations are derived from.
+    const auto label = [&](const std::string& text, const std::uint32_t piece, const double from, const double to) {
+        sg::RouteTrack::Mark mark;
+        mark.kind = sg::RouteTrack::Mark::Kind::siding;
+        mark.text = text;
+        mark.spans = {{piece, from, to}};
+        m.t.marks.push_back(mark);
+    };
+    label("А п.I", p_ai, 50, 550);
+    label("А п.3", p_a3, 50, 560);
+    label("А п.II", p_ii, 1000, 2000);
+    label("Б п.I", p_bi, 50, 550);
+    label("Б п.3", p_b3, 50, 560);
+    label("Б п.II", p_ii, 9000, 10000);
+    label("Б п.31", p_31, 0, m.t.pieces[p_31].length);
+    label("Б п.32", p_32, 0, m.t.pieces[p_32].length);
+    const simulation::TrackNetwork network(formats::TrackDatabase{}, formats::TrackSectionLibrary{});
+    const formats::RouteDatabase database;
+    const auto rs = sg::derive_stations(m.t, network, database);
+    const auto* b = rs.find("Б");
+    check(rs.find("А") != nullptr && b != nullptr, "the park on the stretch: stations А and Б derived");
+    if (!b) return;
+    // Б's area: its park and its switch at the junction, the main track from Б's Н on; not the line.
+    bool park = false, line = false;
+    for (const auto& a : b->area) {
+        park = park || a.piece == p_conn || a.piece == p_31;
+        if (a.piece == p_line_w || (a.piece == p_line_e && a.from < 3899.0)) line = true;
+    }
+    check(park, "the park on the stretch: Б's area has its park");
+    check(!line, "the park on the stretch: Б's area takes no main track past its Н, from the junction neither way");
+    check(b->line_junctions == std::vector<std::uint32_t>{j}, "the park on the stretch: its junction is Б's one out on the line");
+    const auto* a_st = rs.find("А");
+    check(a_st != nullptr && a_st->line_junctions.empty(), "the park on the stretch: А has none");
+    const auto built = sg::build_route(m.t, rs);
+    check(built.ok(), "the park on the stretch: the line builds: " + built.error);
+    if (!built.ok()) return;
+    const auto& in = *built.infra;
+    const auto sb = in.station("Б");
+    check(sb != sg::StationId::none, "the park on the stretch: Б built");
+    if (sb == sg::StationId::none) return;
+    check(in.at(sb).switches.size() == 4, "the park on the stretch: Б keeps its two switches, its park's and the junction's (" +
+                                              std::to_string(in.at(sb).switches.size()) + ")");
+    bool has_31 = false;
+    for (const auto& tr : in.at(sb).tracks) has_31 = has_31 || tr.number == "31";
+    check(has_31, "the park on the stretch: track 31 is Б's");
+    // The junction's shunting signal stays the park's: the few metres to the switch are its section.
+    const auto ms = in.signal("Б:МС");
+    check(ms != sg::SignalId::none && in.at(ms).station == sb, "the park on the stretch: МС at the junction is Б's");
+    if (ms != sg::SignalId::none) {
+        bool into_park = false;
+        for (const auto id : in.at(sb).routes) into_park = into_park || (in.at(id).start == ms && in.at(id).destination == in.section("Б:31П"));
+        check(into_park, "the park on the stretch: a shunting route from МС into track 31:" + routes_of(in, sb));
+    }
+    check(built.report.chains_joined == 1, "the park on the stretch: track I's blocks joined through the junction (" +
+                                               std::to_string(built.report.chains_joined) + ")");
+    const auto ab = in.stretch("А — Б");
+    check(ab != sg::StretchId::none, "the park on the stretch: the stretch А — Б");
+    if (ab == sg::StretchId::none) return;
+    const auto& st = in.at(ab);
+    check(st.tracks.size() == 2, "the park on the stretch: А — Б has both tracks (" + std::to_string(st.tracks.size()) + ")");
+    if (st.tracks.size() != 2) return;
+    check(st.tracks[0].name == "I" && st.tracks[0].normal_dir == +1, "the park on the stretch: track I runs the odd way");
+    check(st.tracks[1].name == "II" && st.tracks[1].normal_dir == -1 && st.tracks[1].sections.size() == 2,
+          "the park on the stretch: track II, the even way, two blocks");
+    // Track I: a block from А's ЧД to the junction, two on from it past the block signal 1 to Б's Н.
+    check(st.tracks[0].sections.size() == 3, "the park on the stretch: track I's three blocks (" + std::to_string(st.tracks[0].sections.size()) + ")");
+    for (const auto& tr : st.tracks)
+        for (const auto id : tr.sections) check(in.at(id).kind == sg::SectionKind::block, "the park on the stretch: a stretch's section is a block");
+    check(in.at(in.station("А")).right == ab && in.at(sb).left == ab, "the park on the stretch: it is А's right and Б's left");
 }
 
 void test_rules5() {
@@ -510,6 +638,74 @@ void test_wye() {
     std::size_t spans = 0;
     for (const auto& [tdb, list] : built.binding.pieces) spans += list.size();
     check(spans == built.infra->edges.size(), "every edge is found by its place on the track");
+}
+
+// A wye whose cut the signals' names move (dispatchers 2026-12-24, Павловск's Ильичёвск-I): the
+// main track I between the throats a and b, track 1Б from a up to c, track 2Б from c down to b, the
+// line on from c to the north. The union cuts at a's minus, the way of 1Б onto the line west: Ч1Б
+// would take the odd way and have no departure. The names say the direction turns at c, where the
+// only signal facing the turn is a shunting one: the cut goes there.
+//
+//                  north
+//                    │ ЧБ
+//            1Б     <c>     2Б
+//      Ч1Б ──/  Н1Б     ЧМ2Б  \── Н2Б
+//   ─Н──<a>──────────[I]──────────<b>──Ч─
+void test_wye_by_names() {
+    Maker m;
+    using F = sg::SignalFunction;
+    const auto st = m.station("Г");
+    // The junctions c, b, a in this order: the union closes the loop at a.
+    const auto c = m.sw(3000, 1000), b = m.sw(4000, 0), a = m.sw(2000, 0);
+    const auto west = m.end(0, 0), east = m.end(6000, 0), north = m.end(3000, 3000);
+    const auto p_w = m.piece(west, 0, a, 0);
+    const auto p_e = m.piece(b, 0, east, 0);
+    const auto p_n = m.piece(c, 0, north, 0);
+    const auto p_ab = m.piece(a, 1, b, 1);
+    const auto p_ac = m.piece(a, 2, c, 1);
+    const auto p_bc = m.piece(b, 2, c, 2);
+    const double leg = m.t.pieces[p_ac].length;
+    m.signal(p_w, 1500, +1, "Н", F::entry);
+    m.signal(p_e, 500, -1, "Ч", F::entry);
+    m.signal(p_n, 500, -1, "ЧБ", F::entry);
+    m.signal(p_ab, 1900, +1, "НI", F::exit);
+    m.signal(p_ab, 100, -1, "ЧI", F::exit);
+    m.signal(p_ac, 100, -1, "Ч1Б", F::exit);
+    m.signal(p_ac, leg - 100, +1, "Н1Б", F::exit);
+    m.signal(p_bc, 100, -1, "Н2Б", F::exit);
+    m.signal(p_bc, leg - 100, +1, "ЧМ2Б", F::shunt);
+    m.area(st, p_w, 1500, 2000);
+    m.area(st, p_e, 0, 500);
+    m.area(st, p_n, 0, 500);
+    for (const auto p : {p_ab, p_ac, p_bc}) m.whole(st, p);
+    m.track(st, "I", p_ab, 100, 1900);
+    m.track(st, "1Б", p_ac, 100, leg - 100);
+    m.track(st, "2Б", p_bc, 100, leg - 100);
+    const auto built = sg::build_route(m.t, m.rs);
+    check(built.ok(), "the wye with names builds: " + built.error);
+    if (!built.ok()) return;
+    const auto& in = *built.infra;
+    const auto& r = built.report;
+    check(r.twists == 1 && r.twists_by_names == 1, "one leg cut, the cut moved by the names (" + std::to_string(r.twists) + ", " +
+                                                       std::to_string(r.twists_by_names) + ")");
+    std::string at_c;
+    for (std::size_t i = 0; i < in.switches.size() && i < built.binding.switch_junction.size(); ++i)
+        if (built.binding.switch_junction[i] == m.t.nodes[c].tdb) at_c = in.switches[i].number;
+    bool noted = false;
+    for (const auto& note : r.notes) noted = noted || note.find("стрелку " + at_c + " по минусу") != std::string::npos;
+    check(!at_c.empty() && noted, "the cut is at c's minus, the way of 2Б (switch " + at_c + ")");
+    const auto g = in.station("Г");
+    const auto departs = [&](const std::string& name) {
+        const auto s = in.signal("Г:" + name);
+        if (s == sg::SignalId::none) return false;
+        for (const auto id : in.at(g).routes)
+            if (in.at(id).start == s && in.at(id).cls == sg::RouteClass::departure) return true;
+        return false;
+    };
+    const auto ch1 = in.signal("Г:Ч1Б");
+    check(ch1 != sg::SignalId::none && in.at(ch1).dir == -1, "Ч1Б serves even trains");
+    const auto text = routes_of(in, g);
+    for (const auto* name : {"Ч1Б", "Н1Б", "Н2Б", "НI", "ЧI"}) check(departs(name), std::string("a departure from ") + name + " among:" + text);
 }
 
 // What the files get wrong and the builder puts right: an area that reaches past its entry
@@ -995,6 +1191,55 @@ void trainer_on_route(const std::shared_ptr<const sg::sim::Line>& console) {
                 "minutes:%s\n",
                 automatic, idle_ms, busy_ms, where.c_str());
     check(busy_ms < 6000.0, "the trainer runs the route faster than its time (a tick is a tenth of a second)");
+    // A shunting engine sent into Краснодар-1's dead end 57 (277 m) by a shunting route, as the
+    // trainer's ДСП does (testers 2026-12-23): alone it stands on 57 only; with a freight train's
+    // 400 m, as the new train's form gave every kind, its body lies back over switches 7 and 9.
+    const auto k1 = in.station("Краснодар-1");
+    sg::SectionId dead_end = sg::SectionId::none;
+    if (k1 != sg::StationId::none)
+        for (const auto s : in.at(k1).sections)
+            if (in.at(s).name == "57П") dead_end = s;
+    check(dead_end != sg::SectionId::none, "Краснодар-1 has its track 57");
+    if (dead_end == sg::SectionId::none) return;
+    const auto occupied_with = [&](const int length_m) {
+        sim::Simulator one(line, line->scenario);
+        sim::SimAction take = hold;
+        take.object = "Краснодар-1";
+        one.act(take);
+        one.step();
+        const sg::Actor me{sim::player_user, 1, sg::Role::dsp};
+        for (const auto rid : in.at(k1).routes) {
+            const auto& r = in.at(rid);
+            if (r.kind != sg::RouteKind::shunting || r.destination != dead_end || r.start == sg::SignalId::none) continue;
+            const auto& from = in.at(r.start);
+            if (from.behind == sg::SectionId::none) continue;
+            sim::SimAction add;
+            add.kind = sim::SimAction::Kind::add_train;
+            add.train.number = "7014";
+            add.train.kind = 3;
+            add.train.dir = from.dir;
+            add.train.length_m = length_m;
+            add.train.speed_kmh = 40;
+            add.train.where = in.at(from.behind).key;
+            one.act(add);
+            one.step();
+            const sg::SetRoute set{r.start, sg::RouteEnd{sg::SignalId::none, r.destination}, sg::RouteKind::shunting, false, false};
+            if (!one.world().preview(set).reasons.empty()) continue;
+            one.submit(me, set, {}, 0);
+            for (int i = 0; i < 6000; ++i) one.step();
+            std::string names = r.name + ":";
+            for (const auto s : in.at(k1).sections)
+                if (one.world().state().sections[ix(s)].occupancy != sg::Occupancy::free) names += " " + in.at(s).name;
+            return names;
+        }
+        return std::string("no shunting route into 57 could be set");
+    };
+    const auto alone = occupied_with(20), long_one = occupied_with(400);
+    check(alone.find(" 57П") != std::string::npos && alone.find("7СП") == std::string::npos && alone.find("9СП") == std::string::npos,
+          "a shunting engine alone sent into Краснодар-1's 57 stands on it only: " + alone);
+    check(long_one.find(" 57П") != std::string::npos && long_one.find(" 7СП") != std::string::npos && long_one.find(" 9СП") != std::string::npos,
+          "400 m sent there lie back over switches 7 and 9: " + long_one);
+    std::printf("  Краснодар-1's dead end 57: 20 m %s; 400 m %s\n", alone.c_str(), long_one.c_str());
 }
 
 struct Timing {
@@ -1118,10 +1363,11 @@ void print_report(const Loaded& loaded, const std::string& route_name) {
     std::printf("  signals: taken %zu, no name %zu, no function %zu, repeaters %zu, doubled %zu, renamed %zu, made (ALS borders) %zu, off every station %zu\n",
                 r.signals_named, r.signals_unnamed, r.signals_other, r.signals_repeaters, r.signals_doubled, r.renamed_signals, r.signals_made,
                 r.signals_off_station);
-    std::printf("  direction classes %zu, twists %zu, bad junctions %zu, slot errors %zu; switches off every area %zu, with no number %zu\n",
-                r.orientation_classes, r.twists, r.bad_junctions, r.slot_errors, r.switches_off_station, r.switches_unnumbered);
+    std::printf("  direction classes %zu, twists %zu (moved by names %zu), bad junctions %zu, slot errors %zu; switches off every area %zu, with no number %zu\n",
+                r.orientation_classes, r.twists, r.twists_by_names, r.bad_junctions, r.slot_errors, r.switches_off_station, r.switches_unnumbered);
     std::printf("  borders with no entry signal %zu, stations joined with no stretch %zu, areas cut at an entry signal %zu; renames applied %zu, lost %zu\n",
                 r.borders_unsignalled, r.borders_joined, r.areas_trimmed, r.renames_applied, r.renames_lost);
+    std::printf("  diamond crossings %zu, left out (off the graph) %zu\n", r.diamonds, r.diamonds_left_out);
     std::printf("\n  %-28s %4s %4s %4s %4s %5s %5s %5s %5s %5s  %s\n", "station", "sw", "sig", "sect", "trk", "rec", "dep", "shunt", "var", "cut",
                 "most ways between two ends; walks cut");
     std::size_t total = 0;
@@ -1404,6 +1650,9 @@ void timetable_on_route(const Loaded& loaded, const std::shared_ptr<const sg::si
     check(refused == nullptr && !error.empty(), "a snapshot made with the route's speeds is refused on a line without them");
 }
 
+void block_posts(const std::filesystem::path& root);
+void no_stretch_to_itself(const std::filesystem::path& root);
+
 void content(const std::filesystem::path& root) {
     const auto loaded = load(root, "Kuban_RTS");
     check(loaded.line != nullptr, "Kuban builds: " + loaded.error);
@@ -1562,9 +1811,262 @@ void content(const std::filesystem::path& root) {
         check(unknown_switches * 20 < switches + 1, "nearly every drawn switch is the interlocking's (" + std::to_string(unknown_switches) + " of " + std::to_string(switches) + " are not)");
         check(lit * 10 >= station_sections * 9, "nine station sections of ten are on a diagram (" + std::to_string(lit) + " of " + std::to_string(station_sections) + ")");
     }
+    block_posts(root);
+    no_stretch_to_itself(root);
+}
+
+// The block posts (2026-12-20, docs "Block posts"): Uspensk's «Путевой пост N км» platforms, each a
+// place with its switch and its own signals; a post splits its stretch in two (Усть-Богородск — пост
+// 1009 км on two tracks, I and II, пост 1009 км — Красная Горка on one); no stretch runs from a
+// station back to itself.
+void block_posts(const std::filesystem::path& root) {
+    const auto loaded = load(root, "Uspensk_RTS");
+    if (!loaded.line) {
+        std::printf("  Uspensk_RTS: not built (%s), its block posts not checked\n", loaded.error.c_str());
+        return;
+    }
+    const auto& in = *loaded.line->infra;
+    std::size_t posts = 0;
+    for (const auto& st : in.stations) {
+        if (st.name.rfind("Путевой пост ", 0) != 0) continue;
+        ++posts;
+        std::size_t train = 0;
+        for (const auto s : st.signals)
+            if (in.at(s).kind != sg::SignalKind::shunt) ++train;
+        check(st.switches.size() == 1 && train >= 3, st.name + ": its switch and its signals (" + std::to_string(st.switches.size()) + ", " + std::to_string(train) + ")");
+        check(st.left != sg::StretchId::none && st.right != sg::StretchId::none, st.name + " splits its stretch");
+    }
+    std::printf("  Uspensk: %zu block posts of %zu places\n", posts, in.stations.size());
+    check(posts == 6, "Uspensk has its six block posts (" + std::to_string(posts) + ")");
+    for (const auto& stretch : in.stretches) {
+        check(stretch.a == sg::StationId::none || stretch.a != stretch.b, stretch.name + ": a stretch from a station back to itself");
+        std::set<std::string> names;
+        for (const auto& tr : stretch.tracks) names.insert(tr.name);
+        if (stretch.tracks.size() == 2) check(names.contains("I") && names.contains("II"), stretch.name + ": two tracks, I and II");
+    }
+    const auto find = [&](const std::string& name) {
+        for (const auto& st : in.stretches)
+            if (st.name == name) return &st;
+        return static_cast<const sg::Stretch*>(nullptr);
+    };
+    const auto* two = find("Усть-Богородск — Путевой пост 1009 км");
+    const auto* one = find("Путевой пост 1009 км — Красная Горка");
+    check(two && two->tracks.size() == 2, "Усть-Богородск — пост 1009 км: two tracks");
+    check(one && one->tracks.size() == 1, "пост 1009 км — Красная Горка: one track");
+}
+
+// A route's parks under their station's name (docs "Parks under a station's name"): on Chernyshevsk
+// «Нижневолжск (Порт)», «Нижневолжск ЭЧ», «Нижневолжск ППЖТ.2» and «…ППЖТ1» are parks of Нижневолжск, their
+// tracks «Порт 40»…; stations a hyphen names stay apart (Краснодар-1 and -2, Москва-Пасс- and
+// Москва-Сорт-Киевская, Успенская and Успенская-II).
+void parks_by_name(const std::string& route, const sg::RouteLine& line) {
+    const auto& in = *line.infra;
+    const auto station = [&](const std::string& name) {
+        for (std::size_t i = 0; i < in.stations.size(); ++i)
+            if (in.stations[i].name == name) return static_cast<sg::StationId>(i);
+        return sg::StationId::none;
+    };
+    const auto apart = [&](const std::string& a, const std::string& b) {
+        check(station(a) != sg::StationId::none && station(b) != sg::StationId::none, route + ": «" + a + "» and «" + b + "» stay two stations");
+    };
+    if (route == "Chernyshevsk_RTS") {
+        const auto* st = line.stations.find("Нижневолжск");
+        check(st != nullptr, "Chernyshevsk: Нижневолжск");
+        if (!st) return;
+        for (const char* park : {"Порт", "ЭЧ", "ППЖТ.2", "ППЖТ1"})
+            check(std::find(st->parks.begin(), st->parks.end(), park) != st->parks.end(), std::string("Нижневолжск has its park «") + park + "»");
+        check(station("Нижневолжск ЭЧ") == sg::StationId::none && station("Нижневолжск (Порт)") == sg::StationId::none,
+              "the parks are no stations of their own");
+        check(line.stations.find("Нижневолжск ЭЧ") == st, "a park's own name finds its station");
+        bool port = false;
+        for (const auto& tr : st->tracks) port = port || (tr.park == "Порт" && tr.number.rfind("Порт ", 0) == 0);
+        check(port, "the port's tracks are «Порт N»");
+        const auto id = station("Нижневолжск");
+        bool section = false;
+        for (const auto& sec : in.sections) section = section || (sec.station == id && sec.name.rfind("Порт ", 0) == 0 && sec.name.ends_with("П"));
+        check(section, "a port track's section is «Порт NП»");
+    }
+    if (route == "Kuban_RTS") {
+        apart("Краснодар-1", "Краснодар-2");
+        // No departure round a track's exit signal over a park's tracks (testers 2026-12-22: НМIС to
+        // «ЧД» offered over the park's 14 or 12 and 12А, round НI); the reception onto 1н stays.
+        std::size_t round = 0, onto_1n = 0;
+        for (const auto& r : in.routes) {
+            if (r.key.rfind("Краснодар-2:НМIС-Витаминкомбинат", 0) == 0) ++round;
+            if (r.key == "Краснодар-2:НМIС-1нП") ++onto_1n;
+        }
+        check(round == 0, "Краснодар-2: no departure from НМIС round НI (" + std::to_string(round) + ")");
+        check(onto_1n == 1, "Краснодар-2: НМIС receives onto 1н");
+    }
+    if (route == "Kievskij_hod_RTS") apart("Москва-Пасс-Киевская", "Москва-Сорт-Киевская");
+    if (route == "Uspensk_RTS") apart("Успенская", "Успенская-II");
+}
+
+// No stretch from a place back to itself on any installed route (2026-12-20: Kievskij's «Сухиничи-Главные —
+// Сухиничи-Главные», «Ямполь — Ямполь» to a crossover out on the line; docs "Stretches"). Each station's
+// sections have names of their own (a park's tracks carry its name: «Порт 40П» beside «40П»).
+void no_stretch_to_itself(const std::filesystem::path& root) {
+    std::error_code ec;
+    std::vector<std::string> routes;
+    for (const auto& entry : std::filesystem::directory_iterator(root / "ROUTES", ec))
+        if (entry.is_directory(ec)) routes.push_back(entry.path().filename().string());
+    std::sort(routes.begin(), routes.end());
+    std::size_t built = 0;
+    for (const auto& name : routes) {
+        const auto loaded = load(root, name);
+        if (!loaded.line) {
+            std::printf("  %s: not built (%s)\n", name.c_str(), loaded.error.c_str());
+            continue;
+        }
+        ++built;
+        const auto& in = *loaded.line->infra;
+        std::size_t loops = 0;
+        for (const auto& stretch : in.stretches)
+            if (stretch.a != sg::StationId::none && stretch.a == stretch.b) {
+                ++loops;
+                std::printf("    %s: %s\n", name.c_str(), stretch.name.c_str());
+            }
+        std::printf("  %s: %zu places, %zu stretches, %zu from a place back to itself\n", name.c_str(), in.stations.size(), in.stretches.size(), loops);
+        check(loops == 0, name + ": no stretch from a place back to itself (" + std::to_string(loops) + ")");
+        std::set<std::pair<sg::StationId, std::string>> names;
+        std::set<std::string> keys;
+        std::size_t twice = 0;
+        for (const auto& sec : in.sections) {
+            if (sec.station != sg::StationId::none && !names.insert({sec.station, sec.name}).second) {
+                ++twice;
+                std::printf("    %s: «%s» twice at «%s»\n", name.c_str(), sec.name.c_str(), in.stations[static_cast<std::size_t>(sec.station)].name.c_str());
+            }
+            if (!keys.insert(sec.key).second) ++twice;
+        }
+        check(twice == 0, name + ": each station's section names and every key once (" + std::to_string(twice) + " twice)");
+        parks_by_name(name, *loaded.line);
+    }
+    std::printf("  stretches checked on %zu of %zu installed routes\n", built, routes.size());
 }
 
 } // namespace
+
+// A diamond crossing (Infrastructure::crossings, docs "Diamonds"): track 3 and track II made to cross at
+// grade between their exit signals (on a real route the derivation finds such a crossing on the
+// track; here it is written in). One route over it at a time, the second waits; a train on either
+// track holds it; the sections stay as they were.
+void test_diamond() {
+    auto l = double_track(false, false);
+    const auto plain = sg::build_route(l.m.t, l.m.rs);
+    sg::RouteTrack::Diamond d;
+    d.piece[0] = l.p_3;
+    d.at[0] = 500.0;
+    d.from[0] = 470.0;
+    d.to[0] = 530.0;
+    d.piece[1] = l.p_ii;
+    d.at[1] = 800.0;
+    d.from[1] = 770.0;
+    d.to[1] = 830.0;
+    d.angle_deg = 8.0;
+    l.m.t.diamonds.push_back(d);
+    const auto built = sg::build_route(l.m.t, l.m.rs);
+    check(plain.ok() && built.ok(), "the line with a diamond builds: " + built.error);
+    if (!plain.ok() || !built.ok()) return;
+    const auto& in = *built.infra;
+    check(built.report.diamonds == 1 && in.crossings.size() == 1 && plain.infra->crossings.empty(), "the diamond is the interlocking's crossing");
+    bool cut = in.crossings.size() == 1;
+    for (int k = 0; cut && k < 2; ++k) {
+        const auto tdb = l.m.t.pieces[d.piece[k]].tdb;
+        cut = !in.crossings[0].sides[k].empty();
+        for (const auto e : in.crossings[0].sides[k])
+            for (const auto& span : built.binding.pieces.at(tdb))
+                if (span.edge == e) cut = cut && span.from >= d.from[k] - 1.0 && span.to <= d.to[k] + 1.0;
+    }
+    check(cut, "each side is the track's edges within its span, cut at its ends");
+    std::set<std::string> before, after;
+    for (const auto& s : plain.infra->sections) before.insert(s.key);
+    for (const auto& s : in.sections) after.insert(s.key);
+    check(before == after, "the sections are the same as with no diamond");
+    same_graph(in, sg::RouteBuildOptions{}.search, "a line with a diamond");
+    const auto n = in.signal("А:Н"), nd = in.signal("А:НД");
+    const auto* over_3 = in.find_route(n, sg::SignalId::none, in.section("А:3П"), sg::RouteKind::train);
+    const auto* over_ii = in.find_route(nd, sg::SignalId::none, in.section("А:IIП"), sg::RouteKind::train);
+    check(over_3 && over_ii, "Н → 3П and НД → IIП are routes");
+    if (!over_3 || !over_ii) return;
+    check(in.crossings_of(static_cast<sg::RouteId>(over_3 - in.routes.data())).size() == 1 &&
+              in.crossings_of(static_cast<sg::RouteId>(over_ii - in.routes.data())).size() == 1,
+          "both run over the diamond, each over its own side");
+    sg::World world(built.infra, sg::game_settings(), 7);
+    const auto station = in.station("А");
+    world.set_control(station, sg::Control::dsp, 1);
+    sg::Field field;
+    sg::TickOutput out;
+    world.tick(field, out);
+    std::uint64_t next_id = 1;
+    const auto ask = [&](const sg::SignalId start, const std::string& track) {
+        sg::Command c;
+        c.id = next_id++;
+        c.actor = sg::Actor{1, 1, sg::Role::dsp};
+        c.body = sg::SetRoute{start, sg::RouteEnd{sg::SignalId::none, in.section(track)}, sg::RouteKind::train, true, false};
+        world.submit(c);
+        world.tick(field, out);
+        return out.replies.empty() ? sg::Reply{} : out.replies[0];
+    };
+    const auto standing = [&](const sg::SignalId start) {
+        const auto* inst = world.state().from_signal(in, start);
+        return inst && (inst->phase == sg::Phase::open || inst->phase == sg::Phase::locked_full || inst->phase == sg::Phase::throwing);
+    };
+    const auto first = ask(n, "А:3П");
+    check(first.outcome == sg::Outcome::done, "Н → 3П is set");
+    for (int i = 0; i < 40; ++i) world.tick(field, out);
+    const auto second = ask(nd, "А:IIП");
+    const auto words = sg::describe(second.reasons, in, &world.state());
+    // A console's route is refused, as over a section another route holds.
+    check(second.outcome == sg::Outcome::refused && !standing(nd), "НД → IIП over the other track of the diamond is refused: " + words);
+    check(words.find("враждебный маршрут Н → 3П") != std::string::npos, "the reason names the route that holds the diamond: " + words);
+    for (int i = 0; i < 20; ++i) world.tick(field, out);
+    check(!standing(nd) && world.state().signals[ix(nd)].shown == sg::Aspect::red, "НД stays closed while Н → 3П stands");
+    // Н → 3П cancelled: НД → IIП, queued, is set.
+    if (const auto* inst = world.state().from_signal(in, n)) {
+        sg::Command c;
+        c.id = next_id++;
+        c.actor = sg::Actor{1, 1, sg::Role::dsp};
+        c.body = sg::CancelRoute{inst->id};
+        world.submit(c);
+    }
+    for (int i = 0; i < 120; ++i) world.tick(field, out);
+    const auto again = ask(nd, "А:IIП");
+    for (int i = 0; i < 40; ++i) world.tick(field, out);
+    check(world.state().from_signal(in, n) == nullptr && again.outcome == sg::Outcome::done && standing(nd),
+          "with Н → 3П cancelled, НД → IIП takes the diamond");
+    // A train come onto track 3's side of it: НД closes.
+    sg::TrainExtent on_3;
+    on_3.train = sg::TrainId{2002};
+    on_3.number = "2002";
+    on_3.kind = 1;
+    on_3.dir = +1;
+    on_3.standing = true;
+    for (double at = 490.0; at <= 515.0; at += 5.0)
+        if (const auto e = built.binding.edge_at(l.m.t.pieces[l.p_3].tdb, at);
+            e != sg::no_edge && std::find(on_3.edges.begin(), on_3.edges.end(), e) == on_3.edges.end())
+            on_3.edges.push_back(e);
+    field.extents = {on_3};
+    for (int i = 0; i < 5; ++i) world.tick(field, out);
+    check(world.state().signals[ix(nd)].shown == sg::Aspect::red, "a train on the other track of the diamond closes НД");
+    // The server's own route over the other side waits while the train stands there, and is set once it is gone.
+    sg::World fresh(built.infra, sg::game_settings(), 9);
+    fresh.tick(field, out);
+    sg::Command c;
+    c.id = 1;
+    c.actor = sg::Actor{0, 0, sg::Role::server};
+    c.body = sg::SetRoute{nd, sg::RouteEnd{sg::SignalId::none, in.section("А:IIП")}, sg::RouteKind::train, true, false};
+    fresh.submit(c);
+    fresh.tick(field, out);
+    const auto under = out.replies.empty() ? sg::Reply{} : out.replies[0];
+    const auto under_words = sg::describe(under.reasons, in, &fresh.state());
+    check(under.outcome == sg::Outcome::queued, "the server's НД → IIП waits while a train stands on the diamond's other track: " + under_words);
+    check(under_words.find("секция 3П занята (поезд 2002)") != std::string::npos,
+          "the reason names the other track's section and the train: " + under_words);
+    field.extents.clear();
+    for (int i = 0; i < 40; ++i) fresh.tick(field, out);
+    const auto* got = fresh.state().from_signal(in, nd);
+    check(got && got->phase != sg::Phase::waiting, "the train gone, it is set");
+}
 
 int main(int argc, char** argv) {
     core::Utf8CommandLine command_line(argc, argv);
@@ -1594,9 +2096,12 @@ int main(int argc, char** argv) {
         return 0;
     }
     test_station();
+    test_park_on_stretch();
+    test_diamond();
     test_rules5();
     test_variants();
     test_wye();
+    test_wye_by_names();
     test_repairs();
     test_names();
     test_world();

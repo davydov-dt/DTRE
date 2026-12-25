@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -11,6 +12,7 @@
 
 #include <openrts/formats/route_world.hpp>
 #include <openrts/simulation/signals.hpp>
+#include <openrts/trackmap/label_layout.hpp>
 #include <openrts/simulation/track_network.hpp>
 #include <openrts/simulation/train_route.hpp>
 
@@ -33,7 +35,10 @@ namespace openrts::trackmap {
 // A train: its cars, front and rear, and how it is drawn.
 struct MapTrain {
     std::uint64_t id{};
-    std::string label; // by its head
+    std::string label; // by its driver's car (label_car), else by its head
+    // The car its driver sits in (the nick by him, 2026-12-20: it stood at
+    // the first car's end whatever the train's head); SIZE_MAX not known.
+    std::size_t label_car = SIZE_MAX;
     ImU32 colour{};
     bool derailed = false;
     // It runs rear first (driven from its rear cab, 2026-11-28): the arrow at
@@ -71,6 +76,31 @@ struct MapMark {
     ImU32 letter_colour{};
     float radius = 7.0f;
     bool ring = false;
+};
+
+// The names on the map are kept apart (2026-12-21, testers: a big route's
+// trains' and stations' names piled up; label_layout.hpp): each is moved
+// round its thing when its own place is taken (a thin line back to it when
+// it stands off), the least important left out when there is no room, by
+// these (a station's own plus its platform items, up to 99 more).
+namespace label_priority {
+inline constexpr int selected_train = 1000;
+inline constexpr int edited = 900; // the owner's shape being edited
+inline constexpr int train = 800;
+inline constexpr int station = 600;
+inline constexpr int platform = 400;
+inline constexpr int siding = 300;
+inline constexpr int signal = 200;
+inline constexpr int owner = 100; // the owner's (a radio zone's)
+} // namespace label_priority
+
+// A name of the owner's (a radio zone's), put among the map's own: its
+// text's upper left corner at `at` (its own place), else round it.
+struct MapLabel {
+    simulation::TrackPoint at;
+    std::string text;
+    ImU32 colour{};
+    int priority = label_priority::owner;
 };
 
 enum class PickKind : std::uint8_t { none, train, junction, signal, track, retarder };
@@ -112,6 +142,7 @@ public:
     std::vector<MapTrain> trains;
     std::vector<MapLine> lines; // over the track, under the junctions and signals
     std::vector<MapMark> marks; // under the trains
+    std::vector<MapLabel> labels; // put with the map's names
     std::uint64_t selected_train = 0;
     std::optional<std::uint32_t> selected_signal;
     // A signal object's name ("литера"), and more lines for its tooltip.
@@ -185,6 +216,9 @@ public:
 
     [[nodiscard]] const formats::RoutePosition& origin() const noexcept { return origin_; }
     [[nodiscard]] const simulation::TrackNetwork& network() const noexcept { return *network_; }
+    // The names as the last frame put them (in the order they were met:
+    // signals, platforms and sidings, stations, trains, the owner's).
+    [[nodiscard]] const LabelLayout& label_layout() const noexcept { return layout_; }
 
 private:
     struct Line {
@@ -215,6 +249,34 @@ private:
     // index in Retarders::points()).
     [[nodiscard]] std::optional<std::size_t> retarder_at(ImVec2 mouse, double reach) const;
     void draw_retarders(ImDrawList* draw, ImVec2 corner, ImVec2 far_corner) const;
+    // The names of a frame: gathered as the layers are drawn, put apart
+    // (layout_) and drawn over them all.
+    struct PendingLabel {
+        std::string text;
+        ImFont* font = nullptr;
+        float size{};
+        ImU32 colour{}, plate{};
+        ImVec2 anchor;      // its thing's point
+        ImVec2 text_size;   // laid flat
+        std::uint32_t standing_off{}; // its places from this one on stand off: a line back to `anchor`
+    };
+    // A level name by `anchor`: its own place a corner `gap_x`, `gap_y` px
+    // off it (upper right, else lower right), then the others, above and
+    // below it, then the same farther off.
+    void level_label(std::uint64_t key, int priority, ImVec2 anchor, float gap_x, float gap_y, bool lower, std::string_view text, ImFont* font,
+                     float size, ImU32 colour);
+    // A name along a track at `anchor` (the track's way on the screen
+    // `along`; the text turned so it never reads upside down), `side` px off
+    // the line on the side of `towards` (none: above it as it reads),
+    // centred on the anchor or starting at it: its own place, the other
+    // side, moved along by its length either way, then the same farther off.
+    void track_label(std::uint64_t key, int priority, ImVec2 anchor, ImVec2 along, std::optional<ImVec2> towards, float side, bool centred,
+                     std::string_view text, float size, ImU32 colour, ImU32 plate);
+    void draw_labels(ImDrawList* draw);
+    std::vector<PendingLabel> pending_;
+    std::size_t pending_count_ = 0;
+    LabelLayout layout_;
+    std::vector<LabelBox> places_scratch_;
 
     const simulation::TrackNetwork* network_;
     formats::RoutePosition origin_;

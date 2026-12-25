@@ -64,7 +64,7 @@ bool mark_track_shape(const core::VirtualPath& shape);
 // GPU takes it: RGBA8 with its mip levels. ORM is always occlusion,
 // roughness, metallic (repacked from the file's layout, single maps put in
 // their channels); a normal map's green points up (a "down" one flipped).
-enum class MaterialMapKind : std::uint8_t { base_color, orm, normal, emissive, height, snow };
+enum class MaterialMapKind : std::uint8_t { base_color, orm, normal, emissive, height, snow, mask };
 struct MaterialMapAsset {
     MaterialMapKind kind{};
     std::string key; // the files and how they were packed: the GPU cache's key
@@ -77,7 +77,7 @@ struct PrimitiveMaterialAsset {
     formats::Material material;
     std::vector<std::pair<formats::MaterialLayer, formats::MaterialPatch>> layers;
     // Into StreamedModelAsset::material_maps; -1: none.
-    std::int32_t base_color = -1, orm = -1, normal = -1, emissive = -1, height = -1, snow = -1;
+    std::int32_t base_color = -1, orm = -1, normal = -1, emissive = -1, height = -1, snow = -1, mask = -1;
 };
 
 // CPU-resident model assembled by a worker thread. Creating the RenderModel
@@ -179,7 +179,10 @@ struct MaterialTangents {
     std::size_t split = 0;
     bool failed = false;
 };
-[[nodiscard]] MaterialTangents make_material_tangents(assets::Model& model, const std::vector<bool>& normal_mapped);
+// `second_uv`: by material, its normal map on the second UV set (the
+// tangents from Vertex::uv2; a model with one).
+[[nodiscard]] MaterialTangents make_material_tangents(assets::Model& model, const std::vector<bool>& normal_mapped,
+                                                      const std::vector<bool>& second_uv = {});
 
 // The primitives' materials of `asset` (a shape's, loaded): RTS's, then the
 // texture's file (and its night or season variant's), then the shape's

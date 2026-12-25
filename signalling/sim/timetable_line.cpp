@@ -228,7 +228,9 @@ tt::LineModel line_model(const Line& line, std::vector<DataIssue>* issues) {
             add(DataIssue::Area::station, false, station.name,
                 trf("station %s, signals %s: block signals inside the station's borders, of no stretch: they are never lit, the trains run past them",
                     station.name.c_str(), listed(dark).c_str()));
-        if (station.tracks.empty())
+        // A block post: the trains pass it, none stops there.
+        const bool post = station.block_post();
+        if (station.tracks.empty() && !post)
             add(DataIssue::Area::station, true, station.name, trf("station %s has no track with a number: a train cannot be put there or stop there", station.name.c_str()));
         if (!no_signal.empty())
             add(DataIssue::Area::station, false, station.name,
@@ -236,7 +238,7 @@ tt::LineModel line_model(const Line& line, std::vector<DataIssue>* issues) {
                     static_cast<int>(no_signal.size()), static_cast<int>(station.tracks.size()), listed(no_signal).c_str()));
         if (!shorts.empty())
             add(DataIssue::Area::station, false, station.name, trf("station %s, tracks %s: shorter than 100 m", station.name.c_str(), listed(shorts).c_str()));
-        if (platforms_known && !s.platform)
+        if (platforms_known && !s.platform && !post)
             add(DataIssue::Area::station, false, station.name,
                 trf("station %s has no platform: a made timetable's passenger and suburban trains do not stop there", station.name.c_str()));
         model.stations.push_back(std::move(s));

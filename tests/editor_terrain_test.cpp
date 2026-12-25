@@ -6,10 +6,15 @@
 // spacing, the tiles saved and read back, the editor's heights as the game's
 // HeightField has them, the heightmaps (PNG16, RAW16 by byte order, placed by
 // the route and by latitude and longitude, the blends, the feather, the
-// mask, tiles made and dropped by a preview), MSTS's map both ways, and the
-// tools in a project: a stroke and an import as steps of the World's undo
-// with an object kept on the ground, the MCP tools.
+// mask, tiles made and dropped by a preview), MSTS's map both ways, tiles
+// added (stitched to the ground beside them, a lone one flat) and removed
+// (their files and their MSTS tile's deleted when saved), and the tools in
+// a project: a stroke, an import, a tile added and removed as steps of the
+// World's undo with an object kept on the ground, a tile with objects or
+// track kept, the MCP tools.
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -26,6 +31,7 @@
 #include <openrts/assets/height_field.hpp>
 #include <openrts/assets/route_content.hpp>
 #include <openrts/assets/terrain_tile.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/core/json5.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/editor/host.hpp>
@@ -731,6 +737,302 @@ void msts_neighbours() {
     check(across <= 0.012, "no step across the edges of own and MSTS ground (" + std::to_string(across) + " m)");
 }
 
+// Adding ground and removing a tile (TerrainEdit::add_tiles, remove_tile).
+
+// The ground beside the new tiles: a gentle relief.
+double relief(const double gx, const double gz) {
+    return 100.0 + 25.0 * std::sin(gx / 310.0) * std::cos(gz / 470.0) + 0.002 * gx;
+}
+
+std::shared_ptr<assets::TerrainTile> relief_tile(const std::int32_t x, const std::int32_t z) {
+    const auto n = assets::terrain_samples;
+    std::vector<float> metres(static_cast<std::size_t>(n) * n);
+    for (std::uint32_t r = 0; r < n; ++r)
+        for (std::uint32_t c = 0; c < n; ++c)
+            metres[static_cast<std::size_t>(r) * n + c] = static_cast<float>(relief(x * 2048.0 - 1024.0 + c * 2.0, z * 2048.0 + 1024.0 - r * 2.0));
+    auto tile = std::make_shared<assets::TerrainTile>(assets::flat_terrain_tile(x, z, 0.0));
+    assets::set_terrain_heights(*tile, metres);
+    return tile;
+}
+
+// Tiles 0, 0 and 2, 0 of that relief; none elsewhere.
+TerrainTiles two_apart() {
+    return TerrainTiles([](const std::int32_t x, const std::int32_t z) -> std::shared_ptr<assets::TerrainTile> {
+        if ((x == 0 || x == 2) && z == 0) return relief_tile(x, z);
+        return nullptr;
+    });
+}
+
+void adding_and_removing() {
+    const auto n = assets::terrain_cells;
+    std::string error;
+    // Between two tiles of ground: both edges theirs point for point, the
+    // free edges at the height given, smooth inside.
+    {
+        auto tiles = two_apart();
+        TerrainEdit edit(tiles, BrushSettings{});
+        const std::vector<TerrainKey> keys{{1, 0}};
+        const auto started = std::chrono::steady_clock::now();
+        check(edit.add_tiles(keys, 50.0, error), "a tile added between two: " + error);
+        const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        const auto* made = tiles.get(1, 0);
+        const auto* west = tiles.get(0, 0);
+        const auto* east = tiles.get(2, 0);
+        check(made && west && east, "the tiles there");
+        if (!made || !west || !east) return;
+        double off = 0.0;
+        for (std::uint32_t r = 0; r <= n; ++r) {
+            off = (std::max)(off, static_cast<double>(std::abs(made->height(r, 0) - west->height(r, n))));
+            off = (std::max)(off, static_cast<double>(std::abs(made->height(r, n) - east->height(r, 0))));
+        }
+        check(off == 0.0, "its edges the neighbours' point for point (" + std::to_string(off) + " m off)");
+        check(made->step == 0.01, "1 cm steps");
+        check(near(made->height(0, 512), 50.0) && near(made->height(n, 512), 50.0), "the free edges at the height given: " + std::to_string(made->height(0, 512)));
+        double low = 1e9, high = -1e9, bump = 0.0, inside_low = 1e9, inside_high = -1e9;
+        for (std::uint32_t r = 0; r <= n; ++r)
+            for (std::uint32_t c = 0; c <= n; ++c) {
+                const double h = made->height(r, c);
+                if (r == 0 || c == 0 || r == n || c == n) {
+                    low = (std::min)(low, h), high = (std::max)(high, h);
+                    continue;
+                }
+                inside_low = (std::min)(inside_low, h), inside_high = (std::max)(inside_high, h);
+                const double mean = 0.25 * (made->height(r - 1, c) + made->height(r + 1, c) + made->height(r, c - 1) + made->height(r, c + 1));
+                bump = (std::max)(bump, std::abs(h - mean));
+            }
+        check(inside_low >= low - 5.0 && inside_high <= high + 5.0, "inside near its edges' heights");
+        check(bump <= 0.02, "smooth inside (" + std::to_string(bump) + " m from its neighbours' mean)");
+        // No crease at the edges it shares: it leaves each at the
+        // neighbour's slope (over 8 m), away from the corners.
+        double crease = 0.0;
+        for (std::uint32_t r = 256; r <= n - 256; ++r) {
+            crease = (std::max)(crease, std::abs((made->height(r, 4) - made->height(r, 0)) - (west->height(r, n) - west->height(r, n - 4))) / 8.0);
+            crease = (std::max)(crease, std::abs((made->height(r, n - 4) - made->height(r, n)) - (east->height(r, 0) - east->height(r, 4))) / 8.0);
+        }
+        check(crease <= 0.004, "no crease at the shared edges (" + std::to_string(crease) + " of grade)");
+        std::cout << "a tile between two: edges " << off * 1000.0 << " mm off, " << bump * 1000.0 << " mm from smooth, slopes across "
+                  << crease * 100.0 << " % apart, inside " << inside_low << ".." << inside_high << " m (edges " << low << ".." << high
+                  << "), made in " << ms << " ms" << std::endl;
+        auto step = edit.finish();
+        check(step.before.size() == 1 && step.after.size() == 1 && tiles.is_changed(1, 0) && tiles.unsaved().size() == 1, "one tile in the undo, unsaved");
+        const double corner = tiles.get(0, 0)->height(0, n);
+        (void)apply_terrain_patches(tiles, step.before);
+        check(!tiles.get(1, 0), "undone: no ground there");
+        (void)apply_terrain_patches(tiles, step.after);
+        check(tiles.get(1, 0) && tiles.get(1, 0)->height(0, 0) == corner, "redone");
+    }
+    // Two made together beside the ground: the edge they share the same.
+    {
+        auto tiles = two_apart();
+        TerrainEdit edit(tiles, BrushSettings{});
+        const std::vector<TerrainKey> keys{{1, 0}, {1, 1}};
+        const auto started = std::chrono::steady_clock::now();
+        check(edit.add_tiles(keys, 80.0, error), "two tiles added: " + error);
+        const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        const auto* south = tiles.get(1, 0);
+        const auto* north = tiles.get(1, 1);
+        const auto* west = tiles.get(0, 0);
+        check(south && north && west, "both made");
+        if (!south || !north || !west) return;
+        double shared = 0.0, beside = 0.0;
+        for (std::uint32_t c = 0; c <= n; ++c) shared = (std::max)(shared, static_cast<double>(std::abs(south->height(0, c) - north->height(n, c))));
+        for (std::uint32_t r = 0; r <= n; ++r) beside = (std::max)(beside, static_cast<double>(std::abs(south->height(r, 0) - west->height(r, n))));
+        check(shared == 0.0 && beside == 0.0, "the shared edge one (" + std::to_string(shared) + " m), the ground's taken (" + std::to_string(beside) + " m)");
+        check(near(north->height(512, 0), 80.0) && near(north->height(0, 512), 80.0), "the north tile's free edges at the height");
+        check(std::abs(south->height(512, 512) - north->height(n - 1, 512)) < 1.0, "no step across");
+        std::cout << "two tiles made together in " << ms << " ms" << std::endl;
+    }
+    // A tile alone: flat at the height.
+    {
+        TerrainTiles tiles([](std::int32_t, std::int32_t) -> std::shared_ptr<assets::TerrainTile> { return nullptr; });
+        TerrainEdit edit(tiles, BrushSettings{});
+        const std::vector<TerrainKey> keys{{5, -3}};
+        check(edit.add_tiles(keys, 42.5, error), "a lone tile: " + error);
+        const auto* tile = tiles.get(5, -3);
+        bool flat = tile != nullptr;
+        if (tile)
+            for (std::uint32_t r = 0; r <= n && flat; ++r)
+                for (std::uint32_t c = 0; c <= n && flat; ++c) flat = std::abs(tile->height(r, c) - 42.5) < 1e-4;
+        check(flat, "flat at 42.5 m");
+    }
+    // Refused: ground there already, too many at once.
+    {
+        auto tiles = two_apart();
+        TerrainEdit edit(tiles, BrushSettings{});
+        const std::vector<TerrainKey> there{{0, 0}};
+        check(!edit.add_tiles(there, 50.0, error), "ground there already: refused");
+        std::vector<TerrainKey> many;
+        for (int i = 0; i < 65; ++i) many.emplace_back(10 + i % 8, 10 + i / 8);
+        check(!edit.add_tiles(many, 50.0, error), "65 tiles at once refused");
+        check(edit.made_tiles() == 0, "none made");
+    }
+    // The cover: the ground along the edges it shares, else the nearest
+    // new tile's, else the fallback.
+    {
+        const auto layered = [](const std::int32_t x, const std::int32_t z) {
+            auto tile = relief_tile(x, z);
+            tile->layers = {assets::TerrainLayer{.material = "TERRTEX/grass.material.json5", .tiling = 4.0f}};
+            return tile;
+        };
+        // MSTS's patches: road along its west column, field elsewhere.
+        const auto patched = [](const std::int32_t x, const std::int32_t z) {
+            auto tile = relief_tile(x, z);
+            tile->patch_shaders = {formats::TerrainShader{.name = "DetailTerrain", .textures = {"field.ace", "microtex.ace"}},
+                                   formats::TerrainShader{.name = "DetailTerrain", .textures = {"road.ace", "microtex.ace"}}};
+            tile->patches_per_side = 16;
+            tile->patches.resize(256);
+            for (std::size_t i = 0; i < tile->patches.size(); ++i) {
+                auto& p = tile->patches[i];
+                p.du_dx = p.dv_dz = 0.0625f;
+                p.flags = i % 16 == 0 ? 0xC0u : 0u;
+                p.shader_index = i % 16 == 0 ? 1u : 0u;
+            }
+            return tile;
+        };
+        TerrainTiles tiles([&](const std::int32_t x, const std::int32_t z) -> std::shared_ptr<assets::TerrainTile> {
+            if (x == 0 && z == 0) return layered(x, z);
+            if (x == 10 && z == 0) return patched(x, z);
+            return nullptr;
+        });
+        TerrainEdit edit(tiles, BrushSettings{});
+        const auto fallback = texture_cover("terrain.ace", "");
+        // A row from the layered tile, one beside it on a corner only, one
+        // each side of the patched tile, one alone.
+        const std::vector<TerrainKey> keys{{1, 0}, {2, 0}, {3, 0}, {1, 1}, {9, 0}, {11, 0}, {20, 20}};
+        check(edit.add_tiles(keys, 50.0, error, fallback), "covered tiles made: " + error);
+        const auto layer_of = [&](const std::int32_t x, const std::int32_t z) {
+            const auto* tile = tiles.get(x, z);
+            return tile && tile->layers.size() == 1 && tile->patches.empty() && tile->weights[0].empty() ? tile->layers[0].material : std::string();
+        };
+        const auto texture_of = [&](const std::int32_t x, const std::int32_t z) {
+            const auto* tile = tiles.get(x, z);
+            if (!tile || !tile->layers.empty() || tile->patches.size() != 256 || tile->patch_shaders.size() != 1) return std::string();
+            for (const auto& p : tile->patches)
+                if (p.shader_index != 0 || p.flags != 0) return std::string("?");
+            return tile->patch_shaders[0].textures.front();
+        };
+        check(layer_of(1, 0) == "TERRTEX/grass.material.json5" && layer_of(2, 0) == layer_of(1, 0) && layer_of(3, 0) == layer_of(1, 0),
+              "a row from a layered tile: its layer all along (" + layer_of(3, 0) + ")");
+        check(layer_of(1, 1) == layer_of(1, 0), "beside it: the new neighbour's (" + layer_of(1, 1) + ")");
+        check(texture_of(9, 0) == "road.ace" && texture_of(11, 0) == "field.ace",
+              "beside MSTS's patches: what their shared edge has (" + texture_of(9, 0) + ", " + texture_of(11, 0) + "), no water");
+        check(texture_of(20, 20) == "terrain.ace", "alone: the fallback");
+        const auto& covers = edit.made_covers();
+        check(covers.size() == keys.size() && covers.at({20, 20}).name == "terrain.ace" && !covers.at({20, 20}).from_beside &&
+                  covers.at({3, 0}).from_beside,
+              "the covers told");
+        const auto* corner = tiles.get(5, 5);
+        check(!corner, "nothing made where not asked");
+        TerrainTiles none([](std::int32_t, std::int32_t) -> std::shared_ptr<assets::TerrainTile> { return nullptr; });
+        TerrainEdit grey(none, BrushSettings{});
+        const std::vector<TerrainKey> one{{0, 0}};
+        check(grey.add_tiles(one, 10.0, error) && none.get(0, 0) && none.get(0, 0)->layers.empty() && none.get(0, 0)->patches.empty(),
+              "no ground beside, no fallback: grey");
+        // A corner only.
+        TerrainTiles diagonal([&](const std::int32_t x, const std::int32_t z) -> std::shared_ptr<assets::TerrainTile> {
+            return x == 0 && z == 0 ? layered(x, z) : nullptr;
+        });
+        TerrainEdit on_corner(diagonal, BrushSettings{});
+        const std::vector<TerrainKey> ne{{1, 1}};
+        check(on_corner.add_tiles(ne, 50.0, error, fallback) && diagonal.get(1, 1) && diagonal.get(1, 1)->layers.size() == 1,
+              "a corner shared: its ground");
+    }
+    // Cancelled: the made tile gone, the removed one back.
+    {
+        auto tiles = two_apart();
+        TerrainEdit edit(tiles, BrushSettings{});
+        const std::vector<TerrainKey> keys{{1, 0}};
+        check(edit.add_tiles(keys, 50.0, error) && edit.remove_tile(2, 0, error), "made one, removed one: " + error);
+        check(edit.made_tiles() == 1 && edit.removed_tiles() == 1 && !tiles.get(2, 0), "both in the edit");
+        edit.cancel();
+        check(!tiles.get(1, 0) && tiles.get(2, 0) && tiles.unsaved().empty(), "cancelled: as before");
+    }
+    // Removed: undone, redone; saved, its source and its MSTS tile's files
+    // moved to the trash, the neighbour's kept; undone after that, its
+    // files back; put back from the trash, refused where taken again,
+    // deleted for good.
+    {
+        const auto folder = fs::temp_directory_path() / "openrts-editor-terrain-remove";
+        std::error_code ec;
+        fs::remove_all(folder, ec);
+        const auto terrain = folder / "Terrain", msts = folder / "TILES";
+        auto sources = assets::terrain_tile_sources(assets::flat_terrain_tile(0, 0, 100.0));
+        write(terrain / "0_0.terrain.json5", sources.description);
+        for (const auto& [file, bytes] : sources.files) write(terrain / file, bytes);
+        const auto name = formats::terrain_tile_name(0, 0), other = formats::terrain_tile_name(1, 0);
+        for (const auto& file : {name + ".t", name + "_y.raw", name + "_f.raw", other + ".t", other + "_y.raw"}) write(msts / file, "x");
+        auto tiles = folder_tiles(terrain);
+        TerrainEdit edit(tiles, BrushSettings{});
+        check(edit.remove_tile(0, 0, error) && !tiles.get(0, 0) && tiles.cleared(0, 0), "removed: " + error);
+        check(!edit.remove_tile(3, 3, error), "no ground: nothing to remove");
+        auto step = edit.finish();
+        (void)apply_terrain_patches(tiles, step.before);
+        check(tiles.get(0, 0) && tiles.get(0, 0)->height(512, 512) == 100.0f && !tiles.cleared(0, 0), "undone: back");
+        (void)apply_terrain_patches(tiles, step.after);
+        check(!tiles.get(0, 0) && tiles.cleared(0, 0), "redone: gone");
+        check(tiles.save(terrain, error, msts, folder) && tiles.unsaved().empty(), "saved: " + error);
+        check(!fs::exists(terrain / "0_0.terrain.json5") && !fs::exists(msts / (name + ".t")) && !fs::exists(msts / (name + "_y.raw"))
+                  && !fs::exists(msts / (name + "_f.raw")),
+              "its files out of the project, the MSTS tile's too");
+        check(fs::exists(msts / (other + ".t")) && fs::exists(msts / (other + "_y.raw")), "the neighbour's MSTS tile kept");
+        auto trashed = trashed_tiles(folder);
+        const auto files = 4 + sources.files.size(); // its description and images, the MSTS tile's three
+        check(trashed.size() == 1 && trashed[0].tile == TerrainKey{0, 0} && trashed[0].files.size() == files &&
+                  fs::exists(trashed[0].folder / "Terrain" / "0_0.terrain.json5") && fs::exists(trashed[0].folder / "TILES" / (name + ".t")) &&
+                  fs::exists(trashed[0].folder / trash_list_name) && trashed[0].folder.parent_path().filename() == "Trash",
+              "in the trash with its files: " + std::to_string(trashed.size()));
+        // Undone after the save: saved again, its files back from the trash.
+        (void)apply_terrain_patches(tiles, step.before);
+        check(tiles.get(0, 0) && !tiles.cleared(0, 0), "undone after the save: back");
+        check(tiles.save(terrain, error, msts, folder) && fs::exists(terrain / "0_0.terrain.json5") && fs::exists(msts / (name + ".t")) &&
+                  fs::exists(msts / (name + "_f.raw")) && trashed_tiles(folder).empty() && !fs::exists(trashed[0].folder),
+              "saved: its files back from the trash, the trash empty: " + error);
+        // Redone and saved: in the trash again; put back from there.
+        (void)apply_terrain_patches(tiles, step.after);
+        check(tiles.save(terrain, error, msts, folder) && !fs::exists(msts / (name + ".t")), "redone, saved: " + error);
+        trashed = trashed_tiles(folder);
+        check(trashed.size() == 1, "in the trash again");
+        // Its place taken again (a file there): refused, nothing moved.
+        write(msts / (name + "_y.raw"), "new");
+        check(!restore_from_trash(folder, trashed[0], error) && fs::exists(trashed[0].folder / "Terrain" / "0_0.terrain.json5") &&
+                  !fs::exists(terrain / "0_0.terrain.json5"),
+              "put back where a file is again: refused (" + error + ")");
+        fs::remove(msts / (name + "_y.raw"), ec);
+        check(restore_from_trash(folder, trashed[0], error) && fs::exists(terrain / "0_0.terrain.json5") && fs::exists(msts / (name + "_y.raw")) &&
+                  trashed_tiles(folder).empty() && !fs::exists(trashed[0].folder),
+              "put back: " + error);
+        auto read_back = folder_tiles(terrain);
+        check(read_back.get(0, 0) && read_back.get(0, 0)->height(512, 512) == 100.0f, "the tile read back as it was");
+        // Deleted for good.
+        const std::vector<std::string> one{"TILES/" + other + "_y.raw"};
+        const auto item = move_to_trash(folder, {1, 0}, one, error);
+        check(item && !fs::exists(msts / (other + "_y.raw")) && trashed_tiles(folder).size() == 1, "moved to the trash: " + error);
+        check(item && delete_from_trash(folder, *item, error) && trashed_tiles(folder).empty() && !fs::exists(item->folder), "deleted for good: " + error);
+        const std::vector<std::string> outside{"../x.t"};
+        check(!move_to_trash(folder, {1, 0}, outside, error), "nothing from outside the project");
+        // A tile made where one was removed, undone: the place stays
+        // cleared; saved, the removed tile's files go to the trash and the
+        // new one's are written.
+        auto again = folder_tiles(terrain);
+        again.remove(0, 0, true);
+        TerrainEdit make(again, BrushSettings{});
+        const std::vector<TerrainKey> keys{{0, 0}};
+        check(make.add_tiles(keys, 10.0, error) && !again.cleared(0, 0) && again.files_removed(0, 0), "made again: " + error);
+        auto made = make.finish();
+        (void)apply_terrain_patches(again, made.before);
+        check(!again.get(0, 0) && again.cleared(0, 0), "undone: cleared again");
+        (void)apply_terrain_patches(again, made.after);
+        check(again.get(0, 0) && again.files_removed(0, 0), "redone: over the removed tile's files");
+        check(again.save(terrain, error, msts, folder) && fs::exists(terrain / "0_0.terrain.json5") && !fs::exists(msts / (name + ".t")),
+              "saved: " + error);
+        trashed = trashed_tiles(folder);
+        check(trashed.size() == 1 && fs::exists(trashed[0].folder / "TILES" / (name + ".t")), "the removed tile's files in the trash");
+        auto newer = folder_tiles(terrain);
+        check(newer.get(0, 0) && near(newer.get(0, 0)->height(512, 512), 10.0), "the new tile written");
+        fs::remove_all(folder, ec);
+    }
+}
+
 void msts_map() {
     bool round = true;
     for (const auto& [lat, lon] : std::vector<std::pair<double, double>>{{48.5, 35.0}, {55.75, 37.6}, {-33.9, 18.4}, {64.0, -21.9}, {10.0, -84.0}}) {
@@ -752,7 +1054,7 @@ void in_a_project() {
     std::error_code ec;
     fs::remove_all(work, ec);
     std::string error;
-    const auto made = project::create_project(work / "p", "Ground", "Ground_test", error);
+    auto made = project::create_project(work / "p", "Ground", "Ground_test", error);
     check(made.has_value(), "a project is made: " + error);
     if (!made) return;
     write(made->content() / "Ground_test.trk", "SIMISA@@@@@@@@@@JINX0r1t______\nTr_RouteFile ( RouteID ( Ground_test ) )\n");
@@ -761,6 +1063,21 @@ void in_a_project() {
         auto sources = assets::terrain_tile_sources(assets::flat_terrain_tile(0, 0, 100.0));
         write(made->terrain() / "0_0.terrain.json5", sources.description);
         for (const auto& [file, bytes] : sources.files) write(made->terrain() / file, bytes);
+    }
+    // Its track (no track scene: the route's database): a line over tile 2, 0.
+    {
+        formats::TrackDatabase database;
+        database.serial = 1;
+        database.nodes.resize(2);
+        auto& node = database.nodes[1];
+        node.index = 1;
+        node.kind = formats::TrackNodeKind::vector;
+        node.sections.push_back({.tile_x = 2, .tile_z = 0, .x = -300.0f, .y = 100.0f, .z = 10.0f});
+        node.sections.push_back({.tile_x = 2, .tile_z = 0, .x = 300.0f, .y = 100.0f, .z = 10.0f});
+        const auto text = formats::write_track_database(database);
+        const auto back = formats::parse_track_database(text);
+        check(back.ok() && back.nodes.size() == 2 && back.nodes[1].sections.size() == 2, "the test's track database reads back: " + back.error);
+        write(made->content() / "Ground_test.tdb", text);
     }
     const auto out = work / "out" / "Ground_test";
     const auto built = project::build_project(*made, {.output = out, .jobs = 2, .version = "test"});
@@ -778,7 +1095,20 @@ void in_a_project() {
         frame.route_content = content;
         const Bridge bridge;
         TerrainTools tools;
-        tools.update({.frame = &frame, .bridge = &bridge, .project = &*made, .world = &world, .tab = Tab::edit, .tool = Tool::terrain});
+        const auto set_new_ground = [&](const project::NewGround& ground, std::string& e) {
+            auto next = *made;
+            next.new_ground = ground;
+            if (!project::save_project(next, e)) return false;
+            made->new_ground = ground;
+            return true;
+        };
+        tools.update({.frame = &frame,
+                      .bridge = &bridge,
+                      .project = &*made,
+                      .world = &world,
+                      .tab = Tab::edit,
+                      .tool = Tool::terrain,
+                      .set_new_ground = set_new_ground});
         // An object on the ground, one far above it.
         const auto house = world.create_model("SHAPES/house.s", {.tile_x = 0, .tile_z = 0, .position = {10.0, 100.0, 20.0}}, "House", error);
         const auto high = world.create_model("SHAPES/lamp.s", {.tile_x = 0, .tile_z = 0, .position = {12.0, 130.0, 20.0}}, "High", error);
@@ -859,6 +1189,160 @@ void in_a_project() {
             check(*ground(tools.tiles(), {-570.0, -600.0}) > 101.0, "the held stroke raised the ground");
             world.undo().undo();
             check(near(*ground(tools.tiles(), {-570.0, -600.0}), 100.0) && near(*ground(tools.tiles(), pressed), 100.0), "undone whole");
+
+            // Adding ground east of the project's tile, one step of the undo.
+            check(tools.has_ground(0, 0) && !tools.has_ground(1, 0), "ground at 0, 0, none at 1, 0");
+            (void)tools.take_updates();
+            const std::vector<TerrainKey> east{{1, 0}};
+            const auto added = tools.add_tiles(east, 90.0);
+            check(added.error.empty() && added.changed && added.tiles == 1 && world.undo().undo_name() == ui::tr("Add ground"),
+                  "a tile added: " + added.error + " " + world.undo().undo_name());
+            {
+                const auto* a = tools.tiles().get(0, 0);
+                const auto* b = tools.tiles().get(1, 0);
+                double off = a && b ? 0.0 : 1e9;
+                for (std::uint32_t r = 0; a && b && r <= assets::terrain_cells; ++r)
+                    off = (std::max)(off, static_cast<double>(std::abs(a->height(r, assets::terrain_cells) - b->height(r, 0))));
+                check(off == 0.0, "its edge the project tile's (" + std::to_string(off) + " m)");
+            }
+            const auto shown = tools.take_updates();
+            check(std::any_of(shown.begin(), shown.end(), [](const TerrainUpdate& u) { return u.tile_x == 1 && u.tile_z == 0 && u.tile && u.whole; }),
+                  "the game gets the new tile");
+            world.undo().undo();
+            const auto gone = tools.take_updates();
+            check(!tools.has_ground(1, 0) && std::any_of(gone.begin(), gone.end(), [](const TerrainUpdate& u) { return u.tile_x == 1 && u.tile_z == 0 && !u.tile; }),
+                  "undone: none there, the game told");
+            world.undo().redo();
+            check(tools.has_ground(1, 0), "redone");
+            check(tools.save(error) && fs::exists(made->terrain() / "1_0.terrain.json5"), "saved as the project's own: " + error);
+            // A tile with objects stays; one with track stays; the new one goes.
+            const auto kept = tools.tile_contents(0, 0);
+            check(kept.ground && kept.objects == 2 && !kept.track, "two objects on 0, 0: " + std::to_string(kept.objects));
+            const auto refused = tools.remove_tile(0, 0);
+            check(!refused.error.empty() && tools.has_ground(0, 0) && !refused.changed, "a tile with objects stays: " + refused.error);
+            const std::vector<TerrainKey> further{{2, 0}};
+            check(tools.add_tiles(further, 90.0).changed, "a tile at 2, 0");
+            const auto tracked = tools.tile_contents(2, 0);
+            check(tracked.ground && tracked.track && tracked.objects == 0, "track over 2, 0");
+            check(!tools.remove_tile(2, 0).error.empty() && tools.has_ground(2, 0), "a tile with track stays");
+            const auto removed = tools.remove_tile(1, 0);
+            check(removed.error.empty() && removed.changed && !tools.has_ground(1, 0) && world.undo().undo_name() == ui::tr("Remove a tile"),
+                  "a tile with nothing on it removed: " + removed.error);
+            check(tools.has_ground(0, 0) && tools.has_ground(2, 0), "its neighbours stay");
+            const auto edited = tools.edited_updates();
+            check(std::any_of(edited.begin(), edited.end(), [](const TerrainUpdate& u) { return u.tile_x == 1 && u.tile_z == 0 && !u.tile; }),
+                  "the game is given none there again after a build");
+            world.undo().undo();
+            check(tools.has_ground(1, 0), "the removal undone");
+            world.undo().redo();
+            check(tools.save(error) && !fs::exists(made->terrain() / "1_0.terrain.json5") && tools.trash().size() == 1 &&
+                      tools.trash()[0].tile == TerrainKey{1, 0},
+                  "saved: its source in the trash: " + error);
+
+            // Put back from the trash: refused while ground is there again
+            // (unsaved too) or its place has changes not saved.
+            const auto item = core::path_text(tools.trash()[0].folder.filename());
+            std::string message;
+            const std::vector<TerrainKey> refill{{1, 0}};
+            check(tools.add_tiles(refill, 70.0).changed, "ground there again");
+            check(!tools.restore_trashed(item, message) && message.find("1, 0") != std::string::npos, "put back: refused, ground there (" + message + ")");
+            world.undo().undo();
+            check(!tools.has_ground(1, 0) && !tools.restore_trashed(item, message), "refused while not saved (" + message + ")");
+            check(tools.save(error), "saved: " + error);
+            (void)tools.take_updates();
+            check(tools.restore_trashed(item, message) && tools.has_ground(1, 0) && fs::exists(made->terrain() / "1_0.terrain.json5") &&
+                      tools.trash().empty(),
+                  "put back: " + message);
+            {
+                const auto back = tools.take_updates();
+                const auto* tile = tools.tiles().get(1, 0);
+                check(tile && near(tile->height(512, 1024), 90.0, 0.02) &&
+                          std::any_of(back.begin(), back.end(), [](const TerrainUpdate& u) { return u.tile_x == 1 && u.tile_z == 0 && u.tile && u.whole; }),
+                      "the tile as it was, the game told");
+            }
+            check(tools.remove_tile(1, 0).changed && tools.save(error) && tools.trash().size() == 1, "removed and saved again: " + error);
+
+            // The new tile's height and ground kept in the project.
+            check(tools.usual_ground().empty(), "no ground on the project's tiles to take");
+            answer = call_tool(endpoint, "terrain_new_ground", R"({"height":77.5,"texture":"terrain.ace"})", &failed);
+            {
+                std::string read_error;
+                const auto reread = project::load_project(made->root, read_error);
+                check(!failed && reread && reread->new_ground.height == 77.5 && reread->new_ground.texture == "terrain.ace" &&
+                          tools.new_tile_height == 77.5,
+                      "terrain_new_ground kept in project.json5: " + answer + read_error);
+            }
+            answer = call_tool(endpoint, "terrain_add_tiles", R"({"tiles":[{"tile_x":30,"tile_z":30}]})", &failed);
+            {
+                const auto* tile = tools.tiles().get(30, 30);
+                check(!failed && answer.find("\"from_beside\": false") != std::string::npos && tile && tile->patch_shaders.size() == 1 &&
+                          tile->patch_shaders[0].textures.front() == "terrain.ace" && near(tile->height(512, 512), 77.5),
+                      "a lone tile: the project's ground and height: " + answer);
+            }
+            world.undo().undo();
+            answer = call_tool(endpoint, "terrain_new_ground", R"({"clear":true})", &failed);
+            check(!failed && made->new_ground.empty(), "unset: " + answer);
+
+            // MCP: add and remove.
+            answer = call_tool(endpoint, "terrain_add_tiles", R"({"tiles":[{"tile_x":-1,"tile_z":0},{"tile_x":0,"tile_z":0}],"height":95})", &failed);
+            {
+                const auto parsed = core::json5::parse(answer);
+                const auto* count = parsed.ok() ? parsed.value->find("made") : nullptr;
+                const auto* had = parsed.ok() ? parsed.value->find("had_ground") : nullptr;
+                check(!failed && count && count->number == 1.0 && had && had->number == 1.0, "terrain_add_tiles: " + answer);
+            }
+            check(world.undo().undo_name() == std::string("MCP: ") + ui::tr("Add ground") && tools.has_ground(-1, 0), "its step: " + world.undo().undo_name());
+            check(tools.save(error), "saved: " + error);
+            answer = call_tool(endpoint, "terrain_remove_tile", R"({"tile_x":0,"tile_z":0})", &failed);
+            {
+                const auto parsed = core::json5::parse(answer);
+                const auto* gone_flag = parsed.ok() ? parsed.value->find("removed") : nullptr;
+                const auto* objects = parsed.ok() ? parsed.value->find("objects") : nullptr;
+                check(!failed && gone_flag && !gone_flag->boolean && objects && objects->number == 2.0, "terrain_remove_tile refused: " + answer);
+            }
+            const auto removed_flag = [](const std::string& text) {
+                const auto parsed = core::json5::parse(text);
+                const auto* flag = parsed.ok() ? parsed.value->find("removed") : nullptr;
+                return flag && flag->is_boolean() ? std::optional<bool>(flag->boolean) : std::nullopt;
+            };
+            answer = call_tool(endpoint, "terrain_remove_tile", R"({"tile_x":-1,"tile_z":0,"check":true})", &failed);
+            check(!failed && tools.has_ground(-1, 0) && removed_flag(answer) == false, "check only: " + answer);
+            answer = call_tool(endpoint, "terrain_remove_tile", R"({"tile_x":-1,"tile_z":0})", &failed);
+            check(!failed && !tools.has_ground(-1, 0) && removed_flag(answer) == true
+                      && world.undo().undo_name() == std::string("MCP: ") + ui::tr("Remove a tile"),
+                  "terrain_remove_tile: " + answer);
+
+            // MCP: the trash.
+            check(tools.save(error), "saved: " + error);
+            answer = call_tool(endpoint, "terrain_trash", "{}", &failed);
+            // items[0]: the tile -1, 0 (put back below), items[1]: the other
+            // (deleted for good). Chosen by the tile, not by the list's
+            // order: two tiles removed in the same second are listed by
+            // their folders' names.
+            std::vector<std::string> items;
+            {
+                const auto parsed = core::json5::parse(answer);
+                const auto* list = parsed.ok() ? parsed.value->find("items") : nullptr;
+                std::string west, other;
+                if (list && list->is_array())
+                    for (const auto& entry : list->items) {
+                        const auto* name = entry.find("item");
+                        const auto* x = entry.find("tile_x");
+                        if (!name || !name->is_string()) continue;
+                        (x && x->is_number() && x->number == -1.0 ? west : other) = name->string;
+                        items.push_back(name->string);
+                    }
+                check(!failed && items.size() == 2 && !west.empty() && !other.empty(), "terrain_trash: " + answer);
+                if (items.size() == 2 && !west.empty() && !other.empty()) items = {west, other};
+            }
+            if (items.size() == 2) {
+                answer = call_tool(endpoint, "terrain_trash_delete", R"({"item":")" + items[1] + R"("})", &failed);
+                check(failed && tools.trash().size() == 2, "delete without confirm: refused: " + answer);
+                answer = call_tool(endpoint, "terrain_trash_delete", R"({"item":")" + items[1] + R"(","confirm":true})", &failed);
+                check(!failed && tools.trash().size() == 1, "terrain_trash_delete: " + answer);
+                answer = call_tool(endpoint, "terrain_trash_restore", R"({"item":")" + items[0] + R"("})", &failed);
+                check(!failed && tools.trash().empty() && tools.has_ground(-1, 0), "terrain_trash_restore: " + answer);
+            }
         }
         tools.update({.frame = nullptr, .bridge = &bridge, .project = nullptr, .world = &world});
         world.detach();
@@ -877,6 +1361,7 @@ int main() {
     msts_map();
     frame_rate();
     msts_neighbours();
+    adding_and_removing();
     in_a_project();
     if (failures) {
         std::cerr << failures << " failure(s)\n";

@@ -179,6 +179,41 @@ server adds a byte to its answer to `openrts_hello` (docs/net.md): 1 when
 the game is a thunderstorm. An openRTS player then plays it (with the rain
 it was given). Older players read only the features.
 
+**The server's weather while it runs** (2026-11-21, the organiser): the
+server sets the game's weather at any time (its window's top bar, the
+`weather` command) and sends it to its openRTS players and consoles with
+`0x45FA` `openrts_weather` (`net::OpenrtsWeather`): one that stands
+(clear, snow, rain, a thunderstorm), or the dynamic weather below, the same
+for everyone by the server's seed, its settings and its clock (the game
+seconds the cycle has run, kept by the server, stopped while paused, sent
+again every 30 s; a player's cycle takes it and runs on). The start form's
+"Динамическая (openRTS)" starts the game with it. RTS's players keep their
+login's weather; the hello's thunderstorm counts only from a server that
+sends no weather.
+
+**The server's rain strength and wind** (2026-12-20, the user): the
+server also sets how hard the rain and snow fall and the wind near the
+ground for everyone (its window's "Время и погода" tab, a dispatcher's
+console's "Погода", the `precipitation` and `wind` commands) and sends
+them with `0x45D8` `openrts_weather_effects`
+(`net::OpenrtsWeatherEffects`, 14 bytes: u8 the strength as the players'
+"Сила дождя и снега", 0 as the weather .. 5 a blizzard; f32 the own
+amount, 0.1–3; u8 the wind, 0 the route's environment's, 1 set; f32 its
+speed, m/s, 0–40; f32 the bearing it blows from, degrees, 0 north, 90
+east), a package of its own as `openrts_clock` (`openrts_weather`'s length
+is fixed; an older openRTS drops a package it does not know, so it plays
+on with its own settings). A later build may add fields after these; a
+player reads what it knows. While connected to a server that sends it, a
+player's own strength and wind are greyed out in the World tab, showing
+the server's, with "В сетевой игре силу дождя и снега и ветер задаёт
+сервер"; they come back as they were after the game. The server's choice
+is kept in its `server_window.ini` (`precipitation`,
+`precipitation_amount`, `wind`, `wind_speed`, `wind_from`) and the next
+start begins with it; it goes out at a player's login with the weather
+and the clock, and again at every change. With the server's dynamic
+weather its strength works as a player's own does (below): the rain still
+comes and goes by the weather.
+
 ## Dynamic weather (openRTS's own, 2026-11-18)
 
 Testers' proposal: a weather that changes by itself, by the season, and
@@ -415,7 +450,8 @@ sprites) draws its own (`renderer::WeatherParticleRenderer`):
     the grains settling.
   - `--wind <m/s>`: the wind near the ground this run (every layer of the
     environment's wind so strong, its direction kept); the clouds keep the
-    weather's.
+    weather's. A wind set by hand (below) or by the server is taken
+    instead.
 - **The lamps' beams.** The nearest four cones (headlights, searchlights,
   a mast's floodlight; `extra_light_cone`, reach at least 5 m) whose beam
   reaches the box light the drops and flakes inside them in their colour,
@@ -449,6 +485,109 @@ sprites) draws its own (`renderer::WeatherParticleRenderer`):
   from 1.5 m (by the sign alone the snow split down the middle of the view,
   the seam going with the head). They stay in the world when the scene's
   origin moves.
+- **Lit as the surfaces are** (2026-12-20; the experimental path with the
+  linear HDR frame; RTS's path and the gamma frame keep the look above:
+  the scene's light on a surface facing up and the beams, clamped to
+  white; HDR off, the launcher's "HDR", is the gamma frame). The user
+  (2026-12-20): at a snowy dawn the flakes stood dark against the
+  bright sky ("like ash"), at night under yellow lamps the far ones were
+  saturated yellow points ("like sparks") and the near ones grey blobs,
+  and all the flakes looked alike. The drops and flakes now take
+  SceneEffects' group (`WeatherParticleRenderer::render`'s `effects`,
+  `renderer/shaders/world/weather_particles_lit.wgsl`) and are lit in the
+  surfaces' units:
+  - *How a flake scatters.* A flake has no side facing up, so its light is
+    its phase function: half a white Lambert sphere's (2/3 of a white
+    surface facing the light with the light behind the eye, none straight
+    through), half ice's forward scattering (Henyey-Greenstein, g 0.6).
+    Both average 1/4 over all ways, as a white diffuser does: looking
+    towards the light a flake shows 1.25 of what a white surface facing it
+    shows, across it 0.16, with the light behind the eye 0.35. So a flake
+    between the eye and the sun or a lamp glows round it instead of
+    showing dark against the sky.
+  - *Plates of ice.* A flake is thin plates of ice, and a plate lets the
+    light behind it through as a window pane does: part of each flake
+    shows what is behind it (the sky's probe straight behind it, all its
+    bands; the snow lying when the eye looks down through it), the rest
+    scatters as above. Some 60 % in the small single crystals, 25 % in
+    the big clumps of many. Seen on 2026-12-20, once the overcast's sky
+    was brighter at the horizon than overhead: the flakes stood dark grey
+    against the sky again, the user's "ash". Opaque, a flake lit half
+    by that sky and half by the darker snow lying showed some 0.75 of the
+    sky behind it; now it shows nearly that sky, and against dark trees
+    still the light it scatters.
+  - *The sky and the ground.* The sky's probe (SH9, the sky light of the
+    surfaces) seen through the phase function's bands (1, 0.078, 0.21),
+    looking back along the eye's ray; RTS's night light where that is
+    more, as the surfaces take it; as open as the sky is round the eye
+    (a tunnel). Without the probe the surfaces' old sky light. The snow
+    lying below (`flake_snow_below`, by how much lies): the probe's ground
+    reflects as "Ground bounce" sets (some 0.2), a snowfield 0.8, so
+    the flake's lower half takes snow as bright as the sky and the sun
+    above make it instead (half its light comes from below); without it
+    the flakes stood grey against the trees, darker than the snow lying.
+  - *The sun.* The surfaces' sun (its colour after the overcast), through
+    the clouds' shadow and one look into the cab's or the cascade's shadow
+    map (no filter: the flakes move), by the phase function; only with the
+    sun up, in full from some 3 degrees (RTS's tables give a sun before
+    sunrise too: a surface facing up takes none of it then, the flakes had
+    taken it all and shone as yellow specks at dawn).
+  - *The lamps.* The same lamps as above (the nearest eight spheres and
+    cones that reach the box) by the surfaces' light shapes and fall-off:
+    photometric inverse square or the physical fall-off ("Physical light
+    falloff"), else RTS's shapes; linear, not clamped, weaker by day as
+    theirs. A
+    yellow lamp makes the snow under it yellow as it makes the ground; it
+    is no longer clamped into saturated points. The snow lying under a
+    flake, lit by the lamp as the flake is, lights the flake's lower half
+    too, as the sky's light off the snow does: without it the near flakes
+    stood as grey blobs over the lit snow under a floodlight.
+  - *The air between* as on the surfaces: the aerial perspective with its
+    land's end, else RTS's fog: far flakes fade into the haze.
+  - *Far flakes.* A falling flake smaller than a pixel and a half is drawn
+    that big (no pixel's middle missed, no sparkle) and fainter by the
+    area it covers (before: by the square root of its width), so far snow
+    is a faint haze, not points. Rain keeps its streaks as they were. A
+    flake streaked by the wind or the run (a 1/60 s exposure) is as faint
+    as the share of it each point of the streak is covered: the flake's
+    length over the streak's, at least a quarter (the streaks flying at
+    the windscreen stay seen); they were opaque rods in a wind.
+  - *Each its own* (the falling flakes; from the flake's hash, shown only:
+    the flakes kept in the eddies keep their places):
+    - sizes: many small, few large, an exponential spread (as snowfalls
+      measure), radius 0.35 cm up, some 1.1 cm on average as before, up
+      to 2.35 cm; in a calm light snow (fully at a strength up to 0.8 and
+      a wind up to 2 m/s, none from 1.8 or 5 m/s) up to 3.6 cm, big wet
+      flakes;
+    - shapes: an outline of two or three broad lobes and five to seven
+      small ones, soft at the edge and thinner at the rim, turned and
+      mirrored each its own way, turning slowly (up to 0.2 turns a second);
+      shown from 1.5 pixels across, fully from 3.5;
+    - tumbling: seen narrower and wider as a flat flake turning over
+      (0.65–1 of its width), a little dimmer and brighter with it (8 %),
+      once to three times a second;
+    - flutter: a sway of 1.5–4 cm at 2–2.6 times a second on top of the
+      air's, each with its own phase;
+    - opacity 0.4–1 (most nearly 1) and brightness ±20 % round a white
+      diffuser's (before: round 0.92 of it).
+  - The drifting snow, the snow from the wheels and the rain keep their
+    shapes; the lamps' beams in the air (below) are as before.
+  - *Cost.* The falling drops and flakes are lit once each before the
+    scene (`WeatherParticleRenderer::light`: a point a flake that may be
+    seen, in the view with a tenth and a metre round it or within 2 m,
+    into a texel of an rgba16float texture; "rain and snow lit" among the
+    GPU passes), then drawn with that light; the drifting snow and the snow
+    from the wheels are lit at their vertices. Both looks draw a quad's
+    four corners once (an index buffer), not six. Lit at each vertex, the
+    lit look had cost 0.5 ms more than the old one at noon and 1.3 ms more
+    at night under a station's floodlights. Now, at "Blizzard" with a 30 m
+    reach (some 1.08 million flakes, in the eddies), 1280×720, DLSS, TAA
+    and TAAU off, an RTX 4070 Ti SUPER: the old look's particles some
+    0.2 ms at noon and 0.5–0.7 ms at night; the lit look's 0.25–0.45 ms
+    more at noon and 0.25 ms more at night (its light pass 0.14 and
+    0.25 ms of that), the main pass at night no dearer than the old look's
+    (whose lamps are taken at every vertex). At the usual 18 m reach a
+    quarter of the flakes.
 - **Strength.** "Rain and snow strength": as the weather, drizzle, rain, a
   downpour, the player's own (0.1–3) or a blizzard (3: snow's flakes
   40 000 × the strength, past 2 thickening by 1 + 1.5 × the excess, so
@@ -456,7 +595,29 @@ sprites) draws its own (`renderer::WeatherParticleRenderer`):
   the glass and the fog. With the dynamic weather it is how hard its rain
   falls, not that it falls: the rain still comes and goes by the weather,
   grown to the strength from its first drops (a quarter of the
-  precipitation).
+  precipitation). In a network game the server's strength stands
+  (Network, above).
+- **Wind** (2026-12-20, the user; the World tab under the strength,
+  `ui/weather_controls.cpp`, `viewer/src/weather_cycle.cpp`
+  `scene_wind`): "Ветер: как в окружении маршрута" (by default, as
+  before: the environment file's layers; under it in words what the
+  environment blows, e.g. "в окружении маршрута: западный (с запада),
+  3 м/с") or "задан вручную": "Скорость ветра, м/с" (0–30) and "Откуда
+  дует, градусы" (the compass bearing it blows from: 0 north, 90 east,
+  180 south, 270 west), with what that is in words beside them
+  ("северо-западный (с северо-запада), 7 м/с"; under 0.5 m/s "штиль").
+  Remembered (`world_wind`, `world_wind_speed`, `world_wind_from`). Set by
+  hand it is one layer up to the environment's lowest layer that blows
+  (200 m, RTS's usual, without one), written as RTS's environments write
+  theirs, (1 0 0) at 3 m/s: its direction speed / 3 long, its speed 3. So
+  the rain and snow (direction × speed: the drops, the flakes, the eddies,
+  the air round the eye, the drifting snow past 4 m/s) and the smoke and
+  the snow from the wheels (rts1.exe 0x50D3B4 takes the direction alone)
+  all follow the speed set; at 0 nothing drifts. A change takes effect at
+  once, without loading the environment again (`ViewerScene::refresh_wind`:
+  the wind is set again when the choice, the server's, `--wind` or the
+  environment changes). The clouds keep the weather's drift: they are not
+  changed. In a network game the server's wind stands (Network, above).
 - **Fog.** "Fog in rain and snow" (on by default): while it falls the fog
   ends nearer, 3500 m (snow 2200 m) over 1 + 1.5 × the strength + 25 ×
   its excess over 2 squared: a blizzard's some 70 m, the land beyond white

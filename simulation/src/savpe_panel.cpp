@@ -103,6 +103,10 @@ void SavpePanel::set_power(const bool on) {
     page_ = on ? Page::boot : Page::off;
     since_ = 0.0f;
     counting_ = false;
+    started_ = false;
+    // ТЕСТ's star lit at power on: the pause, taken off by ТЕСТ when the
+    // train is to leave its first stop (testers 2026-12-21, the old one's).
+    if (on) star_ = true;
     entry_.clear();
     for (auto& t : texts_) t.clear();
 }
@@ -119,6 +123,7 @@ void SavpePanel::set_stops(std::vector<double> along, std::vector<double> length
         departure_.clear();
     }
     counting_ = false;
+    started_ = false;
 }
 
 void SavpePanel::set_dates(const std::string_view today, const std::string_view base) {
@@ -129,7 +134,14 @@ void SavpePanel::set_dates(const std::string_view today, const std::string_view 
 bool SavpePanel::at_stop(const std::size_t i, const double at) const noexcept {
     if (i >= along_.size()) return false;
     const double length = (std::max)(i < lengths_.size() ? lengths_[i] : 0.0, 50.0);
-    return at >= along_[i] - length - 20.0 && at <= along_[i] + passed_beyond;
+    const double from = along_[i] - length - 20.0 - (i == 0 ? start_reach : 0.0);
+    return at >= from && at <= along_[i] + beyond(i);
+}
+
+double SavpePanel::beyond(const std::size_t i) const noexcept {
+    if (i + 1 >= along_.size()) return passed_beyond;
+    const double next_from = along_[i + 1] - (std::max)(i + 1 < lengths_.size() ? lengths_[i + 1] : 0.0, 50.0) - 20.0;
+    return std::clamp(next_from - along_[i], passed_least, passed_beyond);
 }
 
 std::optional<std::uint32_t> SavpePanel::take_entered_train() noexcept {
@@ -201,17 +213,22 @@ void SavpePanel::commit_entry() {
     }
 }
 
-void SavpePanel::press(const SavpeKey key, const int digit) {
-    if (page_ == Page::off || page_ == Page::boot) return;
+bool SavpePanel::press(const SavpeKey key, const int digit) {
+    if (page_ == Page::off || page_ == Page::boot) return false;
     if (page_ == Page::run) {
         if (key == SavpeKey::f1) {
             start_entry(Page::staff);
         } else if (key == SavpeKey::test) {
             star_ = !star_;
         } else if (key == SavpeKey::go) {
+            counting_ = false;
+            // The first ПУСК since the power came: the welcome, nothing counted.
+            if (keyed_ && !started_) {
+                started_ = true;
+                return true;
+            }
             // ПУСК: the way from the stop it stands at to the next one (or
             // between two, to the one ahead).
-            counting_ = false;
             if (last_place_) {
                 std::optional<std::size_t> here;
                 for (std::size_t i = 0; i < along_.size(); ++i)
@@ -225,15 +242,16 @@ void SavpePanel::press(const SavpeKey key, const int digit) {
                         }
                 counting_ = target_ < along_.size();
             }
+            return true;
         }
-        return;
+        return false;
     }
     if (page_ == Page::menu) {
         if (key == SavpeKey::extra) {
             page_ = Page::run;
             entry_.clear();
         }
-        return;
+        return false;
     }
     if (key == SavpeKey::digit && digit >= 0 && digit <= 9) {
         for (auto& c : entry_)
@@ -244,6 +262,7 @@ void SavpePanel::press(const SavpeKey key, const int digit) {
     } else if (key == SavpeKey::extra) {
         commit_entry();
     }
+    return false;
 }
 
 void SavpePanel::update(const float dt, const SavpePanelInputs& in) {
@@ -256,7 +275,7 @@ void SavpePanel::update(const float dt, const SavpePanelInputs& in) {
         since_ = 0.0f;
     }
     // Past the stop it counted to: the count stands at 0 till the next ПУСК.
-    if (counting_ && (target_ >= along_.size() || (in.place && *in.place > along_[target_] + passed_beyond))) counting_ = false;
+    if (counting_ && (target_ >= along_.size() || (in.place && *in.place > along_[target_] + beyond(target_)))) counting_ = false;
     show(in);
 }
 
@@ -325,7 +344,8 @@ void SavpePanel::show(const SavpePanelInputs& in) {
     t[8] = u"*";
     t[9] = u"00:00*";
     if (in.limit > 0.0f) t[10] = kmh(in.limit);
-    if (arrival_.empty() || !in.place) return;
+    // Before the first ПУСК no times either (as without a timetable).
+    if (arrival_.empty() || !in.place || !started()) return;
     const double at = *in.place;
     const bool standing = std::abs(in.speed) < 0.3f;
     double due = -1.0, way = 0.0;

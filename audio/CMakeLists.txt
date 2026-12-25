@@ -1,10 +1,12 @@
 add_library(openrts_audio STATIC
+    src/announcer.cpp
     src/audio_engine.cpp
     src/echo_node.cpp
     src/interior_acoustics.cpp
     src/miniaudio.cpp
     src/sound_bank.cpp
     src/sound_instance.cpp
+    src/speaker_filter.cpp
     src/voice.cpp
     src/world_sounds.cpp)
 openrts_configure_target(openrts_audio)

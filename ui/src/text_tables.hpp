@@ -40,5 +40,7 @@ struct TextPair {
 [[nodiscard]] std::span<const TextPair> mods_texts();
 // The speed recorder tape: its analysis, table, rules (text_tape.cpp).
 [[nodiscard]] std::span<const TextPair> tape_texts();
+// openRTS's sky's settings: its air, the colours of the sky and sunsets (text_sky.cpp).
+[[nodiscard]] std::span<const TextPair> sky_texts();
 
 } // namespace openrts::ui

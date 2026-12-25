@@ -1967,7 +1967,8 @@ Bytes encode_console_state(const ConsoleState& s) {
     for (const auto& u : s.users) {
         w.u32(u.id);
         w.text_u32(u.nick);
-        w.u8(static_cast<std::uint8_t>((u.connected ? 1 : 0) | (u.playing ? 2 : 0) | (u.console ? 4 : 0) | (u.placed ? 8 : 0)));
+        w.u8(static_cast<std::uint8_t>((u.connected ? 1 : 0) | (u.playing ? 2 : 0) | (u.console ? 4 : 0) | (u.placed ? 8 : 0) |
+                                       (u.host ? 16 : 0) | (u.assistant ? 32 : 0)));
         w.f32(u.camera_x);
         w.f32(u.camera_z);
         w.u32(static_cast<std::uint32_t>(u.trains.size()));
@@ -2022,6 +2023,8 @@ std::optional<ConsoleState> decode_console_state(const ByteView body) {
             u.playing = (flags & 2) != 0;
             u.console = (flags & 4) != 0;
             u.placed = (flags & 8) != 0;
+            u.host = (flags & 16) != 0;
+            u.assistant = (flags & 32) != 0;
             u.camera_x = r.f32();
             u.camera_z = r.f32();
             const auto count = r.u32();
@@ -2314,6 +2317,33 @@ std::optional<OpenrtsClock> decode_openrts_clock(const ByteView body) {
     return c;
 }
 
+Bytes encode_openrts_weather_effects(const OpenrtsWeatherEffects& e) {
+    WireWriter out;
+    out.u8(e.strength);
+    out.f32(e.amount);
+    out.u8(e.wind);
+    out.f32(e.wind_speed);
+    out.f32(e.wind_from);
+    return out.take();
+}
+
+std::optional<OpenrtsWeatherEffects> decode_openrts_weather_effects(const ByteView body) {
+    // Read as far as this build knows: a later one's fields after them left.
+    WireReader r(body);
+    OpenrtsWeatherEffects e;
+    e.strength = r.u8();
+    e.amount = r.f32();
+    e.wind = r.u8();
+    e.wind_speed = r.f32();
+    e.wind_from = r.f32();
+    if (!r.ok() || e.strength > 5 || e.wind > 1 || !std::isfinite(e.amount) || !std::isfinite(e.wind_speed) || !std::isfinite(e.wind_from))
+        return std::nullopt;
+    e.amount = std::clamp(e.amount, 0.1f, 3.0f);
+    e.wind_speed = std::clamp(e.wind_speed, 0.0f, 40.0f);
+    e.wind_from = std::fmod(std::fmod(e.wind_from, 360.0f) + 360.0f, 360.0f);
+    return e;
+}
+
 std::optional<OpenrtsWeather> decode_openrts_weather(const ByteView body) {
     OpenrtsWeather w;
     const bool ok = parse_body(body, [&](WireReader& r) {
@@ -2476,6 +2506,19 @@ std::optional<std::uint16_t> decode_openrts_hello(const ByteView body) {
     const auto features = r.u16();
     if (!r.ok()) return std::nullopt;
     return features;
+}
+
+Bytes encode_openrts_host_rights(const OpenrtsHostRights& rights) {
+    WireWriter w;
+    w.u8(static_cast<std::uint8_t>((rights.host ? 1 : 0) | (rights.assistant ? 2 : 0)));
+    return w.take();
+}
+
+std::optional<OpenrtsHostRights> decode_openrts_host_rights(const ByteView body) {
+    WireReader r(body);
+    const auto flags = r.u8();
+    if (!r.ok()) return std::nullopt;
+    return OpenrtsHostRights{.host = (flags & 1) != 0, .assistant = (flags & 2) != 0};
 }
 
 Bytes encode_helper_note(const HelperNote& n) {

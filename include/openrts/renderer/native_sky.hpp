@@ -14,6 +14,7 @@
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
+#include <openrts/renderer/atmosphere.hpp>
 #include <openrts/renderer/cloud_shadow.hpp>
 #include <openrts/renderer/fog_ring.hpp>
 
@@ -64,11 +65,12 @@ inline constexpr float native_sky_sun = 20.0f;
 
 // The atmosphere's light (linear, scaled by native_sky_sun) reaching a point
 // `altitude` m above sea level from `view` (unit, y up), the sun towards
-// `to_sun`. The CPU twin of the shader's: for the clouds' ambient light, the
-// fog colour and tests.
-[[nodiscard]] glm::vec3 atmosphere_radiance(float altitude, const glm::vec3& view, const glm::vec3& to_sun);
+// `to_sun`, through the air `air` (atmosphere.hpp; the Earth's by default).
+// The CPU twin of the shader's: for the clouds' ambient light, the fog
+// colour and tests.
+[[nodiscard]] glm::vec3 atmosphere_radiance(float altitude, const glm::vec3& view, const glm::vec3& to_sun, const Atmosphere& air = {});
 // The share of sunlight left after the atmosphere at `altitude` (per channel).
-[[nodiscard]] glm::vec3 atmosphere_transmittance(float altitude, const glm::vec3& to_sun);
+[[nodiscard]] glm::vec3 atmosphere_transmittance(float altitude, const glm::vec3& to_sun, const Atmosphere& air = {});
 
 struct NativeSkyFrame {
     glm::vec3 to_sun{0.0f, 1.0f, 0.0f}; // unit, below the horizon at night
@@ -132,6 +134,12 @@ public:
     [[nodiscard]] glm::vec3 horizon_colour() const noexcept;
     // The horizon by direction, for the fog (FogRing).
     [[nodiscard]] FogRing fog_ring() const noexcept;
+    // The scene's light under the player's air (atmosphere()): the sun's
+    // light through it and the sky's on a surface facing up, over the
+    // Earth's (linear, per channel, 0..2; exactly 1 with the Earth's air and
+    // at night). RTS's sun and sky colours are multiplied by them.
+    [[nodiscard]] glm::vec3 sun_tint() const noexcept;
+    [[nodiscard]] glm::vec3 sky_tint() const noexcept;
     // The clouds' shadow on the ground: the map render_clouds() draws (1024 x
     // 1024 texels over 16 km, every fourth frame), where it lies for this
     // frame's eye and the sun; strength 0 before it is first drawn, with

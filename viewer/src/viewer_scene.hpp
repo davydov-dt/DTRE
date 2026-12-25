@@ -193,6 +193,7 @@ struct SceneInput {
     bool car_view = false;        // F3: orbit the train's first car, then its last, then back
     bool signal_names = false;    // Ctrl+F7: signal names near the camera
     bool activity_journal = false; // F11 (RTS): the scenario's messages
+    bool savpe_timetable = false;  // Ctrl+F11 (openRTS): the САВПЭ's timetable while driving
     bool activity_menu = false;    // F8 (RTS): the scenario's menu (reports)
     bool tape_window = false;      // Ctrl+F9 (openRTS): the tape window open or shut
     // Ctrl+F (openRTS): from the engineer (in a cab, on foot) to the free
@@ -431,6 +432,8 @@ public:
     // A network game: no pause of one's own (the others run on; the
     // server's pause is everyone's).
     [[nodiscard]] virtual bool networked() const { return false; }
+    // A network game's player with no train of his own (nothing of his to save).
+    [[nodiscard]] virtual bool networked_without_train() const { return false; }
     // The script mods' world in this scene (game_mods_world.hpp: its trains,
     // track, ground, weather); nullptr: none.
     [[nodiscard]] virtual GameModWorld* mod_world() { return nullptr; }
@@ -657,6 +660,9 @@ struct SceneContent {
     // Route scenes: the realistic air with the pneumatics of parts for this
     // run (--physical-air; docs/pneumatics.md), nothing remembered.
     bool physical_air = false;
+    // Route scenes: no train comes off the rails in this run (--no-derail,
+    // TrainSettings::derailment), nothing remembered; not in a network game.
+    bool no_derail = false;
     // Route scenes: save the situation under this name once the train
     // stands on the track (--save-situation).
     std::string save_situation;
@@ -670,6 +676,9 @@ struct SceneContent {
     // after the snapshot's end.
     std::shared_ptr<net::RtsConnection> connection;
     std::string server_address; // as --mp-connect gave it
+    // The login's nick and dispatcher password: the game logs in again by
+    // itself when the connection breaks (NetRejoin).
+    std::string server_nick, server_password;
     std::vector<net::ReceivedPackage> early;
     // Route scenes: logged in to an openRTS server as the dispatcher's
     // console (--mp-console): Track control and the console's window.

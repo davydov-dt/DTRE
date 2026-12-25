@@ -229,13 +229,23 @@ simulation::CabBrakeControls cab_brake_controls(const BrakesParameters& p, const
                   std::any_of(p.stop_valves.begin(), p.stop_valves.end(), on);
     c.epk = (exchange.flags & 0x01000000u) != 0;
     c.keep_equalising = (exchange.before & 0x4000u) != 0;
+    // The 367 out of its working state also shuts the independent brake
+    // valve's line to the cylinders (its third valve; Крылов 1983, §28,
+    // p. 117): the 254, its second and the 4ВК work nothing, the cylinders
+    // keep what they had (the independent brake's target held). Until
+    // 2026-12-23 they went on braking and releasing with the lock off
+    // (testers: the ВЛ10; RTS's do not). Not the plain «Кран НМ» in the
+    // 367's place of an engine with a separating cock (BR_RAZOBSHK: the
+    // ЧС7's): that one shuts the driver's valve's feed only.
+    const bool lock_off = valve.blocked && !p.separating_fitted;
     const auto independent = [&](const std::int32_t id, const std::int32_t cock) -> std::optional<simulation::IndependentPosition> {
-        if (id < 0 || (cock >= 0 && state(cock) == 0)) return std::nullopt;
+        if (id < 0 || lock_off || (cock >= 0 && state(cock) == 0)) return std::nullopt;
         return simulation::independent_position_of(state(id), p.flipped);
     };
     c.independent = independent(ids.independent, ids.independent_cock);
     c.independent2 = independent(ids.independent2, ids.independent2_cock);
-    if (ids.vk4 >= 0 && !(ids.vk4_cock >= 0 && state(ids.vk4_cock) == 0)) c.vk4 = simulation::vk4_position_of(state(ids.vk4), p.flipped);
+    if (ids.vk4 >= 0 && !lock_off && !(ids.vk4_cock >= 0 && state(ids.vk4_cock) == 0))
+        c.vk4 = simulation::vk4_position_of(state(ids.vk4), p.flipped);
     c.buffer_kvt = p.buffer_kvt;
     c.release_train_brake = on(ids.release);
     c.ep_on = (systems & 2u) != 0;
@@ -266,6 +276,21 @@ simulation::CabBrakeControls cab_brake_controls(const BrakesParameters& p, const
     c.sounds_224 = p.sounds_224;
     c.independent_sounds = !p.cabs.empty() && p.cabs.front().independent >= 0;
     return c;
+}
+
+bool brake_lock_refuses(const BrakesParameters& p, const std::vector<dllhost::SwitchState>& switches, const std::uint32_t id,
+                        const float pipe) {
+    if (!p.present || p.separating_fitted) return false;
+    const auto key_in = [&](const std::int32_t block) {
+        return block >= 0 && static_cast<std::size_t>(block) < switches.size() && switches[static_cast<std::size_t>(block)].state != 0;
+    };
+    for (std::size_t k = 0; k < p.cabs.size(); ++k) {
+        if (p.cabs[k].block < 0 || static_cast<std::uint32_t>(p.cabs[k].block) != id) continue;
+        if (pipe > 0.2f) return true;
+        for (std::size_t j = 0; j < p.cabs.size(); ++j)
+            if (j != k && key_in(p.cabs[j].block)) return true;
+    }
+    return false;
 }
 
 std::vector<std::pair<std::uint16_t, float>> cab_brake_gauges(const BrakesParameters& p, const std::size_t working,

@@ -1609,6 +1609,17 @@ its own, not the simulation's state.
   owners and crews, the infrastructure, the world's objects, time, weather,
   players. The same snapshot for every mod; reading again in the same tick
   gives the same value, whatever the mod has asked for.
+- **A mod sees its own changes at once** (decided 2026-12-19, not built
+  yet). After `obj.Name = "x"` or `time.SetSpeed(10)`, the same mod reads
+  `"x"` and `10` in the same tick: the snapshot with its own pending
+  commands laid over it. Other mods still read the plain snapshot, so the
+  order and the same result on any number of threads (§2.5) stay as they
+  are. If the command is refused, the value is back to the true one in the
+  next tick and `Finished` says why. Which commands count *(proposed)*:
+  those that set a value outright — fields, names and notes, time, pace,
+  pause, weather. Not those with a process behind them: a switch's throw,
+  a route, a coupling, a train's motion, a new object (`world.Create`
+  keeps giving a `Command<Object>`).
 - **No direct write into the simulation's state.** Every change is a
   command:
   - a method that changes something gives back a `Command` (§4.5):
@@ -1616,7 +1627,8 @@ its own, not the simulation's state.
     `world.Create(…)`, `time.SetSpeed(2)`;
   - writing a field through a handle in the mods' slot (`obj.Name = "x"`,
     `comp.Open = true`) queues a "set field" command, applied in phase 1 of
-    the same tick; until then reading it gives the snapshot's value. To
+    the same tick; until then other mods reading it get the snapshot's
+    value, the mod that wrote it its own (above). To
     know the result, use the component's `Set(fields)`, which gives back the
     `Command` *(proposed)*.
 - **Written at once** is only what is the mod's own: its Luau variables and

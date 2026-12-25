@@ -51,6 +51,13 @@ constexpr Tick dnc_bot_delay = 30;    // the ДНЦ bot answers a request after 
 constexpr Tick dsp_bot_delay = 20;    // a bot ДСП accepts a directive after 2 s
 constexpr Tick automation_period = 10;
 constexpr Tick ask_again = 600;       // the automation asks for a direction again a minute after it was refused
+// A person's word on a stretch's track stands (rules 14): after a ДСП, the ДНЦ or the server (a
+// player's way) asked to change its direction, the automation asks nothing of it for 5 minutes, or
+// until a train has gone onto it and left it; after a person refused the automation's request, it asks
+// again 5 minutes later at the soonest, and only if its train still waits.
+constexpr Tick hand_hold = 3000;
+constexpr Tick refusal_hold = 3000;
+constexpr std::uint8_t shunting_kind = 3; // TrainMark::kind of a shunting train
 
 constexpr std::int32_t mm_s(int kmh) {
     return kmh * 2500 / 9;
@@ -310,6 +317,25 @@ struct Simulator::Impl {
     std::set<std::uint64_t> consent_said; // the requests to shunt beyond an entry signal the ДНЦ bot has answered
     std::vector<Tick> accept_due;    // per station: its bot ДСП answers the directive then
     std::map<std::pair<std::uint16_t, std::uint8_t>, Tick> ask_after; // a stretch's track: the automation asks for its direction again then
+    // A stretch's track whose direction a person asked to change (rules 14): the automation keeps
+    // off it until then, or until a train has been on it (`used`) and it is free again.
+    struct HandHold {
+        Tick until = 0;
+        bool used = false;
+    };
+    std::map<std::pair<std::uint16_t, std::uint8_t>, HandHold> hand_holds;
+    // This step's commands of a person about a direction (note_hand): taken only if the interlocking
+    // does them (hand_done). Not the state: a step's own.
+    struct HandCommand {
+        std::uint64_t id = 0;
+        std::pair<std::uint16_t, std::uint8_t> key;
+        bool refusal = false; // a refused consent, else a change asked
+    };
+    std::vector<HandCommand> hand_pending;
+    // The trains waiting to depart onto a stretch's track by a route the automation sets, at the
+    // stations it runs: by the track and the way (the stretch's track, its index, the direction),
+    // the tick the first of them was seen waiting (rules 14).
+    std::map<std::tuple<std::uint16_t, std::uint8_t, std::int8_t>, Tick> waits;
 
     // A real route's line: the field is given, not found from the trains here.
     bool outside = false;
@@ -1292,6 +1318,32 @@ struct Simulator::Impl {
 
     // --- The bots and the automation
 
+    // A command given by a person (not the automation, not a bot of the trainer) about a stretch's
+    // direction: the automation keeps off that track for a while (rules 14, hand_hold, refusal_hold).
+    void note_hand(const Command& c) {
+        const auto& a = c.actor;
+        if (a.role == Role::automation || (a.role == Role::dsp && a.user >= dsp_bot_user) || (a.role == Role::dnc && a.user == dnc_bot_user)) return;
+        const auto fits = [&](const StretchId id, const std::uint8_t k) { return id != StretchId::none && ix(id) < in.stretches.size() && k < in.at(id).tracks.size(); };
+        if (const auto* d = std::get_if<ChangeDirection>(&c.body); d && fits(d->stretch, d->track))
+            hand_pending.push_back({c.id, {static_cast<std::uint16_t>(d->stretch), d->track}, false});
+        else if (const auto* g = std::get_if<GiveConsent>(&c.body); g && !g->on && fits(g->stretch, g->track))
+            hand_pending.push_back({c.id, {static_cast<std::uint16_t>(g->stretch), g->track}, true});
+    }
+    // The interlocking did them (a refused command changes nothing): the automation keeps off.
+    void hand_done(const TickOutput& output, const Tick now) {
+        for (const auto& h : hand_pending)
+            for (const auto& reply : output.replies) {
+                if (reply.command != h.id || reply.outcome != Outcome::done) continue;
+                if (h.refusal) {
+                    auto& after = ask_after[h.key];
+                    after = std::max(after, now + refusal_hold);
+                } else {
+                    hand_holds[h.key] = HandHold{now + hand_hold, false};
+                }
+            }
+        hand_pending.clear();
+    }
+
     void bot(const Actor& actor, CommandBody body) {
         Command c;
         c.id = next_command++;
@@ -1341,9 +1393,11 @@ struct Simulator::Impl {
 
     // The stations nobody sits at (and the bots' own) run themselves: the
     // through routes of the main tracks stay set with auto working; a train
-    // that comes by the wrong track or stands on another track gets its route
-    // when it is there; a stretch's track that was turned round is asked back
-    // to its normal direction once it is free.
+    // that stands on another track gets its route when it is there, one that
+    // comes by the wrong track as soon as it is on that track of the stretch or
+    // its departure onto it is set at the other end (rules 13), and no departure
+    // goes onto a track a train comes in by; a stretch's track that was turned
+    // round is asked back to its normal direction once it is free.
     // --- The automation of a whole line (a scenario with `dynamics`, format 3 on)
     //
     // The scenarios before keep the automation they were recorded with: the through routes of the
@@ -1385,8 +1439,8 @@ struct Simulator::Impl {
     }
 
     // A station of a whole line: each route for the train that needs it, none kept.
-    template <class TryRoute, class TrackFree>
-    void whole_station(const Actor& actor, const StationId id, const Tick now, const TryRoute& try_route, const TrackFree& track_free) {
+    template <class TryRoute, class MayAsk>
+    void whole_station(const Actor& actor, const StationId id, const Tick now, const TryRoute& try_route, const MayAsk& may_ask) {
         const auto& st = world.state();
         const auto& station = in.at(id);
         const auto set_from = [&](const SignalId sig) {
@@ -1436,7 +1490,7 @@ struct Simulator::Impl {
                     continue;
                 }
                 const auto key = std::pair{static_cast<std::uint16_t>(r.stretch), r.stretch_track};
-                if (t.asked != 0 || t.changing_until != 0 || ask_after.contains(key) || !track_free(r.stretch, r.stretch_track)) return;
+                if (!may_ask(r.stretch, r.stretch_track, r.dir)) return;
                 ask_after[key] = now + ask_again;
                 bot(actor, ChangeDirection{r.stretch, r.stretch_track});
                 return;
@@ -1503,7 +1557,89 @@ struct Simulator::Impl {
                 if (in.at(inst.route).start == sig && inst.phase != Phase::beyond) return true;
             return false;
         };
+        // Who runs a station's routes here: the automation, a bot ДСП of the trainer, or nobody of
+        // the simulator's (a person, or a server's station not handed to the automation).
+        const auto runner = [&](const std::size_t i) -> std::optional<Actor> {
+            const auto& s = st.stations[i];
+            if (outside && !automated.contains(static_cast<StationId>(i))) return std::nullopt;
+            if (s.control == Control::nobody) return Actor{0, 0, Role::automation};
+            if (s.control == Control::dsp && s.user >= dsp_bot_user) return Actor{s.user, 0, Role::dsp};
+            return std::nullopt;
+        };
+        // A departure the automation sets: onto the right track (and in a whole line onto a track both
+        // ways run on, by its direction).
+        const auto sendable = [&](const Route& r) {
+            return r.cls == RouteClass::departure && r.kind == RouteKind::train && r.stretch != StretchId::none &&
+                   (!r.wrong_track || (whole_line && shared(r.stretch, r.stretch_track)));
+        };
+        // The trains waiting to depart (rules 14): at an exit signal of a station the automation runs (in
+        // a whole line at a route signal too: a big station's park), running its way, no route set from
+        // it, the signal with such a departure onto the track. Since when the first of them waits there,
+        // by the track and the way.
+        {
+            std::set<std::tuple<std::uint16_t, std::uint8_t, std::int8_t>> now_waiting;
+            for (std::size_t i = 0; i < in.stations.size(); ++i) {
+                if (!runner(i)) continue;
+                for (const auto sig : in.stations[i].signals) {
+                    const auto& g = in.at(sig);
+                    const bool from_here = g.kind == SignalKind::exit || (whole_line && g.kind == SignalKind::route);
+                    if (!from_here || g.behind == SectionId::none || set_from(sig)) continue;
+                    const auto* t = st.train_in(g.behind);
+                    if (!t || t->dir != g.dir || t->kind == shunting_kind) continue;
+                    for (const auto rid : in.stations[i].routes) {
+                        const auto& r = in.at(rid);
+                        if (r.start == sig && sendable(r)) now_waiting.insert({static_cast<std::uint16_t>(r.stretch), r.stretch_track, r.dir});
+                    }
+                }
+            }
+            std::erase_if(waits, [&](const auto& entry) { return !now_waiting.contains(entry.first); });
+            for (const auto& key : now_waiting) waits.emplace(key, now);
+        }
+        // A person's change of a track's direction stands until a train has been on it and left it, or
+        // for hand_hold with no train.
+        for (auto it = hand_holds.begin(); it != hand_holds.end();) {
+            const auto id = static_cast<StretchId>(it->first.first);
+            bool busy = false;
+            for (const auto sec : in.at(id).tracks[it->first.second].sections) busy = busy || st.sections[ix(sec)].occupancy != Occupancy::free;
+            it->second.used = it->second.used || busy;
+            if (now >= it->second.until || (it->second.used && track_free(id, it->first.second))) it = hand_holds.erase(it);
+            else ++it;
+        }
+        // The other way's train has waited longer for the track (on a tie the track's normal way goes
+        // first): it is given the track once it is free, and no departure the other way is set onto it.
+        const auto waits_longer = [&](const StretchId id, const std::uint8_t k, const int dir) {
+            const auto theirs = waits.find({static_cast<std::uint16_t>(id), k, static_cast<std::int8_t>(-dir)});
+            if (theirs == waits.end()) return false;
+            const auto mine = waits.find({static_cast<std::uint16_t>(id), k, static_cast<std::int8_t>(dir)});
+            if (mine == waits.end() || theirs->second < mine->second) return true;
+            return theirs->second == mine->second && in.at(id).tracks[k].normal_dir == -dir;
+        };
+        // Ask for a track's direction to send by it (rules 14): only for a train of this station that
+        // waits to depart onto it, never while a request stands or the track is turning, not while a
+        // person's change of it stands or after his refusal (hand_holds, ask_after), only when no train
+        // is on it and no departure is set onto it, and not before the other way's train that waited
+        // longer. The interlocking checks the change as it checks any (ChangeDirection).
+        const auto may_ask = [&](const StretchId id, const std::uint8_t k, const int sends) {
+            const auto key = std::pair{static_cast<std::uint16_t>(id), k};
+            const auto& t = st.stretches[ix(id)][k];
+            if (t.dir == sends || t.asked != 0 || t.changing_until != 0) return false;
+            if (ask_after.contains(key) || hand_holds.contains(key)) return false;
+            if (!waits.contains({static_cast<std::uint16_t>(id), k, static_cast<std::int8_t>(sends)})) return false;
+            if (!track_free(id, k)) return false;
+            return !waits_longer(id, k, sends);
+        };
+        // A train (not a shunting one) on a stretch's track running `dir`.
+        const auto runs_on = [&](const StretchId id, const std::size_t k, const int dir) {
+            for (const auto sec : in.at(id).tracks[k].sections)
+                if (const auto* t = st.train_in(sec); t && t->dir == dir && t->kind != shunting_kind) return true;
+            return false;
+        };
         const auto try_route = [&](const Actor& actor, const Route& r, bool auto_working) {
+            // Never a departure onto a track a train comes in by (one run against its direction), nor
+            // onto one the other way's train has waited for longer (rules 14).
+            if (r.cls == RouteClass::departure && r.stretch != StretchId::none &&
+                (runs_on(r.stretch, r.stretch_track, -r.dir) || waits_longer(r.stretch, r.stretch_track, r.dir)))
+                return false;
             SetRoute request;
             request.start = r.start;
             request.kind = r.kind;
@@ -1515,14 +1651,51 @@ struct Simulator::Impl {
             bot(actor, request);
             return true;
         };
+        // A train coming to an entry signal from the wrong track (НД, ЧД) by the stretch's track
+        // behind it: on any of its sections, running the signal's way, or about to leave onto it
+        // at the other end (its departure set there). A track's block signals stand for its normal
+        // way; the other way is run by the cab signal (made borders, no masts: Томусинская —
+        // Тальжино's II on Novokuznetsk), and in the game the cab signal reads the next signal
+        // facing the train, this one, kilometres off. Asked only two blocks before it (its
+        // approach), the reception left such a train a closed signal ahead over the free stretch
+        // (rules 13; request 2026-12-20-2). A move let out past the signal («Выезд за входной»)
+        // and a shunting train are no train for a reception.
+        const auto coming_by_wrong_track = [&](const SignalId sig) {
+            const auto& g = in.at(sig);
+            if (!g.wrong_track || g.approach.empty()) return false;
+            const auto& behind = in.at(g.approach.front());
+            const auto stretch = behind.stretch;
+            const auto k = behind.stretch_track;
+            if (stretch == StretchId::none || k >= in.at(stretch).tracks.size()) return false;
+            bool departure = false;
+            for (const auto& inst : st.routes) {
+                const auto& r = in.at(inst.route);
+                if (inst.phase == Phase::waiting) continue;
+                if (r.beyond_entry && r.end_signal == sig) return false;
+                departure = departure || (r.cls == RouteClass::departure && r.stretch == stretch && r.stretch_track == k && r.dir == g.dir);
+            }
+            return departure || runs_on(stretch, k, g.dir);
+        };
+        // Such a train coming against the track's direction (put there, or let onto it by hand) finds
+        // the station's own departure by auto working onto the same track in its way: no train has
+        // come to that departure, and it gives way as it gives way to a change of the direction.
+        const auto give_way = [&](const Actor& actor, const SignalId sig) {
+            const auto& g = in.at(sig);
+            const auto& behind = in.at(g.approach.front());
+            for (const auto& inst : st.routes) {
+                const auto& r = in.at(inst.route);
+                if (r.cls != RouteClass::departure || r.station != g.station || r.stretch != behind.stretch || r.stretch_track != behind.stretch_track) continue;
+                const bool used = !inst.progress.empty() && inst.progress[0] != 0;
+                if (!inst.auto_working || used || inst.timer_until != 0 || inst.by.role != actor.role || inst.by.user != actor.user) continue;
+                if (inst.phase == Phase::waiting || inst.phase == Phase::beyond) continue;
+                bot(actor, CancelRoute{inst.id});
+            }
+        };
         for (std::size_t i = 0; i < in.stations.size(); ++i) {
-            const auto& s = st.stations[i];
             const auto& station = in.stations[i];
-            Actor actor;
-            if (outside && !automated.contains(static_cast<StationId>(i))) continue;
-            if (s.control == Control::nobody) actor = Actor{0, 0, Role::automation};
-            else if (s.control == Control::dsp && s.user >= dsp_bot_user) actor = Actor{s.user, 0, Role::dsp};
-            else continue;
+            const auto run_by = runner(i);
+            if (!run_by) continue;
+            const Actor actor = *run_by;
             // The main track each way: the reception that runs straight, and the exit signal it leads to.
             std::vector<SignalId> through_exits;
             for (const auto id : station.routes) {
@@ -1532,7 +1705,7 @@ struct Simulator::Impl {
                 if (entry.kind == SignalKind::entry && !entry.wrong_track && r.next_signal != SignalId::none) through_exits.push_back(r.next_signal);
             }
             if (whole_line) {
-                whole_station(actor, static_cast<StationId>(i), now, try_route, track_free);
+                whole_station(actor, static_cast<StationId>(i), now, try_route, may_ask);
             } else {
                 for (const auto sig : station.signals) {
                     const auto& g = in.at(sig);
@@ -1540,12 +1713,17 @@ struct Simulator::Impl {
                     if (set_from(sig)) continue;
                     const bool through = g.kind == SignalKind::entry ? !g.wrong_track
                                                                      : std::find(through_exits.begin(), through_exits.end(), sig) != through_exits.end();
+                    bool wrong_way = false; // a train comes by the wrong track
                     if (!through) {
                         // Only for a train that is there.
                         bool here = false;
                         if (g.kind == SignalKind::entry) {
                             for (const auto sec : g.approach)
                                 if (const auto* t = st.train_in(sec); t && t->dir == g.dir) here = true;
+                            if (coming_by_wrong_track(sig)) {
+                                here = true;
+                                wrong_way = true;
+                            }
                         } else if (g.behind != SectionId::none) {
                             if (const auto* t = st.train_in(g.behind); t && t->dir == g.dir && t->standing) here = true;
                         }
@@ -1561,20 +1739,21 @@ struct Simulator::Impl {
                             done = try_route(actor, r, through);
                         }
                     }
+                    if (!done && wrong_way) give_way(actor, sig);
                 }
             }
-            // A track of its stretches that should send from here and runs the other way.
+            // A track of its stretches that this station sends by and that runs the other way: asked back
+            // for a train of its own that waits to depart onto it (rules 14; under rules 1 to 13 at once,
+            // as soon as the track was free, a train or none).
             for (const auto id : {station.left, station.right}) {
                 if (id == StretchId::none) continue;
                 const auto& stretch = in.at(id);
                 const std::int8_t sends = stretch.a == static_cast<StationId>(i) ? std::int8_t{+1} : std::int8_t{-1};
                 for (std::size_t k = 0; k < stretch.tracks.size(); ++k) {
-                    const auto& t = st.stretches[ix(id)][k];
                     const auto key = std::pair{static_cast<std::uint16_t>(id), static_cast<std::uint8_t>(k)};
-                    if (stretch.tracks[k].normal_dir != sends || t.dir == sends || t.asked != 0 || t.changing_until != 0 || ask_after.contains(key)) continue;
-                    // A whole line: a track both ways run on turns for a train only (above).
+                    // A whole line: a track both ways run on is asked from its exit signal (whole_station).
                     if (whole_line && shared(id, static_cast<std::uint8_t>(k))) continue;
-                    if (!track_free(id, k)) continue;
+                    if (stretch.tracks[k].normal_dir != sends || !may_ask(id, static_cast<std::uint8_t>(k), sends)) continue;
                     ask_after[key] = now + ask_again;
                     bot(actor, ChangeDirection{id, static_cast<std::uint8_t>(k)});
                 }
@@ -1607,6 +1786,7 @@ struct Simulator::Impl {
             input.n = n++;
             if (q.command) {
                 input.command = *q.command;
+                note_hand(*q.command);
                 world.submit(std::move(*q.command));
             } else if (q.action) {
                 input.action = *q.action;
@@ -1619,6 +1799,7 @@ struct Simulator::Impl {
             bots(now);
             automation(now);
             world.tick(outside_field, out.world);
+            hand_done(out.world, now);
             for (auto& e : notes) {
                 e.tick = world.state().tick;
                 out.world.journal.push_back(std::move(e));
@@ -1653,6 +1834,7 @@ struct Simulator::Impl {
         field.run_through.assign(trailed.begin(), trailed.end());
         field.lamp_faults.assign(lamps.begin(), lamps.end());
         world.tick(field, out.world);
+        hand_done(out.world, now);
         for (auto& e : notes) {
             e.tick = world.state().tick;
             out.world.journal.push_back(std::move(e));
@@ -1804,6 +1986,31 @@ struct Simulator::Impl {
             }
             canon::put(v, "ask_after", std::move(asks));
         }
+        if (!hand_holds.empty()) {
+            Value holds = canon::array();
+            for (const auto& [key, hold] : hand_holds) {
+                Value one = canon::array();
+                one.items.push_back(canon::text(in.stretches[key.first].name));
+                one.items.push_back(canon::text(in.stretches[key.first].tracks[key.second].name));
+                one.items.push_back(canon::number(static_cast<double>(hold.until)));
+                one.items.push_back(canon::number(hold.used ? 1 : 0));
+                holds.items.push_back(std::move(one));
+            }
+            canon::put(v, "hand_holds", std::move(holds));
+        }
+        if (!waits.empty()) {
+            Value list = canon::array();
+            for (const auto& [key, since] : waits) {
+                const auto& [id, k, dir] = key;
+                Value one = canon::array();
+                one.items.push_back(canon::text(in.stretches[id].name));
+                one.items.push_back(canon::text(in.stretches[id].tracks[k].name));
+                one.items.push_back(canon::number(dir));
+                one.items.push_back(canon::number(static_cast<double>(since)));
+                list.items.push_back(std::move(one));
+            }
+            canon::put(v, "waits", std::move(list));
+        }
         Value list = canon::array();
         for (const auto& t : trains) {
             Value o = canon::object();
@@ -1936,6 +2143,31 @@ struct Simulator::Impl {
                 for (std::size_t k = 0; k < tracks.size(); ++k)
                     if (tracks[k].name == one.items[1].string)
                         ask_after[{static_cast<std::uint16_t>(id), static_cast<std::uint8_t>(k)}] = static_cast<Tick>(canon::integer(&one.items[2]));
+            }
+        // A stretch's track by its name and its track's: its key, or none (said).
+        const auto track_key = [&](const Value& one) -> std::optional<std::pair<std::uint16_t, std::uint8_t>> {
+            const auto id = in.stretch(one.items[0].string);
+            if (id == StretchId::none) {
+                fail(one.items[0].string, one);
+                return std::nullopt;
+            }
+            const auto& tracks = in.at(id).tracks;
+            for (std::size_t k = 0; k < tracks.size(); ++k)
+                if (tracks[k].name == one.items[1].string) return std::pair{static_cast<std::uint16_t>(id), static_cast<std::uint8_t>(k)};
+            fail(one.items[1].string, one);
+            return std::nullopt;
+        };
+        if (const Value* holds = v.find("hand_holds"); holds && holds->is_array())
+            for (const auto& one : holds->items) {
+                if (!one.is_array() || one.items.size() != 4) continue;
+                if (const auto key = track_key(one))
+                    hand_holds[*key] = HandHold{static_cast<Tick>(canon::integer(&one.items[2])), canon::integer(&one.items[3]) != 0};
+            }
+        if (const Value* list = v.find("waits"); list && list->is_array())
+            for (const auto& one : list->items) {
+                if (!one.is_array() || one.items.size() != 4) continue;
+                if (const auto key = track_key(one))
+                    waits[{key->first, key->second, static_cast<std::int8_t>(canon::integer(&one.items[2]))}] = static_cast<Tick>(canon::integer(&one.items[3]));
             }
         if (const Value* list = v.find("trains"); list && list->is_array())
             for (const auto& o : list->items) {

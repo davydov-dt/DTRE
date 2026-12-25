@@ -22,6 +22,10 @@ public:
     // Whether (x, z) is under a box (`margin` m round each).
     [[nodiscard]] bool covers(double x, double z, double margin = 0.2) const;
     [[nodiscard]] std::size_t size() const noexcept { return boxes_.size(); }
+    // A sum over the boxes of the cells the rectangle [x0, x1) x [z0, z1)
+    // touches: the same sum, the same boxes there. The grass grows again
+    // only where it changed, not all of it when a model near the eye loads.
+    [[nodiscard]] std::uint64_t area_sum(double x0, double z0, double x1, double z1) const;
 
 private:
     struct Box {
@@ -31,6 +35,7 @@ private:
     [[nodiscard]] static std::uint64_t key(std::int64_t cx, std::int64_t cz) noexcept;
     std::vector<Box> boxes_;
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> cells_;
+    std::unordered_map<std::uint64_t, std::uint64_t> sums_; // a cell's boxes' hashes added up
 };
 
 void set_grass_blockers(std::shared_ptr<const GrassBlockers> blockers);

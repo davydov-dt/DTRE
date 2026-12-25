@@ -10,6 +10,8 @@ namespace openrts::ui {
 
 std::span<const TextPair> dispatch_texts() {
     static constexpr TextPair own[] = {
+        // The object panel: a track's length and what fits in it.
+        {"%.0f m, %d conventional cars", "%.0f м, %d усл. ваг."},
         // The menu bar.
         {"Connect to a server...", "Подключиться к серверу..."},
         {"Log out", "Выйти из роли"},
@@ -42,6 +44,8 @@ std::span<const TextPair> dispatch_texts() {
         {"off (a toggle)", "выкл"},
         {"Train numbers", "Номера поездов"},
         {"Section names", "Имена секций"},
+        {"Stretches: fold", "Перегоны: свернуть"},
+        {"Stretches: unfold", "Перегоны: развернуть"},
         {"fit the window", "по окну"},
         {"Scale: %s", "Масштаб: %s"},
         {"Signal head %s", "Светофор %s"},
@@ -124,6 +128,50 @@ std::span<const TextPair> dispatch_texts() {
         // The blocks.
         {"direction changing", "смена направления"},
         {"This menu is not drawn in ImGui yet.", "Это меню в ImGui ещё не нарисовано."},
+        // The console's train menu: its category, its state reset (testers
+        // 2026-12-21; the words both share are in text_server.cpp).
+        {"Reset its state (take it back from its player first)", "Сбросить состояние (сначала забрать у игрока)"},
+        {"asked the server to reset its state", "сервер получил сброс состояния"},
+        {"Take it back from its player first to reset its state.", "Чтобы сбросить состояние, сначала заберите поезд у игрока."},
+        {"What was kept of it (air, devices, the DLLs' memory) is dropped; its number and place stay; its next driver gets it as "
+         "chosen.",
+         "Сохранённое состояние (воздух, аппараты, память DLL) сбрасывается; номер и место остаются; следующий машинист получит поезд "
+         "таким, как выбрано."},
+        // The console's radio zone: rectangles beside the circles (2026-12-21;
+        // the circles' words are in text.cpp).
+        {"Now: %zu circles and %zu rectangles, only players in them hear you and are heard",
+         "Сейчас: кругов — %zu, прямоугольников — %zu; вас слышат и вы слышите только игроков в них"},
+        {"This server is an older version: it takes each rectangle as a few circles round it, a little larger than the rectangle.",
+         "Этот сервер старой версии: каждый прямоугольник он принимает как несколько кругов вокруг него, чуть больше самого "
+         "прямоугольника."},
+        {"length of a new rectangle, km", "длина нового прямоугольника, км"},
+        {"width of a new rectangle, km", "ширина нового прямоугольника, км"},
+        {"Add a rectangle of %.1f x %.1f km here, along the track", "Добавить прямоугольник %.1f × %.1f км здесь, вдоль пути"},
+        {"Add a rectangle of %.1f x %.1f km here", "Добавить прямоугольник %.1f × %.1f км здесь"},
+        {"At most %zu circles and rectangles together.", "Не больше %zu кругов и прямоугольников вместе."},
+        {"Remove the rectangle of %.1f x %.1f km this point is in", "Убрать прямоугольник %.1f × %.1f км, в котором эта точка"},
+        {"Edit the rectangle (%.1f x %.1f km)", "Редактировать прямоугольник (%.1f × %.1f км)"},
+        {"Finish editing the rectangle", "Закончить редактирование прямоугольника"},
+        {"editing the radio zone rectangle: drag it by any point inside to move it, by an end (a square in the middle) to change its "
+         "length, by a side to change its width, by the round handle to turn it; Enter, Escape or a click outside it: done",
+         "редактирование прямоугольника зоны радиосвязи: тяните его за любое место внутри, чтобы перенести, за торец (квадратик "
+         "посередине) — чтобы изменить длину, за бок — чтобы изменить ширину, за круглую ручку — чтобы повернуть; Enter, Esc или "
+         "клик вне прямоугольника — готово"},
+        {"editing the rectangle, %.2f x %.2f km, %.0f degrees", "редактирование прямоугольника, %.2f × %.2f км, %.0f°"},
+        {"radio zone rectangle: moved", "прямоугольник зоны радиосвязи: перенос"},
+        {"radio zone rectangle: angle %.0f degrees", "прямоугольник зоны радиосвязи: поворот %.0f°"},
+        {"radio zone rectangle: %.2f x %.2f km", "прямоугольник зоны радиосвязи: %.2f × %.2f км"},
+        {"radio zone rectangle: editing done", "прямоугольник зоны радиосвязи: редактирование закончено"},
+        {"radio zone: %zu circles, %zu rectangles, sent to the server", "зона радиосвязи: кругов — %zu, прямоугольников — %zu, отправлено на сервер"},
+        {"To change a circle or a rectangle: a right click inside it, \"Edit the circle\" or \"Edit the rectangle\", then drag it on the map.",
+         "Чтобы изменить круг или прямоугольник: правый клик внутри него, «Редактировать круг» или «Редактировать прямоугольник», "
+         "затем тяните его на карте."},
+        {"Your radio zone (green circles and rectangles): a right click inside one, \"Edit\", then drag it by any point inside to "
+         "move it; a circle by its edge to change its radius; a rectangle by an end or a side to change its length or width, by its "
+         "round handle to turn it; a new one: a right click, Radio zone.",
+         "Ваша зона радиосвязи (зелёные круги и прямоугольники): правый клик внутри фигуры — «Редактировать…», затем тяните её за "
+         "любое место внутри, чтобы перенести; круг за край — чтобы изменить радиус; прямоугольник за торец или бок — чтобы изменить "
+         "длину или ширину, за круглую ручку — чтобы повернуть; новая фигура: правый клик — «Зона радиосвязи»."},
     };
     // With the texts of the groups of screens (text_dispatch_*.cpp).
     static const std::vector<TextPair> all = [] {

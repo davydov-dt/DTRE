@@ -3,6 +3,7 @@
 #include <openrts/core/crash_report.hpp>
 #include <openrts/net/datagram.hpp>
 #include <openrts/net/v2/messages.hpp>
+#include <openrts/server/proxy_protocol.hpp>
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <iterator>
 #include <map>
@@ -71,9 +73,27 @@ void shut(const Socket s) { shutdown(s, SHUT_RDWR); }
 int socket_error() { return errno; }
 #endif
 
+bool readable_within(Socket s, int timeout_ms);
+bool writable_within(Socket s, int timeout_ms);
+
+// Waits till there is something to read, false once the server has cut the
+// connection (`cut`, a dropped one whose link does not move: on Windows
+// shutdown() does not wake a recv waiting for a peer that reads nothing).
+bool wait_to_read(const Socket s, const std::atomic<bool>* cut) {
+    if (!cut) return true;
+    while (!readable_within(s, 250)) {
+        if (*cut) return false;
+    }
+    return !*cut;
+}
+
 // False at the end, `why` saying which (the journal: why a player left).
-bool read_exact(const Socket s, std::uint8_t* out, std::size_t size, std::string& why) {
+bool read_exact(const Socket s, std::uint8_t* out, std::size_t size, std::string& why, const std::atomic<bool>* cut = nullptr) {
     while (size > 0) {
+        if (!wait_to_read(s, cut)) {
+            why = tr("closed by the server");
+            return false;
+        }
         const auto got = ::recv(s, reinterpret_cast<char*>(out), static_cast<int>(std::min<std::size_t>(size, 1 << 16)), 0);
         if (got == 0) {
             why = tr("the other side closed the connection");
@@ -89,9 +109,22 @@ bool read_exact(const Socket s, std::uint8_t* out, std::size_t size, std::string
     return true;
 }
 
-bool write_all(const Socket s, const std::uint8_t* data, std::size_t size, std::string& why) {
+// With `cut`: in pieces of 16 KB, each once the socket takes more, so a
+// sender whose peer reads nothing waits here, not in send(), and ends once
+// the server cuts the connection.
+bool write_all(const Socket s, const std::uint8_t* data, std::size_t size, std::string& why, const std::atomic<bool>* cut = nullptr) {
     while (size > 0) {
-        const auto sent = ::send(s, reinterpret_cast<const char*>(data), static_cast<int>(std::min<std::size_t>(size, 1 << 20)), 0);
+        if (cut) {
+            while (!writable_within(s, 250)) {
+                if (*cut) break;
+            }
+            if (*cut) {
+                why = tr("closed by the server");
+                return false;
+            }
+        }
+        const std::size_t piece = cut ? std::size_t{16} << 10 : std::size_t{1} << 20;
+        const auto sent = ::send(s, reinterpret_cast<const char*>(data), static_cast<int>(std::min<std::size_t>(size, piece)), 0);
         if (sent <= 0) {
             why = trf("send error %d", socket_error());
             return false;
@@ -112,6 +145,20 @@ bool readable_within(const Socket s, const int timeout_ms) {
     pollfd fd{};
     fd.fd = s;
     fd.events = POLLIN;
+    return poll(&fd, 1, timeout_ms) > 0;
+#endif
+}
+
+bool writable_within(const Socket s, const int timeout_ms) {
+#ifdef _WIN32
+    WSAPOLLFD fd{};
+    fd.fd = s;
+    fd.events = POLLWRNORM;
+    return WSAPoll(&fd, 1, timeout_ms) > 0;
+#else
+    pollfd fd{};
+    fd.fd = s;
+    fd.events = POLLOUT;
     return poll(&fd, 1, timeout_ms) > 0;
 #endif
 }
@@ -140,6 +187,77 @@ std::string address_text(const sockaddr_storage& address) {
     return std::string(host) + ":" + std::to_string(port);
 }
 
+// A peer's address as ProxyTrust has addresses (IPv4 as IPv4-mapped IPv6).
+ProxyTrust::Address peer_address(const sockaddr_storage& address) {
+    ProxyTrust::Address out{};
+    if (address.ss_family == AF_INET) {
+        const auto& a = reinterpret_cast<const sockaddr_in&>(address);
+        out[10] = out[11] = 0xFF;
+        std::memcpy(out.data() + 12, &a.sin_addr, 4);
+    } else if (address.ss_family == AF_INET6) {
+        const auto& a = reinterpret_cast<const sockaddr_in6&>(address);
+        std::memcpy(out.data(), &a.sin6_addr, 16);
+    }
+    return out;
+}
+
+// The PROXY header of a connection from a trusted proxy
+// (proxy_protocol.hpp), read to its last byte and not one byte further (the
+// client's own bytes follow it). False: none, a broken one, or the link
+// gone (`why`).
+bool read_proxy_header(const Socket s, const std::atomic<bool>* cut, ProxyHeader& header, std::string& why) {
+    // Within 10 s of the connection (a proxy sends it at once): one held
+    // open and silent from a trusted address does not keep its thread.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto read = [&](std::uint8_t* out, const std::size_t size) {
+        for (;;) {
+            if (cut && *cut) {
+                why = tr("closed by the server");
+                return false;
+            }
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+            if (left <= 0) {
+                why = tr("no PROXY header within 10 s");
+                return false;
+            }
+            if (readable_within(s, static_cast<int>(std::min<long long>(left, 250)))) break;
+        }
+        return read_exact(s, out, size, why, cut);
+    };
+    net::Bytes data(6);
+    if (!read(data.data(), data.size())) return false;
+    header = parse_proxy_header(data);
+    if (header.status == ProxyHeader::Status::invalid) {
+        why = header.error;
+        return false;
+    }
+    if (data[0] == 'P') {
+        // Version 1: one line, a byte at a time to its end.
+        while (header.status == ProxyHeader::Status::incomplete) {
+            std::uint8_t c = 0;
+            if (!read(&c, 1)) return false;
+            data.push_back(c);
+            header = parse_proxy_header(data);
+        }
+    } else {
+        // Version 2: 16 bytes, then as many as they say.
+        data.resize(16);
+        if (!read(data.data() + 6, 10)) return false;
+        header = parse_proxy_header(data);
+        if (header.status == ProxyHeader::Status::incomplete) {
+            const std::size_t length = (static_cast<std::size_t>(data[14]) << 8) | data[15];
+            data.resize(16 + length);
+            if (length > 0 && !read(data.data() + 16, length)) return false;
+            header = parse_proxy_header(data);
+        }
+    }
+    if (header.status != ProxyHeader::Status::ok) {
+        why = header.status == ProxyHeader::Status::invalid ? header.error : tr("a PROXY header cut short");
+        return false;
+    }
+    return true;
+}
+
 // A package a newer one of the same key supersedes while still queued (a
 // train's place, its fast motion, a helper's view of its cars; not a cab's,
 // which carries its sound triggers):
@@ -158,10 +276,32 @@ std::uint64_t superseding_key(const net::Bytes& bytes) {
     case 0x45EE: // openrts_train_motion
     case 0x45E5: // openrts_helper_cars
         return (std::uint64_t{id} << 48) | train;
+    case 0x463D: // sound_values: a car's (2026-12-20)
+        if (bytes.size() < 6 + 8) return 0;
+        return (std::uint64_t{id} << 48) | (std::uint64_t{u32_at(10) & 0xFFFF} << 32) | train;
+    case 0x460A: // junction: its whole state, told again round and round (40 every 0.25 s; 2026-12-20)
+        return (std::uint64_t{id} << 48) | train;
     default:
         return 0;
     }
 }
+
+// A v2 message a newer one of the same key supersedes while queued: a
+// train's sound values (TrainSound, revision 4), by its train. 0: none.
+std::uint64_t superseding_message_key(const std::uint32_t type, const net::Bytes& body) {
+    if (type != static_cast<std::uint32_t>(net::v2::MessageType::train_sound)) return 0;
+    net::v2::Reader r(body);
+    while (r.next()) {
+        if (r.field() == 1) return (std::uint64_t{0xFFFF} << 48) | (r.uint() & 0xFFFFFFFFull);
+    }
+    return 0;
+}
+
+// Dropped: the socket is shut this long after at the latest (its last
+// message, a bye, has this long to go out on a link that still moves).
+constexpr double drop_grace = 2.0;
+// TLS's first bytes on the port (https, a scanner): one note in this long.
+constexpr double tls_quiet = 600.0;
 
 // One write takes queued packages up to this size together.
 constexpr std::size_t send_batch = 64u << 10;
@@ -190,6 +330,13 @@ struct TcpServer::Impl {
         bool closing = false; // close once the queue is empty
         bool gone = false;    // the reader saw the end
         std::string why;      // why the sender ended (the reader's end then says it)
+        double dropped_at = 0.0; // drop(): when (the socket shut drop_grace after)
+        bool shut_done = false;
+        std::atomic<bool> cut = false; // shut by the server: the reader ends
+        std::string address;  // told to the game with the first bytes
+        bool proxied = false; // from a trusted proxy: its PROXY header first (proxy_protocol.hpp)
+        // Its traffic (ConnectionTraffic), TCP and UDP.
+        std::atomic<std::uint64_t> in_bytes = 0, out_bytes = 0, in_packets = 0, out_packets = 0;
         ~Connection() {
             if (socket != no_socket) close_socket(socket);
         }
@@ -206,6 +353,15 @@ struct TcpServer::Impl {
     ConnectionId next_id = 1;
     std::atomic<std::uint64_t> bytes_in = 0, bytes_out = 0, packages_in = 0;
     std::atomic<int> protocol = 1;
+    // TLS openings: when one was last told, how many since not told.
+    double tls_told_at = -1.0e9;
+    unsigned tls_untold = 0;
+    // The proxies whose PROXY headers are read (set_proxy_trust; empty:
+    // none, as by default); a connection from one without a header that
+    // reads: when one was last told, how many since not told.
+    ProxyTrust proxy_trust;
+    double proxy_told_at = -1.0e9;
+    unsigned proxy_untold = 0;
 
     // The positions by UDP (net/datagram.hpp): one socket on the TCP
     // port's number; each offered connection's token, its player's address
@@ -215,6 +371,7 @@ struct TcpServer::Impl {
         sockaddr_storage address{};
         socklen_t size = 0;
         double heard = -1.0e9;
+        std::shared_ptr<Connection> connection; // its traffic counted there
     };
     Socket udp = no_socket;
     std::thread udp_reader;
@@ -243,6 +400,10 @@ struct TcpServer::Impl {
                     peer.address = from;
                     peer.size = size;
                     peer.heard = steady_seconds();
+                    if (peer.connection) {
+                        peer.connection->in_bytes.fetch_add(static_cast<std::uint64_t>(got), std::memory_order_relaxed);
+                        peer.connection->in_packets.fetch_add(1, std::memory_order_relaxed);
+                    }
                     break;
                 }
             }
@@ -262,6 +423,7 @@ struct TcpServer::Impl {
             if (length != frame.size() || (package != 0x45EE && package != 0x45DE)) continue;
             NetEvent event{.kind = NetEvent::Kind::package, .connection = connection, .id = package};
             event.body.assign(frame.begin() + 6, frame.end());
+            event.datagram = true;
             push(std::move(event));
         }
     }
@@ -285,10 +447,38 @@ struct TcpServer::Impl {
     void reader(const ConnectionId id, const std::shared_ptr<Connection> connection) {
         core::name_this_thread(("network: reading connection " + std::to_string(id)).c_str());
         bool first = true;
+        bool told = false; // `connected` pushed
+        bool tls = false;
+        const auto tell = [&] {
+            if (told) return;
+            told = true;
+            push({.kind = NetEvent::Kind::connected, .connection = id, .address = connection->address});
+        };
         std::string why;
-        for (;;) {
+        // Behind a trusted proxy its PROXY header comes first: the client's
+        // own address from it (a loopback one, the proxy's own computer,
+        // is not taken: such a client is no console of this computer).
+        // Without one the connection is not let in: from that address
+        // anyone could otherwise name any address.
+        bool proxy_failed = false;
+        if (connection->proxied) {
+            ProxyHeader header;
+            if (read_proxy_header(connection->socket, &connection->cut, header, why)) {
+                if (!header.local && !header.loopback) connection->address = header.address;
+            } else {
+                proxy_failed = true;
+            }
+        }
+        while (!proxy_failed) {
             std::uint8_t head[6];
-            if (!read_exact(connection->socket, head, sizeof head, why)) break;
+            if (!read_exact(connection->socket, head, sizeof head, why, &connection->cut)) break;
+            // TLS's record (0x16, version 3.x): https on the port, a scanner;
+            // RTS's reading took it for a package 0x0316 of some 30 MB.
+            if (first && head[0] == 0x16 && head[1] == 0x03) {
+                tls = true;
+                break;
+            }
+            tell();
             const auto package = static_cast<std::uint16_t>(head[0] | (head[1] << 8));
             const auto length = static_cast<std::uint32_t>(head[2]) | (static_cast<std::uint32_t>(head[3]) << 8) |
                                 (static_cast<std::uint32_t>(head[4]) << 16) | (static_cast<std::uint32_t>(head[5]) << 24);
@@ -301,8 +491,10 @@ struct TcpServer::Impl {
             }
             NetEvent event{.kind = NetEvent::Kind::package, .connection = id, .id = package};
             event.body.resize(length - 6);
-            if (!event.body.empty() && !read_exact(connection->socket, event.body.data(), event.body.size(), why)) break;
+            if (!event.body.empty() && !read_exact(connection->socket, event.body.data(), event.body.size(), why, &connection->cut)) break;
             bytes_in += length;
+            connection->in_bytes.fetch_add(length, std::memory_order_relaxed);
+            connection->in_packets.fetch_add(1, std::memory_order_relaxed);
             // Protocol v2's preamble (net/v2/frames.hpp): answered with the
             // same, then v2 frames both ways. In protocol 1 it goes to the
             // game as any first package that is not a login (0x4704).
@@ -331,6 +523,47 @@ struct TcpServer::Impl {
             connection->closing = true;
         }
         connection->wake.notify_all();
+        if (proxy_failed) {
+            // Not a player either: one note in tls_quiet for them all.
+            const double now = steady_seconds();
+            std::string note;
+            {
+                std::lock_guard lock(mutex);
+                if (now - proxy_told_at >= tls_quiet) {
+                    note = proxy_untold == 0 ? trf("from the proxy %s: %s; closed (more such in 10 min not told)", connection->address.c_str(), why.c_str())
+                                             : trf("from the proxy %s: %s; closed (%u such not told before it; more in 10 min not told)",
+                                                   connection->address.c_str(), why.c_str(), proxy_untold);
+                    proxy_told_at = now;
+                    proxy_untold = 0;
+                } else {
+                    ++proxy_untold;
+                }
+            }
+            if (!note.empty()) push({.kind = NetEvent::Kind::note, .connection = id, .why = std::move(note)});
+            return;
+        }
+        if (tls) {
+            // Not a player: neither opened nor closed for the game; one note
+            // in tls_quiet for them all.
+            const double now = steady_seconds();
+            std::string note;
+            {
+                std::lock_guard lock(mutex);
+                if (now - tls_told_at >= tls_quiet) {
+                    note = tls_untold == 0
+                               ? trf("from %s: looks like https, not openRTS (more such in 10 min not told)", connection->address.c_str())
+                               : trf("from %s: looks like https, not openRTS (%u such not told before it; more in 10 min not told)",
+                                     connection->address.c_str(), tls_untold);
+                    tls_told_at = now;
+                    tls_untold = 0;
+                } else {
+                    ++tls_untold;
+                }
+            }
+            if (!note.empty()) push({.kind = NetEvent::Kind::note, .connection = id, .why = std::move(note)});
+            return;
+        }
+        tell();
         push({.kind = NetEvent::Kind::closed, .connection = id, .why = std::move(why)});
     }
 
@@ -353,6 +586,10 @@ struct TcpServer::Impl {
         net::v2::FrameReader frames(client_frame_limit);
         std::vector<std::uint8_t> buffer(64u << 10);
         for (;;) {
+            if (!wait_to_read(connection->socket, &connection->cut)) {
+                why = tr("closed by the server");
+                return;
+            }
             const auto got = ::recv(connection->socket, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0);
             if (got == 0) {
                 why = tr("the other side closed the connection");
@@ -363,9 +600,11 @@ struct TcpServer::Impl {
                 return;
             }
             bytes_in += static_cast<std::uint64_t>(got);
+            connection->in_bytes.fetch_add(static_cast<std::uint64_t>(got), std::memory_order_relaxed);
             frames.feed(net::ByteView(buffer.data(), static_cast<std::size_t>(got)));
             while (auto frame = frames.next()) {
                 ++packages_in;
+                connection->in_packets.fetch_add(1, std::memory_order_relaxed);
                 using net::v2::MessageType;
                 if (frame->type == static_cast<std::uint32_t>(MessageType::legacy)) {
                     const auto legacy = net::v2::decode_legacy(frame->body);
@@ -385,6 +624,8 @@ struct TcpServer::Impl {
                         const net::v2::Pong pong{.sequence = ping->sequence, .sent_us = ping->sent_us, .answered_us = steady_microseconds()};
                         enqueue(*connection, net::v2::frame_of(MessageType::pong, pong));
                     }
+                    // Handed on too: the game sees the TCP alive by it.
+                    push({.kind = NetEvent::Kind::message, .connection = id, .type = frame->type, .body = std::move(frame->body)});
                     continue;
                 }
                 push({.kind = NetEvent::Kind::message, .connection = id, .type = frame->type, .body = std::move(frame->body)});
@@ -401,6 +642,7 @@ struct TcpServer::Impl {
         std::string why;
         for (;;) {
             net::Bytes next;
+            std::uint64_t packets = 0;
             {
                 std::unique_lock lock(connection->mutex);
                 connection->wake.wait(lock, [&] { return !connection->queue.empty() || connection->closing; });
@@ -413,10 +655,13 @@ struct TcpServer::Impl {
                     connection->queued_bytes -= std::min(connection->queued_bytes, front.size());
                     next.insert(next.end(), front.begin(), front.end());
                     connection->queue.pop_front();
+                    ++packets;
                 }
             }
-            if (!write_all(connection->socket, next.data(), next.size(), why)) break;
+            if (!write_all(connection->socket, next.data(), next.size(), why, &connection->cut)) break;
             bytes_out += next.size();
+            connection->out_bytes.fetch_add(next.size(), std::memory_order_relaxed);
+            connection->out_packets.fetch_add(packets, std::memory_order_relaxed);
         }
         if (!why.empty()) {
             std::lock_guard lock(connection->mutex);
@@ -440,10 +685,11 @@ struct TcpServer::Impl {
             setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof on);
             auto connection = std::make_shared<Connection>();
             connection->socket = s;
+            connection->address = address_text(address);
+            connection->proxied = !proxy_trust.empty() && proxy_trust.trusts(peer_address(address));
             std::lock_guard lock(mutex);
             const auto id = next_id++;
             connections[id] = connection;
-            events.push_back({.kind = NetEvent::Kind::connected, .connection = id, .address = address_text(address)});
             start([this, id, connection] { reader(id, connection); });
             start([this, id, connection] { sender(id, connection); });
         }
@@ -538,11 +784,16 @@ bool TcpServer::listen(const std::uint16_t port, std::string& error, const bool 
 }
 
 void TcpServer::offer_datagrams(const ConnectionId to, const std::uint64_t token) {
+    std::shared_ptr<Impl::Connection> connection;
+    if (token != 0) {
+        std::lock_guard lock(impl_->mutex);
+        if (const auto it = impl_->connections.find(to); it != impl_->connections.end()) connection = it->second;
+    }
     std::lock_guard lock(impl_->udp_mutex);
     if (token == 0) {
         impl_->peers.erase(to);
     } else {
-        impl_->peers[to] = Impl::Peer{.token = token};
+        impl_->peers[to] = Impl::Peer{.token = token, .connection = std::move(connection)};
     }
 }
 
@@ -556,7 +807,13 @@ bool TcpServer::send_datagram(const ConnectionId to, const net::Bytes& bytes) {
     if (datagram.size() > net::datagram_largest) return false;
     const bool sent = ::sendto(impl.udp, reinterpret_cast<const char*>(datagram.data()), static_cast<int>(datagram.size()), 0,
                                reinterpret_cast<const sockaddr*>(&it->second.address), it->second.size) == static_cast<int>(datagram.size());
-    if (sent) impl.bytes_out += datagram.size();
+    if (sent) {
+        impl.bytes_out += datagram.size();
+        if (const auto& c = it->second.connection) {
+            c->out_bytes.fetch_add(datagram.size(), std::memory_order_relaxed);
+            c->out_packets.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     return sent;
 }
 
@@ -577,6 +834,21 @@ TcpStats TcpServer::stats() const {
     return s;
 }
 
+std::vector<ConnectionTraffic> TcpServer::traffic() const {
+    auto& impl = *impl_;
+    std::vector<ConnectionTraffic> out;
+    std::lock_guard lock(impl.mutex);
+    out.reserve(impl.connections.size());
+    for (const auto& [id, c] : impl.connections) {
+        out.push_back({.connection = id,
+                       .bytes_in = c->in_bytes.load(std::memory_order_relaxed),
+                       .bytes_out = c->out_bytes.load(std::memory_order_relaxed),
+                       .packets_in = c->in_packets.load(std::memory_order_relaxed),
+                       .packets_out = c->out_packets.load(std::memory_order_relaxed)});
+    }
+    return out;
+}
+
 std::uint16_t TcpServer::datagram_port() const {
     return impl_->udp != no_socket ? impl_->bound_port : std::uint16_t{0};
 }
@@ -587,12 +859,27 @@ std::vector<NetEvent> TcpServer::take_events() {
     std::lock_guard lock(impl_->mutex);
     auto events = std::move(impl_->events);
     impl_->events.clear();
+    const double now = steady_seconds();
     // Connections whose reader has ended are no longer needed here.
     for (auto it = impl_->connections.begin(); it != impl_->connections.end();) {
         bool done = false;
         {
             std::lock_guard connection_lock(it->second->mutex);
-            done = it->second->gone && it->second->queue.empty();
+            // Dropped: its last word may never go (the link stuck), gone all
+            // the same once its reader ends.
+            done = it->second->gone && (it->second->queue.empty() || it->second->dropped_at > 0.0);
+            if (done) {
+                it->second->queue.clear();
+                it->second->queued_bytes = 0;
+            }
+            // Dropped and still open: its link does not move (the sender
+            // waits in send()); shut, the threads end.
+            if (!done && it->second->dropped_at > 0.0 && !it->second->shut_done && now - it->second->dropped_at >= drop_grace) {
+                it->second->shut_done = true;
+                if (it->second->why.empty()) it->second->why = tr("closed by the server");
+                it->second->cut = true;
+                shut(it->second->socket);
+            }
         }
         if (done) {
             std::lock_guard udp_lock(impl_->udp_mutex);
@@ -676,14 +963,60 @@ void TcpServer::send_message(const ConnectionId to, const std::uint32_t type, ne
         if (it == impl_->connections.end()) return;
         connection = it->second;
     }
+    const auto key = superseding_message_key(type, body);
+    auto frame = net::v2::make_frame(type, body);
     {
         std::lock_guard lock(connection->mutex);
         if (connection->closing || !connection->v2) return;
+        if (key != 0) {
+            for (auto it = connection->queue.begin(); it != connection->queue.end(); ++it) {
+                if (it->key == key) {
+                    connection->queued_bytes -= std::min(connection->queued_bytes, it->bytes.size());
+                    connection->queue.erase(it);
+                    break;
+                }
+            }
+        }
+        connection->queued_bytes += frame.size();
+        connection->queue.push_back({std::move(frame), key});
     }
-    Impl::enqueue(*connection, net::v2::make_frame(type, body));
+    connection->wake.notify_all();
+}
+
+void TcpServer::drop(const ConnectionId to, net::Bytes last, const std::uint32_t type) {
+    std::shared_ptr<Impl::Connection> connection;
+    {
+        std::lock_guard lock(impl_->mutex);
+        const auto it = impl_->connections.find(to);
+        if (it == impl_->connections.end()) return;
+        connection = it->second;
+    }
+    {
+        std::lock_guard lock(connection->mutex);
+        if (connection->dropped_at > 0.0) return;
+        connection->queue.clear();
+        connection->queued_bytes = 0;
+        if (!connection->gone) {
+            if (type != 0 && connection->v2) {
+                auto frame = net::v2::make_frame(type, last);
+                connection->queued_bytes = frame.size();
+                connection->queue.push_back({std::move(frame), 0});
+            } else if (type == 0 && !connection->v2 && !last.empty()) {
+                connection->queued_bytes = last.size();
+                connection->queue.push_back({std::move(last), 0});
+            }
+        }
+        connection->closing = true;
+        connection->dropped_at = steady_seconds();
+    }
+    connection->wake.notify_all();
 }
 
 void TcpServer::set_protocol(const int protocol) noexcept { impl_->protocol = protocol == 2 ? 2 : 1; }
+
+void TcpServer::set_proxy_trust(ProxyTrust trust) {
+    impl_->proxy_trust = std::move(trust);
+}
 
 int TcpServer::protocol() const noexcept { return impl_->protocol; }
 

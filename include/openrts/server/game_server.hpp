@@ -66,6 +66,9 @@ struct ServerOptions {
     // A thunderstorm (openRTS's own; the weather is rain): told to openRTS
     // players in the answer to their openrts_hello.
     bool storm = false;
+    // How hard the rain and snow fall and the wind from the start
+    // (openrts_weather_effects; the server window's saved choice).
+    net::OpenrtsWeatherEffects weather_effects;
     RouteCounts counts;
     double time_of_day = 12.0 * 3600.0; // s
     // rts_server.exe sends the time every 300 s (live capture 2026-11-05).
@@ -119,6 +122,12 @@ struct ServerOptions {
     // the pipe, the 395 and the freight cars' ВР 483 of the component
     // pneumatics library. Off: the realistic air's own.
     bool physical_air = false;
+    // Cars come off the rails (simulation::TrainSettings::derailment) in
+    // every train this server steps: the ones it runs, its TRAFFIC, nobody's
+    // cars (2026-12-20). Off (--no-derail): none of them derails, for routes
+    // whose limits do not match their curves. A train a player's openRTS
+    // runs (server_runs_trains off) derails as his game has it: on.
+    bool derailment = true;
     // Voice between openRTS players and dispatchers (2026-12-06, docs/net.md,
     // "Chat and voice"): the server relays each talk to those within its
     // reach (net::voice_level). Off: no voice; the text chat stays.
@@ -133,6 +142,17 @@ struct ServerOptions {
     // and talks.csv); empty: not recorded. The players are told
     // (openrts_feature_voice_recorded, a server line in the chat).
     std::filesystem::path voice_records;
+    // A player from whom nothing came this long is let go, s (15 before
+    // 2026-12-20: a few seconds of loss with TCP's backoff dropped players
+    // at the event of 2026-12-19). A v2 client hears it in its welcome and
+    // waits at least as long itself. TCP silent tcp_stall_limit while his
+    // UDP still comes: TCP is stuck in its retries, let go at once (his
+    // openRTS logs in again by itself).
+    double silence_limit = 45.0;
+    double tcp_stall_limit = 15.0;
+    // Tests: the newest protocol v2 revision this server speaks (an older
+    // server's behaviour); 0 the newest.
+    std::uint32_t newest_revision = 0;
 };
 
 // A train the dispatcher puts on the track.
@@ -201,7 +221,24 @@ struct TrainSummary {
     float speed{};
     bool rear_first = false; // the way it runs for its routes (Train::rear_first)
     std::string where;   // "node 12 at 340.1 m"
+    // Its category (0 other, 1 passenger, 2 freight: the speed limits it
+    // obeys), whether set by hand (GameServer::set_category), and its state
+    // for its next driver (0 cold, 1 on, 2 running).
+    std::uint16_t subtype{};
+    bool category_by_hand = false;
+    std::uint8_t state{};
 };
+
+// A train's category (SnapshotTrain::subtype: 0 "Прочий", 1 "Пассажирский",
+// 2 "Грузовой") as the server gives it (testers 2026-12-21: a locomotive
+// coupled to passenger cars kept freight speed limits): its number decides
+// when it is in a range of one kind (2001-2998 freight; 301-698 and
+// 6001-6998 passenger), else its cars (a passenger car makes it passenger,
+// else a freight car freight, else other).
+[[nodiscard]] std::optional<std::uint16_t> category_by_number(std::uint32_t number) noexcept;
+[[nodiscard]] constexpr std::uint16_t category_by_cars(const bool passenger, const bool freight) noexcept {
+    return passenger ? 1 : freight ? 2 : 0;
+}
 
 struct UserSummary {
     std::uint32_t id{};
@@ -223,10 +260,12 @@ struct UserSummary {
     // his packages were refused as not his to write (item 2) and how many
     // per-car ones dropped as stale (their stamp, step 3).
     bool v2 = false;
+    std::uint32_t revision{}; // the v2 revision agreed (0: RTS's protocol)
     std::string program;
     double round_trip_ms = -1.0;
     std::uint32_t refused{};
     std::uint32_t stale{};
+    ConnectionId connection{}; // his connection now (0: away), its traffic (ServerSession::traffic)
 };
 
 class GameServer {
@@ -244,7 +283,9 @@ public:
     // cars changed since that version is dropped (net.md, "Stamped per-car
     // packages"). `arrived_us`: when it came off the socket (NetEvent::at_us;
     // 0: now), a player's motion put on the server's clock by it.
-    void received(ConnectionId connection, std::uint16_t id, net::ByteView body, net::v2::Stamp stamp = {}, std::uint64_t arrived_us = 0);
+    // `datagram`: it came by UDP (no word on the TCP connection's health).
+    void received(ConnectionId connection, std::uint16_t id, net::ByteView body, net::v2::Stamp stamp = {}, std::uint64_t arrived_us = 0,
+                  bool datagram = false);
     void received_message(ConnectionId connection, std::uint32_t type, net::ByteView body);
     void closed(ConnectionId connection);
     // Steps the world to `now` (seconds of a steady clock): the time of day,
@@ -266,6 +307,18 @@ public:
     // driver kept), 2 TRAFFIC (taken back, the server drives it), 3 LOOSE
     // (taken back, rolling).
     bool set_kind(std::uint32_t train, std::uint16_t kind, std::string& error);
+    // Its category (TrainSummary::subtype) set by hand (RTS's ТЧД train
+    // form; testers 2026-12-21), kept over couplings, cuts and number
+    // changes; none: by its number and cars again (category_by_number). Told
+    // to everyone (0x4607), the speed limits its driver obeys with it.
+    bool set_category(std::uint32_t train, std::optional<std::uint16_t> subtype, std::string& error);
+    // A train's kept state dropped (testers 2026-12-21: a VL10's battery ran
+    // flat, only putting it again helped): its own state (0x45FB, given to
+    // every next driver) cleared, `state` (0 cold, 1 on, 2 running) for its
+    // next driver; its number and place stay. Not a player's (take it back
+    // first). A train the server runs is put again by the console
+    // (reset_train_state), its run made anew.
+    bool reset_state(std::uint32_t train, std::uint8_t state, std::string& error);
     // A TRAFFIC train the server drives (docs/server.md, "Traffic"; RTS's
     // ДСП menu for TRAFFIC): it goes or stands ("Начать движение" /
     // "Остановить"); its way turned ("Изменить направление": the other way
@@ -405,6 +458,9 @@ public:
     // ServerOptions::physical_air, for the trains it runs now and from now on.
     void set_physical_air(bool on);
     [[nodiscard]] bool physical_air() const noexcept { return options_.physical_air; }
+    // ServerOptions::derailment, for every train it steps from its next step.
+    void set_derailment(bool on);
+    [[nodiscard]] bool derailment() const noexcept { return options_.derailment; }
     // To one player (by nick) or to everyone ("*").
     bool message(std::string_view nick, std::u16string_view text, std::string& error);
     // The server's own line in the openRTS chat, to everyone (net/voice.hpp).
@@ -581,6 +637,10 @@ public:
     // (docs/train-owners.md): an openRTS player at its controls with the
     // one whose openRTS runs it, or with the server (its own train given up).
     bool add_owner(std::uint32_t train, std::string_view nick, bool add, std::string& error);
+    // The host of a user-hosted room makes a player his assistant (or takes
+    // the rights back): the same dispatcher powers as the host (Track
+    // control, console commands). Told to the player's openRTS at once.
+    bool set_assistant(std::string_view nick, bool on, std::string& error);
     // A train's route, as the console assembles one: from the train's front
     // (else its rear, when it runs rear first) through each stop in turn,
     // the shortest way; a stop is the TDB signal items it may be (one name
@@ -796,6 +856,11 @@ public:
     // a dynamic one the server's.
     void set_weather(net::OpenrtsWeather weather);
     [[nodiscard]] const net::OpenrtsWeather& weather() const noexcept { return weather_; }
+    // How hard the rain and snow fall and the wind near the ground
+    // (openrts_weather_effects to the openRTS players and consoles, over
+    // their own settings; RTS's players keep theirs). A change is logged.
+    void set_weather_effects(net::OpenrtsWeatherEffects effects);
+    [[nodiscard]] const net::OpenrtsWeatherEffects& weather_effects() const noexcept { return options_.weather_effects; }
     // Every train on the server's track as it stands (StandingTrain).
     [[nodiscard]] std::vector<StandingTrain> standing_trains() const;
     [[nodiscard]] std::vector<UserSummary> users() const;
@@ -901,6 +966,10 @@ private:
     // «Ток по маршруту»: the route's pieces at a station of two kinds of
     // current onto its train's current, told to everyone (0x4645).
     void route_supply(std::uint32_t train, const simulation::RouteLeg& leg);
+    // Its category by its number and cars again (not one set by hand),
+    // told to everyone when it changed (couplings, cuts, a new number);
+    // `tell` false: the caller sends its 0x4605 (set_number's).
+    void recategorise(std::uint32_t train, bool tell = true);
     struct User;
     struct Train;
     struct Impl;
@@ -917,7 +986,26 @@ private:
     void login(ConnectionId connection, const std::string& address, const LoginAsk& ask);
     // A package from a logged-in user or the login (received() then
     // publishes what it changed in the trains' structure).
-    void handle_package(ConnectionId connection, std::uint16_t id, net::ByteView body, net::v2::Stamp stamp, std::uint64_t arrived_us);
+    void handle_package(ConnectionId connection, std::uint16_t id, net::ByteView body, net::v2::Stamp stamp, std::uint64_t arrived_us,
+                        bool datagram = false);
+    // Lets a connection go at once (Transport::drop): its queue dropped, a
+    // v2 user's bye with `reason` and `text` (an RTS user's `rts_code`,
+    // 0 none) the last thing sent; what comes from it after is not read
+    // (one journal line, not one a package: the event of 2026-12-19 had
+    // 6 813 of a flood's).
+    void let_go(ConnectionId connection, bool v2, net::v2::ByeReason reason, const std::string& text, std::uint16_t rts_code = 0);
+    // The newest protocol v2 revision this server speaks (ServerOptions::newest_revision).
+    [[nodiscard]] std::uint32_t newest_revision() const noexcept;
+    // A train's sound values in one (protocol v2 revision 4, TrainSound)
+    // from its driver: checked as the packages a car would be, kept, and
+    // relayed within the looks' range as this message to a peer of revision
+    // 4, as a sound_values package a car to an older one.
+    void train_sound(User& user, const net::v2::TrainSound& sound, net::ByteView body);
+    // A train's sound values to the players: `message` (a TrainSound) to
+    // those of revision 4, `packages` (its cars' sound_values) to the rest;
+    // `except` none of it; `ranged`: only within the looks' range of the
+    // train (or who asked for its looks).
+    void send_train_sound(const Train& t, const net::Bytes& message, const net::Bytes& packages, std::uint32_t except, bool ranged);
     // One writer per field (docs/net-protocol-v2.md item 2): why `user` may
     // not send this package about this train, empty when he may.
     [[nodiscard]] std::string writer_refusal(const User& user, std::uint16_t id, net::ByteView body) const;
@@ -957,6 +1045,9 @@ private:
                           const std::string& text);
     // Helpers (openRTS's own packages, to openRTS players only).
     void send_helper(const User& user, const net::HelperNote& note);
+    // openrts_host_rights to one player: his own dispatcher powers (host or
+    // assistant), or the rights as the server has them now.
+    void send_host_rights(const User& user);
     // The cabs of the trains the server runs, to their helpers.
     void send_own_cabs();
     // Each TRAFFIC train nobody has, on the track, driven here (its run
@@ -976,6 +1067,12 @@ private:
     // their ALSN and КЛУБ.
     using DllStates = std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>>;
     bool regroup_dlls(Train& t, const DllStates& states, bool fresh);
+    // Its DLL host died (a DLL crashed it, or it hung and was killed): a new
+    // host, its DLLs started anew on the running train (their state then is
+    // lost), a journal line; at most dll_restarts_a_minute times a minute a
+    // train, then it goes on without them (testers 2026-12-21).
+    void restart_dlls(Train& t);
+    static constexpr std::size_t dll_restarts_a_minute = 3;
     std::string own_state_text(Train& t);
     bool own_state_into(Train& t, DllStates& dlls);
     void make_route_data();

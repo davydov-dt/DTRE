@@ -29,7 +29,11 @@ NOTE = 6
 V2 = (7, 8)
 # Protocol v2's message types (include/openrts/net/v2/messages.hpp).
 V2_NAMES = {1: 'hello', 2: 'welcome', 3: 'refuse', 4: 'bye', 5: 'ping', 6: 'pong', 7: 'legacy',
-            16: 'train_structure', 17: 'train_gone', 18: 'structure_digest', 19: 'structure_ask', 20: 'radio_call'}
+            16: 'train_structure', 17: 'train_gone', 18: 'structure_digest', 19: 'structure_ask', 20: 'radio_call',
+            21: 'coupling_ask', 22: 'cut_ask', 23: 'structure_refused', 24: 'world', 25: 'mod_event',
+            26: 'mod_event_latest', 27: 'mod_list', 28: 'mod_ask', 29: 'mod_part', 30: 'form_open',
+            31: 'form_model', 32: 'form_close', 33: 'form_event', 34: 'form_closed', 35: 'world_objects',
+            36: 'train_sound'}
 
 
 def varint(data, pos):

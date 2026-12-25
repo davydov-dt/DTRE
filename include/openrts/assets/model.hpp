@@ -25,7 +25,7 @@
 namespace openrts::assets {
 
 // A vertex: position, uv0, normal, the diffuse and emissive colours
-// (0xAARRGGBB). The same layout as the shape's record.
+// (0xAARRGGBB), the second UV set (uv2; the first's where it has none).
 using Vertex = formats::ShapeMeshVertex;
 // A node's 3×4 matrix (three basis rows, then the translation; MSTS row
 // vectors) and its name.
@@ -117,6 +117,10 @@ struct Model {
     // MikkTSpace tangents (xyz, the bitangent's sign) by vertex, for the
     // materials with a normal map; empty without one.
     std::vector<std::array<float, 4>> tangents;
+    // Some vertex has a second UV set of its own (Vertex::uv2: a shape's
+    // `vertex_uvs ( 2 ... )`, a glTF's TEXCOORD_1), for material maps with
+    // `uv: 1`.
+    bool second_uv = false;
     ModelDescription description;
     // The model's own PBR materials by material (a glTF's metallic-roughness;
     // empty for an MSTS shape): the lowest layer over RTS's, under the

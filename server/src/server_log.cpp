@@ -5,11 +5,13 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <iostream>
 #include <mutex>
 #include <system_error>
 
 #include <openrts/core/crash_report.hpp>
 #include <openrts/net/packages.hpp>
+#include <openrts/platform/power_throttling.hpp>
 #include <openrts/ui/text.hpp>
 
 #ifdef _WIN32
@@ -194,6 +196,13 @@ void server_log(const std::string_view line) {
     std::lock_guard lock(j.mutex);
     if (!j.open) return;
     write_raw(j, text);
+}
+
+void log_power_throttling() {
+    const auto line = platform::never_throttle_line();
+    if (line.empty()) return;
+    std::cout << line << std::endl;
+    server_log(line);
 }
 
 void server_activity(const ServerActivity activity, const std::uint32_t connection, const std::uint16_t package, const std::uint32_t size) {

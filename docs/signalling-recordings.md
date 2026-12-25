@@ -196,7 +196,24 @@ Both files have two numbers.
   train met another on its way plays to the same end; one in which a
   move was sent onto an occupied track, or a train was received by the
   invitation onto a track with a train on it, ends with that train
-  standing before the other one, not inside it.
+  standing before the other one, not inside it; 13 (2026-12-20) — a
+  station's automation receives a train coming by the wrong track of a
+  stretch (at the entry signal from the wrong track, НД or ЧД) as soon
+  as the train is on any block of that track running its way, or its
+  departure onto the track is set at the other end, where under rules
+  1 to 12 it was received only once it was in the signal's approach,
+  its last two blocks; its own departure by auto working onto that
+  track, with no train come to it, gives way to such a train, and it
+  sets no departure onto a track a train comes in by; 14 (2026-12-20) —
+  the automation asks for a stretch's track the other way only for a
+  train of its station waiting to depart onto it, where under rules 1
+  to 13 it asked a turned track back to its normal way as soon as it was
+  free, a train or none; a person's change of the direction stands 5
+  minutes or until a train has gone over the track, his refusal of the
+  automation's request 5 minutes (under rules 11 to 13 it asked again a
+  minute later); on a track both ways run on (a whole line's single
+  track) the train that has waited longer goes first once the track is
+  free.
 
 ## Recordings as tests
 
@@ -241,10 +258,10 @@ The recordings in the repository:
 | `01-route.json5` | reception and departure routes both ways, a stop by the timetable |
 | `02-cancel-delay.json5` | a cancel with the 3 min delay (a train on the approach) and with 4 s (free) |
 | `03-invitation.json5` | a false occupancy: the route refused, the invitation held by the right button, the artificial release |
-| `04-direction.json5` | a wrong-track departure asked before the stretch's direction: refused; the direction changed, a consent refused and given (made under rules 10) |
+| `04-direction.json5` | a wrong-track departure asked before the stretch's direction: refused; the direction changed; the consents given to no request are refused under rules 14 (made under rules 10) |
 | `05-refusal.json5` | «Профессиональные»: refusals as lines, switches in 3 s, shunting into the dead end |
 | `06-from-snapshot.json5` | from a snapshot: a burnt lamp, a switch without control, the link lost, a request for control |
-| `07-direction-departure.json5` | the same departure in the order rules 11 want: refused, the direction changed, the route set, the train sent by the wrong track; a consent refused and given |
+| `07-direction-departure.json5` | the same departure in the order rules 11 want: refused, the direction changed, the route set, the train sent by the wrong track; Липовая asks the direction back for its train 2004, a consent refused and, five minutes later, given (written again under rules 14) |
 | `08-tester-hour.json5` | an hour of a live ДСП's work at Берёзово from the testers (the twelfth build, rules 11, format 1): 31 routes, seven of them shunting; kept as it was written |
 
 `08-tester-hour.json5` is not made by the program: it is an hour of a
@@ -287,7 +304,7 @@ theirs stood in the queue. Two end in another state.
   встречное»); the direction is changed all the same, and nobody asks
   the route again in this recording, so train 2003 stays on track II of
   Берёзово. Липовая asks the direction back at once (the stretch is
-  free); the same two commands refuse the consent (tick 4691) and give
+  free; rules 11 to 13); the same two commands refuse the consent (tick 4691) and give
   it (tick 5271), and the direction returns. *What differs in the end:*
   the train is on Берёзово's track II and not on Липовая's track 4; the
   sections, switches and signals its run touched have their first
@@ -322,6 +339,58 @@ were. A recording with `dynamics` is made in the test
 (`test_dynamics` in `tests/signalling_test.cpp`): the first line with a
 40 km/h block and a rise of 8 ‰, three trains of a timetable, played to
 its hash and refused on the line without those speeds and grades.
+
+### Rules 13 and these recordings
+
+Seven recordings of the program were played under rules 13; six end in
+the states they ended in under rules 12, hash for hash, and were
+blessed again as files of format 3 with `rules: 13`, their inputs and
+ends as they were. `07-direction-departure.json5` ends in its state of
+rules 12 but for one number: Липовая's reception НД → 4П for the train
+sent by the wrong track was asked by the automation together with the
+departure at Берёзово (command 17), where under rules 12 it was asked
+once the train was two blocks before НД (command 19). The same route,
+the same instances, the same release behind the train: *why:* rules 13,
+the case the change is about (request 2026-12-20-2, the testers' event
+of 2026-12-19: a train sent by the wrong track had no green on its cab
+signal over the free stretch until the dispatcher drew it a route to
+the next station's entry signal by hand). The testers' hour,
+`08-tester-hour.json5`, ends in its state of rules 11 and is left as it
+was written. The new rule's own checks are `test_wrong_track_reception`
+in `tests/signalling_test.cpp`.
+
+### Rules 14 and these recordings
+
+Five recordings of the program and the testers' hour end in their
+states of rules 13, hash for hash: in none of them is a turned track
+asked back. The five were blessed again as files with `rules: 14`; the
+testers' hour is left as it was written. Two changed, both by the case
+the rules are about (the developer's decision of 2026-12-20: the
+automation asks for a direction only for a train that needs it):
+
+- **`04-direction.json5`** (rules 10, kept as it was made), hash
+  `9dd99f86…` → `a61a2ae4…`. *Before:* Липовая's automation asked
+  track II back as soon as the direction had been changed for Берёзово
+  (the stretch was free), the ДСП refused the consent (tick 4691) and
+  gave it (tick 5271), and the track ran to Берёзово again. *Now:*
+  Липовая has no train for track II and asks nothing; both consents are
+  refused «уже так» (no request stands), and the track runs to Липовая
+  at the end. *Why:* rules 14 itself. Blessed again.
+- **`07-direction-departure.json5`**, written again by the program's
+  script (`--generate`), hash `578d8f79…` → `89da88cc…`, tick 4852 →
+  7912. Without a train of Липовая's it would have lost what it is
+  about past the departure (a consent refused and given), so the script
+  puts freight train 2004 on Липовая's track II at 50 s, the way 2003
+  takes into Липовая's track 4 by НД. Липовая asks for track II for
+  2004 once 2003 has left the stretch (08:07:46), the ДСП refuses
+  (tick 4711, 08:07:51), Липовая asks again five minutes later
+  (08:12:52), the ДСП consents (tick 7751), and ЧII opens for 2004. The inputs before
+  are those of rules 13.
+
+The other recordings the program writes (01, 02, 03, 05, 06) were not
+written again: their scripts make files that differ from the ones kept
+(03 one input less, 06 another end) by changes older than these rules,
+so they stay as they were made and were only blessed.
 
 ## Pictures of a moment
 

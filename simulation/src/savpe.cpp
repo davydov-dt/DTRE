@@ -118,7 +118,13 @@ std::string* own_phrase(SavpePhrases& phrases, const std::string& key) {
         {"oberezhnodverizachinjajutsja", 1},
         {"dobropozhalovat", 2}, {"welcome", 2}, {"laskavoprosimo", 2},
         {"sovsemiostanovkami", 3}, {"allstops", 3}, {"zusimazupinkami", 3},
-        {"konechnaja", 4}, {"terminus", 4}, {"kinceva", 4}};
+        {"konechnaja", 4}, {"terminus", 4}, {"kinceva", 4},
+        {"krome", 5}, {"except", 5}, {"krim", 5},
+        {"peredkonechnoj", 6}, {"beforeterminus", 6}, {"peredkincevoju", 6},
+        {"veschi", 7}, {"belongings", 7}, {"rechi", 7},
+        {"sovsemiostanovkamikrome", 8}, {"allstopsexcept", 8}, {"zusimazupinkamikrim", 8},
+        {"bezostanovok", 9}, {"nostops", 9}, {"bezzupinok", 9},
+        {"sostanovkami", 10}, {"withstops", 10}, {"izzupinkami", 10}, {"zzupinkami", 10}};
     const auto it = names.find(key);
     if (it == names.end()) return nullptr;
     switch (it->second) {
@@ -126,22 +132,28 @@ std::string* own_phrase(SavpePhrases& phrases, const std::string& key) {
     case 1: return &phrases.doors;
     case 2: return &phrases.welcome;
     case 3: return &phrases.all_stops;
-    default: return &phrases.terminus;
+    case 4: return &phrases.terminus;
+    case 5: return &phrases.except;
+    case 6: return &phrases.before_terminus;
+    case 7: return &phrases.belongings;
+    case 8: return &phrases.all_stops_except;
+    case 9: return &phrases.no_stops;
+    default: return &phrases.with_stops;
     }
 }
 
 // "сл" in front of a name (a whole departure phrase, as the installed lines name them).
 constexpr std::string_view departure_mark = "\xD1\x81\xD0\xBB"; // "сл"
 
-// A stop's keys to look its own voice up by: its whole name, then without
-// its last words ("Москва-Сорт-Киевская": "Москва-Сорт", "Москва"), 4
-// letters at least.
+// A stop's keys to look its own voice up by: its whole name, however short
+// («о.п. ЗИП», testers 2026-12-24), then without its last words
+// ("Москва-Сорт-Киевская": "Москва-Сорт", "Москва"), 4 letters at least.
 std::vector<std::string> stop_keys(const std::string_view name) {
     std::vector<std::string> keys;
     std::string_view rest = name;
-    for (;;) {
+    for (bool whole = true;; whole = false) {
         const auto key = savpe_name_key(rest);
-        if (key.size() >= 4 && (keys.empty() || keys.back() != key)) keys.push_back(key);
+        if (!key.empty() && (whole || key.size() >= 4) && (keys.empty() || keys.back() != key)) keys.push_back(key);
         const auto cut = rest.find_last_of(" -");
         if (cut == std::string_view::npos || cut == 0) break;
         rest = rest.substr(0, cut);
@@ -167,6 +179,48 @@ bool savpe_names_agree(const std::string_view a, const std::string_view b) {
     return n >= 4 || (n >= 3 && n == (std::min)(a.size(), b.size()));
 }
 
+bool savpe_halt_name(const std::string_view name) {
+    return halt_name(std::string(name));
+}
+
+void savpe_mark_halts(std::vector<SavpeStop>& stops, const std::vector<std::string>& stations) {
+    // The base's names as keys; a stop's key equal to one, or one letter
+    // off (the TDB's "Сухордрев" for the base's "Суходрев", "Зерново" and
+    // "Зернове") with the same digits, is a station.
+    std::vector<std::string> keys;
+    for (const auto& s : stations) {
+        auto key = savpe_name_key(s);
+        if (!key.empty()) keys.push_back(std::move(key));
+    }
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    const auto one_off = [](const std::string& a, const std::string& b) {
+        if (a.size() < 6 || b.size() < 6 || digits_of(a) != digits_of(b)) return false;
+        const std::size_t na = a.size(), nb = b.size();
+        if ((na > nb ? na - nb : nb - na) > 1) return false;
+        std::size_t i = 0;
+        while (i < na && i < nb && a[i] == b[i]) ++i;
+        if (na == nb) return a.compare(i + 1, std::string::npos, b, i + 1, std::string::npos) == 0;
+        return na > nb ? a.compare(i + 1, std::string::npos, b, i, std::string::npos) == 0
+                       : b.compare(i + 1, std::string::npos, a, i, std::string::npos) == 0;
+    };
+    for (auto& stop : stops) {
+        // By its station's name (its name may be a platform's).
+        const auto& name = stop.station_name.empty() ? stop.name : stop.station_name;
+        if (halt_name(name)) {
+            stop.station = false;
+            continue;
+        }
+        if (keys.empty()) {
+            stop.station = true;
+            continue;
+        }
+        const auto key = savpe_name_key(name);
+        stop.station = std::binary_search(keys.begin(), keys.end(), key) ||
+                       std::any_of(keys.begin(), keys.end(), [&](const std::string& k) { return one_off(key, k); });
+    }
+}
+
 std::vector<SavpeStop> savpe_stops(const TrackNetwork& network, const TrainRoute& route) {
     std::vector<SavpeStop> stops;
     const auto& items = network.database().items;
@@ -178,8 +232,9 @@ std::vector<SavpeStop> savpe_stops(const TrackNetwork& network, const TrainRoute
         if (seen.contains(pass.far_item) || (item.linked != 0xFFFFFFFFu && seen.contains(item.linked))) continue;
         seen.insert(pass.far_item);
         SavpeStop stop;
-        stop.name = item.station.empty() ? item.name : item.station;
-        stop.station = !halt_name(stop.name);
+        stop.station_name = item.station.empty() ? item.name : item.station;
+        stop.name = stop.station_name;
+        stop.station = !halt_name(stop.station_name);
         stop.leg = pass.leg;
         stop.far = pass.far;
         stop.length = pass.length;
@@ -198,6 +253,15 @@ std::vector<SavpeStop> savpe_stops(const TrackNetwork& network, const TrainRoute
             continue;
         }
         stops.push_back(std::move(stop));
+    }
+    // One station stopped at twice, on two of its platforms far apart
+    // (Pavlovsk's Ильичёвск-II, its parks Взлётная and Аэропорт; testers
+    // 2026-12-21): each by its platform's own name.
+    std::map<std::string, std::size_t> times;
+    for (const auto& s : stops) ++times[s.name];
+    for (auto& s : stops) {
+        if (times[s.station_name] < 2 || s.item >= items.size()) continue;
+        if (const auto& own = items[s.item].name; !own.empty() && own != s.name) s.name = own;
     }
     // A stop without a milepost (no post within 5 km of it: the path's
     // start on a station's far track) from its neighbour on the same leg,
@@ -245,6 +309,7 @@ std::vector<SavpeVoiceLine> savpe_voice_lines(const formats::SoundScript& script
     };
     // The trains: MDD_INFO_R<route>_<train>_NUMBER.
     std::map<std::uint32_t, SavpeVoiceLine> lines;
+    std::map<std::uint32_t, std::pair<int, int>> odd_votes; // per line: the odd way's votes, the trains that voted
     for (const auto& [key, number] : named) {
         if (key.rfind("mdd_info_r", 0) != 0 || key.size() < 8 || key.compare(key.size() - 7, 7, "_number") != 0) continue;
         const auto route = static_cast<std::uint32_t>(std::strtoul(key.c_str() + 10, nullptr, 10));
@@ -252,10 +317,13 @@ std::vector<SavpeVoiceLine> savpe_voice_lines(const formats::SoundScript& script
         auto& line = lines[route];
         line.route = route;
         line.trains.push_back(number);
-        if (const auto* w = files_of(value(prefix + "wel_sound")); w && w->size() >= 3) {
-            if (line.welcome.empty()) line.welcome = w->front();
-            if (line.all_stops.empty()) line.all_stops = w->back();
-        }
+        // Its welcome: "добро пожаловать", the last stop, "со всеми
+        // остановками"; or a phrase and stops after it (2026-12-22, testers:
+        // Pavlovsk's 6061 "welcome, Немцово, welcomeExcept, 726 км, Остров"
+        // took Остров for "со всеми остановками"), below.
+        const auto* wel = files_of(value(prefix + "wel_sound"));
+        if (wel && wel->size() >= 3 && line.welcome.empty()) line.welcome = wel->front();
+        if (wel && wel->size() == 3 && line.all_stops.empty()) line.all_stops = wel->back();
         const auto count = value(prefix + "count");
         std::vector<std::string> leaving; // said leaving the stop before (S odd, POS 0)
         const std::size_t first = line.points.size();
@@ -287,11 +355,36 @@ std::vector<SavpeVoiceLine> savpe_voice_lines(const formats::SoundScript& script
             const float from = line.points[first].km, to = line.points.back().km;
             const int direction = to > from ? 1 : to < from ? -1 : 0;
             for (std::size_t k = first; k < line.points.size(); ++k) line.points[k].direction = direction;
+            // An odd train votes for its way, an even one for the other.
+            if (direction != 0) {
+                auto& [votes, trains] = odd_votes[route];
+                votes += number % 2 == 1 ? direction : -direction;
+                ++trains;
+            }
             for (std::size_t k = first; k + 1 < line.points.size(); ++k) line.points[k].then_km = line.points[k + 1].km;
+        }
+        // Stops after the welcome's phrase that the train does not stop at:
+        // the phrase is "со всеми остановками, кроме" (those it stops at:
+        // "со следующими остановками", Moscow's expresses, not taken).
+        if (wel && wel->size() > 3 && line.all_stops_except.empty() && line.points.size() >= first + 2) {
+            const auto stops_at = [&](const std::string& file) {
+                for (std::size_t k = first; k < line.points.size(); ++k) {
+                    const auto& p = line.points[k];
+                    if (p.name == file || (!p.arrival.empty() && p.arrival.front() == file)) return true;
+                }
+                return false;
+            };
+            if (std::none_of(wel->begin() + 3, wel->end(), stops_at)) line.all_stops_except = (*wel)[2];
         }
     }
     std::vector<SavpeVoiceLine> out;
-    for (auto& [_, line] : lines) {
+    for (auto& [route, line] : lines) {
+        // Most of its trains agreeing (a few may run over a reset of the
+        // kilometres, a junction's new count).
+        if (const auto it = odd_votes.find(route); it != odd_votes.end()) {
+            const auto [votes, trains] = it->second;
+            if (trains >= 2 && std::abs(votes) * 3 >= trains) line.odd_direction = votes > 0 ? 1 : -1;
+        }
         // Each stop once, by km: the same phrase at the same km the same way
         // to the same next stop counts its trains (match_savpe_voices takes
         // what most of them say).
@@ -325,6 +418,19 @@ std::vector<std::uint32_t> savpe_announcement_codes(const formats::SoundScript& 
         if (key.rfind("mdd_info_r", 0) != 0) continue;
         if (key.ends_with("_sound")) codes.insert(value); // _S<n>_SOUND, _WEL_SOUND
     }
+    return {codes.begin(), codes.end()};
+}
+
+std::vector<std::uint32_t> savpe_key_beep_codes(const formats::SoundScript& script) {
+    std::set<std::uint32_t> codes;
+    for (const auto& group : script.groups)
+        for (const auto& stream : group.streams)
+            for (const auto& trigger : stream.triggers) {
+                if (trigger.kind != formats::SoundTriggerKind::discrete) continue;
+                for (const auto& action : trigger.actions)
+                    for (const auto& file : action.files)
+                        if (core::fold_case(file_stem(file.name)) == "savpe_pick") codes.insert(trigger.code);
+            }
     return {codes.begin(), codes.end()};
 }
 
@@ -464,7 +570,7 @@ void savpe_keep_existing(std::vector<SavpeVoiceLine>& lines, const std::function
         if (!std::all_of(files.begin(), files.end(), there)) files.clear();
     };
     for (auto& line : lines) {
-        for (auto* f : {&line.next, &line.doors, &line.welcome, &line.all_stops, &line.terminus})
+        for (auto* f : {&line.next, &line.doors, &line.welcome, &line.all_stops, &line.terminus, &line.all_stops_except})
             if (!f->empty() && !there(*f)) f->clear();
         for (auto& p : line.points) {
             if (!p.name.empty() && !there(p.name)) p.name.clear();
@@ -476,7 +582,12 @@ void savpe_keep_existing(std::vector<SavpeVoiceLine>& lines, const std::function
 }
 
 SavpePhrases savpe_line_phrases(const SavpeVoiceLine& line) {
-    return {.next = line.next, .doors = line.doors, .welcome = line.welcome, .all_stops = line.all_stops, .terminus = line.terminus};
+    return {.next = line.next,
+            .doors = line.doors,
+            .welcome = line.welcome,
+            .all_stops = line.all_stops,
+            .terminus = line.terminus,
+            .all_stops_except = line.all_stops_except};
 }
 
 std::vector<std::string> savpe_own_voice_folders(const std::string_view route_folder) {
@@ -575,7 +686,7 @@ SavpeVoicing savpe_voice_stops(std::vector<SavpeStop>& stops, const std::vector<
             if (const auto path = script_folder->resolve(file)) file = path->str();
         };
         for (auto& line : there) {
-            for (auto* f : {&line.next, &line.doors, &line.welcome, &line.all_stops, &line.terminus}) full(*f);
+            for (auto* f : {&line.next, &line.doors, &line.welcome, &line.all_stops, &line.terminus, &line.all_stops_except}) full(*f);
             for (auto& p : line.points) {
                 full(p.name);
                 for (auto& f : p.approach) full(f);
@@ -600,7 +711,9 @@ SavpeVoicing savpe_voice_stops(std::vector<SavpeStop>& stops, const std::vector<
         savpe_add_own_voices(own, files);
     }
     out.own_files = own.files.size();
-    for (const auto* f : {&own.phrases.next, &own.phrases.doors, &own.phrases.welcome, &own.phrases.all_stops, &own.phrases.terminus})
+    for (const auto* f : {&own.phrases.next, &own.phrases.doors, &own.phrases.welcome, &own.phrases.all_stops, &own.phrases.terminus,
+                          &own.phrases.except, &own.phrases.before_terminus, &own.phrases.belongings, &own.phrases.all_stops_except,
+                          &own.phrases.no_stops, &own.phrases.with_stops})
         out.own_files += f->empty() ? 0 : 1;
     out.own = savpe_apply_own_voices(stops, own);
     const auto over = [](std::string& phrase, const std::string& mine) {
@@ -611,8 +724,212 @@ SavpeVoicing savpe_voice_stops(std::vector<SavpeStop>& stops, const std::vector<
     over(out.phrases.welcome, own.phrases.welcome);
     over(out.phrases.all_stops, own.phrases.all_stops);
     over(out.phrases.terminus, own.phrases.terminus);
+    over(out.phrases.except, own.phrases.except);
+    over(out.phrases.before_terminus, own.phrases.before_terminus);
+    over(out.phrases.belongings, own.phrases.belongings);
+    over(out.phrases.all_stops_except, own.phrases.all_stops_except);
+    over(out.phrases.no_stops, own.phrases.no_stops);
+    over(out.phrases.with_stops, own.phrases.with_stops);
     for (const auto& stop : stops) out.installed += stop.voiced() && !stop.own ? 1 : 0;
     return out;
+}
+
+std::string SavpeTrainRecording::folder() const {
+    const std::string* first = !welcome.empty() ? &welcome.front() : nullptr;
+    for (std::size_t i = 0; !first && i < stops.size(); ++i)
+        first = !stops[i].approach.empty() ? &stops[i].approach.front() : !stops[i].arrival.empty() ? &stops[i].arrival.front() : nullptr;
+    if (!first) return {};
+    const auto slash = first->find_last_of("/\\");
+    return slash == std::string::npos ? std::string() : first->substr(0, slash);
+}
+
+std::vector<SavpeTrainRecording> savpe_train_recordings(const formats::SoundScript& script) {
+    std::map<std::string, std::uint32_t> named;
+    for (const auto& [name, value] : script.named_triggers) named[core::fold_case(name)] = value;
+    // A discrete code's files (its first PlayOneShot), as savpe_voice_lines.
+    std::map<std::uint32_t, std::vector<std::string>> files;
+    for (const auto& group : script.groups)
+        for (const auto& stream : group.streams)
+            for (const auto& trigger : stream.triggers) {
+                if (trigger.kind != formats::SoundTriggerKind::discrete) continue;
+                for (const auto& action : trigger.actions) {
+                    if (action.kind != formats::SoundActionKind::play_one_shot || action.files.empty()) continue;
+                    auto& list = files[trigger.code];
+                    if (!list.empty()) continue;
+                    for (const auto& f : action.files) list.push_back(f.name);
+                }
+            }
+    const auto value = [&](const std::string& key) -> long long {
+        const auto it = named.find(key);
+        return it == named.end() ? -1 : static_cast<long long>(it->second);
+    };
+    const auto files_of = [&](const long long code) -> const std::vector<std::string>* {
+        if (code < 0) return nullptr;
+        const auto it = files.find(static_cast<std::uint32_t>(code));
+        return it == files.end() ? nullptr : &it->second;
+    };
+    std::vector<SavpeTrainRecording> out;
+    for (const auto& [key, number] : named) {
+        if (key.rfind("mdd_info_r", 0) != 0 || key.size() < 8 || key.compare(key.size() - 7, 7, "_number") != 0) continue;
+        SavpeTrainRecording recording;
+        recording.route = static_cast<std::uint32_t>(std::strtoul(key.c_str() + 10, nullptr, 10));
+        recording.number = number;
+        const std::string prefix = "mdd_info_r" + std::to_string(recording.route) + "_" + std::to_string(number) + "_";
+        bool whole = true;
+        if (const auto wel = value(prefix + "wel_sound"); wel >= 0) {
+            const auto* f = files_of(wel);
+            whole = whole && f && f->size() == 1;
+            if (f) recording.welcome = *f;
+        }
+        // What is said leaving, entry by entry, since the last arrival; the
+        // row of arrivals being read.
+        std::vector<std::vector<std::string>> leaving;
+        std::optional<SavpeRecordedStop> row;
+        const auto count = value(prefix + "count");
+        for (long long s = 1; s <= count; ++s) {
+            const auto* f = files_of(value(prefix + "s" + std::to_string(s) + "_sound"));
+            whole = whole && f && f->size() == 1;
+            if (!f) continue;
+            if (value(prefix + "s" + std::to_string(s) + "_pos") <= 0) {
+                if (row) {
+                    recording.stops.push_back(std::move(*row));
+                    row.reset();
+                }
+                leaving.push_back(*f);
+                continue;
+            }
+            const auto km = static_cast<float>(value(prefix + "s" + std::to_string(s) + "_pos")) / 10.0f;
+            if (row) {
+                // On the way: the row goes on to the stop.
+                row->arrival.insert(row->arrival.end(), f->begin(), f->end());
+                row->km = km;
+                continue;
+            }
+            row.emplace();
+            row->km = km;
+            row->arrival = *f;
+            // Before the first stop: all but the last leaving entry are the
+            // welcome's (6452 has no _WEL_SOUND: its 1.wav).
+            std::size_t k = 0;
+            if (recording.stops.empty())
+                for (; k + 1 < leaving.size(); ++k) recording.welcome.insert(recording.welcome.end(), leaving[k].begin(), leaving[k].end());
+            for (; k < leaving.size(); ++k) row->approach.insert(row->approach.end(), leaving[k].begin(), leaving[k].end());
+            leaving.clear();
+        }
+        if (row) recording.stops.push_back(std::move(*row));
+        if (recording.stops.empty()) continue;
+        recording.whole = whole;
+        out.push_back(std::move(recording));
+    }
+    return out;
+}
+
+SavpeRecordingFit savpe_fit_recording(const SavpeTrainRecording& recording, const std::vector<SavpeStop>& stops, const std::vector<double>& along,
+                                      const std::vector<std::uint8_t>& stopping, const float tolerance) {
+    SavpeRecordingFit fit;
+    const std::size_t n = stops.size();
+    fit.at.assign(n, -1);
+    if (recording.stops.empty() || n < 2 || along.size() < n || stopping.size() < n) return fit;
+    // Each stop's km; one without (a station off the line's count) from
+    // the two known around it by the metres along, or the nearest two.
+    std::vector<double> km(n, -1.0);
+    std::vector<std::size_t> known;
+    for (std::size_t i = 0; i < n; ++i)
+        if (stops[i].km >= 0.0f) {
+            km[i] = stops[i].km;
+            known.push_back(i);
+        }
+    if (known.size() < 2) return fit;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (km[i] >= 0.0) continue;
+        const auto upper = std::upper_bound(known.begin(), known.end(), i);
+        std::size_t a = 0, b = 0;
+        if (upper == known.begin()) {
+            a = known[0];
+            b = known[1];
+        } else if (upper == known.end()) {
+            a = known[known.size() - 2];
+            b = known.back();
+        } else {
+            a = *(upper - 1);
+            b = *upper;
+        }
+        const double span = along[b] - along[a];
+        km[i] = std::abs(span) < 1.0 ? km[a] : km[a] + (along[i] - along[a]) * (km[b] - km[a]) / span;
+    }
+    // The timetable's way: its first stop to its last.
+    std::size_t first = n, last = n;
+    for (std::size_t i = 0; i < n; ++i)
+        if (stopping[i]) {
+            if (first == n) first = i;
+            last = i;
+        }
+    if (first == n || first == last) return fit;
+    const double way = km[last] - km[first];
+    if (std::abs(way) < 0.01) return fit;
+    const double direction = way > 0.0 ? 1.0 : -1.0;
+    // Their way by most of their steps: a line's km count can change on the
+    // way (Новокузнецк's trains go from 386.5 km of one line to 11.4 km of
+    // another).
+    double theirs = recording.stops.back().km - km[first];
+    if (recording.stops.size() >= 2) {
+        int up = 0, down = 0;
+        for (std::size_t r = 1; r < recording.stops.size(); ++r) {
+            const float d = recording.stops[r].km - recording.stops[r - 1].km;
+            if (d > 0.0f) ++up;
+            else if (d < 0.0f) ++down;
+        }
+        theirs = up > down ? 1.0 : down > up ? -1.0 : recording.stops.back().km - recording.stops.front().km;
+    }
+    if (theirs * direction <= 0.0) return fit;
+    bool same = true;
+    // Each recorded stop its platform: the nearest within the tolerance,
+    // after the one before.
+    std::size_t from = 0;
+    for (std::size_t r = 0; r < recording.stops.size(); ++r) {
+        const double k = recording.stops[r].km;
+        std::size_t best = n;
+        double nearest = tolerance;
+        for (std::size_t i = from; i < n; ++i)
+            if (const double d = std::abs(km[i] - k); d <= nearest) {
+                best = i;
+                nearest = d;
+            }
+        if (best < n) {
+            fit.at[best] = static_cast<int>(r);
+            from = best + 1;
+            continue;
+        }
+        // No platform there: let be on the timetable's way, else they run beyond it.
+        if ((k - km[first]) * direction > 0.0 && (km[last] - k) * direction > -tolerance) ++fit.no_platform;
+        else same = false;
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        if (fit.at[i] < 0) {
+            if (stopping[i] && i > first) fit.unrecorded.push_back(stops[i].name);
+            continue;
+        }
+        // They stop at its first stop (they start before it) or beyond its last.
+        if (i <= first || i > last) same = false;
+        else if (!stopping[i]) fit.passed.push_back(stops[i].name);
+    }
+    if (fit.at[last] != static_cast<int>(recording.stops.size()) - 1) same = false;
+    fit.way = same;
+    return fit;
+}
+
+void savpe_apply_recording(std::vector<SavpeStop>& stops, const SavpeTrainRecording& recording, const SavpeRecordingFit& fit) {
+    for (std::size_t i = 0; i < stops.size() && i < fit.at.size(); ++i) {
+        if (fit.at[i] < 0 || static_cast<std::size_t>(fit.at[i]) >= recording.stops.size()) continue;
+        const auto& r = recording.stops[static_cast<std::size_t>(fit.at[i])];
+        auto& stop = stops[i];
+        stop.voice.clear();
+        stop.next.clear();
+        stop.doors.clear();
+        stop.own = false;
+        stop.approach = r.approach;
+        stop.arrival = r.arrival;
+    }
 }
 
 SavpeDevice::SavpeDevice(std::vector<SavpeStop> stops, std::vector<double> along, SavpePhrases phrases)
@@ -620,6 +937,8 @@ SavpeDevice::SavpeDevice(std::vector<SavpeStop> stops, std::vector<double> along
     along_.resize(stops_.size(), 0.0);
     arrived_.assign(stops_.size(), 0);
     departed_.assign(stops_.size(), 0);
+    stood_.assign(stops_.size(), 0);
+    told_.assign(stops_.size(), 0);
 }
 
 SavpeDevice::SavpeDevice(std::vector<SavpeStop> stops, std::vector<double> along, const SavpeVoiceLine* line)
@@ -631,11 +950,78 @@ std::optional<std::size_t> SavpeDevice::next_stop() const noexcept {
     return std::nullopt;
 }
 
+SavpeAllStops savpe_all_stops_files(const SavpePhrases& phrases, const std::vector<SavpeStop>& left_out) {
+    SavpeAllStops out;
+    if (left_out.empty()) {
+        if (!phrases.all_stops.empty()) out.files.push_back(phrases.all_stops);
+        return out;
+    }
+    // "Со всеми остановками" and "кроме", else the two in one recording.
+    const bool joined = !phrases.all_stops_except.empty() && (phrases.except.empty() || phrases.all_stops.empty());
+    if (phrases.all_stops.empty() && !joined) return out;
+    out.except_missing = !joined && phrases.except.empty();
+    for (const auto& stop : left_out)
+        if (stop.voice.empty()) out.silent.push_back(stop.name);
+    if (out.said_alone()) {
+        if (!phrases.all_stops.empty()) out.files.push_back(phrases.all_stops);
+        return out;
+    }
+    if (joined) {
+        out.files.push_back(phrases.all_stops_except);
+    } else {
+        out.files.push_back(phrases.all_stops);
+        out.files.push_back(phrases.except);
+    }
+    for (const auto& stop : left_out) out.files.push_back(stop.voice);
+    return out;
+}
+
+SavpeAllStops savpe_stops_files(const SavpePhrases& phrases, const std::vector<SavpeStop>& left_out, const std::vector<SavpeStop>& made,
+                                const bool express) {
+    if (left_out.size() <= made.size()) return savpe_all_stops_files(phrases, left_out);
+    std::vector<std::string> silent_made;
+    for (const auto& stop : made)
+        if (stop.voice.empty()) silent_made.push_back(stop.name);
+    const auto name_made = [&](SavpeAllStops& out) {
+        for (const auto& stop : made) out.files.push_back(stop.voice);
+    };
+    SavpeAllStops out;
+    // An express: "с остановками" and the stops it makes.
+    if (express && !made.empty() && !phrases.with_stops.empty() && silent_made.empty()) {
+        out.form = SavpeStopsForm::with_stops;
+        out.files.push_back(phrases.with_stops);
+        name_made(out);
+        return out;
+    }
+    // "Без остановок", "кроме" and the stops it makes (none: alone).
+    if (!phrases.no_stops.empty() && (made.empty() || (!phrases.except.empty() && silent_made.empty()))) {
+        out.form = SavpeStopsForm::no_stops;
+        out.files.push_back(phrases.no_stops);
+        if (!made.empty()) {
+            out.files.push_back(phrases.except);
+            name_made(out);
+        }
+    } else {
+        out = savpe_all_stops_files(phrases, left_out);
+    }
+    // What kept it from the form wanted.
+    out.with_stops_missing = express && !made.empty() && phrases.with_stops.empty();
+    out.no_stops_missing = phrases.no_stops.empty();
+    out.silent_made = std::move(silent_made);
+    return out;
+}
+
 std::vector<std::string> SavpeDevice::welcome_files() const {
-    // "Добро пожаловать, поезд следует до" the last stop's name.
+    // "Добро пожаловать, поезд следует до" the last stop's name, "со всеми
+    // остановками" (", кроме" the stops its timetable leaves out); a
+    // train's own recording of it as it is.
+    if (!stops_.empty() && !phrases_.welcome_whole.empty()) return phrases_.welcome_whole;
     if (stops_.empty() || phrases_.welcome.empty() || stops_.back().voice.empty()) return {};
     std::vector<std::string> out{phrases_.welcome, stops_.back().voice};
-    if (!phrases_.all_stops.empty()) out.push_back(phrases_.all_stops);
+    // The stops it makes between its first and its last.
+    std::vector<SavpeStop> made;
+    if (stops_.size() > 2) made.assign(stops_.begin() + 1, stops_.end() - 1);
+    for (auto& f : savpe_stops_files(phrases_, left_out_, made, express_).files) out.push_back(std::move(f));
     return out;
 }
 
@@ -655,10 +1041,15 @@ std::vector<std::string> SavpeDevice::arrival_files(const std::size_t i) const {
     if (i >= stops_.size()) return {};
     const auto& stop = stops_[i];
     if (stop.voice.empty()) return stop.arrival;
-    std::vector<std::string> out{stop.voice};
     if (i + 1 == stops_.size()) {
-        if (!phrases_.terminus.empty()) out.push_back(phrases_.terminus);
-    } else if (const auto& following = stops_[i + 1]; !following.voice.empty()) {
+        // The last: "перед конечной", its name, "конечная", "вещи" (each but the name optional).
+        std::vector<std::string> out;
+        for (const auto* f : {&phrases_.before_terminus, &stop.voice, &phrases_.terminus, &phrases_.belongings})
+            if (!f->empty()) out.push_back(*f);
+        return out;
+    }
+    std::vector<std::string> out{stop.voice};
+    if (const auto& following = stops_[i + 1]; !following.voice.empty()) {
         // "Следующая" in the voice that says the next name.
         const auto& n = !following.next.empty() ? following.next : !stop.next.empty() ? stop.next : phrases_.next;
         if (!n.empty()) {
@@ -695,6 +1086,108 @@ std::optional<double> SavpeDevice::along_by_km(const float km) const {
     return along_[a] + static_cast<double>((km - stops_[a].km) / span) * (along_[b] - along_[a]);
 }
 
+void SavpeDevice::set_power(const bool on) noexcept {
+    if (on == powered_) return;
+    powered_ = on;
+    started_ = false;
+    // Switched on again it says the next stop anew on ПУСК.
+    std::fill(told_.begin(), told_.end(), std::uint8_t{0});
+    standing_at_.reset();
+    standing_ = 0.0f;
+}
+
+void SavpeReckoning::on_path(const double along, const double moved) noexcept {
+    // Which way its metres go when it moves forward (a reverse point turns it).
+    if (at_ && std::abs(moved) > 1.0e-3 && std::abs(along - *at_) > 1.0e-3) sign_ = (along - *at_) * moved > 0.0 ? 1 : -1;
+    at_ = along;
+    off_ = 0.0;
+}
+
+std::optional<double> SavpeReckoning::off_path(const double moved, const std::vector<SavpeBeside>& beside) {
+    if (!at_) {
+        // Never on its path: the farthest place right beside either end.
+        for (const auto& b : beside)
+            if (b.off <= near && (!at_ || b.along > *at_)) at_ = b.along;
+        off_ = 0.0;
+        return at_;
+    }
+    *at_ += sign_ * moved;
+    off_ += std::abs(moved);
+    const SavpeBeside* best = nullptr;
+    for (const auto& b : beside) {
+        if (b.front != front_leads() || b.off > beside_reach || std::abs(b.along - *at_) > agrees_within) continue;
+        if (!best || std::abs(b.along - *at_) < std::abs(best->along - *at_)) best = &b;
+    }
+    if (best) {
+        at_ = best->along;
+        off_ = 0.0;
+    } else if (off_ > lost_after) {
+        at_.reset();
+        off_ = 0.0;
+    }
+    return at_;
+}
+
+bool SavpeDevice::at_stop(const std::size_t i, const double at) const noexcept {
+    if (i >= stops_.size() || i >= along_.size()) return false;
+    const double length = (std::max)(stops_[i].length, 50.0);
+    const double from = along_[i] - length - 20.0 - (i == 0 ? start_reach : 0.0);
+    return at >= from && at <= along_[i] + beyond(i);
+}
+
+double SavpeDevice::beyond(const std::size_t i) const noexcept {
+    if (i + 1 >= along_.size() || i + 1 >= stops_.size()) return passed_beyond;
+    // The next stop's reach begins its platform and 20 m before its far end (at_stop).
+    const double next_from = along_[i + 1] - (std::max)(stops_[i + 1].length, 50.0) - 20.0;
+    return std::clamp(next_from - along_[i], passed_least, passed_beyond);
+}
+
+void SavpeDevice::follow_silently(const double at) {
+    const std::size_t n = stops_.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        if (along_[i] - arrival_before <= at) arrived_[i] = 1;
+        if (i + 1 < n && along_[i] + beyond(i) < at) {
+            arrived_[i] = 1;
+            departed_[i + 1] = 1;
+            moved_ = true;
+        }
+    }
+}
+
+std::vector<SavpeAnnouncement> SavpeDevice::go() {
+    std::vector<SavpeAnnouncement> out;
+    if (!powered_ || stops_.empty()) return out;
+    const std::size_t n = stops_.size();
+    std::optional<std::size_t> here;
+    if (place_)
+        for (std::size_t i = 0; i < n; ++i)
+            if (at_stop(i, *place_)) here = i;
+    if (keyed_ && !started_) {
+        started_ = true;
+        // The first ПУСК: the welcome, unless it stands at the last stop or
+        // said it when the train was chosen (then this ПУСК is as any).
+        if (!welcomed_) {
+            if (!(here && *here + 1 >= n)) {
+                welcomed_ = true;
+                out.push_back({.kind = SavpeAnnouncement::Kind::welcome, .stop = n - 1, .files = welcome_files()});
+            }
+            return out;
+        }
+    }
+    // Any other ПУСК starts the screen's count alone: "следующая" comes by
+    // the timer (update; testers 2026-12-21, the old one's logic).
+    return out;
+}
+
+bool SavpeDevice::departure_due(const std::size_t i) const noexcept {
+    if (i >= departures_.size() || departures_[i] < 0.0 || !clock_) return true;
+    // Seconds left, across midnight either way.
+    double left = std::fmod(departures_[i] - *clock_, 86400.0);
+    if (left > 43200.0) left -= 86400.0;
+    if (left < -43200.0) left += 86400.0;
+    return left < departure_lead;
+}
+
 std::vector<SavpeAnnouncement> SavpeDevice::update(const std::optional<double> along, const float speed, const float dt) {
     std::vector<SavpeAnnouncement> out;
     if (!along || stops_.empty()) return out;
@@ -708,20 +1201,37 @@ std::vector<SavpeAnnouncement> SavpeDevice::update(const std::optional<double> a
     if (!place_) {
         for (std::size_t i = 0; i < n; ++i) {
             if (along_[i] - arrival_before <= at) arrived_[i] = 1;
-            if (i == 0 || along_[i - 1] + passed_beyond < at) departed_[i] = 1;
+            if (i == 0 || along_[i - 1] + beyond(i - 1) < at) departed_[i] = 1;
         }
     }
     place_ = at;
-    const auto zone = [&](const std::size_t i) {
-        const double length = (std::max)(stops_[i].length, 50.0);
-        return at >= along_[i] - length - 20.0 && at <= along_[i] + passed_beyond;
-    };
+    // The train just chosen (driven by ПУСК): the welcome, standing at a
+    // stop before its last (testers 2026-12-21).
+    if (std::exchange(choice_, false) && powered_ && !welcomed_ && !moved_ && std::abs(speed) < standing_speed) {
+        std::optional<std::size_t> standing_at;
+        for (std::size_t i = 0; i < n; ++i)
+            if (at_stop(i, at)) standing_at = i;
+        if (standing_at && *standing_at + 1 < n) {
+            welcomed_ = true;
+            started_ = true; // its timer on from now, as after the first ПУСК
+            say(SavpeAnnouncement::Kind::welcome, n - 1, welcome_files());
+        }
+    }
+    // Without power, or driven by ПУСК before the first one: on by the
+    // place alone, nothing said.
+    if (!powered_ || (keyed_ && !started_)) {
+        follow_silently(at);
+        standing_at_.reset();
+        standing_ = 0.0f;
+        return out;
+    }
+    const auto zone = [&](const std::size_t i) { return at_stop(i, at); };
     const float v = std::abs(speed);
     // Arriving: some 200 m before the platform's far end, moving.
     for (std::size_t i = 0; i < n; ++i) {
         if (arrived_[i] || at < along_[i] - arrival_before) continue;
         arrived_[i] = 1;
-        if (at <= along_[i] + passed_beyond && v > standing_speed) {
+        if (at <= along_[i] + beyond(i) && v > standing_speed) {
             say(SavpeAnnouncement::Kind::arrival, i, arrival_files(i));
             moved_ = true;
         }
@@ -741,21 +1251,33 @@ std::vector<SavpeAnnouncement> SavpeDevice::update(const std::optional<double> a
     if (standing_at_) {
         const auto i = *standing_at_;
         arrived_[i] = 1;
-        if (!welcomed_ && !moved_ && i + 1 < n && standing_ >= welcome_after) {
+        stood_[i] = 1;
+    }
+    // The welcome's timer is a device's without ПУСК (with it, the first
+    // ПУСК says it); the next stop's is both's (testers 2026-12-21, the old
+    // one's: 15 s standing, under 15 s to the departure, no pause).
+    if (standing_at_) {
+        const auto i = *standing_at_;
+        if (!keyed_ && !welcomed_ && !moved_ && i + 1 < n && standing_ >= welcome_after) {
             welcomed_ = true;
             say(SavpeAnnouncement::Kind::welcome, n - 1, welcome_files());
         }
-        if (i + 1 < n && !departed_[i + 1] && standing_ >= departure_after) {
+        if (i + 1 < n && !departed_[i + 1] && !paused_ && standing_ >= departure_after && departure_due(i)) {
             departed_[i + 1] = 1;
+            told_[i + 1] = 1;
             say(SavpeAnnouncement::Kind::departure, i + 1, departure_files(i + 1));
         }
     }
-    // Gone by a stop without standing there: the next one is announced past it.
+    // Gone by a stop without standing there: the next one is announced past
+    // it. Driven by ПУСК, a stop it stood at waits for ПУСК (not pressed
+    // there: nothing said, as the real one).
     for (std::size_t i = 0; i + 1 < n; ++i) {
-        if (departed_[i + 1] || at <= along_[i] + passed_beyond) continue;
+        if (departed_[i + 1] || at <= along_[i] + beyond(i)) continue;
         arrived_[i] = 1;
         departed_[i + 1] = 1;
         moved_ = true;
+        if (keyed_ && stood_[i]) continue;
+        told_[i + 1] = 1;
         say(SavpeAnnouncement::Kind::departure, i + 1, departure_files(i + 1));
     }
     return out;

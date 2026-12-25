@@ -79,6 +79,8 @@ void MaterialPatch::merge(const MaterialPatch& over) {
     take(height_scale, over.height_scale);
     take(height_reference, over.height_reference);
     take(snow, over.snow);
+    take(mask, over.mask);
+    take(layers, over.layers);
     take(alpha_mode, over.alpha_mode);
     take(alpha_cutoff, over.alpha_cutoff);
     take(shadow_mode, over.shadow_mode);
@@ -120,6 +122,8 @@ Material resolve_material(const Material& rts, const std::span<const MaterialPat
     if (merged.height_scale) m.height_scale = *merged.height_scale;
     if (merged.height_reference) m.height_reference = *merged.height_reference;
     if (merged.snow) m.snow = merged.snow;
+    if (merged.mask) m.mask = merged.mask;
+    if (merged.layers) m.layers = *merged.layers;
     if (merged.wet) m.wet = *merged.wet;
     m.alpha_mode = merged.alpha_mode;
     m.alpha_cutoff = merged.alpha_cutoff;
@@ -382,6 +386,10 @@ public:
             patch.base_color_factor = colour<4>(key, value, 0.0f, 1.0f, true);
         } else if (key == "base_color") {
             patch.base_color = map(key, value);
+            if (patch.base_color && patch.base_color->uv != 0) {
+                warn(value, "base_color: the base colour is always read by the first UV set (the cut-outs, the shadows and RTS read it so)");
+                patch.base_color->uv = 0;
+            }
         } else if (key == "orm") {
             patch.orm = map(key, value);
         } else if (key == "layout") {
@@ -420,6 +428,10 @@ public:
             patch.height = map(key, value);
         } else if (key == "snow") {
             patch.snow = map(key, value);
+        } else if (key == "mask") {
+            patch.mask = map(key, value);
+        } else if (key == "layers") {
+            patch.layers = mask_layers(key, value);
         } else if (key == "height_scale") {
             patch.height_scale = number(key, value, 0.0f, 0.1f);
         } else if (key == "height_reference") {
@@ -501,17 +513,94 @@ private:
         return out;
     }
 
+    // A file name, or `{ texture: "file", uv: 0 | 1 }` (the UV set it is
+    // read by, MaterialMap::uv).
     std::optional<MaterialMap> map(const std::string& key, const json5::Value& value) {
-        if (!value.is_string() || value.string.empty()) {
-            warn(value, key + ": a file name expected");
+        const json5::Value* name = &value;
+        std::uint8_t uv = 0;
+        if (value.is_object()) {
+            name = nullptr;
+            for (const auto& [member, item] : value.members) {
+                if (member == "texture") {
+                    name = &item;
+                } else if (member == "uv") {
+                    if (!item.is_number() || (item.number != 0.0 && item.number != 1.0)) {
+                        warn(item, key + ".uv: 0 (the first UV set) or 1 (the second) expected");
+                        return std::nullopt;
+                    }
+                    uv = static_cast<std::uint8_t>(item.number);
+                } else {
+                    warn(item, key + ": \"" + member + "\" is not a map's field (texture, uv)");
+                }
+            }
+            if (!name) {
+                warn(value, key + ": { texture: \"file\", uv: 0 or 1 } expected");
+                return std::nullopt;
+            }
+        }
+        if (!name->is_string() || name->string.empty()) {
+            warn(*name, key + ": a file name expected");
             return std::nullopt;
         }
-        const auto& path = value.string;
+        const auto& path = name->string;
         if (path.front() == '/' || path.front() == '\\' || path.find(':') != std::string::npos) {
-            warn(value, key + ": \"" + path + "\" must be relative to this file's folder");
+            warn(*name, key + ": \"" + path + "\" must be relative to this file's folder");
             return std::nullopt;
         }
-        return MaterialMap{.path = path, .from = std::string(file_)};
+        return MaterialMap{.path = path, .from = std::string(file_), .uv = uv};
+    }
+
+    // `layers: [ { channel: "r", colour: [r, g, b], blend: "mix", roughness,
+    // metallic, strength, name }, ... ]`, at most max_mask_layers.
+    std::optional<std::vector<MaskLayer>> mask_layers(const std::string& key, const json5::Value& value) {
+        if (!value.is_array()) {
+            warn(value, key + ": [ { channel: \"r\", colour: [r, g, b], strength: 1 }, ... ] expected");
+            return std::nullopt;
+        }
+        std::vector<MaskLayer> out;
+        for (const auto& item : value.items) {
+            if (!item.is_object()) {
+                warn(item, key + ": a layer { channel: \"r\", ... } expected");
+                continue;
+            }
+            if (out.size() == max_mask_layers) {
+                warn(item, key + ": four layers at most; the rest are left out");
+                break;
+            }
+            MaskLayer layer;
+            bool good = true;
+            for (const auto& [member, field] : item.members) {
+                const auto name = key + "." + member;
+                if (member == "channel") {
+                    if (const auto text = word(name, field, {"r", "g", "b", "a"})) {
+                        layer.channel = *text == "r" ? MaskChannel::r : *text == "g" ? MaskChannel::g : *text == "b" ? MaskChannel::b : MaskChannel::a;
+                    } else {
+                        good = false;
+                    }
+                } else if (member == "colour" || member == "color") {
+                    if (const auto c = colour<3>(name, field, 0.0f, 1.0f, false)) layer.colour = std::array<float, 3>{(*c)[0], (*c)[1], (*c)[2]};
+                } else if (member == "blend") {
+                    if (const auto text = word(name, field, {"mix", "multiply"})) layer.blend = *text == "multiply" ? LayerBlend::multiply : LayerBlend::mix;
+                } else if (member == "roughness") {
+                    layer.roughness = number(name, field, 0.0f, 1.0f);
+                } else if (member == "metallic") {
+                    layer.metallic = number(name, field, 0.0f, 1.0f);
+                } else if (member == "strength") {
+                    if (const auto s = number(name, field, 0.0f, 4.0f)) layer.strength = *s;
+                } else if (member == "name") {
+                    if (field.is_string()) layer.name = field.string;
+                    else warn(field, name + ": a text expected");
+                } else {
+                    warn(field, key + ": \"" + member + "\" is not a layer's field (channel, colour, blend, roughness, metallic, strength, name)");
+                }
+            }
+            if (!item.find("channel")) {
+                warn(item, key + ": a layer without its channel (\"r\", \"g\", \"b\" or \"a\") is left out");
+                good = false;
+            }
+            if (good) out.push_back(std::move(layer));
+        }
+        return out;
     }
 
     std::optional<std::string> word(const std::string& key, const json5::Value& value, std::initializer_list<const char*> allowed) {
@@ -644,6 +733,10 @@ namespace {
 
 void write_patch(std::ostream& out, const MaterialPatch& p) {
     const auto num = [](const float value) { return json5::number(static_cast<double>(value), true); };
+    // A map: its file, or { texture, uv } on the second UV set.
+    const auto map = [](const MaterialMap& m) {
+        return m.uv == 0 ? json5::quote(m.path) : "{ texture: " + json5::quote(m.path) + ", uv: " + std::to_string(m.uv) + " }";
+    };
     const auto field = [&](const char* key, const std::string& value) { out << ", " << key << ": " << value; };
     const auto colour = [&](const auto& c, const std::size_t n) {
         std::string text = "[";
@@ -652,26 +745,41 @@ void write_patch(std::ostream& out, const MaterialPatch& p) {
     };
     if (p.base_color_factor) field("base_color_factor", colour(*p.base_color_factor, 4));
     if (p.base_color) field("base_color", json5::quote(p.base_color->path));
-    if (p.orm) field("orm", json5::quote(p.orm->path));
+    if (p.orm) field("orm", map(*p.orm));
     if (p.layout) field("layout", json5::quote(layout_name(*p.layout)));
-    if (p.ao_map) field("ao_map", json5::quote(p.ao_map->path));
-    if (p.roughness_map) field("roughness_map", json5::quote(p.roughness_map->path));
-    if (p.metallic_map) field("metallic_map", json5::quote(p.metallic_map->path));
+    if (p.ao_map) field("ao_map", map(*p.ao_map));
+    if (p.roughness_map) field("roughness_map", map(*p.roughness_map));
+    if (p.metallic_map) field("metallic_map", map(*p.metallic_map));
     if (p.roughness) field("roughness", num(*p.roughness));
     if (p.metallic) field("metallic", num(*p.metallic));
     if (p.reflectance) field("reflectance", num(*p.reflectance));
     if (p.specular) field("specular", num(*p.specular));
     if (p.ao_strength) field("ao_strength", num(*p.ao_strength));
-    if (p.normal) field("normal", json5::quote(p.normal->path));
+    if (p.normal) field("normal", map(*p.normal));
     if (p.normal_y) field("normal_y", json5::quote(normal_y_name(*p.normal_y)));
     if (p.normal_strength) field("normal_strength", num(*p.normal_strength));
-    if (p.emissive) field("emissive", json5::quote(p.emissive->path));
+    if (p.emissive) field("emissive", map(*p.emissive));
     if (p.emissive_factor) field("emissive_factor", colour(*p.emissive_factor, 3));
     if (p.emissive_strength) field("emissive_strength", num(*p.emissive_strength));
-    if (p.height) field("height", json5::quote(p.height->path));
+    if (p.height) field("height", map(*p.height));
     if (p.height_scale) field("height_scale", num(*p.height_scale));
     if (p.height_reference) field("height_reference", num(*p.height_reference));
-    if (p.snow) field("snow", json5::quote(p.snow->path));
+    if (p.snow) field("snow", map(*p.snow));
+    if (p.mask) field("mask", map(*p.mask));
+    if (p.layers) {
+        std::string text = "[";
+        for (const auto& layer : *p.layers) {
+            static constexpr const char* channels[]{"r", "g", "b", "a"};
+            text += std::string(text.size() > 1 ? ", " : "") + "{ channel: \"" + channels[static_cast<int>(layer.channel)] + "\"";
+            if (!layer.name.empty()) text += ", name: " + json5::quote(layer.name);
+            if (layer.colour) text += ", colour: " + colour(*layer.colour, 3);
+            if (layer.blend == LayerBlend::multiply) text += ", blend: \"multiply\"";
+            if (layer.roughness) text += ", roughness: " + num(*layer.roughness);
+            if (layer.metallic) text += ", metallic: " + num(*layer.metallic);
+            text += ", strength: " + num(layer.strength) + " }";
+        }
+        field("layers", text + "]");
+    }
     if (p.wet) field("wet", *p.wet ? "true" : "false");
     if (p.alpha_mode)
         field("alpha_mode", json5::quote(*p.alpha_mode == AlphaMode::opaque ? "opaque" : *p.alpha_mode == AlphaMode::mask ? "mask" : "blend"));

@@ -127,6 +127,18 @@ struct Console {
     // again when the layout or the scale changes: what the scroll was last set for.
     const diagram::Layout* scrolled_layout = nullptr;
     float scrolled_unit = 0.0f;
+    // The view moved by the mouse (the user 2026-12-19: Междуреченск did
+    // not fit the window): the wheel's own scale, px per grid unit (0: the
+    // toolbar's); the point it keeps under the mouse next frame (its share
+    // of the canvas, the mouse from the window's corner); the button that
+    // pans while held (the right one, when it confirms nothing, or the left
+    // pressed on the diagram's ground). right_confirms: the right button
+    // confirms a command or holds one now (the desk says so), so it does
+    // not pan.
+    float zoom_unit = 0.0f;
+    std::optional<std::pair<ImVec2, ImVec2>> zoom_anchor;
+    int panning = -1;
+    bool right_confirms = false;
     bool diagram_hovered = false;     // the mouse is over the diagram (a right click there confirms a command)
     std::vector<std::string> actions; // the controls' actions asked for this frame
     // The console in work (desk.hpp), not a picture of the plan: the queue's
@@ -182,6 +194,9 @@ float status_bar(const std::vector<StatusItem>& items);
 void status_row(const std::vector<StatusItem>& items);
 void command_bar(Console& console, const Fonts& fonts);
 void station_window(Console& console, const Fonts& fonts, double time, bool still);
+// The consoles' own settings in the windows' layout file (ImGui's ini: the stretches' cells folded):
+// once ImGui runs, before that file is read.
+void register_console_settings();
 // Text at the right of the current window's title bar, left of its close
 // cross (sheets 21–29, 52: «голос: есть», «черновик», «F8»). Call after
 // Begin; nothing for a docked window (its title is a tab).

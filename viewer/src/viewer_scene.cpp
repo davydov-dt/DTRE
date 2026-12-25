@@ -31,6 +31,7 @@
 #include <map>
 #include <sstream>
 #include <optional>
+#include <tuple>
 
 #include <glm/common.hpp>
 #include <glm/vec4.hpp>
@@ -46,6 +47,7 @@
 #include <openrts/renderer/weather_particles.hpp>
 #include <openrts/renderer/bc7.hpp>
 #include <openrts/renderer/depth.hpp>
+#include <openrts/renderer/gpu_pass_timer.hpp>
 #include <openrts/renderer/forest_clearance.hpp>
 #include <openrts/renderer/grass_blockers.hpp>
 #include <openrts/renderer/occlusion_probe.hpp>
@@ -83,6 +85,7 @@
 #include "road_traffic.hpp"
 #include "mod_objects_view.hpp"
 #include "signal_view.hpp"
+#include "missing_models.hpp"
 #include "viewer_state.hpp"
 #include "track_control.hpp"
 #include "inspector.hpp"
@@ -102,6 +105,8 @@
 #include "scene_lists.hpp"
 #include "update_parts.hpp"
 
+#include <openrts/ui/weather_controls.hpp>
+
 #ifdef OPENRTS_HAS_IMGUI
 #include <imgui.h>
 #include <openrts/ui/fonts.hpp>
@@ -114,35 +119,16 @@ namespace {
 
 // The dispatcher's radio zone as the console keeps it for a route
 // (viewer_state.ini's "console_radio_zone"): the route's folder, a tab, then
-// "tile_x tile_z x z radius" a circle, ';' between them.
+// its circles and rectangles (net::radio_zone_text, 2026-12-21: an older
+// game reads the circles of it and skips the rectangles).
 std::string radio_zone_text(const std::string& route, const net::RadioZone& zone) {
-    std::ostringstream out;
-    out << route << '\t';
-    for (std::size_t i = 0; i < zone.circles.size(); ++i) {
-        const auto& c = zone.circles[i];
-        out << (i ? ";" : "") << c.tile_x << ' ' << c.tile_z << ' ' << c.x << ' ' << c.z << ' ' << c.radius;
-    }
-    return out.str();
+    return route + '\t' + net::radio_zone_text(zone);
 }
 
 std::optional<net::RadioZone> radio_zone_of(const std::string& route, const std::string& text) {
     const auto tab = text.find('\t');
     if (tab == std::string::npos || text.substr(0, tab) != route) return std::nullopt;
-    net::RadioZone zone;
-    std::istringstream circles(text.substr(tab + 1));
-    std::string one;
-    while (std::getline(circles, one, ';') && zone.circles.size() < net::radio_zone_circles) {
-        std::istringstream in(one);
-        int tile_x = 0, tile_z = 0;
-        float x = 0.0f, z = 0.0f, radius = 0.0f;
-        if (!(in >> tile_x >> tile_z >> x >> z >> radius)) continue;
-        zone.circles.push_back({.tile_x = static_cast<std::int16_t>(tile_x),
-                                .tile_z = static_cast<std::int16_t>(tile_z),
-                                .x = x,
-                                .z = z,
-                                .radius = std::clamp(radius, net::radio_zone_smallest, net::radio_zone_largest)});
-    }
-    return zone;
+    return net::radio_zone_from_text(std::string_view(text).substr(tab + 1));
 }
 
 using renderer::ModelRenderer;
@@ -322,10 +308,13 @@ public:
     [[nodiscard]] bool realistic_air() const noexcept { return content_.realistic_air; }
     [[nodiscard]] const BrakeSettings& brakes() const noexcept { return content_.brakes; }
     [[nodiscard]] bool physical_air() const noexcept { return content_.physical_air; }
+    [[nodiscard]] bool no_derail() const noexcept { return content_.no_derail; }
     [[nodiscard]] const std::string& save_situation() const noexcept { return content_.save_situation; }
     [[nodiscard]] const std::shared_ptr<const net::Snapshot>& snapshot() const noexcept { return content_.snapshot; }
     [[nodiscard]] const std::shared_ptr<net::RtsConnection>& connection() const noexcept { return content_.connection; }
     [[nodiscard]] const std::string& server_address() const noexcept { return content_.server_address; }
+    [[nodiscard]] const std::string& server_nick() const noexcept { return content_.server_nick; }
+    [[nodiscard]] const std::string& server_password() const noexcept { return content_.server_password; }
     [[nodiscard]] std::vector<net::ReceivedPackage> take_early() { return std::exchange(content_.early, {}); }
     [[nodiscard]] const std::string& path() const noexcept { return content_.path; }
     [[nodiscard]] const std::shared_ptr<const formats::Activity>& activity() const noexcept { return content_.activity; }
@@ -551,6 +540,8 @@ public:
         if (track_) {
             track_->attach(gpu.device, gpu.target_format);
             signals_ = std::make_unique<SignalView>(content_.vfs(), route_, origin_, track_->network());
+            // Objects whose model is found nowhere: a list in the user data folder.
+            missing_models_ = std::make_unique<MissingModels>(content_.vfs(), route_);
             signals_->attach(gpu.device, gpu.target_format);
             crossings_ = std::make_unique<CrossingView>(content_.vfs(), route_, &track_->network());
             retarder_sounds_ = std::make_unique<RetarderSounds>(content_.vfs(), route_);
@@ -590,6 +581,7 @@ public:
             if (content_.realistic_air()) train_->set_realistic_air(true);
             train_->set_brake_settings(content_.brakes());
             if (content_.physical_air()) train_->set_physical_air_run();
+            if (content_.no_derail()) train_->set_no_derail_run();
             // In a network game the server and its dispatchers own the
             // trains and the track (docs/net.md): the dispatcher's console
             // is the map; a player's is a view only (the trains, junctions
@@ -630,22 +622,14 @@ public:
                     train_->set_network(true);
                     train_->set_console(content_.console());
                     track_->network().set_switches_stay(true);
-                    if (track_control_ && track_control_->read_only()) {
-                        // A player's map: the trains' numbers and names as
-                        // the server keeps them, nothing sent.
-                        track_control_->set_network_actions({
-                            .train_names = [net = net_.get()](const std::uint64_t train) -> std::pair<std::string, std::string> {
-                                const auto id = net->server_train(train);
-                                if (!id) return {};
-                                const auto* names = net->train_names(id);
-                                const auto number = net->train_number(id);
-                                std::string title = number ? "№" + std::to_string(number) : std::string();
-                                if (names && !names->name.empty()) title += (title.empty() ? "" : " ") + net::to_utf8(names->name);
-                                return {title, names ? net::to_utf8(names->notes) : std::string()};
-                            },
-                        });
-                    } else if (track_control_) {
-                        // The console's map: junctions and signals are the server's.
+                    if (track_control_) {
+                        // A player's map is a view only until the server gives
+                        // him dispatcher powers (the host, an assistant host).
+                        track_control_->set_read_only(!content_.console() && !net_->dispatches());
+                        if (net_->dispatches() && !content_.console()) track_control_->open();
+                    }
+                    if (track_control_) {
+                        // The console's and the host's map: junctions and signals are the server's.
                         track_control_->set_network_actions({
                             .throw_junction = [net = net_.get()](const std::uint32_t node, const std::uint32_t branch) {
                                 net->send_command("junction " + std::to_string(node) + " " + std::to_string(branch));
@@ -752,6 +736,12 @@ public:
                                     if (t.id == id) return t.rear_first;
                                 return false;
                             },
+                            .driver_car = [net = net_.get()](const std::uint64_t train) -> std::optional<std::size_t> {
+                                const auto id = net->server_train(train);
+                                const auto* head = id ? net->console_head(id) : nullptr;
+                                if (!head || head->cab_car == 0xFFFF) return std::nullopt;
+                                return static_cast<std::size_t>(head->cab_car);
+                            },
                             .waiting_routes = [net = net_.get()] {
                                 std::vector<std::vector<net::ConsoleRouteSpan>> out;
                                 for (const auto& w : net->console_waiting()) out.push_back(w.spans);
@@ -833,6 +823,26 @@ public:
                                 if (const auto id = net->server_train(train))
                                     net->send_command("assign " + std::to_string(id) + " \"" + nick + "\"");
                             },
+                            // Its category and its state reset (testers
+                            // 2026-12-21): the server's record as the
+                            // console's state lists it, its commands.
+                            .train_record = [net = net_.get()](const std::uint64_t train) -> std::optional<TrackControl::NetworkActions::TrainRecord> {
+                                const auto id = net->server_train(train);
+                                const auto& state = net->console_state();
+                                if (!id || !state) return std::nullopt;
+                                for (const auto& t : state->trains)
+                                    if (t.id == id) return TrackControl::NetworkActions::TrainRecord{.subtype = t.subtype, .owned = t.owner != 0};
+                                return std::nullopt;
+                            },
+                            .set_category = [net = net_.get()](const std::uint64_t train, const int category) {
+                                static constexpr const char* words[] = {"other", "passenger", "freight"};
+                                if (const auto id = net->server_train(train))
+                                    net->send_command("category " + std::to_string(id) + " " + (category >= 0 && category < 3 ? words[category] : "auto"));
+                            },
+                            .reset_state = [net = net_.get()](const std::uint64_t train, const std::uint8_t state) {
+                                static constexpr const char* words[] = {"cold", "on", "running"};
+                                if (const auto id = net->server_train(train)) net->send_command("resetstate " + std::to_string(id) + " " + words[state % 3]);
+                            },
                         });
                         // The line: the dispatcher's console sets it on the server.
                         if (content_.console()) track_control_->set_power_actions(
@@ -853,7 +863,7 @@ public:
                         // kept for this route sent at once, each change kept.
                         if (content_.console()) {
                             const auto route = core::fold_case(std::string(route_.filename()));
-                            if (const auto kept = radio_zone_of(route, remembered("console_radio_zone").value_or("")); kept && !kept->circles.empty())
+                            if (const auto kept = radio_zone_of(route, remembered("console_radio_zone").value_or("")); kept && !kept->empty())
                                 net_->send_radio_zone(*kept);
                             track_control_->set_radio_zone_actions(
                                 [net = net_.get()] { return net->radio_zone(); },
@@ -861,7 +871,8 @@ public:
                                     net->send_radio_zone(zone);
                                     remember("console_radio_zone", radio_zone_text(route, zone));
                                 },
-                                [net = net_.get()] { return net->radio_zones(); });
+                                [net = net_.get()] { return net->radio_zones(); },
+                                [net = net_.get()] { return net->radio_rectangles(); });
                         }
                     }
                 } else {
@@ -935,6 +946,7 @@ public:
         world_sounds_.reset();
         audio_ = nullptr;
         signals_.reset();
+        missing_models_.reset();
         if (track_) track_->detach();
         terrain_.reset();
         sky_renderer_.reset();
@@ -1140,6 +1152,7 @@ public:
             if (input.drive_panel) train_->toggle_drive_panel();
             if (input.profile_strip) train_->toggle_profile_strip();
             if (input.activity_journal && activity_) activity_->toggle_journal();
+            if (input.savpe_timetable) train_->toggle_savpe_timetable();
             if (input.activity_menu && activity_) activity_->toggle_menu();
             if (input.car_view) train_->car_view_key(train_camera);
         }
@@ -1157,6 +1170,9 @@ public:
             train_->set_world_light(sky_state_ ? sky_state_->world_lit : 1.0f, static_cast<std::uint8_t>(clock.weather),
                                     static_cast<std::uint8_t>(clock.season));
             if (net_) {
+#ifdef OPENRTS_HAS_IMGUI
+                watch_connection();
+#endif
                 net_->update(track_->network(), signals_ ? signals_->system() : nullptr, *train_,
                              renderer::route_position(camera.eye(), origin_));
             }
@@ -1472,6 +1488,7 @@ public:
         if (roads_ && effects_.traffic) roads_->update(clock.elapsed, streamer_->visible_instances(), scene_lists_.spawners(), crossings_.get(), *library_);
         if (cargo_ && train_) cargo_->update(clock.elapsed, streamer_->visible_instances(), scene_lists_.pickups(), *library_, *train_, camera.eye(), audio_, outside_gain);
         parts.mark(UpdatePart::world);
+        refresh_wind();
         if (precipitation_ || smoke_) {
             // The light on a surface facing up, as RTS's prec / smoke shaders take it.
             const auto& lighting = environment().lighting;
@@ -1648,6 +1665,14 @@ public:
             lighting.fog_start = 0.4f * land_end;
             // Black under the sky: it adds itself over the moon drawn first.
             clear = glm::vec4{0.0f, 0.0f, 0.0f, 1.0f};
+            // The player's air (renderer::atmosphere(), not the Earth's): the
+            // environment's sun and sky colours as they come through it
+            // (linear tints, the colours display encoded).
+            if (const auto sun = native_sky_->sun_tint(), sky = native_sky_->sky_tint(); sun != glm::vec3{1.0f} || sky != glm::vec3{1.0f}) {
+                const auto encoded = [](const glm::vec3& tint) { return glm::pow(glm::max(tint, glm::vec3{0.0f}), glm::vec3{1.0f / 2.2f}); };
+                lighting.sun_diffuse = glm::vec4{glm::vec3{lighting.sun_diffuse} * encoded(sun), lighting.sun_diffuse.w};
+                lighting.sun_ambient = glm::vec4{glm::vec3{lighting.sun_ambient} * encoded(sky), lighting.sun_ambient.w};
+            }
         }
         // A light fog while it rains or snows (openRTS): the farther land
         // greyed, the nearer the heavier it falls.
@@ -1683,6 +1708,8 @@ public:
         // openRTS's own sky is drawn after the opaque objects instead
         // (draw_before_translucent), where only the sky is left; the RTS
         // moon goes first, on the far plane, the clouds then over it.
+        // (The marks: the main pass's split, GpuPassTimer's groups.)
+        renderer::gpu_group_mark(pass, renderer::GpuGroup::sky);
         if (sky_renderer_ && sky_state_) {
             if (native_sky_on()) {
                 sky_renderer_->render_satellites(pass, frame.projection, frame.view, *sky_state_, 0);
@@ -1691,6 +1718,7 @@ public:
             }
         }
         if (terrain_) {
+            renderer::gpu_group_mark(pass, renderer::GpuGroup::terrain);
             terrain_->set_sky_probe(sky_renderer_ ? sky_renderer_->reflection_probe() : nullptr);
             terrain_->render(pass, frame.projection * frame.view, environment().lighting, frame.effects);
         }
@@ -1821,6 +1849,7 @@ public:
             }
             renderer.set_world_object(instance.static_flags, instance.kind == formats::WorldObjectKind::transfer);
             renderer.set_owner(owner);
+            if (instance.kind == formats::WorldObjectKind::forest) renderer.set_forest(true);
             ++drawn_instances_;
         }
         // Trains and road traffic move (the sun's shadow cache).
@@ -1874,8 +1903,14 @@ public:
     bool draw_precipitation_late(const WGPURenderPassEncoder pass, const FrameView& frame) override {
         if (!precipitation_late_ || !precipitation_ || !precipitation_->own_particles()) return false;
         precipitation_->set_cars(moving_cars());
-        precipitation_->render(pass, frame.projection, frame.view, frame.viewport_height, true);
+        precipitation_->render(pass, frame.projection, frame.view, frame.viewport_height, true, precipitation_effects(frame));
         return true;
+    }
+
+    // The experimental path's effects for the rain and snow (lit as the
+    // surfaces are, in its linear frame); none: RTS's look.
+    [[nodiscard]] WGPUBindGroup precipitation_effects(const FrameView& frame) const {
+        return experimental_ && renderer::frame_linear() ? frame.effects : nullptr;
     }
 
     void draw_after_translucent(const WGPURenderPassEncoder pass, const FrameView& frame) override {
@@ -1883,12 +1918,13 @@ public:
         // the object passes, the smoke after them).
         // The smoke and the snow from the wheels first, the falling snow over
         // them (else the flakes were lost in a cloud behind them).
+        renderer::gpu_group_mark(pass, renderer::GpuGroup::transparent);
         if (smoke_) smoke_->render(pass, frame.projection, frame.view, frame.viewport_height);
         if (snow_dust_) snow_dust_->render(pass, frame.projection, frame.view, frame.viewport_height);
         if (precipitation_ && !(precipitation_late_ && precipitation_->own_particles())) {
             // The cars as this frame drew them (set_air's are the last frame's).
             precipitation_->set_cars(moving_cars());
-            precipitation_->render(pass, frame.projection, frame.view, frame.viewport_height);
+            precipitation_->render(pass, frame.projection, frame.view, frame.viewport_height, false, precipitation_effects(frame));
         }
         const auto blend = experimental_ ? renderer::GlowBlend::added : renderer::GlowBlend::over;
         if (signals_) signals_->draw_lights(pass, frame, frame.viewport_height, blend);
@@ -1926,6 +1962,7 @@ public:
         // (over the RTS moon, drawn there first); then the openRTS water over
         // the opaque models (what stands in it shows through), before the
         // translucent ones.
+        renderer::gpu_group_mark(pass, renderer::GpuGroup::sky);
         if (native_sky_on()) native_sky_->render(pass, frame.projection, frame.view, renderer::NativeSky::frame_slot);
         // Lightning over the sky, behind whatever stands in front of it.
         if (lightning_ && !lightning_->empty())
@@ -1935,7 +1972,11 @@ public:
             if (!arc_threads_->empty())
                 arc_threads_->render(pass, frame.projection * frame.view, {frame.viewport_height * frame.aspect, frame.viewport_height});
         }
-        if (terrain_) terrain_->render_water(pass);
+        if (terrain_) {
+            renderer::gpu_group_mark(pass, renderer::GpuGroup::water);
+            terrain_->render_water(pass);
+        }
+        renderer::gpu_group_mark(pass, renderer::GpuGroup::lines);
         if (signals_) signals_->draw(pass, frame, frame.viewport_height);
         if (track_) track_->draw(pass, frame.projection * frame.view, train_ && train_->placed() ? train_->head_position() : frame.eye);
         if (wide_lines_) {
@@ -2219,6 +2260,7 @@ public:
     // the cab is drawn last of the models (its pass 3), and its panel would
     // cover screens drawn before it.
     void draw_foreground(const WGPURenderPassEncoder pass, const FrameView& frame) override {
+        renderer::gpu_group_mark(pass, renderer::GpuGroup::cab);
         draw_post_digits(pass, frame);
         // Over DLAA's or the temporal AA's output instead (draw_screens_late).
         if (screens_late_) return;
@@ -2344,8 +2386,9 @@ public:
     // openRTS's own sky's clouds for this frame's view (half its size); the
     // cab screens' images (supersampled).
     void before_main_pass(const WGPUCommandEncoder encoder, const FrameView& frame) override {
-        // Snow in the wind's eddies: the flakes moved before they are drawn.
-        if (precipitation_) precipitation_->simulate(encoder);
+        // Snow in the wind's eddies: the flakes moved before they are drawn;
+        // the falling ones lit (the lit look).
+        if (precipitation_) precipitation_->simulate(encoder, precipitation_effects(frame));
 #ifdef OPENRTS_HAS_RMLUI
         // The trains' displays seen this frame, into their images (the
         // script mods' documents too, with no train).
@@ -2404,6 +2447,7 @@ public:
     // "@@ <part>" lines: the junctions, the trains (TrainView::save_game),
     // the scenario (ActivityView::save).
     [[nodiscard]] bool networked() const override { return net_ != nullptr; }
+    [[nodiscard]] bool networked_without_train() const override { return net_ && net_->without_train(); }
     // The script mods' world (game_mods_world.hpp), made on its first use;
     // its parts asked anew each time (the signals come as they load).
     [[nodiscard]] GameModWorld* mod_world() override {
@@ -2959,15 +3003,31 @@ public:
         ImGui::EndDisabled();
         ImGui::EndDisabled();
         {
-            const char* strengths[] = {tr("as the weather"), tr("drizzle"), tr("rain##strength"), tr("downpour"), tr("my own##strength"), tr("blizzard")};
-            ImGui::SetNextItemWidth(160.0f);
-            if (ImGui::Combo(tr("Rain and snow strength"), &effects_.strength, strengths, 6))
+            // How hard it rains or snows and the wind (ui/weather_controls):
+            // the player's, or in a network game the server's, shown greyed.
+            const bool by_server = net_ && net_->server_weather_effects();
+            auto choice = weather_effects_now();
+            std::string environment_words;
+            if (const auto blows = environment_wind_now())
+                environment_words = trf("in the route's environment: %s", ui::wind_words(blows->speed, blows->from).c_str());
+            else if (environment_)
+                environment_words = tr("in the route's environment: calm");
+            if (by_server) ui::wrapped_hint(tr("In a network game the server sets the rain's and snow's strength and the wind (its window or a dispatcher)."));
+            ImGui::BeginDisabled(by_server);
+            const auto edit = ui::weather_effects_controls(choice, environment_words.empty() ? nullptr : environment_words.c_str());
+            ImGui::EndDisabled();
+            if (!by_server && edit.changed) {
+                effects_.strength = choice.strength;
+                effects_.strength_custom = std::clamp(choice.amount, 0.1f, 3.0f);
+                effects_.wind = {.by_hand = choice.wind_by_hand, .speed = choice.wind_speed, .from = choice.wind_from};
+            }
+            // Written down once a pick is made or a slider let go.
+            if (!by_server && edit.done) {
                 remember("world_precipitation_strength", std::to_string(effects_.strength));
-            if (effects_.strength == 4) {
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(160.0f);
-                if (ImGui::SliderFloat("##precipitation_custom", &effects_.strength_custom, 0.1f, 3.0f, "%.2f"))
-                    remember("world_precipitation_custom", std::to_string(effects_.strength_custom));
+                remember("world_precipitation_custom", std::to_string(effects_.strength_custom));
+                remember("world_wind", effects_.wind.by_hand ? "1" : "0");
+                remember("world_wind_speed", std::to_string(effects_.wind.speed));
+                remember("world_wind_from", std::to_string(effects_.wind.from));
             }
         }
         // Walking is the player's (with a train or without): on foot from
@@ -3015,6 +3075,13 @@ public:
         }
         if (train_) train_->draw_overlay();
         if (track_control_ && train_) {
+            if (net_) {
+                const bool view_only = !content_.console() && !net_->dispatches();
+                if (view_only != track_control_->read_only()) {
+                    track_control_->set_read_only(view_only);
+                    if (!view_only) track_control_->open();
+                }
+            }
             track_control_->set_viewer(camera.eye(), camera.forward(), origin_);
             track_control_->draw(*train_, signals_ ? signals_->system() : nullptr);
         }
@@ -3026,7 +3093,8 @@ public:
             editor_map_->set_game_viewer(game ? std::optional{std::pair{game->eye(), game->forward()}} : std::nullopt);
             editor_map_->draw(*train_, signals_ ? signals_->system() : nullptr);
         }
-        if (net_ && net_->down()) draw_server_gone();
+        if (net_ && rejoin_) draw_reconnecting();
+        else if (net_ && net_->down() && gone_decided_) draw_server_gone();
         // The chat and the radio, the players' and the dispatcher's.
         if (net_ && !net_->down()) {
             check_route_build();
@@ -3056,7 +3124,10 @@ public:
                     if (path && assets::exists(*content_.vfs(), *path)) approach_bell_ = audio::SoundBank(content_.vfs()).get(*path);
                     if (!approach_bell_) approach_bell_ = make_approach_bell();
                 }
-                (void)audio_->play(approach_bell_, audio::VoicePlayback::once, audio::VoiceSpace::flat);
+                // Its volume given: a voice starts silent until set (the
+                // САВПЭ's announcements were played at 0 so, 2026-12-20).
+                if (const auto bell = audio_->play(approach_bell_, audio::VoicePlayback::once, audio::VoiceSpace::flat))
+                    audio_->set(bell, 1.0f, 1.0f, glm::vec3(0.0f));
             }
             // The radio calls the chat heard: notices too, a click on one
             // the map to the caller's train.
@@ -3141,6 +3212,73 @@ private:
     }
     mutable bool route_build_checked_ = false;
 
+    // The connection to the server ended (NetSession::down): the server's
+    // goodbye says why. Let go for a reason of its own (a kick, a flood,
+    // the server stopping, the nick logged in elsewhere): said, as before.
+    // Else (the link broke, the server or we heard nothing for too long,
+    // TCP stuck): logged in again by itself for a minute, the world kept
+    // meanwhile (2026-12-20); only then said.
+    void watch_connection() {
+        if (rejoin_) {
+            if (auto joined = rejoin_->take()) {
+                const int attempts = rejoin_->attempt();
+                rejoin_.reset();
+                net_->restart(std::move(joined->connection), std::move(joined->snapshot), std::move(joined->early), *train_);
+                down_seen_ = false;
+                std::cout << trf("net: the connection to the server is back (attempt %d)", attempts) << std::endl;
+                chat_.note(tr("The connection to the server is back."), ImGui::GetTime());
+            } else if (rejoin_->failed()) {
+                std::cout << trf("net: the game could not log in again: %s", rejoin_->failure().c_str()) << std::endl;
+                gone_try_ = rejoin_->failure();
+                rejoin_.reset();
+                gone_decided_ = true;
+            }
+            return;
+        }
+        if (!net_->down() || down_seen_) return;
+        down_seen_ = true;
+        const auto bye = net_->bye();
+        gone_text_ = bye ? bye->text : std::string();
+        gone_detail_ = "lost";
+        bool again = true;
+        if (bye) {
+            switch (bye->reason) {
+            case net::v2::ByeReason::kicked: gone_detail_ = "kicked"; again = false; break;
+            case net::v2::ByeReason::flooding: gone_detail_ = "flooding"; again = false; break;
+            case net::v2::ByeReason::server_stops: gone_detail_ = "stops"; again = false; break;
+            case net::v2::ByeReason::taken_over: gone_detail_ = "taken-over"; again = false; break;
+            case net::v2::ByeReason::timed_out: gone_detail_ = "timed-out"; break;
+            default: break;
+            }
+        }
+        switch (net_->drop()) {
+        case net::RtsConnection::Drop::silence: std::cout << tr("net: nothing came from the server for too long") << std::endl; break;
+        case net::RtsConnection::Drop::tcp_stalled: std::cout << tr("net: TCP stuck while UDP came from the server") << std::endl; break;
+        default: break;
+        }
+        if (!again || content_.server_address().empty() || content_.server_nick().empty()) {
+            gone_decided_ = true;
+            return;
+        }
+        std::cout << tr("net: the connection to the server is lost: logging in again") << std::endl;
+        rejoin_ = std::make_unique<NetRejoin>(NetRejoin::Ask{.address = content_.server_address(),
+                                                             .nick = content_.server_nick(),
+                                                             .password = content_.server_password(),
+                                                             .program = "openRTS " + std::string(core::version_text()),
+                                                             .console = content_.console()});
+    }
+
+    // Logging in again: a line in the middle of the screen, the world as it is.
+    void draw_reconnecting() const {
+        ImGui::SetNextWindowPos(ui::game_view().at(0.5f, 0.2f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ui::keep_in_game_view("###reconnecting");
+        ImGui::Begin(tr("The connection###reconnecting"), nullptr,
+                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+        ImGui::TextUnformatted(trf("The connection to the server is lost, reconnecting... (attempt %d)", rejoin_->attempt()).c_str());
+        ImGui::End();
+    }
+
     // The server of the network game is gone (it stopped, or the connection
     // broke): a window says so in the middle of the screen; the game goes
     // back to the menu in 15 s, or at once, or stays to look round the world.
@@ -3148,7 +3286,7 @@ private:
         const double now = ImGui::GetTime();
         if (!server_gone_at_) {
             server_gone_at_ = now;
-            std::cout << "status: server_gone" << std::endl;
+            std::cout << "status: server_gone " << gone_detail_ << std::endl;
         }
         if (stay_) return;
         constexpr double wait = 15.0;
@@ -3190,6 +3328,14 @@ private:
     mutable std::optional<double> server_gone_at_;
     mutable bool stay_ = false;
     mutable bool leave_ = false;
+    // The connection's end (watch_connection): seen, the game logging in
+    // again meanwhile, said (and why: the launcher's word, the server's text).
+    bool down_seen_ = false;
+    std::unique_ptr<NetRejoin> rejoin_;
+    bool gone_decided_ = false;
+    std::string gone_detail_ = "lost";
+    std::string gone_text_;
+    std::string gone_try_; // why logging in again failed
 
     static constexpr int terrain_radius = 2;
     // The nearest the loaded terrain ends (m): its tiles round the eye's.
@@ -3233,12 +3379,10 @@ private:
             terrain_->set_water(environment_->water ? &*environment_->water : nullptr,
                                 {child(envfiles, "TEXTURES"), *core::VirtualPath::parse("GLOBAL/TEXTURES")});
         }
-        // The wind near the ground: the environment's, or --wind's speed.
-        auto wind = environment_->wind;
-        if (renderer::wind_override() >= 0.0f) {
-            if (wind.empty()) wind.push_back({.max_height = 1000.0f, .direction = {1.0f, 0.0f, 0.0f}});
-            for (auto& layer : wind) layer.speed = renderer::wind_override();
-        }
+        // The wind near the ground: the environment's (--wind's speed), or
+        // the player's or the server's set by hand (refresh_wind keeps it).
+        const auto wind = wind_now();
+        wind_key_.reset();
         if (precipitation_) {
             precipitation_->set_environment(environment_->precipitation ? &*environment_->precipitation : nullptr, wind,
                                             {child(envfiles, "TEXTURES"), *core::VirtualPath::parse("GLOBAL/TEXTURES")});
@@ -3464,13 +3608,23 @@ private:
 #ifdef OPENRTS_HAS_IMGUI
     // The map editor's ground (3.3): drawn by the terrain's own renderer
     // (its heights, or its weights and holes, by the rectangle; the whole
-    // tile at a stroke's end), stood on through the trains' ground.
+    // tile at a stroke's end), stood on through the trains' ground. No
+    // tile: no ground there (a made tile undone, a tile removed), the
+    // trains' ground a hole over it.
     void apply_editor_terrain(const editor::TerrainUpdate& update) override {
         const std::pair key{update.tile_x, update.tile_z};
         if (!update.tile) {
-            if (terrain_) terrain_->reload_tile(update.tile_x, update.tile_z);
+            if (terrain_) terrain_->set_no_tile(update.tile_x, update.tile_z);
             edited_ground_.erase(key);
-            if (train_) train_->set_ground_tile(update.tile_x, update.tile_z, nullptr);
+            if (train_) {
+                auto none = std::make_shared<assets::HeightGrid>();
+                none->samples = 2;
+                none->cells = 1;
+                none->spacing = assets::terrain_tile_size;
+                none->heights.assign(4, 0.0f);
+                none->holes.assign(1, 1);
+                train_->set_ground_tile(update.tile_x, update.tile_z, std::move(none));
+            }
             return;
         }
         const auto& tile = *update.tile;
@@ -3817,11 +3971,15 @@ private:
             max_light_distance_ = rts_config_value(content_.rts_config(), "maxlightdistance").value_or(0.0f);
         }
         const float rts_limit = max_light_distance_ > 0.0f ? max_light_distance_ : view_distance_;
-        // The experimental path's light range (panel): farther lamps, each
-        // lamp's own Distance stretched in the same proportion.
+        // The experimental path's light range (panel, «Фонари светят в
+        // пределах»): which objects' lamps take part, by their distance from
+        // the camera; each lamp keeps its own Distance. Until 2026-12-21 the
+        // Distance was stretched by the range over RTS's limit too (3000 m
+        // over 400: every lamp lit 7.5 times as far), and far lamps flooded
+        // the scene.
         const bool wider = experimental_ && renderer::light_range() > 0.0f && rts_limit > 0.0f;
         const float object_limit = wider ? renderer::light_range() : rts_limit;
-        const float distance_scale = wider ? renderer::light_range() / rts_limit : 1.0f;
+        const float distance_scale = 1.0f;
         light_rings_.reset(eye, max_light_distance_, view_distance_);
         const auto frustum = renderer::Frustum::from_view_projection(last_view_projection_);
         if (flashlight_) {
@@ -4331,7 +4489,7 @@ private:
         if (place_names_ && train_) train_->collect_car_numbers(labels, last_eye_, 60.0f);
         if (train_) train_->collect_cab_labels(labels, last_eye_, cab_labels_);
         // The other players of a network game, where their cameras are.
-        if (net_ && !net_->console() && player_names_) collect_player_labels(*net_, labels, last_eye_, origin_, 3000.0f);
+        if (net_ && !net_->console() && player_names_) collect_player_labels(*net_, train_.get(), labels, last_eye_, origin_, 3000.0f);
         // Ctrl+Num*: the objects' bounds and the pickups' loading zones.
         if (object_bounds_ && streamer_ && library_) {
             if (!bounds_view_) bounds_view_ = std::make_unique<ObjectBoundsView>(content_.vfs());
@@ -4554,6 +4712,7 @@ private:
     mutable bool cab_labels_ = false;   // Alt held in the 3-D cab
     std::unique_ptr<SignalView> signals_;
     std::unique_ptr<simulation::AlsnSystem> alsn_; // the codes along the route
+    std::unique_ptr<MissingModels> missing_models_;
     bool snapshot_signals_ = false; // the snapshot's aspects wait for the signals to load
     std::unique_ptr<CrossingView> crossings_;
     std::unique_ptr<RetarderSounds> retarder_sounds_;
@@ -4590,21 +4749,67 @@ private:
         float strength_custom = 1.0f;
         bool fog = true; // a light fog while it rains or snows
         float fog_reach = 1.0f; // its distances times this (0.5 .. 4)
+        // The wind near the ground (weather_cycle.hpp, scene_wind): the
+        // environment's, or set by hand (2026-12-20, the user).
+        WindChoice wind;
     };
-    // The precipitation's amount (0..2) by the player's strength, from the weather's.
+    // How hard it rains or snows and the wind as they are now: the server's
+    // (openrts_weather_effects) while it sends them, else the player's.
+    [[nodiscard]] ui::WeatherEffectsChoice weather_effects_now() const {
+        if (net_ && net_->server_weather_effects()) {
+            const auto& e = *net_->server_weather_effects();
+            return {.strength = e.strength, .amount = e.amount, .wind_by_hand = e.wind != 0, .wind_speed = e.wind_speed, .wind_from = e.wind_from};
+        }
+        return {.strength = effects_.strength,
+                .amount = effects_.strength_custom,
+                .wind_by_hand = effects_.wind.by_hand,
+                .wind_speed = effects_.wind.speed,
+                .wind_from = effects_.wind.from};
+    }
+    // The precipitation's amount (0..2) by the strength (the player's or
+    // the server's), from the weather's.
     [[nodiscard]] float precipitation_amount(const float weather) const {
         // A strength chosen by hand: the dynamic weather's rain still comes
-        // and goes by its own, grown to it from the first drops (a third of it).
+        // and goes by its own, grown to it from the first drops (a third of
+        // it); the server's dynamic weather and strength alike.
         const float ramp = dynamic_weather_ ? std::clamp(weather_cycle().shown.precipitation / 0.24f, 0.0f, 1.0f) : 1.0f;
-        switch (effects_.strength) {
+        const auto now = weather_effects_now();
+        switch (now.strength) {
         case 1: return 0.35f * ramp;
         case 2: return 1.0f * ramp;
         case 3: return 1.9f * ramp;
-        case 4: return std::clamp(effects_.strength_custom, 0.1f, 3.0f) * ramp;
+        case 4: return std::clamp(now.amount, 0.1f, 3.0f) * ramp;
         case 5: return 3.0f * ramp;
         default: return weather;
         }
     }
+    // The wind the rain, snow, smoke and snow dust take now (scene_wind):
+    // set again when the choice (the player's, the server's, --wind) or
+    // the environment changes, not only as the environment loads.
+    [[nodiscard]] std::vector<formats::EnvWindLayer> wind_now() const {
+        const auto now = weather_effects_now();
+        static const std::vector<formats::EnvWindLayer> none;
+        return scene_wind(environment_ ? environment_->wind : none, {.by_hand = now.wind_by_hand, .speed = now.wind_speed, .from = now.wind_from},
+                          renderer::wind_override());
+    }
+    // What the route's environment blows now (its lowest layer that blows,
+    // --wind's speed on it): for the panel's words.
+    [[nodiscard]] std::optional<WindAt> environment_wind_now() const {
+        if (!environment_) return std::nullopt;
+        return environment_wind(scene_wind(environment_->wind, {}, renderer::wind_override()));
+    }
+    void refresh_wind() {
+        const auto now = weather_effects_now();
+        const std::tuple key{environment_, now.wind_by_hand, now.wind_by_hand ? now.wind_speed : 0.0f, now.wind_by_hand ? now.wind_from : 0.0f,
+                             renderer::wind_override()};
+        if (wind_key_ && *wind_key_ == key) return;
+        wind_key_ = key;
+        const auto wind = wind_now();
+        if (precipitation_) precipitation_->set_wind(wind);
+        if (smoke_) smoke_->set_wind(wind);
+        if (snow_dust_) snow_dust_->set_wind(wind);
+    }
+    std::optional<std::tuple<const formats::EnvironmentDefinition*, bool, float, float, float>> wind_key_;
     [[nodiscard]] float weather_precipitation() const {
         return precipitation_amount(dynamic_weather_ ? 0.3f + 1.4f * weather_cycle().shown.precipitation : storm_ ? 1.7f : 1.0f);
     }
@@ -4627,6 +4832,9 @@ private:
         effects.strength_custom = std::clamp(static_cast<float>(std::atof(remembered("world_precipitation_custom").value_or("1").c_str())), 0.1f, 3.0f);
         effects.fog = remembered("world_precipitation_fog").value_or("1") != "0";
         effects.fog_reach = std::clamp(static_cast<float>(std::atof(remembered("world_precipitation_fog_reach").value_or("1").c_str())), 0.5f, 4.0f);
+        effects.wind.by_hand = remembered("world_wind").value_or("0") == "1";
+        effects.wind.speed = std::clamp(static_cast<float>(std::atof(remembered("world_wind_speed").value_or("5").c_str())), 0.0f, 30.0f);
+        effects.wind.from = std::clamp(static_cast<float>(std::atof(remembered("world_wind_from").value_or("270").c_str())), 0.0f, 360.0f);
         renderer::own_precipitation() = remembered("world_own_precipitation").value_or("1") != "0";
         renderer::precipitation_reach() =
             std::clamp(static_cast<float>(std::atof(remembered("world_precipitation_reach").value_or("30").c_str())), 18.0f, 60.0f);
@@ -4654,11 +4862,6 @@ private:
             if (instance.kind != Kind::static_object && instance.kind != Kind::collide_object && instance.kind != Kind::level_crossing
                 && instance.kind != Kind::pickup)
                 continue;
-            // Not plants (trees, bushes, the routes' own grass and flowers).
-            std::string name(instance.source_path.filename());
-            for (auto& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            static constexpr const char* plants[] = {"tree", "bush", "grass", "flower", "derev", "kust", "trava", "cvet", "les", "forest", "plant", "hedge"};
-            if (std::any_of(std::begin(plants), std::end(plants), [&](const char* p) { return name.find(p) != std::string::npos; })) continue;
             const auto bounds = model->bounds();
             const glm::vec3 size = bounds.max - bounds.min;
             // Standing on the ground (its bottom near the shape's origin), not a wire or a bridge's span.
@@ -4666,6 +4869,12 @@ private:
             const glm::vec3 middle{(bounds.min.x + bounds.max.x) * 0.5f, 0.0f, (bounds.min.z + bounds.max.z) * 0.5f};
             const glm::vec3 at = glm::vec3{instance.transform * glm::vec4{middle, 1.0f}};
             if (glm::length(glm::vec2{at.x - eye.x, at.z - eye.z}) > 250.0f + 0.5f * std::max(size.x, size.z)) continue;
+            // Not plants (trees, bushes, the routes' own grass and flowers);
+            // the name looked at last, for the objects near the eye only.
+            std::string name(instance.source_path.filename());
+            for (auto& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            static constexpr const char* plants[] = {"tree", "bush", "grass", "flower", "derev", "kust", "trava", "cvet", "les", "forest", "plant", "hedge"};
+            if (std::any_of(std::begin(plants), std::end(plants), [&](const char* p) { return name.find(p) != std::string::npos; })) continue;
             const glm::vec3 axis = glm::vec3{instance.transform * glm::vec4{1.0f, 0.0f, 0.0f, 0.0f}};
             const float flat = std::hypot(axis.x, axis.z);
             if (flat < 1e-3f) continue;

@@ -40,6 +40,12 @@ public:
     // Whether a file's kind has a picture.
     [[nodiscard]] static bool pictured(const std::string& path);
 
+    // A picture the editor made (editor::Bridge::picture): `rgba` empty
+    // asks for it (0: not there), with pixels it is put on the card. Those
+    // not asked for in two seconds of frames go (poll()); at most `kept_pictures`.
+    [[nodiscard]] ImTextureID picture(const std::string& key, std::uint32_t width, std::uint32_t height, const std::vector<std::uint8_t>& rgba);
+    static constexpr std::size_t kept_pictures = 160;
+
 private:
     struct Made {
         std::vector<std::uint8_t> pixels; // size x size RGBA8
@@ -55,6 +61,12 @@ private:
     };
     void drop(Entry& entry);
     static Made make(const core::Vfs& vfs, const std::string& path);
+    struct Picture {
+        renderer::WgpuTexture texture;
+        WGPUTextureView view = nullptr;
+        std::uint64_t asked = 0;
+    };
+    std::map<std::string, Picture> pictures_;
 
     WGPUDevice device_;
     std::shared_ptr<const core::Vfs> vfs_;

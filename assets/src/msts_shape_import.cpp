@@ -8,6 +8,7 @@ Model import_msts_shape(const formats::ShapeModel& shape) {
     Model model;
     model.error = shape.error;
     model.vertices = shape.vertices;
+    model.second_uv = shape.second_uv;
     model.indices = shape.indices;
     model.nodes = shape.matrices;
     model.parents = shape.hierarchy;

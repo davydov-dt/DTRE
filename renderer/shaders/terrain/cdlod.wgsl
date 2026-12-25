@@ -104,11 +104,23 @@ fn vs_cdlod(@location(0) grid: vec2<f32>, @builtin(instance_index) instance: u32
 @fragment
 fn fs_cdlod(input: CdlodOut) -> @location(0) vec4<f32> {
     let slot = input.slot;
-    // MSTS's patch (group 0) and the derivatives, in uniform control flow.
-    let patch_texel = textureSample(base_texture, terrain_sampler, input.uv)
-        * textureSample(micro_texture, terrain_sampler, input.uv * 16.0) * 2.0;
-    let patch_mapped = textureSample(normal_texture, terrain_sampler, input.uv).xyz;
-    let patch_orm = textureSample(orm_texture, terrain_sampler, input.uv).xyz;
+    // MSTS's patch (group 0) and the derivatives, in uniform control flow;
+    // the texture LOD bias 0 but in the benchmark's "without texturing".
+    let bias = frame.shading.y;
+    let grad_scale = exp2(bias);
+    let patch_texel = textureSampleBias(base_texture, terrain_sampler, input.uv, bias)
+        * textureSampleBias(micro_texture, terrain_sampler, input.uv * 16.0, bias) * 2.0;
+    // Debug view 1 (the base colour; the benchmark's simple pixel shader):
+    // the patch's colour, no layers, maps or light.
+    if (experimental && effects.views.x > 0.5 && effects.views.x < 1.5) {
+        if (holes && cdlod_hole(slot, input.local)) {
+            discard;
+        }
+        let shown = clamp(patch_texel.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(select(shown, pow(shown, vec3<f32>(2.2)), frame.shading.z > 0.5), 1.0);
+    }
+    let patch_mapped = textureSampleBias(normal_texture, terrain_sampler, input.uv, bias).xyz;
+    let patch_orm = textureSampleBias(orm_texture, terrain_sampler, input.uv, bias).xyz;
     let patch_bent = ground_normal(input.normal, input.world.xyz, input.uv, patch_mapped);
     // The layers' coordinates: metres east and south (images down the
     // south), a layer's divided by its tiling.
@@ -164,7 +176,7 @@ fn fs_cdlod(input: CdlodOut) -> @location(0) vec4<f32> {
                 if (wi > 0.0) {
                     let entry = cdlod_tiles[slot].palette[i / 4u][i % 4u];
                     let tiling = max(cdlod_tiles[slot].tiling[i / 4u][i % 4u], 0.01);
-                    let base = textureSampleGrad(cdlod_palette, terrain_sampler, planar / tiling, entry * 3, duv1 / tiling, duv2 / tiling);
+                    let base = textureSampleGrad(cdlod_palette, terrain_sampler, planar / tiling, entry * 3, duv1 * grad_scale / tiling, duv2 * grad_scale / tiling);
                     highest = max(highest, cdlod_relief(u32(entry), base.w) + wi * relief_range);
                 }
             }
@@ -175,14 +187,14 @@ fn fs_cdlod(input: CdlodOut) -> @location(0) vec4<f32> {
                 let entry = cdlod_tiles[slot].palette[i / 4u][i % 4u];
                 let tiling = max(cdlod_tiles[slot].tiling[i / 4u][i % 4u], 0.01);
                 let layer = cdlod_layers[u32(entry)];
-                let base = textureSampleGrad(cdlod_palette, terrain_sampler, planar / tiling, entry * 3, duv1 / tiling, duv2 / tiling);
+                let base = textureSampleGrad(cdlod_palette, terrain_sampler, planar / tiling, entry * 3, duv1 * grad_scale / tiling, duv2 * grad_scale / tiling);
                 var weight = wi;
                 if (sharpen > 0.0) {
                     weight = wi * max(cdlod_relief(u32(entry), base.w) + wi * relief_range - highest + sharpen, 0.0);
                 }
                 if (weight > 0.0) {
-                    let n = textureSampleGrad(cdlod_palette, terrain_sampler, planar / tiling, entry * 3 + 1, duv1 / tiling, duv2 / tiling).xyz;
-                    let o = textureSampleGrad(cdlod_palette, terrain_sampler, planar / tiling, entry * 3 + 2, duv1 / tiling, duv2 / tiling).xyz;
+                    let n = textureSampleGrad(cdlod_palette, terrain_sampler, planar / tiling, entry * 3 + 1, duv1 * grad_scale / tiling, duv2 * grad_scale / tiling).xyz;
+                    let o = textureSampleGrad(cdlod_palette, terrain_sampler, planar / tiling, entry * 3 + 2, duv1 * grad_scale / tiling, duv2 * grad_scale / tiling).xyz;
                     var m = n * 2.0 - vec3<f32>(1.0);
                     m = vec3<f32>(m.xy * select(0.0, layer.extra.x, layer.extra.z > 0.5), m.z);
                     colour = colour + base.xyz * weight;

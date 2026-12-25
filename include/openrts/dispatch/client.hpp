@@ -14,6 +14,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -119,6 +120,22 @@ struct TrainCard {
 };
 // `with_schedule`: false where the caller fills the block itself (train_schedule).
 [[nodiscard]] TrainCard train_card(const Client& client, const std::string& number, int kind_hint = -1, bool with_schedule = true);
+// A train's card in a window of its own: a click on its thread on the ГИД (testers 2026-12-22, after
+// a real ГИД's card). An empty text is drawn as «—»: what the server does not tell.
+struct TrainSheet {
+    std::string number;
+    int kind = -1;     // as TrainMark::kind; -1: not known
+    bool here = false; // on the line now
+    std::string operation, station, time, track; // its latest operation at a station
+    std::string plan_time;                       // the normative graph's time of that operation
+    std::optional<int> late_min;                 // its deviation from it, minutes
+    std::string from, now, to;                   // the plan's first station, where it is, the plan's last
+    std::string stretch_track;                   // on a stretch: its track
+    bool told = false;                           // the server has told what the train is
+    TrainFacts facts;
+    std::vector<ScheduleCells> schedule;
+};
+[[nodiscard]] TrainSheet train_sheet(const Client& client, const std::string& number);
 [[nodiscard]] std::array<const char*, 9> schedule_titles();
 // The block's rows from a train's own events of one stay on the line (signalling::schedule_rows),
 // with the plan told of the number.

@@ -1,0 +1,10 @@
+# The ЭП2Д (its БЛОК) on openRTS's КЛУБ without the ЭК, standing at КЖ: the
+# permitted speed 0 until a track number is entered (П 1 ВВОД 1 ВВОД: the ЭК,
+# the curve to the red 2500 m on, КЖ's 60), testers 2026-12-21.
+0    voltage 25000 50
+0    line_limit 90
+0    line_signal S1 2500 1
+2    switch 58 1
+10   expect var140 == 0
+11   press 404 416 408 416 408
+16   expect var140 == 60

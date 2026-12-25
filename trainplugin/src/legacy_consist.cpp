@@ -22,6 +22,7 @@
 #include <openrts/simulation/driver_valve.hpp>
 #include <openrts/simulation/electrification.hpp>
 #include <openrts/simulation/klub_screen.hpp>
+#include <openrts/simulation/savpe_panel.hpp>
 #include <openrts/simulation/speed_limits.hpp>
 #include <openrts/formats/shape_binary.hpp>
 #include <openrts/formats/shape_file.hpp>
@@ -123,6 +124,7 @@ struct LegacyConsist::KlubCar {
     float last_gauge = 0.0f;                     // the ТМ gauge's, Brakes.dll's var + 28, the last step's
     simulation::EkState ek;                      // openRTS's map for its entered track (LegacyWorld::electronic_map)
     std::uint32_t ek_entries = 0;                // KlubState::track_entries it is for (a new entry: afresh)
+    std::uint32_t ek_branch_entries = 0;         // KlubState::branch_entries given to the map (К1)
     // What the log last said of it: the track, the ЭК or not, the target.
     std::uint32_t ek_logged_track = 0;
     int ek_logged_mode = -1;
@@ -135,6 +137,8 @@ struct LegacyConsist::KlubCar {
     // The log: the ALSN frequency and whether its codes are lost, last said.
     std::uint32_t logged_frequency = 0;
     bool logged_codes_lost = false;
+    // The log: К282 and К280 in force, last said (testers 2026-12-21).
+    bool logged_k282 = false, logged_k280 = false;
 };
 
 namespace {
@@ -834,6 +838,7 @@ private:
             .main_reservoir = inputs.main_reservoir,
             .cylinder = inputs.cylinder,
             .independent = inputs.independent,
+            .ep_chamber = inputs.ep_chamber,
             .valve_feed = inputs.valve_feed,
             .distributor_known = true,
             .sensor418_fitted = inputs.definition && simulation::sensor418_fitted(*inputs.definition),
@@ -1294,8 +1299,9 @@ BuiltCar build_spec(const core::Vfs& vfs, const std::filesystem::path& cache_roo
                 aux.stub = true;
                 out.stubbed = true;
             }
-            // openRTS's САВПЭ speaks in its place (TrainView's SavpeVoice).
-            if (own_savpe && LegacyConsist::is_savpe_module(a.module)) aux.stub = true;
+            // openRTS's САВПЭ speaks in its place (TrainView's SavpeVoice);
+            // a Usavp.dll that runs no САВПЭ (another cab's devices alone) is kept.
+            if (own_savpe && LegacyConsist::is_savpe_library(a)) aux.stub = true;
             if (is_connector_module(a.module)) aux.stub = true;
             auto path = find_module(vfs, cache_root, car.file, a.module);
             if (!path) path = find_module64(vfs, cache_root, car.file, a.module);
@@ -1507,14 +1513,23 @@ std::unique_ptr<LegacyConsist> LegacyConsist::create(const core::Vfs& vfs, const
     const bool without_brakes_dll_next = without_brakes_dll_choice.load();
     consist->without_brakes_dll_ = without_brakes_dll_next;
     // openRTS's САВПЭ in place of Usavp.dll, unless a car's Usavp.dll also
-    // runs its ИТП (testers 2026-12-15: v0.74.0 left the ЭД4М's ИТП dark).
-    consist->savpe_stubbed_ = own_savpe_choice.load() && std::none_of(cars.begin(), cars.end(), [](const LegacyCar& c) {
-        return c.definition && c.definition->engine && savpe_runs_itp(*c.definition->engine);
+    // runs other devices: its ИТП (testers 2026-12-15: v0.74.0 left the
+    // ЭД4М's ИТП dark) or its roller route board (PMU_*; testers
+    // 2026-12-24: the ЭР9П's rollers did not turn, its Usavp.dll not
+    // loaded). A consist with no САВПЭ (has_savpe: a Usavp.dll for other devices
+    // alone, or none) has neither: its Usavp.dll runs as installed and
+    // openRTS's САВПЭ is off (testers 2026-12-24: its welcome at the start
+    // in a cab without a САВПЭ).
+    const bool fitted = std::any_of(cars.begin(), cars.end(), [](const LegacyCar& c) {
+        return c.definition && c.definition->engine && has_savpe(*c.definition->engine);
     });
-    // Kept for the ИТП, openRTS's САВПЭ still works beside it (testers
+    consist->savpe_stubbed_ = own_savpe_choice.load() && fitted && std::none_of(cars.begin(), cars.end(), [](const LegacyCar& c) {
+        return c.definition && c.definition->engine && savpe_runs_other_devices(*c.definition->engine);
+    });
+    // Kept for those, openRTS's САВПЭ still works beside it (testers
     // 2026-12-17: the installed one under openRTS shows no distance and
     // announces nothing).
-    consist->savpe_beside_ = own_savpe_choice.load() && !consist->savpe_stubbed_;
+    consist->savpe_beside_ = own_savpe_choice.load() && fitted && !consist->savpe_stubbed_;
     SetupRequest setup;
     setup.rts_root = rts_root.u16string();
     setup.train_type = 1;
@@ -2063,6 +2078,9 @@ bool LegacyConsist::reconsist(const core::Vfs& vfs, std::vector<std::vector<Lega
 
 bool LegacyConsist::operate(std::size_t car, std::uint32_t id, std::uint32_t state) {
     if (!host_ || !host_->alive()) return false;
+    // Brakes.dll's CanSwitch comes before the train DLL's: its refusal is
+    // the last word.
+    if (stub_lock_refuses(flat(0, car), id)) return false;
     bool allowed = false;
     const bool ok = host_->can_switch({static_cast<std::uint32_t>(car), id, state}, allowed);
     messages_ += host_->take_messages();
@@ -2073,6 +2091,7 @@ bool LegacyConsist::operate(std::size_t car, std::uint32_t id, std::uint32_t sta
 
 bool LegacyConsist::drag(std::size_t car, std::uint32_t id, float delta, bool release) {
     if (!host_ || !host_->alive()) return false;
+    if (stub_lock_refuses(flat(0, car), id)) return false;
     bool moved = false;
     SwitchState state;
     const SwitchState before = outputs_->valid && car < outputs_->cars.size() && id < outputs_->cars[car].switches.size()
@@ -2523,6 +2542,10 @@ void LegacyConsist::klub_key(const std::size_t at, const std::uint32_t id) {
         for (std::size_t k = 0; k < saut->size(); ++k)
             if ((*saut)[k] >= 0 && static_cast<std::uint32_t>((*saut)[k]) == id)
                 found->second->saut_keys.push_back(static_cast<simulation::SautKey>(k));
+    // The КЛУБ's own ОТПР (KLUB_BSOID) is К280 for the КЛУБ too (testers
+    // 2026-12-21); the САУТ block's (SAUT_OTPID) is САУТ's alone.
+    if (const auto otp = c.klub_saut_keys[static_cast<std::size_t>(simulation::SautKey::otp)]; otp >= 0 && static_cast<std::uint32_t>(otp) == id)
+        found->second->keys.push_back({simulation::KlubKey::departure});
 }
 
 LegacyConsist::KlubCar* LegacyConsist::klub_car(const std::size_t i) {
@@ -2728,8 +2751,11 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
         k.unit = g.unit; // the ЭК's target found by it (KlubState::stop_beyond)
         signals.push_back(k);
     }
+    // The route's limit at the front: the КЛУБ holds a rise for the entered
+    // length itself (testers 2026-12-20: given the one that waits for the
+    // rear, a 2ЭС6 of 1000 m held it a train length too long).
     float limit = -1.0f;
-    for (const float v : {request.route.limit, request.signal.limit, request.event.limit})
+    for (const float v : {world.route_head_limit, request.signal.limit, request.event.limit})
         if (v >= 0.0f && (limit < 0.0f || v < limit)) limit = v;
     // The screen's track items (RTSGetTrackItems: under the train, then ahead
     // and behind outward) and the target signal's name.
@@ -2926,6 +2952,9 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
         in.alsn_frequency = world.alsn_frequency;
         // openRTS's map in the leading cab: the entered track's target.
         std::u16string target_name = signal_name;
+        // К1s entered since the last step (KlubState::branch_entries): the map's to take or refuse.
+        const std::uint32_t branch_commands = car.state.branch_entries - car.ek_branch_entries;
+        car.ek_branch_entries = car.state.branch_entries;
         if (world.electronic_map && i == leading) {
             // A track entered (the same number too): the map starts afresh
             // for it, keeping what a number entered on the way needs (the
@@ -2936,7 +2965,24 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
                 car.ek.number = ~0u;
                 car.ek_entries = car.state.track_entries;
             }
+            car.ek.branch_requests += branch_commands;
             const auto target = world.electronic_map(car.state.track & 0x7Fu, car.ek);
+            // К1's answer (testers 2026-12-23; the real КЛУБ-У's screen not
+            // known to show it: the log alone).
+            switch (target.branch) {
+            case simulation::EkBranch::none: break;
+            case simulation::EkBranch::taken:
+                std::cout << ui::trf("КЛУБ ЭК: К1 taken, the ЭК leads to %s", target.branch_to.c_str()) << std::endl;
+                break;
+            case simulation::EkBranch::ek_off: std::cout << ui::tr("КЛУБ ЭК: К1 not taken: без ЭК") << std::endl; break;
+            case simulation::EkBranch::no_fork: std::cout << ui::tr("КЛУБ ЭК: К1 not taken: no fork here") << std::endl; break;
+            case simulation::EkBranch::too_far:
+                std::cout << ui::trf("КЛУБ ЭК: К1 not taken: %d m past the exit, more than %d", static_cast<int>(target.branch_past),
+                                     static_cast<int>(target.branch_reach))
+                          << std::endl;
+                break;
+            case simulation::EkBranch::one_line: std::cout << ui::tr("КЛУБ ЭК: К1 not taken: one line this way") << std::endl; break;
+            }
             // The entered track's way's limits in place of the train's
             // (testers 2026-11-26): the next as the most restrictive one
             // ahead, a switch off the straight 40 km/h from its head on (the
@@ -3022,6 +3068,19 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
                 car.logged_codes_lost = lost;
                 std::cout << (lost ? ui::trf("КЛУБ: no codes: the ALSN frequency %u Hz is not the track's %.0f Hz", hz, static_cast<double>(in.alsn_frequency))
                                    : ui::trf("КЛУБ: the codes are back (%u Hz)", hz))
+                          << std::endl;
+            }
+            // The commands of the testers' 2026-12-21 rules, taken and over.
+            if (car.state.k282 != car.logged_k282) {
+                car.logged_k282 = car.state.k282;
+                std::cout << (car.state.k282 ? ui::tr("КЛУБ: К282 taken: the signal beyond the yellow one is open, no stop before it")
+                                             : ui::tr("КЛУБ: К282 over: the signal passed or the code changed"))
+                          << std::endl;
+            }
+            if (car.state.k280 != car.logged_k280) {
+                car.logged_k280 = car.state.k280;
+                std::cout << (car.state.k280 ? ui::tr("КЛУБ: К280 taken: on Б after Ж the signal ahead is open, no stop before it")
+                                             : ui::tr("КЛУБ: К280 over: the signal passed or a code came"))
                           << std::endl;
             }
             const int why_speed = static_cast<int>(std::lround(car.state.why_speed));
@@ -3700,11 +3759,21 @@ bool LegacyConsist::is_savpe_module(const std::string& module) {
     return false;
 }
 
-bool LegacyConsist::savpe_runs_itp(const formats::EngineDefinition& engine) {
+bool LegacyConsist::is_savpe_library(const formats::AuxLibraryDefinition& library) {
+    return is_savpe_module(library.module) && simulation::savpe_controls(library.parameters).any();
+}
+
+bool LegacyConsist::has_savpe(const formats::EngineDefinition& engine) {
+    return std::any_of(engine.aux_libraries.begin(), engine.aux_libraries.end(), [](const auto& library) { return is_savpe_library(library); });
+}
+
+bool LegacyConsist::savpe_runs_other_devices(const formats::EngineDefinition& engine) {
     for (const auto& library : engine.aux_libraries) {
-        if (!is_savpe_module(library.module)) continue;
+        if (!is_savpe_library(library)) continue;
+        // The САВПЭ's own keys are all USAVP_<name> (savpe_controls); any
+        // other names a device of the DLL's alone (ITP_*, PMU_*).
         for (const auto& p : library.parameters)
-            if (core::fold_case(p.name).starts_with("itp_")) return true;
+            if (!core::fold_case(p.name).starts_with("usavp_")) return true;
     }
     return false;
 }
@@ -3728,6 +3797,15 @@ void LegacyConsist::refresh_stubbed() {
     own_klub_ = true;
     air_->own_brakes = true;
     if (air_->mode == DllAir::rts) air_->mode = DllAir::own_valve;
+}
+
+bool LegacyConsist::stub_lock_refuses(const std::size_t at, const std::uint32_t id) const {
+    if ((id & dllhost::screen_click_flag) != 0 || at >= stubbed_.size() || !stubbed_[at] || at >= cars_.size()) return false;
+    const auto* d = cars_[at].definition;
+    if (!d || !d->engine || !outputs_ || !outputs_->valid || at >= outputs_->cars.size()) return false;
+    const auto found = stub_cars_.find(cars_[at].key);
+    const float pipe = found != stub_cars_.end() ? found->second.pipe : 0.0f;
+    return brake_lock_refuses(brakes_parameters(*d->engine), outputs_->cars[at].switches, id, pipe);
 }
 
 // What Brakes.dll's Run kept for the train's DLL there, before its Run:
@@ -3776,6 +3854,7 @@ void LegacyConsist::stub_before(StepRequest& request, const std::vector<const si
         };
         put(4, 0x01000000u, 0x01000000u);
         const auto& input = request.cars[i];
+        car.pipe = input.train_pipe; // the 367's lock (stub_lock_refuses) goes by it, as Brakes.dll's by the car's pipe
         car.distance = static_cast<float>(std::abs(static_cast<double>(input.velocity)) * request.dt + car.distance);
         put_float(224, car.distance);
         // openRTS's cab brakes' last step (the train's demands of the car).
@@ -3880,6 +3959,7 @@ void LegacyConsist::klub_restore(const std::size_t i, std::vector<std::uint8_t>&
     if (size == sizeof(simulation::KlubState)) {
         if (auto* car = klub_car(i)) {
             std::memcpy(&car->state, bytes.data() + at, size);
+            car->ek_branch_entries = car->state.branch_entries; // its К1s were the map's then, not now
             car->screens.clear();
             car->switches.clear();
             car->resume = true;

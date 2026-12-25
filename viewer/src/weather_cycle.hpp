@@ -13,7 +13,9 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
+#include <openrts/formats/environment.hpp>
 #include <openrts/renderer/rts_season.hpp>
 
 namespace openrts::viewer {
@@ -87,5 +89,35 @@ struct WeatherCycle {
 
 // The one the panel and the scene share.
 [[nodiscard]] WeatherCycle& weather_cycle();
+
+// The wind near the ground (docs/weather.md, "Wind"; 2026-12-20, the user):
+// the route's environment's, or set by hand.
+struct WindChoice {
+    bool by_hand = false; // false: the environment's
+    float speed = 5.0f;   // m/s
+    float from = 270.0f;  // the compass bearing it blows from, degrees: 0 north, 90 east
+};
+// RTS's environments blow (1 0 0) at 3 m/s: a wind set by hand is written
+// so, its direction speed / 3 long (scene_wind).
+inline constexpr float rts_wind_speed = 3.0f;
+// The layers the scene's rain, snow, smoke and snow dust take (x east, z
+// north). The environment's as they are; `speed_only` >= 0 (--wind) their
+// speed so, their direction kept (none: one along x up to 1000 m). Set by
+// hand: one layer blowing from `from` at `speed`, up to the environment's
+// lowest layer that blows (200 m, RTS's usual, without one); its direction
+// speed / rts_wind_speed long, its speed rts_wind_speed: the smoke takes the
+// direction alone (rts1.exe 0x50D3B4), the rain and snow the direction
+// times the speed, so both follow the speed set.
+[[nodiscard]] std::vector<formats::EnvWindLayer> scene_wind(const std::vector<formats::EnvWindLayer>& environment, const WindChoice& choice,
+                                                           float speed_only = -1.0f);
+// What a layer blows (its direction times its speed): m/s, and the bearing
+// it blows from (0 north, 90 east); none when still.
+struct WindAt {
+    float speed{};
+    float from{};
+};
+[[nodiscard]] std::optional<WindAt> layer_wind(const formats::EnvWindLayer& layer);
+// The environment's lowest layer that blows: none when all are still.
+[[nodiscard]] std::optional<WindAt> environment_wind(const std::vector<formats::EnvWindLayer>& environment);
 
 } // namespace openrts::viewer

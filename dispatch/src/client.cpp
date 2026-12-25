@@ -22,6 +22,12 @@ constexpr std::size_t journal_limit = 4000;
 
 Client::Client(sg::Session& s) : session(s) {
     mirror.infra = s.hello().infra;
+    // The line as it stands before anything is known, until the server's
+    // snapshot comes: a seat's windows are drawn at once, and every object
+    // of the line has its state to read (testers 2026-12-22: the seats' and
+    // the faults' panels read the stations and the switches of an empty
+    // state and crashed). mirror.valid stays false till then.
+    if (mirror.infra) mirror.state = sg::initial_state(*mirror.infra);
     link = s.connected();
 }
 

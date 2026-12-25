@@ -47,7 +47,10 @@
   потом по имени файла.
 - Порядок загрузки модов — простой список в `openrts.ini` (раздел
   `[Mods]`). Мод не из списка не подключается. Более поздние записи
-  побеждают.
+  побеждают. Журнал игры при запуске называет папки и ZIP из
+  `MODS_OPENRTS`, которых нет в списке (`core::unlisted_mods`,
+  2026-12-21, тестеры: голоса САВПЭ в моде не читались, и ничего не
+  говорилось).
 - `RTS/MODS` — собственная папка плагинов RTS (DLL), к этому не относится;
   моды openRTS живут в `MODS_OPENRTS`, чтобы не путаться.
 
@@ -57,7 +60,8 @@
 подвижного состава, `openrts-stock.zip`, `docs/ru/scripting.md`; маски снега
 для кузовов ЧС7 и ВЛ10, `openrts-snow.zip`, в `MATERIALS`,
 `docs/ru/pbr-materials.md`, с разрешения их автора; PBR-материалы пути,
-`openrts-rails.zip`, в `MATERIALS`), лежит в `PACKS`
+`openrts-rails.zip`, в `MATERIALS`; правки ЭК для маршрутов,
+`openrts-ek.zip`, в `GLOBAL/OPENRTS/EK`, `docs/ru/brakes-dll-replacement.md`), лежит в `PACKS`
 рядом с программой (`openrts_game.exe`, `openrts_viewer.exe`;
 `core::own_packs_directory()`), его ZIP подключаются раньше всех слоёв
 установки, как базовые паки (слой 0 выше): паки и папки установки и моды

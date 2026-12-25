@@ -48,6 +48,12 @@ struct World::Impl {
     void say(JournalKind kind, StationId station, std::string text, const Actor* by = nullptr);
     [[nodiscard]] std::uint64_t random();
     [[nodiscard]] bool occupied(SectionId id) const { return st.sections[ix(id)].occupancy != Occupancy::free; }
+    // By diamond crossing and side (Infrastructure::crossings, crossing * 2 + side): the section of an
+    // edge of it a train is on this tick; none: no train on that side. From the field, not the state.
+    std::vector<SectionId> crossing_busy;
+    // A diamond crossing on the route's way whose other side is another route's or has a train on it.
+    void crossing_obstacles(const Route& route, RouteId id, bool invitation, RouteInstanceId self, std::vector<Reason>& reasons) const;
+    [[nodiscard]] SectionId crossing_train(const Route& route, RouteId id) const; // the other side's section a train is on, or none
 
     // world.cpp
     void field(const Field& field);

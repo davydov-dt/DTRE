@@ -389,6 +389,7 @@ Container model_container(const Model& m) {
         w.put(m.bounds_low);
         w.put(m.bounds_high);
         w.pods(m.tangents);
+        w.put(static_cast<std::uint8_t>(m.second_uv ? 1 : 0));
         c.sections.push_back({sec_misc, std::move(w.out)});
     }
     {
@@ -585,6 +586,7 @@ std::optional<Model> model_from_container(const Container& c, std::string& error
         m.bounds_low = r.get<std::array<float, 3>>();
         m.bounds_high = r.get<std::array<float, 3>>();
         r.pods(m.tangents);
+        m.second_uv = r.get<std::uint8_t>() != 0;
         finish(r);
     }
     {

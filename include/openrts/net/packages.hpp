@@ -133,6 +133,12 @@ enum class Package : std::uint16_t {
     console_route_reply = 0x45EC, // server -> console: its way, or the answer to setting it (net::ConsoleRouteAnswer)
     openrts_weather = 0x45FA,    // server -> openRTS players and consoles: the game's weather (net::OpenrtsWeather)
     openrts_clock = 0x45EF,      // server -> openRTS players and consoles: the clock's pace and the season (net::OpenrtsClock)
+    // server -> openRTS players and consoles: how hard the rain and snow
+    // fall, the wind (net::OpenrtsWeatherEffects, 2026-12-20).
+    openrts_weather_effects = 0x45D8,
+    // server -> a player of a user-hosted room: the dispatcher powers it
+    // gives him (net::OpenrtsHostRights): the host's or an assistant host's.
+    openrts_host_rights = 0x45D7,
     openrts_train_state = 0x45FB, // owner <-> server: a train's own state (air, switches, DLLs), in parts (net::TrainStatePart)
     openrts_doors = 0x45FC,       // owner -> server -> openRTS players and consoles: the passenger doors open (net::OpenrtsDoors)
     openrts_cab_doors = 0x45FD,   // engineer / helper -> server -> the others on the train: a cab's doors (net::OpenrtsCabDoors)

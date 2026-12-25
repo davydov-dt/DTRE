@@ -35,23 +35,10 @@ std::string utf8(const fs::path& path) {
 } // namespace
 
 std::vector<std::string> list_routes(const fs::path& root) {
-    std::vector<std::string> names;
+    // As the game's start menu finds them: ROUTES on disk, packs and mods.
     std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(root / "ROUTES", ec)) {
-        if (!entry.is_directory(ec)) continue;
-        bool track = false;
-        for (const auto& file : fs::directory_iterator(entry.path(), ec)) {
-            std::string ext = utf8(file.path().extension());
-            std::transform(ext.begin(), ext.end(), ext.begin(), [](const unsigned char c) { return static_cast<char>(c < 128 ? std::tolower(c) : c); });
-            if (ext == ".tdb") {
-                track = true;
-                break;
-            }
-        }
-        if (track) names.push_back(utf8(entry.path().filename()));
-    }
-    std::sort(names.begin(), names.end());
-    return names;
+    if (root.empty() || !fs::is_directory(root / "ROUTES", ec)) return {};
+    return core::installation_routes(root, ".tdb");
 }
 
 sim::LineResult open_route(const fs::path& root, const std::string& route, std::string& note) {

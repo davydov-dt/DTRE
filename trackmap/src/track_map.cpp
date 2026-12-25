@@ -16,56 +16,15 @@ using ui::tr;
 
 constexpr double tile = 2048.0;
 
-// A label running along a track on the screen, so that names of things on
-// tracks side by side (signals, platforms, sidings) lie on their own tracks
-// instead of over each other where the tracks run up the screen. `along`:
-// the track's direction on the screen; the text is turned so it never reads
-// upside down. `size`: its height in px. Its nearer edge goes `side` px off
-// the track (`towards`: the side, any point there; none: above the line as
-// it reads), starting at `anchor` (or centred on it).
-void text_along(ImDrawList* draw, const ImVec2 anchor, ImVec2 along, const ImU32 colour, const char* text, const float size,
-                const float side, const std::optional<ImVec2> towards, const bool centred, const ImU32 plate = 0) {
-    const float length = std::sqrt(along.x * along.x + along.y * along.y);
-    if (length < 1e-6f) {
-        along = ImVec2(1.0f, 0.0f);
-    } else {
-        along = ImVec2(along.x / length, along.y / length);
-    }
-    // Reading left to right (or downwards on a vertical track).
-    if (along.x < 0.0f || (along.x == 0.0f && along.y < 0.0f)) along = ImVec2(-along.x, -along.y);
-    // The glyphs' "up" follows the reading direction alone; the side only
-    // moves the text (flipping this "up" had mirrored the letters).
-    const ImVec2 up(along.y, -along.x);
-    float off = 1.0f;
-    if (towards) {
-        const float d = (towards->x - anchor.x) * up.x + (towards->y - anchor.y) * up.y;
-        if (d < 0.0f) off = -1.0f;
-    }
-    ImFont* font = ImGui::GetFont();
-    const ImVec2 box = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
-    // Laid flat with its middle-left (or middle) at the anchor, then turned
-    // about it and moved `side` px off the line. It is laid at the anchor,
-    // inside the map: ImGui drops the glyphs of text laid outside the clip
-    // rectangle, and laid at the screen's corner the names had vanished.
-    const ImVec2 corner(centred ? -box.x * 0.5f : 0.0f, -box.y * 0.5f);
-    const int first = draw->VtxBuffer.Size;
-    // A plate under it, turned with it: a white ground and a thin edge.
-    if (plate != 0) {
-        const float pad = (std::max)(1.5f, size * 0.15f);
-        const ImVec2 lo(anchor.x + corner.x - pad, anchor.y + corner.y - pad * 0.5f);
-        const ImVec2 hi(anchor.x + corner.x + box.x + pad, anchor.y + corner.y + box.y + pad * 0.5f);
-        draw->AddRectFilled(lo, hi, plate);
-        draw->AddRect(lo, hi, IM_COL32(40, 40, 40, 200), 0.0f, 0, 1.0f);
-    }
-    draw->AddText(font, size, ImVec2(anchor.x + corner.x, anchor.y + corner.y), colour, text);
-    const float away = off * (side + box.y * 0.5f);
-    const ImVec2 shift(anchor.x + up.x * away, anchor.y + up.y * away);
-    for (int i = first; i < draw->VtxBuffer.Size; ++i) {
-        auto& v = draw->VtxBuffer[i].pos;
-        // Glyph y grows down; the text's down is -up.
-        const float x = v.x - anchor.x, y = v.y - anchor.y;
-        v = ImVec2(shift.x + x * along.x - y * up.x, shift.y + x * along.y - y * up.y);
-    }
+// A name's key on the map from its kind and its thing's number: the same
+// each frame, so the layout keeps its place (label_layout.hpp).
+enum : std::uint64_t { key_train = 1, key_station, key_place, key_head, key_signal, key_owner };
+
+[[nodiscard]] std::uint64_t label_key(const std::uint64_t kind, const std::uint64_t thing) {
+    std::uint64_t x = thing + kind * 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
 }
 
 // Distance from (px, py) to the segment a-b, all in pixels; `t` gets the
@@ -608,8 +567,145 @@ void TrackMap::draw_retarders(ImDrawList* draw, const ImVec2 corner, const ImVec
     }
 }
 
+void TrackMap::level_label(const std::uint64_t key, const int priority, const ImVec2 anchor, const float gap_x, const float gap_y,
+                           const bool lower, const std::string_view text, ImFont* font, const float size, const ImU32 colour) {
+    if (text.empty()) return;
+    if (pending_count_ >= pending_.size()) pending_.emplace_back();
+    auto& p = pending_[pending_count_];
+    p.text.assign(text);
+    p.font = font ? font : ImGui::GetFont();
+    p.size = size;
+    p.colour = colour;
+    p.plate = 0;
+    p.anchor = anchor;
+    p.text_size = p.font->CalcTextSizeA(size, FLT_MAX, 0.0f, p.text.c_str());
+    const float w = p.text_size.x, h = p.text_size.y;
+    auto& places = places_scratch_;
+    places.clear();
+    const auto box = [&](const float x, const float y) { places.push_back({.x = x, .y = y, .half_length = w * 0.5f + 1.0f, .half_height = h * 0.5f}); };
+    // Its own corner, the other corners, above and below; then twice more,
+    // each farther off (a line back to it), and beside it too.
+    for (int ring = 0; ring < 3; ++ring) {
+        if (ring == 1) p.standing_off = static_cast<std::uint32_t>(places.size());
+        const float gx = gap_x + static_cast<float>(ring) * 12.0f, gy = gap_y + static_cast<float>(ring) * (h + 4.0f);
+        const float right = anchor.x + gx + w * 0.5f, left = anchor.x - gx - w * 0.5f;
+        const float up = anchor.y - gy - h * 0.5f, down = anchor.y + gy + h * 0.5f;
+        box(right, lower ? down : up);
+        box(right, lower ? up : down);
+        box(left, up);
+        box(left, down);
+        box(anchor.x, up);
+        box(anchor.x, down);
+        if (ring > 0) {
+            box(right, anchor.y);
+            box(left, anchor.y);
+        }
+    }
+    layout_.add(key, priority, places);
+    ++pending_count_;
+}
+
+void TrackMap::track_label(const std::uint64_t key, const int priority, const ImVec2 anchor, ImVec2 along, const std::optional<ImVec2> towards,
+                           const float side, const bool centred, const std::string_view text, const float size, const ImU32 colour,
+                           const ImU32 plate) {
+    if (text.empty()) return;
+    const float length = std::sqrt(along.x * along.x + along.y * along.y);
+    along = length < 1e-6f ? ImVec2(1.0f, 0.0f) : ImVec2(along.x / length, along.y / length);
+    // Reading left to right (or downwards on a vertical track). The glyphs'
+    // "up" follows the reading direction alone; the side only moves the
+    // text (flipping this "up" had mirrored the letters).
+    if (along.x < 0.0f || (along.x == 0.0f && along.y < 0.0f)) along = ImVec2(-along.x, -along.y);
+    const ImVec2 up(along.y, -along.x);
+    float off = 1.0f;
+    if (towards && (towards->x - anchor.x) * up.x + (towards->y - anchor.y) * up.y < 0.0f) off = -1.0f;
+    if (pending_count_ >= pending_.size()) pending_.emplace_back();
+    auto& p = pending_[pending_count_];
+    p.text.assign(text);
+    p.font = ImGui::GetFont();
+    p.size = size;
+    p.colour = colour;
+    p.plate = plate;
+    p.anchor = anchor;
+    p.text_size = p.font->CalcTextSizeA(size, FLT_MAX, 0.0f, p.text.c_str());
+    const float w = p.text_size.x, h = p.text_size.y;
+    const float pad = plate != 0 ? (std::max)(1.5f, size * 0.15f) : 1.0f;
+    auto& places = places_scratch_;
+    places.clear();
+    // Its middle from the anchor along the track, then off the line.
+    const float start = centred ? 0.0f : w * 0.5f;
+    const float step = w + 2.0f * pad + 4.0f;
+    for (int ring = 0; ring < 2; ++ring) {
+        if (ring == 1) p.standing_off = static_cast<std::uint32_t>(places.size());
+        const float away = side + h * 0.5f + static_cast<float>(ring) * (h + 4.0f);
+        const auto box = [&](const float way, const float shift) {
+            places.push_back({.x = anchor.x + along.x * (start + shift) + up.x * way * away,
+                              .y = anchor.y + along.y * (start + shift) + up.y * way * away,
+                              .along_x = along.x,
+                              .along_y = along.y,
+                              .half_length = w * 0.5f + pad,
+                              .half_height = h * 0.5f + (plate != 0 ? pad * 0.5f : 0.0f)});
+        };
+        box(off, 0.0f);
+        box(-off, 0.0f);
+        box(off, -step);
+        box(off, step);
+        box(-off, -step);
+        box(-off, step);
+    }
+    layout_.add(key, priority, places);
+    ++pending_count_;
+}
+
+void TrackMap::draw_labels(ImDrawList* draw) {
+    layout_.solve(2.0f);
+    // A thin line back to its thing from a name standing off, under the names.
+    for (std::size_t i = 0; i < pending_count_; ++i) {
+        const auto chosen = layout_.chosen(i);
+        const auto& p = pending_[i];
+        if (!chosen || *chosen < p.standing_off) continue;
+        const auto& b = layout_.place(i, *chosen);
+        const float dx = p.anchor.x - b.x, dy = p.anchor.y - b.y;
+        const float u = std::clamp(dx * b.along_x + dy * b.along_y, -b.half_length, b.half_length);
+        const float v = std::clamp(-dx * b.along_y + dy * b.along_x, -b.half_height, b.half_height);
+        const ImVec2 edge(b.x + b.along_x * u - b.along_y * v, b.y + b.along_y * u + b.along_x * v);
+        const ImU32 thin = (p.colour & 0x00FFFFFFu) | 0xA0000000u;
+        draw->AddLine(p.anchor, edge, thin, 1.0f);
+        draw->AddCircleFilled(p.anchor, 1.5f, thin);
+    }
+    for (std::size_t i = 0; i < pending_count_; ++i) {
+        const auto chosen = layout_.chosen(i);
+        if (!chosen) continue;
+        const auto& p = pending_[i];
+        const auto& b = layout_.place(i, *chosen);
+        // Laid flat about its middle, then turned about it. It is laid at its
+        // place, inside the map: ImGui drops the glyphs of text laid outside
+        // the clip rectangle (laid at the screen's corner the names had
+        // vanished).
+        const int first = draw->VtxBuffer.Size;
+        const ImVec2 corner(b.x - p.text_size.x * 0.5f, b.y - p.text_size.y * 0.5f);
+        if (p.plate != 0) {
+            // A plate under it, turned with it: a white ground and a thin edge.
+            const float pad = (std::max)(1.5f, p.size * 0.15f);
+            const ImVec2 lo(corner.x - pad, corner.y - pad * 0.5f);
+            const ImVec2 hi(corner.x + p.text_size.x + pad, corner.y + p.text_size.y + pad * 0.5f);
+            draw->AddRectFilled(lo, hi, p.plate);
+            draw->AddRect(lo, hi, IM_COL32(40, 40, 40, 200), 0.0f, 0, 1.0f);
+        }
+        draw->AddText(p.font, p.size, corner, p.colour, p.text.c_str());
+        if (b.along_y == 0.0f && b.along_x == 1.0f) continue;
+        for (int k = first; k < draw->VtxBuffer.Size; ++k) {
+            auto& v = draw->VtxBuffer[k].pos;
+            // Glyph y grows down; the text's down is (-along y, along x).
+            const float x = v.x - b.x, y = v.y - b.y;
+            v = ImVec2(b.x + x * b.along_x - y * b.along_y, b.y + x * b.along_y + y * b.along_x);
+        }
+    }
+}
+
 TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bool quiet) {
     Frame frame;
+    layout_.begin();
+    pending_count_ = 0;
     const ImVec2 corner = ImGui::GetCursorScreenPos();
     ImVec2 size = ImGui::GetContentRegionAvail();
     size.x = (std::max)(size.x, 50.0f);
@@ -834,15 +930,19 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
             }
             if (!layers.signal_names || name_size < 7.0f || (!signal_head_name && !signal_name)) continue;
             // A name along the track by its head's place, beside it on the
-            // signal's side; at the signal when it has no place.
+            // signal's side; at the signal when it has no place. Put with
+            // the map's other names (2026-12-21): moved when its place is
+            // taken, left out before the trains' and the stations'.
             const bool plated = layers.signal_name_plates;
-            const auto put = [&](const std::string& name, const std::optional<simulation::TrackPoint>& track) {
+            const auto put = [&](const std::string& name, const std::optional<simulation::TrackPoint>& track, const std::uint64_t key) {
                 if (track) {
                     const ImVec2 dir(std::sin(track->heading), -std::cos(track->heading));
-                    text_along(draw, at(*track), dir, plated ? IM_COL32(15, 15, 15, 255) : IM_COL32(120, 60, 0, 255), name.c_str(), name_size,
-                               name_size * 0.35f, p, false, plated ? IM_COL32(255, 255, 255, 235) : 0);
+                    track_label(key, label_priority::signal, at(*track), dir, p, name_size * 0.35f, false, name,
+                                name_size, plated ? IM_COL32(15, 15, 15, 255) : IM_COL32(120, 60, 0, 255), plated ? IM_COL32(255, 255, 255, 235) : 0);
                 } else {
-                    draw->AddText(ImVec2(p.x + 5.0f, p.y - 15.0f), IM_COL32(120, 60, 0, 255), name.c_str());
+                    const float height = ImGui::GetFontSize();
+                    level_label(key, label_priority::signal, p, 5.0f, (std::max)(0.0f, 15.0f - height), false, name, nullptr, height,
+                                IM_COL32(120, 60, 0, 255));
                 }
             };
             if (signal_head_name) {
@@ -854,7 +954,7 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
                         if (name.empty()) continue;
                         bool again = false;
                         for (std::size_t j = 0; j < k && !again; ++j) again = signal_head_name(way.heads[j].first) == name;
-                        if (!again) put(name, way.heads[k].second);
+                        if (!again) put(name, way.heads[k].second, label_key(key_head, way.heads[k].first));
                     }
                 }
             } else if (const auto name = signal_name(i); !name.empty()) {
@@ -866,7 +966,7 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
                         break;
                     }
                 }
-                put(name, track);
+                put(name, track, label_key(key_signal, i));
             }
         }
     }
@@ -877,7 +977,8 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
     // Platforms (blue) and sidings (yellow): the track's line in their colour
     // between their two ends, and the name above its middle.
     if ((layers.platforms || layers.sidings) && scale_ > 0.05) {
-        for (const auto& place : places_) {
+        for (std::size_t index = 0; index < places_.size(); ++index) {
+            const auto& place = places_[index];
             if (place.platform ? !layers.platforms : !layers.sidings) continue;
             points.clear();
             for (std::size_t k = 0; k < place.x.size(); ++k) points.emplace_back(screen(place.x[k], place.z[k]));
@@ -905,8 +1006,9 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
                 // Along the line at its middle, just above it as it reads.
                 const auto& a = points[points.size() > 2 ? points.size() / 2 - 1 : 0];
                 const auto& b = points[(std::min)(points.size() / 2 + 1, points.size() - 1)];
-                text_along(draw, middle, ImVec2(b.x - a.x, b.y - a.y), place.platform ? IM_COL32(0, 0, 170, 255) : IM_COL32(130, 100, 0, 255),
-                           place.name.c_str(), name_size, width * 0.5f + 2.0f, std::nullopt, true);
+                track_label(label_key(key_place, index), place.platform ? label_priority::platform : label_priority::siding, middle,
+                            ImVec2(b.x - a.x, b.y - a.y), std::nullopt, width * 0.5f + 2.0f, true, place.name, name_size,
+                            place.platform ? IM_COL32(0, 0, 170, 255) : IM_COL32(130, 100, 0, 255), 0);
             }
         }
     }
@@ -923,12 +1025,16 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
             ImFont* font = ui::map_label_font() ? ui::map_label_font() : ImGui::GetFont();
             const float font_size = ui::map_label_font() ? ui::map_label_font()->FontSize : ImGui::GetFontSize() * 1.3f;
             const float offset = static_cast<float>(0.03 * half);
-            for (const auto& station : stations_) {
+            for (std::size_t index = 0; index < stations_.size(); ++index) {
+                const auto& station = stations_[index];
                 if (station.items * 300.0 <= rts_zoom) continue;
                 const auto station_at = screen(station.x, station.z);
                 const ImVec2 base(station_at.x + offset, station_at.y - offset);
                 if (!visible(base)) continue;
-                draw->AddText(font, font_size, ImVec2(base.x, base.y - font_size), IM_COL32(0, 0, 0, 255), station.name.c_str());
+                // Its own place as RTS's; moved round the station's point
+                // when taken (the bigger stations kept first).
+                level_label(label_key(key_station, index), label_priority::station + static_cast<int>((std::min)(station.items, 99u)),
+                            station_at, offset, offset, false, station.name, font, font_size, IM_COL32(0, 0, 0, 255));
             }
         }
     }
@@ -967,12 +1073,30 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
         if (!train.cars.empty() && !train.label.empty()) {
             // Above the cars' line, its height and the text's own: at a fixed
             // 16 px the text's lower part lay on a thick line (testers
-            // 2026-11-30).
-            const auto head = at(train.cars.front().first);
-            const float text_height = ImGui::CalcTextSize(train.label.c_str()).y;
-            draw->AddText(ImVec2(head.x + 6.0f, head.y - width * 0.5f - 4.0f - text_height), IM_COL32(0, 0, 0, 255), train.label.c_str());
+            // 2026-11-30). By its driver's car, else its head (the arrow's
+            // end): not the first car's end whatever the train's head
+            // (2026-12-20, the event: drivers' nicks at their trains' tails).
+            const auto head = train.label_car < train.cars.size()
+                                  ? at(train.cars[train.label_car].first)
+                                  : at(train.rear_first ? train.cars.back().second : train.cars.front().first);
+            // Put with the map's other names (2026-12-21): its own place
+            // above the cars' line to the right; moved round the point when
+            // taken, the picked train's first.
+            if (head.x > corner.x - 300.0f && head.x < far_corner.x + 300.0f && head.y > corner.y - 300.0f && head.y < far_corner.y + 300.0f)
+                level_label(label_key(key_train, train.id), train.id == selected_train ? label_priority::selected_train : label_priority::train, head,
+                            6.0f, width * 0.5f + 4.0f, false, train.label, nullptr, ImGui::GetFontSize(), IM_COL32(0, 0, 0, 255));
         }
     }
+    // The owner's names (a radio zone's): the text's upper left at its point.
+    for (std::size_t index = 0; index < labels.size(); ++index) {
+        const auto& label = labels[index];
+        const auto p = at(label.at);
+        if (!visible(p)) continue;
+        level_label(label_key(key_owner, std::hash<std::string>{}(label.text) + index), label.priority, p, 0.0f, 0.0f, true, label.text, nullptr,
+                    ImGui::GetFontSize(), label.colour);
+    }
+    // Every name, put apart, over the map's layers.
+    draw_labels(draw);
     if (overlay) overlay(draw);
     // Scale bar.
     {

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <openrts/net/wire.hpp>
@@ -132,14 +133,44 @@ struct VoiceLevel {
 // f32 z (the centre, as player_pos has places), f32 the radius (m).
 // 0x45DA openrts_radio_zones, server -> consoles: every dispatcher's: u16
 // the count, then each: text_u16 his nick and his zone as above.
+//
+// Rectangles (2026-12-21, testers: a varied route took many overlapping
+// circles of different sizes): a zone has circles and turned rectangles,
+// at most radio_zone_shapes together; a place is in it when it is in any
+// of them. They go after the old form, which older servers and consoles
+// read alone and whose trailing bytes they leave (every one since v0.69.0):
+// the old form's circles are the zone's own, then for each rectangle
+// circles round it (radio_rectangle_circles: they cover it, a little more
+// than it), so an older server filters by about the rectangle, never by
+// "no circles: the whole route". Then u8 1 (the extension's version), and
+// in 0x45DB: u8 how many of the circles are the zone's own (the first
+// ones; the rest stand for the rectangles), u8 the rectangles, each i16
+// tile x, i16 tile z, f32 x, f32 z (the centre), f32 its length, f32 its
+// width (m, as a circle's radius is kept), f32 its angle (degrees
+// anticlockwise from the route's x, east, to its z, north: its length's
+// way; kept within 0..360); in 0x45DA: per dispatcher, in the list's
+// order, u8 its own circles, u8 its rectangles and the rectangles. A
+// reader of the extension drops the standing-in circles; a zone without
+// it is its circles alone, as before.
 struct RadioCircle {
     std::int16_t tile_x{}, tile_z{};
     float x{}, z{};
     float radius{}; // m
     bool operator==(const RadioCircle&) const = default;
 };
+struct RadioRectangle {
+    std::int16_t tile_x{}, tile_z{};
+    float x{}, z{};      // the centre
+    float length{};      // m, along `angle`
+    float width{};       // m, across
+    float angle{};       // degrees, 0..360
+    bool operator==(const RadioRectangle&) const = default;
+};
 struct RadioZone {
-    std::vector<RadioCircle> circles; // none: the whole route
+    std::vector<RadioCircle> circles;       // none of either: the whole route
+    std::vector<RadioRectangle> rectangles;
+    [[nodiscard]] bool empty() const noexcept { return circles.empty() && rectangles.empty(); }
+    [[nodiscard]] std::size_t shapes() const noexcept { return circles.size() + rectangles.size(); }
     bool operator==(const RadioZone&) const = default;
 };
 struct DispatcherZone {
@@ -147,15 +178,38 @@ struct DispatcherZone {
     RadioZone zone;
     bool operator==(const DispatcherZone&) const = default;
 };
+// The old form's limit (an older reader refuses more circles), and so the
+// circles and rectangles together.
 inline constexpr std::size_t radio_zone_circles = 16;
-// A circle's radius is kept within these (m).
+inline constexpr std::size_t radio_zone_shapes = 16;
+// A circle's radius, a rectangle's length and width are kept within these (m).
 inline constexpr float radio_zone_smallest = 100.0f;
 inline constexpr float radio_zone_largest = 100000.0f;
 [[nodiscard]] Bytes encode_radio_zone(const RadioZone& zone);
 [[nodiscard]] std::optional<RadioZone> decode_radio_zone(ByteView body);
 [[nodiscard]] Bytes encode_radio_zones(const std::vector<DispatcherZone>& zones);
-[[nodiscard]] std::optional<std::vector<DispatcherZone>> decode_radio_zones(ByteView body);
-// Whether a place (tile and its x, z) is in the zone; true with no circles.
+// `rectangles`, when given: whether the sender wrote the extension (a server
+// that takes rectangles).
+[[nodiscard]] std::optional<std::vector<DispatcherZone>> decode_radio_zones(ByteView body, bool* rectangles = nullptr);
+// Whether a place (tile and its x, z) is in the zone; true with no shapes.
 [[nodiscard]] bool in_radio_zone(const RadioZone& zone, std::int32_t tile_x, std::int32_t tile_z, double x, double z);
+[[nodiscard]] bool in_radio_circle(const RadioCircle& circle, std::int32_t tile_x, std::int32_t tile_z, double x, double z);
+[[nodiscard]] bool in_radio_rectangle(const RadioRectangle& rectangle, std::int32_t tile_x, std::int32_t tile_z, double x, double z);
+// An angle in degrees within 0..360.
+[[nodiscard]] float radio_angle(float degrees);
+// The zone within radio_zone_shapes (its circles first), its sizes within
+// their bounds and its angles within 0..360, as it goes on the wire.
+void trim_radio_zone(RadioZone& zone);
+// The old form's circles: the zone's own, then for each rectangle circles
+// along it that cover it, at most radio_zone_circles in all (the spare ones
+// to the rectangles whose circles are widest).
+[[nodiscard]] std::vector<RadioCircle> radio_rectangle_circles(const RadioZone& zone);
+// The zone as the console keeps it for a route (viewer_state.ini's
+// "console_radio_zone" after the route and a tab): "tile_x tile_z x z
+// radius" a circle, "R tile_x tile_z x z length width angle" a rectangle,
+// ';' between them. An older game skips the rectangles (a field not a
+// number) and keeps the circles.
+[[nodiscard]] std::string radio_zone_text(const RadioZone& zone);
+[[nodiscard]] RadioZone radio_zone_from_text(std::string_view text);
 
 } // namespace openrts::net

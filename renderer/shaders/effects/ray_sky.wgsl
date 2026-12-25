@@ -113,11 +113,16 @@ fn kept_at(point: vec3<f32>) -> vec4<f32> {
 
 @compute @workgroup_size(8, 8)
 fn ray_sky(@builtin(global_invocation_id) id: vec3<u32>) {
-    let dims = textureDimensions(scene_depth);
+    // The rays' grid (sky_raw): the frame's pixels or every second one on
+    // each axis (effects.light.y, SceneEffectSettings::ray_sky_half); its
+    // pixel `p` stands for the frame's `f`, its 2 x 2 block's top left.
+    let dims = textureDimensions(sky_raw);
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let p = vec2<i32>(id.xy);
-    let size = vec2<f32>(dims);
-    let d = textureLoad(scene_depth, p, 0);
+    let full = vec2<i32>(textureDimensions(scene_depth));
+    let f = min(p * max(i32(effects.light.y + 0.5), 1), full - vec2<i32>(1));
+    let size = vec2<f32>(full);
+    let d = textureLoad(scene_depth, f, 0);
     // The sky itself: cleared to the far plane.
     let none = vec4<f32>(0.0);
     if (d == 0.0 || d == 1.0) {
@@ -127,7 +132,7 @@ fn ray_sky(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(guide, p, none);
         return;
     }
-    let world = world_at(p, size);
+    let world = world_at(f, size);
     let far = distance(world, effects.eye.xyz);
     if (far >= sky_far) {
         textureStore(sky_raw, p, vec4<f32>(1.0, 1.0, 0.0, 0.0));
@@ -141,13 +146,13 @@ fn ray_sky(@builtin(global_invocation_id) id: vec3<u32>) {
     // neighbours well behind it. Its normal from them is none; it faces the
     // eye instead (its rays went along it, into its own tube: the wires were
     // dark).
-    let last = vec2<i32>(dims) - 1;
+    let last = full - 1;
     let behind = 1.0 + 0.05;
-    let thin_x = distance(world_at(min(p + vec2<i32>(1, 0), last), size), effects.eye.xyz) > far * behind
-        && distance(world_at(max(p - vec2<i32>(1, 0), vec2<i32>(0)), size), effects.eye.xyz) > far * behind;
-    let thin_y = distance(world_at(min(p + vec2<i32>(0, 1), last), size), effects.eye.xyz) > far * behind
-        && distance(world_at(max(p - vec2<i32>(0, 1), vec2<i32>(0)), size), effects.eye.xyz) > far * behind;
-    let n = select(surface_normal(p, world, size), to_eye, thin_x || thin_y);
+    let thin_x = distance(world_at(min(f + vec2<i32>(1, 0), last), size), effects.eye.xyz) > far * behind
+        && distance(world_at(max(f - vec2<i32>(1, 0), vec2<i32>(0)), size), effects.eye.xyz) > far * behind;
+    let thin_y = distance(world_at(min(f + vec2<i32>(0, 1), last), size), effects.eye.xyz) > far * behind
+        && distance(world_at(max(f - vec2<i32>(0, 1), vec2<i32>(0)), size), effects.eye.xyz) > far * behind;
+    let n = select(surface_normal(f, world, size), to_eye, thin_x || thin_y);
     // Off the surface as the shadows' rays (effects/ray_shadow).
     let pixel = far * 2.0 * abs(effects.inv_projection[1][1]) / size.y;
     let lift = 0.02 + pixel;

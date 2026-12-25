@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -16,6 +17,11 @@ namespace {
 constexpr float cell_size = 4.0f;          // m: blades cached a cell at a time
 constexpr float blades_per_square = 14.0f; // tufts of three // a square metre of the densest ground at density 1
 constexpr double tile_size = 2048.0;
+// The cells grown in one update at most for about this long, the nearest
+// first; the rest in the next frames. A whole field (about 900 cells at
+// 64 m) took 5 ms in one frame.
+constexpr double grow_budget_ms = 1.0;
+constexpr std::size_t grow_at_least = 8;
 
 std::string lower(std::string text) {
     for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -93,8 +99,13 @@ void GrassField::remove_tile(const std::int32_t tile_x, const std::int32_t tile_
     built_ = false;
 }
 
+std::uint32_t GrassField::wanted_tries(const Cell& cell, const float share) noexcept {
+    return (std::min)(cell.full, static_cast<std::uint32_t>(std::ceil(static_cast<float>(cell.full) * std::clamp(share, 0.0f, 1.0f))));
+}
+
 void GrassField::grow(const std::pair<std::int32_t, std::int32_t>& tile, const Ground& g, const std::int32_t cx, const std::int32_t cz,
-                      Cell& cell) const {
+                      Cell& cell, const float share) const {
+    cell.known = true;
     const auto spp = g.stride - 1;
     const float patch_size = static_cast<float>(spp) * g.sample_size;
     // The cell's middle: which patch.
@@ -106,26 +117,31 @@ void GrassField::grow(const std::pair<std::int32_t, std::int32_t>& tile, const G
     cell.patch = static_cast<std::size_t>(pr) * g.patches_per_side + static_cast<std::size_t>(pc);
     // The .rtst's ground (its density and height), else any ground the
     // shader finds green (Kuban's .rtst names its embankments alone).
-    float density = 1.0f, height = 0.45f;
+    // Taller since 2026-12-20 (0.45 m, the .rtst's x 0.3: testers found it
+    // lost in the ground).
+    float density = 1.0f, height = 0.6f;
     cell.test_colour = true;
     if (settings_) {
         const auto found = settings_->grounds.find(g.textures[cell.patch]);
         if (found != settings_->grounds.end()) {
             density = std::clamp(found->second.density / 2.5f, 0.2f, 1.2f);
-            height = std::clamp(found->second.height * 0.3f, 0.25f, 0.9f);
+            height = std::clamp(found->second.height * 0.4f, 0.3f, 1.1f);
             cell.test_colour = false;
         }
     }
-    const auto count = static_cast<int>(blades_per_square * density * density_ * cell_size * cell_size);
-    if (count <= 0) return;
+    cell.full = static_cast<std::uint32_t>((std::max)(0.0f, blades_per_square * density * density_ * grass_near_boost * cell_size * cell_size));
+    const auto count = static_cast<int>(wanted_tries(cell, share));
+    if (count <= static_cast<int>(cell.tried)) return;
     const auto base = static_cast<std::size_t>(cell.patch) * g.stride * g.stride;
     const auto axes = forest_clearance_axes();
-    const auto blockers = grass_blockers();
+    const auto& blockers = blockers_;
     const float keep_off = settings_ && settings_->from_track > 0.0f ? (std::max)(settings_->from_track - 3.0f, 0.8f) : 1.2f;
     const auto ux = static_cast<std::uint32_t>(cx) * 7919u + static_cast<std::uint32_t>(tile.first) * 104729u;
     const auto uz = static_cast<std::uint32_t>(cz) * 6151u + static_cast<std::uint32_t>(tile.second) * 130363u;
+    const auto first = static_cast<int>(cell.tried);
+    cell.tried = static_cast<std::uint32_t>(count);
     cell.blades.reserve(static_cast<std::size_t>(count));
-    for (int k = 0; k < count; ++k) {
+    for (int k = first; k < count; ++k) {
         const auto kk = static_cast<std::uint32_t>(k);
         const float x = (static_cast<float>(cx) + hash01(ux, uz, kk * 3u)) * cell_size - g.half_extent;
         const float z = (static_cast<float>(cz) + hash01(ux, uz, kk * 3u + 1u)) * cell_size - g.half_extent;
@@ -161,7 +177,9 @@ void GrassField::grow(const std::pair<std::int32_t, std::int32_t>& tile, const G
         blade.position[2] = z;
         blade.uv[0] = lerp2(g.uvs[a * 2], g.uvs[b * 2], g.uvs[c * 2], g.uvs[d * 2]);
         blade.uv[1] = lerp2(g.uvs[a * 2 + 1], g.uvs[b * 2 + 1], g.uvs[c * 2 + 1], g.uvs[d * 2 + 1]);
-        blade.seed = hash01(ux, uz, kk * 3u + 2u);
+        // Its place among the cell's tries: the share it is drawn within.
+        const float place = std::floor((std::min)(1023.0f, (static_cast<float>(k) + 0.5f) / static_cast<float>(cell.full) * 1024.0f));
+        blade.seed = place + hash01(ux, uz, kk * 3u + 2u);
         const float r = hash01(uz, ux, kk);
         blade.height = height * edge * (0.25f + 1.1f * lush) * (0.5f + 0.7f * r * r);
         blade.width = 0.02f + 0.02f * hash01(ux + 17u, uz, kk);
@@ -180,11 +198,31 @@ bool GrassField::update(const formats::RoutePosition& eye, const rts::Season sea
     const int season_index = static_cast<int>(season);
     bool off = density <= 0.0f || season == rts::Season::winter || weather == rts::Weather::snow;
     if (settings_ && settings_->no_grass_seasons.contains(season_index)) off = true;
-    const auto blockers_now = grass_blockers_generation();
-    if (season_index != last_season_ || std::abs(density - last_density_) > 1e-3f || blockers_now != last_blockers_) {
-        last_blockers_ = blockers_now;
+    if (season_index != last_season_ || std::abs(density - last_density_) > 1e-3f) {
         cells_.clear();
         built_ = false;
+    }
+    // New blockers (objects placed or their models loaded round the eye):
+    // only the cells whose ground they changed grow again. Till 2026-12-20
+    // the whole field did, for every model loaded: 5 ms frames in a row.
+    if (const auto blockers_now = grass_blockers_generation(); blockers_now != last_blockers_) {
+        last_blockers_ = blockers_now;
+        auto fresh = grass_blockers();
+        if (fresh != blockers_) {
+            std::erase_if(cells_, [&](const auto& entry) {
+                const auto& [tx, tz, cx, cz] = entry.first;
+                const auto ground = grounds_.find({tx, tz});
+                if (ground == grounds_.end()) return true;
+                const double x0 = tx * tile_size + cx * static_cast<double>(cell_size) - ground->second.half_extent;
+                const double z0 = tz * tile_size + cz * static_cast<double>(cell_size) - ground->second.half_extent;
+                const auto sum = [&](const std::shared_ptr<const GrassBlockers>& b) {
+                    return b ? b->area_sum(x0, z0, x0 + cell_size, z0 + cell_size) : std::uint64_t{0};
+                };
+                return sum(blockers_) != sum(fresh);
+            });
+            blockers_ = std::move(fresh);
+            built_ = false;
+        }
     }
     last_season_ = season_index;
     last_density_ = density;
@@ -199,15 +237,25 @@ bool GrassField::update(const formats::RoutePosition& eye, const rts::Season sea
     }
     const bool was_off = last_off_;
     last_off_ = false;
-    // Again when the eye moved 2 m or the tiles changed.
+    // Again when the eye moved 2 m (a fortieth of the reach past 80 m: the
+    // far cells' shares change little), the tiles changed or cells are left
+    // to grow.
     const double moved = std::hypot((eye.tile_x - last_eye_.tile_x) * tile_size + (eye.x - last_eye_.x),
                                     (eye.tile_z - last_eye_.tile_z) * tile_size + (eye.z - last_eye_.z));
-    if (built_ && !was_off && moved < 2.0) return false;
+    if (built_ && !was_off && !pending_ && moved < (std::max)(2.0, 0.025 * static_cast<double>(radius))) return false;
     last_eye_ = eye;
     built_ = true;
 
-    std::map<std::tuple<std::pair<std::int32_t, std::int32_t>, std::size_t, bool>, std::vector<const Cell*>> by_patch;
-    std::set<CellKey> wanted;
+    struct Seen {
+        double distance2;
+        CellKey key;
+        const Ground* ground;
+        float share; // of the cell's tufts, at its nearest point
+        Cell* cell;  // null till grown
+    };
+    std::vector<Seen> seen;
+    seen.reserve(static_cast<std::size_t>(3.2 * (radius + cell_size) * (radius + cell_size) / (cell_size * cell_size)) + 16);
+    const std::uint32_t stamp = ++update_count_;
     for (const auto& [key, g] : grounds_) {
         const double ex = (eye.tile_x - key.first) * tile_size + eye.x;
         const double ez = (eye.tile_z - key.second) * tile_size + eye.z;
@@ -221,34 +269,86 @@ bool GrassField::update(const formats::RoutePosition& eye, const rts::Season sea
             for (auto cx = (std::max)(c0, 0); cx <= (std::min)(c1, cells_side - 1); ++cx) {
                 const double dx = (cx + 0.5) * cell_size - g.half_extent - ex;
                 const double dz = (cz + 0.5) * cell_size - g.half_extent - ez;
-                if (dx * dx + dz * dz > (radius + cell_size) * (radius + cell_size)) continue;
+                const double d2 = dx * dx + dz * dz;
+                if (d2 > (radius + cell_size) * (radius + cell_size)) continue;
                 const CellKey ck{key.first, key.second, cx, cz};
-                wanted.insert(ck);
-                auto it = cells_.find(ck);
-                if (it == cells_.end()) {
-                    Cell cell;
-                    grow(key, g, cx, cz, cell);
-                    it = cells_.emplace(ck, std::move(cell)).first;
+                const auto nearest = (std::max)(0.0, std::sqrt(d2) - 0.7072 * cell_size);
+                Cell* cell = nullptr;
+                if (const auto it = cells_.find(ck); it != cells_.end()) {
+                    cell = &it->second;
+                    cell->seen = stamp;
                 }
-                if (!it->second.blades.empty()) by_patch[{key, it->second.patch, it->second.test_colour}].push_back(&it->second);
+                seen.push_back({d2, ck, &g, grass_share(static_cast<float>(nearest), radius), cell});
             }
         }
     }
+    // The cells short of their share (new, or the eye came nearer), the
+    // nearest first, for about a millisecond.
+    std::vector<Seen*> short_of;
+    for (auto& c : seen)
+        if (!c.cell || !c.cell->known || c.cell->tried < wanted_tries(*c.cell, c.share)) short_of.push_back(&c);
+    std::sort(short_of.begin(), short_of.end(), [](const Seen* a, const Seen* b) { return a->distance2 < b->distance2; });
+    const auto grow_from = std::chrono::steady_clock::now();
+    std::size_t grown = 0;
+    for (auto* c : short_of) {
+        if (grown >= grow_at_least
+            && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - grow_from).count() > grow_budget_ms)
+            break;
+        if (!c->cell) {
+            c->cell = &cells_[c->key];
+            c->cell->seen = stamp;
+        }
+        grow({std::get<0>(c->key), std::get<1>(c->key)}, *c->ground, std::get<2>(c->key), std::get<3>(c->key), *c->cell, c->share);
+        ++grown;
+    }
+    pending_ = grown < short_of.size();
+    // Each cell's tufts within its share (they are in the order tried, their
+    // places rising).
+    // (Sorted by tile, patch and colour test, not a map of lists: 2026-12-20.)
+    struct Taken {
+        std::int32_t tile_x, tile_z;
+        std::size_t patch;
+        bool test_colour;
+        const Cell* cell;
+        std::size_t count;
+    };
+    std::vector<Taken> taken;
+    taken.reserve(seen.size());
+    std::size_t blade_count = 0;
+    for (const auto& c : seen) {
+        if (!c.cell || c.cell->blades.empty()) continue;
+        const auto& blades = c.cell->blades;
+        const float limit = c.share * 1024.0f;
+        const auto end = std::partition_point(blades.begin(), blades.end(), [&](const GrassInstance& b) { return std::floor(b.seed) < limit; });
+        const auto count = static_cast<std::size_t>(end - blades.begin());
+        if (count == 0) continue;
+        taken.push_back({std::get<0>(c.key), std::get<1>(c.key), c.cell->patch, c.cell->test_colour, c.cell, count});
+        blade_count += count;
+    }
+    std::sort(taken.begin(), taken.end(), [](const Taken& a, const Taken& b) {
+        return std::tie(a.tile_x, a.tile_z, a.patch, a.test_colour) < std::tie(b.tile_x, b.tile_z, b.patch, b.test_colour);
+    });
     // Cells well out of reach dropped.
-    if (cells_.size() > wanted.size() * 2 + 256) std::erase_if(cells_, [&](const auto& entry) { return !wanted.contains(entry.first); });
+    if (cells_.size() > seen.size() * 2 + 256) std::erase_if(cells_, [&](const auto& entry) { return entry.second.seen != stamp; });
     instances_.clear();
+    instances_.reserve(blade_count);
     groups_.clear();
-    for (const auto& [patch_key, cells] : by_patch) {
-        GrassGroup group{.tile = std::get<0>(patch_key),
-                         .patch = std::get<1>(patch_key),
+    for (std::size_t i = 0; i < taken.size();) {
+        const auto& head = taken[i];
+        GrassGroup group{.tile = {head.tile_x, head.tile_z},
+                         .patch = head.patch,
                          .first = static_cast<std::uint32_t>(instances_.size()),
-                         .test_colour = std::get<2>(patch_key)};
-        for (const auto* cell : cells) instances_.insert(instances_.end(), cell->blades.begin(), cell->blades.end());
+                         .test_colour = head.test_colour};
+        for (; i < taken.size() && taken[i].tile_x == head.tile_x && taken[i].tile_z == head.tile_z && taken[i].patch == head.patch
+               && taken[i].test_colour == head.test_colour;
+             ++i)
+            instances_.insert(instances_.end(), taken[i].cell->blades.begin(), taken[i].cell->blades.begin() + static_cast<std::ptrdiff_t>(taken[i].count));
         group.count = static_cast<std::uint32_t>(instances_.size()) - group.first;
         if (group.count > 0) groups_.push_back(group);
     }
     if (static const bool trace = std::getenv("OPENRTS_GRASS_TRACE") != nullptr; trace) {
-        std::cout << "grass: " << instances_.size() << " blades, " << groups_.size() << " groups, " << cells_.size() << " cells, settings "
+        std::cout << "grass: " << instances_.size() << " blades, " << groups_.size() << " groups, " << cells_.size() << " cells, "
+                  << short_of.size() - grown << " of " << seen.size() << " left to grow, settings "
                   << (settings_ ? settings_->grounds.size() : 0) << " grounds, blockers " << (grass_blockers() ? grass_blockers()->size() : 0) << std::endl;
         static int told = 0;
         if (told++ < 2) {

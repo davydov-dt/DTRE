@@ -9,6 +9,23 @@ namespace openrts::ui {
 namespace {
 
 constexpr TextPair texts[] = {
+    // viewer/src/missing_models.cpp
+    {"models check: the list was not written: %s", "проверка моделей: список не записан: %s"},
+    {"Route %s: objects whose model is found nowhere: %zu (models: %zu).", "Маршрут %s: объектов без модели: %zu (моделей: %zu)."},
+    {"Neither RTS nor openRTS draws such an object. Copy its model (.s and .sd) into the route's SHAPES folder and the "
+     "model's textures into its TEXTURES folder.",
+     "Такие объекты не рисуют ни RTS, ни openRTS. Скопируйте модель (.s и .sd) в папку SHAPES маршрута, а её текстуры — в папку TEXTURES."},
+    {"%s: objects: %zu", "%s: объектов: %zu"},
+    {"  found in no installed route", "  нет ни в одном установленном маршруте"},
+    {"  found in: %s", "  есть в: %s"},
+    {"%s (in %s)", "%s (есть в %s)"},
+    {"%s (nowhere)", "%s (нигде нет)"},
+    {"  textures the route lacks: %s", "  текстур нет в маршруте: %s"},
+    {"  tile %d %d, UiD %u, x %.1f y %.1f z %.1f", "  тайл %d %d, UiD %u, x %.1f y %.1f z %.1f"},
+    {"  ... and %zu more", "  … и ещё %zu"},
+    {"route %s: objects without a model: %zu (models: %zu); the list: %s", "маршрут %s: объектов без модели: %zu (моделей: %zu); список: %s"},
+    {"models check: %s", "проверка моделей: %s"},
+    {"models check: an exception of an unknown type", "проверка моделей: исключение неизвестного типа"},
     // viewer/src/viewer_scene.cpp
     {", %zu do not fit (%s)", ", не подошли: %zu (%s)"},
     {"snapshot: %zu junctions set", "снимок: переведено стрелок: %zu"},
@@ -139,6 +156,18 @@ constexpr TextPair texts[] = {
      "(больше освободят меньшее сглаживание, качество теней пониже или выключенные тени лучами)"},
     {"a texture or buffer not made", "не создалась текстура или буфер"},
     {"its budget nearly used", "её бюджет почти исчерпан"},
+    // 2026-12-21: a small card steps earlier, the player told; the floods
+    // of lines counted (renderer/src/video_memory.cpp, window_viewer.cpp).
+    {"more in use than its budget", "занято больше её бюджета"},
+    {"it fills fast while loading", "она быстро заполняется при загрузке"},
+    {"Not enough video memory: the textures are made smaller (at most %u points a side) so the game goes on "
+     "without errors. Lower graphics settings or compressed textures keep them sharp.",
+     "Не хватает видеопамяти: текстуры уменьшены (не больше %u точек по стороне), чтобы игра шла без ошибок. "
+     "Сохранить их чёткими помогут настройки графики пониже или сжатие текстур."},
+    {"video memory short: %llu out-of-memory errors so far", "не хватает видеопамяти: ошибок нехватки памяти уже %llu"},
+    {"video memory short: %llu models not made so far", "не хватает видеопамяти: не создано моделей уже %llu"},
+    {"video memory short: %llu textures not loaded so far", "не хватает видеопамяти: не загружено текстур уже %llu"},
+    {"video memory short: %llu models kept at their old version so far", "не хватает видеопамяти: моделей оставлено в прежней версии уже %llu"},
     {"texture '%s': %s", "текстура '%s': %s"},
 
     // renderer/src/model_library.cpp

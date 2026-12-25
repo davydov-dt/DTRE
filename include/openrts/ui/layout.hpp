@@ -21,6 +21,11 @@ void same_line_if_fits(float width);
 // width in a window that scrolls sideways).
 [[nodiscard]] float visible_width();
 
+// A button whose label wraps at the window's (or the column's) edge
+// ("label##id" as ImGui's: the id kept whatever the lines). True when
+// pressed.
+bool wrapped_button(const char* label);
+
 // A checkbox whose label wraps at the window's (or the column's) edge,
 // the text clickable as ImGui's own label. True when it changed.
 bool wrapped_checkbox(const char* label, bool* value);
@@ -30,5 +35,11 @@ bool wrapped_checkbox(const char* label, bool* value);
 void wrapped_text(const char* text, const char* text_end = nullptr);
 // The same in the disabled colour (hints, explanations).
 void wrapped_hint(const char* text, const char* text_end = nullptr);
+
+// Collapsed windows as wide as their title, open again at the width they
+// had (testers 2026-12-22: collapsed windows stretched across the screen).
+// Once a frame, before ImGui::NewFrame (its first call before the layout
+// file is read: the widths are kept there).
+void narrow_collapsed_windows();
 
 } // namespace openrts::ui

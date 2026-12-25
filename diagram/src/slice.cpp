@@ -5,6 +5,8 @@
 
 #include "builder_work.hpp"
 
+#include <openrts/core/virtual_path.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -42,6 +44,18 @@ std::vector<std::array<double, 2>> clip(const RouteTrack& t, const std::uint32_t
 
 } // namespace
 
+bool stop_platform(const std::string_view station, const std::string_view text) {
+    for (const auto written : {station, text}) {
+        const auto k = core::fold_case(written);
+        std::size_t b = 0;
+        while (b < k.size() && k[b] == ' ') ++b;
+        const std::string_view v = std::string_view(k).substr(b);
+        for (const std::string_view head : {"о.п.", "о.п ", "оп ", "з.п.", "з.п ", "зп.", "зп "})
+            if (v.substr(0, head.size()) == head) return true;
+    }
+    return false;
+}
+
 Slice slice(const signalling::RouteTrack& t, const signalling::DerivedStation& station) {
     Slice out;
     out.station = station.name;
@@ -78,6 +92,7 @@ Slice slice(const signalling::RouteTrack& t, const signalling::DerivedStation& s
         sn.tile_x = n.tile_x;
         sn.tile_z = n.tile_z;
         sn.uid = n.uid;
+        sn.line_junction = n.junction && std::find(station.line_junctions.begin(), station.line_junctions.end(), rn) != station.line_junctions.end();
         out.nodes.push_back(sn);
         node_of[rn] = static_cast<std::uint32_t>(out.nodes.size() - 1);
         return node_of[rn];
@@ -193,6 +208,68 @@ Slice slice(const signalling::RouteTrack& t, const signalling::DerivedStation& s
             const auto it = signal_of.find(n.signal);
             n.signal = it == signal_of.end() ? -1 : it->second;
         }
+    // The station's platforms: a platform mark whose stretch made one of its
+    // tracks (derive_stations: the same spans), that track its own; and any
+    // other platform mark in the station's area for half its length at least,
+    // whatever its name or its track's (a label's, the route database's, none:
+    // dispatchers 2026-12-24, «проверь платформы везде», Kievskij_hod's
+    // «Внуково 3 путь», «Москва-Пасс-Киевская 19 путь» on the route database's
+    // tracks were on no console), its track the station's track it overlaps
+    // most along their pieces (-1: none). Not a stop's (stop_platform), nor a
+    // mark shorter than shortest_platform (a place's name: «Притомская» 2 m,
+    // «Путевой пост 912 км [нет платформы]»). Its side and bar as any
+    // platform's (rows.cpp, place_platforms).
+    const auto in_area = [&](const RouteTrack::Span& sp) {
+        const auto it = area.find(sp.piece);
+        if (it == area.end()) return 0.0;
+        const double lo = std::min(sp.from, sp.to), hi = std::max(sp.from, sp.to);
+        double sum = 0.0;
+        for (const auto& [a, b] : it->second) sum += std::max(0.0, std::min(hi, b) - std::max(lo, a));
+        return sum;
+    };
+    for (std::size_t mi = 0; mi < t.marks.size(); ++mi) {
+        const auto& m = t.marks[mi];
+        if (m.kind != RouteTrack::Mark::Kind::platform || m.spans.empty()) continue;
+        int track = -1;
+        for (std::size_t ti = 0; ti < station.tracks.size() && track < 0; ++ti) {
+            const auto& tr = station.tracks[ti];
+            if (!tr.platform) continue;
+            const bool ours = std::all_of(m.spans.begin(), m.spans.end(), [&](const RouteTrack::Span& sp) {
+                return std::any_of(tr.spans.begin(), tr.spans.end(), [&](const RouteTrack::Span& o) {
+                    return o.piece == sp.piece && std::abs(o.from - sp.from) < 0.01 && std::abs(o.to - sp.to) < 0.01;
+                });
+            });
+            if (ours) track = static_cast<int>(ti);
+        }
+        if (track < 0) {
+            if (stop_platform(m.station, m.text)) continue;
+            double total = 0.0, inside = 0.0;
+            for (const auto& sp : m.spans) {
+                total += std::abs(sp.to - sp.from);
+                inside += in_area(sp);
+            }
+            if (total < shortest_platform || inside < 0.5 * total) continue;
+            double best = 0.0;
+            for (std::size_t ti = 0; ti < station.tracks.size(); ++ti) {
+                double overlap = 0.0;
+                for (const auto& sp : m.spans)
+                    for (const auto& o : station.tracks[ti].spans)
+                        if (o.piece == sp.piece)
+                            overlap += std::max(0.0, std::min(std::max(sp.from, sp.to), std::max(o.from, o.to)) -
+                                                         std::max(std::min(sp.from, sp.to), std::min(o.from, o.to)));
+                if (overlap > best) {
+                    best = overlap;
+                    track = static_cast<int>(ti);
+                }
+            }
+        }
+        Slice::Platform p;
+        p.text = m.text;
+        p.track = track;
+        p.mark = mi;
+        for (const auto& sp : m.spans) p.spans.push_back({t.pieces[sp.piece].tdb, std::min(sp.from, sp.to), std::max(sp.from, sp.to)});
+        out.platforms.push_back(std::move(p));
+    }
     // Each edge's track: the station's track over most of it.
     for (auto& e : out.edges) {
         double best = 0.0;
@@ -299,9 +376,26 @@ int odd_even(const std::string_view name) {
 std::array<double, 2> point_at_s(const Work& w, const Edge& e, const double s) {
     const double sa = w.nodes[e.a].s, sb = w.nodes[e.b].s;
     const double f = std::abs(sb - sa) > 1e-9 ? std::clamp((s - sa) / (sb - sa), 0.0, 1.0) : 0.5;
-    static thread_local std::vector<double> c;
-    c = cumulative(e.line);
-    return along(e.line, c, f * c.back());
+    // along(line, cumulative(line), f * length), its sums in the same order, so
+    // the same bits, with no list kept.
+    const auto& line = e.line;
+    if (line.empty()) return {0.0, 0.0};
+    if (line.size() == 1) return line.front();
+    const auto piece = [&](const std::size_t i) { return std::hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]); };
+    double total = 0.0;
+    for (std::size_t i = 1; i < line.size(); ++i) total = total + piece(i);
+    const double d = std::clamp(f * total, 0.0, total);
+    double before = 0.0;
+    for (std::size_t i = 1; i < line.size(); ++i) {
+        const double after = before + piece(i);
+        if (d <= after || i + 1 == line.size()) {
+            const double l = after - before;
+            const double g = l > 0.0 ? (d - before) / l : 0.0;
+            return {line[i - 1][0] + (line[i][0] - line[i - 1][0]) * g, line[i - 1][1] + (line[i][1] - line[i - 1][1]) * g};
+        }
+        before = after;
+    }
+    return line.back();
 }
 
 std::array<double, 2> tangent_at_s(const Work& w, const Edge& e, const double s) {
@@ -309,8 +403,13 @@ std::array<double, 2> tangent_at_s(const Work& w, const Edge& e, const double s)
     const double span = std::abs(sb - sa);
     const double step = std::min(5.0, std::max(0.5, span * 0.25));
     const double dir = sb >= sa ? 1.0 : -1.0;
-    const double s0 = std::clamp(s - step, std::min(sa, sb), std::max(sa, sb));
-    const double s1 = std::clamp(s + step, std::min(sa, sb), std::max(sa, sb));
+    // By value, as std::clamp does it: CI's MSVC 14.52 built std::clamp(s - step,
+    // std::min(sa, sb), std::max(sa, sb)) here taking the chosen value for its
+    // address (a crash, 2026-12-21; its references to temporaries).
+    const double lo = std::min(sa, sb), hi = std::max(sa, sb);
+    const auto within = [lo, hi](const double v) { return v < lo ? lo : hi < v ? hi : v; };
+    const double s0 = within(s - step);
+    const double s1 = within(s + step);
     const auto p0 = point_at_s(w, e, s0);
     const auto p1 = point_at_s(w, e, s1);
     double dx = p1[0] - p0[0], dz = p1[1] - p0[1];
@@ -447,30 +546,7 @@ void prepare(Work& w) {
         }
     }
 
-    // The way of each edge along the station: at a switch both branches
-    // leave it the same way, the stem the other; through a joint the same way.
-    ParityUnion uf(w.edges.size());
-    std::size_t conflicts = 0;
-    const auto sigma = [&](const std::uint32_t e, const std::uint32_t v) { return w.edges[e].a == v ? 1 : -1; };
-    const auto relate = [&](const std::uint32_t v, const std::uint32_t e1, const std::uint32_t e2, const int k) {
-        if (e1 == none || e2 == none || e1 == e2) return;
-        if (w.edges[e1].a == w.edges[e1].b || w.edges[e2].a == w.edges[e2].b) return;
-        // out(e1,v) = k out(e2,v); out(e,v) = sigma o[e].
-        if (!uf.unite(e1, e2, k * sigma(e1, v) * sigma(e2, v))) ++conflicts;
-    };
-    for (std::uint32_t v = 0; v < w.nodes.size(); ++v) {
-        const auto& n = w.nodes[v];
-        if (n.kind == Node::Kind::switch_) {
-            relate(v, n.ports[1], n.ports[2], +1);
-            relate(v, n.ports[0], n.ports[1], -1);
-            relate(v, n.ports[0], n.ports[2], -1);
-        } else if (n.kind == Node::Kind::joint) {
-            relate(v, n.ports[0], n.ports[1], -1);
-        }
-    }
-    for (std::uint32_t e = 0; e < w.edges.size(); ++e) w.edges[e].orient = uf.find(e).second;
-
-    // Components (by the edges), each turned so that its odd signals face right.
+    // Components (by the edges).
     std::vector<int> comp(w.nodes.size(), -1);
     int components = 0;
     std::vector<std::vector<std::uint32_t>> adj(w.nodes.size());
@@ -498,6 +574,82 @@ void prepare(Work& w) {
         ++components;
     }
     for (std::uint32_t v = 0; v < w.nodes.size(); ++v) w.nodes[v].component = comp[v];
+
+    // The way of each edge along the station: at a switch both branches
+    // leave it the same way, the stem the other; through a joint the same way.
+    // Two passes: in the pieces' plain order first, its s kept for the
+    // switches' numbers (number_s: a station's numbers do not move with the
+    // drawing's rule for a loop below), then in the order of trust for the
+    // drawing. Each component turned so that its odd signals face right.
+    std::size_t conflicts = 0;
+    for (const bool trusted : {false, true}) {
+    ParityUnion uf(w.edges.size());
+    conflicts = 0;
+    const auto sigma = [&](const std::uint32_t e, const std::uint32_t v) { return w.edges[e].a == v ? 1 : -1; };
+    const auto relate = [&](const std::uint32_t v, const std::uint32_t e1, const std::uint32_t e2, const int k) {
+        if (e1 == none || e2 == none || e1 == e2) return;
+        if (w.edges[e1].a == w.edges[e1].b || w.edges[e2].a == w.edges[e2].b) return;
+        // out(e1,v) = k out(e2,v); out(e,v) = sigma o[e].
+        if (!uf.unite(e1, e2, k * sigma(e1, v) * sigma(e2, v))) ++conflicts;
+    };
+    // A loop of pieces whose switches cannot all agree (a wye: its apex's two
+    // branches lead round to opposite sides) breaks where it agrees least:
+    // the switches whose stem lies along the station's way there first (a
+    // wye's two switches on the line), those across it last (its apex, its
+    // tail leaving the line), so the apex's branches part along the
+    // station, one each way, and it stands between the other two.
+    const auto along_station = [&](const std::uint32_t v) {
+        const auto& n = w.nodes[v];
+        if (n.kind != Node::Kind::switch_ || n.ports[0] == none) return 2.0;
+        // The station's way near it: the pieces within 300 m, as axes, by their lengths.
+        double c2 = 0.0, s2 = 0.0;
+        for (const auto& E : w.edges)
+            for (std::size_t i = 1; i < E.line.size(); ++i) {
+                const auto& p = E.line[i - 1];
+                const auto& q = E.line[i];
+                const double mx = (p[0] + q[0]) / 2 - n.x, mz = (p[1] + q[1]) / 2 - n.z;
+                if (mx * mx + mz * mz > 300.0 * 300.0) continue;
+                const double l = std::hypot(q[0] - p[0], q[1] - p[1]);
+                if (l < 1e-6) continue;
+                const double a = std::atan2(q[1] - p[1], q[0] - p[0]);
+                c2 += l * std::cos(2 * a);
+                s2 += l * std::sin(2 * a);
+            }
+        if (c2 == 0.0 && s2 == 0.0) return 1.0;
+        const double a = std::atan2(s2, c2) / 2;
+        // The stem's way from the switch, over its first 20 m.
+        const auto& S = w.edges[n.ports[0]];
+        auto l = S.line;
+        if (S.a != v) std::reverse(l.begin(), l.end());
+        std::array<double, 2> to = l.back();
+        double run = 0.0;
+        for (std::size_t i = 1; i < l.size(); ++i) {
+            run += std::hypot(l[i][0] - l[i - 1][0], l[i][1] - l[i - 1][1]);
+            if (run >= 20.0) {
+                to = l[i];
+                break;
+            }
+        }
+        const double dx = to[0] - n.x, dz = to[1] - n.z;
+        const double d = std::hypot(dx, dz);
+        return d > 1e-6 ? std::abs(dx * std::cos(a) + dz * std::sin(a)) / d : 1.0;
+    };
+    std::vector<std::pair<double, std::uint32_t>> by_trust;
+    for (std::uint32_t v = 0; v < w.nodes.size(); ++v)
+        if (w.nodes[v].kind == Node::Kind::switch_ || w.nodes[v].kind == Node::Kind::joint) by_trust.emplace_back(trusted ? -along_station(v) : 0.0, v);
+    if (trusted) std::stable_sort(by_trust.begin(), by_trust.end());
+    for (const auto& [trust, v] : by_trust) {
+        const auto& n = w.nodes[v];
+        if (n.kind == Node::Kind::switch_) {
+            relate(v, n.ports[1], n.ports[2], +1);
+            relate(v, n.ports[0], n.ports[1], -1);
+            relate(v, n.ports[0], n.ports[2], -1);
+        } else if (n.kind == Node::Kind::joint) {
+            relate(v, n.ports[0], n.ports[1], -1);
+        }
+    }
+    for (std::uint32_t e = 0; e < w.edges.size(); ++e) w.edges[e].orient = uf.find(e).second;
+
     // Each union-find class decides its sign; a component may hold several
     // classes only where nothing ties them (no switch or joint between them).
     std::map<std::uint32_t, double> vote;
@@ -603,18 +755,114 @@ void prepare(Work& w) {
         }
         if (!against) break;
     }
-    // Each component from 0, side by side.
+    // Each component from 0, side by side, in the order their pieces came: the switches' numbers
+    // the dispatchers know stay so. But a park out on the line (testers 2026-12-21: its junction's
+    // stem and other branch a stretch's track, derive_stations' line_junctions) stands where the
+    // track (else the world) puts it along the station's way, 300 m clear of the rest at least: Краснодар-2's yard
+    // of tracks 31–35 lies 2.2 km out toward Краснодар-1. Side by side it stood past the station's
+    // far end, and every switch of the station took another number; drawn so before, joined by
+    // main track I, it had its place and the station its numbers.
+    std::vector<char> on_line(components, 0);
+    for (std::uint32_t v = 0; v < n; ++v)
+        if (w.nodes[v].kind == Node::Kind::switch_ && w.nodes[v].slice_node != none && w.nodes[v].slice_node < sl.nodes.size() &&
+            sl.nodes[w.nodes[v].slice_node].line_junction)
+            on_line[comp[v]] = 1;
+    std::vector<double> c_lo(components, 1e300), c_hi(components, -1e300);
+    for (std::size_t i = 0; i < n; ++i) {
+        c_lo[comp[i]] = std::min(c_lo[comp[i]], s[i]);
+        c_hi[comp[i]] = std::max(c_hi[comp[i]], s[i]);
+    }
+    std::vector<double> start(components, 0.0); // where each begins
     double offset = 0.0;
+    int biggest = -1;
+    std::vector<std::size_t> nodes_of(components, 0);
+    for (std::size_t i = 0; i < n; ++i) ++nodes_of[comp[i]];
     for (int c = 0; c < components; ++c) {
-        double lo = 1e300, hi = -1e300;
+        if (on_line[c]) continue;
+        start[c] = offset;
+        offset += (c_hi[c] - c_lo[c]) + 300.0;
+        if (biggest < 0 || nodes_of[c] > nodes_of[biggest]) biggest = c;
+    }
+    if (biggest < 0) // nothing but parks out on the line: side by side as they come
+        for (int c = 0; c < components; ++c) {
+            on_line[c] = 0;
+            start[c] = offset;
+            offset += (c_hi[c] - c_lo[c]) + 300.0;
+        }
+    double ux = 0.0, uz = 0.0; // the station's way in the world: where s grows
+    for (const auto& E : w.edges) {
+        if (E.a == E.b || E.line.size() < 2 || comp[E.a] != biggest) continue;
+        ux += E.orient * (E.line.back()[0] - E.line.front()[0]);
+        uz += E.orient * (E.line.back()[1] - E.line.front()[1]);
+    }
+    const double ul = std::hypot(ux, uz);
+    // A component's begin along the station's way in the world: its nodes' places less their s.
+    const auto world_begin = [&](const int c) {
+        double sum = 0.0;
         for (std::size_t i = 0; i < n; ++i)
-            if (comp[i] == c) {
-                lo = std::min(lo, s[i]);
-                hi = std::max(hi, s[i]);
+            if (comp[i] == c) sum += (w.nodes[i].x * ux + w.nodes[i].z * uz) / ul - s[i];
+        return sum / static_cast<double>(std::max<std::size_t>(nodes_of[c], 1)) + c_lo[c];
+    };
+    // Better, by the track: a cut of the park and one of the station on one TDB piece (the stretch's
+    // main track between them), the metres along it as the main track gave them when it joined them.
+    struct CutAt {
+        std::uint32_t tdb = 0;
+        double pos = 0.0; // along the TDB piece
+        int k = 0;        // s grows with pos (+1) or against it (-1)
+    };
+    const auto cut_at = [&](const std::uint32_t v) -> std::optional<CutAt> {
+        const auto& N = w.nodes[v];
+        if (N.kind != Node::Kind::cut || N.ports[0] == none || N.slice_node == none || N.slice_node >= sl.nodes.size()) return std::nullopt;
+        const auto se_id = sl.nodes[N.slice_node].edges[0];
+        if (se_id == no_edge || se_id >= sl.edges.size()) return std::nullopt;
+        const auto& se = sl.edges[se_id];
+        const int sign = se.to >= se.from ? +1 : -1;
+        return CutAt{se.tdb, se.a == N.slice_node ? se.from : se.to, w.edges[N.ports[0]].orient * sign};
+    };
+    const auto by_track = [&](const int c) -> std::optional<double> {
+        std::optional<double> best, gap;
+        for (std::uint32_t u = 0; u < n; ++u) {
+            if (comp[u] != c) continue;
+            const auto cu = cut_at(u);
+            if (!cu) continue;
+            for (std::uint32_t v = 0; v < n; ++v) {
+                if (on_line[comp[v]]) continue;
+                const auto cv = cut_at(v);
+                if (!cv || cv->tdb != cu->tdb || cv->k != cu->k) continue;
+                const double d = std::abs(cu->pos - cv->pos);
+                if (gap && d >= *gap) continue;
+                gap = d;
+                const double s_v = s[v] - c_lo[comp[v]] + start[comp[v]];
+                best = s_v + cu->k * (cu->pos - cv->pos) - s[u] + c_lo[c];
             }
-        for (std::size_t i = 0; i < n; ++i)
-            if (comp[i] == c) w.nodes[i].s = s[i] - lo + offset;
-        offset += (hi - lo) + 300.0;
+        }
+        return best;
+    };
+    std::vector<std::pair<double, double>> taken; // the placed ones' s, from and to
+    for (int c = 0; c < components; ++c)
+        if (!on_line[c]) taken.emplace_back(start[c], start[c] + c_hi[c] - c_lo[c]);
+    for (int c = 0; c < components; ++c) {
+        if (!on_line[c]) continue;
+        const double len = c_hi[c] - c_lo[c];
+        double at = offset;
+        if (const auto along = by_track(c)) at = *along;
+        else if (ul > 0.0) at = world_begin(c) - world_begin(biggest) + start[biggest];
+        bool clear = true;
+        double lo_all = 0.0, hi_all = 0.0;
+        for (const auto& [from, to] : taken) {
+            clear = clear && (at + len + 300.0 <= from || at >= to + 300.0);
+            lo_all = std::min(lo_all, from);
+            hi_all = std::max(hi_all, to);
+        }
+        if (!clear) at = at + len / 2 < (start[biggest] * 2 + c_hi[biggest] - c_lo[biggest]) / 2 ? lo_all - 300.0 - len : hi_all + 300.0;
+        start[c] = at;
+        taken.emplace_back(at, at + len);
+    }
+    double first = 0.0;
+    for (int c = 0; c < components; ++c) first = std::min(first, start[c]);
+    for (std::size_t i = 0; i < n; ++i) w.nodes[i].s = s[i] - c_lo[comp[i]] + start[comp[i]] - first;
+    if (!trusted)
+        for (auto& node : w.nodes) node.number_s = node.s;
     }
     double residual = 0.0;
     for (const auto& e : w.edges)

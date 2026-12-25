@@ -191,8 +191,9 @@ void generate(const std::shared_ptr<const sim::Line>& line, const std::filesyste
         // departure asked before the direction is refused (it waited in the queue before), so it is
         // asked again once the direction is changed. 04-direction.json5 of the folder is the recording
         // of rules 10 with the one request, kept as it was made (docs/signalling-recordings.md); this
-        // script writes 07.
-        Script s(line, scenario_with({{"2003", 1, +1, 0, "Берёзово:IIП", 400, 70, {}, false}}));
+        // script writes 07. Rules 14: Липовая asks for the direction back only for a train of its own
+        // waiting to depart onto track II: 2004, put on its track II while 2003 runs (2003 is received on 4).
+        Script s(line, scenario_with({{"2003", 1, +1, 0, "Берёзово:IIП", 400, 70, {}, false}, {"2004", 1, -1, 50, "Липовая:IIП", 400, 70, {}, false}}));
         s.run(20);
         const auto stretch = s.in().stretch("Берёзово — Липовая");
         std::uint8_t track = 0;
@@ -208,13 +209,14 @@ void generate(const std::shared_ptr<const sim::Line>& line, const std::filesyste
         s.run(100);
         // The direction is Липовая's to ask back now, not Берёзово's.
         (void)s.command(ChangeDirection{stretch, track});
-        // Липовая (the automation) takes the train in by НД and, the stretch free, asks for the direction back.
+        // Липовая (the automation) takes the train in by НД and, the stretch free, asks for the direction
+        // back for 2004.
         const auto asked = [&] { return s.st().stretches[ix(stretch)][track].asked != 0 && s.st().stretches[ix(stretch)][track].changing_until == 0; };
         s.until(asked);
         s.run(50);
         (void)s.command(GiveConsent{stretch, track, false}); // not yet
         s.run(100);
-        s.until(asked); // a minute later it asks again
+        s.until(asked); // five minutes later it asks again (rules 14; a minute under rules 11 to 13)
         s.run(30);
         (void)s.command(GiveConsent{stretch, track, true});
         s.until([&] { return s.st().stretches[ix(stretch)][track].dir == -1; });

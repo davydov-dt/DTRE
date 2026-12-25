@@ -194,6 +194,7 @@ formats::WagonOverrides StockRules::apply(const formats::WagonDefinition& car, c
     float off = car.engine ? car.engine->main_reservoir_max : 0.0f;
     float capacity = car.engine ? car.engine->compressor_capacity : 0.0f;
     auto gear = car.draft_gear;
+    bool passenger = car.passenger_train;
     const bool ep = (car.brakes.equipment & 4) || (car.brakes.system & 2);
     for (auto& s : impl_->scripts) {
         if (s.broken) continue;
@@ -227,6 +228,7 @@ formats::WagonOverrides StockRules::apply(const formats::WagonDefinition& car, c
         if (off > 0.0f) number("compressor_off", off);
         if (capacity > 0.0f) number("compressor_capacity", capacity);
         if (gear != formats::DraftGear::file) text("draft_gear", formats::draft_gear_name(gear));
+        flag("passenger", passenger);
         // The mods' components the rules before gave (level 1, docs/mods-api.md §6.4).
         push_components(t, out.components);
         lua_setfield(t, -2, "components");
@@ -281,6 +283,10 @@ formats::WagonOverrides StockRules::apply(const formats::WagonDefinition& car, c
             gear = formats::DraftGear::file;
         }
         lua_pop(t, 1);
+        // A passenger train's car: true or false (nil: false).
+        lua_getfield(t, -1, "passenger");
+        passenger = lua_toboolean(t, -1) != 0;
+        lua_pop(t, 1);
         std::string problem;
         out.components = read_components(t, lua_gettop(t), problem);
         if (!problem.empty() && impl_->messages.find(s.name + ": " + problem) == std::string::npos)
@@ -289,6 +295,7 @@ formats::WagonOverrides StockRules::apply(const formats::WagonDefinition& car, c
     }
     // What the last script left (one may take back what one before gave).
     if (gear != car.draft_gear) out.draft_gear = gear;
+    if (passenger != car.passenger_train) out.passenger_train = passenger;
     return out;
 }
 

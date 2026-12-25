@@ -7,6 +7,7 @@
 
 #include <openrts/net/datagram.hpp>
 #include <openrts/net/packages.hpp>
+#include <openrts/net/play.hpp>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -132,10 +133,16 @@ std::uint64_t steady_us() {
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-// Protocol v2's keep-alive: a ping every 2 s; a server silent for 15 s is
-// taken for gone (the connection shut).
+// Protocol v2's keep-alive: a ping every 2 s. A server from which nothing
+// came for the silence limit is taken for gone (the connection shut): 45 s,
+// or the server's own from its welcome when longer (15 s before 2026-12-20,
+// when a few seconds of loss and TCP's backoff dropped players). Nothing by
+// TCP for 15 s while the server's datagrams still come: TCP is stuck in its
+// retries (the event of 2026-12-19 saw 119 s of it), a new connection is
+// quicker.
 constexpr long long ping_period_ms = 2000;
-constexpr long long silence_limit_ms = 15000;
+constexpr long long default_silence_ms = 45000;
+constexpr long long tcp_stall_ms = 15000;
 // The server's clock (revision 3) from the start: the first ping at once,
 // then a few a quarter of a second apart before the 2 s.
 constexpr std::uint64_t quick_pings = 5;
@@ -266,30 +273,44 @@ LoginResult RtsConnection::connect(const std::string& address, const std::u16str
     round_trip_us_ = -1;
     v2_ = false;
     revision_ = 0;
+    drop_ = Drop::none;
+    silence_limit_ms_ = default_silence_ms;
 
     // Protocol v2 first: the preamble alone, the server's answer, then the
     // hello and its welcome or refusal. The preamble goes by itself so that
     // a server of RTS's protocol alone reads one package and answers "not a
     // login" (0x4704) before anything else arrives: with the hello behind
     // it, it read the hello as a broken package and dropped the connection,
-    // the answer often lost. In the automatic mode no answer at all is
-    // taken for such a server too.
+    // the answer often lost. Only that answer leads to RTS's login: no
+    // answer at all is tried once more on a new connection, then said as
+    // such (2026-12-20: taken for an RTS server before, the login of RTS's
+    // protocol then refused by the v2 server as "another version").
     if (protocol != Protocol::rts) {
-        Socket s = open_tcp(*where, address, result.error);
-        if (s == no_socket) return result;
-        if (!relay_handshake(s, relay_room, relay_ticket, timeout_ms, result.error)) {
+        Socket s = no_socket;
+        std::uint8_t head[2]{};
+        bool answered = false;
+        for (int attempt = 0; attempt < 2 && !answered; ++attempt) {
+            if (s != no_socket) close_socket(s);
+            s = open_tcp(*where, address, result.error);
+            if (s == no_socket) return result;
+            if (!relay_handshake(s, relay_room, relay_ticket, timeout_ms, result.error)) {
+                close_socket(s);
+                return result;
+            }
+            answered = write_all(s, v2::preamble.data(), v2::preamble.size()) && read_exact(s, head, 2, timeout_ms);
+        }
+        const bool rts_only = answered && head[0] == v2::legacy_refusal[0] && head[1] == v2::legacy_refusal[1];
+        if (!answered) {
             close_socket(s);
+            result.error = "no reply to the login";
+            result.no_answer = true;
             return result;
         }
-        std::uint8_t head[2]{};
-        const bool answered = write_all(s, v2::preamble.data(), v2::preamble.size()) && read_exact(s, head, 2, timeout_ms);
-        const bool rts_only = answered && head[0] == v2::legacy_refusal[0] && head[1] == v2::legacy_refusal[1];
-        if (!answered || rts_only) {
+        if (rts_only) {
             close_socket(s);
             if (protocol == Protocol::v2) {
-                result.error = rts_only ? "the server speaks only RTS's protocol (an openRTS server older than v0.72.0, or set to protocol 1)"
-                                        : "no reply to the login";
-                if (rts_only) result.refused = id(Package::bad_version);
+                result.error = "the server speaks only RTS's protocol (an openRTS server older than v0.72.0, or set to protocol 1)";
+                result.refused = id(Package::bad_version);
                 return result;
             }
             // Down to RTS's login below, on a new connection.
@@ -302,7 +323,8 @@ LoginResult RtsConnection::connect(const std::string& address, const std::u16str
                 return result;
             }
             result.protocol = 2;
-            const v2::Hello hello{.program = program_,
+            const v2::Hello hello{.newest = newest_revision_,
+                                  .program = program_,
                                   .nick = to_utf8(nick),
                                   .role = console ? v2::Role::console : v2::Role::player,
                                   .password = to_utf8(password)};
@@ -332,6 +354,8 @@ LoginResult RtsConnection::connect(const std::string& address, const std::u16str
                         reply.counts = welcome->counts;
                         result.reply = std::move(reply);
                         revision_ = welcome->revision;
+                        server_program_ = welcome->program;
+                        if (welcome->silence_ms > default_silence_ms) silence_limit_ms_ = welcome->silence_ms;
                         v2_ = true;
                         start_threads(static_cast<std::uintptr_t>(s));
                         return result;
@@ -397,6 +421,20 @@ LoginResult RtsConnection::connect(const std::string& address, const std::u16str
         close_socket(s);
         result.refused = le16(head);
         result.error = "the server refused the login";
+        // RTS's login refused as another version where it was asked for:
+        // a server in protocol 2 answers v2's opening with its own.
+        if (result.refused == id(Package::bad_version) && protocol == Protocol::rts) {
+            const Socket probe = open_tcp(*where, address, result.error);
+            std::uint8_t answer[2]{};
+            if (probe != no_socket) {
+                if (relay_handshake(probe, relay_room, relay_ticket, timeout_ms, result.error))
+                    result.rts_on_v2 = write_all(probe, v2::preamble.data(), v2::preamble.size()) && read_exact(probe, answer, 2, timeout_ms) &&
+                                       answer[0] == v2::preamble[0] && answer[1] == v2::preamble[1];
+                close_socket(probe);
+            }
+            result.error = result.rts_on_v2 ? "the server speaks openRTS's protocol 2 alone: RTS's login is not taken there"
+                                            : "the server refused the login";
+        }
         return result;
     }
     LoginReply reply;
@@ -428,8 +466,10 @@ void RtsConnection::start_threads(const std::uintptr_t socket) {
         out_stop_ = false;
         out_failed_ = false;
         out_idle_ = true;
+        replaced_ = expired_ = written_ = 0;
     }
     tcp_heard_ms_ = steady_ms();
+    pong_heard_ms_ = steady_ms();
     ping_at_ms_ = steady_ms() - ping_period_ms; // the first at once
     ping_sequence_ = 0;
     writer_ = std::thread([this] { write_loop(); });
@@ -460,6 +500,7 @@ void RtsConnection::read_loop_v2() {
                 break;
             case MessageType::pong:
                 if (const auto pong = v2::decode_pong(frame->body)) {
+                    pong_heard_ms_ = steady_ms();
                     const auto back = steady_us();
                     if (pong->sequence == ping_sequence_) round_trip_us_ = static_cast<long long>(back - pong->sent_us);
                     // Every pong a sample of the server's clock (an older
@@ -493,6 +534,19 @@ void RtsConnection::read_loop_v2() {
                 bye_ = v2::decode_bye(frame->body).value_or(v2::Bye{});
                 break;
             }
+            case MessageType::train_sound: {
+                // A train's sound values in one (revision 4): handed on as
+                // the package a car they stand for, as an older server sends.
+                const auto sound = v2::decode_train_sound(frame->body);
+                if (!sound) break;
+                std::lock_guard lock(queue_mutex_);
+                for (const auto& c : sound->cars) {
+                    const SoundValues values{.train = sound->train, .car = c.car, .slot = c.slot, .vars = c.vars, .travelled = c.travelled,
+                                             .volume = c.volume};
+                    queue_.push_back({id(Package::sound_values), encode_sound_values(values)});
+                }
+                break;
+            }
             default: {
                 std::lock_guard lock(queue_mutex_);
                 messages_.push_back(std::move(*frame));
@@ -502,11 +556,36 @@ void RtsConnection::read_loop_v2() {
         }
         return frames_.error().empty();
     };
+    // The server given up (the silence, TCP stuck while UDP comes): the
+    // socket shut, the writer's send() let go, the reader ends below. Here
+    // and not in the writer: that one waits in send() on a stuck link.
+    long long bytes_heard_ms = steady_ms();
+    const auto watch = [&](const long long now) {
+        if (drop_ != Drop::none) return;
+        Drop drop = Drop::none;
+        if (now - bytes_heard_ms > silence_limit_ms_) drop = Drop::silence;
+        else if (now - bytes_heard_ms > tcp_stall_ms && datagrams_live()) drop = Drop::tcp_stalled;
+        if (drop == Drop::none) return;
+        drop_ = drop;
+#ifdef _WIN32
+        shutdown(s, SD_BOTH);
+#else
+        shutdown(s, SHUT_RDWR);
+#endif
+    };
     // Frames read with the welcome.
     if (take()) {
         for (;;) {
+            if (!wait_readable(s, 500)) {
+                watch(steady_ms());
+                if (drop_ != Drop::none) break;
+                continue;
+            }
             const auto got = ::recv(s, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0);
             if (got <= 0) break;
+            // Bytes, not whole frames: a world of megabytes on a slow link
+            // is no silence.
+            bytes_heard_ms = steady_ms();
             frames_.feed(ByteView(buffer.data(), static_cast<std::size_t>(got)));
             if (!take()) break;
         }
@@ -555,20 +634,45 @@ bool RtsConnection::send(const std::uint16_t package, const ByteView body, const
         w.frame(package, body);
         bytes = w.take();
     }
+    return queue_out(package, replace, std::move(bytes));
+}
+
+// Queued for the writer: in the place of a queued one of the same id and
+// key (`replace`, 0 none: the newer value alone goes, where the older
+// waited); the expired dropped; past the cap the replaceable ones first.
+bool RtsConnection::queue_out(const std::uint32_t kind, const std::uint64_t replace, Bytes bytes) {
     {
         std::lock_guard lock(out_mutex_);
         if (out_stop_ || out_failed_) return false;
+        const auto now = steady_ms();
         if (replace != 0) {
             for (auto& queued : out_) {
-                if (queued.id == package && queued.replace == replace) {
+                if (queued.id == kind && queued.replace == replace) {
                     out_bytes_ = out_bytes_ - queued.bytes.size() + bytes.size();
                     queued.bytes = std::move(bytes);
+                    ++replaced_;
                     return true;
                 }
             }
         }
+        long long expires = 0;
+        for (const auto& [package, ms] : expiry_) {
+            if (package == kind && ms > 0) expires = now + ms;
+        }
+        // The expired go now and then (a stalled link: the writer waits).
+        if (out_.size() > 16) {
+            for (auto it = out_.begin(); it != out_.end();) {
+                if (it->expires_ms != 0 && it->expires_ms < now) {
+                    out_bytes_ -= it->bytes.size();
+                    it = out_.erase(it);
+                    ++expired_;
+                } else {
+                    ++it;
+                }
+            }
+        }
         out_bytes_ += bytes.size();
-        out_.push_back({package, replace, std::move(bytes)});
+        out_.push_back({kind, replace, std::move(bytes), expires});
         out_idle_ = false;
         for (auto it = out_.begin(); out_bytes_ > send_queue_cap && it != out_.end();) {
             if (it->replace != 0 && std::next(it) != out_.end()) {
@@ -594,10 +698,21 @@ void RtsConnection::enqueue(const std::uint16_t package, const std::uint64_t rep
     out_wake_.notify_one();
 }
 
-bool RtsConnection::send_message(const v2::MessageType type, const ByteView body) {
+bool RtsConnection::send_message(const v2::MessageType type, const ByteView body, const std::uint64_t replace) {
     if (!connected_ || !v2_) return false;
-    enqueue(0, 0, v2::make_frame(static_cast<std::uint32_t>(type), body));
-    return true;
+    // A message's kind apart from the packages' ids (those are 16 bits).
+    return queue_out(0x10000u | static_cast<std::uint32_t>(type), replace, v2::make_frame(static_cast<std::uint32_t>(type), body));
+}
+
+void RtsConnection::set_expiry(const std::uint16_t package, const int ms) {
+    std::lock_guard lock(out_mutex_);
+    std::erase_if(expiry_, [&](const auto& e) { return e.first == package; });
+    if (ms > 0) expiry_.emplace_back(package, ms);
+}
+
+RtsConnection::QueueStats RtsConnection::queue_stats() const {
+    std::lock_guard lock(out_mutex_);
+    return {.bytes = out_bytes_, .packages = out_.size(), .replaced = replaced_, .expired = expired_, .written = written_};
 }
 
 std::vector<v2::Message> RtsConnection::messages() {
@@ -637,15 +752,6 @@ void RtsConnection::write_loop() {
             const auto until_ping = std::clamp(ping_at_ms_ + period - steady_ms(), 1LL, 500LL);
             out_wake_.wait_for(lock, std::chrono::milliseconds(until_ping), [&] { return !out_.empty() || out_stop_; });
             const auto now = steady_ms();
-            if (!out_stop_ && now - tcp_heard_ms_ > silence_limit_ms) {
-                // Gone: the reader ends on the shut socket and says server_down.
-#ifdef _WIN32
-                shutdown(s, SD_BOTH);
-#else
-                shutdown(s, SHUT_RDWR);
-#endif
-                tcp_heard_ms_ = now;
-            }
             if (!out_stop_ && now - ping_at_ms_ >= period) {
                 ping_at_ms_ = now;
                 const v2::Ping ping{.sequence = ++ping_sequence_, .sent_us = steady_us()};
@@ -662,11 +768,24 @@ void RtsConnection::write_loop() {
         }
         if (out_.empty()) break; // closing, all written
         batch.clear();
+        const auto now = steady_ms();
         while (!out_.empty() && (batch.empty() || batch.size() + out_.front().bytes.size() <= send_batch)) {
             auto& front = out_.front();
-            batch.insert(batch.end(), front.bytes.begin(), front.bytes.end());
+            if (front.expires_ms != 0 && front.expires_ms < now) {
+                ++expired_;
+            } else {
+                batch.insert(batch.end(), front.bytes.begin(), front.bytes.end());
+                ++written_;
+            }
             out_bytes_ -= front.bytes.size();
             out_.pop_front();
+        }
+        if (batch.empty()) {
+            if (out_.empty()) {
+                out_idle_ = true;
+                out_drained_.notify_all();
+            }
+            continue;
         }
         lock.unlock();
         const bool ok = write_all(s, batch.data(), batch.size());

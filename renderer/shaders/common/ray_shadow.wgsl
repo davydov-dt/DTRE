@@ -54,12 +54,10 @@ fn effects_ray_view_depth(d: f32) -> f32 {
 // nearest its depth; `z` 1 when that is its surface (within 1% of the
 // depth), 0 when none is: before the pre-pass's surface (glass, a blended
 // body) or a sliver it has not (a fine wire, an edge): then the darkest
-// round it (effects_ray_around), never a light only the background had.
+// round it (effects_ray_around_at), never a light only the background had.
 // Once a fragment (the lamps ask for each of theirs).
 var<private> ray_picked: bool = false;
 var<private> ray_pick_at: vec3<i32>;
-var<private> ray_around_loaded: bool = false;
-var<private> ray_around: array<vec4<u32>, 9>;
 
 fn effects_ray_pick(frag: vec4<f32>) -> vec3<i32> {
     if (ray_picked) { return ray_pick_at; }
@@ -93,15 +91,16 @@ fn effects_ray_texel(frag: vec4<f32>) -> vec4<u32> {
     return textureLoad(ray_mask, effects_ray_pick(frag).xy, 0);
 }
 
-// The nine pixels round the fragment's (loaded once).
-fn effects_ray_around(frag: vec4<f32>) {
-    if (ray_around_loaded) { return; }
-    ray_around_loaded = true;
+// Pixel `k` of the nine round the fragment's (0 .. 8, its own 4), read
+// where it is wanted. Until 2026-12-24 the nine were read once and kept
+// for the sun and every lamp (a private array): the shader held them
+// through all the lighting, with the rays off too (the code is there
+// wherever the video card has ray queries), and a cab's frame took about
+// a quarter longer on a Radeon's graphics (docs/benchmark.md).
+fn effects_ray_around_at(frag: vec4<f32>, k: i32) -> vec4<u32> {
     let size = vec2<i32>(textureDimensions(ray_mask));
     let p = clamp(vec2<i32>(frag.xy), vec2<i32>(0), size - 1);
-    for (var k = 0; k < 9; k = k + 1) {
-        ray_around[k] = textureLoad(ray_mask, clamp(p + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), size - 1), 0);
-    }
+    return textureLoad(ray_mask, clamp(p + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), size - 1), 0);
 }
 
 // A texel's light of lamp `key` (index + 1), -1 when it traced no ray to it.
@@ -127,9 +126,8 @@ fn effects_ray_shadow(world: vec3<f32>, normal: vec3<f32>, frag: vec4<f32>) -> f
     if (effects.views.w < 0.5) { return 1.0; }
     let pick = effects_ray_pick(frag);
     if (pick.z == 1) { return f32(textureLoad(ray_mask, pick.xy, 0).r & 255u) / 255.0; }
-    effects_ray_around(frag);
     var least = 255u;
-    for (var k = 0; k < 9; k = k + 1) { least = min(least, ray_around[k].r & 255u); }
+    for (var k = 0; k < 9; k = k + 1) { least = min(least, effects_ray_around_at(frag, k).r & 255u); }
     return f32(least) / 255.0;
 }
 
@@ -150,9 +148,8 @@ fn effects_ray_has_lamp(index: u32, frag: vec4<f32>) -> bool {
     // Not among its three (another pixel's three differ a little): the
     // nine round it. Taken as unshadowed, a lamp one pixel dropped shone
     // through a grating in speckles (testers 2026-11-29).
-    effects_ray_around(frag);
     for (var k = 0; k < 9; k = k + 1) {
-        if (effects_ray_lamp_in(ray_around[k], key) >= 0.0) { return true; }
+        if (effects_ray_lamp_in(effects_ray_around_at(frag, k), key) >= 0.0) { return true; }
     }
     return false;
 }
@@ -168,10 +165,9 @@ fn effects_ray_lamp(index: u32, frag: vec4<f32>) -> f32 {
         let lit = effects_ray_lamp_in(textureLoad(ray_mask, pick.xy, 0), key);
         if (lit >= 0.0) { return lit; }
     }
-    effects_ray_around(frag);
     var least = 2.0;
     for (var k = 0; k < 9; k = k + 1) {
-        let lit = effects_ray_lamp_in(ray_around[k], key);
+        let lit = effects_ray_lamp_in(effects_ray_around_at(frag, k), key);
         if (lit >= 0.0) { least = min(least, lit); }
     }
     return select(1.0, least, least <= 1.0);

@@ -19,6 +19,10 @@ namespace openrts::viewer {
 // closed. Returns the process exit code.
 struct WindowOptions {
     renderer::ShadingPath shading = renderer::ShadingPath::rts_compatible;
+    // --experimental-auto: the new renderer as the default the player never
+    // changed (graphics_settings.hpp, renderer_chosen()): on graphics built
+    // into the processor the game draws as RTS instead, and says so.
+    bool shading_auto = false;
     // --effects shadows,clusters,ao,aerial | none: the experimental path's
     // effects for this run, instead of the panel's remembered ones.
     std::optional<std::string> effects;
@@ -101,6 +105,26 @@ struct WindowOptions {
     // scene's seconds, the result written to the file, the game closed.
     std::string benchmark_scene;
     std::string benchmark_file;
+    // --benchmark-full: the full benchmark's parts in the one run (the RTS
+    // renderer, then the new one at each preset), MSAA 4x and HDR for all;
+    // nothing it switches is kept (viewer_state.hpp: freeze_remembered).
+    bool benchmark_full = false;
+    // --benchmark-ab: the A/B run on High (benchmark.hpp: ab_benchmark_plan),
+    // each part one change from the baseline, frozen state as the full one;
+    // MSAA 4x, its part without MSAA in a second start (MSAA is fixed when
+    // the pipelines are made): --benchmark-ab-msaa, that part alone, added
+    // to the result's file.
+    bool benchmark_ab = false;
+    bool benchmark_ab_msaa = false;
+    // --benchmark-ab-study: the A/B run's study of the cut-outs instead
+    // (benchmark.hpp: ab_study_plan; no second start), the fragments
+    // counted; --benchmark-ab-height <lines>: every part drawn at that
+    // height (the size parts at their own).
+    bool benchmark_ab_study = false;
+    int benchmark_ab_height = 0;
+    // --benchmark-seconds <s>: each measure's seconds instead of the scene's
+    // (the full benchmark's 40): short runs for checks.
+    int benchmark_seconds = 0;
     // --vr: the frames in a headset through OpenXR, seated in the cab
     // (docs/vr.md; openRTS's wgpu-native, on Vulkan).
     bool vr = false;
@@ -302,6 +326,9 @@ struct EditorRestart {
     std::string project; // the project's folder, UTF-8
 };
 [[nodiscard]] std::optional<EditorRestart> take_editor_restart();
+// The A/B run's first start done (its parts written): the part without
+// MSAA wanted now, in a second start (main.cpp starts it and waits).
+[[nodiscard]] bool take_benchmark_msaa_part();
 
 } // namespace openrts::viewer
 #endif

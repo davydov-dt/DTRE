@@ -53,24 +53,22 @@ void ask(KlubState& s, const float at_least = 4.9f) {
     if (s.timer < at_least) s.timer = at_least;
 }
 
-// openRTS's (KlubState::stop_beyond): the first stop signal beyond the
-// КЛУБ's target signal, m from the front (-1 none known). The target in the
+// openRTS's (KlubState::stop_beyond): the train signal beyond the КЛУБ's
+// target signal, m from the front (-1 none known), whatever it shows: the
+// КЛУБ does not see past its target (testers 2026-12-21; their 2026-12-17
+// rule took the first one at STOP or STOP_AND_PROCEED). The target in the
 // ALSN array is the map's, found by its route database unit, where the map
 // gives one, else the first train signal (Brakes.dll's way); a map's target
 // the array has not (the map's way is not the one the switches lie for):
-// nothing known beyond. A stop: a train signal at STOP or STOP_AND_PROCEED
-// (КЖ's red, or no codes), as far past the target as the array has it,
-// counted from the target's distance the КЛУБ goes by (the map's).
+// nothing known beyond. Counted from the target's distance the КЛУБ goes by
+// (the map's).
 float stop_beyond(const KlubInputs& in, const float target_distance) {
     const bool map_target = in.ek.given && in.ek.matched && in.ek.has_target;
     const KlubSignal* target = nullptr;
     for (const auto& g : in.signals) {
         if (!(g.flags & 1)) continue;
-        if (target) {
-            if (g.aspect[0] <= 1) return target_distance + (g.distance - target->distance);
-        } else if (!map_target || (in.ek.unit >= 0 && g.unit == in.ek.unit)) {
-            target = &g;
-        }
+        if (target) return target_distance + (g.distance - target->distance);
+        if (!map_target || (in.ek.unit >= 0 && g.unit == in.ek.unit)) target = &g;
     }
     return -1.0f;
 }
@@ -196,8 +194,8 @@ void alsn(KlubState& s, const KlubInputs& in) {
     // codes give it. САУТ keeps the signal actually ahead.
     s.saut_signal_distance = s.signal.distance;
     if (in.ek.given && in.ek.matched && in.ek.has_target) s.signal.distance = in.ek.distance;
-    // A stop signal beyond the target (the real rules; update() takes it on
-    // З or Ж in the ЭК mode).
+    // The signal beyond the target (the real rules; update() takes it as
+    // closed on Ж in the ЭК mode).
     s.stop_beyond = klub_real_rules() ? stop_beyond(in, s.signal.distance) : -1.0f;
     auto& aspect = s.signal.aspect[0];
     if (aspect == 1) {
@@ -258,7 +256,10 @@ std::string klub_why_text(const KlubState& s) {
     case KlubWhy::shunting: return "маневровый режим: 60";
     case KlubWhy::saut: return "САУТ " + std::to_string(speed);
     case KlubWhy::floor_10: return "не ниже 10";
-    case KlubWhy::curve_stop_beyond: return "торможение к красному за светофором: остановка через " + std::to_string(metres) + " м";
+    case KlubWhy::curve_stop_beyond: return "Ж: торможение к светофору за жёлтым (считается закрытым), остановка через " + std::to_string(metres) + " м";
+    case KlubWhy::kzh_standing: return "КЖ без ЭК на стоянке: 0, пока светофор не откроется или не введён номер пути";
+    case KlubWhy::curve_white_after_yellow: return "Б после Ж: торможение к светофору, остановка через " + std::to_string(metres) + " м";
+    case KlubWhy::white_after_yellow: return "Б после Ж без ЭК: не выше 60, к концу блок-участка 20 (через " + std::to_string(metres) + " м)";
     }
     return {};
 }
@@ -294,12 +295,58 @@ void delay(KlubState& s, const KlubSettings& k, const KlubInputs& in) {
     }
 }
 
+// openRTS's states of the testers' 2026-12-21 rules (the real rules), from
+// the aspect taken this step: Б after Ж; К282 and К280 over once their code
+// is gone or their signal passed; КЖ without the ЭК held at 0 once the
+// train stood. None in the shunting mode, in РДТ, unpowered, nor with
+// Brakes.dll's rules.
+void code_states(KlubState& s, const KlubInputs& in, const std::uint32_t aspect, const float v) {
+    if (!klub_real_rules() || !in.powered || !(s.flags & f::train_mode) || (s.flags & f::double_traction)) {
+        s.after_yellow = s.k280 = s.k282 = false;
+        s.kzh_stand = 0;
+        return;
+    }
+    // The target passed: its distance came back up, more than a roll back.
+    const auto passed = [&](float& last) {
+        const bool gone = last >= 0.0f && s.signal.distance > last + 5.0f;
+        last = s.signal.distance;
+        return gone;
+    };
+    const bool yellow = aspect >= 3 && aspect <= 5;
+    if (yellow) s.after_yellow = true;
+    else if (aspect != 2) s.after_yellow = false;
+    if (s.k282 && (!yellow || passed(s.k282_target))) s.k282 = false;
+    if (s.k280 && (!s.after_yellow || aspect != 2 || passed(s.k280_target))) s.k280 = false;
+    // КЖ without the ЭК: stood, 0 until another code or a track number
+    // entered (the map having it or not).
+    if (aspect != 1 || klub_ek(s)) {
+        s.kzh_stand = 0;
+    } else if (s.kzh_stand == 0 && v * 3.6f < 0.5f) {
+        s.kzh_stand = 1;
+        s.kzh_stand_entries = s.track_entries;
+    } else if (s.kzh_stand == 1 && s.track_entries != s.kzh_stand_entries && (s.track & 0x7Fu) != 0) {
+        s.kzh_stand = 2;
+    }
+}
+
+// К280 (or the keypad's ОТПР) taken on Б after Ж: the signal ahead is open.
+bool take_280(KlubState& s) {
+    if (!klub_real_rules() || !s.after_yellow || s.signal.aspect[0] != 2) return false;
+    s.k280 = true;
+    s.k280_target = s.signal.distance;
+    return true;
+}
+
 // The КЛУБ's step.
 void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sounds& sound, KlubOutput& out) {
     const float dt = in.dt;
     const float v = std::abs(in.speed);
     auto& aspect = s.signal.aspect[0];
     s.flags &= ~f::overspeed;
+    code_states(s, in, aspect, v);
+    // Б after Ж braked to the signal ahead (testers 2026-12-21), not with К280
+    // nor where К799 / К809 rule the white.
+    const bool white_after_yellow = s.after_yellow && aspect == 2 && !s.k280 && !(s.flags & (f::white_799 | f::white_809));
     if (in.powered) {
         if (!(s.flags & f::train_mode)) s.flags &= ~f::permit_20;
         out.safety_powered = true;
@@ -350,7 +397,9 @@ void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sou
             s.yellow_run += v * dt;
             s.target_speed = k.yellow_speed;
             s.target_distance = k.block_length - s.yellow_run;
-        } else if (aspect == 1) {
+        } else if (aspect == 1 || white_after_yellow) {
+            // Б after Ж as КЖ (testers 2026-12-21): no code for the signal
+            // ahead, its place not known.
             s.limit = k.green_speed;
             s.yellow_run += v * dt;
             s.target_speed = 20.0f;
@@ -407,14 +456,17 @@ void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sou
             }
         }
     }
-    // openRTS's (the real rules; testers 2026-12-17): on З or Ж in the ЭК
-    // mode a stop signal beyond the one ahead (KlubState::stop_beyond) has
-    // its stop curve too, at the КЖ's 0.08 km/h a metre, whichever is
-    // lower. A short block past a yellow is braked for from before the
-    // yellow (the train came to it at 60 with the red after it nearer than
-    // the КЖ's curve needs); past a yellow by 750 m or more it never binds
-    // (60 km/h's metres). The curve's tone as the others', once.
-    if (klub_real_rules() && in.powered && klub_ek(s) && aspect >= 3 && aspect <= 7 && s.stop_beyond >= 0.0f) {
+    // openRTS's (the real rules): the КЛУБ does not see past its target
+    // signal (testers 2026-12-21). On Ж in the ЭК mode the signal beyond the
+    // yellow one (KlubState::stop_beyond) is taken as closed whatever it
+    // shows (two yellows, the top one blinking, the next signal open: Ж
+    // too) and has its stop curve, at the КЖ's 0.08 km/h a metre, whichever
+    // is lower; К282 (the driver knows it is open) lifts it. A short block
+    // past a yellow is braked for from before the yellow; past a yellow by
+    // 750 m or more it never binds (60 km/h's metres). The curve's tone as
+    // the others', once. (Their 2026-12-17 rule took it on З or Ж only where
+    // that signal was really at a stop.)
+    if (klub_real_rules() && in.powered && klub_ek(s) && aspect >= 3 && aspect <= 5 && s.stop_beyond >= 0.0f && !s.k282) {
         const auto stop = static_cast<float>(static_cast<double>(s.stop_beyond) * 0.08);
         if (stop + 0.01f < s.permitted) {
             s.permitted = stop;
@@ -451,12 +503,41 @@ void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sou
     } else if (no_codes(aspect)) {
         s.permitted = 0.0f;
         set_why(KlubWhy::no_codes, 0.0f);
+    } else if (aspect == 1 && s.kzh_stand == 1) {
+        // openRTS's (testers 2026-12-21): КЖ without the ЭК, the train
+        // stood: 0 until the signal opens or a track number is entered. On
+        // the move as before (60, 20 towards the end of KLUB_BLUCH); the ВК's
+        // 20 above still lets the train on.
+        s.permitted = 0.0f;
+        set_why(KlubWhy::kzh_standing, 0.0f);
     }
     if ((s.flags & f::white_permit) && no_codes(aspect)) {
         aspect = 2;
         s.permitted = 40.0f;
         set_why(KlubWhy::white, 40.0f);
     }
+    // openRTS's (testers 2026-12-21): Б after Ж. The signal ahead has a stop
+    // curve, open or not: no code has told the КЛУБ it is. In the ЭК mode to
+    // the signal (the КЖ's 0.08 km/h a metre, 10 at least); without it as
+    // at КЖ, 60 at most and 20 towards the end of KLUB_BLUCH. К280 or the
+    // keypad's ОТПР lifts it (the driver sees the signal open). Taken here
+    // and again after Б's own start speed below (it sets the permitted
+    // speed anew); the curve's tone once.
+    const auto white_after_yellow_cap = [&] {
+        if (!white_after_yellow || !in.powered) return;
+        const bool ek = klub_ek(s);
+        const float metres = ek ? s.signal_metres : (std::max)(k.block_length - s.yellow_run, 0.0f);
+        const float cap = ek ? (std::max)(static_cast<float>(static_cast<double>(metres) * 0.08), 10.0f)
+                             : (std::min)(static_cast<float>(static_cast<double>(metres) * 0.08) + 20.0f, 60.0f);
+        if (cap + 0.01f >= s.permitted) return;
+        s.permitted = cap;
+        s.why = static_cast<std::uint8_t>(ek ? KlubWhy::curve_white_after_yellow : KlubWhy::white_after_yellow);
+        s.why_speed = ek ? 0.0f : 20.0f;
+        s.why_distance = metres;
+        if (!(s.marks & 2) && !curve_marked) sound.notice();
+        s.marks |= 2;
+    };
+    white_after_yellow_cap();
     const double kmh = kmh_of(in.speed);
     if (kmh <= s.permitted) s.flags &= ~f::over_permitted;
     else s.flags |= f::over_permitted;
@@ -538,6 +619,11 @@ void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sou
             s.marks |= 0x20;
             if (!(k.setup & 8) || !(s.device & d::saut_on)) ask(s);
         }
+    }
+    // Б after Ж: its stop curve under Б's start speed too.
+    if (white_after_yellow) {
+        white_after_yellow_cap();
+        if (kmh > s.permitted) s.flags |= f::over_permitted;
     }
     // The speed as the screen has it.
     std::uint32_t shown = whole(kmh);
@@ -830,6 +916,11 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
         if (standing && (in.rb_held || in.rbs_held) && no_codes(s.signal.aspect[0])) s.flags |= f::white_permit;
         done();
         return;
+    case KlubKey::departure:
+        // The keypad's ОТПР: К280 for the КЛУБ (testers 2026-12-21; its САУТ
+        // part is САУТ's own, SautKey::otp). A tone only where taken.
+        if (take_280(s)) done();
+        return;
     case KlubKey::frequency:
         // The ALSN's frequency in turn, 25, 50, 75; in the ЭК mode the
         // route's, kept (the key does nothing).
@@ -1033,6 +1124,11 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
     sound.notice();
     const std::uint32_t c = s.entry;
     switch (c) {
+    case 1:
+        // openRTS's (testers 2026-12-23): the ЭК onto the next line at a
+        // fork, the map's to take or refuse (KlubState::branch_entries).
+        ++s.branch_entries;
+        break;
     case 4: s.time_shown = static_cast<float>(static_cast<std::int64_t>(in.day_time)); s.message_time = 0.0f; break;
     case 7:
         if (kmh_of(in.speed) < 0.5 && (k.setup & 8)) {
@@ -1067,6 +1163,21 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
     case 260: s.flags &= ~f::saut_diagnostics; break;
     case 262:
         if (s.flags & f::double_traction) s.flags |= f::traction_262;
+        break;
+    case 280:
+        // openRTS's (testers 2026-12-21): on Б after Ж the signal ahead is
+        // open (the driver sees it): no stop curve to it.
+        take_280(s);
+        break;
+    case 282:
+        // openRTS's (testers 2026-12-21): on Ж the signal beyond the yellow
+        // one is open (the driver knows it): no stop curve to it. Closed
+        // after all, the КЖ past the yellow brakes the train hard: the
+        // driver's fault, as on the real КЛУБ-У.
+        if (klub_real_rules() && (s.flags & f::train_mode) && s.signal.aspect[0] >= 3 && s.signal.aspect[0] <= 5) {
+            s.k282 = true;
+            s.k282_target = s.signal.distance;
+        }
         break;
     case 799:
         // The speed first; on white once it is entered (ВВОД above).

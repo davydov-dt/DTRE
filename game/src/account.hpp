@@ -4,6 +4,7 @@
 // (/api/launcher/*) signs the player in, keeps a token for 72 hours and
 // checks the machine's hardware id against the site's bans.
 
+#include <filesystem>
 #include <string>
 
 namespace openrts::game {
@@ -51,7 +52,7 @@ void account_report_hwid(const std::string& token, const HardwareInfo& info);
 
 // The token and the last known user, kept between runs in
 // %LOCALAPPDATA%/openRTS/account.ini.
-[[nodiscard]] std::string account_token_file();
+[[nodiscard]] std::filesystem::path account_token_file();
 [[nodiscard]] bool load_account(std::string& token, AccountUser& user);
 void save_account(const std::string& token, const AccountUser& user);
 void clear_account();

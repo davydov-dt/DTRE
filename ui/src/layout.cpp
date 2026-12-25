@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string>
 
 namespace openrts::ui {
 namespace {
@@ -55,6 +56,31 @@ bool wrapped_checkbox(const char* label, bool* value) {
         }
     }
     return changed;
+}
+
+bool wrapped_button(const char* label) {
+    const char* shown_end = std::strstr(label, "##");
+    if (!shown_end) shown_end = label + std::strlen(label);
+    // The words in lines as wide as the row leaves (a word wider alone on its line).
+    const float room = row_right() - ImGui::GetCursorScreenPos().x - ImGui::GetStyle().FramePadding.x * 2.0f;
+    std::string lines, line;
+    for (const char* at = label; at < shown_end;) {
+        const char* space = std::find(at, shown_end, ' ');
+        const std::string word(at, space);
+        const auto longer = line.empty() ? word : line + ' ' + word;
+        if (!line.empty() && ImGui::CalcTextSize(longer.c_str()).x > room) {
+            lines += line + '\n';
+            line = word;
+        } else {
+            line = longer;
+        }
+        at = space == shown_end ? shown_end : space + 1;
+    }
+    lines += line;
+    // The id: the label's whole text (its "##id" in it), not the lines.
+    lines += "###";
+    lines += label;
+    return ImGui::Button(lines.c_str());
 }
 
 void wrapped_text(const char* text, const char* text_end) {

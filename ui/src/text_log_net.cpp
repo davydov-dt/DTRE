@@ -9,6 +9,9 @@ namespace openrts::ui {
 namespace {
 
 constexpr TextPair texts[] = {
+    // The radio call's answer late or missing (viewer/src/chat_window.cpp; testers 2026-12-21).
+    {"No answer to the radio call. Try again.", "Ответа на вызов нет. Попробуйте ещё раз."},
+    {"This server takes no radio calls (an older openRTS).", "Этот сервер не принимает вызовов (старая версия openRTS)."},
     // A car's pantographs as a bit mask (bit n-1: pantograph n raised).
     {"net: train %u car %u: pantographs 0x%x, kind %d, flags 0x%x", "сеть: поезд %u, вагон %u: пантографы 0x%x, тип %d, флаги 0x%x"},
     {"net: our train %u car %zu: pantographs 0x%x, running", "сеть: наш поезд %u, вагон %zu: пантографы 0x%x, дизель работает"},
@@ -66,6 +69,19 @@ constexpr TextPair texts[] = {
     {" (left)", " (не обработан)"},
     {"net: sent sound: %zu triggers, %zu values", "сеть: отправлен звук: триггеров %zu, значений %zu"},
     {"net: %zu bytes queued to send", "сеть: ждут отправки %zu байт"},
+    // 2026-12-20: the send queue's keys, a train's sound in one, the way back.
+    {"net: sent sound: %zu triggers, %zu values in %zu train messages", "сеть: отправлен звук: триггеров %zu, значений %zu в сообщениях поездов: %zu"},
+    {"net: sent %.1f packages a second", "сеть: отправлено %.1f пакетов в секунду"},
+    {"net: %zu bytes in %zu packages queued to send (%llu replaced by newer ones, %llu dropped as stale so far)",
+     "сеть: ждут отправки %zu байт, пакетов: %zu (с начала заменено более новыми: %llu, отброшено устаревших: %llu)"},
+    {"net: logged in again to %s (attempt %d); asking for the world", "сеть: снова вошли на %s (попытка %d); запрашиваем мир"},
+    {"net: logging in again, attempt %d: no world came", "сеть: повторный вход, попытка %d: мир не пришёл"},
+    {"net: logging in again, attempt %d: %s", "сеть: повторный вход, попытка %d: %s"},
+    {"net: the connection to the server is back (attempt %d)", "сеть: связь с сервером восстановлена (попытка %d)"},
+    {"net: the game could not log in again: %s", "сеть: войти заново не удалось: %s"},
+    {"net: nothing came from the server for too long", "сеть: от сервера слишком долго ничего не приходило"},
+    {"net: TCP stuck while UDP came from the server", "сеть: TCP завис, хотя UDP от сервера шёл"},
+    {"net: the connection to the server is lost: logging in again", "сеть: связь с сервером потеряна: входим заново"},
     {"net: train %u now has %zu cars, not %zu: left where it was", "сеть: у поезда %u теперь вагонов %zu, а не %zu: оставлен на месте"},
     {"net: train %u: %s", "сеть: поезд %u: %s"},
     {"net: train %u (%s) does not fit: %s", "сеть: поезд %u (%s) не встаёт на путь: %s"},
@@ -78,6 +94,7 @@ constexpr TextPair texts[] = {
     {"net: the server offers positions by UDP on port %u: trying", "сеть: сервер предлагает позиции по UDP на порту %u: пробуем"},
     {"net: the server offers positions by UDP on port %u: no UDP socket", "сеть: сервер предлагает позиции по UDP на порту %u: нет UDP-сокета"},
     {"net: our train %u is back on the track", "сеть: наш поезд %u снова на пути"},
+    {"net: our train %u back running at %.0f km/h", "сеть: наш поезд %u снова в движении, %.0f км/ч"},
     {"net: our train %u deleted", "сеть: наш поезд %u удалён"},
     {"net: our train %u taken off the track: kept to be put back", "сеть: наш поезд %u снят с пути: сохранён, чтобы поставить обратно"},
     {"net: train %u deleted", "сеть: поезд %u удалён"},
@@ -93,6 +110,8 @@ constexpr TextPair texts[] = {
     {"net: train %u: %lld cars derailed", "сеть: поезд %u: сошло с рельсов вагонов: %lld"},
     {"net: message: %s", "сеть: сообщение: %s"},
     {"net: the server's clock x%g, season %d", "сеть: часы сервера x%g, сезон %d"},
+    {"net: the server's rain and snow strength %d, wind %s", "сеть: у сервера сила дождя и снега %d, ветер %s"},
+    {"%.1f m/s from %.0f°", "%.1f м/с, откуда %.0f°"},
     {"net: substation %u off, %g V", "сеть: подстанция %u отключена, %g В"},
     {"net: substation %u on, %g V", "сеть: подстанция %u включена, %g В"},
     {"net: section %u source %d", "сеть: секция %u, источник %d"},

@@ -1,6 +1,7 @@
 #include "graphics_settings.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
@@ -51,6 +52,13 @@ using Lookup = std::function<std::optional<std::string>(std::string_view)>;
 [[nodiscard]] std::string text(const float value) { return std::to_string(value); }
 [[nodiscard]] std::string text(const int value) { return std::to_string(value); }
 [[nodiscard]] std::string text(const std::uint32_t value) { return std::to_string(value); }
+// Read back as the same float (the shortest such text): the sky's air is
+// the Earth's only while each value is exactly its default.
+[[nodiscard]] std::string exact(const float value) {
+    char buffer[32];
+    const auto [end, error] = std::to_chars(buffer, buffer + sizeof(buffer), value);
+    return error == std::errc{} ? std::string(buffer, end) : std::to_string(value);
+}
 
 // Every key with its value as written.
 [[nodiscard]] std::vector<std::pair<const char*, std::string>> keys_of(const GraphicsSettings& s) {
@@ -82,6 +90,7 @@ using Lookup = std::function<std::optional<std::string>(std::string_view)>;
         {"bloom_textures", text(e.bloom_textures)},
         {"effect_shafts", text(e.light_shafts)},
         {"effect_taa", text(e.temporal_aa)},
+        {"thin_wires", text(e.thin_wires)},
         {"shafts_strength", text(e.light_shafts_strength)},
         {"shadow_distance", text(e.shadow_distance)},
         {"shadow_quality", text(e.shadow_map_size)},
@@ -97,6 +106,7 @@ using Lookup = std::function<std::optional<std::string>(std::string_view)>;
         {"sky_bounce_world", text(e.ray_bounce_world)},
         {"sky_reflect", text(e.ray_reflections)},
         {"sky_denoise", text(e.ray_sky_denoise)},
+        {"sky_half", text(e.ray_sky_half)},
         {"lamp_shadows", text(e.lamp_shadows)},
         {"lamps_daylight", text(e.lamps_in_daylight)},
         {"ground_bounce", text(e.ground_bounce)},
@@ -119,6 +129,14 @@ using Lookup = std::function<std::optional<std::string>(std::string_view)>;
         {"cloud_shadows", text(s.cloud_shadows)},
         {"cloud_shadow_darkness", text(s.cloud_shadow_darkness)},
         {"cloud_shadow_sharpness", text(s.cloud_shadow_sharpness)},
+        {"atmosphere_air", exact(s.atmosphere.air)},
+        {"atmosphere_haze", exact(s.atmosphere.haze)},
+        {"atmosphere_haze_height", exact(s.atmosphere.haze_height)},
+        {"atmosphere_particles", exact(s.atmosphere.particles)},
+        {"atmosphere_soot", exact(s.atmosphere.soot)},
+        {"atmosphere_ozone", exact(s.atmosphere.ozone)},
+        {"atmosphere_volcanic", exact(s.atmosphere.volcanic)},
+        {"atmosphere_volcanic_height", exact(s.atmosphere.volcanic_height)},
         {"native_water", text(s.native_water)},
         {"forest_clearance", text(s.forest_clearance)},
         {"forest_clearance_distance", text(s.forest_clearance_distance)},
@@ -144,8 +162,8 @@ void read_settings(GraphicsSettings& s, const Lookup& value_of) {
     } else if (const auto before = value_of("launcher_msaa")) {
         s.msaa = *before == "0" ? 1u : 4u; // the old switch: off or 4x
     }
-    s.experimental = whole(value_of, "launcher_experimental", 0, 0, 1) != 0;
-    s.hdr = whole(value_of, "launcher_hdr", 0, 0, 1) != 0;
+    s.experimental = whole(value_of, "launcher_experimental", s.experimental ? 1 : 0, 0, 1) != 0;
+    s.hdr = whole(value_of, "launcher_hdr", s.hdr ? 1 : 0, 0, 1) != 0;
     s.hdr_output = whole(value_of, "launcher_hdr_output", 0, 0, 1) != 0;
     s.hdr_paper_white = number(value_of, "hdr_paper_white", s.hdr_paper_white, 80.0f, 600.0f);
     s.hdr_peak = number(value_of, "hdr_peak", s.hdr_peak, 200.0f, 10000.0f);
@@ -168,6 +186,7 @@ void read_settings(GraphicsSettings& s, const Lookup& value_of) {
     e.bloom_textures = flag_not_zero(value_of, "bloom_textures", e.bloom_textures);
     e.light_shafts = flag_one(value_of, "effect_shafts", e.light_shafts);
     e.temporal_aa = flag_one(value_of, "effect_taa", e.temporal_aa);
+    e.thin_wires = flag_not_zero(value_of, "thin_wires", e.thin_wires);
     e.light_shafts_strength = number(value_of, "shafts_strength", e.light_shafts_strength, 0.0f, 4.0f);
     e.aerial_perspective = flag_one(value_of, "effect_aerial", e.aerial_perspective);
     e.shadow_distance = number(value_of, "shadow_distance", e.shadow_distance, 100.0f, 1000.0f);
@@ -187,6 +206,7 @@ void read_settings(GraphicsSettings& s, const Lookup& value_of) {
     e.ray_bounce_world = flag_one(value_of, "sky_bounce_world", e.ray_bounce_world);
     e.ray_reflections = flag_one(value_of, "sky_reflect", e.ray_reflections);
     e.ray_sky_denoise = flag_one(value_of, "sky_denoise", e.ray_sky_denoise);
+    e.ray_sky_half = flag_one(value_of, "sky_half", e.ray_sky_half);
     e.lamp_shadows = static_cast<std::uint32_t>(
         whole(value_of, "lamp_shadows", static_cast<int>(e.lamp_shadows), 0, static_cast<int>(renderer::SceneEffects::max_lamp_shadows)));
     e.lamps_in_daylight = number(value_of, "lamps_daylight", e.lamps_in_daylight, 0.0f, 1.0f);
@@ -210,12 +230,26 @@ void read_settings(GraphicsSettings& s, const Lookup& value_of) {
     s.cloud_shadows = flag_not_zero(value_of, "cloud_shadows", s.cloud_shadows);
     s.cloud_shadow_darkness = number(value_of, "cloud_shadow_darkness", s.cloud_shadow_darkness, 0.0f, 100.0f);
     s.cloud_shadow_sharpness = number(value_of, "cloud_shadow_sharpness", s.cloud_shadow_sharpness, 1.0f, 10.0f);
+    {
+        auto& a = s.atmosphere;
+        const auto read = [&](const std::string_view key, float& value, const renderer::AtmosphereRange range) {
+            value = number(value_of, key, value, range.low, range.high);
+        };
+        read("atmosphere_air", a.air, renderer::atmosphere_air_range);
+        read("atmosphere_haze", a.haze, renderer::atmosphere_haze_range);
+        read("atmosphere_haze_height", a.haze_height, renderer::atmosphere_haze_height_range);
+        read("atmosphere_particles", a.particles, renderer::atmosphere_particles_range);
+        read("atmosphere_soot", a.soot, renderer::atmosphere_soot_range);
+        read("atmosphere_ozone", a.ozone, renderer::atmosphere_ozone_range);
+        read("atmosphere_volcanic", a.volcanic, renderer::atmosphere_volcanic_range);
+        read("atmosphere_volcanic_height", a.volcanic_height, renderer::atmosphere_volcanic_height_range);
+    }
     s.native_water = flag_not_zero(value_of, "native_water", s.native_water);
     s.forest_clearance = flag_not_zero(value_of, "forest_clearance", s.forest_clearance);
     s.forest_clearance_distance = number(value_of, "forest_clearance_distance", s.forest_clearance_distance, 0.5f, 20.0f);
     s.grass = flag_not_zero(value_of, "grass", s.grass);
-    s.grass_density = number(value_of, "grass_density", s.grass_density, 0.25f, 2.0f);
-    s.grass_reach = number(value_of, "grass_reach", s.grass_reach, 20.0f, 120.0f);
+    s.grass_density = number(value_of, "grass_density", s.grass_density, 0.1f, 2.0f);
+    s.grass_reach = number(value_of, "grass_reach", s.grass_reach, 20.0f, 200.0f);
     s.world_draw_distance = number(value_of, "world_draw_distance", s.world_draw_distance, 500.0f, 4000.0f);
     s.signal_lights_real_size = flag_not_zero(value_of, "signal_lights_real_size", s.signal_lights_real_size);
     s.night_textures = flag_not_zero(value_of, "night_textures", s.night_textures);
@@ -291,6 +325,8 @@ GraphicsSettings load_graphics_settings() {
     read_settings(s, [](const std::string_view key) { return remembered(key); });
     return s;
 }
+
+bool renderer_chosen() { return remembered("launcher_experimental").has_value(); }
 
 std::filesystem::path graphics_presets_directory() {
     auto folder = user_data_directory() / "graphics_presets";
@@ -470,8 +506,8 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
         e.light_shafts = false;
         e.parallax = false;
         s.world_draw_distance = 1200.0f;
-        s.grass_density = 0.5f;
-        s.grass_reach = 30.0f;
+        s.grass_density = 0.15f;
+        s.grass_reach = 60.0f;
         break;
     case GraphicsPreset::medium:
         e.shadow_distance = 250.0f;
@@ -488,8 +524,8 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
         e.parallax = true;
         e.parallax_distance = 20.0f;
         s.world_draw_distance = 1500.0f;
-        s.grass_density = 0.75f;
-        s.grass_reach = 40.0f;
+        s.grass_density = 0.2f;
+        s.grass_reach = 90.0f;
         break;
     case GraphicsPreset::high:
         e.shadow_distance = 250.0f;
@@ -504,8 +540,8 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
         e.parallax = true;
         e.parallax_distance = 30.0f;
         s.world_draw_distance = 1800.0f;
-        s.grass_density = 1.0f;
-        s.grass_reach = 45.0f;
+        s.grass_density = 0.25f;
+        s.grass_reach = 120.0f;
         break;
     case GraphicsPreset::ultra:
         e.shadow_distance = 500.0f;
@@ -520,8 +556,8 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
         e.parallax = true;
         e.parallax_distance = 50.0f;
         s.world_draw_distance = 2500.0f;
-        s.grass_density = 1.25f;
-        s.grass_reach = 70.0f;
+        s.grass_density = 0.3f;
+        s.grass_reach = 160.0f;
         break;
     case GraphicsPreset::watt_burning:
         e.shadow_distance = 1000.0f;
@@ -543,8 +579,8 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
         e.parallax = true;
         e.parallax_distance = 80.0f;
         s.world_draw_distance = 4000.0f;
-        s.grass_density = 2.0f;
-        s.grass_reach = 120.0f;
+        s.grass_density = 0.35f;
+        s.grass_reach = 200.0f;
         break;
     }
 }

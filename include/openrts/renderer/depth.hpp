@@ -132,9 +132,11 @@ inline float& night_ambient_scale() {
     return scale;
 }
 
-// The experimental path's light range (m): scenery lamps light the scene
-// while their object is this near (each lamp's own Distance stretched alike);
-// 0 keeps RTS's MaxLightDistance.
+// The experimental path's light range (m), «Фонари светят в пределах»:
+// scenery lamps light the scene while their object is this near; each lamp
+// keeps its own Distance and reach (until 2026-12-21 its Distance was
+// stretched by the range over RTS's limit too). 0 keeps RTS's
+// MaxLightDistance.
 inline float& light_range() {
     static float range = 0.0f;
     return range;

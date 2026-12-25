@@ -67,7 +67,7 @@ struct Container {
 // A model in a container (type model, version model_container_version).
 // With the .sd's data: alternative textures, lights and the pickup.
 // 2: the .sd's pickup kept (PICK); 3: its ESD_Dyntrack (in DESC).
-inline constexpr std::uint32_t model_container_version = 3;
+inline constexpr std::uint32_t model_container_version = 4; // 4: the vertex's second UV set, Model::second_uv
 [[nodiscard]] Container model_container(const Model& model);
 [[nodiscard]] std::optional<Model> model_from_container(const Container& container, std::string& error);
 

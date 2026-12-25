@@ -284,7 +284,7 @@ CarDataResult CarDataStore::set(const std::uint64_t car, const formats::WagonDef
     auto [it, made] = cars_.try_emplace(car);
     auto& kept = it->second;
     if (made) {
-        kept.file = &current;
+        kept.file = std::make_unique<const formats::WagonDefinition>(current);
         kept.own = std::make_unique<formats::WagonDefinition>(current);
     }
     // In the car's own copy: a list's item there is checked here.
@@ -344,7 +344,7 @@ const formats::WagonDefinition* CarDataStore::definition(const std::uint64_t car
 
 const formats::WagonDefinition* CarDataStore::file(const std::uint64_t car) const {
     const auto it = cars_.find(car);
-    return it == cars_.end() ? nullptr : it->second.file;
+    return it == cars_.end() ? nullptr : it->second.file.get();
 }
 
 json5::Value CarDataStore::fields(const std::uint64_t car) const {

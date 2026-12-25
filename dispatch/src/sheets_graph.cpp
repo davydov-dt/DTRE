@@ -37,6 +37,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <numbers>
 #include <unordered_map>
 
@@ -573,14 +574,21 @@ Faces faces_of(const Context& context) {
 
 // A train's number in a frame of its colour with its direction's triangle
 // and its delay; `right`: its right middle at `at`, else its left middle.
-ImRect badge(ImDrawList* list, const Faces& f, const ImVec2 at, const bool right, const std::string& number, const int dir, const ImU32 col,
-             const std::string& delay, const bool selected) {
-    const ImU32 background = rgb(12, 13, 16);
+ImVec2 badge_size(const Faces& f, const std::string& number, const int dir, const std::string& delay) {
     const float tw = f.bold.font->CalcTextSizeA(f.bold.size, FLT_MAX, 0.0f, number.c_str()).x;
     const float aw = dir ? 10.0f : 0.0f;
     const float dw = delay.empty() ? 0.0f : f.small_bold.font->CalcTextSizeA(f.small_bold.size, FLT_MAX, 0.0f, delay.c_str()).x + 7.0f;
-    const float w = tw + 10.0f + aw + dw;
-    const float h = f.bold.size + 6.0f;
+    return {tw + 10.0f + aw + dw, f.bold.size + 6.0f};
+}
+
+ImRect badge(ImDrawList* list, const Faces& f, const ImVec2 at, const bool right, const std::string& number, const int dir, const ImU32 col,
+             const std::string& delay, const bool selected) {
+    const ImU32 background = rgb(12, 13, 16);
+    const float aw = dir ? 10.0f : 0.0f;
+    const float dw = delay.empty() ? 0.0f : f.small_bold.font->CalcTextSizeA(f.small_bold.size, FLT_MAX, 0.0f, delay.c_str()).x + 7.0f;
+    const ImVec2 size = badge_size(f, number, dir, delay);
+    const float w = size.x;
+    const float h = size.y;
     const ImVec2 p0{std::floor(right ? at.x - w : at.x), std::floor(at.y - h / 2)};
     if (selected) list->AddRect(p0 - ImVec2{3, 3}, p0 + ImVec2{w + 3, h + 3}, diagram::colour("selected"), 3.0f, 0, 2.0f);
     list->AddRectFilled(p0, p0 + ImVec2{w, h}, background, 2.0f);
@@ -725,8 +733,6 @@ std::vector<float> spread(const std::vector<double>& km, const float height, con
     return at;
 }
 
-constexpr float station_gap = 18.0f; // between two stations' lines on the graph, at least
-
 // A train's card beside the pointer (or beside `at`, a script's pointer): its title, then rows of a
 // label and a value. A train without a card: its number and kind, as before.
 void train_card_tip(const GraphTrain& train, const Faces& faces, const ImVec2* at) {
@@ -772,13 +778,10 @@ Geometry lay_out(const GraphView& view, const ImRect& rect, const float bar, con
     Geometry g;
     g.view = &view;
     g.rect = rect;
-    const bool tall = view.height_scale > 1.001;
-    g.x0 = rect.Min.x + names;
-    g.x1 = rect.Max.x - 10.0f - (tall ? bar + 2.0f : 0.0f);
     g.t0 = view.begin;
     g.t1 = view.end;
-    g.rows = {{rect.Min.x, rect.Min.y + ruler_height}, {g.x1 + 1.0f, rect.Max.y - bar - 4.0f}};
-    g.view_height = g.rows.GetHeight();
+    const float rows_top = rect.Min.y + ruler_height;
+    g.view_height = std::max(1.0f, rect.Max.y - bar - 4.0f - rows_top);
     g.content_height = std::floor(g.view_height * static_cast<float>(view.height_scale));
     float extra = 0.0f;
     for (const auto& s : view.stations)
@@ -786,10 +789,16 @@ Geometry lay_out(const GraphView& view, const ImRect& rect, const float bar, con
     std::vector<double> kms;
     for (const auto& s : view.stations) kms.push_back(s.km);
     const float room = std::max(0.0f, g.content_height - top_margin - bottom_margin - extra);
-    const std::vector<float> places = spread(kms, room, station_gap);
-    // More stations than the height holds at that gap: the rest is scrolled to.
+    const std::vector<float> places = spread(kms, room, graph_station_gap);
+    // More stations than the height holds at that gap: the rest is scrolled to («по окну» too:
+    // the rows are never squeezed nearer than the gap).
     if (places.back() > room) g.content_height = std::ceil(places.back() + top_margin + bottom_margin + extra);
-    g.offset = std::floor(static_cast<float>(view.scroll) * (g.content_height - g.view_height));
+    g.offset = std::floor(static_cast<float>(view.scroll) * std::max(0.0f, g.content_height - g.view_height));
+    // The stations' scroll bar at the right when there is anything to scroll.
+    const bool tall = g.content_height > g.view_height + 1.0f;
+    g.x0 = rect.Min.x + names;
+    g.x1 = rect.Max.x - 10.0f - (tall ? bar + 2.0f : 0.0f);
+    g.rows = {{rect.Min.x, rows_top}, {g.x1 + 1.0f, rows_top + g.view_height}};
     float shift = 0.0f;
     const float start = g.rows.Min.y - g.offset + top_margin;
     g.bands.reserve(view.stations.size());
@@ -943,6 +952,7 @@ ImU32 ghost_colour(const Tone tone) {
 void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     if (size.x < 2 * view.names_width || size.y < 120.0f || view.stations.empty()) {
+        view.rows = {};
         ImGui::Dummy(size);
         return;
     }
@@ -960,40 +970,6 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
     view.scroll = std::clamp(view.scroll, 0.0, 1.0);
     if (view.end - view.begin < 5.0) view.end = view.begin + 5.0;
 
-    // The mouse: one item over the graph (the bars beside it are their own).
-    ImGui::PushID("graph");
-    const bool pressed = ImGui::InvisibleButton("##area", {size.x - bar - 2.0f, size.y - bar - 4.0f});
-    const bool hovered = ImGui::IsItemHovered();
-    const ImVec2 mouse = io.MousePos;
-    if (hovered) {
-        // The wheel is the graph's here, not the window's.
-        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-        if (io.MouseWheel != 0.0f) {
-            const float rows_top = rect.Min.y + ruler_height;
-            const float view_height = rect.Max.y - bar - 4.0f - rows_top;
-            const float content = std::floor(view_height * static_cast<float>(view.height_scale));
-            const float offset = static_cast<float>(view.scroll) * (content - view_height);
-            if (io.KeyCtrl) {
-                // The height, the place under the mouse kept where it is.
-                const int levels = static_cast<int>(std::size(height_levels));
-                int level = 0;
-                for (int i = 0; i < levels; ++i)
-                    if (view.height_scale >= height_levels[i] - 0.01) level = i;
-                level = std::clamp(level + (io.MouseWheel > 0.0f ? 1 : -1), 0, levels - 1);
-                const float under = std::clamp(mouse.y - rows_top, 0.0f, view_height);
-                const float part = content > 0.0f ? (offset + under) / content : 0.0f;
-                view.height_scale = height_levels[level];
-                const float grown = std::floor(view_height * static_cast<float>(view.height_scale));
-                view.scroll = grown > view_height + 1.0f ? std::clamp(static_cast<double>((part * grown - under) / (grown - view_height)), 0.0, 1.0) : 0.0;
-            } else if (io.KeyShift) {
-                const double span = view.end - view.begin;
-                set_time(view, view.begin - static_cast<double>(io.MouseWheel) * span / 8.0, span);
-            } else if (content > view_height + 1.0f) {
-                view.scroll = std::clamp(static_cast<double>((offset - io.MouseWheel * 60.0f) / (content - view_height)), 0.0, 1.0);
-            }
-        }
-    }
-
     // The names' column: as wide as asked, wider for a long name with its chip
     // (up to a third of the view; a longer name is cut with «…»).
     float names = view.names_width;
@@ -1004,7 +980,59 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
         names = std::max(names, need);
     }
     names = std::floor(std::min(names, size.x * 0.34f));
+
+    // The mouse: one item over the graph (the bars beside it are their own).
+    ImGui::PushID("graph");
+    const bool pressed = ImGui::InvisibleButton("##area", {size.x - bar - 2.0f, size.y - bar - 4.0f});
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mouse = io.MousePos;
+    if (hovered) {
+        // The wheel is the graph's here, not the window's.
+        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+        if (io.MouseWheel != 0.0f) {
+            // The section's height as it is laid out: «по окну» scrolls too when its rows need more than the window.
+            const Geometry before = lay_out(view, rect, bar, names);
+            const float view_height = before.view_height;
+            const float content = before.content_height;
+            const float offset = before.offset;
+            if (io.KeyCtrl) {
+                // The height, the place under the mouse kept where it is.
+                const int levels = static_cast<int>(std::size(height_levels));
+                int level = 0;
+                for (int i = 0; i < levels; ++i)
+                    if (view.height_scale >= height_levels[i] - 0.01) level = i;
+                level = std::clamp(level + (io.MouseWheel > 0.0f ? 1 : -1), 0, levels - 1);
+                const float under = std::clamp(mouse.y - before.rows.Min.y, 0.0f, view_height);
+                const float part = content > 0.0f ? (offset + under) / content : 0.0f;
+                view.height_scale = height_levels[level];
+                const float grown = lay_out(view, rect, bar, names).content_height;
+                view.scroll = grown > view_height + 1.0f ? std::clamp(static_cast<double>((part * grown - under) / (grown - view_height)), 0.0, 1.0) : 0.0;
+            } else if (io.KeyShift) {
+                const double span = view.end - view.begin;
+                set_time(view, view.begin - static_cast<double>(io.MouseWheel) * span / 8.0, span);
+            } else if (content > view_height + 1.0f) {
+                view.scroll = std::clamp(static_cast<double>((offset - io.MouseWheel * 60.0f) / (content - view_height)), 0.0, 1.0);
+            }
+        }
+    }
     const Geometry g = lay_out(view, rect, bar, names);
+    // Where the rows are, for what is drawn beside the graph in step with it.
+    {
+        GraphRows& rows = view.rows;
+        rows.top = g.rows.Min.y;
+        rows.bottom = g.rows.Max.y;
+        rows.content = g.content_height;
+        rows.shown = g.view_height;
+        rows.offset = g.offset;
+        rows.first.clear();
+        rows.last.clear();
+        rows.seen = 0;
+        for (const Band& band : g.bands) {
+            rows.first.push_back(band.top);
+            rows.last.push_back(band.bottom);
+            if (band.top >= rows.top - 0.5f && band.bottom <= rows.bottom + 0.5f) ++rows.seen;
+        }
+    }
     const float per_minute = g.per_minute();
     const auto first_minute = static_cast<long long>(std::ceil(g.t0 - 1e-6));
     const auto last_minute = static_cast<long long>(std::floor(g.t1 + 1e-6));
@@ -1042,6 +1070,23 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
         list->AddLine({g.x0, base + 0.5f}, {g.x1, base + 0.5f}, diagram::mix(axis_colour, bg, 0.3f));
     }
 
+    // ---- over the names: when the section is more than the window holds, how much of it is seen
+    if (g.content_height > g.view_height + 1.0f) {
+        const GraphRows& rows = view.rows;
+        const ImVec2 a{rect.Min.x + 6.0f, rect.Min.y + 3.0f};
+        const ImVec2 b{std::max(a.x + 40.0f, g.x0 - 28.0f), g.rows.Min.y - 2.0f}; // clear of a time's number at the graph's edge
+        const Face& f = faces.small;
+        const float width = b.x - a.x;
+        const auto lines_of = [&](const std::string& s) { return f.font->CalcTextSizeA(f.size, FLT_MAX, width, s.c_str()).y; };
+        const int total = static_cast<int>(view.stations.size());
+        std::string text = trf("Stations seen: %d of %d; the wheel scrolls", rows.seen, total);
+        if (lines_of(text) > b.y - a.y) text = trf("Stations seen: %d of %d", rows.seen, total);
+        if (lines_of(text) > b.y - a.y) text = fitted(f, text, width);
+        list->PushClipRect(a, b, true);
+        list->AddText(f.font, f.size, a, diagram::colour("callout"), text.c_str(), nullptr, width);
+        list->PopClipRect();
+    }
+
     // ---- the stations' names, who sets their routes, the opened ones' tracks
     struct NameRow {
         float y = 0.0f;
@@ -1066,12 +1111,17 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
         const float nw = faces.bold.font->CalcTextSizeA(faces.bold.size, FLT_MAX, 0.0f, shown.c_str()).x;
         list->AddText(faces.bold.font, faces.bold.size, {nx, std::floor(cy - faces.bold.size / 2)}, ink, shown.c_str());
         if (!s.control.empty()) {
+            // As tall as the row leaves: the chips of two stations at the least gap never touch.
+            float gap = 2.0f * 9.0f + 4.0f;
+            if (i > 0) gap = std::min(gap, cy - g.bands[i - 1].top);
+            if (i + 1 < g.bands.size()) gap = std::min(gap, g.bands[i + 1].top - cy);
+            const float ch = std::max(faces.small_bold.size + 2.0f, std::min(18.0f, std::floor(gap) - 3.0f));
             const ImU32 col = tone_colour(s.control_tone);
             const float w = chip_w;
-            const ImVec2 a{nx + nw + 8.0f, std::floor(cy - 9.0f)};
-            list->AddRectFilled(a, {a.x + w, a.y + 18.0f}, diagram::mix(col, bg, 0.78f), 9.0f);
-            list->AddRect(a, {a.x + w, a.y + 18.0f}, diagram::mix(col, bg, 0.35f), 9.0f);
-            list->AddText(faces.small_bold.font, faces.small_bold.size, {a.x + 6.0f, std::floor(a.y + (18.0f - faces.small_bold.size) / 2)},
+            const ImVec2 a{nx + nw + 8.0f, std::floor(cy - ch / 2)};
+            list->AddRectFilled(a, {a.x + w, a.y + ch}, diagram::mix(col, bg, 0.78f), ch / 2);
+            list->AddRect(a, {a.x + w, a.y + ch}, diagram::mix(col, bg, 0.35f), ch / 2);
+            list->AddText(faces.small_bold.font, faces.small_bold.size, {a.x + 6.0f, std::floor(a.y + (ch - faces.small_bold.size) / 2)},
                           diagram::mix(col, IM_COL32_WHITE, 0.4f), s.control.c_str());
         }
         if (band.opened)
@@ -1582,7 +1632,8 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
         list->AddRect(p, {p.x + w, p.y + 18.0f}, col, 3.0f);
         list->AddText(faces.small_bold.font, faces.small_bold.size, {p.x + 5.0f, std::floor(p.y + (18.0f - faces.small_bold.size) / 2)}, col, words.c_str());
     } else if (train_under >= 0 && alarm_under < 0) {
-        train_card_tip(view.trains[static_cast<std::size_t>(train_under)], faces, nullptr);
+        // Its card opens by a click, in a window of the console's (testers 2026-12-22: none under the
+        // pointer); the hand is set above.
     } else if (!view.hover.empty()) {
         // A script's pointer: the card of that train beside the end of its thread.
         for (std::size_t i = 0; i < view.trains.size(); ++i) {
@@ -1882,7 +1933,196 @@ void draw_graph_legend(const GraphView& view, Context& context) {
 
 // ---------------------------------------------------------------- the line's mini-diagram
 
-void draw_graph_mini(GraphMini& mini, Context& context, const ImVec2 size) {
+namespace {
+
+constexpr float plate_half = 92.0f;   // a station's plate, each side of the middle
+constexpr float plate_most = 26.0f;   // its height where there is room
+constexpr float track_dx = 16.0f;     // each track from the middle
+constexpr float near_dx = 14.0f;      // a stretch's train beside its track
+constexpr float outer_dx = 100.0f;    // a station's train beyond the plates (and a stretch's where it has no room)
+constexpr float badge_gap = 4.0f;     // between two badges, a chosen one's frame included
+
+bool even_number(const std::string& number) {
+    for (auto it = number.rbegin(); it != number.rend(); ++it)
+        if (*it >= '0' && *it <= '9') return (*it - '0') % 2 == 0;
+    return false;
+}
+
+void shift(ImRect& r, const float dy) {
+    r.Min.y += dy;
+    r.Max.y += dy;
+}
+
+// Badges of one column moved apart so that none lies on another: down from the first, then
+// up from `hi` where the last went past it. False: they do not fit between lo and hi.
+bool apart(std::vector<ImRect*>& boxes, const float lo, const float hi) {
+    std::sort(boxes.begin(), boxes.end(), [](const ImRect* a, const ImRect* b) { return a->Min.y < b->Min.y; });
+    for (std::size_t k = 1; k < boxes.size(); ++k)
+        if (const float over = boxes[k - 1]->Max.y + badge_gap - boxes[k]->Min.y; over > 0.0f) shift(*boxes[k], over);
+    float limit = hi;
+    for (std::size_t k = boxes.size(); k-- > 0;) {
+        if (boxes[k]->Max.y > limit) shift(*boxes[k], limit - boxes[k]->Max.y);
+        limit = boxes[k]->Min.y - badge_gap;
+    }
+    return boxes.empty() || boxes.front()->Min.y >= lo - 0.5f;
+}
+
+// Badges beyond the plates, top to bottom, each moved down past whatever of its side it would lie
+// on: the badges beside the tracks (`fixed`) and those already settled.
+void settle(std::vector<ImRect*> boxes, std::vector<ImRect> fixed) {
+    std::stable_sort(boxes.begin(), boxes.end(), [](const ImRect* a, const ImRect* b) { return a->Min.y < b->Min.y; });
+    for (ImRect* box : boxes) {
+        for (bool moved = true; moved;) {
+            moved = false;
+            for (const ImRect& f : fixed)
+                if (box->Min.x < f.Max.x && f.Min.x < box->Max.x && box->Min.y < f.Max.y + badge_gap && f.Min.y < box->Max.y + badge_gap) {
+                    shift(*box, f.Max.y + badge_gap - box->Min.y);
+                    moved = true;
+                }
+        }
+        fixed.push_back(*box);
+    }
+}
+
+} // namespace
+
+GraphMiniLayout graph_mini_layout(const GraphMini& mini, const Context& context, const ImVec2 origin, const ImVec2 size, const GraphRows* rows) {
+    GraphMiniLayout out;
+    const std::size_t n = mini.stations.size();
+    const Faces faces = faces_of(context);
+    out.xc = std::floor(origin.x + size.x / 2);
+    out.x_even = out.xc - track_dx; // track II, the even trains': up the picture
+    out.x_odd = out.xc + track_dx;
+    if (n == 0) return out;
+
+    // The stations' lines: the graph's, or spread over the height as the graph would.
+    std::vector<float> first;
+    std::vector<float> last;
+    if (rows && rows->first.size() == n && rows->last.size() == n) {
+        out.header = std::max(0.0f, rows->top - origin.y);
+        out.top = rows->top;
+        out.bottom = rows->bottom;
+        first = rows->first;
+        last = rows->last;
+    } else {
+        out.header = 24.0f;
+        out.top = origin.y + out.header;
+        out.bottom = origin.y + size.y;
+        const float edge = plate_most / 2 + 12.0f; // and room for two trains' badges at the last station
+        std::vector<double> kms;
+        for (const auto& s : mini.stations) kms.push_back(s.km);
+        const auto places = spread(kms, std::max(0.0f, out.bottom - out.top - 2 * edge), graph_station_gap);
+        for (const float place : places) {
+            first.push_back(std::floor(out.top + edge + place) + 0.5f);
+            last.push_back(first.back());
+        }
+    }
+
+    // The plates: each on its line (an opened station's over all its tracks), as tall as the
+    // room to its neighbours leaves, never over one another.
+    out.plates.resize(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        float room = plate_most + 2.0f;
+        if (i > 0) room = std::min(room, first[i] - last[i - 1]);
+        if (i + 1 < n) room = std::min(room, first[i + 1] - last[i]);
+        const float h = std::clamp(std::floor(room) - 2.0f, 6.0f, plate_most);
+        out.plates[i] = {{out.xc - plate_half, first[i] - h / 2}, {out.xc + plate_half, last[i] + h / 2}};
+    }
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        // Lines nearer than the plates' least height (a graph laid out elsewhere): the two meet halfway.
+        ImRect& a = out.plates[i];
+        ImRect& b = out.plates[i + 1];
+        if (a.Max.y + 1.0f > b.Min.y) {
+            const float mid = std::floor((last[i] + first[i + 1]) / 2);
+            a.Max.y = std::max(a.Min.y + 1.0f, mid - 0.5f);
+            b.Min.y = std::min(b.Max.y - 1.0f, mid + 0.5f);
+        }
+    }
+
+    // The stretches: what the room between two plates holds of their block sections.
+    const float count_least = faces.small.size + 2.0f;
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        GraphMiniLayout::Stretch s;
+        s.top = out.plates[i].Max.y + 2.0f;
+        s.bottom = out.plates[i + 1].Min.y - 2.0f;
+        s.blocks = std::max(1, i < mini.blocks.size() ? mini.blocks[i] : 4);
+        const float room = s.bottom - s.top;
+        using B = GraphMiniLayout::Blocks;
+        // Each section at least 10 px with its joint, and the arrows' 4 px at each end.
+        s.shown = room >= std::max(28.0f, static_cast<float>(s.blocks) * 10.0f + 8.0f) ? B::all
+                  : room >= count_least                                                  ? B::count
+                  : room >= 3.0f                                                         ? B::tracks
+                                                                                         : B::none;
+        out.stretches.push_back(s);
+    }
+
+    // The trains: on a stretch beside its track at its block where the room holds the badge,
+    // else beyond the plates as a station's; badges of one column never on one another.
+    out.badges.assign(mini.trains.size(), ImRect{});
+    out.anchors.assign(mini.trains.size(), ImVec2{});
+    std::map<std::pair<std::size_t, bool>, std::vector<std::size_t>> near; // (stretch, even) → trains
+    std::vector<std::size_t> outer[2];                                     // [odd, even]
+    const auto place = [&](const std::size_t k, const float x, const float y, const bool right) {
+        const auto& t = mini.trains[k];
+        const bool even = right;
+        const ImVec2 sz = badge_size(faces, t.number, even ? -1 : +1, t.delay);
+        const float x0 = std::floor(right ? x - sz.x : x);
+        const float y0 = std::floor(y - sz.y / 2);
+        out.badges[k] = {{x0, y0}, {x0 + sz.x, y0 + sz.y}};
+    };
+    for (std::size_t k = 0; k < mini.trains.size(); ++k) {
+        const auto& t = mini.trains[k];
+        if (t.stretch >= 0 && static_cast<std::size_t>(t.stretch) + 1 < n) {
+            const auto si = static_cast<std::size_t>(t.stretch);
+            const auto& s = out.stretches[si];
+            const bool even = t.track == "II";
+            const float y = s.top + (static_cast<float>(std::clamp(t.block, 0, s.blocks - 1)) + 0.5f) * (s.bottom - s.top) / static_cast<float>(s.blocks);
+            out.anchors[k] = {even ? out.x_even : out.x_odd, y};
+            const float h = faces.bold.size + 6.0f;
+            if (s.shown != GraphMiniLayout::Blocks::none && s.bottom - s.top >= h + 2.0f * badge_gap) {
+                place(k, even ? out.x_even - near_dx : out.x_odd + near_dx, std::clamp(y, s.top + badge_gap + h / 2, s.bottom - badge_gap - h / 2), even);
+                near[{si, even}].push_back(k);
+            } else {
+                place(k, even ? out.xc - outer_dx : out.xc + outer_dx, y, even);
+                outer[even ? 1 : 0].push_back(k);
+            }
+        } else {
+            std::size_t at = n;
+            for (std::size_t s = 0; s < n; ++s)
+                if (mini.stations[s].name == t.station) at = s;
+            if (at == n) continue; // nowhere on this line
+            const float y = (first[at] + last[at]) / 2 + t.dy;
+            const bool even = even_number(t.number);
+            out.anchors[k] = {even ? out.xc - plate_half : out.xc + plate_half, (first[at] + last[at]) / 2};
+            place(k, even ? out.xc - outer_dx : out.xc + outer_dx, y, even);
+            outer[even ? 1 : 0].push_back(k);
+        }
+    }
+    std::vector<ImRect> beside[2]; // [odd, even]: the badges that stay beside their tracks
+    for (auto& [key, trains] : near) {
+        const auto& s = out.stretches[key.first];
+        const bool even = key.second;
+        std::vector<ImRect*> boxes;
+        for (const auto k : trains) boxes.push_back(&out.badges[k]);
+        if (apart(boxes, s.top + badge_gap, s.bottom - badge_gap)) {
+            for (const auto k : trains) beside[even ? 1 : 0].push_back(out.badges[k]);
+            continue;
+        }
+        // More trains on the track than its room holds: beyond the plates with the others.
+        for (const auto k : trains) {
+            place(k, even ? out.xc - outer_dx : out.xc + outer_dx, out.anchors[k].y, even);
+            outer[even ? 1 : 0].push_back(k);
+        }
+    }
+    for (int side = 0; side < 2; ++side) {
+        std::vector<ImRect*> boxes;
+        for (const auto k : outer[side]) boxes.push_back(&out.badges[k]);
+        settle(std::move(boxes), beside[side]);
+    }
+    return out;
+}
+
+void draw_graph_mini(GraphMini& mini, Context& context, const ImVec2 size, GraphView* graph) {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     if (mini.stations.size() < 2 || size.x < 200.0f || size.y < 120.0f) {
         ImGui::Dummy(size);
@@ -1891,89 +2131,135 @@ void draw_graph_mini(GraphMini& mini, Context& context, const ImVec2 size) {
     auto* list = ImGui::GetWindowDrawList();
     const Faces faces = faces_of(context);
     const ImU32 dim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
-    const float xc = std::floor(origin.x + size.x / 2);
-    const float x_even = xc - 16.0f; // track II, the even trains': up the picture
-    const float x_odd = xc + 16.0f;
-    // The stations' boxes: lower on a line of many stations, and none over another.
-    const float box = std::clamp((size.y - 20.0f) / static_cast<float>(mini.stations.size()) - 8.0f, 18.0f, 30.0f);
-    const float top = origin.y + box / 2 + 10.0f;
-    const float bottom = origin.y + size.y - box / 2 - 10.0f;
-    std::vector<double> kms;
-    for (const auto& s : mini.stations) kms.push_back(s.km);
-    std::vector<float> ys;
-    for (const float place : spread(kms, bottom - top, box + 6.0f)) ys.push_back(std::floor(top + place));
-    const auto blocks_of = [&](const std::size_t stretch) { return stretch < mini.blocks.size() ? mini.blocks[stretch] : 4; };
-    const auto is_even = [](const std::string& number) {
-        for (auto it = number.rbegin(); it != number.rend(); ++it)
-            if (*it >= '0' && *it <= '9') return (*it - '0') % 2 == 0;
-        return false;
-    };
+    const ImU32 bg = ImGui::GetColorU32(ImGuiCol_WindowBg);
+    const GraphRows* rows = graph && graph->rows.first.size() == mini.stations.size() ? &graph->rows : nullptr;
+    const GraphMiniLayout lay = graph_mini_layout(mini, context, origin, size, rows);
+    const float xc = lay.xc;
+    using B = GraphMiniLayout::Blocks;
+    const ImRect clip{{origin.x, lay.top}, {origin.x + size.x, lay.bottom}};
+    const auto seen = [&](const float a, const float b) { return b >= clip.Min.y && a <= clip.Max.y; };
     ImGui::PushID("graph_mini");
-    list->PushClipRect(origin, origin + size, true);
-    // The stretches: two tracks in block sections, the occupied ones red.
-    for (std::size_t i = 0; i + 1 < mini.stations.size(); ++i) {
-        const float ya = ys[i] + box / 2 + 6.0f;
-        const float yb = ys[i + 1] - box / 2 - 6.0f;
-        const int n = blocks_of(i);
+
+    // The header over the rows: the tracks' names with their directions (even trains up by II,
+    // odd ones down by I), and above them what the rows seen draw simpler than in full.
+    {
+        const float ty = std::floor(lay.top - faces.small.size - 4.0f);
+        if (ty >= origin.y) {
+            const float w2 = faces.small.font->CalcTextSizeA(faces.small.size, FLT_MAX, 0.0f, "II").x;
+            list->AddText(faces.small.font, faces.small.size, {lay.x_even - 9.0f - w2, ty}, dim, "II");
+            list->AddText(faces.small.font, faces.small.size, {lay.x_odd + 9.0f, ty}, dim, "I");
+            const float cy = ty + faces.small.size / 2;
+            list->AddTriangleFilled({lay.x_even - 5.0f, cy + 4.0f}, {lay.x_even, cy - 4.0f}, {lay.x_even + 5.0f, cy + 4.0f}, rgb(176, 184, 196));
+            list->AddTriangleFilled({lay.x_odd - 5.0f, cy - 4.0f}, {lay.x_odd, cy + 4.0f}, {lay.x_odd + 5.0f, cy - 4.0f}, rgb(176, 184, 196));
+        }
+        bool hidden = false;
+        bool counted = false;
+        for (const auto& s : lay.stretches) {
+            if (!seen(s.top, s.bottom)) continue;
+            // A stretch of one section drawn as its tracks has lost nothing but its arrows.
+            hidden = hidden || s.shown == B::none || (s.shown == B::tracks && s.blocks > 1);
+            counted = counted || s.shown == B::count;
+        }
+        // The numbers want their word more than the hidden ones (they show they are not there).
+        const char* note = counted ? tr("The number between the tracks: block sections") : hidden ? tr("Where there is little room, block sections are hidden") : nullptr;
+        const ImVec2 a{origin.x + 6.0f, origin.y + 2.0f};
+        const ImVec2 b{origin.x + size.x - 6.0f, ty - 1.0f};
+        if (note && b.y - a.y >= faces.small.size) {
+            const std::string text = fitted(faces.small, note, b.x - a.x);
+            const float w = faces.small.font->CalcTextSizeA(faces.small.size, FLT_MAX, 0.0f, text.c_str()).x;
+            list->PushClipRect(a, b, true);
+            list->AddText(faces.small.font, faces.small.size, {std::floor(xc - w / 2), a.y}, diagram::colour("callout"), text.c_str());
+            list->PopClipRect();
+        }
+    }
+
+    list->PushClipRect(clip.Min, clip.Max, true);
+    // The stretches: two tracks in block sections, the occupied ones red; simpler where there is less room.
+    for (std::size_t i = 0; i < lay.stretches.size(); ++i) {
+        const auto& s = lay.stretches[i];
+        if (s.shown == B::none || !seen(s.top, s.bottom)) continue;
+        const int n = s.blocks;
+        const bool full = s.shown == B::all;
+        const float ya = full ? s.top + 4.0f : s.top;
+        const float yb = full ? s.bottom - 4.0f : s.bottom;
         const float step = (yb - ya) / static_cast<float>(n);
         for (int side = 0; side < 2; ++side) {
             const bool even = side == 0;
-            const float x = even ? x_even : x_odd;
-            for (int k = 0; k < n; ++k) {
-                bool occupied = false;
+            const float x = even ? lay.x_even : lay.x_odd;
+            const auto occupied = [&](const int k) {
                 for (const auto& t : mini.trains)
-                    if (t.stretch == static_cast<int>(i) && t.block == k && (t.track == "II") == even) occupied = true;
-                list->AddLine({x, ya + static_cast<float>(k) * step + 2.0f}, {x, ya + static_cast<float>(k + 1) * step - 2.0f},
-                              diagram::colour(occupied ? "occupied" : "track"), 4.0f);
+                    if (t.stretch == static_cast<int>(i) && t.block == k && (t.track == "II") == even) return true;
+                return false;
+            };
+            if (full) {
+                for (int k = 0; k < n; ++k)
+                    list->AddLine({x, ya + static_cast<float>(k) * step + 2.0f}, {x, ya + static_cast<float>(k + 1) * step - 2.0f},
+                                  diagram::colour(occupied(k) ? "occupied" : "track"), 4.0f);
+                for (int k = 1; k < n; ++k)
+                    list->AddLine({x - 6.0f, ya + static_cast<float>(k) * step}, {x + 6.0f, ya + static_cast<float>(k) * step}, diagram::colour("joint"), 1.5f);
+                // The direction: even trains up by II, odd ones down by I.
+                const float d = even ? -1.0f : 1.0f;
+                const float ay = even ? ya - 1.0f : yb + 1.0f;
+                list->AddTriangleFilled({x - 5.0f, ay - 6.0f * d}, {x, ay + 2.0f * d}, {x + 5.0f, ay - 6.0f * d}, rgb(176, 184, 196));
+            } else {
+                // One line a track, red over the sections a train is in, no joints.
+                list->AddLine({x, ya}, {x, yb}, diagram::colour("track"), 4.0f);
+                for (int k = 0; k < n; ++k)
+                    if (occupied(k)) list->AddLine({x, ya + static_cast<float>(k) * step}, {x, ya + static_cast<float>(k + 1) * step}, diagram::colour("occupied"), 4.0f);
             }
-            for (int k = 1; k < n; ++k)
-                list->AddLine({x - 6.0f, ya + static_cast<float>(k) * step}, {x + 6.0f, ya + static_cast<float>(k) * step}, diagram::colour("joint"), 1.5f);
-            if (i == 0) {
-                const char* name = even ? "II" : "I";
-                const float w = faces.small.font->CalcTextSizeA(faces.small.size, FLT_MAX, 0.0f, name).x;
-                list->AddText(faces.small.font, faces.small.size, {even ? x - 9.0f - w : x + 9.0f, ya + 6.0f}, dim, name);
-            }
-            // The direction: even trains up by II, odd ones down by I.
-            const float d = even ? -1.0f : 1.0f;
-            const float ay = even ? ya - 1.0f : yb + 1.0f;
-            list->AddTriangleFilled({x - 5.0f, ay - 6.0f * d}, {x, ay + 2.0f * d}, {x + 5.0f, ay - 6.0f * d}, rgb(176, 184, 196));
+        }
+        if (s.shown == B::count) {
+            const std::string number = std::to_string(n);
+            list->AddRectFilled({xc - 9.0f, std::floor((s.top + s.bottom) / 2 - faces.small.size / 2)}, {xc + 9.0f, std::floor((s.top + s.bottom) / 2 + faces.small.size / 2)}, bg);
+            text_centred(list, faces.small, {xc, (s.top + s.bottom) / 2}, dim, number.c_str());
         }
     }
-    for (std::size_t i = 0; i < mini.stations.size(); ++i) {
-        const ImVec2 a{xc - 92.0f, ys[i] - box / 2};
-        const ImVec2 b{xc + 92.0f, ys[i] + box / 2};
-        list->AddRectFilled(a, b, rgb(18, 20, 26), 4.0f);
-        list->AddRect(a, b, rgb(78, 84, 96), 4.0f);
-        text_centred(list, faces.bold, {xc, ys[i]}, rgb(232, 236, 244), fitted(faces.bold, mini.stations[i].name, 172.0f).c_str());
+    // A train beside the plates on a stretch with no room for it: a leader to where it is.
+    for (std::size_t k = 0; k < mini.trains.size(); ++k) {
+        const auto& t = mini.trains[k];
+        const ImRect& at = lay.badges[k];
+        if (t.stretch < 0 || at.GetWidth() <= 0.0f) continue;
+        const bool even = t.track == "II";
+        const ImVec2 from{even ? at.Max.x : at.Min.x, (at.Min.y + at.Max.y) / 2};
+        if (std::abs(from.x - lay.anchors[k].x) > near_dx + 2.0f) list->AddLine(from, lay.anchors[k], diagram::mix(dim, bg, 0.3f), 1.0f);
     }
-    for (std::size_t i = 0; i < mini.trains.size(); ++i) {
-        const auto& t = mini.trains[i];
-        const ImU32 col = graph_colour(graph_kind(t.number, t.kind).colour);
-        const bool chosen = t.number == mini.selected;
-        ImRect at;
-        if (t.stretch >= 0 && static_cast<std::size_t>(t.stretch) + 1 < mini.stations.size()) {
-            const auto s = static_cast<std::size_t>(t.stretch);
-            const float ya = ys[s] + box / 2 + 6.0f;
-            const float yb = ys[s + 1] - box / 2 - 6.0f;
-            const float y = ya + (static_cast<float>(t.block) + 0.5f) * (yb - ya) / static_cast<float>(blocks_of(s));
-            const bool even = t.track == "II";
-            at = badge(list, faces, {even ? x_even - 14.0f : x_odd + 14.0f, y}, even, t.number, even ? -1 : +1, col, t.delay, chosen);
-        } else {
-            float y = top;
-            for (std::size_t s = 0; s < mini.stations.size(); ++s)
-                if (mini.stations[s].name == t.station) y = ys[s];
-            y += t.dy;
-            const bool even = is_even(t.number);
-            at = badge(list, faces, {even ? xc - 100.0f : xc + 100.0f, y}, even, t.number, even ? -1 : +1, col, t.delay, chosen);
-            if (!t.track.empty()) {
-                // The station's track it stands on («4П»), beyond the badge.
-                const std::string& name = t.track;
-                const float w = faces.small.font->CalcTextSizeA(faces.small.size, FLT_MAX, 0.0f, name.c_str()).x;
-                list->AddText(faces.small.font, faces.small.size, {even ? at.Min.x - 6.0f - w : at.Max.x + 6.0f, std::floor(y - faces.small.size / 2)}, dim, name.c_str());
-            }
+    // The plates: the name cut to its width (a click gives it in full).
+    for (std::size_t i = 0; i < lay.plates.size(); ++i) {
+        const ImRect& p = lay.plates[i];
+        if (!seen(p.Min.y, p.Max.y)) continue;
+        const auto& name = mini.stations[i].name;
+        const bool chosen = !mini.selected_station.empty() && name == mini.selected_station;
+        list->AddRectFilled(p.Min, p.Max, rgb(18, 20, 26), 4.0f);
+        list->AddRect(p.Min, p.Max, chosen ? diagram::colour("selected") : rgb(78, 84, 96), 4.0f, 0, chosen ? 2.0f : 1.0f);
+        list->PushClipRect(p.Min, p.Max, true);
+        text_centred(list, faces.bold, p.GetCenter(), rgb(232, 236, 244), fitted(faces.bold, name, plate_half * 2 - 12.0f).c_str());
+        list->PopClipRect();
+        ImGui::SetCursorScreenPos({p.Min.x, std::max(p.Min.y, clip.Min.y)});
+        ImGui::PushID(static_cast<int>(i));
+        const float h = std::min(p.Max.y, clip.Max.y) - std::max(p.Min.y, clip.Min.y);
+        if (h >= 1.0f && ImGui::InvisibleButton("##station", {p.GetWidth(), h})) {
+            mini.selected_station = name;
+            context.actions.push_back("graph.select:station:" + name);
+        }
+        if (h >= 1.0f && ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::PopID();
+    }
+    // The trains' badges.
+    for (std::size_t k = 0; k < mini.trains.size(); ++k) {
+        const auto& t = mini.trains[k];
+        const ImRect& at = lay.badges[k];
+        if (at.GetWidth() <= 0.0f || !seen(at.Min.y, at.Max.y)) continue;
+        const bool even = t.stretch >= 0 ? t.track == "II" : even_number(t.number);
+        badge(list, faces, {at.Min.x, (at.Min.y + at.Max.y) / 2}, false, t.number, even ? -1 : +1, graph_colour(graph_kind(t.number, t.kind).colour), t.delay, t.number == mini.selected);
+        if (t.stretch < 0 && !t.track.empty()) {
+            // The station's track it stands on («4П»), beyond the badge.
+            const std::string& name = t.track;
+            const float w = faces.small.font->CalcTextSizeA(faces.small.size, FLT_MAX, 0.0f, name.c_str()).x;
+            list->AddText(faces.small.font, faces.small.size, {even ? at.Min.x - 6.0f - w : at.Max.x + 6.0f, std::floor((at.Min.y + at.Max.y) / 2 - faces.small.size / 2)}, dim,
+                          name.c_str());
         }
         ImGui::SetCursorScreenPos(at.Min);
-        ImGui::PushID(static_cast<int>(i));
+        ImGui::PushID(static_cast<int>(1000000 + k));
         if (ImGui::InvisibleButton("##train", at.GetSize())) {
             mini.selected = t.number;
             context.actions.push_back("graph.select:train:" + t.number);
@@ -1981,6 +2267,11 @@ void draw_graph_mini(GraphMini& mini, Context& context, const ImVec2 size) {
         ImGui::PopID();
     }
     list->PopClipRect();
+    // The wheel over it scrolls the graph beside it: the rows stay in step.
+    const ImGuiIO& io = ImGui::GetIO();
+    if (rows && io.MouseWheel != 0.0f && !io.KeyCtrl && !io.KeyShift && ImGui::IsWindowHovered() && ImRect(origin, origin + size).Contains(io.MousePos) &&
+        rows->scrolls())
+        graph->scroll = std::clamp(static_cast<double>((rows->offset - io.MouseWheel * 60.0f) / (rows->content - rows->shown)), 0.0, 1.0);
     ImGui::PopID();
     ImGui::SetCursorScreenPos(origin);
     ImGui::Dummy(size);

@@ -32,9 +32,12 @@ what the DLLs post play in the viewer (the sections below).
   1024 cost 0.3 %. One-shots play on.
 - **Viewer:**
   - flags `--no-sound` and `--volume <0..1>` (default 0.5);
-    `--sound-offline` runs the sounds without a device (nothing is heard,
-    voices do not advance): with `OPENRTS_SOUND_TRACE` it shows which groups
-    go on;
+    `--sound-offline` runs the sounds without a device (nothing is heard;
+    since 2026-12-20 the mix is made all the same, the frame's time of it,
+    so voices play on and end as heard and the output's level is measured):
+    with `OPENRTS_SOUND_TRACE` it shows which groups go on, and what the
+    САВПЭ says, at what volume in the mixer and how loud the output is
+    while it plays (docs/savpe.md);
   - a volume slider and a voice count in the panel (all, and those heard);
   - world-sound counters in the route section.
   - Automated runs use `--no-sound`.
@@ -221,7 +224,18 @@ The action of a trigger is the first keyword found in this order:
     the end of the file.
 
   A loop started and released with a jump in the same frame therefore
-  plays almost nothing.
+  plays almost nothing. The new buffer plays once, with a `Fade` too (the
+  fade timers are set, the buffer is played without looping).
+- **Content (2ЭС4К, case 6 re-read 2026-12-20):** the cab's and the outside
+  typhon (`xES4k-cab.sms`, `xES4k-eng.sms`: 8 `HaltPlayback` and
+  `StartLoopRelease`, 9 `…WithJump`; 8 / 9 come as the horn, on Space, goes
+  on / off, once each). `Tifon.wav` has a `smpl` loop
+  at frames 5904–23183 of 93 292 (0.12–0.48 s of 1.94 s); after it come
+  0.57 s more of the horn and 0.9 s of its decay. By the code above the
+  jump lands in the file's last 0–0.48 s, 13–20 dB under the horn, yet
+  testers hear RTS play the horn out to its end (UNKNOWN why: rts1.exe has
+  no other path for it, and its wave loader converts nothing). openRTS
+  keeps the part after the loop whole ("Actions" below).
 - **Codes per frame** (`0x4A8284`): before the streams, the queue goes
   through the trigger pairs (`0x4A874C`). A sound object that takes 1700
   codes within 2000 updates stops taking codes ("Sound object generates too
@@ -508,6 +522,16 @@ for variables no owner sends: only its wheels were heard.
   of 1.78 s) sounded 1.7 s, in RTS a moment (testers).
   Started and released in one update, the sound stops at once (the ChS4t's
   auxiliary compressor above 7 atm: silent, as in RTS).
+  - **Let go inside its loop region** (2026-12-20), it never goes past the
+    region's end: the part after the loop plays whole. The 2ЭС4К's
+    `Tifon.wav` (region 0.12–0.48 s of 1.94 s, then 1.46 s of horn and its
+    decay) landed in its last half second, so the horn cut off at the
+    release (testers: RTS plays it out). Where the part after the loop is
+    no longer than the part before it (the ЭР9П: 0.36 s after, 0.49 s
+    before), every place stays RTS's; let go in its attack (a tap), it
+    still plays as much of the end as was played.
+  - **After a jump** the rest plays once, with a `Fade` too (RTS case 6).
+    Until 2026-12-20 a jump with a `Fade` kept looping while it faded.
 - **`Fade`:** a started loop fades in, a released loop fades out and stops.
   A one-shot starts at its volume (CONFIRMED, `0x4A8C00`: `PlayOneShot`
   sets no fade timer, `StartLoop` and `StartLoopRelease` set both to the
@@ -862,6 +886,25 @@ Each has its checkbox in the sound settings (the launcher's and the
 panel's General tab), all on by default (`viewer_state.hpp`,
 `SoundExtras`).
 
+- **The САВПЭ's speaker** (2026-12-21). openRTS's САВПЭ announcements
+  heard through a loudspeaker (`audio/speaker_filter.hpp`, the
+  announcer's `set_speaker`): "clean" as the files are; "car speaker"
+  (the default) narrow (360-3400 Hz, the cone's honk at 1.7 kHz), a
+  little overdriven, the mains hum and hiss; "worn out" narrower
+  (520-2600 Hz), driven hard with one side clipping first, on a cheap
+  weak amplifier with no ground (testers): its supply sags on the file's
+  loudest parts (from its own 95th percentile, so on any file) and its
+  rails come down, a peak past them is cut flat and punches through with a
+  crackle; the mains buzz (the rectifier's 100 Hz spikes and a 50 Hz
+  imbalance, out of the cone's band, louder as it draws) heard in the
+  pauses too. A harder overload all along was tried and found too much.
+  The cone
+  rattling on the loud parts, a loose contact crackling and dropping the
+  sound for 15-60 ms now and then. Each file keeps its level (at most
+  4 times up) and length; a playback effect, the files are not changed.
+  Chosen by three buttons under the checkboxes, or Esc → "Settings" →
+  "Sound" → "САВПЭ speaker" (`sound_savpe_speaker`). An installed
+  Usavp.dll's own sounds are not touched.
 - **Rain and snow on the body inside.** In the cab or a salon of the
   player's train `rain_in.sms` / `snow_in.sms` play too (CabCam,
   PassengerCam: RTS never starts them for the weather), heard at the

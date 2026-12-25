@@ -35,4 +35,7 @@ void texture_destroy(WGPUTexture texture);
 #define wgpuTextureDestroy(texture) ::openrts::renderer::ledger::texture_destroy(texture)
 #endif
 
+// The frame's draws, dispatches and pipelines counted too (gpu_work.hpp).
+#include <openrts/renderer/gpu_work_hooks.hpp>
+
 #endif

@@ -35,7 +35,7 @@ constexpr Named palette[] = {
     {"blocked", rgb(255, 150, 40)},       {"sw_lock", rgb(235, 50, 50)},         {"local", rgb(64, 214, 200)},
     {"preview", rgb(120, 226, 255)},      {"queued", rgb(40, 186, 255)},         {"candidate", rgb(130, 205, 255)},
     {"selected", rgb(90, 200, 255)},      {"nodata", rgb(232, 72, 220)},         {"joint", rgb(214, 218, 226)},
-    {"joint_foul", rgb(235, 60, 60)},     {"platform", rgb(34, 38, 46)},         {"lamp_red", rgb(255, 46, 46)},
+    {"joint_foul", rgb(235, 60, 60)},     {"platform", rgb(62, 70, 86)},         {"lamp_red", rgb(255, 46, 46)},
     {"lamp_yellow", rgb(255, 206, 40)},   {"lamp_green", rgb(40, 222, 100)},     {"lamp_white", rgb(228, 234, 255)},
     {"lamp_blue", rgb(64, 122, 255)},     {"lamp_off", rgb(54, 58, 64)},         {"pass", rgb(255, 140, 110)},
     {"freight", rgb(122, 176, 255)},      {"suburb", rgb(112, 226, 140)},        {"shunt", rgb(226, 226, 234)},
@@ -43,6 +43,7 @@ constexpr Named palette[] = {
     {"error", rgb(242, 84, 72)},          {"info", rgb(88, 164, 250)},           {"neutral", rgb(150, 154, 162)},
     {"callout", rgb(180, 132, 255)},      {"mast", rgb(150, 156, 166)},          {"label", rgb(214, 220, 230)},
     {"section_label", rgb(126, 134, 146)}, {"switch_number", rgb(190, 196, 206)}, {"stroke", rgb(226, 230, 236)},
+    {"platform_edge", rgb(176, 186, 204)},
 };
 
 ImU32 named(const std::string_view name) noexcept {
@@ -508,17 +509,47 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         return std::any_of(st.foul_joints.begin(), st.foul_joints.end(), [&](const Point j) { return distance(j, p) < 1e-3; });
     };
 
-    // Platforms.
+    // Platforms. A bar runs its platform's whole length (dispatchers
+    // 2026-12-24: «платформы короткие», cut around every name and head they
+    // kept 40-60 % of it); a text or a signal over it stands on a backing of
+    // the band's colour with a trace of the bar's (testers 2026-12-21: a bar
+    // never hides a text). The bars go to the bottom layer, the backings
+    // over them, everything else on top.
+    ImDrawListSplitter layers;
+    layers.Split(list, 3);
+    layers.SetCurrentChannel(list, 0);
+    std::vector<ImRect> bars;
+    const ImU32 backing_col = mix(bg, named("platform"), 0.25f);
     if (options.platforms) {
         for (const auto& p : layout.platforms) {
             const ImVec2 a = G(p.a);
             const ImVec2 b = G(p.b);
             const ImRect box{{std::min(a.x, b.x), std::min(a.y, b.y)}, {std::max(a.x, b.x), std::max(a.y, b.y)}};
+            bars.push_back(box);
+            // A bar seen at once, as a console's: a lighter fill than the
+            // band and a light outline, apart from the track's grey and the
+            // routes' and occupancy's colours (testers 2026-12-21: the dim
+            // box was «платформа для карликов»). Its text, a name of its
+            // own, only where it fits inside.
             list->AddRectFilled(box.Min, box.Max, named("platform"));
-            list->AddRect(box.Min, box.Max, mix(named("platform"), rgb(120, 130, 150), 0.25f));
-            if (box.GetHeight() >= 15.0f) text(list, f_small, box.GetCenter(), "mm", mix(named("track"), bg, 0.25f), p.text);
+            list->AddRect(box.Min, box.Max, named("platform_edge"), 0.0f, 0, std::max(1.0f, LW * 0.5f));
+            const ImVec2 size = f_small.font->CalcTextSizeA(f_small.size, FLT_MAX, 0.0f, p.text.data(), p.text.data() + p.text.size());
+            if (!p.text.empty() && box.GetHeight() >= size.y + 2.0f && box.GetWidth() >= size.x + 6.0f)
+                text(list, f_small, box.GetCenter(), "mm", named("label"), p.text);
         }
     }
+    layers.SetCurrentChannel(list, 2);
+    // A text's or a signal's backing where it stands over a bar (2 px round it).
+    const auto backing = [&](const ImRect& r) {
+        if (bars.empty()) return;
+        layers.SetCurrentChannel(list, 1);
+        for (const auto& b : bars) {
+            const ImVec2 lo{std::max(r.Min.x - 2.0f, b.Min.x), std::max(r.Min.y - 2.0f, b.Min.y)};
+            const ImVec2 hi{std::min(r.Max.x + 2.0f, b.Max.x), std::min(r.Max.y + 2.0f, b.Max.y)};
+            if (hi.x > lo.x && hi.y > lo.y) list->AddRectFilled(lo, hi, backing_col);
+        }
+        layers.SetCurrentChannel(list, 2);
+    };
     // Candidate tracks glow under the lines.
     for (const auto& t : layout.tracks)
         if (st.candidate_tracks.contains(t.section)) list->AddLine(G(t.a), G(t.b), mix(named("candidate"), bg, 0.66f), LW * 2.3f);
@@ -732,8 +763,9 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         const float cap = f_sw.size * 0.62f;
         const float reach = std::abs(n.x) * size.x / 2 + std::abs(n.y) * cap / 2 + 3.0f;
         float from = s.stroke_from, to = s.stroke_to;
+        const float side = s.other_side ? -1.0f : 1.0f; // the number mirrored through the point (the builder)
         for (int attempt = 0; attempt < 3; ++attempt) {
-            const ImVec2 ctr = at + u * (U * (from + to) * 0.5f) + n * (off + reach);
+            const ImVec2 ctr = at + (u * (U * (from + to) * 0.5f) + n * (off + reach)) * side;
             const ImRect nb{{ctr.x - size.x / 2 - 2, ctr.y - cap / 2 - 2}, {ctr.x + size.x / 2 + 2, ctr.y + cap / 2 + 2}};
             bool clash = false;
             for (const auto& b : placed_numbers) clash = clash || b.Overlaps(nb);
@@ -745,7 +777,8 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         const ImVec2 sb = at + u * (U * to) + n * off;
         list->AddLine(sa, sb, named("stroke"), 2.2f);
         const ImVec2 mid = (sa + sb) * 0.5f;
-        const ImRect tb = text(list, f_sw, mid + n * reach, "mm", col, s.number);
+        const ImRect tb = text(list, f_sw, at + (mid - at + n * reach) * side, "mm", col, s.number);
+        backing(tb);
         placed_numbers.push_back(tb);
         ImRect box = tb;
         if (state.local) {
@@ -795,6 +828,7 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         const ImVec2 base = G(s.at);
         int side = s.dir > 0 ? 1 : -1;
         if (s.wrong_track) side = -side; // left of the way its trains run
+        if (s.other_side) side = -side;  // away from a platform's bar (the builder)
         const float d = static_cast<float>(s.dir);
         const float r = r_l * (s.kind == SignalKind::shunt ? 0.9f : 1.0f);
         const float sy = base.y + side * (LW / 2 + U * 0.62f);
@@ -848,6 +882,7 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         const float bx0 = std::min({nb.Min.x, lens_x0, base.x});
         const float bx1 = std::max({nb.Max.x, lens_x1, base.x});
         const ImRect box{{bx0 - 3, sy - r - 4}, {bx1 + 3, sy + r + 4}};
+        backing({{std::min(bx0, base.x - 1.0f), std::min(nb.Min.y, sy - r)}, {std::max(bx1, base.x + 1.0f), std::max(nb.Max.y, sy + r)}});
         if (state.blocked) {
             draw_icon(list, "lock", {d > 0 ? lens_x1 + 10 : lens_x0 - 10, sy - side * (r + 6)}, std::max(13.0f, U * 0.6f), named("blocked"), bg);
             list->AddLine({lens_x0, sy - r - 1}, {lens_x1, sy + r + 1}, named("blocked"), 2.0f);
@@ -866,14 +901,15 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
                                                                           : (l.small ? rgb(210, 216, 226) : rgb(226, 230, 238));
             const Sized f = l.small ? pick(sans_bold_sizes(), std::clamp(U * 0.58f, 13.0f, 17.0f) * arial) : f_track;
             const ImVec2 p = G(l.at);
-            text(list, f, {p.x, p.y - LW / 2 - 3}, "mb", colr, l.text);
+            if (l.below) backing(text(list, f, {p.x, p.y + LW / 2 + 3}, "mt", colr, l.text)); // a platform's bar over its line
+            else backing(text(list, f, {p.x, p.y - LW / 2 - 3}, "mb", colr, l.text));
         }
     }
     if (options.section_names) {
         for (const auto& l : layout.section_labels) {
             // A release timer in the section's middle stands where its name is.
             if (const auto r = st.release.find(l.section); r != st.release.end() && r->second.timer && !r->second.at) continue;
-            text(list, f_sec, G(l.at), "mm", st.nodata.contains(l.section) ? named("nodata") : named("section_label"), l.text);
+            backing(text(list, f_sec, G(l.at), "mm", st.nodata.contains(l.section) ? named("nodata") : named("section_label"), l.text));
         }
     }
     for (const auto& [section, rv] : st.release) {
@@ -1016,6 +1052,7 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         if (const auto b = frame_of(*hovered))
             list->AddRect(b->Min - ImVec2{2, 2}, b->Max + ImVec2{2, 2}, mix(named("selected"), bg, 0.45f), 3.0f, 0, 1.5f);
 
+    layers.Merge(list);
     list->PopClipRect();
     return g;
 }

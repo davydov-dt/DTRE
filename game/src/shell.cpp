@@ -110,6 +110,10 @@ constexpr const char* launch_facts[] = {
 struct BuildResult {
     std::unique_ptr<viewer::ViewerScene> scene;
     std::string error;
+    // A network game's clock, season and weather as the server gave them.
+    int minutes = -1;
+    int season = -1;
+    int weather = -1;
 };
 
 [[nodiscard]] std::string utf8(const fs::path& path) {
@@ -139,12 +143,15 @@ BuildResult build_session(const SessionRequest& request, std::atomic<int>& stage
         std::shared_ptr<net::RtsConnection> connection;
         std::vector<net::ReceivedPackage> early;
         std::shared_ptr<const net::Snapshot> snapshot;
+        int server_minutes = -1, server_season = -1, server_weather = -1;
         if (request.network) {
             connection = std::make_shared<net::RtsConnection>();
             std::string error;
             const auto reply = viewer::login_server(*connection, request.address, request.nick, request.console, &error,
                                                     request.password, request.relay_room, request.relay_ticket);
             if (!reply) return {nullptr, error.empty() ? std::string(viewer::tr("The server did not answer.")) : error};
+            if (reply->season < 4) server_season = reply->season;
+            if (reply->weather < 3) server_weather = reply->weather;
             progress = 0.25f;
             const auto server_route = net::to_utf8(reply->route);
             const auto bytes = viewer::wait_for_world(*connection, request.address, request.nick, server_route, early,
@@ -161,6 +168,12 @@ BuildResult build_session(const SessionRequest& request, std::atomic<int>& stage
             }
             auto read = net::read_snapshot(*bytes);
             for (const auto& problem : read.problems) std::cout << viewer::trf("snapshot: %s", problem.c_str()) << '\n';
+            if (read.snapshot.time) {
+                auto minutes = static_cast<long long>(std::llround(static_cast<double>(*read.snapshot.time) / 60.0));
+                minutes %= 24 * 60;
+                if (minutes < 0) minutes += 24 * 60;
+                server_minutes = static_cast<int>(minutes);
+            }
             snapshot = std::make_shared<const net::Snapshot>(std::move(read.snapshot));
             if (const auto folder = core::VirtualPath::parse("ROUTES")) {
                 bool found = false;
@@ -232,7 +245,12 @@ BuildResult build_session(const SessionRequest& request, std::atomic<int>& stage
         if (!loaded.error.empty()) return {nullptr, loaded.error};
         stage = 2;
         progress = 0.62f;
-        return {std::move(loaded.scene), {}};
+        BuildResult result;
+        result.scene = std::move(loaded.scene);
+        result.minutes = server_minutes;
+        result.season = server_season;
+        result.weather = server_weather;
+        return result;
     } catch (const std::exception& error) {
         return {nullptr, std::string("Ошибка загрузки: ") + error.what()};
     } catch (...) {
@@ -567,6 +585,12 @@ void GameShell::update(renderer::ModelRenderer& renderer, viewer::ViewerCamera& 
         if (!result.scene) {
             s.menu.session_failed(result.error.empty() ? "Не удалось загрузить маршрут" : result.error);
         } else {
+            if (result.minutes >= 0) s.request.minutes = result.minutes;
+            if (result.season >= 0) s.request.season = result.season;
+            if (result.weather >= 0) s.request.weather = result.weather;
+            // The loading screen took the local choices; the server's now
+            // replace them once its scene is here.
+            if (s.request.network) s.clock_pending = true;
             s.session = std::move(result.scene);
             s.session_attached = false;
             s.build_progress = 0.62f;
@@ -1144,6 +1168,14 @@ std::string GameShell::world_report() const { return state_->session ? state_->s
 std::optional<double> GameShell::take_time_of_day() {
     return state_->session ? state_->session->take_time_of_day() : std::nullopt;
 }
+
+std::optional<viewer::ViewerScene::ServerClock> GameShell::server_clock() const {
+    return state_->session ? state_->session->server_clock() : std::nullopt;
+}
+
+bool GameShell::networked() const { return state_->session && state_->session->networked(); }
+
+bool GameShell::networked_without_train() const { return state_->session && state_->session->networked_without_train(); }
 
 fs::path GameShell::saves_folder() const { return state_->session ? state_->session->saves_folder() : fs::path(); }
 

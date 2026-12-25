@@ -102,19 +102,34 @@ struct Internet {
     return out;
 }
 
-} // namespace
+// http:// to this computer itself (local tests of a site): 127.0.0.1,
+// localhost, [::1], with or without a port.
+[[nodiscard]] bool loopback_http(const std::string& url) {
+    for (const char* host : {"http://127.0.0.1", "http://localhost", "http://[::1]"}) {
+        const std::string_view prefix(host);
+        if (url.rfind(prefix, 0) != 0) continue;
+        if (url.size() == prefix.size()) return true;
+        const char next = url[prefix.size()];
+        if (next == ':' || next == '/' || next == '?') return true;
+    }
+    return false;
+}
 
-HttpResponse http_get(const HttpRequest& request, const std::function<bool(const char*, std::size_t)>& sink) {
+// One request: GET without a body, or another method with one.
+HttpResponse perform(const std::wstring& method, const std::string& url, const std::string& user_agent,
+                     const std::vector<std::pair<std::string, std::string>>& extra_headers, const std::string& body, const std::size_t most,
+                     const std::function<bool(const char*, std::size_t)>& sink, const bool allow_loopback) {
     HttpResponse response;
-    if (request.url.rfind("https://", 0) != 0) {
-        response.error = "not an https address: " + request.url;
+    const bool secure = url.rfind("https://", 0) == 0;
+    if (!secure && !(allow_loopback && loopback_http(url))) {
+        response.error = "not an https address: " + url;
         return response;
     }
-    if (request.user_agent.empty()) {
+    if (user_agent.empty()) {
         response.error = "no User-Agent";
         return response;
     }
-    const auto wide = widen(request.url);
+    const auto wide = widen(url);
     URL_COMPONENTS parts{};
     parts.dwStructSize = sizeof(parts);
     parts.dwHostNameLength = static_cast<DWORD>(-1);
@@ -129,7 +144,7 @@ HttpResponse http_get(const HttpRequest& request, const std::function<bool(const
     if (parts.lpszExtraInfo) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
 
     // The system's proxy (Windows 8.1 on), else the older default.
-    const auto agent = widen(request.user_agent);
+    const auto agent = widen(user_agent);
     Internet session(WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session.handle)
         session.handle = WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -152,17 +167,20 @@ HttpResponse http_get(const HttpRequest& request, const std::function<bool(const
     WinHttpSetOption(session.handle, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &protocols, sizeof(protocols));
 #endif
     Internet connection(WinHttpConnect(session.handle, host.c_str(), parts.nPort, 0));
-    Internet handle(connection.handle ? WinHttpOpenRequest(connection.handle, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                                           WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
+    Internet handle(connection.handle ? WinHttpOpenRequest(connection.handle, method.c_str(), path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                                           WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0)
                                       : nullptr);
     if (!handle.handle) {
         response.error = winhttp_message(GetLastError());
         return response;
     }
     std::wstring headers;
-    for (const auto& [name, value] : request.headers) headers += widen(name) + L": " + widen(value) + L"\r\n";
+    for (const auto& [name, value] : extra_headers) headers += widen(name) + L": " + widen(value) + L"\r\n";
+    // The body in one piece (a few MB at most here).
+    void* data = body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(body.data());
+    const auto size_sent = static_cast<DWORD>(body.size());
     if (!WinHttpSendRequest(handle.handle, headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
-                            headers.empty() ? 0 : static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+                            headers.empty() ? 0 : static_cast<DWORD>(-1L), data, size_sent, size_sent, 0) ||
         !WinHttpReceiveResponse(handle.handle, nullptr)) {
         response.error = winhttp_message(GetLastError());
         return response;
@@ -183,8 +201,8 @@ HttpResponse http_get(const HttpRequest& request, const std::function<bool(const
         }
         if (read == 0) return response;
         total += read;
-        if (total > request.most) {
-            response.error = "the answer is larger than " + std::to_string(request.most) + " bytes";
+        if (total > most) {
+            response.error = "the answer is larger than " + std::to_string(most) + " bytes";
             return response;
         }
         if (sink) {
@@ -200,9 +218,25 @@ HttpResponse http_get(const HttpRequest& request, const std::function<bool(const
     }
 }
 
+} // namespace
+
+HttpResponse http_get(const HttpRequest& request, const std::function<bool(const char*, std::size_t)>& sink) {
+    return perform(L"GET", request.url, request.user_agent, request.headers, {}, request.most, sink, false);
+}
+
+HttpResponse http_send(const HttpSend& request) {
+    return perform(widen(request.method), request.url, request.user_agent, request.headers, request.body, request.most, {}, true);
+}
+
 #else
 
 HttpResponse http_get(const HttpRequest&, const std::function<bool(const char*, std::size_t)>&) {
+    HttpResponse response;
+    response.error = "the network is reached on Windows only";
+    return response;
+}
+
+HttpResponse http_send(const HttpSend&) {
     HttpResponse response;
     response.error = "the network is reached on Windows only";
     return response;

@@ -1,8 +1,10 @@
 #include <openrts/audio/sound_bank.hpp>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <optional>
 
 #include <openrts/formats/sound.hpp>
 #include <openrts/ui/text.hpp>
@@ -52,18 +54,60 @@ void read_loop(const std::string_view bytes, AudioClip& clip) {
     if (clip.loop_start >= clip.loop_end) clip.loop_start = clip.loop_end = 0;
 }
 
-} // namespace
+[[nodiscard]] std::uint16_t u16(const std::string_view bytes, const std::size_t offset) {
+    std::uint16_t value = 0;
+    if (offset + 2 <= bytes.size()) std::memcpy(&value, bytes.data() + offset, 2);
+    return value;
+}
 
-std::shared_ptr<const AudioClip> decode_clip(const std::string_view bytes, std::string* error) {
-    const auto fail = [&](const std::string& message) -> std::shared_ptr<const AudioClip> {
-        if (error) *error = message;
-        return nullptr;
-    };
-    auto config = ma_decoder_config_init(ma_format_f32, 0, 0);
-    ma_decoder decoder;
-    if (ma_decoder_init_memory(bytes.data(), bytes.size(), &config, &decoder) != MA_SUCCESS) {
-        return fail("unsupported or damaged sound file");
+[[nodiscard]] std::string le32(const std::uint32_t v) { return std::string(reinterpret_cast<const char*>(&v), 4); }
+
+// A RIFF WAVE file's chunks as they are found, whatever their order (a
+// `LIST` before `fmt `, a `fact`, a `smpl` after the data): the `fmt `
+// chunk's body, the `fact` chunk's, and the data's bytes, cut at the file's
+// end (a writer that never went back to fill in the size leaves 0 or
+// 0xFFFFFFFF there, or more than there is).
+struct RiffWave {
+    std::string_view format, fact, data;
+    bool data_size_wrong = false;
+};
+[[nodiscard]] std::optional<RiffWave> read_riff_wave(const std::string_view bytes) {
+    if (bytes.size() < 12 || bytes.substr(0, 4) != "RIFF" || bytes.substr(8, 4) != "WAVE") return std::nullopt;
+    RiffWave out;
+    for (std::size_t offset = 12; offset + 8 <= bytes.size();) {
+        const auto id = bytes.substr(offset, 4);
+        std::size_t size = u32(bytes, offset + 4);
+        const std::size_t body = offset + 8;
+        const std::size_t left = bytes.size() - body;
+        if (id == "data") {
+            if (size == 0 || size > left) {
+                out.data_size_wrong = true;
+                size = left;
+            }
+            out.data = bytes.substr(body, size);
+        } else if (size > left) {
+            size = left;
+        }
+        if (id == "fmt ") out.format = bytes.substr(body, size);
+        else if (id == "fact") out.fact = bytes.substr(body, size);
+        offset = body + size + (size & 1);
     }
+    return out;
+}
+
+// The format tag's name for a message ("0x0160").
+[[nodiscard]] std::string format_tag_name(const std::uint16_t tag) {
+    char text[16];
+    std::snprintf(text, sizeof text, "0x%04X", static_cast<unsigned>(tag));
+    return text;
+}
+
+// Decodes with miniaudio, as `encoding` says (unknown: it tries each).
+[[nodiscard]] std::shared_ptr<AudioClip> miniaudio_decode(const std::string_view bytes, const ma_encoding_format encoding) {
+    auto config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    config.encodingFormat = encoding;
+    ma_decoder decoder;
+    if (ma_decoder_init_memory(bytes.data(), bytes.size(), &config, &decoder) != MA_SUCCESS) return nullptr;
     auto clip = std::make_shared<AudioClip>();
     clip->channels = decoder.outputChannels;
     clip->sample_rate = decoder.outputSampleRate;
@@ -85,7 +129,64 @@ std::shared_ptr<const AudioClip> decode_clip(const std::string_view bytes, std::
     }
     ma_decoder_uninit(&decoder);
     clip->samples.resize(static_cast<std::size_t>(clip->frames) * clip->channels);
-    if (clip->frames == 0 || clip->channels == 0) return fail("sound file has no samples");
+    return clip;
+}
+
+} // namespace
+
+std::shared_ptr<const AudioClip> decode_clip(const std::string_view bytes, std::string* error) {
+    const auto fail = [&](const std::string& message) -> std::shared_ptr<const AudioClip> {
+        if (error) *error = message;
+        return nullptr;
+    };
+    if (bytes.empty()) return fail(ui::tr("the file is empty"));
+    // A WAV: its chunks read here first (docs/sound.md), so that any WAV a
+    // voice pack may use plays or says why not: PCM 8/16/24/32 bits, float
+    // 32/64, A-law, µ-law, IMA and MS ADPCM through miniaudio; an MP3 in a
+    // WAV (format 0x0055, as some editors save it) by its MP3 data; the
+    // chunks in any order; a data size never filled in.
+    std::shared_ptr<AudioClip> clip;
+    if (const auto wave = read_riff_wave(bytes)) {
+        if (wave->format.size() < 16) return fail(ui::tr("a WAV without its format (no fmt chunk)"));
+        if (wave->data.empty()) return fail(ui::tr("a WAV without sound data (no data chunk, or it is empty)"));
+        std::uint16_t tag = u16(wave->format, 0);
+        if (tag == 0xFFFE && wave->format.size() >= 26) tag = u16(wave->format, 24); // WAVE_FORMAT_EXTENSIBLE: its subformat
+        const std::uint16_t channels = u16(wave->format, 2);
+        const std::uint16_t bits = u16(wave->format, 14);
+        if (channels == 0) return fail(ui::tr("a WAV with 0 channels in its format"));
+        if (tag == 0x0055 || tag == 0x0050) {
+            // MPEG audio inside a WAV: its data is an MP3 (or MP2) stream.
+            clip = miniaudio_decode(wave->data, ma_encoding_format_mp3);
+            if (!clip) return fail(ui::tr("an MP3 inside a WAV (format 0x0055) whose MP3 data cannot be read"));
+        } else if (tag == 1 || tag == 3 || tag == 6 || tag == 7 || tag == 2 || tag == 0x11) {
+            if ((tag == 1 && bits != 8 && bits != 16 && bits != 24 && bits != 32) || (tag == 3 && bits != 32 && bits != 64))
+                return fail(ui::trf("a WAV of %u bits a sample, which is not read (8, 16, 24 or 32 bits; float 32 or 64)",
+                                    static_cast<unsigned>(bits)));
+            // Written out again plainly for miniaudio (format, fact, data
+            // with its real size, in that order): the data size not filled
+            // in, the data before the format, chunks it would stop at.
+            {
+                std::string plain = "WAVE";
+                plain += "fmt " + le32(static_cast<std::uint32_t>(wave->format.size())) + std::string(wave->format);
+                if (wave->format.size() & 1) plain += '\0';
+                if (!wave->fact.empty()) {
+                    plain += "fact" + le32(static_cast<std::uint32_t>(wave->fact.size())) + std::string(wave->fact);
+                    if (wave->fact.size() & 1) plain += '\0';
+                }
+                plain += "data" + le32(static_cast<std::uint32_t>(wave->data.size())) + std::string(wave->data);
+                plain = "RIFF" + le32(static_cast<std::uint32_t>(plain.size())) + plain;
+                clip = miniaudio_decode(plain, ma_encoding_format_wav);
+            }
+            if (!clip) return fail(ui::trf("a WAV of format %s that cannot be read (damaged?)", format_tag_name(tag).c_str()));
+        } else {
+            return fail(ui::trf("a WAV of format %s, which is not read: save it as PCM 16 bits (or OGG, MP3, FLAC)",
+                                format_tag_name(tag).c_str()));
+        }
+    } else {
+        clip = miniaudio_decode(bytes, ma_encoding_format_unknown);
+        if (!clip) return fail(ui::tr("not a sound file openRTS reads (WAV, OGG, MP3, FLAC), or a damaged one"));
+    }
+    if (clip->frames == 0 || clip->channels == 0) return fail(ui::tr("the sound file has no samples"));
     read_loop(bytes, *clip);
     return clip;
 }
@@ -121,8 +222,19 @@ std::optional<core::VirtualPath> find_sound_file(const core::Vfs& vfs, const cor
 std::shared_ptr<const AudioClip> SoundBank::get(const core::VirtualPath& file) {
     if (const auto it = clips_.find(file.key()); it != clips_.end()) return it->second;
     std::string error;
-    auto clip = load_clip(*vfs_, file, &error);
+    auto clip = get(file, error);
     if (!clip) std::cout << ui::trf("sound '%s': %s", file.str().c_str(), error.c_str()) << '\n';
+    return clip;
+}
+
+std::shared_ptr<const AudioClip> SoundBank::get(const core::VirtualPath& file, std::string& error) {
+    if (const auto it = clips_.find(file.key()); it != clips_.end()) {
+        if (!it->second)
+            if (const auto why = errors_.find(file.key()); why != errors_.end()) error = why->second;
+        return it->second;
+    }
+    auto clip = load_clip(*vfs_, file, &error);
+    if (!clip) errors_[file.key()] = error;
     clips_.emplace(file.key(), clip);
     return clip;
 }

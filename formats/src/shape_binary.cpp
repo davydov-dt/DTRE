@@ -139,12 +139,27 @@ constexpr std::uint32_t no_uv = 0xFFFFFFFFu;
 struct VertexReference {
     std::uint32_t point_index{};
     std::uint32_t uv_index{};
+    std::uint32_t uv2_index = no_uv; // the second set's (`vertex_uvs ( 2 ... )`), else none
     std::uint32_t normal_index{};
     std::uint32_t colour1{};
     std::uint32_t colour2{};
 };
 
 using Normal = std::array<float, 3>;
+
+// The vertex's second UV set from its reference (`vertex_uvs ( 2 ... )`), or
+// its first set's again; whether it had one in range.
+bool set_second_uv(ShapeMeshVertex& vertex, const VertexReference& reference, const std::vector<float>& uv_points) {
+    const auto at = static_cast<std::size_t>(reference.uv2_index) * 2;
+    if (reference.uv2_index != no_uv && at + 1 < uv_points.size()) {
+        vertex.uv2[0] = uv_points[at];
+        vertex.uv2[1] = uv_points[at + 1];
+        return true;
+    }
+    vertex.uv2[0] = vertex.uv[0];
+    vertex.uv2[1] = vertex.uv[1];
+    return false;
+}
 
 [[nodiscard]] std::optional<std::vector<Normal>> read_normals(std::string_view body, const Block& table) {
     std::size_t offset = table.payload;
@@ -240,8 +255,13 @@ using Normal = std::array<float, 3>;
             : *uv_count > 0         ? read_u32(body, uv_offset, vertex_uvs->end)
                                     : std::optional(no_uv);
         if (!uv_index) return std::nullopt;
+        // The second set kept (material maps with `uv: 1`); any further ones
+        // read past.
+        std::uint32_t uv2_index = no_uv;
         for (std::uint32_t uv = 1; uv < *uv_count; ++uv) {
-            if (!read_u32(body, uv_offset, vertex_uvs->end)) return std::nullopt;
+            const auto set_index = read_u32(body, uv_offset, vertex_uvs->end);
+            if (!set_index) return std::nullopt;
+            if (uv == 1) uv2_index = *set_index;
         }
         if (uv_offset != vertex_uvs->end) return std::nullopt;
         vertex_offset = vertex_uvs->end;
@@ -249,6 +269,7 @@ using Normal = std::array<float, 3>;
         vertices.push_back({
             .point_index = *point_index,
             .uv_index = *uv_index,
+            .uv2_index = uv2_index,
             .normal_index = *normal_index,
             .colour1 = *colour_1,
             .colour2 = *colour_2,
@@ -801,6 +822,7 @@ ShapeMesh extract_first_mesh_from_binary_shape(const std::string_view body) {
             vertex.uv[0] = (*uv_points)[static_cast<std::size_t>(reference.uv_index) * 2];
             vertex.uv[1] = (*uv_points)[static_cast<std::size_t>(reference.uv_index) * 2 + 1];
         }
+        set_second_uv(vertex, reference, *uv_points);
         mesh.vertices.push_back(vertex);
     }
     mesh.indices = std::move(source_mesh->second);
@@ -1008,6 +1030,7 @@ ShapeModel parse_binary_shape_model(const std::string_view body) {
                 vertex.uv[0] = (*uv_points)[static_cast<std::size_t>(reference.uv_index) * 2];
                 vertex.uv[1] = (*uv_points)[static_cast<std::size_t>(reference.uv_index) * 2 + 1];
             }
+            if (set_second_uv(vertex, reference, *uv_points)) model.second_uv = true;
             if (normals && reference.normal_index < normals->size()) {
                 const auto& normal = (*normals)[reference.normal_index];
                 std::copy(normal.begin(), normal.end(), vertex.normal);

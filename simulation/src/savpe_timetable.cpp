@@ -7,12 +7,29 @@
 #include <iterator>
 #include <optional>
 
+#include <openrts/formats/rolling_stock.hpp>
 #include <openrts/simulation/electronic_map.hpp>
 #include <openrts/simulation/track_network.hpp>
+#include <openrts/simulation/train.hpp>
 
 namespace openrts::simulation {
 
 namespace {
+
+constexpr double gravity = 9.81; // m/s²
+
+// The track's height at `at` along the route, between the joints (the
+// nearest end past them); 0 without a profile.
+[[nodiscard]] double height_at(const std::vector<SavpeHeight>& heights, const double at) {
+    if (heights.empty()) return 0.0;
+    if (at <= heights.front().at) return heights.front().height;
+    if (at >= heights.back().at) return heights.back().height;
+    const auto after = std::upper_bound(heights.begin(), heights.end(), at, [](const double x, const SavpeHeight& h) { return x < h.at; });
+    const auto before = std::prev(after);
+    const double span = after->at - before->at;
+    if (span <= 1.0e-9) return after->height;
+    return before->height + (after->height - before->height) * (at - before->at) / span;
+}
 
 // The speed through a switch along its shape's path `path`: none (-1) on a
 // straight path, else by the path's sharpest curve, as the ЭК takes it
@@ -68,6 +85,25 @@ SavpeLimits savpe_route_limits(const TrackNetwork& network, const SpeedLimits& l
                 const float speed = turn_speed(node ? node->shape : nullptr, junction.branch, network.sections());
                 if (speed > 0.0f) out.turns.push_back({base + junction.distance, speed});
             }
+            // The profile: the height at each span's ends and at every joint
+            // of its sections between (a section is of one grade, so the
+            // height runs straight from joint to joint).
+            for (const auto& span : leg.spans) {
+                const auto* node = network.node(span.node);
+                if (!node) continue;
+                const double low = (std::min)(span.from, span.to), high = (std::max)(span.from, span.to);
+                std::vector<double> offsets{span.from};
+                std::vector<double> joints;
+                for (const auto& section : node->sections)
+                    if (section.start > low + 0.01 && section.start < high - 0.01) joints.push_back(section.start);
+                if (span.forward) offsets.insert(offsets.end(), joints.begin(), joints.end());
+                else offsets.insert(offsets.end(), joints.rbegin(), joints.rend());
+                offsets.push_back(span.to);
+                for (const double offset : offsets) {
+                    const auto point = network.point(span.node, offset);
+                    if (point) out.heights.push_back({base + span.start + std::abs(offset - span.from), point->y});
+                }
+            }
         }
         base += leg.length();
     }
@@ -76,12 +112,51 @@ SavpeLimits savpe_route_limits(const TrackNetwork& network, const SpeedLimits& l
     const auto by_place = [](const SavpeLimit& a, const SavpeLimit& b) { return a.at < b.at; };
     std::stable_sort(out.posts.begin(), out.posts.end(), by_place);
     std::stable_sort(out.turns.begin(), out.turns.end(), by_place);
+    std::stable_sort(out.heights.begin(), out.heights.end(), [](const SavpeHeight& a, const SavpeHeight& b) { return a.at < b.at; });
+    return out;
+}
+
+float SavpeHauled::resistance_at(const float speed) const noexcept {
+    if (resistance.empty()) return 0.0f;
+    if (resistance.size() == 1 || speed <= 0.0f) return resistance.front();
+    const float x = speed / savpe_resistance_step;
+    const auto last = resistance.size() - 1;
+    const auto k = (std::min)(static_cast<std::size_t>(x), last - 1);
+    return resistance[k] + (resistance[k + 1] - resistance[k]) * (x - static_cast<float>(k));
+}
+
+float SavpeHauled::traction_at(const float speed, const float share) const noexcept {
+    return (std::min)(force, power / (std::max)(speed, 0.5f)) * share;
+}
+
+std::optional<SavpeHauled> savpe_hauled(const std::vector<const formats::WagonDefinition*>& cars) {
+    SavpeHauled out;
+    out.resistance.assign(savpe_resistance_steps, 0.0f);
+    bool pulls = false;
+    for (const auto* car : cars) {
+        if (!car) continue;
+        out.mass += (std::max)(car->mass, 1.0f); // as the train's step counts it
+        for (std::size_t k = 0; k < savpe_resistance_steps; ++k)
+            out.resistance[k] += running_resistance(*car, static_cast<float>(k) * savpe_resistance_step);
+        if (car->engine && car->engine->max_power >= savpe_traction_power) {
+            if (!pulls) out.locomotive = car->display_name.empty() ? car->name : car->display_name;
+            pulls = true;
+            // The keyboard controller's 300 kN for an engine without MaxForce.
+            out.force += car->engine->max_force > 0.0f ? car->engine->max_force : 300000.0f;
+            out.power += car->engine->max_power;
+        } else {
+            ++out.cars;
+        }
+    }
+    if (!pulls) return std::nullopt;
     return out;
 }
 
 double savpe_running_time(const SavpeLimits& limits, const double from, const double to, const double train_length, const float max_speed,
-                          const SavpeDriving driving) {
-    if (!(to > from) || driving.acceleration <= 0.0f) return 0.0;
+                          const SavpeDriving driving, const SavpeHauled* hauled) {
+    // A loco-hauled train by its traction; else (a multiple unit) one rate.
+    const bool by_traction = hauled && hauled->usable();
+    if (!(to > from) || (!by_traction && driving.acceleration <= 0.0f)) return 0.0;
     constexpr double cell = 5.0; // m
     const auto n = static_cast<std::size_t>(std::ceil((to - from) / cell));
     const double ds = (to - from) / static_cast<double>(n);
@@ -114,9 +189,38 @@ double savpe_running_time(const SavpeLimits& limits, const double from, const do
     }
     const double a2 = 2.0 * driving.acceleration * ds;
     v[0] = 0.0;
-    for (std::size_t i = 1; i <= n; ++i) v[i] = (std::min)(v[i], std::sqrt(v[i - 1] * v[i - 1] + a2));
+    if (by_traction) {
+        // Cell by cell, v² = u² + 2 a Δs with a = (F(v) − W(v) − grade) /
+        // (m (1 + γ)), a at the cell's middle (v² halfway); the grade's
+        // force on the whole train, its front in the cell's middle: m g ×
+        // the rise over its length / its length.
+        const double inertia = static_cast<double>(hauled->mass) * (1.0 + savpe_rotating_mass);
+        const double length = (std::max)(train_length, ds);
+        const double crawl2 = static_cast<double>(savpe_crawl) * savpe_crawl;
+        // No quicker than the timetable's rate (testers 2026-12-24: 0.15 m/s² strict, 0.1 easy).
+        const auto acceleration = [&](const double speed, const double grade) {
+            const auto s = static_cast<float>(speed);
+            const double by_force = (hauled->traction_at(s, driving.traction) - hauled->resistance_at(s) - grade) / inertia;
+            return driving.acceleration > 0.0f ? (std::min)(by_force, static_cast<double>(driving.acceleration)) : by_force;
+        };
+        for (std::size_t i = 1; i <= n; ++i) {
+            const double front_at = from + (static_cast<double>(i) - 0.5) * ds;
+            const double rise = height_at(limits.heights, front_at) - height_at(limits.heights, front_at - length);
+            const double grade = static_cast<double>(hauled->mass) * gravity * rise / length;
+            const double u2 = v[i - 1] * v[i - 1];
+            const double half2 = (std::max)(u2 + acceleration(v[i - 1], grade) * ds, 0.0);
+            double next2 = u2 + 2.0 * acceleration(std::sqrt(half2), grade) * ds;
+            // Losing speed below a crawl, or not starting: the crawl.
+            if (next2 <= u2 && next2 < crawl2) next2 = crawl2;
+            v[i] = (std::min)(v[i], std::sqrt(next2));
+        }
+    } else {
+        for (std::size_t i = 1; i <= n; ++i) v[i] = (std::min)(v[i], std::sqrt(v[i - 1] * v[i - 1] + a2));
+    }
     v[n] = 0.0;
-    for (std::size_t i = n; i-- > 0;) v[i] = (std::min)(v[i], std::sqrt(v[i + 1] * v[i + 1] + a2));
+    // Slowing down: a passenger train's own rate, a multiple unit's the same as up.
+    const double b2 = driving.braking > 0.0f ? 2.0 * driving.braking * ds : by_traction ? 2.0 * savpe_passenger_braking_strict * ds : a2;
+    for (std::size_t i = n; i-- > 0;) v[i] = (std::min)(v[i], std::sqrt(v[i + 1] * v[i + 1] + b2));
     double seconds = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         const double mean = 0.5 * (v[i] + v[i + 1]);
@@ -135,16 +239,27 @@ SavpeTimetable savpe_new_timetable(const std::vector<SavpeStop>& stops) {
 
 void savpe_make_times(SavpeTimetable& timetable, const std::vector<double>& along, const SavpeLimits& limits, const double train_length,
                       const float max_speed) {
-    const auto driving = savpe_driving(timetable.strict);
+    // A passenger train at its own rates, capped by its traction when it has it.
+    const SavpeHauled* hauled =
+        timetable.kind == SavpeTrainKind::passenger && timetable.hauled && timetable.hauled->usable() ? &*timetable.hauled : nullptr;
+    const auto driving = savpe_driving(timetable.strict, timetable.kind);
     std::optional<std::size_t> last;
     double t = timetable.start;
     for (std::size_t i = 0; i < timetable.stops.size(); ++i) {
         auto& stop = timetable.stops[i];
-        stop.arrival = stop.departure = -1.0;
+        stop.arrival = stop.departure = stop.earliest = -1.0;
         if (!stop.stops || i >= along.size()) continue;
         if (last) {
-            t += savpe_running_time(limits, along[*last], along[i], train_length, max_speed, driving);
-            t = std::round(t);
+            t += savpe_running_time(limits, along[*last], along[i], train_length, max_speed, driving, hauled);
+            t = savpe_round_arrival(t);
+            stop.earliest = t;
+            if (stop.set_arrival >= 0.0) {
+                // Its day: within half a day of the earliest.
+                double hand = stop.set_arrival + std::floor(t / 86400.0) * 86400.0;
+                if (hand < t - 43200.0) hand += 86400.0;
+                else if (hand > t + 43200.0) hand -= 86400.0;
+                t = hand;
+            }
             stop.arrival = t;
             t += stop.standing;
         }
@@ -153,6 +268,12 @@ void savpe_make_times(SavpeTimetable& timetable, const std::vector<double>& alon
     }
     // The last stop: no departure.
     if (last && timetable.stops[*last].arrival >= 0.0) timetable.stops[*last].departure = -1.0;
+}
+
+double savpe_round_arrival(const double seconds) noexcept {
+    const double below = std::floor(seconds / 30.0) * 30.0;
+    if (seconds - below < 5.0) return below;
+    return below + 30.0;
 }
 
 SavpeNumberCheck savpe_check_number(const std::uint32_t number, const int direction) noexcept {
@@ -210,6 +331,10 @@ double savpe_parse_clock(const std::string_view text) {
 //   driving strict | easy
 //   start hh:mm:ss
 //   stop <1 ticked | 0> <standing s> <km> <s station | h halt> <arrival> <departure> <name>   (tabs between)
+//   arrive hh:mm:ss   (after a stop: its arrival set by hand)
+//   kind passenger   (a loco-hauled passenger train; none: a multiple unit)
+//   hauled <cars> <mass t> <force kN> <power kW> <locomotive>
+//   resistance <N at 0 km/h> <at 10> <at 20> ...
 //   end
 std::string savpe_write_timetables(const std::vector<SavpeTimetable>& timetables) {
     std::string out = "# openRTS: САВПЭ timetables of this route (docs/savpe.md)\n";
@@ -217,15 +342,44 @@ std::string savpe_write_timetables(const std::vector<SavpeTimetable>& timetables
         out += "train\t" + std::to_string(t.number) + "\n";
         out += "path\t" + t.path + "\n";
         out += std::string("driving\t") + (t.strict ? "strict" : "easy") + "\n";
+        if (t.express) out += "express\t1\n";
+        if (t.kind == SavpeTrainKind::passenger) {
+            out += "kind\tpassenger\n";
+            if (t.hauled) {
+                const auto& h = *t.hauled;
+                char line[128];
+                std::snprintf(line, sizeof line, "hauled\t%d\t%.3f\t%.3f\t%.3f\t", h.cars, h.mass / 1000.0, h.force / 1000.0, h.power / 1000.0);
+                out += line + h.locomotive + "\n";
+                out += "resistance";
+                for (const float r : h.resistance) {
+                    std::snprintf(line, sizeof line, "\t%.1f", r);
+                    out += line;
+                }
+                out += "\n";
+            }
+        }
         out += "start\t" + savpe_clock_text(t.start) + "\n";
         for (const auto& s : t.stops) {
             char km[32];
             std::snprintf(km, sizeof km, "%.3f", s.km);
             out += "stop\t" + std::string(s.stops ? "1" : "0") + "\t" + std::to_string(s.standing) + "\t" + km + "\t" + (s.station ? "s" : "h") +
                    "\t" + savpe_clock_text(s.arrival) + "\t" + savpe_clock_text(s.departure) + "\t" + s.name + "\n";
+            if (s.set_arrival >= 0.0) out += "arrive\t" + savpe_clock_text(s.set_arrival) + "\n";
         }
         out += "end\n";
     }
+    return out;
+}
+
+SavpeStopCounts savpe_stop_counts(const SavpeTimetable& timetable) noexcept {
+    SavpeStopCounts out;
+    std::size_t first = timetable.stops.size(), last = 0;
+    for (std::size_t i = 0; i < timetable.stops.size(); ++i) {
+        if (!timetable.stops[i].stops) continue;
+        first = (std::min)(first, i);
+        last = i;
+    }
+    for (std::size_t i = first + 1; i < last; ++i) ++(timetable.stops[i].stops ? out.made : out.passed);
     return out;
 }
 
@@ -252,6 +406,25 @@ std::vector<SavpeTimetable> savpe_read_timetables(const std::string_view text) {
             open->path = std::string(value);
         } else if (key == "driving") {
             open->strict = value != "easy";
+        } else if (key == "express") {
+            open->express = value == "1";
+        } else if (key == "kind") {
+            open->kind = value == "passenger" ? SavpeTrainKind::passenger : SavpeTrainKind::multiple_unit;
+        } else if (key == "hauled" && f.size() >= 6) {
+            if (!open->hauled) open->hauled.emplace();
+            auto& h = *open->hauled;
+            h.cars = (std::max)(std::atoi(std::string(f[1]).c_str()), 0);
+            h.mass = static_cast<float>(std::atof(std::string(f[2]).c_str()) * 1000.0);
+            h.force = static_cast<float>(std::atof(std::string(f[3]).c_str()) * 1000.0);
+            h.power = static_cast<float>(std::atof(std::string(f[4]).c_str()) * 1000.0);
+            std::string name(f[5]);
+            for (std::size_t k = 6; k < f.size(); ++k) name += "\t" + std::string(f[k]);
+            h.locomotive = std::move(name);
+        } else if (key == "resistance") {
+            if (!open->hauled) open->hauled.emplace();
+            auto& r = open->hauled->resistance;
+            r.clear();
+            for (std::size_t k = 1; k < f.size(); ++k) r.push_back(static_cast<float>(std::atof(std::string(f[k]).c_str())));
         } else if (key == "start") {
             open->start = (std::max)(0.0, savpe_parse_clock(value));
         } else if (key == "stop" && f.size() >= 8) {
@@ -266,6 +439,8 @@ std::vector<SavpeTimetable> savpe_read_timetables(const std::string_view text) {
             for (std::size_t k = 8; k < f.size(); ++k) name += "\t" + std::string(f[k]);
             s.name = std::move(name);
             open->stops.push_back(std::move(s));
+        } else if (key == "arrive" && !open->stops.empty()) {
+            open->stops.back().set_arrival = savpe_parse_clock(value);
         } else if (key == "end") {
             out.push_back(std::move(*open));
             open.reset();
@@ -275,6 +450,20 @@ std::vector<SavpeTimetable> savpe_read_timetables(const std::string_view text) {
     return out;
 }
 
+bool savpe_take_names(SavpeTimetable& timetable, const std::vector<SavpeStop>& stops) {
+    const auto matched = savpe_match_stops(timetable, stops);
+    bool changed = false;
+    for (std::size_t i = 0; i < stops.size() && i < matched.size(); ++i) {
+        if (matched[i] < 0) continue;
+        auto& name = timetable.stops[static_cast<std::size_t>(matched[i])].name;
+        if (name != stops[i].name) {
+            name = stops[i].name;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 std::vector<int> savpe_match_stops(const SavpeTimetable& timetable, const std::vector<SavpeStop>& stops, std::vector<std::string>* missing) {
     std::vector<int> out(stops.size(), -1);
     std::vector<std::uint8_t> used(timetable.stops.size(), 0);
@@ -282,7 +471,9 @@ std::vector<int> savpe_match_stops(const SavpeTimetable& timetable, const std::v
     for (std::size_t i = 0; i < stops.size(); ++i) {
         for (std::size_t k = cursor; k < timetable.stops.size(); ++k) {
             const auto& t = timetable.stops[k];
-            if (t.name != stops[i].name) continue;
+            // Its name, or its station's (a timetable made before the path's
+            // two stops of one station were told by their platforms).
+            if (t.name != stops[i].name && (stops[i].station_name.empty() || t.name != stops[i].station_name)) continue;
             if (t.km >= 0.0f && stops[i].km >= 0.0f && std::abs(t.km - stops[i].km) > 1.0f) continue;
             out[i] = static_cast<int>(k);
             used[k] = 1;
@@ -293,6 +484,24 @@ std::vector<int> savpe_match_stops(const SavpeTimetable& timetable, const std::v
     if (missing)
         for (std::size_t k = 0; k < timetable.stops.size(); ++k)
             if (!used[k]) missing->push_back(timetable.stops[k].name);
+    return out;
+}
+
+std::vector<SavpeStop> savpe_left_out(const SavpeTimetable& timetable, const std::vector<SavpeStop>& stops, const std::vector<int>& matched) {
+    const auto ticked = [&](const std::size_t i) {
+        return i < matched.size() && matched[i] >= 0 && static_cast<std::size_t>(matched[i]) < timetable.stops.size() &&
+               timetable.stops[static_cast<std::size_t>(matched[i])].stops;
+    };
+    std::optional<std::size_t> first, last;
+    for (std::size_t i = 0; i < stops.size(); ++i)
+        if (ticked(i)) {
+            if (!first) first = i;
+            last = i;
+        }
+    std::vector<SavpeStop> out;
+    if (!first) return out;
+    for (std::size_t i = *first + 1; i < *last; ++i)
+        if (i < matched.size() && matched[i] >= 0 && !ticked(i)) out.push_back(stops[i]);
     return out;
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -110,7 +111,30 @@ struct SignalAhead {
     double distance{};
     formats::SignalAspect aspect = formats::SignalAspect::stop;
     float speed = -1.0f;
+    // The obeyed head that gives the aspect (into SignalSystem::heads();
+    // no_head: none), whose lights the driver sees (head_lights).
+    static constexpr std::uint32_t no_head = 0xFFFFFFFFu;
+    std::uint32_t head = no_head;
 };
+
+// What a signal light is seen as, by its LightsTab colour (hue and how
+// white it is; the names differ between routes, the colours do not).
+enum class LightColour : std::uint8_t { red, yellow, green, white, blue, other };
+// None: a colour that lights nothing ("No Light": alpha 0; "Black Light").
+[[nodiscard]] std::optional<LightColour> light_colour(const std::array<std::uint8_t, 4>& argb);
+
+// A light a head shows now.
+struct LitLight {
+    LightColour colour = LightColour::other;
+    std::array<std::uint8_t, 4> argb{};
+    bool flashing = false;
+    float height{}; // its Position's y: lights are listed top first
+};
+// The lights of `head`'s draw state as the signal is drawn (the head's
+// draw state's DrawLights, their LightsTab colours), top first; lights of
+// no colour left out. Empty: a dark head, or one whose lights show nothing
+// (an invisible marker's "No Light").
+[[nodiscard]] std::vector<LitLight> head_lights(const SignalHead& head, const formats::SignalConfig& config);
 
 // A signal object along a train's way as RTS hands it to a locomotive DLL's
 // ALSN (SignalsInfo, 0x508520): the strongest aspect of its heads of each

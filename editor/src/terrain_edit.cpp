@@ -2,14 +2,18 @@
 
 #include <openrts/assets/container.hpp>
 #include <openrts/core/core.hpp>
+#include <openrts/core/json5.hpp>
 #include <openrts/core/virtual_path.hpp>
 #include <openrts/formats/msts_geo.hpp>
 #include <openrts/formats/png_file.hpp>
+#include <openrts/formats/terrain.hpp>
 #include <openrts/project/build.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -332,17 +336,46 @@ assets::TerrainTile* TerrainTiles::loaded(const std::int32_t tile_x, const std::
     return it == tiles_.end() ? nullptr : it->second.tile.get();
 }
 
-void TerrainTiles::put(std::shared_ptr<assets::TerrainTile> tile) {
+void TerrainTiles::put(std::shared_ptr<assets::TerrainTile> tile, const bool over_removed) {
     if (!tile) return;
     auto& entry = tiles_[{tile->tile_x, tile->tile_z}];
     entry.tile = std::move(tile);
     entry.changed = true;
+    entry.cleared = over_removed;
+    entry.put_back = false;
 }
 
-void TerrainTiles::remove(const std::int32_t tile_x, const std::int32_t tile_z) {
+void TerrainTiles::put_back(std::shared_ptr<assets::TerrainTile> tile) {
+    if (!tile) return;
+    auto& entry = tiles_[{tile->tile_x, tile->tile_z}];
+    entry.tile = std::move(tile);
+    entry.changed = true;
+    entry.cleared = false;
+    entry.put_back = true;
+}
+
+void TerrainTiles::remove(const std::int32_t tile_x, const std::int32_t tile_z, const bool cleared) {
     auto& entry = tiles_[{tile_x, tile_z}];
     entry.tile.reset();
     entry.changed = true;
+    entry.cleared = cleared;
+    entry.put_back = false;
+}
+
+bool TerrainTiles::files_removed(const std::int32_t tile_x, const std::int32_t tile_z) const {
+    const auto it = tiles_.find({tile_x, tile_z});
+    return it != tiles_.end() && it->second.cleared;
+}
+
+bool TerrainTiles::cleared(const std::int32_t tile_x, const std::int32_t tile_z) const {
+    const auto it = tiles_.find({tile_x, tile_z});
+    return it != tiles_.end() && !it->second.tile && it->second.cleared;
+}
+
+std::optional<bool> TerrainTiles::held(const std::int32_t tile_x, const std::int32_t tile_z) const {
+    const auto it = tiles_.find({tile_x, tile_z});
+    if (it == tiles_.end()) return std::nullopt;
+    return static_cast<bool>(it->second.tile);
 }
 
 void TerrainTiles::mark_changed(const std::int32_t tile_x, const std::int32_t tile_z, const bool changed) {
@@ -368,19 +401,73 @@ std::vector<TerrainKey> TerrainTiles::unsaved() const {
     return out;
 }
 
-bool TerrainTiles::save(const fs::path& folder, std::string& error) {
+bool TerrainTiles::save(const fs::path& folder, std::string& error, const fs::path& msts_tiles, const fs::path& project) {
     bool ok = true;
     for (auto& [key, entry] : tiles_) {
         if (!entry.changed) continue;
         const auto name = key_name(key);
         std::error_code ec;
+        // Its sources there now.
+        const auto sources_there = [&] {
+            std::vector<fs::path> out;
+            for (const auto& file : {name + ".terrain.json5", name + image_suffixes[0], name + image_suffixes[1], name + image_suffixes[2],
+                                     name + image_suffixes[3], name + image_suffixes[4]}) {
+                const auto path = folder / core::utf8_path(file);
+                if (fs::is_regular_file(path, ec)) out.push_back(path);
+            }
+            return out;
+        };
+        if (entry.cleared) {
+            // A tile the Remove tool took away: its files (its sources, its
+            // MSTS ones in the project, else the build would carry them into
+            // the route and the ground would come back) moved to the trash.
+            auto files = sources_there();
+            if (!msts_tiles.empty()) {
+                const auto stem = core::fold_case(formats::terrain_tile_name(key.first, key.second));
+                for (const auto& file : fs::directory_iterator(msts_tiles, ec)) {
+                    if (!file.is_regular_file(ec)) continue;
+                    const auto lower = core::fold_case(core::path_text(file.path().filename()));
+                    if (lower == stem + ".t" || (lower.starts_with(stem + "_") && lower.ends_with(".raw"))) files.push_back(file.path());
+                }
+            }
+            if (!files.empty() && !project.empty()) {
+                std::vector<std::string> relative;
+                for (const auto& file : files) {
+                    auto text = core::path_text(file.lexically_relative(project));
+                    std::replace(text.begin(), text.end(), '\\', '/');
+                    relative.push_back(std::move(text));
+                }
+                const auto item = move_to_trash(project, key, relative, error);
+                if (!item) {
+                    ok = false;
+                    continue;
+                }
+                trashed_[key] = item->folder;
+            } else {
+                for (const auto& file : files) fs::remove(file, ec);
+            }
+            entry.cleared = false;
+        }
         if (!entry.tile) {
-            // Gone: its sources deleted (the route's own ground back).
-            const auto description = folder / fs::path(core::utf8_path(name + ".terrain.json5"));
-            fs::remove(description, ec);
-            for (const char* suffix : image_suffixes) fs::remove(folder / fs::path(core::utf8_path(name + suffix)), ec);
+            // An undone made tile: its sources deleted.
+            for (const auto& file : sources_there()) fs::remove(file, ec);
             entry.changed = false;
             continue;
+        }
+        if (entry.put_back) {
+            // Put back after a save took it away: its files back from the
+            // trash (its sources are written over theirs next).
+            if (const auto it = trashed_.find(key); it != trashed_.end()) {
+                if (!project.empty())
+                    for (const auto& item : trashed_tiles(project))
+                        if (item.folder == it->second) {
+                            std::string ignored;
+                            (void)restore_from_trash(project, item, ignored);
+                            break;
+                        }
+                trashed_.erase(it);
+            }
+            entry.put_back = false;
         }
         fs::create_directories(folder, ec);
         const auto sources = assets::terrain_tile_sources(*entry.tile);
@@ -403,6 +490,7 @@ bool TerrainTiles::save(const fs::path& folder, std::string& error) {
 
 void TerrainTiles::clear() {
     tiles_.clear();
+    trashed_.clear();
 }
 
 void TerrainTiles::forget(const std::int32_t tile_x, const std::int32_t tile_z) {
@@ -456,7 +544,9 @@ struct TerrainEdit::Work {
     Rect samples_all, cells_all, samples_new, cells_new;
     bool floor_changed = false, layers_changed = false, holes_changed = false, weights_made = false;
     bool whole_new = false; // the game takes the whole tile next
-    bool was_unsaved = false; // made: the tiles' unsaved mark before (an undone tile's files to delete)
+    bool was_unsaved = false; // made, removed: the tiles' unsaved mark before (an undone tile's files to delete)
+    bool was_cleared = false; // the files there were a removed tile's (to the trash at the next save)
+    bool removed = false;     // the Remove tool took it away (`tile` the tile it was)
     int layer = -1;         // painting: the material's index here (-2: no room)
 
     [[nodiscard]] float before_metres(const std::size_t i) const { return static_cast<float>(floor + step * heights[i]); }
@@ -1060,7 +1150,7 @@ std::vector<TerrainChange> TerrainEdit::take_changes() {
 
 bool TerrainEdit::changed() const noexcept {
     for (const auto& [key, w] : work_)
-        if (!w->samples_all.empty() || !w->cells_all.empty() || w->layers_changed || w->made) return true;
+        if (!w->samples_all.empty() || !w->cells_all.empty() || w->layers_changed || w->made || w->removed) return true;
     return false;
 }
 
@@ -1103,7 +1193,11 @@ std::optional<double> TerrainEdit::height_before(const RoutePoint& point) {
 
 namespace {
 
-// A tile's part as a patch: kind 0 none there, 1 the whole tile, 2 parts.
+// A tile's part as a patch: kind 0 none there, 1 the whole tile, 2 parts,
+// 3 none there and the files there a removed tile's (to the trash at the
+// next save), 4 the whole tile over such files (made where one was
+// removed), 5 the whole tile, a removed one put back (its files back from
+// the trash at the next save).
 struct PatchParts {
     bool heights = false; // the samples' rectangle (whole when the floor changed)
     std::int64_t r0 = 0, c0 = 0, r1 = -1, c1 = -1;
@@ -1125,7 +1219,7 @@ struct PatchParts {
     put_value(head, key.first);
     put_value(head, key.second);
     put_value(head, static_cast<std::uint8_t>(kind));
-    if (kind == 1 && tile) {
+    if ((kind == 1 || kind == 4 || kind == 5) && tile) {
         container.sections.push_back({assets::fourcc("HEAD"), head});
         container.sections.push_back({assets::fourcc("TILE"), assets::write_container(assets::terrain_tile_container(*tile), 1), false});
         return assets::write_container(container, 1);
@@ -1193,12 +1287,19 @@ TerrainEdit::Step TerrainEdit::finish() {
         auto& w = *wp;
         const bool heights = !w.samples_all.empty();
         const bool cells_changed = !w.cells_all.empty() || w.weights_made;
-        if (!w.made && !heights && !cells_changed && !w.holes_changed && !w.layers_changed) continue;
+        if (!w.made && !w.removed && !heights && !cells_changed && !w.holes_changed && !w.layers_changed) continue;
         tiles_.mark_changed(key.first, key.second);
+        if (w.removed) {
+            // Undone: the tile as it was (its files back); redone: gone, its files to the trash.
+            step.before.push_back(make_patch(key, w.was_cleared ? 4 : 5, w.tile.get(), {}, nullptr, 0, 0, nullptr, nullptr, nullptr, false));
+            step.after.push_back(make_patch(key, 3, nullptr, {}, nullptr, 0, 0, nullptr, nullptr, nullptr, false));
+            continue;
+        }
         finished_.push_back({.tile = key, .whole = true});
         if (w.made) {
-            step.before.push_back(make_patch(key, 0, nullptr, {}, nullptr, 0, 0, nullptr, nullptr, nullptr, false));
-            step.after.push_back(make_patch(key, 1, w.tile.get(), {}, nullptr, 0, 0, nullptr, nullptr, nullptr, false));
+            // Undone: none there (a removed tile's place stays cleared).
+            step.before.push_back(make_patch(key, w.was_cleared ? 3 : 0, nullptr, {}, nullptr, 0, 0, nullptr, nullptr, nullptr, false));
+            step.after.push_back(make_patch(key, w.was_cleared ? 4 : 1, w.tile.get(), {}, nullptr, 0, 0, nullptr, nullptr, nullptr, false));
             continue;
         }
         PatchParts parts;
@@ -1235,8 +1336,14 @@ TerrainEdit::Step TerrainEdit::finish() {
 void TerrainEdit::cancel() {
     for (auto& [key, wp] : work_) {
         auto& w = *wp;
+        if (w.removed) {
+            tiles_.put(w.tile, w.was_cleared);
+            tiles_.mark_changed(key.first, key.second, w.was_unsaved);
+            finished_.push_back({.tile = key, .whole = true});
+            continue;
+        }
         if (w.made) {
-            tiles_.remove(key.first, key.second);
+            tiles_.remove(key.first, key.second, w.was_cleared);
             tiles_.mark_changed(key.first, key.second, w.was_unsaved);
             finished_.push_back({.tile = key, .removed = true});
             continue;
@@ -1273,12 +1380,13 @@ std::vector<TerrainChange> apply_terrain_patches(TerrainTiles& tiles, const std:
         TerrainKey key;
         std::uint8_t kind = 0;
         if (!get_value(head, key.first) || !get_value(head, key.second) || !get_value(head, kind)) continue;
-        if (kind == 0) {
-            tiles.remove(key.first, key.second);
+        if (kind == 0 || kind == 3) {
+            // None there (3: removed, its MSTS files deleted at the next save).
+            tiles.remove(key.first, key.second, kind == 3);
             out.push_back({.tile = key, .removed = true});
             continue;
         }
-        if (kind == 1) {
+        if (kind == 1 || kind == 4 || kind == 5) {
             const auto* section = container->find(assets::fourcc("TILE"));
             if (!section) continue;
             const auto inner = assets::read_container(section->bytes, error);
@@ -1287,7 +1395,8 @@ std::vector<TerrainChange> apply_terrain_patches(TerrainTiles& tiles, const std:
             auto shared = std::make_shared<assets::TerrainTile>(std::move(*tile));
             shared->tile_x = key.first;
             shared->tile_z = key.second;
-            tiles.put(std::move(shared));
+            if (kind == 5) tiles.put_back(std::move(shared));
+            else tiles.put(std::move(shared), kind == 4);
             out.push_back({.tile = key, .whole = true});
             continue;
         }
@@ -1540,7 +1649,14 @@ bool TerrainEdit::heightmap(const HeightmapSettings& settings, const HeightmapIm
         return false;
     }
     std::vector<TerrainKey> keys;
-    each_tile(box, [&](const std::int32_t tx, const std::int32_t tz) { keys.emplace_back(tx, tz); });
+    const std::set<TerrainKey> chosen(settings.tiles.begin(), settings.tiles.end());
+    each_tile(box, [&](const std::int32_t tx, const std::int32_t tz) {
+        if (chosen.empty() || chosen.contains({tx, tz})) keys.emplace_back(tx, tz);
+    });
+    if (keys.empty()) {
+        error = "The heightmap covers none of the tiles chosen";
+        return false;
+    }
     if (keys.size() > most_import_tiles) {
         error = "The heightmap covers " + std::to_string(keys.size()) + " tiles, more than " + std::to_string(most_import_tiles);
         return false;
@@ -1553,7 +1669,7 @@ bool TerrainEdit::heightmap(const HeightmapSettings& settings, const HeightmapIm
             ++it;
             continue;
         }
-        tiles_.remove(it->first.first, it->first.second);
+        tiles_.remove(it->first.first, it->first.second, it->second->was_cleared);
         tiles_.mark_changed(it->first.first, it->first.second, it->second->was_unsaved);
         finished_.push_back({.tile = it->first, .removed = true});
         it = work_.erase(it);
@@ -1566,10 +1682,12 @@ bool TerrainEdit::heightmap(const HeightmapSettings& settings, const HeightmapIm
         tile->tile_z = key.second;
         if (tile->min_max.levels.empty()) assets::update_terrain_min_max(*tile);
         const bool was_unsaved = tiles_.is_changed(key.first, key.second);
+        const bool was_cleared = tiles_.cleared(key.first, key.second);
         tiles_.put(std::move(tile));
         if (auto* w = work(key.first, key.second, true, false)) {
             w->made = true;
             w->was_unsaved = was_unsaved;
+            w->was_cleared = was_cleared;
             w->whole_new = true;
         }
     }
@@ -1583,16 +1701,100 @@ bool TerrainEdit::heightmap(const HeightmapSettings& settings, const HeightmapIm
     const double feather = (std::max)(settings.feather, 0.0);
     // Metres a pixel (east-west, north-south): the feather's distance from the edges.
     const double metres_x = (area->east - area->west) / (image.width - 1.0), metres_y = (area->north - area->south) / (image.height - 1.0);
-    const auto value_at = [&](const RoutePoint& point, const double before) -> std::optional<double> {
-        const auto pixel = heightmap_pixel(settings, image, point);
-        if (!pixel) return std::nullopt;
-        const auto [px, py] = *pixel;
+    // By tiles (geodata, 2026-12-21): the ground left as it is beside them,
+    // the squares of the tiles round each that had ground and are not
+    // chosen; the feather is the distance to the nearest.
+    std::map<TerrainKey, std::vector<std::pair<TerrainKey, RouteArea>>> kept_beside;
+    if (!chosen.empty() && feather > 0.0)
+        for (const auto& key : keys) {
+            auto& list = kept_beside[key];
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const TerrainKey other{key.first + dx, key.second + dz};
+                    if ((dx == 0 && dz == 0) || chosen.contains(other)) continue;
+                    const auto it = work_.find(other);
+                    const bool ground = it != work_.end() ? !it->second->made : tiles_.get(other.first, other.second) != nullptr;
+                    if (ground)
+                        list.emplace_back(other, RouteArea{other.first * tile_size - tile_size * 0.5, other.second * tile_size - tile_size * 0.5,
+                                                           other.first * tile_size + tile_size * 0.5, other.second * tile_size + tile_size * 0.5});
+                }
+        }
+    // A sample's place on the globe (by latitude and longitude): from a
+    // lattice of each tile's places every 16 samples (MSTS's map is smooth
+    // over 32 m, and the projection per sample took seconds for many tiles),
+    // exactly where the lattice has none.
+    constexpr std::int64_t lattice_step = 16, lattice_side = cells / lattice_step + 1;
+    std::vector<std::optional<formats::GeoPoint>> lattice;
+    const auto geo_exact = [](const RoutePoint& point) {
+        const auto place = route_position(point);
+        return formats::msts_geo_point(place.tile_x, place.tile_z, place.x, place.z);
+    };
+    const auto make_lattice = [&](const TerrainKey& key) {
+        lattice.assign(static_cast<std::size_t>(lattice_side * lattice_side), std::nullopt);
+        if (!settings.geographic) return;
+        const auto lo_c = first_column(key.first), top = north_row(key.second);
+        for (std::int64_t i = 0; i < lattice_side; ++i)
+            for (std::int64_t j = 0; j < lattice_side; ++j)
+                lattice[static_cast<std::size_t>(i * lattice_side + j)] =
+                    geo_exact({(lo_c + j * lattice_step) * spacing, (top - i * lattice_step) * spacing});
+    };
+    const auto geo_at = [&](const std::int64_t r, const std::int64_t c, const RoutePoint& point) -> std::optional<formats::GeoPoint> {
+        const auto i = (std::min)(r / lattice_step, lattice_side - 2), j = (std::min)(c / lattice_step, lattice_side - 2);
+        const auto& a = lattice[static_cast<std::size_t>(i * lattice_side + j)];
+        const auto& b = lattice[static_cast<std::size_t>(i * lattice_side + j + 1)];
+        const auto& d = lattice[static_cast<std::size_t>((i + 1) * lattice_side + j)];
+        const auto& e = lattice[static_cast<std::size_t>((i + 1) * lattice_side + j + 1)];
+        if (!a || !b || !d || !e || std::abs(a->longitude - e->longitude) > 1.0 || std::abs(b->longitude - d->longitude) > 1.0) return geo_exact(point);
+        const double ty = static_cast<double>(r - i * lattice_step) / lattice_step, tx = static_cast<double>(c - j * lattice_step) / lattice_step;
+        const auto mix = [&](const double pa, const double pb, const double pd, const double pe) {
+            return (pa * (1.0 - tx) + pb * tx) * (1.0 - ty) + (pd * (1.0 - tx) + pe * tx) * ty;
+        };
+        return formats::GeoPoint{mix(a->latitude, b->latitude, d->latitude, e->latitude), mix(a->longitude, b->longitude, d->longitude, e->longitude)};
+    };
+    // The image's pixel of a sample (and its place on the globe).
+    struct Place {
+        double px = 0.0, py = 0.0;
+        std::optional<formats::GeoPoint> geo;
+    };
+    const auto place_of = [&](const std::int64_t r, const std::int64_t c, const RoutePoint& point) -> std::optional<Place> {
+        if (!settings.geographic) {
+            const auto pixel = heightmap_pixel(settings, image, point);
+            if (!pixel) return std::nullopt;
+            return Place{pixel->first, pixel->second, std::nullopt};
+        }
+        const auto geo = geo_at(r, c, point);
+        if (!geo || settings.east == settings.west || settings.north == settings.south) return std::nullopt;
+        return Place{(geo->longitude - settings.west) / (settings.east - settings.west) * (image.width - 1.0),
+                     (settings.north - geo->latitude) / (settings.north - settings.south) * (image.height - 1.0), geo};
+    };
+    const auto value_at = [&](const Place& place, const RoutePoint& point, const TerrainKey& key, const double before) -> std::optional<double> {
+        const double px = place.px, py = place.py;
         constexpr double slack = 1e-6;
         if (px < -slack || py < -slack || px > image.width - 1.0 + slack || py > image.height - 1.0 + slack) return std::nullopt;
+        // Only inside the box: the ground round it kept.
+        if (settings.clip && (!place.geo || place.geo->latitude > settings.clip_north || place.geo->latitude < settings.clip_south
+                              || place.geo->longitude < settings.clip_west || place.geo->longitude > settings.clip_east))
+            return std::nullopt;
         const double v = settings.multiplier * sample_bicubic(image, px, py) + settings.offset;
         double weight = 1.0;
         if (feather > 0.0) {
-            const double edge = (std::min)((std::min)(px, image.width - 1.0 - px) * metres_x, (std::min)(py, image.height - 1.0 - py) * metres_y);
+            double edge = 0.0;
+            if (settings.clip && place.geo) {
+                constexpr double metres_a_degree = 111320.0;
+                const double across = metres_a_degree * (std::max)(std::cos(place.geo->latitude * 3.14159265358979323846 / 180.0), 0.01);
+                edge = (std::min)((std::min)(place.geo->latitude - settings.clip_south, settings.clip_north - place.geo->latitude) * metres_a_degree,
+                                  (std::min)(place.geo->longitude - settings.clip_west, settings.clip_east - place.geo->longitude) * across);
+            } else if (!chosen.empty()) {
+                edge = std::numeric_limits<double>::max();
+                if (const auto it = kept_beside.find(key); it != kept_beside.end())
+                    for (const auto& [_, kept] : it->second) {
+                        const double ex = (std::max)((std::max)(kept.west - point.x, point.x - kept.east), 0.0);
+                        const double ez = (std::max)((std::max)(kept.south - point.z, point.z - kept.north), 0.0);
+                        edge = (std::min)(edge, std::sqrt(ex * ex + ez * ez));
+                    }
+            } else {
+                edge = (std::min)((std::min)(px, image.width - 1.0 - px) * metres_x, (std::min)(py, image.height - 1.0 - py) * metres_y);
+            }
             weight = smooth_curve(std::clamp(edge / feather, 0.0, 1.0));
         }
         double target = v;
@@ -1613,11 +1815,29 @@ bool TerrainEdit::heightmap(const HeightmapSettings& settings, const HeightmapIm
     // they are, whatever the blending (nothing to add to, to take the higher
     // or lower of, or to mask), over the whole tile (past the image's edges
     // its edge pixels go on: no cliff down to a made tile's flat floor).
-    const auto made_value = [&](const RoutePoint& point) -> std::optional<double> {
-        const auto pixel = heightmap_pixel(settings, image, point);
-        if (!pixel) return std::nullopt;
-        const double px = std::clamp(pixel->first, 0.0, image.width - 1.0), py = std::clamp(pixel->second, 0.0, image.height - 1.0);
-        return settings.multiplier * sample_bicubic(image, px, py) + settings.offset;
+    // By tiles beside ground left as it is: within the feather of it, eased
+    // from that ground's height at its nearest point (no cliff at the seam).
+    const auto made_value = [&](const Place& place, const RoutePoint& point, const TerrainKey& key) -> std::optional<double> {
+        const double px = std::clamp(place.px, 0.0, image.width - 1.0), py = std::clamp(place.py, 0.0, image.height - 1.0);
+        const double v = settings.multiplier * sample_bicubic(image, px, py) + settings.offset;
+        const auto it = kept_beside.find(key);
+        if (it == kept_beside.end() || it->second.empty()) return v;
+        double nearest = std::numeric_limits<double>::max();
+        std::optional<double> ground;
+        for (const auto& [other, kept] : it->second) {
+            const RoutePoint p{std::clamp(point.x, kept.west, kept.east), std::clamp(point.z, kept.south, kept.north)};
+            const double d = std::hypot(p.x - point.x, p.z - point.z);
+            if (d >= nearest) continue;
+            // That tile's own sample there (the shared edge's held by it too).
+            const auto* tile = tiles_.loaded(other.first, other.second);
+            if (!tile) continue;
+            nearest = d;
+            const auto column = std::clamp<std::int64_t>(std::llround((p.x - kept.west) / spacing), 0, cells);
+            const auto row = std::clamp<std::int64_t>(std::llround((kept.north - p.z) / spacing), 0, cells);
+            ground = tile->height(static_cast<std::uint32_t>(row), static_cast<std::uint32_t>(column));
+        }
+        if (!ground || nearest >= feather) return v;
+        return *ground + (v - *ground) * smooth_curve(std::clamp(nearest / feather, 0.0, 1.0));
     };
     // An edge sample's height before from a holder that had ground (not a
     // made one); none: every holder made.
@@ -1642,6 +1862,7 @@ bool TerrainEdit::heightmap(const HeightmapSettings& settings, const HeightmapIm
         auto& w = *it->second;
         const auto lo_c = first_column(key.first), top = north_row(key.second);
         const bool made = w.made;
+        make_lattice(key);
         const auto c0 = made ? std::int64_t{0} : (std::max)(box.c0 - lo_c, std::int64_t{0});
         const auto c1 = made ? cells : (std::min)(box.c1 - lo_c, cells);
         const auto r0 = made ? std::int64_t{0} : (std::max)(top - box.r1, std::int64_t{0});
@@ -1653,6 +1874,7 @@ bool TerrainEdit::heightmap(const HeightmapSettings& settings, const HeightmapIm
                 const RoutePoint point{column * spacing, row * spacing};
                 const bool inside = column >= box.c0 && column <= box.c1 && row >= box.r0 && row <= box.r1;
                 const bool edge = r == 0 || c == 0 || r == cells || c == cells;
+                const auto place = place_of(r, c, point);
                 if (edge) {
                     // Shared with a neighbour: from the ground there before
                     // (a holder that had it), into each (the edges stay equal).
@@ -1663,15 +1885,15 @@ bool TerrainEdit::heightmap(const HeightmapSettings& settings, const HeightmapIm
                             if (made) put(column, row, *before);
                             continue;
                         }
-                        if (const auto v = value_at(point, *before)) put(column, row, *v);
+                        if (const auto v = place ? value_at(*place, point, key, *before) : std::nullopt) put(column, row, *v);
                         else if (made) put(column, row, *before);
                     } else if (made) {
-                        if (const auto v = made_value(point)) put(column, row, *v);
+                        if (const auto v = place ? made_value(*place, point, key) : std::nullopt) put(column, row, *v);
                     }
                     continue;
                 }
                 const auto i = static_cast<std::size_t>(r * samples + c);
-                const auto v = made ? made_value(point) : value_at(point, w.before_metres(i));
+                const auto v = !place ? std::nullopt : made ? made_value(*place, point, key) : value_at(*place, point, key, w.before_metres(i));
                 if (v) {
                     w.metres[i] = static_cast<float>(*v);
                     w.samples_new.add(r, c);
@@ -1681,6 +1903,795 @@ bool TerrainEdit::heightmap(const HeightmapSettings& settings, const HeightmapIm
         }
     }
     return true;
+}
+
+// The trash
+
+namespace {
+
+// Local time by a strftime format.
+[[nodiscard]] std::string local_time(const char* format) {
+    const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    char text[64]{};
+    std::strftime(text, sizeof text, format, &local);
+    return text;
+}
+
+// A file's place in the project: relative, nothing going up out of it.
+[[nodiscard]] bool inside_project(const std::string_view file) {
+    if (file.empty() || file.front() == '/' || file.front() == '\\' || file.find(':') != std::string_view::npos) return false;
+    std::size_t start = 0;
+    while (true) {
+        const auto end = file.find_first_of("/\\", start);
+        const auto part = file.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start);
+        if (part.empty() || part == "." || part == "..") return false;
+        if (end == std::string_view::npos) return true;
+        start = end + 1;
+    }
+}
+
+// A file moved (renamed; across drives copied and deleted).
+bool move_file(const fs::path& from, const fs::path& to, std::error_code& ec) {
+    fs::create_directories(to.parent_path(), ec);
+    ec.clear();
+    fs::rename(from, to, ec);
+    if (!ec) return true;
+    std::error_code other;
+    if (!fs::copy_file(from, to, fs::copy_options::none, other)) return false;
+    fs::remove(from, other);
+    if (other) {
+        fs::remove(to, other);
+        return false;
+    }
+    ec.clear();
+    return true;
+}
+
+// The folders under `folder` left empty, and it, removed (the deepest first).
+void remove_empty_folders(const fs::path& folder) {
+    std::error_code ec;
+    std::vector<fs::path> folders;
+    for (auto it = fs::recursive_directory_iterator(folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (it->is_directory(ec)) folders.push_back(it->path());
+    std::sort(folders.begin(), folders.end(), [](const fs::path& a, const fs::path& b) { return a.native().size() > b.native().size(); });
+    for (const auto& f : folders) fs::remove(f, ec); // a folder with files in stays
+    fs::remove(folder, ec);
+}
+
+// An item's folder is one of the project's trash.
+[[nodiscard]] bool trash_item(const fs::path& project, const TrashedTile& item) {
+    std::error_code ec;
+    return !item.folder.empty() && fs::equivalent(item.folder.parent_path(), project / "Trash", ec);
+}
+
+} // namespace
+
+std::optional<TrashedTile> move_to_trash(const fs::path& project, const TerrainKey& tile, const std::span<const std::string> files, std::string& error) {
+    TrashedTile item{.tile = tile, .removed = local_time("%Y-%m-%d %H:%M:%S")};
+    const auto base = local_time("%Y-%m-%d %H-%M-%S") + " " + key_name(tile);
+    const auto trash = project / "Trash";
+    std::error_code ec;
+    auto folder = trash / core::utf8_path(base);
+    for (int n = 2; fs::exists(folder, ec); ++n) folder = trash / core::utf8_path(base + " (" + std::to_string(n) + ")");
+    fs::create_directories(folder, ec);
+    if (ec) {
+        error = "Trash/" + core::path_text(folder.filename()) + ": " + ec.message();
+        return std::nullopt;
+    }
+    std::vector<std::string> moved;
+    const auto undo = [&] {
+        for (const auto& file : moved) {
+            std::error_code back;
+            (void)move_file(folder / core::utf8_path(file), project / core::utf8_path(file), back);
+        }
+        remove_empty_folders(folder);
+    };
+    for (const auto& file : files) {
+        if (!inside_project(file)) {
+            undo();
+            error = file + ": not a file in the project";
+            return std::nullopt;
+        }
+        if (!move_file(project / core::utf8_path(file), folder / core::utf8_path(file), ec)) {
+            undo();
+            error = file + ": cannot be moved to the trash (" + ec.message() + ")";
+            return std::nullopt;
+        }
+        moved.push_back(file);
+    }
+    std::ostringstream text;
+    text << "// openRTS: a tile the editor's \"Remove a tile\" took away (docs/editor.md, \"The trash\");\n"
+         << "// the Ground window's trash puts its files back where they were.\n{\n"
+         << "  format: \"openrts-trash/1\",\n"
+         << "  tile: [" << tile.first << ", " << tile.second << "],\n"
+         << "  removed: " << core::json5::quote(item.removed) << ",\n"
+         << "  files: [\n";
+    for (const auto& file : moved) text << "    " << core::json5::quote(file) << ",\n";
+    text << "  ],\n}\n";
+    if (!project::write_file_atomically(folder / trash_list_name, text.str())) {
+        undo();
+        error = "Trash/" + core::path_text(folder.filename()) + "/" + trash_list_name + ": cannot be written";
+        return std::nullopt;
+    }
+    item.folder = folder;
+    item.files = std::move(moved);
+    return item;
+}
+
+std::vector<TrashedTile> trashed_tiles(const fs::path& project) {
+    std::vector<TrashedTile> out;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(project / "Trash", ec)) {
+        if (!entry.is_directory(ec)) continue;
+        std::ifstream in(entry.path() / trash_list_name, std::ios::binary);
+        if (!in) continue;
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto parsed = core::json5::parse(text);
+        if (!parsed.ok() || !parsed.value->is_object()) continue;
+        const auto& v = *parsed.value;
+        const auto* format = v.find("format");
+        const auto* tile = v.find("tile");
+        const auto* files = v.find("files");
+        if (!format || !format->is_string() || format->string != "openrts-trash/1" || !tile || !tile->is_array() || tile->items.size() != 2 ||
+            !tile->items[0].is_number() || !tile->items[1].is_number() || !files || !files->is_array())
+            continue;
+        TrashedTile item{.folder = entry.path(),
+                         .tile = {static_cast<std::int32_t>(tile->items[0].number), static_cast<std::int32_t>(tile->items[1].number)}};
+        if (const auto* removed = v.find("removed"); removed && removed->is_string()) item.removed = removed->string;
+        bool fine = true;
+        for (const auto& file : files->items) {
+            if (file.is_string() && inside_project(file.string)) item.files.push_back(file.string);
+            else fine = false;
+        }
+        if (fine && !item.files.empty()) out.push_back(std::move(item));
+    }
+    std::sort(out.begin(), out.end(), [](const TrashedTile& a, const TrashedTile& b) {
+        if (a.removed != b.removed) return a.removed > b.removed;
+        return core::path_text(a.folder.filename()) > core::path_text(b.folder.filename());
+    });
+    return out;
+}
+
+bool restore_from_trash(const fs::path& project, const TrashedTile& item, std::string& error) {
+    if (!trash_item(project, item)) {
+        error = "not in the project's trash";
+        return false;
+    }
+    std::error_code ec;
+    for (const auto& file : item.files) {
+        if (!inside_project(file)) {
+            error = file + ": not a file in the project";
+            return false;
+        }
+        if (fs::exists(project / core::utf8_path(file), ec)) {
+            error = file + ": there is such a file in the project again";
+            return false;
+        }
+        if (!fs::is_regular_file(item.folder / core::utf8_path(file), ec)) {
+            error = file + ": missing from the trash";
+            return false;
+        }
+    }
+    std::vector<std::string> moved;
+    for (const auto& file : item.files) {
+        if (!move_file(item.folder / core::utf8_path(file), project / core::utf8_path(file), ec)) {
+            error = file + ": cannot be put back (" + ec.message() + ")";
+            for (const auto& back : moved) {
+                std::error_code again;
+                (void)move_file(project / core::utf8_path(back), item.folder / core::utf8_path(back), again);
+            }
+            return false;
+        }
+        moved.push_back(file);
+    }
+    fs::remove(item.folder / trash_list_name, ec);
+    remove_empty_folders(item.folder);
+    return true;
+}
+
+bool delete_from_trash(const fs::path& project, const TrashedTile& item, std::string& error) {
+    if (!trash_item(project, item)) {
+        error = "not in the project's trash";
+        return false;
+    }
+    std::error_code ec;
+    fs::remove_all(item.folder, ec);
+    if (ec) {
+        error = core::path_text(item.folder.filename()) + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+// A new tile's cover
+
+std::string GroundCover::key() const {
+    if (layer) return "layer|" + core::fold_case(layer->material) + "|" + core::json5::number(layer->tiling);
+    if (!shader) return {};
+    std::string out = "msts|" + core::fold_case(shader->name);
+    for (const auto& texture : shader->textures) out += "|" + core::fold_case(texture);
+    return out;
+}
+
+std::string GroundCover::name() const {
+    if (layer) return layer->material;
+    if (shader && !shader->textures.empty()) return shader->textures.front();
+    return {};
+}
+
+GroundCover texture_cover(const std::string& texture, const std::string& microtexture) {
+    GroundCover cover;
+    if (texture.empty()) return cover;
+    cover.shader = formats::TerrainShader{.name = "DetailTerrain", .textures = {texture, microtexture.empty() ? "microtex.ace" : microtexture}};
+    // MSTS's own: a repeat a patch (16 of its 8 m samples).
+    cover.patch.factor_y = 99.481255f;
+    cover.patch.u0 = cover.patch.v0 = 0.0001f;
+    cover.patch.du_dx = cover.patch.dv_dz = 0.0625f;
+    cover.patch.error_bias = 1.0f;
+    return cover;
+}
+
+namespace {
+
+// The grounds along a tile's side and how much of it each covers (cells, every 4th counted).
+std::map<std::string, std::pair<double, GroundCover>> edge_grounds(const assets::TerrainTile& tile, const int dx, const int dz) {
+    constexpr std::int64_t band = 64; // 128 m: a patch
+    const std::int64_t r0 = dz < 0 ? cells - band : 0, r1 = dz > 0 ? band : cells;
+    const std::int64_t c0 = dx > 0 ? cells - band : 0, c1 = dx < 0 ? band : cells;
+    const auto pps = static_cast<std::int64_t>(tile.patches_per_side);
+    const bool patches = pps > 0 && tile.patches.size() == static_cast<std::size_t>(pps * pps);
+    const auto layers = (std::min)(tile.layers.size(), assets::terrain_max_layers);
+    const bool unweighted = tile.weights[0].empty() && tile.weights[1].empty();
+    constexpr auto map_size = static_cast<std::size_t>(cells * cells * 4);
+    std::map<std::string, std::pair<double, GroundCover>> out;
+    const auto add = [&](GroundCover cover, const double share) {
+        auto key = cover.key();
+        auto [it, fresh] = out.try_emplace(std::move(key), 0.0, std::move(cover));
+        it->second.first += share;
+    };
+    for (std::int64_t r = r0; r < r1; r += 4)
+        for (std::int64_t c = c0; c < c1; c += 4) {
+            double painted = 0.0;
+            for (std::size_t i = 0; i < layers; ++i) {
+                double weight = 0.0;
+                if (unweighted) weight = i == 0 ? 1.0 : 0.0;
+                else if (const auto& map = tile.weights[i / 4]; map.size() == map_size)
+                    weight = map[static_cast<std::size_t>((r * cells + c) * 4) + i % 4] / 255.0;
+                if (weight <= 0.0) continue;
+                painted += weight;
+                add(GroundCover{.layer = tile.layers[i]}, weight);
+            }
+            const double rest = 1.0 - (std::min)(painted, 1.0);
+            if (!patches || rest <= 0.0) continue;
+            const auto& patch = tile.patches[static_cast<std::size_t>((r * pps / cells) * pps + c * pps / cells)];
+            if (patch.shader_index >= tile.patch_shaders.size()) continue;
+            add(GroundCover{.shader = tile.patch_shaders[patch.shader_index], .patch = patch}, rest);
+        }
+    return out;
+}
+
+} // namespace
+
+GroundCover edge_cover(const assets::TerrainTile& tile, const int dx, const int dz) {
+    const auto grounds = edge_grounds(tile, dx, dz);
+    const std::pair<double, GroundCover>* best = nullptr;
+    for (const auto& [key, ground] : grounds)
+        if (!best || ground.first > best->first) best = &ground;
+    return best ? best->second : GroundCover{};
+}
+
+void cover_tile(assets::TerrainTile& tile, const GroundCover& cover) {
+    tile.layers.clear();
+    tile.weights = {};
+    tile.patch_shaders.clear();
+    tile.patches.clear();
+    tile.patches_per_side = 0;
+    if (cover.layer) {
+        tile.layers.push_back(*cover.layer);
+        return;
+    }
+    if (!cover.shader) return;
+    constexpr std::uint32_t per_side = 16;
+    constexpr double patch_size = tile_size / per_side; // 128 m
+    constexpr std::uint32_t patch_cells = assets::terrain_cells / per_side;
+    tile.patch_shaders.push_back(*cover.shader);
+    tile.patches_per_side = per_side;
+    tile.patches.reserve(per_side * per_side);
+    for (std::uint32_t row = 0; row < per_side; ++row)
+        for (std::uint32_t column = 0; column < per_side; ++column) {
+            auto patch = cover.patch;
+            patch.flags = 0; // no water
+            patch.shader_index = 0;
+            patch.centre[0] = static_cast<float>((column + 0.5) * patch_size);
+            patch.centre[2] = static_cast<float>(-(row + 0.5) * patch_size);
+            patch.centre[1] = tile.heights.empty() ? 0.0f : tile.height(row * patch_cells + patch_cells / 2, column * patch_cells + patch_cells / 2);
+            tile.patches.push_back(patch);
+        }
+}
+
+// Adding and removing tiles
+
+namespace {
+
+// A free edge (no ground across it) eased from a corner held by ground to
+// the height given, over this many samples (a quarter of the tile).
+constexpr double ease_samples = static_cast<double>(cells) / 4.0;
+// The tiles made together are worked out as one grid up to this many
+// samples (2049 x 2049: four tiles at 2 m, 32 x 32 at 64 m), then each
+// tile on its own, the edges they share from that grid.
+constexpr std::int64_t most_fill_samples = 2049 * 2049;
+
+[[nodiscard]] std::int64_t floor_mod(const std::int64_t a, const std::int64_t b) {
+    return a - floor_div(a, b) * b;
+}
+
+// A grid of the route's samples every `stride`, its north-west one at
+// (column0, row0): each held (its height given), relaxed (worked out) or
+// outside (no tile being made holds it).
+struct FillGrid {
+    enum : std::uint8_t { outside = 0, held = 1, relaxed = 2 };
+    std::int64_t column0 = 0, row0 = 0, stride = 1;
+    std::int64_t width = 0, height = 0;
+    std::vector<float> values;
+    std::vector<std::uint8_t> kinds;
+    [[nodiscard]] std::size_t index(const std::int64_t i, const std::int64_t j) const { return static_cast<std::size_t>(j * width + i); }
+    [[nodiscard]] std::int64_t column(const std::int64_t i) const { return column0 + i * stride; }
+    [[nodiscard]] std::int64_t row(const std::int64_t j) const { return row0 - j * stride; }
+};
+
+// Laplace's equation over the relaxed samples (each the mean of its four
+// neighbours): red-black over-relaxation till no sample moves `tolerance`
+// metres in a sweep. A relaxed sample is never on the grid's border (the
+// tiles' outer edges are held).
+void relax(FillGrid& g, const double tolerance) {
+    std::vector<std::size_t> red, black;
+    for (std::int64_t j = 1; j + 1 < g.height; ++j)
+        for (std::int64_t i = 1; i + 1 < g.width; ++i) {
+            const auto k = g.index(i, j);
+            if (g.kinds[k] == FillGrid::relaxed) ((i + j) & 1 ? black : red).push_back(k);
+        }
+    if (red.empty() && black.empty()) return;
+    const double side = static_cast<double>((std::max)(g.width, g.height) - 1);
+    const double omega = (std::min)(2.0 / (1.0 + std::sin(3.141592653589793 / (std::max)(side, 2.0))), 1.9);
+    const int most = side <= 128.0 ? static_cast<int>(4.0 * side) + 40 : 300;
+    auto& v = g.values;
+    const auto w = static_cast<std::size_t>(g.width);
+    for (int sweep = 0; sweep < most; ++sweep) {
+        double moved = 0.0;
+        for (const auto* list : {&red, &black})
+            for (const auto k : *list) {
+                const double d = 0.25 * (static_cast<double>(v[k - 1]) + v[k + 1] + v[k - w] + v[k + w]) - v[k];
+                v[k] = static_cast<float>(v[k] + omega * d);
+                moved = (std::max)(moved, std::abs(d));
+            }
+        if (moved < tolerance) break;
+    }
+}
+
+// The coarser grid (the same corner, twice the stride) brought to the
+// finer one's relaxed samples, bilinearly.
+void prolong(const FillGrid& coarse, FillGrid& fine) {
+    const auto at = [&](const std::int64_t i, const std::int64_t j) { return static_cast<double>(coarse.values[coarse.index(i, j)]); };
+    for (std::int64_t j = 0; j < fine.height; ++j)
+        for (std::int64_t i = 0; i < fine.width; ++i) {
+            const auto k = fine.index(i, j);
+            if (fine.kinds[k] != FillGrid::relaxed) continue;
+            const auto i0 = i / 2, j0 = j / 2;
+            double value = at(i0, j0);
+            if ((i & 1) && (j & 1)) value = 0.25 * (at(i0, j0) + at(i0 + 1, j0) + at(i0, j0 + 1) + at(i0 + 1, j0 + 1));
+            else if (i & 1) value = 0.5 * (at(i0, j0) + at(i0 + 1, j0));
+            else if (j & 1) value = 0.5 * (at(i0, j0) + at(i0, j0 + 1));
+            fine.values[k] = static_cast<float>(value);
+        }
+}
+
+// Catmull-Rom between p1 (t 0) and p2 (t 1).
+[[nodiscard]] double catmull_rom(const double p0, const double p1, const double p2, const double p3, const double t) {
+    return p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
+}
+
+} // namespace
+
+bool TerrainEdit::add_tiles(const std::span<const TerrainKey> keys, const double height, std::string& error, const GroundCover& fallback) {
+    // The places to make: no ground there, not touched by this edit.
+    std::vector<TerrainKey> make;
+    for (const auto& key : keys) {
+        if (std::find(make.begin(), make.end(), key) != make.end() || work_.contains(key)) continue;
+        if (tiles_.shared(key.first, key.second)) continue;
+        make.push_back(key);
+    }
+    if (make.empty()) {
+        error = "every tile asked for has ground already";
+        return false;
+    }
+    if (make.size() > most_added_tiles) {
+        error = std::to_string(make.size()) + " tiles at once, more than " + std::to_string(most_added_tiles);
+        return false;
+    }
+    std::int32_t tx0 = make.front().first, tx1 = tx0, tz0 = make.front().second, tz1 = tz0;
+    for (const auto& [x, z] : make) {
+        tx0 = (std::min)(tx0, x), tx1 = (std::max)(tx1, x);
+        tz0 = (std::min)(tz0, z), tz1 = (std::max)(tz1, z);
+    }
+    const std::int64_t across = static_cast<std::int64_t>(tx1) - tx0 + 1, down = static_cast<std::int64_t>(tz1) - tz0 + 1;
+    if (across > widest_added || down > widest_added) {
+        error = "the tiles spread over more than " + std::to_string(widest_added) + " tiles a side";
+        return false;
+    }
+
+    // The tiles round them (a tile's margin): new, with ground (read when
+    // first asked; those read only for this forgotten after), or none.
+    const std::int64_t margin_x = tx0 - 1, margin_z = tz0 - 1, margin_w = across + 2;
+    struct Around {
+        bool made = false;
+        bool asked = false;
+        bool was_held = false; // in memory before this
+        std::shared_ptr<assets::TerrainTile> ground;
+        std::shared_ptr<assets::TerrainTile> new_tile; // made by this call (its edges exact for the next)
+    };
+    std::vector<Around> around(static_cast<std::size_t>(margin_w * (down + 2)));
+    Around beyond{.asked = true}; // (never asked for: every sample's tiles are within the margin)
+    const auto slot = [&](const std::int32_t x, const std::int32_t z) -> Around& {
+        if (x < margin_x || x >= margin_x + margin_w || z < margin_z || z >= margin_z + down + 2) return beyond;
+        return around[static_cast<std::size_t>((z - margin_z) * margin_w + (x - margin_x))];
+    };
+    for (const auto& [x, z] : make) slot(x, z).made = true;
+    const auto ground_of = [&](const std::int32_t x, const std::int32_t z) -> const assets::TerrainTile* {
+        auto& a = slot(x, z);
+        if (a.made) return nullptr;
+        if (!a.asked) {
+            a.asked = true;
+            a.was_held = tiles_.held(x, z).has_value();
+            a.ground = tiles_.shared(x, z);
+        }
+        return a.ground.get();
+    };
+    // A sample's height from a tile with ground holding it.
+    const auto ground_sample = [&](const std::int64_t column, const std::int64_t row) -> std::optional<double> {
+        Holder h[4];
+        const int n = holders(column, row, h);
+        for (int k = 0; k < n; ++k)
+            if (const auto* tile = ground_of(h[k].tile_x, h[k].tile_z))
+                return tile->height(static_cast<std::uint32_t>(h[k].r), static_cast<std::uint32_t>(h[k].c));
+        return std::nullopt;
+    };
+    std::map<std::pair<std::int64_t, std::int64_t>, std::optional<double>> corners;
+    const auto corner_ground = [&](const std::int64_t column, const std::int64_t row) {
+        const auto [it, fresh] = corners.try_emplace({column, row});
+        if (fresh) it->second = ground_sample(column, row);
+        return it->second;
+    };
+    // A sample on an edge with no ground across it: the height given, eased
+    // from its edge's corners held by ground.
+    const auto free_value = [&](const std::int64_t column, const std::int64_t row) {
+        const bool vertical = floor_mod(column + half, cells) == 0, horizontal = floor_mod(row + half, cells) == 0;
+        if (vertical == horizontal) return height; // a corner
+        double value = height;
+        const auto ease = [&](const std::optional<double> end, const std::int64_t distance) {
+            if (end) value += (*end - height) * smooth_curve(std::clamp(1.0 - static_cast<double>(distance) / ease_samples, 0.0, 1.0));
+        };
+        if (vertical) {
+            const auto tz = floor_div(row + half, cells);
+            for (const auto end : {tz * cells - half, tz * cells + half}) ease(corner_ground(column, end), std::abs(row - end));
+        } else {
+            const auto tx = floor_div(column + half, cells);
+            for (const auto end : {tx * cells - half, tx * cells + half}) ease(corner_ground(end, row), std::abs(column - end));
+        }
+        return value;
+    };
+    // A sample: outside (no new tile holds it), held (by ground, or on a
+    // free edge), or relaxed (only new tiles hold it).
+    const auto classify = [&](const std::int64_t column, const std::int64_t row, std::uint8_t& kind, float& value) {
+        Holder h[4];
+        const int n = holders(column, row, h);
+        int fresh = 0;
+        for (int k = 0; k < n; ++k)
+            if (slot(h[k].tile_x, h[k].tile_z).made) ++fresh;
+        if (fresh == 0) {
+            kind = FillGrid::outside;
+            return;
+        }
+        for (int k = 0; k < n; ++k)
+            if (const auto* tile = ground_of(h[k].tile_x, h[k].tile_z)) {
+                kind = FillGrid::held;
+                value = tile->height(static_cast<std::uint32_t>(h[k].r), static_cast<std::uint32_t>(h[k].c));
+                return;
+            }
+        if (fresh == n) {
+            kind = FillGrid::relaxed;
+            return;
+        }
+        kind = FillGrid::held;
+        value = static_cast<float>(free_value(column, row));
+    };
+    constexpr double tolerance = 0.0005; // m a sweep
+    const auto fill = [&](FillGrid& g, const FillGrid* coarser, const std::function<std::optional<float>(std::int64_t, std::int64_t)>& edge) {
+        const auto count = static_cast<std::size_t>(g.width * g.height);
+        g.values.assign(count, static_cast<float>(height));
+        g.kinds.assign(count, FillGrid::outside);
+        for (std::int64_t j = 0; j < g.height; ++j)
+            for (std::int64_t i = 0; i < g.width; ++i) {
+                const auto k = g.index(i, j);
+                const bool border = i == 0 || j == 0 || i + 1 == g.width || j + 1 == g.height;
+                classify(g.column(i), g.row(j), g.kinds[k], g.values[k]);
+                // A tile's own grid: its edges shared with other new tiles held
+                // as the tiles' grid together had them.
+                if (edge && border && g.kinds[k] == FillGrid::relaxed)
+                    if (const auto v = edge(g.column(i), g.row(j))) {
+                        g.kinds[k] = FillGrid::held;
+                        g.values[k] = *v;
+                    }
+            }
+        if (coarser) prolong(*coarser, g);
+        relax(g, tolerance);
+    };
+
+    // All of them as one grid, coarse to fine, as fine as fits.
+    std::int64_t top = cells;
+    while (top > 1 && (across * top + 1) * (down * top + 1) > most_fill_samples) top /= 2;
+    FillGrid together;
+    for (std::int64_t n = 1; n <= top; n *= 2) {
+        FillGrid g;
+        g.column0 = first_column(tx0);
+        g.row0 = north_row(tz1);
+        g.stride = cells / n;
+        g.width = across * n + 1;
+        g.height = down * n + 1;
+        fill(g, n > 1 ? &together : nullptr, {});
+        together = std::move(g);
+    }
+    // An edge two new tiles share, from that grid (along it, Catmull-Rom
+    // within the edge: the same for both tiles).
+    const auto shared_edge = [&](const std::int64_t column, const std::int64_t row) -> std::optional<float> {
+        const auto& u = together;
+        const bool vertical = floor_mod(column + half, cells) == 0, horizontal = floor_mod(row + half, cells) == 0;
+        const auto value = [&](const std::int64_t i, const std::int64_t j) { return static_cast<double>(u.values[u.index(i, j)]); };
+        if (vertical && horizontal) return static_cast<float>(value((column - u.column0) / u.stride, (u.row0 - row) / u.stride));
+        const auto per_tile = cells / u.stride;
+        if (vertical) {
+            const auto i = (column - u.column0) / u.stride;
+            const auto tz = floor_div(row + half, cells);
+            const auto ja = (u.row0 - (tz * cells + half)) / u.stride; // its north end
+            const double fj = static_cast<double>(u.row0 - row) / static_cast<double>(u.stride);
+            const auto j1 = static_cast<std::int64_t>(std::floor(fj));
+            const auto at = [&](const std::int64_t j) { return value(i, std::clamp(j, ja, ja + per_tile)); };
+            return static_cast<float>(catmull_rom(at(j1 - 1), at(j1), at(j1 + 1), at(j1 + 2), fj - static_cast<double>(j1)));
+        }
+        if (!horizontal) return std::nullopt;
+        const auto j = (u.row0 - row) / u.stride;
+        const auto tx = floor_div(column + half, cells);
+        const auto ia = (tx * cells - half - u.column0) / u.stride; // its west end
+        const double fi = static_cast<double>(column - u.column0) / static_cast<double>(u.stride);
+        const auto i1 = static_cast<std::int64_t>(std::floor(fi));
+        const auto at = [&](const std::int64_t i) { return value(std::clamp(i, ia, ia + per_tile), j); };
+        return static_cast<float>(catmull_rom(at(i1 - 1), at(i1), at(i1 + 1), at(i1 + 2), fi - static_cast<double>(i1)));
+    };
+
+    // Along an edge shared with ground the surface leaves at the ground's
+    // slope (over 4 samples, 8 m: a converted tile's cell, as its light is
+    // worked out), bent back to Laplace's over `bend` samples: no crease at
+    // the edge. The slopes' gap smoothed along the edge (the ground's
+    // centimetres would ripple far into the tile); not at the edge's ends
+    // (held by other edges): faded in over `end_fade` samples from them.
+    constexpr std::int64_t bend = 256, slope_span = 4, end_fade = 128, gap_reach = 16;
+    static constexpr int sides[4][2] = {{-1, 0}, {1, 0}, {0, 1}, {0, -1}};
+    static constexpr int corner_sides[4][2] = {{-1, 1}, {1, 1}, {1, -1}, {-1, -1}};
+    const auto carry_slopes = [&](FillGrid& g, const std::int32_t x, const std::int32_t z) {
+        for (const auto& side : sides) {
+            const int ox = side[0], oz = side[1];
+            const auto* ground = ground_of(x + ox, z + oz);
+            if (!ground) continue;
+            // (t along the edge, d in from it): the new tile's sample; the
+            // ground's k out from the edge.
+            const auto at = [&](const std::int64_t t, const std::int64_t d) -> float& {
+                const auto c = ox < 0 ? d : ox > 0 ? cells - d : t;
+                const auto r = oz > 0 ? d : oz < 0 ? cells - d : t;
+                return g.values[g.index(c, r)];
+            };
+            const auto beyond = [&](const std::int64_t t, const std::int64_t k) {
+                const auto c = ox < 0 ? cells - k : ox > 0 ? k : t;
+                const auto r = oz > 0 ? cells - k : oz < 0 ? k : t;
+                return static_cast<double>(ground->height(static_cast<std::uint32_t>(r), static_cast<std::uint32_t>(c)));
+            };
+            std::vector<double> gaps(static_cast<std::size_t>(samples), 0.0), smoothed(gaps.size(), 0.0);
+            for (std::int64_t t = 0; t <= cells; ++t) {
+                const double edge = at(t, 0);
+                const double ground_slope = (edge - beyond(t, slope_span)) / slope_span; // a sample, inwards
+                const double surface_slope = (at(t, slope_span) - edge) / slope_span;
+                gaps[static_cast<std::size_t>(t)] = ground_slope - surface_slope;
+            }
+            // A box twice over (a tent) along the edge, its ends held.
+            for (int pass = 0; pass < 2; ++pass) {
+                for (std::int64_t t = 0; t <= cells; ++t) {
+                    double sum = 0.0;
+                    for (std::int64_t k = -gap_reach; k <= gap_reach; ++k) sum += gaps[static_cast<std::size_t>(std::clamp(t + k, std::int64_t{0}, cells))];
+                    smoothed[static_cast<std::size_t>(t)] = sum / static_cast<double>(2 * gap_reach + 1);
+                }
+                gaps.swap(smoothed);
+            }
+            for (std::int64_t t = 1; t < cells; ++t) {
+                const double fade_in = smooth_curve(std::clamp(static_cast<double>((std::min)(t, cells - t)) / end_fade, 0.0, 1.0));
+                const double gap = gaps[static_cast<std::size_t>(t)] * fade_in;
+                if (gap == 0.0) continue;
+                for (std::int64_t d = 1; d < bend; ++d) {
+                    const double back = 1.0 - static_cast<double>(d) / bend;
+                    at(t, d) += static_cast<float>(gap * static_cast<double>(d) * back * back);
+                }
+            }
+        }
+    };
+
+    std::vector<std::shared_ptr<assets::TerrainTile>> made_tiles;
+    for (const auto& [x, z] : make) {
+        // Its grid: from the one of them all, on to 2 m alone.
+        FillGrid g;
+        g.column0 = first_column(x);
+        g.row0 = north_row(z);
+        g.stride = cells / top;
+        g.width = g.height = top + 1;
+        const auto count = static_cast<std::size_t>(g.width * g.height);
+        g.values.resize(count);
+        g.kinds.resize(count);
+        const auto i0 = (g.column0 - together.column0) / together.stride, j0 = (together.row0 - g.row0) / together.stride;
+        for (std::int64_t j = 0; j < g.height; ++j)
+            for (std::int64_t i = 0; i < g.width; ++i) {
+                g.values[g.index(i, j)] = together.values[together.index(i0 + i, j0 + j)];
+                g.kinds[g.index(i, j)] = together.kinds[together.index(i0 + i, j0 + j)];
+            }
+        for (std::int64_t n = top * 2; n <= cells; n *= 2) {
+            FillGrid finer;
+            finer.column0 = g.column0;
+            finer.row0 = g.row0;
+            finer.stride = cells / n;
+            finer.width = finer.height = n + 1;
+            fill(finer, &g, shared_edge);
+            g = std::move(finer);
+        }
+        carry_slopes(g, x, z);
+        // Its edges with the tiles made before it as those have them (the
+        // same metres, the same steps: exactly equal).
+        for (std::int64_t r = 0; r <= cells; ++r)
+            for (std::int64_t c = 0; c <= cells; ++c) {
+                if (r != 0 && c != 0 && r != cells && c != cells) {
+                    c = cells - 1;
+                    continue;
+                }
+                Holder h[4];
+                const int n = holders(g.column0 + c, g.row0 - r, h);
+                for (int k = 0; k < n; ++k) {
+                    const auto& other = slot(h[k].tile_x, h[k].tile_z).new_tile;
+                    if (!other) continue;
+                    g.values[g.index(c, r)] = other->height(static_cast<std::uint32_t>(h[k].r), static_cast<std::uint32_t>(h[k].c));
+                    break;
+                }
+            }
+        auto tile = std::make_shared<assets::TerrainTile>(assets::flat_terrain_tile(x, z, height));
+        // The floor and the step from its heights, the neighbours' edges
+        // among them: whole centimetres stay whole (1 cm steps while they
+        // span 655 m or less).
+        assets::set_terrain_heights(*tile, g.values);
+        tile->tile_x = x;
+        tile->tile_z = z;
+        slot(x, z).new_tile = tile;
+        made_tiles.push_back(std::move(tile));
+    }
+
+    // Their cover: the ground most of the edges they share with ground
+    // have (by how much of each edge's band it covers; the corners' only
+    // with no edge shared), else the nearest new tile's that has one, else
+    // the fallback.
+    std::map<TerrainKey, GroundCover> chosen;
+    const auto vote = [&](const std::int32_t x, const std::int32_t z, const int (&offsets)[4][2], const bool new_ones) -> std::optional<GroundCover> {
+        std::map<std::string, std::pair<double, GroundCover>> votes;
+        for (const auto& [ox, oz] : offsets) {
+            const auto nx = x + ox, nz = z + oz;
+            if (new_ones) {
+                if (!slot(nx, nz).made) continue;
+                const auto it = chosen.find({nx, nz});
+                if (it == chosen.end() || it->second.empty()) continue;
+                auto [v, fresh] = votes.try_emplace(it->second.key(), 0.0, it->second);
+                v->second.first += 1.0;
+                continue;
+            }
+            const auto* tile = ground_of(nx, nz);
+            if (!tile) continue;
+            const auto grounds = edge_grounds(*tile, -ox, -oz);
+            double total = 0.0;
+            for (const auto& [key, ground] : grounds) total += ground.first;
+            for (const auto& [key, ground] : grounds) {
+                auto [v, fresh] = votes.try_emplace(key, 0.0, ground.second);
+                v->second.first += ground.first / total;
+            }
+        }
+        const std::pair<double, GroundCover>* best = nullptr;
+        for (const auto& [key, v] : votes)
+            if (!best || v.first > best->first) best = &v;
+        if (!best) return std::nullopt;
+        return best->second;
+    };
+    for (const auto& [x, z] : make) {
+        auto cover = vote(x, z, sides, false);
+        if (!cover) cover = vote(x, z, corner_sides, false);
+        if (cover) chosen[{x, z}] = std::move(*cover);
+    }
+    for (bool more = true; more;) {
+        more = false;
+        std::vector<std::pair<TerrainKey, GroundCover>> next;
+        for (const auto& [x, z] : make) {
+            if (chosen.contains({x, z})) continue;
+            auto cover = vote(x, z, sides, true);
+            if (!cover) cover = vote(x, z, corner_sides, true);
+            if (cover) next.emplace_back(TerrainKey{x, z}, std::move(*cover));
+        }
+        for (auto& [key, cover] : next) chosen[key] = std::move(cover);
+        more = !next.empty();
+    }
+
+    for (auto& tile : made_tiles) {
+        const auto x = tile->tile_x, z = tile->tile_z;
+        const auto found = chosen.find({x, z});
+        const bool beside = found != chosen.end();
+        const auto& cover = beside ? found->second : fallback;
+        cover_tile(*tile, cover);
+        made_covers_[{x, z}] = MadeCover{.name = cover.name(), .from_beside = beside};
+        const bool was_unsaved = tiles_.is_changed(x, z);
+        const bool was_cleared = tiles_.cleared(x, z);
+        tiles_.put(std::move(tile), was_cleared);
+        if (auto* w = work(x, z, false, false)) {
+            w->made = true;
+            w->was_unsaved = was_unsaved;
+            w->was_cleared = was_cleared;
+            w->whole_new = true;
+        }
+    }
+    // The ground read only to stitch to: not kept (a brush reads it again).
+    for (std::int64_t z = margin_z; z < margin_z + down + 2; ++z)
+        for (std::int64_t x = margin_x; x < margin_x + margin_w; ++x) {
+            const auto& a = slot(static_cast<std::int32_t>(x), static_cast<std::int32_t>(z));
+            if (a.asked && !a.made && !a.was_held) tiles_.forget(static_cast<std::int32_t>(x), static_cast<std::int32_t>(z));
+        }
+    ++dabs_;
+    return true;
+}
+
+bool TerrainEdit::remove_tile(const std::int32_t tile_x, const std::int32_t tile_z, std::string& error) {
+    const TerrainKey key{tile_x, tile_z};
+    if (work_.contains(key)) {
+        error = "the tile is being changed by this edit";
+        return false;
+    }
+    if (!tiles_.shared(tile_x, tile_z)) {
+        error = "no ground there";
+        return false;
+    }
+    const bool was_unsaved = tiles_.is_changed(tile_x, tile_z);
+    const bool was_cleared = tiles_.files_removed(tile_x, tile_z);
+    auto* w = work(tile_x, tile_z, false, false);
+    if (!w) {
+        error = "no ground there";
+        return false;
+    }
+    w->removed = true;
+    w->was_unsaved = was_unsaved;
+    w->was_cleared = was_cleared;
+    tiles_.remove(tile_x, tile_z, true);
+    finished_.push_back({.tile = key, .removed = true});
+    ++dabs_;
+    return true;
+}
+
+std::size_t TerrainEdit::made_tiles() const {
+    return static_cast<std::size_t>(std::count_if(work_.begin(), work_.end(), [](const auto& entry) { return entry.second->made; }));
+}
+
+std::size_t TerrainEdit::removed_tiles() const {
+    return static_cast<std::size_t>(std::count_if(work_.begin(), work_.end(), [](const auto& entry) { return entry.second->removed; }));
 }
 
 } // namespace openrts::editor

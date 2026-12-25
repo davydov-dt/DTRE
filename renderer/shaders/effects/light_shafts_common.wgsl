@@ -9,6 +9,7 @@ struct Shafts {
     march: vec4<f32>,      // x: the cascades' end (m), y: the clouds' march's end (m), z: the light's strength
     beams: array<vec4<f32>, 12>, // the lamps' beams in snow or rain: apex + reach, axis + tangent, colour
     beam: vec4<f32>,       // x: beams, y: the air's scattering in them (per metre)
+    history: vec4<f32>,    // x: 1 when the last frame's shafts and the motion are there, y: the history's weight
 };
 @group(0) @binding(0) var<uniform> shafts: Shafts;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;

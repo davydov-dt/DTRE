@@ -144,6 +144,11 @@ struct AudioEngine::Impl {
 
     ma_engine engine{};
     bool initialized = false;
+    // Without a device (advance): the mix rendered into `scratch`, its level kept.
+    bool offline = false;
+    double advance_carry = 0.0;
+    std::vector<float> scratch;
+    OutputLevel level;
     // The outside voices (placed in space) through a group, then the echo
     // (openRTS) to the output.
     ma_sound_group outside{};
@@ -210,6 +215,7 @@ AudioEngine::AudioEngine(const AudioEngineOptions& options) : impl_(std::make_un
         return;
     }
     impl_->initialized = true;
+    impl_->offline = !options.device;
     ma_engine_listener_set_world_up(&impl_->engine, 0, 0.0f, 1.0f, 0.0f);
     auto* graph = ma_engine_get_node_graph(&impl_->engine);
     auto* endpoint = ma_engine_get_endpoint(&impl_->engine);
@@ -334,6 +340,39 @@ void AudioEngine::update() {
 
 void AudioEngine::render(float* out, const std::uint64_t frames) {
     if (ok()) ma_engine_read_pcm_frames(&impl_->engine, out, frames, nullptr);
+}
+
+void AudioEngine::advance(const double seconds) {
+    if (!ok() || !impl_->offline || seconds <= 0.0) return;
+    const auto rate = ma_engine_get_sample_rate(&impl_->engine);
+    const auto channels = (std::max)(ma_engine_get_channels(&impl_->engine), 1u);
+    // Whole frames, the rest carried to the next call (the clock exact).
+    impl_->advance_carry += seconds * rate;
+    const auto frames = static_cast<std::uint64_t>((std::min)(impl_->advance_carry, static_cast<double>(rate))); // a second at most
+    impl_->advance_carry -= static_cast<double>(frames);
+    if (impl_->advance_carry > rate) impl_->advance_carry = 0.0;
+    if (frames == 0) return;
+    impl_->scratch.resize(static_cast<std::size_t>(frames) * channels);
+    render(impl_->scratch.data(), frames);
+    double sum = 0.0;
+    float peak = 0.0f;
+    for (const float s : impl_->scratch) {
+        sum += static_cast<double>(s) * s;
+        peak = (std::max)(peak, std::abs(s));
+    }
+    impl_->level.rms = static_cast<float>(std::sqrt(sum / static_cast<double>(impl_->scratch.size())));
+    impl_->level.peak = peak;
+    impl_->level.frames += frames;
+}
+
+AudioEngine::OutputLevel AudioEngine::output_level() const noexcept {
+    return impl_->level;
+}
+
+float AudioEngine::voice_volume(const VoiceId id) const {
+    const auto it = impl_->voices.find(id);
+    if (it == impl_->voices.end()) return -1.0f;
+    return ma_sound_get_volume(&it->second->sound);
 }
 
 std::size_t AudioEngine::active_voices() const noexcept {

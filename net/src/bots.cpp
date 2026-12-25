@@ -131,9 +131,11 @@ struct LinkProxy::Impl {
     std::vector<Socket> sockets;
     std::atomic<std::size_t> connections = 0;
     std::atomic<std::uint64_t> up = 0, down = 0;
+    // A stalled link (hold()): nothing read nor passed on that way.
+    std::atomic<bool> held_up = false, held_down = false;
 
     // One way of one connection: what `from` sends goes to `to` when due.
-    void pump(const Socket from, const Socket to, std::atomic<std::uint64_t>& counter, const unsigned seed) const {
+    void pump(const Socket from, const Socket to, std::atomic<std::uint64_t>& counter, const unsigned seed, const std::atomic<bool>& held) const {
         struct Chunk {
             Clock::time_point due;
             std::vector<std::uint8_t> bytes;
@@ -145,6 +147,12 @@ struct LinkProxy::Impl {
         std::vector<std::uint8_t> buffer(64u << 10);
         bool open = true;
         while (running && (open || !queue.empty())) {
+            // Held: the sender's buffers fill and its writes wait, as on a
+            // link that lost its way for a while (TCP retries, nothing gets through).
+            if (held) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
             const auto now = Clock::now();
             int wait = 100;
             if (!queue.empty()) {
@@ -197,8 +205,8 @@ struct LinkProxy::Impl {
             std::lock_guard lock(mutex);
             sockets.push_back(client);
             sockets.push_back(server);
-            pumps.emplace_back([this, client, server, seed] { pump(client, server, up, seed); });
-            pumps.emplace_back([this, client, server, seed] { pump(server, client, down, seed + 1); });
+            pumps.emplace_back([this, client, server, seed] { pump(client, server, up, seed, held_up); });
+            pumps.emplace_back([this, client, server, seed] { pump(server, client, down, seed + 1, held_down); });
             seed += 2;
         }
     }
@@ -248,6 +256,10 @@ std::uint16_t LinkProxy::port() const noexcept { return impl_->port; }
 std::size_t LinkProxy::connections() const noexcept { return impl_->connections; }
 std::uint64_t LinkProxy::bytes_up() const noexcept { return impl_->up; }
 std::uint64_t LinkProxy::bytes_down() const noexcept { return impl_->down; }
+void LinkProxy::hold(const bool up, const bool down) noexcept {
+    impl_->held_up = up;
+    impl_->held_down = down;
+}
 
 void LinkProxy::stop() {
     auto& impl = *impl_;

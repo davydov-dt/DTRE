@@ -303,9 +303,15 @@ void draw_overlays(const std::vector<Overlay>& overlays, const diagram::Layout& 
 void draw_legend(const std::vector<LegendItem>& items, int columns, Context& context);
 // The height a legend laid in rows (columns 0) takes in that width.
 [[nodiscard]] float legend_height(const std::vector<LegendItem>& items, float width);
-// A stretch's cells at the cursor (several side by side: left ones from the
-// left edge, `right` ones from the right edge).
+// A stretch's cells at the cursor (side by side: left ones from the left
+// edge, `right` ones from the right edge; one under another where they do
+// not fit across); and the height they take in `width`.
 void draw_cells(std::vector<StretchCells>& cells, Context& context);
+[[nodiscard]] float cells_height(const std::vector<StretchCells>& cells, float width, const Context& context);
+// The same folded to one line («Перегоны: развернуть»): each stretch's name, each track's name,
+// control lamp and direction, and the words while a change waits; its width and height.
+void draw_cells_line(const std::vector<StretchCells>& cells, Context& context);
+[[nodiscard]] ImVec2 cells_line_size(const std::vector<StretchCells>& cells, const Context& context);
 
 // The «Расписание» block of a train's card (client.hpp, TrainCard::schedule) at the cursor: nine
 // columns under the dispatchers' own titles, which wrap inside their cells; `room`: the width it

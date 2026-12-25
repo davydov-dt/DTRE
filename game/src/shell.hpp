@@ -71,6 +71,9 @@ public:
     [[nodiscard]] std::optional<std::pair<std::uint32_t, std::uint32_t>> cab_switch_state(std::uint32_t id) const override;
     [[nodiscard]] std::string world_report() const override;
     [[nodiscard]] std::optional<double> take_time_of_day() override;
+    [[nodiscard]] std::optional<viewer::ViewerScene::ServerClock> server_clock() const override;
+    [[nodiscard]] bool networked() const override;
+    [[nodiscard]] bool networked_without_train() const override;
     [[nodiscard]] std::filesystem::path saves_folder() const override;
     [[nodiscard]] std::vector<std::string> saved_games() const override;
     [[nodiscard]] std::string save_game(const std::string& name) override;

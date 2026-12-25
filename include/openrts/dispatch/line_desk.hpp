@@ -76,7 +76,9 @@ public:
     void draw(const Fonts& fonts, double time);
     std::string selected_train; // chosen on the graph
     // The mark last clicked: its card in full (the words, who wrote them and when), and a number that
-    // grows with each click: the host shows the card in the «Объект» panel, where it stays.
+    // grows with each click: the host shows the card in the «Объект» panel, where it stays. Or a
+    // station's plate clicked beside the graph: its name in full, where it is, who sets its routes.
+    std::string note_title;
     std::string note;
     std::uint64_t note_serial = 0;
 
@@ -89,6 +91,9 @@ public:
     //   graph.mark.open:<n>                            the n-th mark's card (from 1, as they came)
     //   graph.mark.take:<n>                            the n-th mark is taken off
     //   graph.span:<minutes>                           the time shown, «сейчас» followed
+    //   graph.height:<scale>                           «Высота»: 1 every station in the window, 1.5-6 scrolled
+    //   graph.scroll:<0..1>                            where the stations are scrolled to
+    //   graph.select:station:<name>                    a station's plate beside the graph clicked: its card
     void perform(const std::string& action);
 
 private:
@@ -96,6 +101,8 @@ private:
     void put_mark(const GraphPick& pick, const std::string& words);
     void take_mark(std::uint64_t id);
     void mark_windows();
+    void show_station(const std::string& name);
+    void draw_sheet(const Fonts& fonts);
     [[nodiscard]] std::string mark_card(const signalling::GraphMark& mark) const;
     [[nodiscard]] bool may_take(const signalling::GraphMark& mark) const;
     Client& client_;
@@ -112,6 +119,8 @@ private:
     // A mark's card is open (a click on it).
     std::uint64_t card_ = 0;
     bool card_open_ = false;
+    // A train's card is open (a click on its thread): its number.
+    std::string sheet_;
 };
 
 class SelectorDesk {

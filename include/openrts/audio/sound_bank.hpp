@@ -27,7 +27,12 @@ struct AudioClip {
     [[nodiscard]] bool has_loop() const noexcept { return loop_end > loop_start; }
 };
 
-// Decodes a WAV (or another format miniaudio reads) from memory.
+// Decodes a WAV (or another format miniaudio reads: OGG, MP3, FLAC) from
+// memory. Any WAV a sound pack may bring: PCM 8/16/24/32 bits, float 32/64,
+// A-law, µ-law, IMA and MS ADPCM, an MP3 inside a WAV (format 0x0055), the
+// chunks in any order (a `LIST` before `fmt `), a data size never filled in
+// (0 or past the end: the rest of the file). `error` gets why one is not
+// read, in the player's language.
 [[nodiscard]] std::shared_ptr<const AudioClip> decode_clip(std::string_view bytes, std::string* error = nullptr);
 [[nodiscard]] std::shared_ptr<const AudioClip> load_clip(const core::Vfs& vfs, const core::VirtualPath& file,
                                                          std::string* error = nullptr);
@@ -45,13 +50,22 @@ class SoundBank {
 public:
     explicit SoundBank(std::shared_ptr<const core::Vfs> vfs) : vfs_(std::move(vfs)) {}
 
+    // A file that cannot be read or decoded: told in the log once ("звук
+    // '<file>': <why>").
     [[nodiscard]] std::shared_ptr<const AudioClip> get(const core::VirtualPath& file);
-    void clear() { clips_.clear(); }
+    // The same, nothing told: `error` gets why (each time it is asked), the
+    // caller tells it in its own words.
+    [[nodiscard]] std::shared_ptr<const AudioClip> get(const core::VirtualPath& file, std::string& error);
+    void clear() {
+        clips_.clear();
+        errors_.clear();
+    }
     [[nodiscard]] std::size_t size() const noexcept { return clips_.size(); }
 
 private:
     std::shared_ptr<const core::Vfs> vfs_;
     std::unordered_map<std::string, std::shared_ptr<const AudioClip>> clips_;
+    std::unordered_map<std::string, std::string> errors_; // why a file failed
 };
 
 } // namespace openrts::audio

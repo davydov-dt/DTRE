@@ -507,6 +507,25 @@ std::vector<Electrification::PieceSupplyChange> Electrification::supply_route(co
     return out;
 }
 
+std::vector<Electrification::PieceSupplyChange> Electrification::pieces_to_section(const std::size_t section) {
+    std::vector<PieceSupplyChange> out;
+    for (auto it = piece_supply_.begin(); it != piece_supply_.end();) {
+        const auto node = static_cast<std::uint32_t>(it->first >> 32);
+        const auto k = static_cast<std::uint32_t>(it->first & 0xFFFFFFFFu);
+        const auto* data = node < nodes_.size() ? nodes_[node] : nullptr;
+        const auto* piece = data && k < data->electricity.size() ? &data->electricity[k] : nullptr;
+        // Pieces of that section only (a dead piece fed from a neighbour is
+        // no section's: left as it is).
+        if (piece && piece->section != 0 && piece->section < section_by_id_.size() && section_by_id_[piece->section] == static_cast<int>(section)) {
+            out.push_back({.node = node, .piece = k, .source = -1});
+            it = piece_supply_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return out;
+}
+
 int Electrification::current_source(const std::size_t section) const {
     return section < current_.size() ? current_[section] : -1;
 }
@@ -555,13 +574,44 @@ std::vector<Electrification::Stretch> Electrification::stretches(const std::uint
         Stretch s{cuts[i], cuts[i + 1]};
         if (wire_at(*data, middle)) {
             s.state = LineState::dead;
-            if (const auto* piece = piece_at(*data, middle);
-                piece && piece->section != 0 && piece->section < section_by_id_.size() && section_by_id_[piece->section] >= 0) {
-                s.section = section_by_id_[piece->section];
-                s.state = LineState::live;
+            const auto* piece = piece_at(*data, middle);
+            // The piece's own supply (a route's, 0x4645) as at() takes it: a
+            // dead piece fed from a neighbour, a piece cut off, its own source.
+            int own = -1;
+            if (piece && !piece_supply_.empty()) {
+                const auto k = static_cast<std::size_t>(piece - data->electricity.data());
+                if (const auto it = piece_supply_.find(static_cast<std::uint64_t>(node) << 32 | k); it != piece_supply_.end()) {
+                    if (piece->section == 0) {
+                        if (it->second == 1 && k > 0) piece = &data->electricity[k - 1];
+                        if (it->second == 2 && k + 1 < data->electricity.size()) piece = &data->electricity[k + 1];
+                    } else {
+                        own = it->second;
+                    }
+                }
+            }
+            if (piece && piece->section != 0 && piece->section < section_by_id_.size() && section_by_id_[piece->section] >= 0) {
+                const auto index = static_cast<std::size_t>(section_by_id_[piece->section]);
+                const auto& sources = data_.database.sections[index].sources;
+                s.section = static_cast<int>(index);
+                if (own >= 0 && own < static_cast<int>(sources.size())) {
+                    s.state = LineState::live;
+                    s.type = type_of(sources[static_cast<std::size_t>(own)]);
+                    s.own = true;
+                } else if (own <= -2) {
+                    s.own = true; // cut off by its own supply: dead
+                } else {
+                    // The section's choice; switched off ("отключено"): no
+                    // source enabled, dead.
+                    const auto& active = active_[index];
+                    const bool off = current_[index] < 0 && std::none_of(active.begin(), active.end(), [](const std::uint32_t f) { return (f & 3u) != 0; });
+                    if (!off) {
+                        s.state = LineState::live;
+                        s.type = supply_type(index);
+                    }
+                }
             }
         }
-        if (!out.empty() && out.back().state == s.state && out.back().section == s.section) {
+        if (!out.empty() && out.back().state == s.state && out.back().section == s.section && out.back().type == s.type && out.back().own == s.own) {
             out.back().to = s.to;
         } else {
             out.push_back(s);

@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include <openrts/audio/announcer.hpp>
 #include <openrts/audio/audio_engine.hpp>
 #include <openrts/audio/sound_bank.hpp>
 #include <openrts/core/virtual_path.hpp>
@@ -44,20 +45,42 @@ public:
         // times; `timetable_version` tells a new one.
         const simulation::SavpeTimetable* timetable = nullptr;
         std::uint64_t timetable_version = 0;
+        // The train's number entered on its keys (a timetable's own wins):
+        // the installed САВПЭ's recordings of that train voice it where they
+        // fit (simulation::savpe_fit_recording, testers 2026-12-21).
+        std::uint32_t number = 0;
     };
     [[nodiscard]] bool fits(const Setup& setup) const noexcept {
         return made_ && setup.train == train_ && setup.route == route_ && setup.script == script_path_ &&
-               setup.timetable_version == timetable_version_;
+               setup.timetable_version == timetable_version_ && setup.number == number_;
     }
     // The stops on the route and their voices; `log` gets a line of it.
     void make(const Setup& setup, const simulation::TrackNetwork& network, const core::Vfs& vfs, std::string& log);
 
     // One frame: the leading end along the route (none: off it), the
     // train's coordinate (km, -1 unknown: the way off the route), its speed.
-    // `speaking`: the device has power (its «Сеть»); without it nothing is said.
+    // The announcements' files are played one after another in the cab at
+    // full volume in the own train's category (audio::Announcer).
     void update(std::optional<double> at, float km, float speed, float dt, audio::AudioEngine* sound, audio::SoundBank* bank,
-                const core::Vfs& vfs, bool speaking = true);
+                const core::Vfs& vfs);
     void stop(audio::AudioEngine& sound);
+    // Its power (the cab's «Сеть», each frame; told in the log when it
+    // changes): off, nothing is said (SavpeDevice::set_power).
+    void set_power(bool on);
+    // Driven by the cab's ПУСК (SavpeDevice::set_keyed), kept when made anew.
+    void set_keyed(bool keyed);
+    // ПУСК taken by the screen (SavpePanel::press): the first one the
+    // welcome; the next stop comes by its timer (SavpeDevice::go).
+    void go(const core::Vfs& vfs);
+    // The game's clock and ТЕСТ's pause, each frame: the next stop's timer
+    // (SavpeDevice::set_departures).
+    void set_clock(double seconds) noexcept { device_.set_clock(seconds); }
+    void set_paused(bool paused) noexcept { device_.set_paused(paused); }
+    // The train chosen on the keys (SavpeDevice::chosen): its welcome comes with the next update.
+    void chosen() noexcept { device_.chosen(); }
+    [[nodiscard]] const audio::Announcer& announcer() const noexcept { return announcer_; }
+    // The loudspeaker its announcements are heard through.
+    void set_speaker(audio::SpeakerWear wear) noexcept { announcer_.set_speaker(wear); }
 
     [[nodiscard]] const simulation::SavpeDevice& device() const noexcept { return device_; }
     // Every stop of the route (a timetable's ticks aside), each one's far
@@ -65,9 +88,17 @@ public:
     [[nodiscard]] const std::vector<simulation::SavpeStop>& all_stops() const noexcept { return all_stops_; }
     [[nodiscard]] const std::vector<double>& all_along() const noexcept { return all_along_; }
     [[nodiscard]] int line() const noexcept { return line_; }
+    // Its line's odd trains' way (SavpeVoiceLine::odd_direction), 0 not known.
+    [[nodiscard]] int odd_direction() const noexcept { return odd_direction_; }
     // Where the stops' voices come from and which have none, for the Train
     // window and the timetable maker (translated, a line or a few).
     [[nodiscard]] const std::string& voices_text() const noexcept { return voices_text_; }
+    // The train's voices in a line (translated; empty without a number):
+    // its own recordings, why they are not used, or that nothing voices it.
+    // The САВПЭ timetable window's.
+    [[nodiscard]] const std::string& train_voices() const noexcept { return train_voices_; }
+    // The train whose own recordings it says (0: none).
+    [[nodiscard]] std::uint32_t recorded() const noexcept { return recorded_; }
     [[nodiscard]] std::size_t voiced() const noexcept { return voiced_; }
     // The installed САВПЭ's codes of its stops' announcements (its
     // script's timetables): a Usavp.dll kept for an ИТП is not heard saying
@@ -104,19 +135,30 @@ private:
     core::VirtualPath folder_; // the script's folder: its files' paths start there
     simulation::SavpeDevice device_;
     std::uint64_t timetable_version_ = 0;
+    std::uint32_t number_ = 0, recorded_ = 0;
+    std::string train_voices_;
     std::vector<simulation::SavpeStop> all_stops_;
     std::vector<double> all_along_, arrival_, departure_;
     int line_ = -1;
+    int odd_direction_ = 0;
     std::optional<double> place_;
     std::vector<double> leg_start_;
     std::size_t leg_ = 0, span_hint_ = 0; // locate's
-    std::deque<core::VirtualPath> queue_; // files still to play, in order
-    audio::VoiceId playing_{};
+    void announce(const std::vector<simulation::SavpeAnnouncement>& said, const core::Vfs& vfs);
+    audio::Announcer announcer_; // the files still to say, the one heard
+    bool keyed_ = false;
     std::vector<std::string> said_;
     std::string voices_text_;
+    std::string welcome_missing_; // why the welcome cannot be said (empty: it can)
     std::size_t voiced_ = 0;
     std::vector<std::uint32_t> announcement_codes_;
-    bool told_off_ = false; // "switched off, not announced" told (till the power comes)
+    // OPENRTS_SOUND_TRACE: the voice traced, the output's level while it
+    // plays and before it.
+    audio::VoiceId trace_voice_{};
+    std::string trace_file_;
+    double trace_sum_ = 0.0, trace_peak_ = 0.0, trace_quiet_sum_ = 0.0;
+    std::size_t trace_frames_ = 0, trace_quiet_frames_ = 0;
+    std::uint64_t trace_from_ = 0, trace_last_frames_ = 0;
 };
 
 } // namespace openrts::viewer

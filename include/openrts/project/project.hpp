@@ -10,6 +10,7 @@
 //     Content/        what ROUTES/<id>/ holds (SHAPES, TEXTURES, ...)
 //     Terrain/ Overlays/
 //     Library/        the build's cache: build.db (may be deleted)
+//     Trash/          removed tiles' files, to be put back (not built)
 
 #include <openrts/formats/route_world.hpp>
 
@@ -45,6 +46,24 @@ struct TrackLimits {
     bool operator==(const TrackLimits&) const = default;
 };
 
+// What the Ground window's "Add ground" gives a new tile (docs/editor.md,
+// "Adding ground"); project.json5 has it only when set. `height`: the new
+// ground's height where no ground is beside it (unset: the view's ground
+// when the tool is first used). The ground it is covered with when no tile
+// beside it has any: a .material.json5 of the route (`material`, its
+// textures repeating every `tiling` m), or an MSTS terrain texture of the
+// route's TERRTEX (`texture` and its `microtexture`: a converted route's
+// ground); neither: the ground the project's tiles have most.
+struct NewGround {
+    std::optional<double> height;
+    std::string material;
+    double tiling = 4.0;
+    std::string texture;
+    std::string microtexture;
+    [[nodiscard]] bool empty() const noexcept { return !height && material.empty() && texture.empty(); }
+    bool operator==(const NewGround&) const = default;
+};
+
 struct Project {
     std::filesystem::path root; // the project's folder
     std::string name;
@@ -57,12 +76,17 @@ struct Project {
     // other (relative to the project).
     std::map<std::string, std::string> drop_folders;
     TrackLimits track_limits;
+    NewGround new_ground;
 
     [[nodiscard]] std::filesystem::path content() const { return root / "Content"; }
     [[nodiscard]] std::filesystem::path scenes() const { return root / "Scenes"; }
     // Its own terrain tiles' sources (assets/terrain_tile.hpp).
     [[nodiscard]] std::filesystem::path terrain() const { return root / "Terrain"; }
     [[nodiscard]] std::filesystem::path library() const { return root / "Library"; }
+    // Tiles the Ground window's "Remove a tile" took away, their files kept
+    // till deleted for good there (docs/editor.md, "The trash"); neither
+    // built nor watched.
+    [[nodiscard]] std::filesystem::path trash() const { return root / "Trash"; }
     // Where it is built for an installation at `installation`.
     [[nodiscard]] std::filesystem::path output_for(const std::filesystem::path& installation) const;
 };

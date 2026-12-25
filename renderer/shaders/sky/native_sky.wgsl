@@ -12,9 +12,20 @@ struct Sky {
     shadow: vec4<f32>,
     flash: vec4<f32>,
     flash_light: vec4<f32>,
+    // The air (atmosphere.hpp's settings as coefficients, 1/m, rgb).
+    air_rayleigh: vec4<f32>,       // w: 1 the Earth's air (the pipelines without fine_air), 0 another
+    air_mie: vec4<f32>,            // the haze's scattering; w its scale height (m)
+    air_mie_extinction: vec4<f32>, // w: the volcanic layer's middle (m)
+    air_ozone: vec4<f32>,
+    air_layer: vec4<f32>,          // the volcanic layer at its peak
+    overcast: vec4<f32>,           // rgb an overcast's light under it (linear), w how overcast (0..1)
 };
 
 override hdr_output: bool = false;
+// Another air than the Earth's (atmosphere.hpp): its volcanic layer, 16
+// crowded steps towards the sun, 32 a view out to 600 km. The Earth's
+// pipelines (false) march as the sky always did, at its cost.
+override fine_air: bool = false;
 
 @group(0) @binding(0) var<uniform> sky: Sky;
 @group(0) @binding(1) var shape_noise: texture_3d<f32>;
@@ -29,10 +40,10 @@ override hdr_output: bool = false;
 
 const planet: f32 = 6360000.0;
 const atmosphere_top: f32 = 6460000.0;
-const rayleigh: vec3<f32> = vec3<f32>(5.802e-6, 13.558e-6, 33.1e-6);
-const mie_scattering: f32 = 3.996e-6;
-const mie_extinction: f32 = 4.40e-6;
-const ozone: vec3<f32> = vec3<f32>(0.650e-6, 1.881e-6, 0.085e-6);
+// The air's coefficients come with the frame (sky.air_*): the Earth's clear
+// day by default (5.802e-6, 13.558e-6, 33.1e-6 Rayleigh; 3.996e-6 / 4.40e-6
+// Mie; 0.650e-6, 1.881e-6, 0.085e-6 ozone), the player's Atmosphere else.
+const volcanic_half_width: f32 = 7000.0;
 const pi: f32 = 3.14159265;
 
 struct VertexOut {
@@ -66,31 +77,56 @@ fn ray_sphere(origin: vec3<f32>, direction: vec3<f32>, radius: f32) -> vec2<f32>
     return vec2<f32>(-b - s, -b + s);
 }
 
-fn densities(height: f32) -> vec3<f32> {
+// The air, the haze, the ozone and the volcanic layer at a height (shares of
+// their peaks).
+fn densities(height: f32) -> vec4<f32> {
     let h = max(height, 0.0);
-    return vec3<f32>(exp(-h / 8000.0), exp(-h / 1200.0), max(0.0, 1.0 - abs(h - 25000.0) / 15000.0));
+    var layer = 0.0;
+    if (fine_air) {
+        let x = (h - sky.air_mie_extinction.w) / volcanic_half_width;
+        let l = max(1.0 - x * x, 0.0);
+        layer = l * l;
+    }
+    return vec4<f32>(exp(-h / 8000.0), exp(-h / sky.air_mie.w), max(0.0, 1.0 - abs(h - 25000.0) / 15000.0), layer);
 }
 
 fn extinction_at(height: f32) -> vec3<f32> {
     let d = densities(height);
-    return rayleigh * d.x + vec3<f32>(mie_extinction * d.y) + ozone * d.z;
+    var e = sky.air_rayleigh.xyz * d.x + sky.air_mie_extinction.xyz * d.y + sky.air_ozone.xyz * d.z;
+    if (fine_air) {
+        e = e + sky.air_layer.xyz * d.w;
+    }
+    return e;
 }
 
+// The Earth's air: 8 even steps towards the sun, as the sky always had it;
+// any other: 16 crowded near the point (a thick low haze and a thin high
+// layer fell between the even ones).
 fn transmittance_from(point: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> {
     if (ray_sphere(point, to_sun, planet).x > 0.0) {
         return vec3<f32>(0.0);
     }
     let top = ray_sphere(point, to_sun, atmosphere_top).y;
-    let dt = top / 8.0;
     var depth = vec3<f32>(0.0);
-    for (var k = 0; k < 8; k = k + 1) {
-        let q = point + to_sun * ((f32(k) + 0.5) * dt);
-        depth = depth + extinction_at(length(q) - planet) * dt;
+    if (!fine_air) {
+        let dt = top / 8.0;
+        for (var k = 0; k < 8; k = k + 1) {
+            let q = point + to_sun * ((f32(k) + 0.5) * dt);
+            depth = depth + extinction_at(length(q) - planet) * dt;
+        }
+    } else {
+        for (var k = 0; k < 16; k = k + 1) {
+            let s0 = f32(k) / 16.0;
+            let s1 = f32(k + 1) / 16.0;
+            let q = point + to_sun * (top * 0.5 * (s0 * s0 + s1 * s1));
+            depth = depth + extinction_at(length(q) - planet) * (top * (s1 * s1 - s0 * s0));
+        }
     }
     return exp(-depth);
 }
 
-// Single scattering along the view, samples crowded near the eye (t = s^2).
+// Single scattering along the view, samples crowded near the eye (t = s^2):
+// 16 out to 300 km through the Earth's air, 32 out to 600 km through another.
 fn atmosphere(view: vec3<f32>) -> vec3<f32> {
     let origin = vec3<f32>(0.0, planet + max(sky.eye.x, 1.0), 0.0);
     var end = ray_sphere(origin, view, atmosphere_top).y;
@@ -98,7 +134,7 @@ fn atmosphere(view: vec3<f32>) -> vec3<f32> {
     if (ground.x > 0.0) {
         end = ground.x;
     }
-    end = min(end, 300000.0);
+    end = min(end, select(300000.0, 600000.0, fine_air));
     let to_sun = sky.sun.xyz;
     let mu = dot(view, to_sun);
     let phase_r = 3.0 / (16.0 * pi) * (1.0 + mu * mu);
@@ -106,16 +142,21 @@ fn atmosphere(view: vec3<f32>) -> vec3<f32> {
     let phase_m = 3.0 / (8.0 * pi) * ((1.0 - g * g) * (1.0 + mu * mu)) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
     var light = vec3<f32>(0.0);
     var through = vec3<f32>(1.0);
-    for (var k = 0; k < 16; k = k + 1) {
-        let s0 = f32(k) / 16.0;
-        let s1 = f32(k + 1) / 16.0;
+    let steps = select(16, 32, fine_air);
+    let count = f32(steps);
+    for (var k = 0; k < steps; k = k + 1) {
+        let s0 = f32(k) / count;
+        let s1 = f32(k + 1) / count;
         let t = end * 0.5 * (s0 * s0 + s1 * s1);
         let dt = end * (s1 * s1 - s0 * s0);
         let q = origin + view * t;
         let h = length(q) - planet;
         let d = densities(h);
         let e = extinction_at(h);
-        let scatter = rayleigh * d.x * phase_r + vec3<f32>(mie_scattering * d.y * phase_m);
+        var scatter = sky.air_rayleigh.xyz * d.x * phase_r + sky.air_mie.xyz * d.y * phase_m;
+        if (fine_air) {
+            scatter = scatter + sky.air_layer.xyz * d.w * phase_m;
+        }
         let segment = exp(-e * dt);
         light = light + through * transmittance_from(q, to_sun) * scatter * (vec3<f32>(1.0) - segment) / max(e, vec3<f32>(1e-12));
         through = through * segment;
@@ -474,7 +515,9 @@ fn fs_cloud_shadow(input: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sky(input: VertexOut) -> @location(0) vec4<f32> {
     let view = view_of(input.ndc);
-    var colour = textureSampleLevel(sky_table, table_sampler, table_uv(above_horizon(view)), 0.0).xyz;
+    // The air; under an overcast its own light, not the clear sky's past
+    // the clouds' fade (a low sun's glow showed along the horizon).
+    var colour = mix(textureSampleLevel(sky_table, table_sampler, table_uv(above_horizon(view)), 0.0).xyz, sky.overcast.xyz, sky.overcast.w);
     // The night's own faint light (airglow, starlight) and the stars; none
     // under an overcast (the far clouds fade into the sky, the stars low
     // over the land's end showed through them).

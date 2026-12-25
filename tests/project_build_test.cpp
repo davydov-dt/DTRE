@@ -92,6 +92,17 @@ void project_file_checks(const fs::path& work) {
         check(project::save_project(*loaded, error), "saved with track limits");
         const auto limited = project::load_project(work / "p", error);
         check(limited && limited->track_limits == loaded->track_limits && limited->track_limits.listed, "the track limits read back: " + error);
+        // A new tile's height and ground (the Ground window's "Add ground").
+        check(limited && limited->new_ground.empty() && project::project_text(*limited).find("new_ground") == std::string::npos,
+              "no new ground: not written");
+        loaded->new_ground = {.height = 112.25, .material = "TERRTEX/grass.material.json5", .tiling = 6.0};
+        check(project::save_project(*loaded, error), "saved with a new ground");
+        const auto grounded = project::load_project(work / "p", error);
+        check(grounded && grounded->new_ground == loaded->new_ground, "the new ground read back: " + error);
+        loaded->new_ground = {.texture = "terrain.ace", .microtexture = "micro2.ace"};
+        check(project::save_project(*loaded, error), "saved with an MSTS texture");
+        const auto textured = project::load_project(work / "p", error);
+        check(textured && textured->new_ground == loaded->new_ground && !textured->new_ground.height, "the texture read back: " + error);
     }
     write(work / "limits" / "project.json5", "{ format: \"openrts-project/1\", id: \"x\", track_limits: { min_radius: 300 } }");
     check(!project::load_project(work / "limits", error).has_value() && error.find("min_radius") != std::string::npos,

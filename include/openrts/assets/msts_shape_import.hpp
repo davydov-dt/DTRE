@@ -16,7 +16,7 @@ namespace openrts::assets {
 
 // Raise when the importer's output changes: the cached and built models
 // made by an older one are imported again.
-inline constexpr std::uint32_t msts_shape_importer_version = 1;
+inline constexpr std::uint32_t msts_shape_importer_version = 2; // 2: the second UV set
 
 [[nodiscard]] Model import_msts_shape(const formats::ShapeModel& shape);
 

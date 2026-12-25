@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include <openrts/renderer/atmosphere.hpp>
 #include <openrts/renderer/auto_exposure.hpp>
 #include <openrts/renderer/scene_effects.hpp>
 
@@ -28,8 +29,12 @@ struct GraphicsSettings {
     // msaa_samples (until 2026-11-14 launcher_msaa: 0 off, 1 4x): 4 by default,
     // as RTS's "4x MSAA +Alpha" (its content counts on the alpha to coverage).
     std::uint32_t msaa = 4;
-    bool experimental = false;  // launcher_experimental: the new renderer
-    bool hdr = false;           // launcher_hdr
+    // launcher_experimental: the new renderer; launcher_hdr. Both on by
+    // default since 2026-12-21 (PBR needs them), for a player who never
+    // chose them too; on graphics built into the processor the new
+    // renderer only when chosen (renderer_chosen(), --experimental-auto).
+    bool experimental = true;
+    bool hdr = true;
     // HDR output to an HDR display (launcher_hdr_output; DirectX 12, Windows's
     // HDR on): the paper white and the peak, nits (hdr_paper_white, hdr_peak).
     bool hdr_output = false;
@@ -66,13 +71,18 @@ struct GraphicsSettings {
     bool cloud_shadows = true;            // the new renderer
     float cloud_shadow_darkness = 85.0f;  // %
     float cloud_shadow_sharpness = 3.0f;  // 1..10
+    // The sky's air (renderer::atmosphere(); atmosphere_ui.hpp):
+    // atmosphere_air, atmosphere_haze, atmosphere_haze_height,
+    // atmosphere_particles, atmosphere_soot, atmosphere_ozone,
+    // atmosphere_volcanic, atmosphere_volcanic_height.
+    renderer::Atmosphere atmosphere;
     bool native_water = true;
     // The world.
     bool forest_clearance = true;
     float forest_clearance_distance = 3.0f; // m
     bool grass = true;           // openRTS's grass (docs/grass.md)
-    float grass_density = 1.0f;  // 0.25..2
-    float grass_reach = 45.0f;   // m, 20..120
+    float grass_density = 0.25f; // 0.1..2
+    float grass_reach = 120.0f;  // m, 20..200
     float world_draw_distance = 1800.0f; // m, 500..4000 (world_draw_distance)
     bool signal_lights_real_size = true;
     // The models' night textures (TEXTURES\NIGHT, ESD_Alternative_Texture)
@@ -99,6 +109,10 @@ struct GraphicsSettings {
 
 // As remembered (the defaults above where a key is not there).
 [[nodiscard]] GraphicsSettings load_graphics_settings();
+// Whether the player chose the renderer (launcher_experimental remembered).
+// Not chosen: the new renderer by default, but on graphics built into the
+// processor the game draws as RTS (the launcher passes --experimental-auto).
+[[nodiscard]] bool renderer_chosen();
 // The keys whose values `now` has other than `before` (so a default not
 // touched stays a default, and changes with a later version).
 void save_graphics_settings(const GraphicsSettings& now, const GraphicsSettings& before);

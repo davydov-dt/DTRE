@@ -90,7 +90,7 @@ void ServerRoute::start_consist_summaries() {
                 } else {
                     engines_only = false;
                 }
-                s.passenger = s.passenger || d->kind == formats::WagonKind::passenger;
+                s.passenger = s.passenger || formats::carries_passengers(*d);
                 s.freight = s.freight || d->kind == formats::WagonKind::freight;
             }
             if (!installed || s.length <= 0.0) continue;

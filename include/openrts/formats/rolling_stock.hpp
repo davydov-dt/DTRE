@@ -452,6 +452,11 @@ struct WagonDefinition {
     // PassengerCapacity: who boards at a stop (RTS 0x44247C: 200 for a
     // Carriage without it, 0 for anything else; negative read as 0).
     float passenger_capacity{};
+    // A car of a passenger train where nothing names the train's category
+    // (a stock rule's `c.passenger`; 2026-12-23, testers: a multiple
+    // unit's cars are all Type ( Engine ), and an ЭД4М obeyed the freight
+    // trains' speed posts). carries_passengers.
+    bool passenger_train = false;
     DraftGear draft_gear = DraftGear::file; // under openRTS's couplers
     float derail_rail_height{};
     float derail_rail_force = 240000.0f;
@@ -518,9 +523,15 @@ struct WagonOverrides {
     std::optional<float> compressor_on, compressor_off; // atm
     std::optional<float> compressor_capacity;           // m³ of free air a minute
     std::optional<DraftGear> draft_gear;
+    std::optional<bool> passenger_train;
     // The rules' `c.components`, in their order (level 1 of a car's mod components).
     std::vector<CarComponentEntry> components;
 };
+// A car that makes its train a passenger one when nothing names the
+// train's category: a passenger car, or a stock rule's (a multiple unit's).
+[[nodiscard]] inline bool carries_passengers(const WagonDefinition& car) noexcept {
+    return car.kind == WagonKind::passenger || car.passenger_train;
+}
 // The car as parsed, its folder, its file (with the extension), an .eng.
 using WagonRules = std::function<WagonOverrides(const struct WagonDefinition& car, std::string_view folder, std::string_view file,
                                                 bool engine)>;

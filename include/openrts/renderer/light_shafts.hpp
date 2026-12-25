@@ -66,6 +66,10 @@ struct LightShaftFrame {
     float fog_end = 3000.0f;     // m: RTS's fog distance (the haze thickens the dust)
     std::optional<LightShaftRoom> room;
     LightShaftBeams beams;
+    // The frame's motion (MotionVectors, the frame's size) when the TAA or
+    // DLSS ran this frame: the shafts then keep a history of their own, the
+    // jitter's flicker averaged away (null: none).
+    WGPUTextureView motion = nullptr;
 };
 
 class LightShaftRenderer {

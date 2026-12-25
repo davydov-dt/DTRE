@@ -105,8 +105,8 @@ export class RoomRegistry {
         const route = requiredText(input.route, 'route', 64);
         let maxPlayers = this.defaultMaxPlayers;
         if (input.maxPlayers !== undefined) {
-            if (!Number.isInteger(input.maxPlayers) || input.maxPlayers < 2 || input.maxPlayers > this.maxPlayersLimit) {
-                throw new RelayError(400, 'bad_request', `maxPlayers must be an integer from 2 to ${this.maxPlayersLimit}`);
+            if (!Number.isInteger(input.maxPlayers) || input.maxPlayers < 1 || input.maxPlayers > this.maxPlayersLimit) {
+                throw new RelayError(400, 'bad_request', `maxPlayers must be an integer from 1 to ${this.maxPlayersLimit}`);
             }
             maxPlayers = input.maxPlayers;
         }

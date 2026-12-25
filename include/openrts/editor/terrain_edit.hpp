@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -101,7 +102,7 @@ inline constexpr double held_dab_most = 0.5;
 // (row0 + rows, column0 + columns), their samples' heights (their far
 // edges in) and/or the cells' layers and holes; or everything (`whole`:
 // the floor or the layers changed, the tile made or put back); or the tile
-// gone (`removed`: the route's own ground back).
+// gone (`removed`: no ground there, a made tile undone or a tile removed).
 struct TerrainChange {
     TerrainKey tile;
     bool heights = false;
@@ -125,20 +126,44 @@ public:
     [[nodiscard]] std::shared_ptr<assets::TerrainTile> shared(std::int32_t tile_x, std::int32_t tile_z);
     // In memory already (not asking the source).
     [[nodiscard]] assets::TerrainTile* loaded(std::int32_t tile_x, std::int32_t tile_z) const;
-    // A tile in, or in place of the one there (made by an edit, put back by an undo).
-    void put(std::shared_ptr<assets::TerrainTile> tile);
-    // None there any longer (an undone tile an edit made): its sources
-    // deleted at the next save.
-    void remove(std::int32_t tile_x, std::int32_t tile_z);
+    // A tile in, or in place of the one there (made by an edit, put back by
+    // an undo). `over_removed`: the files there are still a removed tile's
+    // (a tile made where one was taken away, not saved since): to the trash
+    // when it is saved.
+    void put(std::shared_ptr<assets::TerrainTile> tile, bool over_removed = false);
+    // A tile the Remove tool took away put back (its undo): its files a
+    // save moved to the trash meanwhile come back at the next save.
+    void put_back(std::shared_ptr<assets::TerrainTile> tile);
+    // None there any longer (an undone tile an edit made; a tile the
+    // "Remove a tile" tool took away, `cleared`): at the next save its
+    // sources deleted, a cleared one's files moved to the trash.
+    void remove(std::int32_t tile_x, std::int32_t tile_z, bool cleared = false);
+    // No ground there, the files there a removed tile's.
+    [[nodiscard]] bool cleared(std::int32_t tile_x, std::int32_t tile_z) const;
+    // The files there a removed tile's (to the trash at the next save),
+    // ground in memory there or not.
+    [[nodiscard]] bool files_removed(std::int32_t tile_x, std::int32_t tile_z) const;
+    // In memory already: whether it has ground (nullopt: not asked yet).
+    [[nodiscard]] std::optional<bool> held(std::int32_t tile_x, std::int32_t tile_z) const;
     void mark_changed(std::int32_t tile_x, std::int32_t tile_z, bool changed = true);
     [[nodiscard]] bool is_changed(std::int32_t tile_x, std::int32_t tile_z) const;
     [[nodiscard]] std::vector<TerrainKey> keys() const; // the tiles in memory
     [[nodiscard]] std::vector<TerrainKey> unsaved() const;
     // Each changed tile's sources written into `folder` (<x>_<z>.terrain.json5
-    // and its images, atomically); a removed one's deleted.
-    bool save(const std::filesystem::path& folder, std::string& error);
-    // Everything forgotten (asked again); a tile not changed forgotten
-    // (its files changed elsewhere).
+    // and its images, atomically). A tile the Remove tool took away (or one
+    // made in its place): the files there, its sources and its MSTS files in
+    // `msts_tiles` (the project's Content/TILES: <name>.t, <name>_*.raw),
+    // moved into the trash of `project` (move_to_trash; no project: deleted),
+    // so the route's build has no ground there and it can be put back. Such
+    // a tile put back by an undo after that: its files back from the trash
+    // first. An undone made tile's sources deleted.
+    bool save(const std::filesystem::path& folder, std::string& error, const std::filesystem::path& msts_tiles = {},
+              const std::filesystem::path& project = {});
+    // The trash's item a save here made for the tile: forgotten (put back
+    // or deleted from the Ground window).
+    void forget_trashed(const TerrainKey& key) { trashed_.erase(key); }
+    // Everything forgotten (asked again), the trash's items too; a tile not
+    // changed forgotten (its files changed elsewhere).
     void clear();
     void forget(std::int32_t tile_x, std::int32_t tile_z);
 
@@ -154,10 +179,64 @@ private:
     struct Entry {
         std::shared_ptr<assets::TerrainTile> tile;
         bool changed = false;
+        bool cleared = false;  // the files there a removed tile's
+        bool put_back = false; // a removed tile put back: its files back from the trash
     };
     std::map<TerrainKey, Entry> tiles_;
+    std::map<TerrainKey, std::filesystem::path> trashed_; // the trash's item a save made for each
     Source source_;
 };
+
+// The project's trash (docs/editor.md, "The trash"): each tile the Remove
+// tool took away, once saved, a folder Trash/<date> <time> <x>_<z>/ holding
+// its files as they lay in the project (Terrain/..., Content/TILES/...) and
+// trash.json5 listing them. Neither built nor watched; kept till deleted.
+struct TrashedTile {
+    std::filesystem::path folder;   // its folder
+    TerrainKey tile;
+    std::string removed;            // when it was saved away: "YYYY-MM-DD HH:MM:SS" (local time)
+    std::vector<std::string> files; // relative to the project, '/'
+};
+inline constexpr const char* trash_list_name = "trash.json5";
+// The project's `files` (relative to `project`, '/') moved into a new item
+// of its trash; nullopt with `error` (nothing moved then).
+[[nodiscard]] std::optional<TrashedTile> move_to_trash(const std::filesystem::path& project, const TerrainKey& tile,
+                                                       std::span<const std::string> files, std::string& error);
+// The trash's items, the latest first.
+[[nodiscard]] std::vector<TrashedTile> trashed_tiles(const std::filesystem::path& project);
+// An item's files moved back where they were, the item gone; refused
+// (false with `error`, nothing moved) when any of them is there again.
+bool restore_from_trash(const std::filesystem::path& project, const TrashedTile& item, std::string& error);
+// An item deleted for good.
+bool delete_from_trash(const std::filesystem::path& project, const TrashedTile& item, std::string& error);
+
+// What a tile "Add ground" makes is covered with (docs/editor.md, "Adding
+// ground"): a painted layer all over; or an MSTS terrain texture on each of
+// its patches (a converted route's ground: the shader's textures, a
+// patch's texture coordinates); or nothing (grey).
+struct GroundCover {
+    std::optional<assets::TerrainLayer> layer;
+    std::optional<formats::TerrainShader> shader;
+    formats::TerrainPatch patch; // with `shader`: its texture coordinates and error bias
+    [[nodiscard]] bool empty() const noexcept { return !layer && !shader; }
+    // The same ground, the same key (the material and its tiling, or the textures; case not counted).
+    [[nodiscard]] std::string key() const;
+    // For people: the material's file, or the texture's.
+    [[nodiscard]] std::string name() const;
+};
+// An MSTS terrain texture of the route's TERRTEX as a cover: a repeat a
+// patch (128 m), as MSTS's own ground has it; no microtexture given:
+// microtex.ace.
+[[nodiscard]] GroundCover texture_cover(const std::string& texture, const std::string& microtexture);
+// The ground covering most of `tile` along its side (dx, dz) (west -1, 0;
+// north 0, 1; the north-east corner 1, 1 ...): a band of 64 cells (128 m,
+// a patch) along an edge, a patch's square at a corner. The painted layers
+// by their weights, the MSTS patches under them by what the layers leave.
+// Empty: none (grey).
+[[nodiscard]] GroundCover edge_cover(const assets::TerrainTile& tile, int dx, int dz);
+// `tile` covered with `cover` all over (its layers, weights and patches
+// replaced; a patch's water flags not taken).
+void cover_tile(assets::TerrainTile& tile, const GroundCover& cover);
 
 // The ground at a route point by the terrain's triangles from samples
 // (column, row) a reader gives (each 2 x 2 cells fanned round their middle
@@ -196,6 +275,14 @@ struct HeightmapSettings {
     std::filesystem::path mask;
     // Metres in from its edges over which it fades in (every blend).
     double feather = 0.0;
+    // Only these tiles (empty: every tile it touches): relief from geodata
+    // by tiles (docs/editor.md, stage 7). The feather then fades it in from
+    // the edges they share with ground left out, not from the image's.
+    std::vector<TerrainKey> tiles;
+    // Only inside this box of latitudes and longitudes (degrees) on ground
+    // that is there, the feather from its edges; a tile it makes is filled whole.
+    bool clip = false;
+    double clip_north = 0.0, clip_south = 0.0, clip_west = 0.0, clip_east = 0.0;
 };
 
 // An image's values as they are (0..65535), rows top (north) to bottom.
@@ -254,6 +341,42 @@ public:
     bool heightmap(const HeightmapSettings& settings, const HeightmapImage& image, const HeightmapImage* mask, const MakeTile& make,
                    std::string& error);
 
+    // "Add ground" (docs/editor.md 3.3): a tile made at each of `keys` that
+    // has no ground (those with ground left as they are), stitched to the
+    // ground beside it. A sample it shares with a tile that has ground
+    // takes that tile's height; the samples it shares with nothing (an edge
+    // with no ground across it) go to `height`, eased from a corner held by
+    // ground over a quarter of the tile; the rest is the smooth surface
+    // between them (Laplace's: cloth stretched between the edges), the
+    // tiles made together as one (their shared edges between them too).
+    // Along an edge it shares with ground it then leaves at the ground's
+    // slope, bent back to that surface over 512 m (no crease: the light
+    // falls the same either side). A tile with no ground beside it is flat
+    // at `height`. Each tile's floor and step hold its heights (1 cm while
+    // they span 655 m or less), so the edges are the neighbours' exactly.
+    // Its cover: the ground most of its neighbours' shared edges have
+    // (edge_cover; a corner's only with no edge shared), else its nearest
+    // new neighbour's, else `fallback`. False with `error`: more than
+    // most_added_tiles at once or spread too wide, none to make.
+    static constexpr std::size_t most_added_tiles = 64;
+    static constexpr std::int32_t widest_added = 32; // tiles a side of the box round them
+    bool add_tiles(std::span<const TerrainKey> keys, double height, std::string& error, const GroundCover& fallback = {});
+    // The cover each tile add_tiles made got: its name (empty: none, grey),
+    // whether from the ground beside it (else the fallback).
+    struct MadeCover {
+        std::string name;
+        bool from_beside = false;
+    };
+    [[nodiscard]] const std::map<TerrainKey, MadeCover>& made_covers() const noexcept { return made_covers_; }
+    // "Remove a tile": the tile's ground gone (its sources and, when saved,
+    // its MSTS files: TerrainTiles::remove cleared); the tiles beside it
+    // keep their edges. False with `error` where there is no ground.
+    // (Whether objects or track stand on it is the caller's to check.)
+    bool remove_tile(std::int32_t tile_x, std::int32_t tile_z, std::string& error);
+    // The tiles add_tiles made, remove_tile removed.
+    [[nodiscard]] std::size_t made_tiles() const;
+    [[nodiscard]] std::size_t removed_tiles() const;
+
     // A heightmap's tiles: those it made (no ground there before) and the
     // ones with ground it changed.
     struct ImportCount {
@@ -308,6 +431,7 @@ private:
     std::optional<RouteArea> ramp_area_;    // the area the ramp changed last
     std::optional<RouteArea> import_area_;  // the area the heightmap changed last
     std::vector<TerrainChange> finished_;   // the changes finish() left
+    std::map<TerrainKey, MadeCover> made_covers_;
 
     Work* work(std::int32_t tile_x, std::int32_t tile_z, bool heights, bool cells);
     void dab_at(const RoutePoint& centre);

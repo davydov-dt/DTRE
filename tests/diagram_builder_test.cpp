@@ -4,12 +4,19 @@
 // does not force and the main tracks I/II between the others; edits that
 // stay true when the station is built again and one whose object is gone
 // reported; the author's section names; a park's view with stubs to its
-// neighbours; the layout read back by the consoles' reader.
+// neighbours; the layout read back by the consoles' reader; a double slip
+// (английская стрелка) drawn as one symbol, the level piece behind it joined
+// at both its ends, no crossing but its centre; a hump's bowl drawn at the
+// station's scale (each track at least 0.75 of a column to 90 m).
 //
 // With a game folder (argv[1]): Краснодар-1 on Kuban laid out with no hand
 // edits (every switch and track, both real crossings kept, no bad switch,
-// its size, time and its parks' labels within bounds), and every station of
-// Kuban and Uspensk (Kuban's with no bad switch).
+// its size, time and its parks' labels within bounds, its sorting park 19-24
+// at the station's scale), and every station of
+// Kuban and Uspensk (Kuban's with no bad switch); Kuban's consoles where
+// the testers found faults (2026-12-21: Ведмидивка, Староминская-Тимашевская,
+// Титаровка, the platforms); on Chernyshevsk no place with tracks and no
+// switch taken for a station («Снятая К/С Лопухи»).
 
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
@@ -24,6 +31,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+
+#if defined(_WIN32)
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
+#undef far
+#undef near
+#endif
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,8 +52,14 @@ using diagram::SignalKind;
 using diagram::Slice;
 
 int failures = 0;
+// The last check passed, for a crash's report (CI's Windows runner crashed in this test with
+// nothing printed, 2026-12-21; it did not crash here).
+int checks_done = 0;
+std::string last_check;
 
 void check(const bool ok, const std::string& what) {
+    ++checks_done;
+    last_check = what;
     if (!ok) {
         std::fprintf(stderr, "FAIL: %s\n", what.c_str());
         ++failures;
@@ -270,6 +293,59 @@ Maker two_parks() {
     return m;
 }
 
+// A double slip (английская стрелка) between three lines, as a route's author
+// lays one: four switches about 21 m apart, the two through pieces crossing
+// at its centre at 1/9, the two slip curves beside them. Its level line (z 0)
+// runs east into track 5 and west, past a piece of 129.5 m (shorter than a
+// body), to switch S on a ladder from track 3 down to track 7, whose minus
+// it is; its crossing line comes from track 7 (z −5) and goes on up to track
+// 3 (z 5).
+struct SlipStation {
+    Maker m;
+    std::uint32_t lw = 0, le = 0, dw = 0, de = 0, s = 0;
+    std::uint32_t level_west = 0; // the piece S–Lw
+};
+
+SlipStation slip_station() {
+    SlipStation st;
+    auto& m = st.m;
+    const int t3 = m.track("3"), t5 = m.track("5"), t7 = m.track("7");
+    const auto cw = m.cut(-900, 5, "Западная"), ce = m.cut(900, 5, "Восточная");
+    const auto a = m.sw(-500, 5), p = m.sw(-185, 5), x = m.sw(45, 5), b = m.sw(500, 5);
+    st.s = m.sw(-140, 0);
+    const auto q = m.sw(-95, -5), c = m.sw(-45, -5);
+    st.lw = m.sw(-10.5, 0);
+    st.le = m.sw(10.5, 0);
+    st.dw = m.sw(-10.5, -1.17);
+    st.de = m.sw(10.5, 1.17);
+    const auto end5 = m.end(500, 0), end7 = m.end(500, -5);
+    const auto ew = m.edge(cw, 0, a, 0);
+    m.edge(a, 1, p, 0, t3);
+    m.edge(p, 1, x, 1, t3);
+    m.edge(x, 0, b, 1, t3);
+    const auto ee = m.edge(b, 0, ce, 0);
+    m.edge(a, 2, q, 1, -1, {{-460, -5}});
+    m.edge(q, 0, c, 0);
+    m.edge(c, 1, end7, 0, t7);
+    // The ladder through S, and S's minus: the level piece on to the slip.
+    m.edge(p, 2, st.s, 0);
+    m.edge(st.s, 1, q, 2);
+    st.level_west = m.edge(st.s, 2, st.lw, 0);
+    // The slip: its through pieces (plus to plus), its curves (minus to minus).
+    m.edge(st.lw, 1, st.le, 1);
+    m.edge(st.dw, 1, st.de, 1);
+    m.edge(st.lw, 2, st.de, 2);
+    m.edge(st.dw, 2, st.le, 2);
+    m.edge(st.le, 0, end5, 0, t5);
+    m.edge(c, 2, st.dw, 0);
+    m.edge(st.de, 0, x, 2);
+    m.signal(ew, 10, +1, "Н", SignalKind::entry);
+    m.signal(ee, m.s.edges[ee].length - 10, -1, "Ч", SignalKind::entry);
+    m.s.nodes[cw].signal = 0;
+    m.s.nodes[ce].signal = 1;
+    return st;
+}
+
 void synthetic() {
     {
         const auto m = through_station();
@@ -416,6 +492,49 @@ void synthetic() {
                   "a console's layout: no label over another at " + std::to_string(count.glyph) + " px (" + std::to_string(count.overlaps) + ")");
         }
     }
+    {
+        // A double slip laid as its author builds one (four switches, four
+        // short pieces, the level line on past a piece shorter than a body):
+        // one symbol, not two switches drawn as two strokes at once.
+        const auto st = slip_station();
+        for (const bool console : {false, true}) {
+            const auto built = console ? diagram::build(st.m.s, {}, diagram::console_spacing) : diagram::build(st.m.s);
+            const std::string name = console ? "double slip, a console's layout" : "double slip";
+            expect_clean(built, name);
+            const auto& r = built.report;
+            check(r.real_crossings == 1 && r.kept_crossings == 1,
+                  name + ": its centre the one crossing, kept (" + std::to_string(r.real_crossings) + "/" + std::to_string(r.kept_crossings) + ")");
+            const auto at = [&](const std::uint32_t v) -> std::optional<diagram::Point> {
+                for (std::size_t i = 0; i < built.source.switches.size(); ++i)
+                    if (built.source.switches[i].node == v) return built.layout.switches[i].at;
+                return std::nullopt;
+            };
+            const auto lw = at(st.lw), le = at(st.le), dw = at(st.dw), de = at(st.de), sw = at(st.s);
+            check(lw && le && dw && de && sw, name + ": its four switches and S drawn");
+            if (!(lw && le && dw && de && sw)) continue;
+            check(std::abs(lw->y - le->y) < 1e-6, name + ": its level line's two switches on one row");
+            check(dw->y < lw->y && de->y > lw->y && std::abs((de->y - lw->y) - (lw->y - dw->y)) < 1e-6,
+                  name + ": the crossing line a row under it at the west end (it comes from track 7), over it at the east");
+            check(std::abs(dw->x - lw->x) < 1e-6 && std::abs(de->x - le->x) < 1e-6, name + ": each end's two switches in one column");
+            check(le->x > lw->x, name + ": its ends apart, the X between them");
+            // The level piece behind it: on the level line's row, S on it, joined at both its ends.
+            check(std::abs(sw->y - lw->y) < 1e-6, name + ": S on the level line's row (the piece S–slip level)");
+            bool from_s = false, to_slip = false, level = true;
+            for (std::size_t i = 0; i < built.layout.tracks.size(); ++i) {
+                if (built.source.pieces[i].edge != st.level_west) continue;
+                const auto& t = built.layout.tracks[i];
+                for (const auto& pnt : {t.a, t.b}) {
+                    if (std::abs(pnt.x - sw->x) < 1e-6 && std::abs(pnt.y - sw->y) < 1e-6) from_s = true;
+                    if (std::abs(pnt.x - lw->x) < 1e-6 && std::abs(pnt.y - lw->y) < 1e-6) to_slip = true;
+                }
+                level = level && std::abs(t.a.y - lw->y) < 1e-6 && std::abs(t.b.y - lw->y) < 1e-6;
+            }
+            check(from_s && to_slip, name + ": the piece S–slip joined at both its ends");
+            check(level, name + ": and drawn level");
+        }
+        // Built again: the same symbol (no order of the switches in it).
+        check(diagram::write_layout(diagram::build(st.m.s).layout) == diagram::write_layout(diagram::build(st.m.s).layout), "double slip: built twice, the same layout");
+    }
     expect_clean(diagram::build(junction_station().s, {}, diagram::console_spacing), "junction station, a console's layout");
     expect_clean(diagram::build(junction_station().s), "junction station");
     {
@@ -433,6 +552,35 @@ void synthetic() {
             if (!a || !b || !(*b < *a)) ordered = false;
         }
         check(ordered, "hump's bowl: tracks 1–6 one under another");
+    }
+    {
+        // Every numbered track at the station's scale (dispatchers 2026-12-24: Краснодар-1's
+        // sorting tracks a column or two long for 330-710 m, «лучше пусть станция не влезает, чем
+        // будет каша»). The bowl's six tracks, 880-1100 m behind its ladder (an access group's dead
+        // ends: five columns at most before), each drawn along its level line at least 0.75 of a
+        // column to 90 m, with no crossing, overlap or bad switch for it; in the overview and in a
+        // console's layout.
+        const auto m = hump_station();
+        for (const bool console : {false, true}) {
+            const auto built = console ? diagram::build(m.s, {}, diagram::console_spacing) : diagram::build(m.s);
+            const std::string name = console ? "hump's bowl at the station's scale, a console's layout" : "hump's bowl at the station's scale";
+            const auto& r = built.report;
+            check(r.extra_crossings == 0 && r.overlaps == 0 && r.bad_switches == 0,
+                  name + ": a clean drawing (" + std::to_string(r.extra_crossings) + ", " + std::to_string(r.overlaps) + ", " +
+                      std::to_string(r.bad_switches) + ")");
+            for (std::size_t t = 0; t < m.s.tracks.size(); ++t) {
+                double metres = 0.0, level = 0.0;
+                for (const auto& e : m.s.edges)
+                    if (e.track == static_cast<int>(t)) metres += e.length;
+                const std::string section = m.s.tracks[t].number + "П";
+                for (const auto& p : built.layout.tracks)
+                    if (p.section == section && std::abs(p.a.y - p.b.y) < 1e-9) level += std::abs(p.b.x - p.a.x);
+                const double least = std::floor(0.75 * metres / 90.0) - 1.0;
+                std::printf("%s: track %s, %.0f m, %.1f columns level\n", name.c_str(), m.s.tracks[t].number.c_str(), metres, level);
+                check(level >= least, name + ": track " + m.s.tracks[t].number + " at least " + std::to_string(least) + " columns (" +
+                                          std::to_string(level) + ")");
+            }
+        }
     }
     {
         const auto m = two_parks();
@@ -456,6 +604,553 @@ void synthetic() {
             check(count.overlaps == 0, std::string(park) + ": no labels overlap");
             const auto own = std::string(park) == "Парк А" ? std::vector<std::string>{"1", "2"} : std::vector<std::string>{"3", "4"};
             for (const auto& n : own) check(track_row(view, n).has_value(), std::string(park) + ": its track " + n + " numbered");
+        }
+    }
+}
+
+// Uspensk's consoles (testers 2026-12-20, docs "State (2026-12-20, round 3)"): the route and exit
+// signals by the throats they guard; Озёрное-I's wye (27, 27А, 27Б, 27В) a triangle, its apex between
+// its two switches on the line and off their row; Усть-Богородск's double slips drawn along their X;
+// no label over a track's line at Власово (М4 by the crossover 2-4 was), few on the whole route.
+void uspensk_consoles(const signalling::RouteTrack& track, const signalling::RouteStations& stations) {
+    const auto console = [&](const char* name) -> std::optional<diagram::BuildResult> {
+        const auto* st = stations.find(name);
+        check(st != nullptr, std::string("Uspensk: ") + name + " found");
+        if (!st) return std::nullopt;
+        return diagram::build(diagram::slice(track, *st), {}, diagram::console_spacing);
+    };
+    const auto columns_apart = [](const diagram::Layout& l, const char* signal, const char* sw) {
+        const auto* a = l.find_signal(signal);
+        const auto* b = l.find_switch(sw);
+        return a && b ? std::abs(a->at.x - b->at.x) : 1e9;
+    };
+    if (const auto o = console("Озёрное-I")) {
+        const auto& l = o->layout;
+        for (const auto& [signal, sw] : {std::pair{"НI", "8"}, std::pair{"Н2", "12"}}) {
+            const double d = columns_apart(l, signal, sw);
+            std::printf("Озёрное-I: %s %.1f columns from switch %s\n", signal, d, sw);
+            check(d <= 4.0, std::string("Озёрное-I: ") + signal + " by switch " + sw + " (" + std::to_string(d) + " columns)");
+        }
+        const auto* s11 = l.find_switch("11");
+        const auto* s13 = l.find_switch("13");
+        const auto* s15 = l.find_switch("15");
+        check(s11 && s13 && s15, "Озёрное-I: the wye's switches 11, 13, 15");
+        if (s11 && s13 && s15)
+            check(std::min(s11->at.x, s13->at.x) < s15->at.x && s15->at.x < std::max(s11->at.x, s13->at.x) && s15->at.y != s11->at.y &&
+                      s15->at.y != s13->at.y,
+                  "Озёрное-I: the wye a triangle, its apex 15 between 11 and 13, off their row");
+        check(o->report.extra_crossings == 0 && o->report.bad_switches == 0, "Озёрное-I: no extra crossing, no bad switch");
+    }
+    if (const auto l = console("Лесногорск"))
+        for (const auto& [signal, sw] : {std::pair{"ЧI", "11"}, std::pair{"НМI", "38"}}) {
+            const double d = columns_apart(l->layout, signal, sw);
+            std::printf("Лесногорск: %s %.1f columns from switch %s\n", signal, d, sw);
+            check(d <= 4.0, std::string("Лесногорск: ") + signal + " by switch " + sw + " (" + std::to_string(d) + " columns)");
+        }
+    if (const auto u = console("Усть-Богородск"))
+        check(u->report.extra_crossings == 0 && u->report.bad_switches == 0,
+              "Усть-Богородск: its double slips along their X, no extra crossing, no bad switch (" + std::to_string(u->report.extra_crossings) + ", " +
+                  std::to_string(u->report.bad_switches) + ")");
+    if (const auto v = console("Власово")) {
+        diagram::LabelView window;
+        window.width = 2400;
+        window.height = 1200;
+        window.xscale = v->layout.xscale;
+        window.yscale = v->layout.yscale;
+        window.switch_numbers = true;
+        const auto count = diagram::count_labels(v->layout, window);
+        check(count.on_tracks == 0 && count.overlaps == 0, "Власово: no label over a track's line or another label (" + std::to_string(count.on_tracks) + ", " +
+                                                               std::to_string(count.overlaps) + ")");
+    }
+    std::size_t on_tracks = 0, labels = 0;
+    for (const auto& st : stations.stations) {
+        const auto sl = diagram::slice(track, st);
+        if (sl.edges.empty()) continue;
+        const auto built = diagram::build(sl, {}, diagram::console_spacing);
+        on_tracks += built.report.whole.on_tracks;
+        labels += built.report.whole.labels;
+    }
+    std::printf("Uspensk, the consoles' layouts: %zu labels, %zu over a track's line\n", labels, on_tracks);
+    check(on_tracks * 50 <= labels, "Uspensk: labels over a track's line, one in 50 at most (" + std::to_string(on_tracks) + " of " + std::to_string(labels) + ")");
+}
+
+// Kuban's consoles (testers 2026-12-21, docs "State (2026-12-21)"): at Ведмидивка track 12 leaves
+// switch 28 by its minus through 32 with no crossing (the connector 28-34 drawn past its signal М20
+// on the row between); at Староминская-Тимашевская the line 47-49-53 together (49 went down to its
+// track 13Д, a huge «V»), 2Д (47's other branch, beside the line on site) crossing nothing, and
+// tracks 9, 10 not pulled short beside 7, 8; at Титаровка track 4 as long
+// as I beside it, its switch 8 past 22 as on site; the platforms drawn (Тимашевская-1, Деревянковка,
+// Староминская-Тимашевская) and read back.
+// The rows' second way (build.cpp, lines that may step a row): what decided it, printed for the
+// checks by eye (dispatchers 2026-12-24, the spacing between rows).
+void print_soft_rows(const std::string& name, const diagram::Report& r) {
+    using Result = diagram::Report::SoftRows::Result;
+    const auto& s = r.soft_rows;
+    const char* why = s.result == Result::kept          ? "kept"
+                      : s.result == Result::no_links    ? "no tail or curve"
+                      : s.result == Result::taller      ? "taller"
+                      : s.result == Result::not_closer  ? "rows not closer"
+                      : s.result == Result::more_faults ? "more faults"
+                      : s.result == Result::more_labels ? "more labels over one another"
+                                                        : "not tried";
+    std::printf("%s: soft rows %s: links %zu (joined again %zu), step %d, rows %d / %d, energy %.2f / %.2f, %s seed, %zu block moves, "
+                "faults %zu %zu %zu / %zu %zu %zu, labels %zu / %zu; last pass %d\n",
+                name.c_str(), why, s.links, s.rejoined, s.step, s.rows, s.rows_whole, s.energy, s.energy_whole, s.from_top ? "top" : "bottom",
+                s.block_moves, s.extra, s.bad, s.overlaps, s.extra_whole, s.bad_whole, s.overlaps_whole, s.labels, s.labels_whole, r.last_pass);
+    for (const auto& o : s.overlap_places) std::printf("%s:   its overlap %s\n", name.c_str(), o.c_str());
+    for (const auto& o : r.overlap_places) std::printf("%s:   overlap %s\n", name.c_str(), o.c_str());
+    using GapResult = diagram::Report::PlatformGaps::Result;
+    const auto said = [](const diagram::Report::PlatformGaps& g) {
+        return g.result == GapResult::kept           ? "kept"
+               : g.result == GapResult::more_faults  ? "not kept: more faults"
+               : g.result == GapResult::more_labels  ? "not kept: more labels over one another"
+               : g.result == GapResult::lengths_lost ? "not kept: the tracks' lengths lost"
+               : g.result == GapResult::no_closer    ? "not kept: no island closer"
+                                                     : "no block to move";
+    };
+    const auto& g = r.platform_gaps;
+    if (g.wide > 0)
+        std::printf("%s: platforms' gaps over two rows %zu, blocks moved a row %zu, left %zu, %s\n", name.c_str(), g.wide, g.moves, g.left, said(g));
+    const auto& ig = r.island_gaps;
+    if (ig.wide > 0)
+        std::printf("%s: islands' gaps over one row %zu, blocks moved a row %zu, left %zu, %s\n", name.c_str(), ig.wide, ig.moves, ig.left, said(ig));
+}
+
+// A platform's bar beside a level piece of its track (dispatchers 2026-12-24, «сделаны криво»):
+// wholly on one side of the line, no other level line between them over their common columns, its
+// near edge within 2.5 rows (diagram::platform_margin off it: a side bar's, an island's in a gap of one
+// row; 0.72 off it: an island's in the middle of a gap of two).
+// The side: +1 above the line, -1 below, 0 not beside.
+int bar_beside(const diagram::Layout& l, const diagram::TrackPiece& t, const diagram::Platform& p) {
+    const double y = t.a.y;
+    const double lo = std::min(p.a.y, p.b.y), hi = std::max(p.a.y, p.b.y);
+    const double x0 = std::max(std::min(t.a.x, t.b.x), std::min(p.a.x, p.b.x));
+    const double x1 = std::min(std::max(t.a.x, t.b.x), std::max(p.a.x, p.b.x));
+    if (x1 <= x0 || std::abs(t.a.y - t.b.y) > 1e-9) return 0;
+    const int side = lo >= y - 1e-9 ? +1 : hi <= y + 1e-9 ? -1 : 0;
+    if (side == 0) return 0;
+    const double near_edge = std::abs((side > 0 ? lo : hi) - y);
+    if (near_edge > 2.5) return 0;
+    for (const auto& o : l.tracks) {
+        if (std::abs(o.a.y - o.b.y) > 1e-9 || std::max(o.a.x, o.b.x) <= x0 || std::min(o.a.x, o.b.x) >= x1) continue;
+        const double d = (o.a.y - y) * side;
+        if (d > 1e-9 && d < near_edge - 1e-9) return 0;
+    }
+    return side;
+}
+
+void kuban_consoles(const signalling::RouteTrack& track, const signalling::RouteStations& stations) {
+    const auto console = [&](const char* name) -> std::optional<diagram::BuildResult> {
+        const auto* st = stations.find(name);
+        check(st != nullptr, std::string("Kuban: ") + name + " found");
+        if (!st) return std::nullopt;
+        return diagram::build(diagram::slice(track, *st), {}, diagram::console_spacing);
+    };
+    const auto same = [](const diagram::Point a, const diagram::Point b) { return std::abs(a.x - b.x) < 1e-6 && std::abs(a.y - b.y) < 1e-6; };
+    // From a switch along one of its ways (toward its next corner), piece by piece, to the next
+    // switch: its number, "" at an end, "?" where the line branches with no switch.
+    const auto next_switch = [&](const diagram::Layout& l, const diagram::Point from, const diagram::Point toward) -> std::string {
+        const double dx = toward.x - from.x, dy = toward.y - from.y, dl = std::hypot(dx, dy);
+        if (dl < 1e-9) return "?";
+        std::size_t piece = l.tracks.size();
+        for (std::size_t i = 0; i < l.tracks.size() && piece == l.tracks.size(); ++i) {
+            const auto& t = l.tracks[i];
+            const auto far = same(t.a, from) ? t.b : same(t.b, from) ? t.a : from;
+            const double fx = far.x - from.x, fy = far.y - from.y, fl = std::hypot(fx, fy);
+            if (fl > 1e-9 && std::abs(fx / fl - dx / dl) < 1e-6 && std::abs(fy / fl - dy / dl) < 1e-6) piece = i;
+        }
+        diagram::Point at = from;
+        for (int steps = 0; piece < l.tracks.size() && steps < 1000; ++steps) {
+            const auto& t = l.tracks[piece];
+            at = same(t.a, at) ? t.b : t.a;
+            if (const auto* sw = l.switch_at(at)) return sw->number;
+            std::size_t next = l.tracks.size(), count = 0;
+            for (std::size_t i = 0; i < l.tracks.size(); ++i)
+                if (i != piece && (same(l.tracks[i].a, at) || same(l.tracks[i].b, at))) {
+                    next = i;
+                    ++count;
+                }
+            if (count == 0) return "";
+            if (count > 1) return "?";
+            piece = next;
+        }
+        return "?";
+    };
+    // A section's drawn length along x (its pieces' extent).
+    const auto drawn = [](const diagram::Layout& l, const std::string& section) {
+        double lo = 1e300, hi = -1e300;
+        for (const auto& t : l.tracks)
+            if (t.section == section) {
+                lo = std::min({lo, t.a.x, t.b.x});
+                hi = std::max({hi, t.a.x, t.b.x});
+            }
+        return hi > lo ? hi - lo : 0.0;
+    };
+    if (const auto o = console("Ведмидивка")) {
+        const auto& l = o->layout;
+        const auto* s28 = l.find_switch("28");
+        check(s28 != nullptr, "Ведмидивка: switch 28");
+        if (s28) {
+            const auto minus = next_switch(l, s28->at, s28->minus), plus = next_switch(l, s28->at, s28->plus);
+            std::printf("Ведмидивка: switch 28's minus leads to %s, its plus to %s\n", minus.c_str(), plus.c_str());
+            check(minus == "32", "Ведмидивка: track 12 leaves switch 28 by its minus, through 32 (" + minus + ")");
+            check(plus == "34", "Ведмидивка: switch 28's plus leads to 34 (" + plus + ")");
+        }
+        check(o->report.extra_crossings == 0 && o->report.bad_switches == 0, "Ведмидивка: no extra crossing, no bad switch (" +
+                                                                                  std::to_string(o->report.extra_crossings) + ", " +
+                                                                                  std::to_string(o->report.bad_switches) + ")");
+    }
+    if (const auto o = console("Староминская-Тимашевская")) {
+        const auto& l = o->layout;
+        const auto* s47 = l.find_switch("47");
+        const auto* s49 = l.find_switch("49");
+        const auto* s53 = l.find_switch("53");
+        check(s47 && s49 && s53, "Староминская-Тимашевская: switches 47, 49, 53");
+        if (s47 && s49 && s53) {
+            std::printf("Староминская-Тимашевская: 47 at (%.1f, %.1f), 49 at (%.1f, %.1f), 53 at (%.1f, %.1f)\n", s47->at.x, s47->at.y, s49->at.x,
+                        s49->at.y, s53->at.x, s53->at.y);
+            check(s49->at.y == s53->at.y && std::abs(s47->at.y - s49->at.y) <= 2.0 && std::abs(s53->at.x - s47->at.x) <= 8.0,
+                  "Староминская-Тимашевская: 47, 49, 53 (90 m on site) together, 49 and 53 on one row");
+        }
+        // 2Д leaves 47 on the side of the station's tracks, the branches of 49 and 53 on the other:
+        // no piece of it crosses another line (testers 2026-12-21: «2Д пересекает пути, которые
+        // отходят от 49СП, 53СП»).
+        std::size_t crossed = 0;
+        const auto side = [](const diagram::Point a, const diagram::Point b, const diagram::Point c) {
+            const double o = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            return o > 1e-9 ? 1 : o < -1e-9 ? -1 : 0;
+        };
+        for (const auto& t : l.tracks) {
+            if (t.section != "2ДП") continue;
+            for (const auto& u : l.tracks)
+                if (u.section != "2ДП" && side(t.a, t.b, u.a) * side(t.a, t.b, u.b) < 0 && side(u.a, u.b, t.a) * side(u.a, u.b, t.b) < 0) {
+                    std::printf("Староминская-Тимашевская: 2Д crosses %s\n", u.section.c_str());
+                    ++crossed;
+                }
+        }
+        check(crossed == 0, "Староминская-Тимашевская: 2Д crosses no other line (" + std::to_string(crossed) + ")");
+        const double t8 = drawn(l, "8П"), t9 = drawn(l, "9П"), t10 = drawn(l, "10П");
+        std::printf("Староминская-Тимашевская: tracks 8, 9, 10 drawn %.1f, %.1f, %.1f columns\n", t8, t9, t10);
+        check(t8 > 0.0 && t9 >= 0.4 * t8 && t10 >= 0.4 * t8, "Староминская-Тимашевская: tracks 9 and 10 (780, 740 m) not pulled short beside 8 (1081 m)");
+        check(o->report.overlaps == 0 && o->report.bad_switches == 0 && o->report.extra_crossings == 0,
+              "Староминская-Тимашевская: no overlap, no bad switch, no extra crossing (" + std::to_string(o->report.extra_crossings) + ")");
+        // 140 columns since 2026-12-24 (its tracks at the station's scale; 113 before).
+        check(o->report.columns <= 140, "Староминская-Тимашевская: within 140 columns (" + std::to_string(o->report.columns) + ")");
+    }
+    if (const auto o = console("Титаровка")) {
+        const auto& l = o->layout;
+        const auto* s8 = l.find_switch("8");
+        const auto* s9 = l.find_switch("9");
+        const auto* s11 = l.find_switch("11");
+        const auto* s12 = l.find_switch("12");
+        const auto* s22 = l.find_switch("22");
+        check(s8 && s9 && s11 && s12 && s22, "Титаровка: switches 8, 9, 11, 12, 22");
+        if (s8 && s9 && s11 && s12 && s22) {
+            const double four = s8->at.x - s11->at.x, one = s12->at.x - s9->at.x;
+            std::printf("Титаровка: track 4 (11-8) %.1f columns, track I (9-12) %.1f\n", four, one);
+            check(four >= 0.8 * one, "Титаровка: track 4 drawn about as long as I beside it (" + std::to_string(four) + ", " + std::to_string(one) + ")");
+            check(s8->at.x >= s22->at.x, "Титаровка: switch 8 past 22, as on site");
+        }
+        check(o->report.extra_crossings == 0 && o->report.bad_switches == 0 && o->report.overlaps == 0, "Титаровка: a clean drawing");
+    }
+    // A stretch goes on past its cut on the cut's row (testers 2026-12-22: Краснодар-2's dead end
+    // 19-27, 50 m off main track I past its «ЧД», drawn on I's row right after the stretch's
+    // arrows): no level piece of 19, 21 or 27 on a stretch's row within 6 columns of its arrows.
+    // They and 17 are access tracks off switch 22 (testers, from the ТРА's station plans: such
+    // tracks have nothing to do with the entry signals): drawn by their switch, before «ЧД», 19
+    // and 21 (350 m) as long as tracks.
+    if (const auto o = console("Краснодар-2")) {
+        const auto& l = o->layout;
+        double chd = 1e300;
+        for (const auto& t : l.tracks)
+            if (t.section == "ЧД-1") chd = std::min({chd, t.a.x, t.b.x});
+        std::size_t pieces = 0, on_row = 0;
+        double far = -1e300, len19 = 0.0, len21 = 0.0;
+        for (const auto& u : l.tracks) {
+            if (u.section != "17П" && u.section != "19П" && u.section != "21П" && u.section != "27П") continue;
+            far = std::max({far, u.a.x, u.b.x});
+            if (u.section == "17П") continue;
+            ++pieces;
+            if (std::abs(u.a.y - u.b.y) > 1e-9) continue;
+            if (u.section == "19П") len19 += std::abs(u.b.x - u.a.x);
+            if (u.section == "21П") len21 += std::abs(u.b.x - u.a.x);
+            for (const auto& t : l.tracks)
+                if (t.stretch_dir != 0 && std::abs(t.a.y - u.a.y) < 1e-9 &&
+                    std::max(std::min(t.a.x, t.b.x) - std::max(u.a.x, u.b.x), std::min(u.a.x, u.b.x) - std::max(t.a.x, t.b.x)) < 6.0)
+                    ++on_row; // right after a stretch's arrows, as if the line went on
+        }
+        std::printf("Краснодар-2: 19, 21, 27: %zu pieces, %zu on a stretch's row; 17-27 end %.1f columns from «ЧД»; 19 %.1f, 21 %.1f "
+                    "columns\n",
+                    pieces, on_row, far - chd, len19, len21);
+        check(pieces >= 3 && chd < 1e300, "Краснодар-2: tracks 19, 21, 27 and «ЧД»'s stretch drawn");
+        check(on_row == 0, "Краснодар-2: 19, 21, 27 off the stretches' rows (" + std::to_string(on_row) + ")");
+        check(far < chd - 1.0, "Краснодар-2: the access tracks 17-27 drawn by their switch, before «ЧД»");
+        check(len19 >= 3.0 && len21 >= 3.0, "Краснодар-2: 19 and 21 drawn as long as 350 m tracks");
+        check(o->report.extra_crossings == 0 && o->report.bad_switches == 0 && o->report.overlaps == 0, "Краснодар-2: a clean drawing");
+    }
+    // The platforms (testers 2026-12-21: «платформа для карликов», «п.6, п.4» «дичь»): by each
+    // named track a bar beside its line (bar_beside), along it, no text when the name only says the
+    // station and the track; an island in the middle of the gap between its two tracks; read back
+    // from the layout's file.
+    for (const auto& [name, wanted] : {std::pair<const char*, std::vector<std::string>>{"Тимашевская-1", {"I", "II", "4", "5", "7", "9"}},
+                                       std::pair<const char*, std::vector<std::string>>{"Деревянковка", {"I", "II", "3"}},
+                                       std::pair<const char*, std::vector<std::string>>{"Староминская-Тимашевская", {"I", "II", "IV", "3", "5"}}}) {
+        const auto o = console(name);
+        if (!o) continue;
+        const auto back = diagram::parse_layout(diagram::write_layout(o->layout, &o->source));
+        check(back.ok(), std::string(name) + ": its layout reads back: " + back.error);
+        const auto& platforms = back.ok() ? back.layout->platforms : o->layout.platforms;
+        for (const auto& p : platforms) {
+            const double lo = std::min(p.a.y, p.b.y), hi = std::max(p.a.y, p.b.y);
+            check(p.text.empty(), std::string(name) + ": no «п.N» text on a platform (" + p.text + ")");
+            check(hi - lo >= 0.2, std::string(name) + ": a platform's bar seen (" + std::to_string(hi - lo) + " of a row)");
+        }
+        for (const auto& number : wanted) {
+            bool found = false;
+            for (const auto& t : o->layout.tracks) {
+                if (t.section != number + "П" || std::abs(t.a.y - t.b.y) > 1e-9) continue;
+                for (const auto& p : platforms)
+                    if (bar_beside(o->layout, t, p) != 0) found = true;
+            }
+            check(found, std::string(name) + ": a platform beside track " + number);
+        }
+    }
+    // Its length: the platform's metres on its track's own columns per metre (Тимашевская-1's п.5),
+    // where they are on the track: the bars beside the track there cover it (an island's bar is
+    // longer, one line for both its tracks' platforms, dispatchers 2026-12-24).
+    if (const auto* st = stations.find("Тимашевская-1")) {
+        const auto sl = diagram::slice(track, *st);
+        const auto built = diagram::build(sl, {}, diagram::console_spacing);
+        const Slice::Platform* p5 = nullptr;
+        for (const auto& p : sl.platforms)
+            if (p.text.size() >= 4 && p.text.substr(p.text.size() - 4) == "п.5") p5 = &p;
+        check(p5 && p5->spans.size() == 1, "Тимашевская-1: platform п.5 in the slice, one stretch");
+        if (p5 && p5->spans.size() == 1) {
+            const auto& span = p5->spans.front();
+            for (std::size_t i = 0; i < built.layout.tracks.size() && i < built.source.pieces.size(); ++i) {
+                const auto& t = built.layout.tracks[i];
+                const auto& src = built.source.pieces[i];
+                if (t.section != "5П" || src.tdb != span.tdb || std::abs(t.a.y - t.b.y) > 1e-9) continue;
+                const double metres = std::abs(src.to - src.from), columns = std::abs(t.b.x - t.a.x);
+                const double want = (span.to - span.from) * columns / metres;
+                // Where on the piece: its a end at src.from, its b end at src.to.
+                const auto x_at = [&](const double m) { return t.a.x + (m - src.from) / (src.to - src.from) * (t.b.x - t.a.x); };
+                const double lo = std::max(std::min(t.a.x, t.b.x), std::min(x_at(span.from), x_at(span.to)));
+                const double hi = std::min(std::max(t.a.x, t.b.x), std::max(x_at(span.from), x_at(span.to)));
+                std::vector<std::pair<double, double>> beside;
+                for (const auto& p : built.layout.platforms)
+                    if (bar_beside(built.layout, t, p) != 0) beside.emplace_back(std::min(p.a.x, p.b.x), std::max(p.a.x, p.b.x));
+                std::sort(beside.begin(), beside.end());
+                double covered = 0.0, at = lo;
+                for (const auto& [b0, b1] : beside) {
+                    const double c0 = std::max(at, b0), c1 = std::min(hi, b1);
+                    if (c1 > c0) covered += c1 - c0;
+                    at = std::max(at, b1);
+                }
+                std::printf("Тимашевская-1: п.5 %.0f m of track 5's %.0f m (5П), %.2f of its %.0f columns (on its scale %.2f, at %.2f-%.2f) "
+                            "covered by bars beside it\n",
+                            span.to - span.from, metres, covered, columns, want, lo, hi);
+                check(covered >= (hi - lo) - 0.05 && std::abs((hi - lo) - want) < 0.05,
+                      "Тимашевская-1: п.5 drawn its length on track 5's scale (" + std::to_string(covered) + ", " + std::to_string(want) + ")");
+            }
+        }
+    }
+    // No line under a platform's bar (testers 2026-12-21: the bars covered the numbers of tracks
+    // I, 4 and 9 at Тимашевская-1 and ran into М13). Texts and signals may stand over a bar: the
+    // drawing gives them a backing (dispatchers 2026-12-24: «платформы короткие», cut around them
+    // a bar kept 40-60 % of its platform). Each platform drawn (diagram::check_platforms): beside
+    // its track's level pieces on the side the ground puts it, platform_margin of a row off the
+    // line, at least 0.75 of its metres on those pieces' own columns per metre.
+    const auto bars_clear = [&](const std::string& name, const Slice& sl, const diagram::BuildResult& built) {
+        const auto& l = built.layout;
+        diagram::LabelView view;
+        view.xscale = l.xscale;
+        view.yscale = l.yscale;
+        view.width = (l.view[2] - l.view[0]) * l.xscale * l.unit;
+        view.height = (l.view[3] - l.view[1]) * l.yscale * l.unit;
+        view.switch_numbers = true;
+        const auto count = diagram::count_labels(l, view);
+        std::size_t under = 0, over_texts = 0;
+        for (const auto& p : l.platforms) {
+            const double x0 = std::min(p.a.x, p.b.x), x1 = std::max(p.a.x, p.b.x), y0 = std::min(p.a.y, p.b.y), y1 = std::max(p.a.y, p.b.y);
+            for (const auto& b : count.boxes)
+                if (b[2] > x0 && b[0] < x1 && b[3] > y0 && b[1] < y1) ++over_texts;
+            for (const auto& t : l.tracks) {
+                const bool level = std::abs(t.a.y - t.b.y) < 1e-9;
+                const double tx0 = std::min(t.a.x, t.b.x), tx1 = std::max(t.a.x, t.b.x);
+                if (level && t.a.y > y0 && t.a.y < y1 && tx1 > x0 && tx0 < x1) ++under;
+                if (!level && std::max(t.a.y, t.b.y) > y0 && std::min(t.a.y, t.b.y) < y1) {
+                    const double ta = std::clamp((y0 - t.a.y) / (t.b.y - t.a.y), 0.0, 1.0), tb = std::clamp((y1 - t.a.y) / (t.b.y - t.a.y), 0.0, 1.0);
+                    const double xa = t.a.x + (t.b.x - t.a.x) * ta, xb = t.a.x + (t.b.x - t.a.x) * tb;
+                    if (std::max(xa, xb) > x0 && std::min(xa, xb) < x1) ++under;
+                }
+            }
+        }
+        check(under == 0, name + ": no line under a platform's bar (" + std::to_string(under) + ")");
+        // A side platform's bar platform_bar thick, an island's island_bar thick whatever its gap, no
+        // bar nearer a line than platform_margin (dispatchers 2026-12-24, «сделаны криво»: three
+        // thicknesses, bars over the next track; testers 2026-12-24: «слишком широкие платформы
+        // получились посередине, сделай их более узкими»: the islands filling a gap of two rows).
+        std::size_t odd = 0, touching = 0;
+        const double m = diagram::platform_margin;
+        for (const auto& p : l.platforms) {
+            const double x0 = std::min(p.a.x, p.b.x), x1 = std::max(p.a.x, p.b.x), y0 = std::min(p.a.y, p.b.y), y1 = std::max(p.a.y, p.b.y);
+            const double h = y1 - y0;
+            if (std::abs(h - diagram::platform_bar) > 0.01 && std::abs(h - diagram::island_bar) > 0.01) ++odd;
+            for (const auto& t : l.tracks) {
+                if (std::abs(t.a.y - t.b.y) > 1e-9 || std::max(t.a.x, t.b.x) <= x0 || std::min(t.a.x, t.b.x) >= x1) continue;
+                const double d = t.a.y >= y1 ? t.a.y - y1 : t.a.y <= y0 ? y0 - t.a.y : 0.0;
+                if (d < m - 1e-6) ++touching;
+            }
+        }
+        check(odd == 0, name + ": every platform's bar a side one's or an island's, narrow (" + std::to_string(odd) + " not)");
+        check(touching == 0, name + ": no platform's bar nearer a line than the margin (" + std::to_string(touching) + ")");
+        for (const auto& c : diagram::check_platforms(sl, built)) {
+            const auto& P = sl.platforms[c.platform];
+            std::printf("%s: %s %.2f columns of %.2f drawn, %s\n", name.c_str(), P.text.c_str(), c.drawn, c.want, diagram::to_string(c.fault));
+            check(c.fault == diagram::PlatformCheck::Fault::none, name + ": " + P.text + " drawn on its side by its line, its length (" +
+                                                                      diagram::to_string(c.fault) + ", " + std::to_string(c.drawn) + " of " +
+                                                                      std::to_string(c.want) + " columns)");
+        }
+        std::printf("%s: %zu texts and signals over platforms' bars\n", name.c_str(), over_texts);
+    };
+    std::size_t with_platforms = 0;
+    for (const auto& st : stations.stations) {
+        const auto sl = diagram::slice(track, st);
+        if (sl.edges.empty() || sl.platforms.empty()) continue;
+        const auto built = diagram::build(sl, {}, diagram::console_spacing);
+        if (!built.layout.platforms.empty()) ++with_platforms;
+        bars_clear(st.name, sl, built);
+        if (st.name == "Краснодар-1") {
+            // Each platform on its side on the ground (dispatchers 2026-12-24, «сделаны криво»: 1А
+            // and 1Б toward 2, 4А toward 3, an island over 5 and 6, 5 m apart): 1 on its outer side
+            // (above), 2 and 3 an island (2's below, 3's above), 4 and 5 one (4's below, 5's above),
+            // 6 toward 7 (below): the odd ones' bars above their line, the even ones' below.
+            for (const auto& P : sl.platforms) {
+                if (P.track < 0 || static_cast<std::size_t>(P.track) >= sl.tracks.size()) continue;
+                const std::string& number = sl.tracks[static_cast<std::size_t>(P.track)].number;
+                if (number.empty() || number[0] < '1' || number[0] > '6') continue;
+                const int want = (number[0] - '0') % 2 == 1 ? +1 : -1;
+                int seen = 0;
+                for (const auto& t : built.layout.tracks) {
+                    if (t.section != number + "П") continue;
+                    for (const auto& p : built.layout.platforms)
+                        if (const int side = bar_beside(built.layout, t, p); side != 0) seen = side;
+                }
+                std::printf("Краснодар-1: %s (track %s) drawn %s its line\n", P.text.c_str(), number.c_str(),
+                            seen > 0 ? "above" : seen < 0 ? "below" : "not beside");
+                check(seen == want, "Краснодар-1: " + P.text + " on its side on the ground (" + std::to_string(seen) + ", " + std::to_string(want) + ")");
+            }
+            // One island, one line (dispatchers 2026-12-24: 2А's and 3Б's bars at two heights over
+            // each other, 4А's, 4Б-5Б's and 5А's at three, floating in empty rows): every bar under
+            // 2 or over 3 (under 4 or over 5) beside them on one line, in the middle between them,
+            // island_bar thick (testers 2026-12-24: «слишком широкие платформы получились
+            // посередине, сделай их более узкими»): platform_margin off each line in a gap of one row.
+            const auto is_track = [](const std::string& section, const char digit) {
+                if (section.empty() || section[0] != digit) return false; // «2П», «2АП», «2БП»
+                const std::string rest = section.substr(1);
+                return rest == "П" || rest == "АП" || rest == "БП";
+            };
+            for (const auto& [upper, lower] : {std::pair{'2', '3'}, std::pair{'4', '5'}}) {
+                std::vector<double> centres;
+                std::size_t off_middle = 0, off_lines = 0;
+                double apart = 0.0; // the most rows between the two lines beside one bar
+                double low_edge = 0.0, high_edge = 0.0;
+                for (const auto& p : built.layout.platforms) {
+                    const double c = (p.a.y + p.b.y) / 2;
+                    double above = 1e300, below = -1e300;
+                    bool by_upper = false, by_lower = false;
+                    for (const auto& t : built.layout.tracks) {
+                        if (std::abs(t.a.y - t.b.y) > 1e-9) continue;
+                        const bool u = is_track(t.section, upper), d = is_track(t.section, lower);
+                        if (!u && !d) continue;
+                        const int side = bar_beside(built.layout, t, p);
+                        if (u && side < 0) {
+                            by_upper = true;
+                            above = std::min(above, t.a.y);
+                        }
+                        if (d && side > 0) {
+                            by_lower = true;
+                            below = std::max(below, t.a.y);
+                        }
+                    }
+                    if (!by_upper && !by_lower) continue;
+                    centres.push_back(c);
+                    if (by_upper && by_lower && std::abs((above - c) - (c - below)) > 0.01) ++off_middle;
+                    if (by_upper && by_lower) apart = std::max(apart, above - below);
+                    const double y0 = std::min(p.a.y, p.b.y), y1 = std::max(p.a.y, p.b.y);
+                    if (by_upper && by_lower && std::abs(y1 - y0 - diagram::island_bar) > 0.01) ++off_lines;
+                    if (by_upper && by_lower) {
+                        low_edge = y0;
+                        high_edge = y1;
+                    }
+                }
+                bool one_line = !centres.empty();
+                for (const double c : centres) one_line = one_line && std::abs(c - centres.front()) < 0.01;
+                std::printf("Краснодар-1: %zu bars between %c and %c, at %.2f (%.2f-%.2f), %s, %zu off the middle, %zu not island_bar thick, the lines "
+                            "%.0f rows apart\n",
+                            centres.size(), upper, lower, centres.empty() ? 0.0 : centres.front(), low_edge, high_edge, one_line ? "one line" : "not one line",
+                            off_middle, off_lines, apart);
+                check(one_line && off_middle == 0, std::string("Краснодар-1: the island between ") + upper + " and " + lower + " one line in the middle");
+                check(off_lines == 0, std::string("Краснодар-1: the island between ") + upper + " and " + lower + " a narrow bar, island_bar thick");
+                // Two rows high at most (dispatchers 2026-12-24, «между 2 и 3 путём междупутье всё ещё
+                // большое»: 2 and 3 were three rows apart; rows.cpp, close_platform_gaps).
+                check(apart <= 2.0 + 1e-9, std::string("Краснодар-1: the island between ") + upper + " and " + lower + " two rows high at most (" +
+                                               std::to_string(apart) + ")");
+            }
+        }
+    }
+    std::printf("Kuban: %zu stations with platforms on their consoles\n", with_platforms);
+    check(with_platforms >= 8, "Kuban: platforms on 8 stations' consoles or more (" + std::to_string(with_platforms) + ")");
+    // A stop's platforms in a station's area are no station's (diagram::stop_platform): no «о.п.
+    // МЖК» on Краснодар-1's console, no «о.п. ЗИП» on Краснодар-2's.
+    for (const char* name : {"Краснодар-1", "Краснодар-2"})
+        if (const auto* st = stations.find(name)) {
+            const auto sl = diagram::slice(track, *st);
+            for (const auto& p : sl.platforms) check(p.text.rfind("о.п.", 0) != 0, std::string(name) + ": no stop's platform on its console (" + p.text + ")");
+        }
+}
+
+// The platforms of a route whose tracks the route database names, not the platforms
+// (Kievskij_hod: «Внуково 3 путь», «Москва-Пасс-Киевская 19 путь»; dispatchers 2026-12-24,
+// «проверь платформы везде»): a station's platforms are the ones in its area, whatever their
+// names (diagram::slice), each drawn on its side by its line (diagram::check_platforms); no
+// stop's among them.
+void kievskij_platforms(core::Vfs& vfs) {
+    const auto route = core::VirtualPath::parse("ROUTES/Kievskij_hod_RTS");
+    std::string error;
+    const auto network = route ? simulation::TrackNetwork::load(vfs, *route, &error) : nullptr;
+    if (!network) {
+        std::printf("Kievskij_hod_RTS: not in this game folder, skipped (%s)\n", error.c_str());
+        return;
+    }
+    const auto database = formats::load_route_database(vfs, *route);
+    const auto track = signalling::route_track(*network, database);
+    const auto stations = signalling::derive_stations(track, *network, database);
+    const std::pair<const char*, std::size_t> least[] = {{"Москва-Пасс-Киевская", 15}, {"Внуково", 3}, {"Брянск-Орловский", 10}};
+    for (const auto& [name, count] : least) {
+        const auto* st = stations.find(name);
+        check(st != nullptr, std::string("Kievskij_hod: ") + name + " is a station");
+        if (!st) continue;
+        const auto sl = diagram::slice(track, *st);
+        std::size_t own = 0, on_tracks = 0;
+        for (const auto& p : sl.platforms) {
+            if (p.text.rfind(name, 0) == 0) ++own;
+            if (p.track >= 0) ++on_tracks;
+        }
+        std::printf("Kievskij_hod %s: %zu platforms on its console, %zu named after it, %zu on its tracks\n", name, sl.platforms.size(), own, on_tracks);
+        check(own >= count, std::string("Kievskij_hod ") + name + ": its platforms on its console (" + std::to_string(own) + ", " + std::to_string(count) +
+                                " at least)");
+        const auto built = diagram::build(sl, {}, diagram::console_spacing);
+        for (const auto& c : diagram::check_platforms(sl, built))
+            check(c.fault == diagram::PlatformCheck::Fault::none, std::string("Kievskij_hod ") + name + ": «" + sl.platforms[c.platform].text +
+                                                                      "» drawn on its side by its line (" + diagram::to_string(c.fault) + ")");
+    }
+    for (const auto& st : stations.stations) {
+        const auto sl = diagram::slice(track, st);
+        for (const auto& p : sl.platforms) {
+            const auto& m = track.marks[p.mark];
+            check(!diagram::stop_platform(m.station, m.text), "Kievskij_hod " + st.name + ": no stop's platform on its console (" + p.text + ")");
         }
     }
 }
@@ -498,7 +1193,9 @@ void content(const std::string& root) {
                 check(false, std::string(name) + " " + st.name + ": " + e.what());
             }
         }
+        if (std::string(name) == "Uspensk_RTS") uspensk_consoles(track, stations);
         if (std::string(name) != "Kuban_RTS") continue;
+        kuban_consoles(track, stations);
         {
             // The consoles' layouts of the whole route (signalling/route/route_line.cpp builds them so).
             std::size_t labels = 0, clashes = 0;
@@ -507,6 +1204,7 @@ void content(const std::string& root) {
                 if (sl.edges.empty()) continue;
                 const auto built = diagram::build(sl, {}, diagram::console_spacing);
                 const auto& r = built.report;
+                print_soft_rows(st.name + ", a console's layout", r);
                 check(r.switches_placed == r.switches && r.signals_placed == r.signals && r.bad_switches == 0,
                       "Kuban " + st.name + ", a console's layout: every switch and signal placed");
                 labels += r.whole.labels;
@@ -539,27 +1237,183 @@ void content(const std::string& root) {
         // Bounds of what the builder does now (the plan's aims: 8 extra,
         // 151 columns; see the stage's report): a regression guard. The
         // whole station is an overview (its labels hide by the zoom); the
-        // labels' room is kept where the parks' views need it.
-        check(r.extra_crossings <= 14, "Краснодар-1: extra crossings within 14 (" + std::to_string(r.extra_crossings) + ")");
+        // labels' room is kept where the parks' views need it. Since
+        // 2026-12-20 (the lines kept whole through their short pieces) no
+        // extra crossing, for some more rows (44, were 34). Since 2026-12-24
+        // every numbered track at the station's scale (180 columns, were 150:
+        // the dispatchers' «лучше пусть станция не влезает, чем будет каша»),
+        // and the rows tried two ways (a second layout where the lines may
+        // step a row: 1.5 s, was 1 s).
+        check(r.extra_crossings <= 4, "Краснодар-1: extra crossings within 4 (" + std::to_string(r.extra_crossings) + ")");
         check(r.bad_switches == 0, "Краснодар-1: no bad switch (" + std::to_string(r.bad_switches) + ")");
-        check(r.rows <= 35, "Краснодар-1: within 35 rows (" + std::to_string(r.rows) + ")");
-        check(r.columns <= 170, "Краснодар-1: within 170 columns (" + std::to_string(r.columns) + ")");
-        check(r.milliseconds < 1000.0, "Краснодар-1: built within a second (" + std::to_string(r.milliseconds) + " ms)");
+        // No row kept for a platform's bar (dispatchers 2026-12-24: the kept rows opened empty
+        // bands; the bars use the gaps, the labels go to the lines' other sides): 46 again.
+        check(r.rows <= 46, "Краснодар-1: within 46 rows (" + std::to_string(r.rows) + ")");
+        check(r.columns <= 180, "Краснодар-1: within 180 columns (" + std::to_string(r.columns) + ")");
+        check(r.milliseconds < 1500.0, "Краснодар-1: built within 1.5 s (" + std::to_string(r.milliseconds) + " ms)");
         check(r.whole.track_px / 1.117 >= 13.0 && r.whole.signal_px / 1.117 >= 13.0, "Краснодар-1: track numbers and signal names at 13 px or more");
+        // A signal by the switch it guards (testers 2026-12-22: НМ8, 82 m from switch 117 beside НМ7
+        // and НМ9, drawn in the middle of track 8). The labels' order came from the quick try, whose
+        // track 8 was not yet drawn at its length: НМ8's name went before switch 41's and held it there.
+        {
+            double nm7 = -1e300, nm8 = 1e300, nm9 = -1e300;
+            for (const auto& sig : built.layout.signals) {
+                if (sig.name == "НМ7") nm7 = sig.at.x;
+                if (sig.name == "НМ8") nm8 = sig.at.x;
+                if (sig.name == "НМ9") nm9 = sig.at.x;
+            }
+            std::printf("Краснодар-1: НМ7 %.1f, НМ8 %.1f, НМ9 %.1f\n", nm7, nm8, nm9);
+            check(std::abs(nm8 - nm7) <= 3.0 && std::abs(nm8 - nm9) <= 3.0, "Краснодар-1: НМ8 by switch 117, beside НМ7 and НМ9");
+        }
+        // The sorting park at the station's scale (dispatchers 2026-12-24: tracks 19-24, 330-710 m,
+        // were drawn 1-2.5 columns beside 9-16's 13-22): each of 19-24 at least 0.7 of the median
+        // columns per metre of 9-16 along its level line (0.17-0.61 of 1.27 before; 0.6-1.0 at
+        // 0.75 of the station's scale, «можно чуть длиннее»; about 0.9-1.0 now).
+        {
+            const auto per_metre = [&](const std::string& number) {
+                double metres = 0.0, level = 0.0;
+                for (const auto& e : sl.edges)
+                    for (const auto& p : e.parts)
+                        if (p.track >= 0 && static_cast<std::size_t>(p.track) < sl.tracks.size() && sl.tracks[static_cast<std::size_t>(p.track)].number == number)
+                            metres += p.to - p.from;
+                for (const auto& t : built.layout.tracks)
+                    if (t.section == number + "П" && std::abs(t.a.y - t.b.y) < 1e-9) level += std::abs(t.b.x - t.a.x);
+                return metres > 0.0 ? level / metres : 0.0;
+            };
+            std::vector<double> park;
+            for (int n = 9; n <= 16; ++n) park.push_back(per_metre(std::to_string(n)));
+            std::sort(park.begin(), park.end());
+            const double median = (park[3] + park[4]) / 2;
+            for (int n = 19; n <= 24; ++n) {
+                const double d = per_metre(std::to_string(n));
+                std::printf("Краснодар-1: track %d %.2f columns per 100 m (9-16's median %.2f)\n", n, d * 100.0, median * 100.0);
+                check(d >= 0.7 * median, "Краснодар-1: sorting track " + std::to_string(n) + " drawn at the station's scale (" + std::to_string(d * 100.0) +
+                                             " columns per 100 m, 9-16 " + std::to_string(median * 100.0) + ")");
+            }
+        }
+        // The rows of the main lines and the tracks beside them (dispatchers 2026-12-24, the
+        // spacing between rows): printed for the checks by eye, each track's longest level piece.
+        {
+            print_soft_rows("Краснодар-1", built.report);
+            // The labels moved off the platforms' bars (dispatchers 2026-12-24: not both of two
+            // tracks one row apart into the gap between them; none adding an overlap in a view).
+            std::string moved = "Краснодар-1: labels off the platforms' bars:";
+            for (const auto& s : built.layout.signals)
+                if (s.other_side) moved += " " + s.name;
+            for (const auto& l : built.layout.track_labels)
+                if (l.below) moved += " " + l.text;
+            std::printf("%s\n", moved.c_str());
+            std::string rows_line = "Краснодар-1: rows of 2, 1, 3, 4, 5Б, 28:";
+            for (const char* number : {"2", "1", "3", "4", "5Б", "28"}) {
+                double y = 0.0, longest = -1.0;
+                for (const auto& t : built.layout.tracks)
+                    if (t.section == std::string(number) + "П" && std::abs(t.a.y - t.b.y) < 1e-9 && std::abs(t.b.x - t.a.x) > longest) {
+                        longest = std::abs(t.b.x - t.a.x);
+                        y = t.a.y;
+                    }
+                rows_line += " " + std::to_string(y);
+            }
+            std::printf("%s\n", rows_line.c_str());
+        }
         check(k1->parks.size() == 4, "Краснодар-1: four parks");
         for (const auto& park : k1->parks) {
             const auto view = diagram::park_view(built, sl, park);
             const auto count = diagram::count_labels(view, {});
+            for (const auto& p : count.pairs) std::printf("Краснодар-1, %s: overlap %s\n", park.c_str(), p.c_str());
             check(count.overlaps == 0, "Краснодар-1, " + park + ": no labels overlap (" + std::to_string(count.overlaps) + ")");
             check(count.over_tracks == 0, "Краснодар-1, " + park + ": no neighbour's name across a track");
         }
     }
     std::printf("stations laid out %zu, with no track %zu\n", laid_out, empty);
+    kievskij_platforms(vfs);
+    {
+        // A mark the author put on a stretch («Снятая К/С Лопухи», two
+        // stretch tracks, no switch) is no station; no place with tracks
+        // and no switch is one.
+        const auto route = core::VirtualPath::parse("ROUTES/Chernyshevsk_RTS");
+        std::string error;
+        const auto network = route ? simulation::TrackNetwork::load(vfs, *route, &error) : nullptr;
+        if (!network) {
+            std::printf("Chernyshevsk_RTS: not in this game folder, skipped (%s)\n", error.c_str());
+            return;
+        }
+        const auto database = formats::load_route_database(vfs, *route);
+        const auto track = signalling::route_track(*network, database);
+        const auto stations = signalling::derive_stations(track, *network, database);
+        check(stations.find("Снятая К/С Лопухи") == nullptr, "Chernyshevsk: «Снятая К/С Лопухи» is no station");
+        check(stations.find("Бёрш") != nullptr && stations.find("Чернышевск") != nullptr, "Chernyshevsk: Бёрш and Чернышевск still are");
+        for (const auto& st : stations.stations) {
+            if (st.tracks.empty()) continue;
+            bool has_switch = false;
+            for (const auto& a : st.area) {
+                const auto& piece = track.pieces[a.piece];
+                if ((a.from <= 0.01 && track.nodes[piece.a].junction) || (a.to >= piece.length - 0.01 && track.nodes[piece.b].junction)) has_switch = true;
+            }
+            check(has_switch, "Chernyshevsk " + st.name + ": a station with a switch");
+        }
+        std::printf("Chernyshevsk: %zu places\n", stations.stations.size());
+    }
 }
 
 } // namespace
 
+#if defined(_WIN32)
+LONG WINAPI report_crash(EXCEPTION_POINTERS* e) {
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    const auto at = reinterpret_cast<std::uintptr_t>(e->ExceptionRecord->ExceptionAddress);
+    std::fprintf(stderr, "CRASH 0x%08lX at +0x%llX after check %d: %s\n", static_cast<unsigned long>(e->ExceptionRecord->ExceptionCode),
+                 static_cast<unsigned long long>(at - base), checks_done, last_check.c_str());
+    // What it touched, the registers and the code there, for a disassembler.
+    const auto* record = e->ExceptionRecord;
+    if (record->NumberParameters >= 2)
+        std::fprintf(stderr, "  access %llu at 0x%llX\n", static_cast<unsigned long long>(record->ExceptionInformation[0]),
+                     static_cast<unsigned long long>(record->ExceptionInformation[1]));
+    const CONTEXT& r = *e->ContextRecord;
+    std::fprintf(stderr, "  rax %llX rbx %llX rcx %llX rdx %llX rsi %llX rdi %llX rbp %llX rsp %llX\n", r.Rax, r.Rbx, r.Rcx, r.Rdx, r.Rsi,
+                 r.Rdi, r.Rbp, r.Rsp);
+    std::fprintf(stderr, "  r8 %llX r9 %llX r10 %llX r11 %llX r12 %llX r13 %llX r14 %llX r15 %llX\n", r.R8, r.R9, r.R10, r.R11, r.R12,
+                 r.R13, r.R14, r.R15);
+    std::fprintf(stderr, "  code at rip-64:");
+    for (int i = -64; i < 32; ++i) std::fprintf(stderr, "%s%02X", i == 0 ? " | " : " ", static_cast<const unsigned char*>(record->ExceptionAddress)[i]);
+    std::fprintf(stderr, "\n");
+    // Its stack, by the PDB beside the program (tests/CMakeLists.txt gives this test one).
+    const HANDLE process = GetCurrentProcess();
+    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+    if (SymInitialize(process, nullptr, TRUE)) {
+        CONTEXT context = *e->ContextRecord;
+        STACKFRAME64 frame{};
+        frame.AddrPC.Offset = context.Rip;
+        frame.AddrFrame.Offset = context.Rbp;
+        frame.AddrStack.Offset = context.Rsp;
+        frame.AddrPC.Mode = frame.AddrFrame.Mode = frame.AddrStack.Mode = AddrModeFlat;
+        for (int i = 0; i < 32 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(), &frame, &context, nullptr,
+                                              SymFunctionTableAccess64, SymGetModuleBase64, nullptr); ++i) {
+            alignas(SYMBOL_INFO) char buffer[sizeof(SYMBOL_INFO) + 512] = {};
+            auto* symbol = reinterpret_cast<SYMBOL_INFO*>(buffer);
+            symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+            symbol->MaxNameLen = 511;
+            DWORD64 into = 0;
+            DWORD column = 0;
+            IMAGEHLP_LINE64 line{};
+            line.SizeOfStruct = sizeof(line);
+            const bool named = SymFromAddr(process, frame.AddrPC.Offset, &into, symbol);
+            const bool lined = SymGetLineFromAddr64(process, frame.AddrPC.Offset, &column, &line);
+            std::fprintf(stderr, "  #%d %s+0x%llX %s:%lu\n", i, named ? symbol->Name : "?", static_cast<unsigned long long>(into),
+                         lined ? line.FileName : "?", lined ? static_cast<unsigned long>(line.LineNumber) : 0ul);
+        }
+    }
+    std::fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 int main(const int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+#if defined(_WIN32)
+    ULONG guarantee = 64 * 1024; // room for the report after a stack overflow
+    SetThreadStackGuarantee(&guarantee);
+    SetUnhandledExceptionFilter(report_crash);
+#endif
     ui::set_ui_language(ui::UiLanguage::russian);
     synthetic();
     if (argc > 1) content(argv[1]);

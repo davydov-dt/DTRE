@@ -22,6 +22,10 @@ struct FogRing {
     // The horizon (display encoded, as RTS's fog colour) at fog_ring_angle(i)
     // from the sun's way, either side alike.
     std::array<glm::vec3, count> colours{};
+    // The air's extinction near the ground over the Earth's clear air (1/m,
+    // the sky's Atmosphere setting; below 0 clearer): added to the aerial
+    // perspective's haze.
+    float haze = 0.0f;
 };
 
 // The ring's angles from the sun's way: pi * (i / 11)^2, crowded towards

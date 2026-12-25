@@ -15,7 +15,10 @@ struct DepthFrame {
     view_projection: mat4x4<f32>, // from `reference`: clip = this x (world - reference)
     portals: array<mat4x4<f32>, 2>, // the camera's pass: as Frame.portals
     portal_doors: array<vec4<f32>, 2>,
-    reference: vec4<f32>, // the camera's pass: the eye (as the main pass's placement()); the shadows': 0
+    // xyz the camera's pass: the eye (as the main pass's placement()); the
+    // shadows': 0. w the thin wires' half width per metre of depth (the
+    // camera's passes; 0: as they are; ModelRenderer::set_thin_wires).
+    reference: vec4<f32>,
 };
 struct Draw { // as the shading paths' (MaterialUniform)
     local: mat4x4<f32>,
@@ -32,6 +35,8 @@ struct Draw { // as the shading paths' (MaterialUniform)
     extent: vec4<f32>,
     cut_out: vec2<f32>,
     mip_cut: vec2<u32>,
+    layers: array<vec4<f32>, 4>,
+    layer_data: vec4<u32>,
 };
 struct Instance {
     transform: mat4x4<f32>,
@@ -122,17 +127,37 @@ fn portal_keeps(code: i32, world: vec3<f32>) -> bool {
     return !(through_portal(p, world) && (depth >= p[0].w || (depth >= d.x && in_door_opening(p, d, world))));
 }
 
+// openRTS: a thin wire widened to a pixel at least, as model/interface.wgsl's
+// widen_thin_wire (renderer/thin_wires.hpp): drawn whole here, its depth and
+// motion over the line it is drawn as.
+fn widen_thin_wire(at: vec3<f32>, model: mat4x4<f32>, colour1: vec4<f32>, colour2: vec4<f32>, per_metre: f32) -> vec3<f32> {
+    let a = unpack2x16float(pack4x8unorm(colour1));
+    let b = unpack2x16float(pack4x8unorm(colour2));
+    let local = vec3<f32>(a.x, a.y, b.x);
+    let local_length = length(local);
+    if (!(b.y > 0.0) || local_length <= 0.0) {
+        return at;
+    }
+    let out = (model * vec4<f32>(local, 0.0)).xyz;
+    let radius = b.y * length(out) / local_length;
+    let centre = at - out;
+    let depth = (depth_frame.view_projection * vec4<f32>(centre, 1.0)).w;
+    let k = max(1.0, per_metre * max(depth, 0.0) / max(radius, 1e-9));
+    return centre + out * k;
+}
+
 @vertex
-fn vs_depth(@location(0) position: vec3<f32>, @location(2) uv: vec2<f32>, @builtin(instance_index) index: u32) -> DepthOut {
-    return depth_out(position, uv, index);
+fn vs_depth(@location(0) position: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) colour1: vec4<f32>,
+            @location(4) colour2: vec4<f32>, @builtin(instance_index) index: u32) -> DepthOut {
+    return depth_out(position, uv, colour1, colour2, index);
 }
 
 // The camera's pass with the surfaces (fs_surfaces*): the normal too, as
 // the main pass's placement() turns it.
 @vertex
 fn vs_surfaces(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>,
-               @builtin(instance_index) index: u32) -> DepthOut {
-    var out = depth_out(position, uv, index);
+               @location(3) colour1: vec4<f32>, @location(4) colour2: vec4<f32>, @builtin(instance_index) index: u32) -> DepthOut {
+    var out = depth_out(position, uv, colour1, colour2, index);
     let entry = instance_ids[index];
     let instance = instances[entry.x];
     let draw = draws[entry.y];
@@ -148,7 +173,7 @@ fn vs_surfaces(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>,
     return out;
 }
 
-fn depth_out(position: vec3<f32>, uv: vec2<f32>, index: u32) -> DepthOut {
+fn depth_out(position: vec3<f32>, uv: vec2<f32>, colour1: vec4<f32>, colour2: vec4<f32>, index: u32) -> DepthOut {
     let entry = instance_ids[index];
     let instance = instances[entry.x];
     let draw = draws[entry.y];
@@ -161,7 +186,11 @@ fn depth_out(position: vec3<f32>, uv: vec2<f32>, index: u32) -> DepthOut {
     out.draw_slot = entry.y;
     var transform = instance.transform;
     transform[3] = vec4<f32>(transform[3].xyz - depth_frame.reference.xyz, transform[3].w);
-    let from_reference = transform * local * vec4<f32>(position, 1.0);
+    let model = transform * local;
+    var from_reference = model * vec4<f32>(position, 1.0);
+    if (depth_frame.reference.w > 0.0 && (draw.layer_data.w & 0x10000u) != 0u) {
+        from_reference = vec4<f32>(widen_thin_wire(from_reference.xyz, model, colour1, colour2, depth_frame.reference.w), from_reference.w);
+    }
     out.clip = depth_frame.view_projection * from_reference;
     out.uv = uv;
     out.world = from_reference.xyz + depth_frame.reference.xyz;
@@ -221,8 +250,9 @@ fn surface_of(input: DepthOut, cut_out: bool, orm: vec3<f32>) -> vec4<f32> {
     let length2 = dot(input.normal, input.normal);
     if (unlit || foliage || length2 < 1e-12) { return vec4<f32>(0.0); }
     let n = input.normal * inverseSqrt(length2);
-    // The roughness and metallic times the ORM map's (as the main pass's).
-    let mapped = draw.maps.z > 0.5;
+    // The roughness and metallic times the ORM map's (as the main pass's;
+    // not one read by the second UV set, which this pass has not).
+    let mapped = draw.maps.z > 0.5 && (draw.layer_data.w & (1u << 8u)) == 0u;
     let roughness = draw.surface.x * select(1.0, orm.y, mapped);
     let metallic = draw.surface.y * select(1.0, orm.z, mapped);
     // A metal reflects all; a dielectric its specular share.

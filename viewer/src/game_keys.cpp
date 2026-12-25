@@ -71,7 +71,7 @@ std::vector<GameKey> own_game_keys() {
     any(GLFW_KEY_F7, "platform and siding names, signal names, Track control");
     any(GLFW_KEY_F8, "the scenario's menu: reports");
     any(GLFW_KEY_F9, "the speed recorder tape");
-    any(GLFW_KEY_F11, "the scenario's window: its messages");
+    any(GLFW_KEY_F11, "the scenario's window: its messages; with Ctrl: the САВПЭ's timetable");
     any(GLFW_KEY_F12, "settings for developers and the inspector (the map's objects)");
     // The network game: the chat, the voice, the radio call.
     any(GLFW_KEY_TAB, "the chat");

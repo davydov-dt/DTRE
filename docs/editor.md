@@ -6,7 +6,8 @@ of the common order in `roadmap.md` §9), 2.2–2.5 (2026-12-08); 3.1,
 objects (2026-12-08); 3.2, the terrain tile's format and the height
 sampler (2026-12-09) and its CDLOD renderer (2026-12-11); 3.3, the
 terrain tools, 3.4, the map overlays, and 3.5, the terrain converter
-(2026-12-18); stage 4, parts 1–7, and stage 5, parts 1–3 (2026-12-18). Each has "Built" under it. The order in which openRTS's
+(2026-12-18); stage 4, parts 1–7, and stage 5, parts 1–5 (2026-12-18); stages 6–8 and
+the acceptance test planned (2026-12-20). Each has "Built" under it. The order in which openRTS's
 map editor is built, on the design in `scene.md` (objects and components,
 scenes in JSON5) and `assets.md` (assets, importing, building). Each stage
 is coded when the user says so. `scene.md`, `assets.md`, `roadmap.md`,
@@ -440,11 +441,12 @@ length and cut step from the model's description.
 
 ```
 <Documents>/openRTS/Projects/<Name>/   by default; any folder will do
-  project.json5   name, route id, first tile, mounts (ORTSAddMountRoutePath), where to build, converted_from, folders for dropped files by type
+  project.json5   name, route id, first tile, mounts (ORTSAddMountRoutePath), where to build, converted_from, folders for dropped files by type, new_ground
   Scenes/         route.scene.json5, tiles/<x>_<z>.scene.json5, (stage 4) track.scene.json5
   Content/        what ROUTES/<id>/ holds: SHAPES, TEXTURES (+seasons/NIGHT), TERRTEX, ENVFILES, SOUND, MATERIALS,
                   own Models/, Textures/, raw MSTS data (TDB, tsection.dat, sigcfg/sigscr, PATHS, ACTIVITIES, TILES …)
   Terrain/        stage 3        Overlays/  the editor's only
+  Trash/          removed tiles' files (3.3), not built
   Library/        the import cache and build.db (can be deleted; in .gitignore)
 ```
 
@@ -1149,7 +1151,12 @@ The brush circle is drawn as a depth decal in the overlay. A tick box,
 - bicubic resampling;
 - a preview before "Apply"; it can be undone.
 
-GeoTIFF and HGT are "Later".
+**Tiles:** "Add ground" makes tiles where there is none, joined to the
+ground beside them and covered as it is; "Remove a tile" takes away a tile
+with nothing on it, its files kept in the project's trash (`Trash/`) till
+deleted for good.
+
+GeoTIFF and HGT: stage 7 (relief from elevation data, built 2026-12-21).
 
 **Built 2026-12-18:**
 - **The engine**, `editor::TerrainEdit` (`editor/terrain_edit.*`, no
@@ -1239,7 +1246,10 @@ GeoTIFF and HGT are "Later".
   made (on by default), filled with the heightmap's heights as they are
   whatever the blend (no ground there to add to, keep or mask), past the
   image its edge pixels; a made tile's edge beside existing ground keeps
-  that ground. A heightmap over more than 256 tiles is refused. Before
+  that ground. A made tile is covered with the project's new ground (else
+  the ground its tiles have most; none, grey), as "Add ground" covers a
+  tile with no ground beside it; so is a tile made by relief from
+  geodata. A heightmap over more than 256 tiles is refused. Before
   "Apply" the window says how many tiles it makes and changes and their
   memory (heights about 2 MB a tile, in memory and in video memory, the
   edit's copies while shown); the MCP preview answers the same
@@ -1274,6 +1284,158 @@ GeoTIFF and HGT are "Later".
   plain, exact levels, beside a tile made of MSTS's). Checked live on a converted test route:
   brushes, paint, holes, a heightmap previewed, applied, undone, saved,
   built and read back after a restart; the ring by MCP snapshots.
+
+**Built 2026-12-20: adding ground and removing a tile** (a route builder
+asked for TSRE's "add a tile"; "remove a tile", which TSRE lacks, came
+with it). Before, new tiles came only from a heightmap's import.
+- **The Ground window's modes** as buttons on top: "Brushes" (all of the
+  above), "Add ground", "Remove a tile".
+- **Add ground:** the squares with no ground within 4 tiles of the view
+  are drawn as a grid on a plane at the window's height ("New tile's
+  height, m": typed, or the ground's in the middle of the view by its
+  button or when the mode is first chosen in a project that has none set;
+  a typed one is kept in `project.json5`, `new_ground.height`). A click makes a
+  tile on the square under the cursor (ground nearer in front of it
+  hides it), a drag marks several (Esc drops the marking), letting go
+  makes them as one undo step. The window and the label by the cursor
+  say how many tiles it makes and their memory (about 2 MB a tile, and
+  2 MB of video memory) before it is done; 64 tiles at most at once, 32
+  tiles a side.
+- **Joined to the neighbours** (`TerrainEdit::add_tiles`): a new tile's
+  sample on an edge shared with ground takes that ground's height point
+  for point, numbered with the tile's own floor and step (1 cm steps
+  while its heights span 655 m or less), so the shared edges come out
+  exactly equal (the tests: 0 mm). A sample on an edge with no ground
+  beside it goes to the window's height, eased in (an S curve) from an
+  edge corner held by ground over a quarter of the tile (512 m). Inside,
+  Laplace's equation (each sample the mean of its four neighbours: the
+  smoothest surface between the edges, no new hills or pits), solved
+  coarse to fine: the tiles' corners first, then the spacing halved down
+  to 2 m, red-black over-relaxation at each level from the coarser
+  level's answer. Tiles made together are one grid while it fits in
+  2049 x 2049 samples, then each tile on its own, the edges they share
+  taken from that grid; a tile made after another takes that one's edge
+  as it is. A tile with no ground beside it is flat at the height. A tile
+  takes about 0.1 s.
+- **No crease at a shared edge (2026-12-20, second pass):** after the fill
+  each edge shared with ground gets the ground's slope across it: the gap
+  between the ground's slope (over 4 samples, 8 m) and the fill's is
+  smoothed along the edge (a box of ±16 samples, twice: the ground's 1 cm
+  steps are not carried as ripples) and faded in over 128 m from the
+  edge's ends, then added inside as `gap * d * (1 - d/256)^2` within 256
+  samples (512 m) of the edge: the height at the edge stays the ground's,
+  the slope across it becomes the ground's, nothing changes farther in.
+  The tests: edges 0 mm off, 10 mm from smooth, the slopes across the
+  seam 0.4 % apart. Where the ground's slope changes sharply along the
+  edge (a cutting, an embankment) the smoothing leaves a local kink there.
+- **The new tile's ground** (`edge_cover`, `cover_tile`): each tile takes
+  the ground that covers most of the 128 m strips along the edges it
+  shares with ground; each such neighbour votes by the share its strip has
+  of each ground (a layer's weights, an MSTS tile's patches: the patches
+  along the edge by their shader's texture); a corner neighbour only
+  counts when no edge is shared. Tiles made together with no ground
+  beside them take their nearest new neighbour's (rounds outward), else
+  the project's new ground. A converted neighbour's ground is MSTS's
+  patches: the new tile gets 16 x 16 patches of that shader (one of the
+  neighbour's patches' texture coordinates, its water flags dropped), so
+  the texture runs on at the same scale with no seam; a painted
+  neighbour's is its layer at full weight. The project's new ground
+  (`project.json5` `new_ground`, shown and set under "Add ground"): a
+  route material (`material`, `.material.json5`, with `tiling`, metres a
+  repeat) or an MSTS texture of TERRTEX (`texture`, with `microtexture`,
+  `microtex.ace` when left out); not set, the ground most used by the
+  project's tiles (their descriptions in `Terrain/` counted); no ground at
+  all, grey as before. `terrain_add_tiles` answers each tile's `covers`
+  (`ground`, `from_beside`).
+- **Remove a tile:** the tile of ground under the cursor is outlined on
+  it, green when it may go, red when it stays, and the window says why
+  in plain words ("objects stand on it (N)", "track runs over it").
+  Objects: its scene's, and the track scene's standing on it (signals,
+  posts); track: the track scene's paths walked every 10 m (a track
+  object whose paths are not known counts where it stands), or, for a
+  project whose track scene has no track (converted before stage 4),
+  the built route's TDB sections. A click removes it, one undo step.
+- **What removing does to the files** (second pass: nothing is deleted,
+  for imported routes people worked on for years): in memory the tile is
+  gone at once (the game draws no ground there,
+  `TerrainRenderer::set_no_tile`; the trains' ground has a hole there).
+  Saving moves its `Terrain/<x>_<z>.terrain.json5` and images and, for a
+  converted tile, its MSTS files in the project (`Content/TILES/<name>.t`,
+  `<name>_*.raw`) into `Trash/<date> <time> <x>_<z>/`, their folders kept
+  (`Trash/.../Terrain/...`, `Trash/.../Content/TILES/...`), with
+  `trash.json5` (`format: "openrts-trash/1"`, `tile`, `removed`, `files`
+  relative to the project). The next build deletes what they made, so the
+  built route has no ground there. The tiles beside it keep their edges.
+  Undone after a save, the tile comes back and, saved, its files come
+  back from the trash. Not saved yet, a build that reads the route's
+  files again gives the game "no ground" there again
+  (`Host::edited_terrain_updates`, the unsaved tiles whole, a removed one
+  as none). A tile made over a removed one's place: saved, the old files
+  go to the trash first.
+- **The trash** (`editor::move_to_trash`, `trashed_tiles`,
+  `restore_from_trash`, `delete_from_trash`): `Trash/` is outside what the
+  build reads (`Content/`, `Scenes/`, `Terrain/`) and what the watcher
+  follows, never in the Library. Under "Remove a tile" the Ground window
+  lists it, "Trash: removed tiles", the latest first: each tile, when it
+  was saved away and its files' count, with "Put back" and "Delete for
+  good" (asked first). Put back moves its files where they were (an
+  editor restarted meanwhile too) and shows the tile (an MSTS tile alone:
+  once the route is built again); refused, and the window says why, where
+  ground is in its place again (a tile made there: remove it first), while
+  the tile's changes are not saved, or when one of its files is there
+  again. Delete for good erases its folder.
+- **The game keeps the editor's tiles** (`TerrainRenderer`, second pass):
+  a tile the editor gave (made, removed, changed, not saved) is kept by
+  the renderer while the view is away and drawn from memory when it comes
+  back; before, a tile made far from the view, or left behind, came back
+  as the route's files had it (none for a new tile) till saved.
+- **MCP:** `terrain_add_tiles` (tiles, height; answers made, covers,
+  had_ground, memory), `terrain_remove_tile` (tile_x, tile_z, check to only
+  look; answers removed, objects, track, why), `terrain_trash` (the
+  trash's items), `terrain_trash_restore` (item), `terrain_trash_delete`
+  (item, confirm: true), `terrain_new_ground` (height, material, tiling,
+  texture, microtexture, clear; answers them, the usual ground and the
+  window's height); `set_tool` takes `terrain_mode` (brushes, add_tiles,
+  remove_tiles; geodata, stage 7); `editor_state.terrain` has `mode`, `new_tile_height` and
+  `trash_items`.
+- Tests (`editor_terrain`): a tile between two tiles of relief, its edges
+  equal to both, its free edges at the height, smooth inside and within
+  its edges' heights; two made together, their shared edge one; a lone
+  tile flat; refused where ground is and past 64 tiles; cancelled; a
+  tile removed, undone, redone, saved: its sources and its MSTS files
+  deleted, the neighbour's kept; a tile made where one was removed,
+  undone: the place stays cleared; in a project: a tile added beside the
+  project's tile (the edge equal, the game told, undone, redone, saved),
+  a tile with two objects kept, one with the route's TDB track kept, an
+  empty one removed, undone, saved and its source gone; both MCP tools.
+  Second pass: no crease (the slope across the seam within 0.004 over
+  8 m); the ground of a tile beside a painted tile, beside a converted
+  one (road and field patches, water flags dropped), a row, a corner, a
+  lone tile with the project's ground and without (grey); the trash: a
+  save moves the files there, undo after the save brings them back, redo
+  sends them again, put back refused while a file is in place, put back,
+  delete for good, a path outside the project refused, a tile made over a
+  removed one's place; in a project: put back refused over ground and with
+  changes not saved, `terrain_new_ground`, the MCP trash tools;
+  `project_build`: `new_ground` read and written again.
+- Checked live by MCP on a scratch copy of converted Malohitovka: two
+  tiles added beside ground shaped by brushes (heights continuous across
+  the seam); a tile removed, undone, redone, saved and built: its sources
+  and its MSTS files deleted, after a restart the route has no ground
+  there; an unsaved removed tile stays gone when its source is built
+  again; a station tile kept (objects and track); the window's modes in
+  Russian by a snapshot with windows. The mouse's clicks and drags in the
+  picture were not tried (no input sent to the desktop). Second pass, the
+  same copy: tiles made into gaps with ground on 2, 3 and 4 sides (the 4
+  beside ground shaped by brushes) and a row of 8 in one call (0.3 s), each
+  covered as its neighbours (`terrain.ace`, `terrain_n.ace`), a lone tile
+  with the project's ground; undo and redo of making and removing; the
+  edges 0 mm off on every side; a low sun (`--time 07:30`) in the picture
+  and in the lighting view showed no line along the seams, the texture
+  runs on across them; saved, the editor closed and opened again: the made
+  tiles there, the removed ones gone, the trash listed, put back refused
+  over a made tile, then put back after removing it (the converted tile's
+  `.t` and `_y.raw` back in `Content/TILES`); delete for good.
 
 ### 3.4 Map overlays (the editor's only, never built into a route)
 
@@ -2919,6 +3081,286 @@ track, the heads' ways):**
   refused; `track_turnout` designed, saved, remade, refused; the
   pickets' model by default).
 
+## Before stage 6: a small acceptance run (plan, 2026-12-20)
+
+Stages 1–5 were built in two weeks and checked by tests and captures; no
+route has been made in them yet. Before stages 6–8 are built on top, one
+small route is made from nothing with what is there, to find the real
+gaps:
+1. an empty project;
+2. ground from a PNG16 heightmap;
+3. 3–5 km of track with one station (turnouts, a platform, signals,
+   posts);
+4. two or three models of one's own in glTF;
+5. built, packed, run on another PC.
+
+What breaks or is missing is fixed first or goes into the stages below.
+
+## Stage 6: assets (plan, 2026-12-20)
+
+The user's wish (2026-12-20): a project as in Unity or Unreal,
+authors arranging their files as they like, assets shared between people. Already there: any folders under
+`Content/` (the build walks them all); "Assets" with folders, the search,
+thumbnails, dragging into the world, building again what changed; the
+F12 inspector's PBR material (`inspector.md`).
+
+- **References stay paths, no GUIDs** (`assets.md`, "The path, not a
+  GUID"): mods replace files by path and MSTS refers by path, and a
+  `.meta` beside every file would be a second truth that drifts.
+  - Moving and renaming in "Assets" rewrites every openRTS file that
+    refers to the asset (scenes, materials, prefabs); MSTS files
+    referring to it are listed, not changed.
+  - "Where used" and "What it needs" (its dependencies) on any asset.
+  - A file moved in Explorer: the build sees a source gone and a new one
+    with the same content hash (xxh3, kept in `Library/build.db`) and
+    offers to fix the references.
+- **Prefabs** (`scene.md`, "Later"): a scene used as an object in another
+  (`prefab: "path"`), nested, with overrides per instance by object id
+  and field. The prefab changed, every instance follows but for its
+  overrides. "Make a prefab of the chosen", "Open the prefab", "Apply the
+  overrides to the prefab", "Revert".
+  - Examples: a platform with lamps and benches; a catenary mast with its
+    insulators; a shop with a mod's Luau component (`mods-api.md`, the
+    world objects' components); an industry with its loading points.
+  - A prefab with objects on the track (a level crossing with its
+    signals) is laid onto the track as stage 5's objects are and binds
+    to it there.
+- **Importers:** OBJ; FBX through ufbx (MIT), never Autodesk's FBX SDK
+  (its licence does not go with the GPL).
+- **Materials as assets of their own:** the PBR material in a file,
+  shared by models, with a preview on a lit sphere, dropped onto a
+  model's part.
+- **"Assets" in two views** (the user, 2026-12-20): a table as now
+  (name, kind, "In the route", size) and tiles, each file its thumbnail
+  with the name under it, the tiles' size set by a slider. The view and
+  the size are remembered.
+- **A preview on hovering** (the user, 2026-12-20): now a model or an
+  image shows its picture when the mouse is on it. Also a prefab, drawn
+  whole with its children (lamps lit); a model or a prefab hovered a
+  moment longer turns slowly in the preview, and a click on the preview
+  pane lets it be turned and zoomed with the mouse.
+- **Packages for sharing** (`.orpack`, a ZIP):
+  - inside: models, textures, materials, prefabs, Luau components and
+    `package.json5`: id, name, version, author, licence, a picture, the
+    packages it needs (ids and versions);
+  - "Export": the chosen assets and all they need, gathered by "What it
+    needs"; content from outside the project (GLOBAL, another route,
+    TRAINS) only when its licence is filled in;
+  - "Import": into `Content/Packages/<id>/` (no names clash), its
+    licence shown first; a newer version replaces the older;
+  - the licence is required; NC and ND are shown on each of the
+    package's files in "Assets", and ND warns before an edit;
+  - later the base of a catalogue on content.openrts.dev (the packs'
+    bucket and its loader).
+- **Tests:** a move rewrites the references; a file moved in Explorer
+  found by its hash; a prefab's change reaches its instances, overrides
+  kept; a package there and back; importing a package that needs a
+  missing one says which.
+
+## Stage 7: geodata (plan, 2026-12-20; relief from elevation data built 2026-12-21)
+
+Already there before (3.3, 3.4): PNG16/RAW16 heightmaps placed by the
+route's coordinates or by latitude and longitude, a multiplier, an
+offset, blending, a preview, undo, tiles made where there is no ground;
+overlays of one's own images and OSM's tiles. The tiles themselves are
+tied to the Earth (MSTS's Goode projection, `formats/msts_geo`), so a
+project always knows where it is.
+
+**Built 2026-12-21: relief from elevation data, nothing to download by
+hand** (testers could not make PNG16 heightmaps).
+
+- **The simple way.** The Ground window's button "Relief from a map..."
+  opens a map of OSM's tiles (the overlays' loader and cache,
+  `%LOCALAPPDATA%\openRTS\cache\map-tiles`): the right button drags
+  it, the wheel zooms; no search box. A click chooses a tile, Ctrl+click
+  adds one, a drag chooses a box; 64 tiles at a time at most (said in
+  the window; a box over more is refused). A project with ground: its
+  tiles drawn, the map opened over them, they chosen at first (64 or
+  fewer). "Load the relief": the editor downloads the elevation itself
+  (no key, no account), samples it onto each tile's grid and shows it
+  (one line: the heights from and to); "Apply" makes the tiles missing
+  and sets the heights, one step of the undo ("Relief from geodata").
+  Progress and errors in one line of plain words.
+- **An empty project:** the place chosen becomes where its ground is: the
+  relief's middle tile is the project's start (`project.json5`
+  `start_tile`, the route scene's start in the same step of the undo).
+  When it is too far from the route shown to be seen there, the window
+  says so and offers "Save, build and open the route there" (the editor
+  starts again on it).
+- **The Ground window's mode "Relief from geodata":** a click on a tile
+  in the Edit picture, or a drag over several (as "Add ground"), loads
+  their relief; a tile with no ground is made. The same preview and
+  apply.
+- **More settings** (a closed section of the same window):
+  - the source: Terrain Tiles (the default), Copernicus GLO-30, or one's
+    own files;
+  - own files: `.hgt` / `.hgt.gz` and GeoTIFF (`.tif`, `.tiff`; 16- and
+    32-bit integers, 32-bit floats; strips or tiles; none, deflate or LZW,
+    with predictors; WGS 84 degrees or UTM north and south; BigTIFF too),
+    files or folders parted by `;`. A file missing for a place is named
+    with its folder in one line ("No file for this place: N53E087.hgt (or
+    a GeoTIFF over it) is needed in ...");
+  - a place by its coordinates: one field takes "53.76, 87.13" as copied
+    from a web map, also with the letters N/S/E/W, degree, minute and
+    second signs, Russian "с.ш./в.д."; a wrong text gives one line, never
+    a crash; "Show it on the map and choose its tile";
+  - with a box: "Only inside the box" (the tiles' ground outside it
+    kept); an offset, a multiplier, smoothing (0 to 8 passes), the edge
+    blend (metres, easing into the ground kept beside), filling the voids;
+    the cache's folder and "Empty the cache (N MB)".
+- **Sources** (their addresses, files and terms checked 2026-12-21):
+  - **Terrain Tiles** (Mapzen/Tilezen, on AWS's Registry of Open Data):
+    `https://s3.amazonaws.com/elevation-tiles-prod/skadi/N53/N53E087.hgt.gz`,
+    1° squares of gzipped HGT, 3601 posts a side (1", about 30 m) or 1201
+    (3"). A mix of SRTM, GMTED, ETOPO1 and national data by the place;
+    its credit is that list (Tilezen joerd's `docs/attribution.md`),
+    written whole. The dataset's old page said its S3 tiles are meant for
+    use from AWS's own machines: a few squares a user are fine; a mirror
+    of ours (content.openrts.dev) if it is used widely (open).
+  - **Copernicus GLO-30**:
+    `https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N53_00_E087_00_DEM/Copernicus_DSM_COG_10_N53_00_E087_00_DEM.tif`:
+    a Cloud Optimized GeoTIFF of 32-bit floats (deflate, predictor 3,
+    tiles of 1024), fewer columns to the north (2400 at 53°). A surface
+    model: the tops of trees and roofs (about 2 m above Terrain Tiles in
+    the live check). Squares over the sea are missing (404): no data, 0 m.
+    Free, commercial use too, with the notice "produced using Copernicus
+    WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH
+    2014-2018 provided under COPERNICUS by the European Union and ESA; all
+    rights reserved" and its sentence on no liability; no endorsement
+    implied.
+  - The source's credit is shown in the window and written into the
+    project, `Content/ELEVATION_CREDITS.txt` (built into the route with
+    it).
+- **The cache:** `%LOCALAPPDATA%\openRTS\dem\<source>\N53\N53E087.hgt.gz`
+  (or `.tif`), shared by every project; a square once there works with no
+  network; a square with no data (the sea) remembered by a `.none` file;
+  a damaged file deleted and downloaded again; 512 MB a file at most.
+  "Empty the cache" deletes only the sources' folders.
+- **The engine:** `editor::load_dem` (`include/openrts/editor/dem.hpp`,
+  `editor/src/dem.cpp`, no ImGui): readers of our own (HGT; TIFF, BigTIFF
+  and GeoTIFF's keys; LZW; deflate by zlib), UTM by Snyder's series
+  (checked against Krüger's to a millimetre), voids filled from around
+  them, smoothing; the squares put together at the finest step (4096 a
+  side at most), then `TerrainEdit::heightmap` (geographic edges, bicubic)
+  changing only the chosen tiles (`HeightmapSettings::tiles`, a clip
+  box), the edge blend easing into the ground kept beside. A thread
+  (`DemLoader`) with its progress and cancel.
+- **MCP:** `terrain_geodata` (action: load, status, apply, cancel, map,
+  open_there; tiles, box, clip, point, source, files, offset, multiplier,
+  smoothing, feather, fill_voids, cache); `set_tool` takes `terrain_mode`
+  geodata; `editor_state.terrain.geodata` holds the settings.
+- **Tests** (`editor_dem`, offline, made-up data): an HGT read and
+  sampled; GeoTIFFs in UTM (north and south; strips and tiles; none,
+  deflate, LZW; predictors) give the heights the same place's HGT does;
+  voids filled; coordinates read, wrong ones refused; the cache: one
+  download, then none with no network; a square of sea; a damaged copy;
+  own files: the missing one named; onto MSTS's tiles: heights within
+  1 m, only the chosen tile changed, the blend into a kept neighbour, the
+  clip box; in a project: one step of the undo, the start tile, the
+  credits file, MCP.
+- **Live check** (2026-12-21, scratch folders): an empty project, the
+  place 53.76, 87.13 (Novokuznetsk). N53E087.hgt.gz downloaded by the
+  editor (9 MB): heights 193 to 302 m on the tile, the Tom's valley 200
+  to 210 m, hills to the south-west 220 to 240 m. Copernicus over the same
+  tile: 199 to 314 m, 2 m higher on average (trees, roofs), the two
+  correlated 0.92. The second load came from the cache; "Save, build and
+  open the route there" opened the route on that tile.
+
+Still planned:
+
+- **Satellite and aerial images:** one's own, or from sources whose
+  terms allow their use in another program (Sentinel-2 at 10 m a pixel,
+  open national orthophotos). Google's, Bing's and Esri's do not.
+- **OSM data** (railways, roads, water, buildings) from an extract or
+  the Overpass API, under the ODbL: "© OpenStreetMap contributors" in the
+  route; a database made from it, if shared, under the ODbL as well.
+  Used as guides: railway lines under the track tool; roads, water and
+  buildings as outlines to place by. Never turned into finished track
+  (OSM's geometry is too rough for it).
+- **Test:** an OSM guide lies on the ground where the overlay shows it.
+
+## Stage 8: filling the route (plan, 2026-12-20)
+
+- Forest and grass brushes (on `vegetation.md`).
+- Objects along the track and along a free spline: a step, an offset,
+  one side or both; random turn and scale within set ranges, a seed.
+- Generators: catenary from the track's data; platforms; fences; roads
+  as splines.
+- Snapping to vertices and to other objects (now: the ground, grid
+  steps, the track).
+
+## The acceptance test: a whole route (plan, 2026-12-20)
+
+openRTS has a route editor of its own once this goes through with no
+TSRE, no JSON5 edited by hand and no converter outside it:
+1. an empty project;
+2. real ground imported;
+3. 10–15 km of track with two stations;
+4. one's own models and materials imported;
+5. infrastructure, signals and surroundings placed;
+6. the route built;
+7. handed to another player;
+8. a network game on it.
+
+Needed for it beyond stages 6–8:
+- **Network games on openRTS routes** (now only the hash check; "Later").
+- **Signals on a route made from nothing:** RTS's logic needs
+  `sigcfg.dat` and `sigscr.dat`, and the installed routes' files may
+  not be copied (their authors' rights). A set of openRTS's own, or native signals
+  (`native-signalling.md`).
+- Trains on it: a placement (`placements.md`) is enough, no activity.
+
+## Big routes: modules, generated stretches, far zones (idea, 2026-12-20)
+
+The user's ideas (2026-12-20); written down to plan, nothing built. The
+example wanted: Київ — Дніпро (the train 079/080) as a real line.
+
+- **Stations as modules, a route as a puzzle.** Київ-Пасажирський, Львів,
+  Дніпро-Головний each a module: its tiles, track, signals and
+  surroundings. A player puts together the ones they want; the stretches
+  between them join them.
+  - A module has **ports**: the track ends at its throats where a stretch
+    joins, each with its place, direction, height, number of tracks, the
+    kilometre and the block type.
+  - Modules stand at their real coordinates (the tiles are tied to the
+    Earth), or in a chain with shortened stretches (a setting of the
+    assembled route).
+- **Stretches generated or authored.** A stretch between two ports is made
+  from a description: length, the profile from elevation data (stage 7),
+  the curves along OSM's railway as a guide, the number of tracks, the
+  block type, sidings and block posts. An authored stretch may later
+  replace a generated one.
+  - **Replacing must not break anything** (the user, 2026-12-20): the
+    timetables, the stations' ids and the neighbouring modules stay as
+    they were. So stations, ports and tracks have stable ids of their own
+    (never derived from geometry); timetables refer to stations and ports,
+    not to positions or kilometres; the two ports are the stretch's whole
+    contract with its neighbours.
+- **Big jobs for an AI over MCP** (the user: "lay 100 km of track and a
+  little surroundings by asking an AI"). MCP tools at the level of a job,
+  not of a sleeper: "lay a line from port A to port B along this guide by
+  these rules", "fill the stretch's surroundings within N m by these
+  rules". The editor's own generators do the work (seeded, repeatable)
+  and answer with a summary and a preview to accept or undo, so the AI's
+  part stays a few calls, not thousands.
+- **Far zones.** Along a stretch the view reaches 4 km to each side, more
+  from a line on a height. Near the track: objects and forest placed by
+  the generators; farther: sparse impostor forests and fields; at the
+  horizon: a coarse far terrain ring from elevation data
+  (`research-leads.md`, 4), its radius by the eye's height.
+- **The city around a station**, the hardest: near the track and the
+  station square authored by hand or as prefabs; the blocks beyond made
+  from OSM (`research-leads.md`, 2); a coarse far city.
+- **Reproducible:** every generated piece keeps the generator's version,
+  its settings, the seed and the source data's date; the built route
+  holds the result, so all players see the same.
+- **Licences:** OSM (ODbL), each elevation and image source's own terms,
+  and modules by different authors, each under its licence (stage 6's
+  packages).
+- **Order:** after the acceptance test. First modules with ports and one
+  generated stretch between two modules; then the MCP jobs; then the far
+  zones; the city last.
+
 ## MCP: the editor's server for AI clients (grows with the stages)
 
 **Transport:** Streamable HTTP from the MCP specification.
@@ -3011,7 +3453,10 @@ by stage 3 (when the tools edit):
   - terrain: heights at points, a brush stroke, a heightmap, an overlay,
     painting a layer. Built (2026-12-18): `terrain_heights`,
     `terrain_stroke` (every brush, painting too), `terrain_import`,
-    `terrain_overlay`;
+    `terrain_overlay`; (2026-12-20) `terrain_add_tiles`,
+    `terrain_remove_tile`, `terrain_trash`, `terrain_trash_restore`,
+    `terrain_trash_delete`, `terrain_new_ground`; (2026-12-21)
+    `terrain_geodata` (stage 7);
 - stage 4: connectors near a point, a section to a connector, a free
   stretch, a stretch by formulas, a line of several tracks, checking the
   track. Built (2026-12-18): `track_library`, `track_connectors`,
@@ -3047,22 +3492,20 @@ first. The tools' descriptions for the model are in English.
 
 ## Later
 
+Moved to stages 6–8 (2026-12-20): prefabs, renaming with "where used",
+GeoTIFF and HGT, forest and grass, catenary from the track, roads as
+splines.
+
 - **The editor:**
-  - prefabs;
   - the Scene and Game views at once;
   - windows on other monitors;
   - HDR output and VR in the editor;
   - snapping to vertices, outlines of the chosen objects, overdraw and
-    shadow cascade views;
-  - renaming with "where used".
+    shadow cascade views.
 - **Signals and infrastructure:**
   - signals of openRTS's own, as an experiment;
-  - catenary generated from the track's data;
-  - procedural rails, sleepers and ballast;
-  - roads as splines.
+  - procedural rails, sleepers and ballast.
 - **Terrain:**
-  - painting forests and grass;
-  - GeoTIFF and HGT import;
   - one's own overlays baked into layers (OSM tiles never);
   - objects get an explicit "stands on the ground" property: a model's
     origin may sit mid-height (a lamp post), so the 1.5 m test of "Keep
@@ -3075,6 +3518,23 @@ first. The tools' descriptions for the model are in English.
   - Luau tools;
   - the ZDS converter writing openRTS projects.
 - **Network games and saves** on openRTS routes, beyond the hash check.
+- **Track tools** (players' suggestion, 2026-12-22). Built already: drawing
+  through clicked corners, each with its radius and transitions, the legs
+  trimmed to the curve; heights from the ends with vertical curves; lines
+  of 2-4 tracks on one axis at a given spacing (`TrackBundle`). Wanted:
+  - laid track edited by its points: its ends moved, its length changed,
+    a point added mid-track (cut there, for a turnout), a point's height
+    (the profile);
+  - a ruler: the distance between two points (a curve's corner to its
+    start, say);
+  - a curve between two laid straights: transitions and arc from a radius
+    and lengths given, the straights shortened or lengthened to it;
+  - a track beside a laid one at a given spacing, left or right of its
+    axis.
+- **Editing together** (players' suggestion, 2026-12-11): several
+  people on one map over a local network or the internet. The hard part
+  is keeping copies in sync and settling conflicting edits (who holds a
+  tile or an object, what is merged, what is undone).
 
 ## Main files
 

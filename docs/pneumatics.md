@@ -1215,6 +1215,16 @@ models.
 - The comparison plots with the old model and the reference points.
 - Any car's air live in the game: the inspector (F5, a right click on a
   car), its graphs of every chamber, piston and link.
+- The 395's equalising piston in a train, step by step (2026-12-20):
+  `openrts-train-check <root> --charge <wagons> <engines> <wagon>
+  --physical [--condition <1..10>] --relay-watch <s>`. The train charges
+  for 15 minutes in II, stands that many seconds in II, then takes a step
+  of 0.5 and stands as long in IV. Each step shows the УР, the pipe at
+  the engine and at the first car, the piston's travel and speed, and the
+  supply and exhaust valves' opening and flow. At the end it says how
+  often the supply valve opened and how far the pipe went from the УР.
+  With `--physical` the check reads the device data as the game does, a
+  `--mount` folder's too.
 
 ## Stages
 
@@ -1234,6 +1244,26 @@ models.
 
 ## Open questions
 
+- **The 395's equalising piston sticks** (a tester's note 2026-12-20: the
+  real piston is much more sensitive and holds the set pressure steadily,
+  not in jumps).
+  - `--relay-watch` shows it in a train: the piston stands until the pipe
+    is 0.026 off the УР, jumps, and sticks again with the supply valve
+    open, so the pipe overshoots the УР by 0.02 before it shuts. With 5
+    cars in II this repeats every 13–14 s.
+  - The cause:
+    - its dry friction (20 N static, 15 N sliding, a guess) is over the
+      19 N under which 3508/р item 8.1.10 has a ringed piston move
+      "evenly, without sticking";
+    - the double valve gives no force back while open.
+  - At 3 N the pipe holds within 0.002–0.009 of the УР and IV's 2 mm
+    leak takes 0.010 off, not 0.060. But III then feeds a 1 mm leak: the
+    УК, let down through hole 9 and the check valve, stays above the pipe
+    by more than the piston's band.
+  - To do at stage 5: the friction by 3508, the supply valve's spring and
+    the air on its seat, and III's path. 3508's table 8.9 also gives the
+    piston, 99.5 mm in a 99.85 mm bush with a lapped metal ring, lifting
+    4.5–6 mm (ours ±3 mm).
 - The data format: JSON5 for the device data (decided 2026-12-14); the
   scenarios as the catalogue, JSON5 too.
 - The convergence criteria (1 % of arrival time, 0.01 kgf/cm²): to agree

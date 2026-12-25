@@ -119,6 +119,23 @@ public:
     [[nodiscard]] std::size_t audible_voices() const noexcept;
     // Offline engines: mixes `frames` interleaved float frames into `out`.
     void render(float* out, std::uint64_t frames);
+    // Offline engines (the viewer's --sound-offline): mixes so many seconds
+    // and keeps the output's level (output_level), so that the voices play
+    // on and end as with a device, nothing heard. With a device: nothing.
+    void advance(double seconds);
+    // The last advance's output, all channels: its RMS and its peak (0..1+).
+    struct OutputLevel {
+        float rms = 0.0f;
+        float peak = 0.0f;
+        std::uint64_t frames = 0; // mixed by advance since the start
+    };
+    [[nodiscard]] OutputLevel output_level() const noexcept;
+    // The volume the mixer plays a voice at now: its own (set: v^1.5)
+    // times its category's (and the ducking), before the master volume;
+    // -1 when there is no such voice.
+    [[nodiscard]] float voice_volume(VoiceId voice) const;
+    // The master volume as heard: set_volume's times the background's factor.
+    [[nodiscard]] float master_volume() const noexcept { return volume_ * background_gain_; }
 
     // Streams (the voice chat's talks, audio/voice.hpp): mono samples at
     // `rate` pushed as they come, played flat in the mix (not placed, no

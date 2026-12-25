@@ -71,8 +71,8 @@ const RowText rows[quality_row_count] = {
     {"Grass",
      false,
      {"Off", "Little", "Some", "Much", "Very much", "Max."},
-     {"No grass.", "Sparse grass up to 30 m.", "Thicker, up to 40 m.", "All the grass up to 45 m.", "Thicker, up to 70 m.",
-      "Twice as thick, up to 120 m."},
+     {"No grass.", "Sparse grass up to 60 m.", "Sparse grass up to 90 m.", "Grass up to 120 m.", "Thicker, up to 160 m.",
+      "Thicker, up to 200 m."},
      6},
     {"Ray tracing",
      true,
@@ -96,8 +96,12 @@ int nearest(const float value, const std::array<float, N>& steps) noexcept {
 }
 
 constexpr std::array<float, 5> draw_distances{1200.0f, 1500.0f, 1800.0f, 2500.0f, 4000.0f};
-constexpr std::array<float, 5> grass_densities{0.5f, 0.75f, 1.0f, 1.25f, 2.0f};
-constexpr std::array<float, 5> grass_reaches{30.0f, 40.0f, 45.0f, 70.0f, 120.0f};
+// Sparser and farther (2026-12-20, the developer's look: 0.25 to 120 m,
+// about 0.3 ms on an RTX 4070 Ti SUPER). The near fifth of the reach is
+// 2.78 times as dense as the setting (terrain_grass.hpp): 0.25 there is the
+// old 0.7. The cost goes as density x reach squared.
+constexpr std::array<float, 5> grass_densities{0.15f, 0.2f, 0.25f, 0.3f, 0.35f};
+constexpr std::array<float, 5> grass_reaches{60.0f, 90.0f, 120.0f, 160.0f, 200.0f};
 
 } // namespace
 
@@ -131,7 +135,7 @@ int quality_level(const GraphicsSettings& s, const QualityRow row) noexcept {
         return e.lamps_per_cluster <= 12 ? 0 : e.lamps_per_cluster <= 20 ? 1 : e.lamps_per_cluster <= 28 ? 2 : e.lamps_per_cluster <= 48 ? 3 : 4;
     case QualityRow::effects: return !s.cloud_shadows ? 0 : e.light_shafts ? 2 : 1;
     case QualityRow::draw_distance: return nearest(s.world_draw_distance, draw_distances);
-    case QualityRow::grass: return s.grass ? 1 + nearest(s.grass_density, grass_densities) : 0;
+    case QualityRow::grass: return s.grass ? 1 + nearest(s.grass_reach, grass_reaches) : 0;
     case QualityRow::rays:
         if (e.ray_reflections) return 3;
         if (e.ray_sky > 0 || e.ray_bounce) return 2;

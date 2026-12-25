@@ -39,6 +39,10 @@ public:
     [[nodiscard]] std::size_t connections() const noexcept;
     [[nodiscard]] std::uint64_t bytes_up() const noexcept;
     [[nodiscard]] std::uint64_t bytes_down() const noexcept;
+    // A stall (tests of a link that lost its way for a while): nothing
+    // passed on up (client to server) and/or down while held; what waits
+    // goes on once let go. Every connection, those to come too.
+    void hold(bool up, bool down) noexcept;
     void stop();
 
 private:

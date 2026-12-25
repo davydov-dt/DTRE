@@ -41,7 +41,9 @@ enum class Branch : std::uint8_t { stem, plus, minus };
 // A switch: its point, a point on each of its three ways, where its number
 // goes, and where along its plus branch the normal position's stroke lies
 // (in grid units from the point; a switch whose number faces another's sets
-// it further along).
+// it further along). other_side: its number on the other side of the point
+// (its place mirrored through the point; the stroke stays), away from
+// another label (the builder).
 struct SwitchGlyph {
     std::string number;
     Point at;
@@ -50,6 +52,7 @@ struct SwitchGlyph {
     Point minus;
     float stroke_from = 0.32f;
     float stroke_to = 1.0f;
+    bool other_side = false;
 };
 
 enum class SignalKind : std::uint8_t { entry, exit, block, shunt, route };
@@ -59,7 +62,9 @@ enum class SignalKind : std::uint8_t { entry, exit, block, shunt, route };
 // for +1), an entry from the wrong track on the left. lenses: top to bottom
 // as on site ("ЖЗКЖБ": Ж yellow, З green, К red, Б lunar white, С blue).
 // The head points the way its trains run, the name stands behind the mast;
-// name_ahead: past the head instead.
+// name_ahead: past the head instead. other_side: on the other side of its
+// track than the above, away from a platform's bar there (the builder), or
+// in a park's view away from another label (park_view).
 struct SignalGlyph {
     std::string name;
     Point at;
@@ -68,6 +73,7 @@ struct SignalGlyph {
     std::string lenses;
     bool wrong_track = false;
     bool name_ahead = false;
+    bool other_side = false;
 };
 
 struct Label {
@@ -75,6 +81,7 @@ struct Label {
     Point at;
     std::string section; // the section it names (a track's number, a section's name)
     bool small = false;  // a dead end's longer label ("7 (тупик)")
+    bool below = false;  // a track's number under its line, not over it (a platform's bar over it)
 };
 
 struct Platform {

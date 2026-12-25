@@ -329,15 +329,15 @@ void append_utf8(std::string& out, const unsigned int code) {
 
 } // namespace
 
-std::string account_token_file() {
+std::filesystem::path account_token_file() {
 #ifdef _WIN32
     wchar_t local[MAX_PATH * 2]{};
     const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, static_cast<DWORD>(std::size(local)));
     fs::path folder = length > 0 && length < std::size(local) ? fs::path(local) : fs::temp_directory_path();
     folder /= L"openRTS";
-    return (folder / L"account.ini").string();
+    return folder / L"account.ini";
 #else
-    return (fs::temp_directory_path() / "openRTS" / "account.ini").string();
+    return fs::temp_directory_path() / "openRTS" / "account.ini";
 #endif
 }
 

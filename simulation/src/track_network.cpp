@@ -270,6 +270,11 @@ std::optional<TrackPoint> TrackNetwork::point(const std::uint32_t index, const d
     return evaluate_section(*section->placement, *section->definition, clamped - section->start);
 }
 
+const std::vector<Diamond>& TrackNetwork::diamonds() const {
+    std::call_once(diamonds_once_, [this] { diamonds_ = find_diamonds(*this).diamonds; });
+    return diamonds_;
+}
+
 std::optional<TrackPoint> TrackNetwork::node_position(const std::uint32_t index) const {
     const auto* node = this->node(index);
     if (!node) return std::nullopt;

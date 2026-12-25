@@ -65,15 +65,17 @@ constexpr float main_piston_back = 0.20f;  // РК − ЗК: the main piston bac
 float conductance(const float bore) { return detail::orifice_between(5.5f, 5.0f, bore) / 0.5f; }
 const float rk_to_zk = conductance(0.6f);         // hole 21 (0.6 mm)
 const float holes_27 = 2.0f * conductance(1.0f);  // two 1 mm holes 27
-const float hole_40 = conductance(0.65f);         // released: the ЗК with the pipe (0.65 mm)
+constexpr float hole_40_bore = 0.65f;             // released: the ЗК with the pipe (0.65 mm)
+const float hole_40 = conductance(hole_40_bore);
+constexpr float rk_bore = 0.5f;                   // the РК charging from the ЗК, mm (Крылов p. 153)
+constexpr float hole_21_bore = 0.6f;              // its second path in flat mode, mm
+constexpr float rk_second_from = 2.75f;           // atm in the РК: the second path opens (0.2-0.35 MPa)
 // s, ЗР charging time constants, from the pipe held at 5.0: a 483's 78 l
 // to 4.8 in about 4.5 min (through 1.3 mm and its check valve, Асадченко,
 // Крылов §32); a 292's to 4.8 in 130-180 s (Крылов §31). 45 and 35 until
 // 2026-11-17 (145 s and 113 s).
 constexpr float tau_zr483 = 84.0f;
 constexpr float tau_zr292 = 48.0f;
-constexpr float tau_rk = 60.0f;            // s, РК charging, flat mode (3 min to 95 %)
-constexpr float tau_rk_mountain = 80.0f;   // s, mountain mode (4 min)
 constexpr float step_483 = 0.03f;          // mountain: a pipe rise below this releases nothing
 
 // The 292's rates by its plug, atm/s (the research table: release К 9–12 s,
@@ -303,16 +305,31 @@ void step_distributor(DistributorState& s, const DistributorCar& car, const floa
         if (!s.braking) {
             float given = 0.0f; // m³·atm the РК lets go on a fall
             if (p > s.reference) {
-                const float charge = (p - s.reference) * h / (car.mountain ? tau_rk_mountain : tau_rk);
-                s.reference += charge;
-                s.pipe = (std::max)(s.pipe - charge * rk_volume_483 / car.pipe_volume, 0.0f);
+                // The РК from the ЗК (Крылов p. 153; testers 2026-12-23):
+                // through 0.5 mm in the main part, in flat mode above
+                // 0.2-0.35 MPa through hole 21 (0.6 mm) too; on the stand
+                // 0.12 MPa in 65-95 s. Until 2026-12-23 from the pipe (60 s,
+                // 80 in mountain mode): after I on a lone engine its pipe
+                // at the main reservoir's 8.9 a few seconds charged the РК
+                // 0.4-0.5 over the УР, and the fall to it in II braked.
+                if (s.spool > s.reference) {
+                    float flow = detail::orifice_between(s.spool, s.reference, rk_bore);
+                    if (!car.mountain && s.reference > rk_second_from) flow += detail::orifice_between(s.spool, s.reference, hole_21_bore);
+                    const float most = (s.spool - s.reference) / (1.0f / rk_volume_483 + 1.0f / zk_volume_483); // the two equal
+                    const float moved = (std::min)(flow * h, most);
+                    s.reference += moved / rk_volume_483;
+                    s.spool -= moved / zk_volume_483;
+                }
             } else {
                 const float before = s.reference;
                 s.reference = (std::max)(p, s.reference - s483 * h);
                 given = (before - s.reference) * rk_volume_483;
             }
             if (s.pipe > s.spool) {
-                const float moved = hole_40 * (s.pipe - s.spool) * h;
+                // Through hole 40 as an orifice (the stand's 0.12 MPa in
+                // 20-35 s); the softness back the other way below.
+                const float most = (s.pipe - s.spool) / (1.0f / zk_volume_483 + 1.0f / car.pipe_volume);
+                const float moved = (std::min)(detail::orifice_between(s.pipe, s.spool, hole_40_bore) * h, most);
                 s.spool += moved / zk_volume_483;
                 s.pipe = (std::max)(s.pipe - moved / car.pipe_volume, 0.0f);
             } else {
@@ -372,7 +389,11 @@ void step_distributor(DistributorState& s, const DistributorCar& car, const floa
                     const float open = std::clamp((rise - plunger_moves) / (plunger_open - plunger_moves), 0.0f, 1.0f);
                     const float rk_zk = s.reference > s.spool ? rk_to_zk * (s.reference - s.spool) * h : 0.0f;
                     const float pipe_zk = open * holes_27 * (s.pipe - s.spool) * h;
-                    const float rk_pipe = open * holes_27 * (s.reference - s.pipe) * h; // either way
+                    // Only out of the РК: a pipe over it fills the ЗК alone
+                    // (testers 2026-12-23: either way until then, and after
+                    // I on a lone engine its РК took the pipe's 7.9; the
+                    // drop to the УР in II braked it again).
+                    const float rk_pipe = open * holes_27 * (std::max)(s.reference - s.pipe, 0.0f) * h;
                     s.spool += (rk_zk + pipe_zk) / zk_volume_483;
                     s.reference -= (rk_zk + rk_pipe) / rk_volume_483;
                     s.pipe = (std::max)(s.pipe - (pipe_zk - rk_pipe) / car.pipe_volume, 0.0f);

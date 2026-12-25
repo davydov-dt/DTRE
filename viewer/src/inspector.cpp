@@ -758,7 +758,10 @@ void Inspector::draw_pbr_material(const InspectorWorld& world, const core::Virtu
         }
         return from;
     };
-    const auto map_text = [](const std::optional<formats::MaterialMap>& map) { return map ? map->path : std::string("-"); };
+    // A map's file, "uv 1" after it on the model's second UV set.
+    const auto map_text = [](const std::optional<formats::MaterialMap>& map) {
+        return map ? map->path + (map->uv == 1 ? "  uv 1" : "") : std::string("-");
+    };
     if (ImGui::BeginTable("##pbr_material", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV, {ui::visible_width(), 0.0f})) {
         ImGui::TableSetupColumn(tr("Field"), ImGuiTableColumnFlags_WidthFixed, 150.0f);
         ImGui::TableSetupColumn(tr("Value"), ImGuiTableColumnFlags_WidthStretch);
@@ -769,7 +772,10 @@ void Inspector::draw_pbr_material(const InspectorWorld& world, const core::Virtu
             ImGui::TableSetColumnIndex(0);
             ImGui::TextUnformatted(field);
             ImGui::TableSetColumnIndex(1);
+            // Wrapped at the column's edge (a long path, the mask's layers).
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(value.c_str());
+            ImGui::PopTextWrapPos();
             ImGui::TableSetColumnIndex(2);
             ImGui::TextUnformatted(from.c_str());
         };
@@ -791,6 +797,19 @@ void Inspector::draw_pbr_material(const InspectorWorld& world, const core::Virtu
         std::snprintf(text, sizeof text, "%.2f %.2f %.2f x %.1f", m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2], m.emissive_strength);
         row(tr("emission"), (m.emissive ? map_text(m.emissive) + "  " : std::string()) + text,
             source([](const auto& p) { return p.emissive.has_value() || p.emissive_factor.has_value() || p.emissive_strength.has_value(); }));
+        // The mask's layers: each one's name (else its number), channel and
+        // strength, after the mask's file.
+        std::string layers = m.mask && !m.layers.empty() ? map_text(m.mask) + ":" : std::string("-");
+        if (m.mask) {
+            for (std::size_t i = 0; i < m.layers.size(); ++i) {
+                static constexpr const char* channels[]{"r", "g", "b", "a"};
+                const auto& layer = m.layers[i];
+                std::snprintf(text, sizeof text, " %s %s x %.2f;", layer.name.empty() ? std::to_string(i + 1).c_str() : layer.name.c_str(),
+                              channels[static_cast<int>(layer.channel)], layer.strength);
+                layers += text;
+            }
+        }
+        row(tr("mask layers"), layers, source([](const auto& p) { return p.mask.has_value() || p.layers.has_value(); }));
         ImGui::EndTable();
     }
     // The inspector's numbers: an entry of the shape's file for this part,

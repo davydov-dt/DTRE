@@ -278,7 +278,7 @@ void counter() {
 // Revision 3 (step 2): the world for a joiner as one message, there and
 // back, its parts in order; a broken part breaks it all.
 void world() {
-    check(revision == 3 && world_revision == 3 && message_name(static_cast<std::uint32_t>(MessageType::world)) == "world", "revision 3, the world");
+    check(revision >= 3 && world_revision == 3 && message_name(static_cast<std::uint32_t>(MessageType::world)) == "world", "revision 3, the world");
     const Bytes empty_login;
     const Bytes snapshot = {0x01, 0x02, 0x03};
     const Bytes view = {0x07, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01};
@@ -455,6 +455,48 @@ void mods_messages() {
     check(message_name(static_cast<std::uint32_t>(MessageType::form_closed)) == "form_closed" && mods_revision == 3, "their names, their revision");
 }
 
+// Revision 4 (2026-12-20): a train's sound values in one message, there
+// and back; the welcome's silence limit; an older peer's welcome without it.
+void train_sound() {
+    check(revision == 4 && train_sound_revision == 4 && message_name(static_cast<std::uint32_t>(MessageType::train_sound)) == "train_sound",
+          "revision 4, train_sound");
+    TrainSound m{.train = 12, .version = 3};
+    m.cars.push_back({.car = 0, .vars = {1.0f, -2.5f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f}, .travelled = 1234.5f});
+    m.cars.push_back({.car = 12, .slot = 4, .vars = {}, .travelled = 0.0f, .volume = 0.5f});
+    const auto bytes = encode(m);
+    const auto back = decode_train_sound(bytes);
+    check(back && back->train == 12 && back->version == 3 && back->cars.size() == 2 && back->cars[0].vars == m.cars[0].vars &&
+              back->cars[0].travelled == 1234.5f && back->cars[0].slot == 3 && back->cars[0].volume == 1.0f && back->cars[1].car == 12 &&
+              back->cars[1].slot == 4 && back->cars[1].volume == 0.5f,
+          "train_sound: there and back");
+    // 13 cars: well under what 13 packages took (50 bytes and a frame each).
+    TrainSound thirteen{.train = 5, .version = 9};
+    for (std::uint32_t c = 0; c < 13; ++c) thirteen.cars.push_back({.car = c, .vars = {1.0f, 2.0f}, .travelled = 100.0f});
+    check(encode(thirteen).size() < 13 * 50, "train_sound: 13 cars in " + std::to_string(encode(thirteen).size()) + " bytes");
+    check(!decode_train_sound(encode(TrainSound{})), "train_sound: no train: not read");
+    const auto welcome = decode_welcome(encode(Welcome{.revision = 4, .silence_ms = 45000}));
+    check(welcome && welcome->silence_ms == 45000, "welcome: the server's silence limit");
+    const auto older = decode_welcome(encode(Welcome{.revision = 3}));
+    check(older && older->silence_ms == 0, "welcome: an older server's says none");
+}
+
+// Revision 4 (2026-12-21): a player's place in the car he rides in, there
+// and back; off a train (train 0) a few bytes; a place not finite not read.
+void player_place() {
+    check(player_place_revision == 4 && message_name(static_cast<std::uint32_t>(MessageType::player_place)) == "player_place",
+          "revision 4, player_place");
+    const PlayerPlace m{.user = 3, .train = 41, .car = 7, .x = -0.75f, .y = 3.1f, .z = 6.25f, .heading = -2.0f};
+    const auto back = decode_player_place(encode(m));
+    check(back && back->user == 3 && back->train == 41 && back->car == 7 && back->x == -0.75f && back->y == 3.1f && back->z == 6.25f &&
+              back->heading == -2.0f,
+          "player_place: there and back");
+    check(encode(m).size() < 40, "player_place: in " + std::to_string(encode(m).size()) + " bytes");
+    const auto off = decode_player_place(encode(PlayerPlace{.user = 3}));
+    check(off && off->train == 0 && encode(PlayerPlace{.user = 3}).size() <= 2, "player_place: off a train, in 2 bytes");
+    const PlayerPlace broken{.train = 1, .x = std::numeric_limits<float>::quiet_NaN()};
+    check(!decode_player_place(encode(broken)), "player_place: a place not finite: not read");
+}
+
 int main() {
     varints();
     fields();
@@ -465,6 +507,8 @@ int main() {
     world();
     clocks();
     mods_messages();
+    train_sound();
+    player_place();
     if (failures == 0) std::cout << "net v2 tests passed\n";
     return failures == 0 ? 0 : 1;
 }

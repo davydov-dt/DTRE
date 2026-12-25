@@ -38,12 +38,16 @@ openrts-server --route Kuban_RTS --root D:\Games\MDDRTS --port 800 --season summ
 | `--max-players <n>` | places: a new player beyond so many connected is refused (`0x4702`, as with `--no-admit`); one coming back under his nick and the dispatcher's consoles are not counted against it; 0 (the default): no limit |
 | `--autosave <minutes>` | every train on the track saved as the placement `autosave` so often and at the stop (2 by default, 0 never); at the start the last run's kept as `autosave-previous` (Placements) |
 | `--discord-join`, `--public-address <host:port>` | openRTS players' Discord profiles get "Join" with that address (none given: the one each player connected to); net.md, "Joining from Discord" |
-| `--client-runs-trains` | each openRTS player's game runs the train given to him, as before v0.74.0. By default (since v0.74.0; `--server-runs-trains` still accepted) the server runs the trains it gives openRTS players (their physics and DLLs here, the players their engineers at the controls; the train menu's "Runs it: its player's openRTS" gives the train to the player at its controls at once, 2026-12-13; car-architecture.md, step 5 part 6; the window's "The server runs the players' trains", the console's `serverruns on\|off`; a dispatcher's console sees the player at such a train's controls as its driver, one of its owners first, and giving it to him again changes nothing, 2026-12-12) |
+| `--server-runs-trains` | the server runs the trains it gives openRTS players. Off by default again since 2026-12-23 (on in v0.74.0–v0.76.1: the trains' DLLs run on the server gave many bugs; the window's checkbox is off at every start, not remembered): each openRTS player's game runs the train given to him (`--client-runs-trains` still accepted). With it (their physics and DLLs here, the players their engineers at the controls; the train menu's "Runs it: its player's openRTS" gives the train to the player at its controls at once, 2026-12-13; car-architecture.md, step 5 part 6; the window's "The server runs the players' trains", the console's `serverruns on\|off`; a dispatcher's console sees the player at such a train's controls as its driver, one of its owners first, and giving it to him again changes nothing, 2026-12-12) |
+| `--no-derail` | no train the server runs comes off the rails (2026-12-20): its own and the players' it runs, its TRAFFIC, nobody's cars; not on a curve too fast, not at a hard hit, not past the end of the track (the train stops there). For routes whose speed limits do not match their curves (the routes converted from ZDSim). The server decides it for its trains: the players' own setting is single player's only (train.md, "Derailment"). The start form's "Сход с рельсов" the same, remembered; the console's `derail on\|off` at any time; one line in the journal at the start says which. Known limit: with `--client-runs-trains` a train a player's openRTS runs derails as before (the protocol carries no such setting) |
 | `--no-fast-positions` | the players send their trains' positions as RTS, every 1.5 s, not 10 times a second (net.md, "Fast positions"; the window's "Fast train positions", the console's `fastpos on\|off` at any time) |
 | `--udp-positions` | experimental: those positions by UDP on the same port number where it gets through, else TCP (net.md, "Positions by UDP"; the window's "Positions by UDP (experimental)", the console's `udppos on\|off`) |
 | `--no-voice` | no voice between openRTS players and dispatchers, the text chat alone (net.md, "Chat and voice"; the window's "Voice between players and dispatchers", the console's `voice on\|off` at any time) |
 | `--record-voice` | each talk kept, with the times of the talks ("Voice records" below; the window's "Record the voice") |
 | `--packet-dump [file]` | every package in and out written from the start, for taking a game apart ("The packet dump" below; the window's "Packet dump", the console's `packets on\|off`) |
+| `--packet-dump-keep <n>` | how many of a dump's 4 GiB files to keep (4 by default, 0..1000; 0: the dump stops at its limit as before 2026-12-20). "The packet dump" below |
+| `--silence-limit <s>` | a player heard of nothing for so long is let go (45 s by default, 10..600; 2026-12-20). His openRTS learns it from the welcome and waits as long; net.md, "Keep-alive and drops" |
+| `--proxy-protocol <address>[,<address>...]` | the server stands behind a TCP proxy that sends the PROXY protocol's header (2026-12-21; off by default): the players' own addresses read from it, only on connections from these addresses and required from them ("Behind a proxy" below) |
 | `--dispatcher-password <text>` | the dispatcher's console from another computer logs in with it (none: only from this one; "The dispatcher's console (in the game)" below) |
 | `--data <folder>` | where the server keeps its files (the route database it saves); openRTS's user data folder by default (`%LOCALAPPDATA%\openRTS`, or next to the program with a `portable.txt`), never the RTS installation |
 | `--mod <id>` | a script mod the server runs (repeatable; 2026-12-18): `MODS_OPENRTS/<id>` or `<id>.zip`, or a pack with that mod's `mod.json5`; its `server/` and `shared/` run on the server with the permissions its manifest names, written in the journal at the start (mods-api.md). The console: `mods` lists them (state, time a tick, memory, timers, errors), `mod pause <id>` and `mod resume <id>`; a mod over 2 ms a tick on average is paused with a line in the journal. Since the same day also `mod reload <id> [fresh]` (its files read again, the new version run between two ticks; one that fails leaves the old one running), `mod settings <id>`, `mod set <id> <setting> <value>` (the admin's value, kept in `<data>/server/mod_settings/<id>.json5`; journaled with who changed it, the old and the new value) and `mod watch on\|off` (a mod whose files change reloaded by itself; on by default, the user 2026-12-18). A reload switches the mod and those depending on it together or not at all. A dispatcher's console from afar gets `mods` only, its `mod …` refused and journaled (the admin's alone): mods-api.md §1.9. Stage 2 (2026-12-18, mods-api.md §1.10): the mods read every train, the track, the players, the weather and the ground, and change them before the tick through what the console does; a mod's saved values are written beside the route's placements (`<data>/server/<route>/mods/<id>.json5`) with every autosave and at the stop, its files in `<data>/server/mods/<id>/`. Stage 3 (2026-12-18, mods-api.md §1.11): their `net` events reach the players of protocol v2 revision 3 (`mod_event`, `mod_event_latest`; net.md, "The script mods' messages"); each mod's client parts (all but `server/` and the content folders) are bundled in `<data>/server/mod_bundles/<id>.zip`, and the players download them as they come (2 MB a second a player) and run them; `ui.ShowTo` opens forms at the players (32 a player at most). A player of an older openRTS plays without them. Stage 6 (2026-12-18, mods-api.md §1.14): the debugger's `mod break <id> <file> <line>`, `mod unbreak <id> [<file> <line>]` and `mod breaks` (breakpoints that keep each pass's stack and locals; the server does not stop), also on the «Моды» tab |
@@ -58,7 +62,7 @@ openrts-server --route Kuban_RTS --root D:\Games\MDDRTS --port 800 --season summ
 | `--run <s>` | stop after so many seconds (tests); runs at the console |
 | `--no-window` | run at the console, without the window (`--route` needed) |
 | `--capture <file.ppm>`, `--capture-at <s>` | the window's picture `s` seconds after the server started (3 by default), then it closes (a check) |
-| `--crash-test access\|exception\|thread\|stack\|abort` | crashes so on purpose at the start: a check of the crash report ("The journal and crash reports" below) |
+| `--crash-test access\|exception\|thread\|stack\|abort` | crashes so on purpose at the start: a check of the crash report ("The journal and crash reports" below); `window`: the window's frame fails 3 s after the start, the server goes on ("The window") |
 
 The start menu starts it too ("Сетевая игра", "Свой сервер": "Открыть
 окно запуска сервера") with the RTS folder, its window (the port is set
@@ -101,6 +105,22 @@ nothing written before it. In it:
 - a package the game cannot take (an exception in its handling) costs
   that package, not the server: its id, name, size, connection and the
   exception's text go into the journal;
+- a train's derailment, one line a train (2026-12-21; testers: a train
+  came off with no cause in sight): whose it is (the server runs it and
+  who drives, TRAFFIC, nobody's, a player's), its cars off, why with the
+  speed (the first car: a blow at its end with its force against what the
+  car stands; a curve's radius with the speed the curve takes and the
+  route's limit there; pulled over by the next car; off the end of the
+  track; run into by the cars behind), the junctions under it with their
+  branch (one thrown within 2 minutes: when and by whom), the trains
+  within 200 m with how far and how fast;
+- a train the server runs whose DLL host (`openrts-dllhost32.exe`)
+  stopped (crashed, killed; 2026-12-21): its DLLs started again at once
+  in a new host, anew (what they kept inside is lost, as on a train just
+  taken; the train's air and run go on), with a line saying so; the
+  fourth stop within a minute is not started again: the train goes on
+  without its locomotives' DLLs, and a line says so. Before, the train
+  stood with its DLLs dead and a line every step;
 - a crash (`core/crash_report.hpp`, written on a thread of its own, so a
   stack overflow is reported too): the exception and the module+offset it
   was in, a C++ exception's type and `what()`, the thread, the memory,
@@ -117,6 +137,54 @@ nothing written before it. In it:
 The game's crash report (stderr, the game's log) is the same code, without
 the minidump.
 
+## Behind a proxy (the PROXY protocol, 2026-12-21)
+
+A server reached through a TCP proxy (a computer that forwards port 800
+to the one the server runs on) may see every player at the proxy's
+address: the journal and the window's "Игроки" show one address for all.
+With `--proxy-protocol <address>[,<address>...]` the server reads the
+PROXY protocol's header (version 1, a text line, or version 2, binary;
+IPv4 and IPv6) at the start of each connection from those addresses and
+takes the player's own address from it. Off by default: without the flag
+nothing changes.
+
+- Only from the addresses given (by commas; `::ffff:a.b.c.d` is the same
+  as `a.b.c.d`): from any other address no header is read (it would be a
+  player naming another's address), the connection goes on as without
+  the flag.
+- From them it is required, within 10 s: a connection from the proxy
+  without a header that reads (none, cut short, broken, over its limit:
+  107 bytes in version 1, 1 KB in version 2) is closed before it is a
+  player, with a line in the journal at most every 10 minutes.
+- The proxy's own connections (version 1 `UNKNOWN`, version 2 `LOCAL`: a
+  health check) keep the proxy's address; so does a header that names a
+  loopback address (127.x, ::1): logging in to the console without a
+  password stays this computer's alone.
+- UDP (`--udp-positions`) carries no header: it goes to its player by
+  his token, as before.
+
+What the proxy computer would need (not done on the project's server;
+its forward today is WireGuard with a port forward, which passes no
+header): a TCP proxy that opens its own connection to the server through
+the tunnel and sends the header first, for example HAProxy:
+
+```
+frontend game
+    bind :800
+    mode tcp
+    default_backend openrts
+backend openrts
+    mode tcp
+    server home <the server's address in the tunnel>:800 send-proxy-v2
+```
+
+or nginx: `stream { server { listen 800; proxy_pass <the server's
+address in the tunnel>:800; proxy_protocol on; } }`. Then the server with
+`--proxy-protocol <the proxy's address in the tunnel>`. Both are changed
+together: a header sent to a server without the flag breaks the start of
+every connection (read as the player's first package), and a server with
+the flag refuses connections from the proxy's address that bring none.
+
 ## The window
 
 Without `--no-window` (or `--run`) the server opens its window, as
@@ -129,17 +197,27 @@ lighter still. Minimised, the window draws nothing and its console runs a
 few times a second; a surface gone out of date is configured again
 (2026-12-05: minimised or covered and given back at the same size, the
 window was never drawn again and stood frozen till it was maximised;
-testers).
+testers). A frame the video card refuses (its memory full, its device
+lost) no longer ends the server: the journal says so, the server goes on,
+the title says the window is not drawn, and 5 s later the window gets a new
+video device (10 s between tries after that). Until 2026-12-22 wgpu-native
+ended the whole program on it (testers: a server and the game on one
+computer with a 2 GB card, twice in an evening). It needs openRTS's
+wgpu-native, which tells the refusal by the frame's status;
+`--crash-test window` makes the window's frame fail 3 s after the start.
 
 - **The start form:** the RTS folder (with "Обновить" to list its
-  routes again), the route, season, weather, time, port (0: any free
+  routes again; listed as the game's start menu finds them, the routes
+  in `PACKS` and in the mods of `openrts.ini` too, since 2026-12-21), the route, season, weather, time, port (0: any free
   one), whether new players are taken, the places ("Мест в игре", 16 at
   first, 0 no limit), the dispatcher password (with it
   the dispatcher's console may join from another computer), "Вход через
   Discord" with the address for the players (net.md, "Joining from
   Discord"), "Скриптовые моды" (the script mods' ids by spaces, as
   `--mod`; 2026-12-18) with "Перезагружать скриптовый мод, когда меняются
-  его файлы" (on; off as `--no-mod-watch`), and the server's folder. The arguments fill it in. Started without `--route`, it
+  его файлы" (on; off as `--no-mod-watch`), "Сход с рельсов" (on; off as
+  `--no-derail`, 2026-12-20: no train the server runs comes off the rails;
+  the line under it says what each choice does), and the server's folder. The arguments fill it in. Started without `--route`, it
   is as it was last started (`server_window.ini` in the server's folder,
   the password too), but for the folder, port and password the command
   line gives.
@@ -152,7 +230,15 @@ testers).
   a red core: a train pushed from behind has the arrow at its cars ahead,
   the red engine at its rear, 2026-12-12; red since 2026-12-13, the dark
   core was hard to see), each train's route and the station routes' segments (waiting grey, set
-  green, the train on it dark green). The wheel zooms, a right drag moves
+  green, the train on it dark green). The names on it are kept apart
+  (2026-12-21, testers: on a big route the trains' and the stations'
+  names piled up into a mess): a name whose place is taken by another is
+  moved round its thing (beside it, then farther off with a thin line back
+  to it), the least important left out when there is no room (the picked
+  train's first, then the trains', the stations', the platforms' and
+  sidings', the signals'); a name keeps the place it moved to while that
+  stays free, so nothing jumps as the map pans or zooms (the viewer's map
+  the same; `trackmap/label_layout.hpp`). The wheel zooms, a right drag moves
   the map, the first train placed brings the map to it. A right click
   opens what can be done there:
   - a train: give it to a player or take it back, cancel its route,
@@ -194,7 +280,11 @@ testers).
     the type shown as a train signal, restore the defaults, set as the
     defaults, save the route database (into the server's folder).
   - "Игроки": nick, state, trains, address; a message to the player or to
-    everyone, drop the player.
+    everyone, drop the player. Since 2026-12-21 each connected player's
+    traffic too: KB/s in and out, packets a second each way (the last
+    second), MB in and out in all; the table scrolls sideways when the
+    window is narrow. A packet: an RTS package or a v2 frame read, a
+    batch written to the socket, a UDP datagram.
   - "Моды" (2026-12-18): the script mods, each with its state, time a
     tick, memory, timers, handlers, errors and last lines, and the buttons
     "Приостановить мод", "Снова запустить мод", "Перезагрузить мод",
@@ -211,7 +301,15 @@ testers).
   one): as the game's panel has them, for everyone. openRTS players' own
   controls are then greyed out with "В сетевой игре время, его скорость,
   сезон и погоду задаёт сервер" (until then a time set there went back
-  at the next sync, testers).
+  at the next sync, testers). Since 2026-12-20 (the user) also "Сила
+  дождя и снега" and "Ветер" (as the route's environment, or set by hand:
+  its speed, m/s, and the bearing it blows from, with what that is in
+  words), as the players' World tab has them: for every openRTS player and
+  console (`0x45D8` `openrts_weather_effects`, docs/weather.md, "Network");
+  a player's own are greyed out with "В сетевой игре силу дождя и снега и
+  ветер задаёт сервер". Kept in `server_window.ini` (`precipitation`,
+  `precipitation_amount`, `wind`, `wind_speed`, `wind_from`); the next
+  start begins with them.
 - **The bar on top:** the route and port, the server's time and setting
   it, pause, taking new players, how many play (of how many places), where the dispatcher may
   join from ("только с этого компьютера" or "откуда угодно, по паролю"),
@@ -237,7 +335,7 @@ and stopped from its menu ("Traffic").
 | `place "<consist>" <node> <offset> <forward\|back> [number]` | a train (STATIC) with the front of its first car at a place of the track, facing along the node or against it |
 | `assign <train> <nick>` | the player drives it (`0x4601`; the others get `0x4605` PLAYER) |
 | `unassign <train>` | taken back: it stands as STATIC |
-| `head <train> first\|last\|cab` | its head at its first or last car's end, or as its driver's cab says (RTS's ТЧД "Голова сзади"; the window's train menu "Head") |
+| `head <train> first\|last\|cab` | its head at its first or last car's end, or by its driver's cab: the end the cab he sits at faces, the last one told while he has none; a cab change clears the head set here (RTS's ТЧД "Голова сзади"; the window's train menu "Head"; docs/net.md "Head and way") |
 | `way <train> ahead\|back\|auto` | standing: it goes head first next, or backs away from its head, or head first; moving, its way is what it does (the train menu "Way") |
 | `kind <train> static\|player\|traffic\|loose` | its kind changed where it stands; TRAFFIC: the server drives it ("Traffic") |
 | `traffic <train> go\|stop\|turn` | a TRAFFIC train goes or stops, or goes the other way next |
@@ -245,8 +343,12 @@ and stopped from its menu ("Traffic").
 | `traffic <train> couple on\|off` | it couples to the cars standing on its way, or stops short of them |
 | `remove <train>` | deleted (`0x4602` 1); its owner is told first |
 | `weather [clear\|snow\|rain\|storm\|dynamic [seed]]` | the weather while the game runs, to openRTS players and consoles (`0x45FA`, docs/weather.md); also the window's top bar ("Динамическая погода", "Другая": another seed) |
+| `precipitation [weather\|drizzle\|rain\|downpour\|blizzard\|<0.1..3>]` | how hard the rain and snow fall for every openRTS player and console: as the weather, a drizzle, rain, a downpour, a blizzard or an own strength (`0x45D8`, docs/weather.md, "Network"; 2026-12-20); without a value, what it is |
+| `wind [env \| <m/s> [<from>]]` | the wind near the ground for every openRTS player and console: `env` the route's environment's, or 0–40 m/s blowing from a bearing in degrees (0 north, 90 east) or `n ne e se s sw w nw` (also `с св в юв ю юз з сз`; none: the last one); `wind 7 nw`. The smoke, rain and snow follow it, the clouds keep the weather's (`0x45D8`; 2026-12-20) |
 | `number <train> <number>` | its train number (`0x4605` to everyone, as `rts_server.exe` sends it when the console changes it: RTS numbers its cars by it); not one another train has |
 | `move <train> <node> <offset> <0\|1>`, `chocks <train> none\|head\|tail\|both` | a standing train put again: elsewhere, or with chocks under its ends (Placements) |
+| `resetstate <train> cold\|on\|running` | its kept state dropped (the air, the devices, the DLLs' memory its driver's openRTS sent): its next driver gets it cold, switched on or running, as a train just put down; its number and place stay. A train the server runs is put again in place and run anew (a new id, its owners kept). Not a train a player has: take it back first (2026-12-21) |
+| `category <train> passenger\|freight\|other\|auto` | its category, the speed limits it obeys, set by hand (kept over couplings, cuts and a new number); `auto`: by its number and cars again ("Categories" below; 2026-12-21) |
 | `lift <train>`, `lifted`, `lifted put <key> [<node> <offset> <0\|1>]`, `lifted forget <key>` | a train lifted off the track with its state and put again later, where it stood or elsewhere; the list; one deleted for good (Placements) |
 | `name <train> [text]`, `notes <train> [text]` | its name (the console's map shows it after the number) and its notes, one line here (the console's train form takes several); `0x461A` to everyone and in the snapshot; no text: cleared |
 | `say <nick\|*> <text>` | a message (`0x4611`) |
@@ -281,6 +383,8 @@ and stopped from its menu ("Traffic").
 | `hand <train> <switch> <state>` | a switch of the cab of a train the server runs to a state (its DLL's CanSwitch / Switched) |
 | `cut <train> <car>` | cut before car `car` (from 0): the cars from it on are a train of their own, kind and owner as the train's; `0x460E` to everyone, the owner too |
 | `helper <nick> <train\|off>` | the player is the helper (помощник машиниста) on the train's cab, or no more (openRTS players: "Helpers" below) |
+| `derail on\|off` | cars of the trains the server runs come off the rails (on by default) or never (`--no-derail`), from their next step; a car off the rails stays off |
+| `junction <id> <branch>` under a train | refused (2026-12-21): "junction N is under train …: a switch is not thrown under a train". The server checks every placed train over the junction, not only the track's occupancy, which missed trains nobody drives (standing cars, nobody's, ones the server runs) and let a dispatcher throw a switch under them; a player's hand throw is refused the same way, with a line in the journal |
 | `kick <nick>`, `admit on\|off`, `quit` | |
 
 ## The dispatcher's console (in the game)
@@ -481,6 +585,13 @@ openRTS itself is the console (the user's choice, 2026-11-09):
   a train's route; the console's `route from [shunt|invite] <start>
   <signal>...` by names (the shortest way from the places the start's name
   has); the in-game console's "Routes without a train" by names too.
+  Since 2026-12-21 (testers: the kind was only in the route's banner, not
+  found) a signal's menu on both maps starts it of its kind at once:
+  "Open for a train route...", "Open for a shunting route...", "Open by
+  the invitation signal..." (the banner still changes it). The signal's
+  mode as RTS's console sets it is now named for what it does: "Open for
+  one train, along the junctions as they stand" (till a train passes it;
+  the console's `signal <item> open`).
   - Its way, junctions, signals and the other trains on it are a train
     route's (`GameServer::set_free_route`): its junctions thrown and held,
     its manual signals opened (a shunting one's RESTRICTING, by the
@@ -607,8 +718,11 @@ openRTS itself is the console (the user's choice, 2026-11-09):
   - **"Поезда и расстановка"**: the trains' table, the picked one's number,
     name, notes, driver, head and way, kind, removal; a new train; the
     placement generator (the `generate` command); the placements;
-  - **"Сервер"**: the players and messages, the signals, the log and the
-    commands.
+  - **"Сервер"**: the players and messages, "Погода" (2026-12-20: the
+    weather, the dynamic weather, "Сила дождя и снега" and "Ветер" as the
+    server window's "Время и погода" has them, sent as the `weather`,
+    `precipitation` and `wind` commands; showing the server's), the
+    signals, the log and the commands.
   What each holds:
   - the time, the pause, setting the time;
   - the trains (number, kind, driver, speed, route): picking one centres
@@ -1013,6 +1127,29 @@ how RTS does it: `reverse/dispatcher.md`, "Station routes and segments"):
   (state 2). The train on it: 3; past it: 4, and it goes at the next step.
   A junction of it thrown elsewhere while the train's route holds it sends
   it back to waiting.
+- **A segment onto a stretch whose signals that way only a route opens**
+  (2026-12-21, testers: Novokuznetsk, Тальжино — Томусинская, track 2 run
+  the wrong way): the train's route goes on over the stretch to its far
+  end, the next route point beyond (the next station's, before its home
+  signal), as a dispatcher's hand route to the next station's entry does;
+  the stretch's block signals open, the next station's home signal stays
+  shut for its own route. So after the stretch's direction is turned for
+  the train its block works as the right way's and the cab gets its codes
+  over the free stretch. Before, the route ended at the station's exit and
+  the stretch's signals stood at STOP_AND_PROCEED (no codes) till the next
+  station's reception was set too, which "sometimes" was: not yet queued,
+  held back by "hold the next", or waiting at that station. Which stretches:
+  a segment's end point "leads onto a stretch" and a train signal on the
+  stretch faces the train with its unit manual. Novokuznetsk's route
+  database leaves the wrong way's signals manual (behind 27 of its 36 exits
+  onto a wrong track, and behind one exit not marked so), the right way's
+  automatic block: those
+  routes end at the exit as before, and so does every one on Kuban (its
+  stretches automatic block both ways). Not laid that far (the junctions on
+  the stretch set elsewhere, over 50 km ahead), the route ends at the
+  segment's end as before; a cancelled next segment lays it again so.
+  Not with the interlocking on the route (`--signalling-route`), which
+  receives such a train itself (below).
 - Cancelled: the train's route goes (laid again to its previous segment's
   end when that one is set).
 - **Why it waits (2026-12-05).** A segment waiting, or set part of the
@@ -1063,6 +1200,36 @@ make couplings and cuts exact:
 **Time** runs at 1×; `0x460D` goes out every 300 s (as `rts_server.exe`)
 and when the dispatcher sets it.
 
+## Categories and the kept state (2026-12-21)
+
+- **A train's category** (0 "Прочий", 1 "Пассажирский", 2 "Грузовой":
+  the speed limits it obeys; testers: a locomotive coupled to passenger
+  cars kept the freight limits): its number decides when it is in a range
+  of one kind (2001–2998 freight; 301–698 and 6001–6998 passenger), else
+  its cars (a passenger car makes it passenger, else a freight car
+  freight, else other). It is worked out again when the train is made,
+  coupled, cut and numbered anew, and goes to everyone as `0x4605` (the
+  clients take it as at the train's making, older openRTS too). The
+  dispatcher sets it by hand (`category`, the window's train menu
+  "Category: …" and its "Trains" tab, the in-game console's train menu
+  and its "Trains and placement" tab): it stays so over couplings, cuts
+  and new numbers till "By its number and cars". The server's own run of
+  a train obeys its category too (before, every train it ran obeyed the
+  freight limits). The driver sees it under the limit ("limits for a
+  passenger train").
+- **Its kept state reset** (testers: a locomotive whose battery ran flat
+  came back flat; only putting it again helped): `resetstate`, the
+  window's train menu "Reset its state" (cold, everything off; switched on,
+  standing; running) and its "Trains" tab, the in-game console's train
+  menu and tab. What the server kept of it (`0x45FB`, its parts) goes, and
+  its next driver's openRTS starts it as a train just put down in that
+  state; its number, cars and place stay. A train the server runs is put
+  again in place and run anew (its DLLs' memory goes with the run). A
+  train a player has is refused: take it back first. States kept on the
+  player's own computer are still offered when it is taken (the window
+  "Saved states of this train" says it is as the server gave it; "No, keep
+  it as the server gave it").
+
 ## The line (2026-11-29)
 
 RTS's console "Электроснабжение" on openRTS's server: the route's
@@ -1087,6 +1254,21 @@ the clients load them, `simulation::Electrification`).
   current its engines' current, till a route of a train on the other one
   (`electrification.md`, "Docking stations"); each change goes out as
   `0x4645` and into the snapshot, and the journal says how many pieces.
+  Every route does so (2026-12-21): by signals, a station route's
+  segment and a route along the junctions as they stand (before, only
+  routes by signals did, and a station route left the track on the
+  current an earlier train had given it).
+- **A section switched by hand wins** (2026-12-21, testers): the pieces
+  of track of a section a route had switched take the section's source
+  again when the dispatcher switches that section (the window, the
+  console's `section`, the Electrification panel in the game); `0x4645`
+  with source -1 to everyone, out of the snapshot; the journal says how
+  many. The next route over them gives them its train's current again.
+  The last thing done wins: before, the routes' current stayed over any
+  switch, and the dispatcher could not change a docking station's track.
+  The maps (the window's and the console's in the game) draw the current
+  a piece carries, a route's too (a little wider line), and read it again
+  every second.
 - **The dispatcher's console in the game** (`--mp-console`): Track control's
   Electrification panel switches a section's source and the substations
   through the server (its commands), and shows the loads the server
@@ -1263,8 +1445,21 @@ the chat (openRTS's chat, RTS's messages `0x4611`: the journal keeps no
 chat text either). The rest stays: nicks, addresses, trains, their names
 and notes. It is for the server's owner and those he hands it to, not to
 be published. It grows with the players and their trains (each driving
-train's positions 10 times a second, to every player near); it stops by
-itself at 4 GiB, and the journal says so.
+train's positions 10 times a second, to every player near). At 4 GiB it
+goes on in a new file (2026-12-20): `<name>_2.mpdump`, `_3` and so on, each
+beginning with "continued from …" and the one before ending with
+"continued in …"; the oldest files of that dump past the last 4
+(`--packet-dump-keep`) are deleted, and the journal says where it goes on
+and which file went. Other dumps in the folder are never touched. With
+`--packet-dump-keep 0` it stops at 4 GiB as before.
+
+**The network's journal lines** (2026-12-20, net.md "Keep-alive and
+drops"): one line each, however many packages followed: a player let go
+for silence ("nothing heard for 45 s"), for TCP stuck while his UDP came
+("TCP stuck for 15 s while UDP comes: … his openRTS logs in again"), for
+flooding; one line in 10 minutes for https on the port ("looks like https,
+not openRTS", how many). A player let go has nothing more sent to him but
+his goodbye; if his link takes not even that in 2 s, his socket is shut.
 
 ## The consoles' line (2026-12-18)
 
@@ -1379,7 +1574,14 @@ the server changes. It cannot be given together with `--signalling-line`
     only what happens in the game; nothing is switched on from a console;
   - **a station nobody holds keeps what was set**: its routes stay, no
     automation sets new ones (`signalling auto <station>|all on` turns
-    the through routes' automation on for the stations nobody holds). A
+    the through routes' automation on for the stations nobody holds; it
+    receives a train coming by the wrong track of a stretch at the entry
+    signal from the wrong track as soon as the train is on that track or
+    sent onto it, so the cab signal shows it a proceed over the free
+    stretch: rules 13; it asks for a stretch's direction only for a
+    train of its own waiting to depart, and leaves a direction a player's
+    way or a console changed for 5 minutes or until a train has gone
+    over the track: rules 14, native-signalling-implementation.md). A
     ДСП asks for the station («Запросить управление»), the ДНЦ — or the
     server where there is none — gives it, he takes it;
   - **a seat waits 60 s** for a console that lost its link: the station
@@ -1484,7 +1686,9 @@ line from the route and its files for the consoles).
   - the chat and the voice: lines to everyone, to one player, the history
     once, the flood limit; the voice by distance, none beyond 10 km, the
     dispatcher at 70 %, within his radio zone alone when he has one (the
-    consoles told every dispatcher's; none again: everywhere), five talks a
+    consoles told every dispatcher's; a rectangle too, 2026-12-21, and an
+    older console's circles alone taken as before; none again:
+    everywhere), five talks a
     listener, the voice off; within 15 m
     heard directly with the speaker's place, aloud within 50 m alone and
     not by the dispatcher, a dispatcher's "aloud" by radio; the voice
@@ -1496,6 +1700,14 @@ line from the route and its files for the consoles).
     radio zone, to one nick alone, another channel dropped;
   - over TCP: openRTS's own client (`net::RtsConnection`) logs in, gets
     the train the dispatcher gives it, and the world;
+  - the network's steadiness (`network_steadiness()`,
+    `transport_steadiness()`, 2026-12-20): the silence limit, flood by rate
+    not by a burst, TCP stuck while UDP comes, a train's sound one message
+    or packages by the player's revision, the same nick back with his
+    train, a stalled client's queue one value a key, a dropped connection
+    freed at once, TLS on the port told once; the packet dump going on in
+    a new file at its limit, the oldest of its files deleted, another dump
+    untouched;
   - with an installation (`openrts.content.server_kuban`): on the 2025
     build's Kuban (TDB 1653 nodes) its counts 1653 / 4074 / 3 / 3 and
     1951 heads as the live server's; on another (the 2026-11 build redrew

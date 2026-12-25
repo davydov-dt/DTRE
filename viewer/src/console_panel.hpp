@@ -10,6 +10,7 @@
 #include <openrts/core/vfs.hpp>
 #include <openrts/net/placement.hpp>
 #include <openrts/net/play.hpp>
+#include <openrts/ui/weather_controls.hpp>
 
 namespace openrts::viewer {
 
@@ -74,6 +75,17 @@ private:
     void set_picked(NetSession& net, const net::ConsoleNext& next);
     // "Сигналы": every signal of a type, the defaults, the save.
     void signals(NetSession& net, const TrainView& trains);
+    // "Погода" (2026-12-20, the user): the server's weather for everyone, as
+    // its window's "Time and weather": what stands or the dynamic one, how
+    // hard the rain and snow fall, the wind; sent as its commands (weather,
+    // precipitation, wind).
+    void weather(NetSession& net);
+    // The strength and the wind as being set here: kept while a slider is
+    // held, and after a change until the server's comes back so (3 s at most).
+    ui::WeatherEffectsChoice weather_edit_;
+    bool weather_editing_ = false;
+    std::optional<ui::WeatherEffectsChoice> weather_sent_;
+    double weather_sent_at_ = -10.0; // ImGui time
 
     bool back_ = false;                                      // the routes looked for the other way
     bool back_by_hand_ = false;                              // turned by the button: no more following its motion

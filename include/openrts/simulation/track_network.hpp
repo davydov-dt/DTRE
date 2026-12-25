@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -12,6 +13,7 @@
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/track_database.hpp>
 #include <openrts/formats/track_sections.hpp>
+#include <openrts/simulation/diamonds.hpp>
 #include <openrts/simulation/rail_joints.hpp>
 #include <openrts/simulation/retarders.hpp>
 #include <openrts/simulation/track_geometry.hpp>
@@ -222,6 +224,12 @@ public:
     [[nodiscard]] const RailJoints& rail_joints() const noexcept { return rail_joints_; }
     void set_rail_joint_layout(RailJointLayout layout);
 
+    // The diamond crossings (diamonds.hpp), found once on the first call
+    // with the default options: two tracks crossing at grade with no switch.
+    // Over one only one train may go: the interlocking, the server's routes
+    // and the paths' reservations all take them from here.
+    [[nodiscard]] const std::vector<Diamond>& diamonds() const;
+
     // The route's track retarders (retarders.hpp; none on most routes): the
     // trains on this track feel them (Train::step), the dispatcher's map
     // shows and sets them.
@@ -246,6 +254,8 @@ private:
     std::vector<NetworkIssue> issues_;
     RailJoints rail_joints_;
     std::unique_ptr<Retarders> retarders_;
+    mutable std::once_flag diamonds_once_;
+    mutable std::vector<Diamond> diamonds_;
 };
 
 // The junction writes the trains queued in one step, applied in an order

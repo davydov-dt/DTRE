@@ -1531,6 +1531,15 @@ void Desk::build_object() {
                      : s.locked_by != sg::RouteInstanceId::none ? Chip{tr("locked · free"), Tone::route, ""}
                      : Chip{tr("free"), Tone::neutral, ""};
         prop(tr("Kind"), info.kind == sg::SectionKind::switch_area ? tr("a switch section") : info.kind == sg::SectionKind::block ? tr("a block section of the stretch") : tr("a track"));
+        if (info.kind != sg::SectionKind::switch_area) {
+            // Joint to joint (a switch section's branches would add up to nothing useful), and how many
+            // conventional 14 m cars fit in it (rounded down: what fits).
+            std::int64_t mm = 0;
+            for (const auto e : info.edges)
+                if (e < in.edges.size()) mm += in.edges[e].length_mm;
+            if (mm > 0)
+                prop(tr("Length"), trf("%.0f m, %d conventional cars", static_cast<double>(mm) / 1000.0, static_cast<int>(mm / 14000)));
+        }
         if (s.occupancy == sg::Occupancy::occupied)
             prop(tr("Occupied"), train ? trf("train %s", train->number.c_str()) : std::string(tr("no train is known there (a faulty track circuit?)")), Tone::error);
         if (s.locked_by != sg::RouteInstanceId::none) {
@@ -1929,6 +1938,7 @@ void Desk::draw(const Fonts& fonts, const double time, const bool bar) {
         for (std::size_t i = 0; i < console.commands.size() && i < std::size(order); ++i)
             if (console.commands[i].chosen && order[i] != before && commands() && client_.link) set_directive(order[i]);
     }
+    console.right_confirms = pending_.command || hold_;
     station_window(console, fonts, time, false);
     object_window(console, fonts, time, false);
     const int row_before = console.queue_selected;

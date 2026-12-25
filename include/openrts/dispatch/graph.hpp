@@ -25,9 +25,11 @@
 //                                 host asks for the mark's words
 //   graph.mark:<id>               a click on a mark (GraphSign::id)
 //   graph.now                     «К „сейчас“» pressed (the view has moved its time itself)
+//   graph.select:station:<name>   a station's plate clicked in the mini-diagram beside it
 //
 // The wheel scrolls the stations, Shift+wheel the time, Ctrl+wheel changes
-// the height; by default the whole line fits the view's height.
+// the height; by default the whole line fits the view's height, its rows no
+// nearer than graph_station_gap: a line that needs more scrolls there too.
 
 #include <openrts/core/json5.hpp>
 #include <openrts/dispatch/blocks.hpp>
@@ -75,7 +77,8 @@ struct GraphTrain {
     GraphThread actual;   // thick, in the kind's colour; grows as the train runs
     GraphThread forecast; // dashed, from where the actual ends
     std::optional<GraphLabel> label; // none: found by draw_graph (the middle of what is seen, clear of the others)
-    // Its card beside the pointer over its thread or number: a title and rows of a label and a value.
+    // Its card beside a script's pointer (GraphView::hover; a click opens the console's own card
+    // window): a title and rows of a label and a value.
     std::string card_title;
     std::vector<std::pair<std::string, std::string>> card;
     // And the card's «Расписание» block (client.hpp, TrainCard::schedule): a row a station, nine cells.
@@ -148,6 +151,20 @@ struct GraphPick {
     std::string number;
 };
 
+// Where draw_graph put the stations' rows the last time, in px of the screen: what is drawn beside
+// the graph in step with it (the mini-diagram) stands on the same rows and scrolls with them.
+struct GraphRows {
+    float top = 0.0f;           // the rows' part of the screen: under the time ruler,
+    float bottom = 0.0f;        // over the time's bar
+    std::vector<float> first;   // each station's line: a folded one's once (first == last),
+    std::vector<float> last;    // an opened one's first and last track
+    float content = 0.0f;       // the whole section's height at this scale, px
+    float shown = 0.0f;         // what of it the window shows (bottom - top)
+    float offset = 0.0f;        // how far it is scrolled
+    int seen = 0;               // the stations whose rows are wholly in the window
+    [[nodiscard]] bool scrolls() const { return content > shown + 1.0f; }
+};
+
 struct GraphView {
     std::vector<GraphStation> stations;
     double begin = 12 * 60.0; // the time shown
@@ -178,7 +195,14 @@ struct GraphView {
     std::string hint; // the tools' row's right: what the graph waits for now
     Tone hint_tone = Tone::info;
     std::vector<LegendItem> legend_marks; // the legend's third row when not the usual one
+
+    GraphRows rows; // set by draw_graph
 };
+
+// The least gap between two stations' lines, px: «Высота: все станции по окну» spreads the
+// section over the window's height by the stations' distances but never nearer than this; a
+// section that needs more scrolls, and the graph says above the names how many it shows.
+inline constexpr float graph_station_gap = 18.0f;
 
 // How a kind of train is drawn: the CIS numbering table's sections (the
 // dispatcher among the testers, 2026-12-15). colour: red, yellow, brown,
@@ -219,6 +243,12 @@ void draw_graph_legend(const GraphView& view, Context& context);
 // The mini-diagram of the line beside the graph: the stations top to bottom
 // as on the graph, two tracks with their block sections, the trains as
 // badges (even ones at the left by track II, odd ones at the right by I).
+// Beside a graph it stands on the graph's own rows: each station's plate on
+// its line, scrolled with it, at every height. Where two plates leave too
+// little room between them, a stretch's block sections are drawn simpler
+// (the tracks and the number of sections), then the tracks alone, then not
+// at all; a name too long for its plate is cut, and a click on the plate
+// gives it in full (graph.select:station:<name>).
 struct GraphMiniTrain {
     std::string number;
     std::string kind;    // as GraphTrain's
@@ -234,9 +264,38 @@ struct GraphMini {
     std::vector<int> blocks;            // block sections of each stretch
     std::vector<GraphMiniTrain> trains;
     std::string selected;               // a train's number
+    std::string selected_station;       // a station's plate clicked: framed
 };
 [[nodiscard]] GraphMini graph_mini_from(const core::json5::Value& value);
-// A click on a train's badge: graph.select:train:<number>.
-void draw_graph_mini(GraphMini& mini, Context& context, ImVec2 size);
+
+// Where the mini-diagram's parts stand on the screen (draw_graph_mini draws them so).
+struct GraphMiniLayout {
+    // How a stretch's block sections are drawn in the room between two plates: each with its
+    // joints and the directions' arrows; the two tracks with the number of sections between
+    // them; the tracks alone; nothing. A section a train is in is red in all but the last.
+    enum class Blocks { all, count, tracks, none };
+    struct Stretch {
+        float top = 0.0f; // the room between the plates
+        float bottom = 0.0f;
+        int blocks = 1;
+        Blocks shown = Blocks::none;
+    };
+    float header = 0.0f;   // over the rows: the tracks' names and what is drawn simpler
+    float top = 0.0f;      // the rows' part of the screen: all but the header is cut to it
+    float bottom = 0.0f;
+    float xc = 0.0f;       // between the two tracks
+    float x_even = 0.0f;   // track II
+    float x_odd = 0.0f;    // track I
+    std::vector<ImRect> plates;      // the stations' plates, as GraphMini::stations
+    std::vector<Stretch> stretches;  // between plates i and i + 1
+    std::vector<ImRect> badges;      // the trains', as GraphMini::trains (an empty one: not drawn)
+    std::vector<ImVec2> anchors;     // where each train really is: a badge moved off it has a leader to it
+};
+// The mini-diagram at `origin` in `size`: on `rows` when given (the graph's, as many as its
+// stations), else spread over the size by the stations' distances.
+[[nodiscard]] GraphMiniLayout graph_mini_layout(const GraphMini& mini, const Context& context, ImVec2 origin, ImVec2 size, const GraphRows* rows);
+// A click on a train's badge: graph.select:train:<number>; on a station's plate:
+// graph.select:station:<name>. Beside a graph (`graph`): its rows, and the wheel scrolls it.
+void draw_graph_mini(GraphMini& mini, Context& context, ImVec2 size, GraphView* graph = nullptr);
 
 } // namespace openrts::dispatch

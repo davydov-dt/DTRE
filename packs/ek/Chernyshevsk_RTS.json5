@@ -1,0 +1,25 @@
+// The КЛУБ's ЭК corrections for Chernyshevsk_RTS (docs/brakes-dll-replacement.md,
+// "A route's ЭК corrections"), from the testers' notes of 2026-12-23. A station
+// listed leads a number entered along the tracks given (their names in the
+// route database) instead of its tracks of that number; the numbers it does
+// not list, and the stations and lines not here, as without the file.
+{
+  // 101, 102: the station's own tracks 1 and 2 where 1 and 2 lead elsewhere,
+  // and 1 and 2 on the line and at the stations not listing them.
+  codes: { "101": 1, "102": 2 },
+  stations: {
+    // Past НМ1–4 up to the exits Н3, Н4: 1 along 4, 2 along 3.
+    "Чернышевск": { "1": ["1", "4В", "4А", "4Б"], "2": ["2", "3В", "3А", "3Б"] },
+    // 1 along the station's main track for odd trains, 2 for even ones.
+    "Бахметьево-1": { "1": "3", "2": "4" },
+    "Базарово": { "1": "2", "2": "1" },
+    "Промышленная": { "1": ["2", "2А"], "2": ["1", "1А"] },
+    "Боголюбово": { "1": ["2", "2А", "2Б"] },
+    "Сырниково": { "1": "5" },
+    "Озёрная": { "1": "2" },
+    "Лесной Посёлок": { "1": ["2ч", "2н"] },
+    // 1: Н, НМ2С, НМ2В, НМIVВ, НМ4В, НМ4Б, НМ4, Н4А; 2: Н, НМ1С, НМ1В,
+    // НМIIIВ, НМ3В, НМ3Б, НМ3, Н3А; even trains the same the other way.
+    "Нижневолжск": { "1": ["2С", "2АВ", "4АВ", "4Б", "4", "4А"], "2": ["1С", "1АВ", "3АВ", "3Б", "3", "3А"] },
+  },
+}

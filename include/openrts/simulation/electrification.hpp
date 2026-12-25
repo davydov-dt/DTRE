@@ -147,6 +147,12 @@ public:
         int source{};
     };
     std::vector<PieceSupplyChange> supply_route(const RouteLeg& leg, double from, double to, const Train& train);
+    // A section's source switched by hand wins over the routes' (testers
+    // 2026-12-21: a docking section switched by the dispatcher left a track
+    // on the current a route had given it): the pieces of that section (by index)
+    // back to the section's choice. Returns them (source -1), as 0x4645
+    // tells it.
+    std::vector<PieceSupplyChange> pieces_to_section(std::size_t section);
     // Off: pantographs never burn the wire (an openRTS option; on as RTS).
     bool wire_burning = true;
 
@@ -169,10 +175,16 @@ public:
     [[nodiscard]] const formats::ElectricSubstation* substation(std::uint32_t id) const;
 
     // The node in stretches for the map, in order along it.
+    // `type`: the supply type it carries (its piece's own source from a
+    // route or 0x4645, else the section's choice; null: none known), `own`:
+    // by its piece's own source (2026-12-21: the maps showed the section's
+    // current over pieces a route had switched).
     struct Stretch {
         double from{}, to{};
         LineState state = LineState::no_wire;
         int section = -1;
+        const formats::ElectricSupplyType* type = nullptr;
+        bool own = false;
     };
     [[nodiscard]] std::vector<Stretch> stretches(std::uint32_t node) const;
 

@@ -131,8 +131,33 @@ EditorThumbnails::Made EditorThumbnails::make(const core::Vfs& vfs, const std::s
     return made;
 }
 
+ImTextureID EditorThumbnails::picture(const std::string& key, const std::uint32_t width, const std::uint32_t height, const std::vector<std::uint8_t>& rgba) {
+    if (const auto it = pictures_.find(key); it != pictures_.end()) {
+        it->second.asked = frame_;
+        return static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(it->second.view));
+    }
+    if (rgba.empty() || width == 0 || height == 0 || rgba.size() != std::size_t{width} * height * 4) return ImTextureID{};
+    auto uploaded = renderer::upload_rgba8_texture(device_, {.width = width, .height = height, .pixels = &rgba}, "editor-picture");
+    if (!uploaded.ok()) return ImTextureID{};
+    auto& picture = pictures_[key];
+    picture.texture = std::move(uploaded.texture);
+    picture.view = wgpuTextureCreateView(picture.texture.get(), nullptr);
+    picture.asked = frame_;
+    return static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(picture.view));
+}
+
 void EditorThumbnails::poll(std::shared_ptr<const core::Vfs> vfs) {
     ++frame_;
+    // The editor's pictures not asked for lately go (the map moved on), the
+    // oldest first past kept_pictures.
+    for (auto it = pictures_.begin(); it != pictures_.end();) {
+        if (it->second.asked + 120 < frame_ || pictures_.size() > kept_pictures * 2) {
+            if (it->second.view) wgpuTextureViewRelease(it->second.view);
+            it = pictures_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     // Other files (a route opened, a build's hot reload): made again.
     const auto generation = vfs ? vfs->generation() : 0;
     if (vfs != vfs_ || generation != generation_) {

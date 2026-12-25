@@ -6,6 +6,7 @@ struct CarBox {
     high: vec4<f32>,
 };
 
+// Taken after common/light_shapes.wgsl (its Light: the lit look's lamps).
 struct Uniform {
     view_projection: mat4x4<f32>,
     view: mat4x4<f32>,
@@ -30,6 +31,18 @@ struct Uniform {
     ground_heights: array<vec4<f32>, 256>,
     car_count: vec4<f32>,
     cars: array<CarBox, 8>,
+    // The lit look (weather_particles_lit.wgsl): x 1 on, y 1 the lamps'
+    // physical fall-off (physical_light_falloff), z the night's sky light
+    // factor (night_ambient_scale), w how mild the weather is for big
+    // flakes (0..1: calm and light snow).
+    lit: vec4<f32>,
+    // x the snow lying (0..1), y its reflectance: the light it throws up.
+    lying: vec4<f32>,
+    // The same lamps as `lamps`, as the surfaces' shaders take them.
+    lights: array<Light, 8>,
+    // The falling flakes' light lit once each (WeatherParticleRenderer::
+    // light, vs_light): x its texture's width, y its rows, z 1 in it this frame.
+    baked: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniform;
 // Snow in the wind's eddies: each flake's place (w 1 flying, 2 caught: not
@@ -52,6 +65,28 @@ struct Out {
     @location(1) alpha: f32,
     @location(2) @interpolate(flat) snow: f32, // 0 rain, 1 snow, 2 a soft puff
     @location(3) lamp: vec3<f32>, // the headlights' light on it (display)
+};
+
+// A particle's quad as made for either look (vs_main's, vs_lit's).
+struct Made {
+    clip: vec4<f32>,
+    uv: vec2<f32>,
+    alpha: f32,
+    kind: f32, // 0 rain, 1 snow, 2 a soft puff
+    p: vec3<f32>, // where it is (the scene): its light is taken there
+    // The lit look's falling flakes alone (made with `lit`): their shape's
+    // turn (cos, sin), its width as it tumbles (< 0: mirrored) and its
+    // seed; the quad in the flake's radii (its length, the streak's head's
+    // and tail's middles from its start, half its width); how much of the
+    // shape is drawn (0 a soft dot, too small for one; < 0 not a falling
+    // flake); its brightness.
+    look: vec4<f32>,
+    span: vec4<f32>,
+    detail: f32,
+    tone: f32,
+    // How much of the light behind it it lets straight through: a flake is
+    // thin plates of ice, windows (the lit look's falling flakes; 0 others).
+    clear: f32,
 };
 
 fn hash(n: u32) -> vec4<f32> {
@@ -97,15 +132,43 @@ fn outside_cars(p: vec3<f32>) -> f32 {
     return left;
 }
 
-fn hidden() -> Out {
-    var out: Out;
-    out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-    out.alpha = 0.0;
-    return out;
+fn hidden() -> Made {
+    var made: Made;
+    made.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    made.alpha = 0.0;
+    return made;
 }
 
-@vertex
-fn vs_main(@builtin(vertex_index) vertex: u32) -> Out {
+// The lit look's flake sizes (radius, m) from a random 0..1: many small, few
+// large, as snowflakes are (an exponential spread of sizes, Gunn and
+// Marshall's), cut off at the largest; some 1.1 cm on average as the flakes
+// were before (0.7 .. 1.7 cm then, all as many), the largest 2.35 cm, in a
+// calm light snow (u.lit.w) 1.35 cm and 3.6 cm: big wet flakes.
+fn flake_radius(r: f32) -> f32 {
+    let most = mix(1.6, 2.6, clamp(u.lit.w, 0.0, 1.0));
+    let x = -log(max(1.0 - r * (1.0 - exp(-most)), 1e-6));
+    return 0.0035 + 0.0125 * x;
+}
+
+// The lit look's flake's own look from its randoms at time `t`: how opaque
+// (0.4 .. 1, most nearly so), how bright (+-20 %), its shape's turn (slow,
+// each its own way and pace) and mirror, and its tumbling: a flat flake
+// turning over is seen narrower and wider, a little dimmer and brighter,
+// once to three times a second.
+fn flake_look(made: Made, h3: vec4<f32>, h5: vec4<f32>, t: f32) -> Made {
+    var m = made;
+    m.alpha = m.alpha * (1.0 - 0.6 * h3.y * h3.y * h3.y);
+    let turn = 6.2831853 * h3.w + (h5.x - 0.5) * 2.4 * t;
+    let tumble = abs(cos(3.14159265 * (1.0 + 2.0 * h5.z) * t + 6.2831853 * h5.w));
+    let width = 0.65 + 0.35 * tumble;
+    m.look = vec4<f32>(cos(turn), sin(turn), select(width, -width, h5.y > 0.5), fract(h5.y * 2.0));
+    m.tone = (0.8 + 0.4 * h3.z) * (0.92 + 0.08 * tumble);
+    return m;
+}
+
+// The particle `vertex` is a corner of: `lit` the lit look's flakes (their
+// sizes, shapes, flutter and sub-pixel coverage), else as RTS's look has them.
+fn make(vertex: u32, lit: bool) -> Made {
     let i = vertex / 6u;
     let corner = vertex % 6u;
     if (i >= powder_base) {
@@ -148,6 +211,22 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> Out {
         v = flakes[2u * i + 1u].xyz;
         drift_v = vec3<f32>(0.0);
     }
+    // The lit look's falling flakes: their flutter, a small fast sway of a
+    // few centimetres at some 2 .. 2.6 times a second on top of the air's,
+    // each its own (shown only: the flakes kept in the eddies keep their
+    // places).
+    let fine = lit && snow && !drifting;
+    var h3 = vec4<f32>(0.0);
+    var h5 = vec4<f32>(0.0);
+    if (fine) {
+        h3 = hash(i + 104729u);
+        let h4 = hash(i + 15485863u);
+        h5 = hash(i + 32452843u);
+        let w1 = 12.566371 + 3.769911 * h4.x;
+        let w2 = 12.566371 + 3.769911 * h4.w;
+        let reach = 0.015 + 0.025 * h4.z;
+        p = p + vec3<f32>(sin(t * w1 + 6.2831853 * h4.y), 0.4 * sin(t * w2 + 6.2831853 * h4.z), cos(t * w2 + 6.2831853 * h4.y)) * reach;
+    }
     let rel = v - u.eye_vel.xyz;
     // Fading in near the eye and out at the box's edge.
     let away = length(p - u.eye.xyz);
@@ -181,16 +260,23 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> Out {
     var a: vec3<f32>;
     var b: vec3<f32>;
     var width: f32;
+    var head = 0.0;
+    var tail = 0.0;
+    var clear = 0.0;
     if (drifting) {
         // A wisp of snow blown along the ground: soft, drawn out along its
         // flight (some 0.3 .. 1.2 m), a little brighter than the snow lying.
         let along = select(right, normalize(rel), length(rel) > 0.1);
         let half_length = 0.15 + 0.45 * h.y;
-        return quad(p + along * half_length, p - along * half_length, 0.06 + 0.1 * h2.y, fade * 0.35, corner, 2.0, p);
+        return quad(p + along * half_length, p - along * half_length, 0.06 + 0.1 * h2.y, fade * 0.35, corner, 2.0, p, false, 0.0, 0.0);
     }
     if (snow) {
-        // Finer than they were (1.2 .. 2.8 cm; testers 2026-11-23).
-        let r = 0.007 + 0.01 * h2.y;
+        // Finer than they were (1.2 .. 2.8 cm; testers 2026-11-23); the lit
+        // look's many small, few large (flake_radius).
+        var r = 0.007 + 0.01 * h2.y;
+        if (fine) {
+            r = flake_radius(h3.x);
+        }
         // On the move the air thrown aside by the train carries them a
         // little out from its way, each its own (up to some 15 degrees,
         // a few a little up or down): the streaks fan out to the sides,
@@ -218,6 +304,17 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> Out {
         a = p + along * r;
         b = p - along * (r + stretch);
         width = r * 2.0;
+        head = r;
+        tail = r + stretch;
+        if (fine) {
+            // A streak's point is covered for the flake's own length of
+            // the exposure's: as faint (else opaque rods in a wind), at
+            // least a quarter (the streaks flying at the windscreen seen).
+            fade = fade * max(2.0 * r / (2.0 * r + stretch), 0.25);
+            // Its plates let the light behind through: most in the small
+            // single crystals, least in the big clumps of many.
+            clear = mix(0.6, 0.25, smoothstep(0.004, 0.025, r));
+        }
     } else {
         // A 1/40 s exposure, at most 3 m.
         var trail = rel * (1.0 / 40.0);
@@ -229,46 +326,19 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> Out {
         b = p - trail;
         width = 0.004 + 0.003 * h2.y; // wider than a drop: its blur
     }
-    return quad(a, b, width, fade, corner, select(0.0, 1.0, snow), p);
+    let made = quad(a, b, width, fade, corner, select(0.0, 1.0, snow), p, fine, head, tail);
+    if (fine && made.alpha > 0.0) {
+        var m = flake_look(made, h3, h5, t);
+        m.clear = clear;
+        return m;
+    }
+    return made;
 }
 
-// A streak from `a` to `b` so wide (m; at least a pixel, its light shrinking
-// with it), lit where `p` is by the scene's light and the beams.
-fn quad(a: vec3<f32>, b: vec3<f32>, width: f32, alpha: f32, corner: u32, kind: f32, p: vec3<f32>) -> Out {
-    var out: Out;
-    out.snow = kind;
-    var fade = alpha;
-    let ca = u.view_projection * vec4<f32>(a, 1.0);
-    let cb = u.view_projection * vec4<f32>(b, 1.0);
-    if (ca.w < 0.05 || cb.w < 0.05) {
-        return hidden();
-    }
-    let na = ca.xy / ca.w;
-    let nb = cb.xy / cb.w;
-    // The width in pixels (at least one, its light shrinking with it).
-    let pixels_per_unit = u.eye_vel.w * u.params.w * 0.5;
-    let wa = width * pixels_per_unit / ca.w;
-    let wb = width * pixels_per_unit / cb.w;
-    let wpx = max(max(wa, wb), 1.0);
-    fade = fade * sqrt(min((wa + wb) * 0.5 / wpx, 1.0));
-    var dir = nb - na;
-    let aspect = u.params.z;
-    var d2 = vec2<f32>(dir.x * aspect, dir.y);
-    if (length(d2) < 1e-6) {
-        d2 = vec2<f32>(0.0, 1.0);
-    }
-    let n2 = normalize(vec2<f32>(-d2.y, d2.x));
-    let offset = vec2<f32>(n2.x / aspect, n2.y) * (wpx / u.params.w);
-    // Corners: 0 a-, 1 a+, 2 b+, 3 a-, 4 b+, 5 b-.
-    let at_b = corner == 2u || corner == 4u || corner == 5u;
-    let side = select(-1.0, 1.0, corner == 1u || corner == 2u || corner == 4u);
-    let c = select(ca, cb, at_b);
-    let n = select(na, nb, at_b);
-    out.clip = vec4<f32>((n + offset * side) * c.w, c.z, c.w);
-    out.uv = vec2<f32>(side, select(-1.0, 1.0, at_b));
-    out.alpha = fade;
-    // The headlights' beams: a flake or drop inside a cone shines in its
-    // colour, brightest near the lamp, softly to the cone's edge and its reach.
+// The headlights' beams (RTS's look): a flake or drop inside a cone shines
+// in its colour, brightest near the lamp, softly to the cone's edge and its
+// reach.
+fn rts_lamps(p: vec3<f32>) -> vec3<f32> {
     var lamp = vec3<f32>(0.0);
     let lamps = u32(u.lamp_count.x);
     for (var k = 0u; k < lamps; k = k + 1u) {
@@ -294,13 +364,96 @@ fn quad(a: vec3<f32>, b: vec3<f32>, width: f32, alpha: f32, corner: u32, kind: f
         let reach = 1.0 - along / apex.w;
         lamp = lamp + u.lamps[k * 3u + 2u].xyz * edge * reach * (6.0 / (1.0 + along * 0.12));
     }
-    out.lamp = lamp;
+    return lamp;
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) vertex: u32) -> Out {
+    let made = make(vertex, false);
+    var out: Out;
+    out.clip = made.clip;
+    out.uv = made.uv;
+    out.alpha = made.alpha;
+    out.snow = made.kind;
+    if (made.alpha > 0.0) {
+        out.lamp = rts_lamps(made.p);
+    }
     return out;
+}
+
+// A streak from `a` to `b` so wide (m; at least a pixel, its light shrinking
+// with it), lit where `p` is. `fine`: a lit look's falling flake, `head` its
+// radius and `tail` that and its streak (m): at least 1.5 pixels each way
+// (no pixel's middle missed: no sparkle), the light shrinking as the area
+// it covers, a flake drawn at least as long as it is wide (one flying at the
+// eye is seen round).
+fn quad(a: vec3<f32>, b: vec3<f32>, width: f32, alpha: f32, corner: u32, kind: f32, p: vec3<f32>, fine: bool, head: f32,
+        tail: f32) -> Made {
+    var made: Made;
+    made.kind = kind;
+    made.p = p;
+    made.look = vec4<f32>(1.0, 0.0, 1.0, 0.0);
+    made.detail = -1.0;
+    made.tone = 1.0;
+    var fade = alpha;
+    let ca = u.view_projection * vec4<f32>(a, 1.0);
+    let cb = u.view_projection * vec4<f32>(b, 1.0);
+    if (ca.w < 0.05 || cb.w < 0.05) {
+        return hidden();
+    }
+    var na = ca.xy / ca.w;
+    var nb = cb.xy / cb.w;
+    // The width in pixels (at least one, its light shrinking with it).
+    let pixels_per_unit = u.eye_vel.w * u.params.w * 0.5;
+    let wa = width * pixels_per_unit / ca.w;
+    let wb = width * pixels_per_unit / cb.w;
+    var wpx = max(max(wa, wb), 1.0);
+    let aspect = u.params.z;
+    var dir = nb - na;
+    var d2 = vec2<f32>(dir.x * aspect, dir.y);
+    if (fine) {
+        let own = 0.5 * (wa + wb);
+        wpx = max(own, 1.5);
+        let along = length(d2) * u.params.w * 0.5;
+        let drawn = max(max(along, own), 1.5);
+        let ext = 0.5 * (drawn - along);
+        fade = fade * (own / wpx) * (max(along, own) / drawn);
+        // In the flake's radii: the quad's length, the head's and the
+        // tail's middles from its start, half its width.
+        let k = 2.0 / max(own, 1e-4);
+        let total = max(head + tail, 1e-6);
+        made.span = vec4<f32>(drawn * k, (ext + along * head / total) * k, (ext + along * tail / total) * k, wpx * 0.5 * k);
+        made.detail = smoothstep(1.5, 3.5, own);
+        if (ext > 0.0) {
+            let way = select(vec2<f32>(0.0, 1.0), d2 / max(length(d2), 1e-9), length(d2) > 1e-6);
+            let shift = vec2<f32>(way.x / aspect, way.y) * (ext * 2.0 / u.params.w);
+            na = na - shift;
+            nb = nb + shift;
+            dir = nb - na;
+            d2 = vec2<f32>(dir.x * aspect, dir.y);
+        }
+    } else {
+        fade = fade * sqrt(min((wa + wb) * 0.5 / wpx, 1.0));
+    }
+    if (length(d2) < 1e-6) {
+        d2 = vec2<f32>(0.0, 1.0);
+    }
+    let n2 = normalize(vec2<f32>(-d2.y, d2.x));
+    let offset = vec2<f32>(n2.x / aspect, n2.y) * (wpx / u.params.w);
+    // Corners: 0 a-, 1 a+, 2 b+, 3 a-, 4 b+, 5 b-.
+    let at_b = corner == 2u || corner == 4u || corner == 5u;
+    let side = select(-1.0, 1.0, corner == 1u || corner == 2u || corner == 4u);
+    let c = select(ca, cb, at_b);
+    let n = select(na, nb, at_b);
+    made.clip = vec4<f32>((n + offset * side) * c.w, c.z, c.w);
+    made.uv = vec2<f32>(side, select(-1.0, 1.0, at_b));
+    made.alpha = fade;
+    return made;
 }
 
 // The snow thrown up from under the trains: grains streaked by their speed
 // as the flakes, soft puffs growing as they thin; gone at their life's end.
-fn powder_vertex(k: u32, corner: u32) -> Out {
+fn powder_vertex(k: u32, corner: u32) -> Made {
     let g = grains[k];
     let age = g.place.w;
     let life = g.speed.w;
@@ -327,7 +480,7 @@ fn powder_vertex(k: u32, corner: u32) -> Out {
         if (fade <= 0.002) {
             return hidden();
         }
-        return quad(p + up * r, p - up * r, r * 2.0, fade, corner, 2.0, p);
+        return quad(p + up * r, p - up * r, r * 2.0, fade, corner, 2.0, p, false, 0.0, 0.0);
     }
     fade = fade * strength * pow(1.0 - t, 1.5) * min(age / 0.08, 1.0);
     if (fade <= 0.002) {
@@ -337,7 +490,7 @@ fn powder_vertex(k: u32, corner: u32) -> Out {
     let flight = g.speed.xyz - u.eye_vel.xyz;
     let along = select(up, normalize(flight), length(flight) > 0.1);
     let stretch = min(length(flight) * (1.0 / 60.0), 0.8);
-    return quad(p + along * r, p - along * (r + stretch), r * 2.0, fade, corner, 1.0, p);
+    return quad(p + along * r, p - along * (r + stretch), r * 2.0, fade, corner, 1.0, p, false, 0.0, 0.0);
 }
 
 fn encode(colour: vec3<f32>) -> vec3<f32> {

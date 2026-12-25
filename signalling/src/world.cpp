@@ -181,6 +181,18 @@ void World::Impl::field(const Field& f) {
         if (e.train != TrainId::none) marks.push_back(std::move(m));
     }
     std::sort(marks.begin(), marks.end(), [](const TrainMark& a, const TrainMark& b) { return a.id < b.id; });
+    // The diamond crossings' sides a train is on.
+    crossing_busy.assign(in.crossings.size() * 2, SectionId::none);
+    if (!in.crossings.empty()) {
+        std::vector<bool> on(in.edges.size(), false);
+        for (const auto& e : f.extents)
+            for (const auto edge : e.edges)
+                if (edge < on.size()) on[edge] = true;
+        for (std::size_t c = 0; c < in.crossings.size(); ++c)
+            for (std::size_t k = 0; k < 2; ++k)
+                for (const auto edge : in.crossings[c].sides[k])
+                    if (edge < on.size() && on[edge] && crossing_busy[c * 2 + k] == SectionId::none) crossing_busy[c * 2 + k] = in.edges[edge].section;
+    }
     std::vector<SectionId> entered;
     for (std::size_t i = 0; i < in.sections.size(); ++i) {
         auto& s = st.sections[i];
@@ -518,6 +530,12 @@ bool World::Impl::may_open(const RouteInstance& inst, Reason& why) const {
         why = Reason{ReasonCode::section_occupied, ref(r.sections.front()), {}, -1, true};
         return false;
     }
+    // A train come onto the other track of a diamond crossing on the way.
+    if (r.kind == RouteKind::train || !in_use)
+        if (const auto sec = crossing_train(r, inst.route); sec != SectionId::none) {
+            why = Reason{ReasonCode::section_occupied, ref(sec), {}, -1, true};
+            return false;
+        }
     if (r.cls == RouteClass::departure && r.stretch != StretchId::none) {
         const auto& t = st.stretches[ix(r.stretch)][r.stretch_track];
         if (t.changing_until != 0) {

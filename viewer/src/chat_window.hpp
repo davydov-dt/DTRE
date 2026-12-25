@@ -59,7 +59,7 @@ private:
         double at{};      // ImGui's time
         // A console's: its writer was in this dispatcher's radio zone (one
         // with circles) when it came, by his last place (2026-12-12, the
-        // organiser): the line highlighted, "in your circle".
+        // organiser): the line highlighted, "in your radio zone".
         bool in_zone = false;
         // A radio call's line ("Calling: …", our own call's answer) in place
         // of a message, when not empty.
@@ -198,6 +198,8 @@ private:
     int call_key_ = 0;
     double call_ready_at_ = 0.0;
     double call_answer_due_ = -1.0; // ours sent, the server's echo awaited till then (an older server sends none)
+    bool call_late_ = false;        // the echo awaited past that: said to have come late when it comes
+    bool calls_answered_ = false;   // an echo of ours came: the server takes calls
     std::shared_ptr<const audio::AudioClip> call_sound_;
     audio::VoiceId call_voice_ = 0;
     struct Caller {

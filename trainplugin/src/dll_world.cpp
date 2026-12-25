@@ -17,6 +17,7 @@ void DllWorldFeed::feed(LegacyWorld& world, const DllRoute& route, const DllTrai
     world.tdb = nullptr;
     world.signals_ahead.clear();
     world.route = {};
+    world.route_head_limit = -1.0f;
     world.signal = {};
     world.event = {};
     world.alsn_ahead.clear();
@@ -71,6 +72,7 @@ void DllWorldFeed::feed(LegacyWorld& world, const DllRoute& route, const DllTrai
     world.route = {.limit = limit.current,
                    .next_limit = limit.ahead,
                    .distance = limit.ahead >= 0.0f ? static_cast<float>(limit.ahead_distance) : -1.0f};
+    world.route_head_limit = limit.at_head;
     // The next speed post ahead (RTS train +120 / +116, ALSN's two integers).
     world.next_limit = limit.ahead >= 0.0f ? limit.ahead : -1.0f;
     world.next_limit_distance = limit.ahead >= 0.0f ? static_cast<float>(limit.ahead_distance) : -1.0f;

@@ -67,7 +67,8 @@ struct CabBrakes {
     float charging{};  // the reducer's charging pressure (BR_REDID1), atm; 0: none
     int combined = 0;  // the combined valve (BR_KKID1): 0 normal, 1 double traction (cut out), 2 emergency
     // The blocking device усл. 367 (BR_367ID1) out of its operating state
-    // (BR_367OPPOL): the 395 is cut off the pipe.
+    // (BR_367OPPOL): the 395 is cut off the pipe and its feed, and (not a
+    // «Кран НМ» in its place, BR_RAZOBSHK) the 254 off the cylinders.
     bool blocked = false;
     // The separating cock (BR_RAZID1 with BR_RAZOBSHK) shut: the 395 off the
     // brake pipe (Brakes.dll charges the pipe only while it is not 0).
@@ -246,6 +247,18 @@ struct RecorderParameters {
                                                               const std::vector<dllhost::SwitchState>& switches,
                                                               const CabBrakes& valve, dllhost::AuxExchange exchange,
                                                               std::uint16_t systems);
+// The blocking device усл. 367's lock (BR_367ID<k>), as RTS keeps it with
+// Brakes.dll and as the real 367M's locking piston does (Крылов 1983, §28,
+// p. 117: its handle turns only once the brake pipe is vented): moving a
+// cab's 367 to any state is refused while another cab's has its key in
+// (state not 0) or while the brake pipe at the car `pipe` is over 0.2 atm.
+// Not on an engine with a separating cock (BR_RAZOBSHK): there a plain cock
+// stands in the 367's place (the ЭД4М's, ЭД2Т's and ЧС7's «Кран НМ»),
+// which turns freely. Where Brakes.dll is not loaded openRTS asks this
+// before the move (LegacyConsist::operate, drag); until 2026-12-23 nothing
+// did, and the ВЛ10's 367 turned with the pipe charged (testers).
+[[nodiscard]] bool brake_lock_refuses(const BrakesParameters& parameters, const std::vector<dllhost::SwitchState>& switches,
+                                      std::uint32_t id, float pipe);
 // What openRTS's devices show on a cab's gauges and lamps (displays by
 // BrakesParameters' ids; the УР only in the working cab).
 void show_cab_brakes(const BrakesParameters& parameters, std::size_t working, const simulation::CabBrakeOutput& shown,
@@ -305,6 +318,10 @@ struct LegacyWorld {
     // takes no codes on another (simulation::KlubInputs::alsn_frequency).
     float alsn_frequency = 0.0f;
     dllhost::SpeedLimitInput route, signal, event; // m/s, m
+    // The route's limit at the leading end, m/s (-1 none; SpeedLimit::at_head):
+    // openRTS's КЛУБ's, which holds a rise for the entered length itself
+    // (`route.limit` waits for the rear, as the DLLs are given it).
+    float route_head_limit = -1.0f;
     std::vector<dllhost::SignalInput> signals_ahead; // the next obeyed signal (Cabin::Signal)
     // ALSN's arrays (dllhost::StepRequest) and the next speed post.
     std::vector<dllhost::SignalInput> alsn_ahead, alsn_behind, alsn_passing;
@@ -508,14 +525,28 @@ public:
     [[nodiscard]] static bool own_savpe() noexcept;
     // The module is the installed САВПЭ's (Usavp.dll; not the locomotives' Usavpl.dll).
     [[nodiscard]] static bool is_savpe_module(const std::string& module);
-    // The engine's Usavp.dll also runs an ИТП (its ITP_* keys: the screen and
-    // keys of the route indicator, ЭД4М, ЭД9М, ЭР9). openRTS's САВПЭ has no
-    // ИТП yet, so such a consist keeps the installed Usavp.dll.
-    [[nodiscard]] static bool savpe_runs_itp(const formats::EngineDefinition& engine);
-    // Made with openRTS's САВПЭ: its cars' Usavp.dll not loaded.
+    // The library is a САВПЭ: that module, naming the САВПЭ's «Сеть» or
+    // screen (USAVP_SW, USAVP_DISP: simulation::savpe_controls). In a cab
+    // without a САВПЭ the same Usavp.dll runs other devices alone (the
+    // ЭР9's with the ПМУ alone, PMU_*; the ЭП2Д's, USAVP_MODE alone): no
+    // САВПЭ there, so openRTS's neither speaks nor takes its place (testers
+    // 2026-12-24: its welcome at the start in such a cab).
+    [[nodiscard]] static bool is_savpe_library(const formats::AuxLibraryDefinition& library);
+    // The engine has a САВПЭ (a library of it is_savpe_library).
+    [[nodiscard]] static bool has_savpe(const formats::EngineDefinition& engine);
+    // The engine's САВПЭ Usavp.dll (is_savpe_library) also runs other devices:
+    // a key not of the САВПЭ's (USAVP_*), as the ИТП's ITP_* (the screen and
+    // keys of the route indicator, ЭД4М, ЭД9М) or the roller route board's
+    // PMU_* (the ЭР9П's, its rollers turned by the DLL). openRTS's САВПЭ has
+    // neither, so such a consist keeps the installed Usavp.dll.
+    [[nodiscard]] static bool savpe_runs_other_devices(const formats::EngineDefinition& engine);
+    // Made with openRTS's САВПЭ: its cars' САВПЭ Usavp.dll not loaded. A
+    // consist with no САВПЭ (has_savpe) keeps its Usavp.dll, neither stubbed
+    // nor beside: openRTS's САВПЭ is off there.
     [[nodiscard]] bool savpe_stubbed() const noexcept { return savpe_stubbed_; }
-    // Made with openRTS's САВПЭ, a car's Usavp.dll kept for its ИТП: openRTS's
-    // САВПЭ works beside it (its screen, keys and voice; the ИТП the DLL's).
+    // Made with openRTS's САВПЭ, a car's Usavp.dll kept for its other devices
+    // (savpe_runs_other_devices): openRTS's САВПЭ works beside it (its screen,
+    // keys and voice; the ИТП or route board the DLL's).
     [[nodiscard]] bool savpe_beside() const noexcept { return savpe_beside_; }
     [[nodiscard]] bool bits64() const noexcept { return bits64_; }
     [[nodiscard]] std::size_t without_brakes_dll() const noexcept { return stubbed_count_; }
@@ -574,8 +605,12 @@ private:
         float distance = 0.0f;           // the distance, for the train's DLL
         std::uint32_t braking = 0;       // a braking position, for the train's DLL
         std::vector<dllhost::SwitchState> switches; // the cab's after the last step
+        float pipe = 0.0f;               // its brake pipe at the last step, atm (the 367's lock)
     };
     std::unordered_map<std::uint32_t, StubCar> stub_cars_; // by the car's key
+    // Brakes.dll's CanSwitch where it is not loaded: the 367's lock
+    // (brake_lock_refuses) on car `at` (of all the trains' cars).
+    [[nodiscard]] bool stub_lock_refuses(std::size_t at, std::uint32_t id) const;
     void refresh_stubbed();
     void stub_before(dllhost::StepRequest& request, const std::vector<const simulation::Train*>& trains);
     void stub_after();

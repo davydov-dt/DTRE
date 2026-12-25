@@ -22,6 +22,12 @@ namespace openrts::viewer {
 [[nodiscard]] std::optional<std::string> remembered(std::string_view key);
 void remember(std::string_view key, std::string_view value);
 
+// The file kept as it is for the rest of the run (the full benchmark's
+// switches, docs/benchmark.md): from here on what is remembered stays in
+// memory only, read back by remembered() in this run, never written.
+void freeze_remembered() noexcept;
+[[nodiscard]] bool remembered_frozen() noexcept;
+
 // Once per player (2026-11-22, testers: most new players asked why the
 // train does not go): the brakes set to openRTS's realistic preset with
 // openRTS's brakes and КЛУБ and no Brakes.dll where all of it is openRTS's,
@@ -63,6 +69,10 @@ struct SoundExtras {
     // openRTS's couplers' jerk as a train is pulled out (coupler_sounds.hpp;
     // a mod's clips).
     bool coupler_jerks = true;
+    // The САВПЭ's announcements through a car's loudspeaker
+    // (audio::SpeakerWear: 0 clean, 1 a car's speaker, 2 worn out;
+    // testers 2026-12-21). Kept as sound_savpe_speaker.
+    int savpe_speaker = 1;
 };
 [[nodiscard]] const SoundExtras& sound_extras();
 void set_sound_extras(const SoundExtras& extras);

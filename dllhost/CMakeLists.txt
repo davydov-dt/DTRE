@@ -20,11 +20,14 @@ endif()
 set(OPENRTS_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH "openRTS source root")
 set(OPENRTS_DLLHOST_OUTPUT "" CACHE PATH "Where the executable goes")
 
+# power_throttling.cpp: Windows' power throttling off (needs nothing of
+# openRTS but its header).
 add_executable(${host}
     src/main.cpp
     src/host.cpp
     src/host_keys.cpp
-    src/exports.cpp)
+    src/exports.cpp
+    "${OPENRTS_SOURCE_ROOT}/platform/src/power_throttling.cpp")
 target_compile_features(${host} PRIVATE cxx_std_20)
 target_include_directories(${host} PRIVATE "${OPENRTS_SOURCE_ROOT}/include")
 target_compile_definitions(${host} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

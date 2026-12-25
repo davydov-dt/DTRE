@@ -14,6 +14,7 @@
 // (millimetres, ticks): the same commands on the same state give the same
 // state bit for bit, on any machine.
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <span>
@@ -184,6 +185,12 @@ struct Station {
     StretchId left = StretchId::none; // towards the even end
     StretchId right = StretchId::none;
     std::int64_t at_mm = 0; // its axis on the line
+
+    // A block post (блокпост, «Путевой пост 1009 км»; docs/native-signalling-implementation.md):
+    // switches and its own signals, no track of its own, a stretch each side. Trains pass it.
+    [[nodiscard]] bool block_post() const noexcept {
+        return tracks.empty() && !switches.empty() && left != StretchId::none && right != StretchId::none;
+    }
 };
 
 struct StretchTrack {
@@ -203,6 +210,24 @@ struct Stretch {
     std::vector<StretchTrack> tracks;
 };
 
+// A diamond crossing (глухое пересечение; simulation/diamonds.hpp, docs/native-signalling-
+// implementation.md "Diamonds"): two tracks crossing at grade with no switch between them. Each side:
+// the edges of one track that foul the other (where the other's axis is nearer than 4.1 m; the
+// builder cuts the track at those ends). Over it goes one route at a time: a route over one side
+// waits (a console's is refused) while a route over the other still locks its section there, and
+// its signal stays closed while a train is on the other side. The sections stay as they are: a
+// scissors crossover's straight ways still take two routes at once.
+struct Crossing {
+    std::array<std::vector<std::uint32_t>, 2> sides;
+};
+
+// A route over a side of a diamond crossing: its sections there.
+struct CrossingPass {
+    std::uint32_t crossing = 0;
+    std::uint8_t side = 0;
+    std::vector<SectionId> sections;
+};
+
 struct Infrastructure {
     std::vector<Node> nodes;
     std::vector<Edge> edges;
@@ -212,6 +237,7 @@ struct Infrastructure {
     std::vector<Route> routes;
     std::vector<Station> stations;
     std::vector<Stretch> stretches;
+    std::vector<Crossing> crossings;
     std::string hash; // of everything above; a recording and a login check it
 
     [[nodiscard]] const Section& at(SectionId id) const { return sections[ix(id)]; }
@@ -250,6 +276,8 @@ struct Infrastructure {
     [[nodiscard]] std::vector<SignalId> beyond_starts(SignalId entry) const;
     // How many routes the table has without those ways (they stand after it).
     [[nodiscard]] std::size_t table_routes() const;
+    // The diamond crossings a route runs over (finish() finds them on its path).
+    [[nodiscard]] std::span<const CrossingPass> crossings_of(RouteId id) const;
 
     // Fills the lookups and the hash; the builder calls it last.
     void finish();
@@ -260,6 +288,7 @@ private:
     std::map<std::uint64_t, SignalId> signals_at_;
     std::vector<std::uint32_t> routes_from_; // by signal: where its routes begin in routes_by_start_
     std::vector<RouteId> routes_by_start_;
+    std::vector<std::vector<CrossingPass>> crossings_of_; // by route
 };
 
 // The route's signal shows two yellows for it (the upper one flashing with the next signal open): a

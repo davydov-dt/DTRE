@@ -37,12 +37,16 @@ public:
     // The environment's precipitation (nullptr: none) and wind; textures from `folders`.
     void set_environment(const formats::EnvPrecipitation* precipitation, std::vector<formats::EnvWindLayer> wind,
                          const std::vector<core::VirtualPath>& folders);
+    // The wind alone (a wind set by hand or by the server, changed while
+    // the environment stays): the drops in the air keep falling.
+    void set_wind(std::vector<formats::EnvWindLayer> wind) { wind_ = std::move(wind); }
     // `amount` 0..2 (RTS's precipitation density 1; a thunderstorm's more); `light` the scene's
     // light on a surface facing up (RGBA).
     void update(float elapsed, const glm::vec3& eye, const glm::vec3& right, float amount, const glm::vec4& light);
     // Before the frame's passes: snow in the wind's eddies moved
-    // (renderer::snow_eddies; nothing otherwise).
-    void simulate(WGPUCommandEncoder encoder);
+    // (renderer::snow_eddies; nothing otherwise); with `effects` (render()'s
+    // this frame) the falling drops and flakes lit once each.
+    void simulate(WGPUCommandEncoder encoder, WGPUBindGroup effects = nullptr);
     // The air round the eye (renderer::snow_wind_volume with the eddies,
     // openRTS's look): on this frame.
     [[nodiscard]] bool air_on() const noexcept;
@@ -58,8 +62,11 @@ public:
     void draw_cover(WGPUCommandEncoder encoder, const renderer::WeatherParticleRenderer::CoverDraw& draw);
     // `single_sample`: openRTS's own drops over DLAA's output (one sample,
     // the camera's depth pre-pass); RTS's sprites never so.
+    // `effects`: the experimental path's (SceneEffects::bind_group, its
+    // linear frame): openRTS's own drops lit as the surfaces are
+    // (renderer::WeatherParticleRenderer::render).
     void render(WGPURenderPassEncoder pass, const glm::mat4& projection, const glm::mat4& view, float viewport_height,
-                bool single_sample = false);
+                bool single_sample = false, WGPUBindGroup effects = nullptr);
     // openRTS's own drops are drawn (not RTS's sprites).
     [[nodiscard]] bool own_particles() const noexcept { return own_drawn_ && particles_ != nullptr; }
     // After render(): openRTS's own drops into the temporal AA's / DLSS's

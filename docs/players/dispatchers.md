@@ -39,9 +39,15 @@ What the dispatcher does at the console:
 - **Talk:** chat, voice on the radio, calls. An approach bell tells of a
   train coming to the station.
 - **A radio zone:** on the track map, right click → "Radio zone" → a
-  circle round the point. Players outside all your circles do not hear
-  you, nor you them. Other dispatchers are not heard by default ("Hear the
-  other dispatchers").
+  circle round the point, or a rectangle there (its length along the
+  track there; set its length and width above). Players outside all your
+  circles and rectangles do not hear you, nor you them. To change one:
+  right click inside it → "Edit…", then drag it: inside to move it, a
+  circle's edge for its radius, a rectangle's end or side for its length
+  or width, its round handle to turn it. Up to 16 shapes in all. Other
+  dispatchers are not heard by default ("Hear the other dispatchers").
+  An older server takes a rectangle as a few circles round it (the menu
+  says so).
 
 ## The АРМ ДСП / ДНЦ and the trainer
 

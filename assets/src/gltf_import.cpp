@@ -225,7 +225,7 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
             out.warnings.push_back("a texture without a PNG or JPEG image (KHR_texture_basisu?) is left out");
             return std::nullopt;
         }
-        if (view.texcoord != 0) out.warnings.push_back("a texture on uv set " + std::to_string(view.texcoord) + " is drawn on the first");
+        if (view.texcoord > 1) out.warnings.push_back("a texture on uv set " + std::to_string(view.texcoord) + " is drawn on the first");
         if (view.has_transform) out.warnings.push_back("a texture transform (KHR_texture_transform) is left out");
         if (const auto it = image_names.find(image); it != image_names.end()) return it->second;
         std::string result;
@@ -286,7 +286,9 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
         return result;
     };
     const auto map_of = [&](const cgltf_texture_view& view) -> std::optional<formats::MaterialMap> {
-        if (const auto image = image_name(view)) return formats::MaterialMap{.path = *image, .from = {}};
+        // Its UV set: TEXCOORD_1 the second (MaterialMap::uv).
+        if (const auto image = image_name(view))
+            return formats::MaterialMap{.path = *image, .from = {}, .uv = static_cast<std::uint8_t>(view.texcoord == 1 ? 1 : 0)};
         return std::nullopt;
     };
 
@@ -310,6 +312,7 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
             if (source->has_pbr_metallic_roughness) {
                 const auto& pbr = source->pbr_metallic_roughness;
                 if (const auto image = image_name(pbr.base_color_texture)) {
+                    if (pbr.base_color_texture.texcoord == 1) out.warnings.push_back(made.name + ": its base colour on uv set 1 is drawn on the first");
                     made.textures.push_back({.image = drawn_image(*image), .filter = "MipLinear", .mip_bias = 0.0f});
                     made.texture_count = 1;
                     patch.base_color_factor = std::array{pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2], pbr.base_color_factor[3]};
@@ -391,18 +394,20 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
             out.warnings.push_back("morph targets are left out");
             warned_targets = true;
         }
-        const cgltf_accessor *position = nullptr, *normal = nullptr, *uv = nullptr, *colour = nullptr;
+        const cgltf_accessor *position = nullptr, *normal = nullptr, *uv = nullptr, *uv2 = nullptr, *colour = nullptr;
         for (cgltf_size a = 0; a < primitive.attributes_count; ++a) {
             const auto& attribute = primitive.attributes[a];
             if (attribute.type == cgltf_attribute_type_position) position = attribute.data;
             else if (attribute.type == cgltf_attribute_type_normal) normal = attribute.data;
             else if (attribute.type == cgltf_attribute_type_texcoord && attribute.index == 0) uv = attribute.data;
+            else if (attribute.type == cgltf_attribute_type_texcoord && attribute.index == 1) uv2 = attribute.data;
             else if (attribute.type == cgltf_attribute_type_texcoord && !warned_uv1) {
-                out.warnings.push_back("a second uv set is left out");
+                out.warnings.push_back("uv sets past the second are left out");
                 warned_uv1 = true;
             } else if (attribute.type == cgltf_attribute_type_color && attribute.index == 0) colour = attribute.data;
         }
         if (!position || position->count == 0) return std::nullopt;
+        if (uv2) m.second_uv = true;
         const auto base = static_cast<std::uint32_t>(m.vertices.size());
         const auto count = position->count;
         if (count > (1u << 24)) return std::nullopt;
@@ -426,6 +431,16 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 cgltf_accessor_read_float(uv, v, t, 2);
                 vertex.uv[0] = t[0];
                 vertex.uv[1] = t[1];
+            }
+            // The second set (material maps with uv 1), else the first's.
+            if (uv2) {
+                float t[2]{};
+                cgltf_accessor_read_float(uv2, v, t, 2);
+                vertex.uv2[0] = t[0];
+                vertex.uv2[1] = t[1];
+            } else {
+                vertex.uv2[0] = vertex.uv[0];
+                vertex.uv2[1] = vertex.uv[1];
             }
             float c[4]{1.0f, 1.0f, 1.0f, 1.0f};
             if (colour) cgltf_accessor_read_float(colour, v, c, cgltf_num_components(colour->type));

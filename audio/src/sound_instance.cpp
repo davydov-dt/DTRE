@@ -691,6 +691,7 @@ void SoundInstance::fire(Stream& stream, const std::size_t index, const float vo
             stream.current.reset();
             const bool jump = action.kind == SoundActionKind::release_loop_release_with_jump;
             bool gone = false;
+            std::optional<std::uint64_t> to; // a jump: the frame it goes on from; none: from where it is
             if (jump && voice->clip && voice->clip->frames > 0) {
                 // WithJump (RTS 0x4A8C00 case 6): from (length - the place
                 // reached), as much of the end as was played of the start,
@@ -700,29 +701,42 @@ void SoundInstance::fire(Stream& stream, const std::size_t index, const float vo
                 // Until 2026-12-01 every loop with a region did: a horn
                 // tapped (the ЭР9П's tifon.wav, its region 0.49-1.42 s of
                 // 1.78 s) sounded 1.7 s, in RTS a moment (testers).
+                // Let go in its loop region, never past the region's end:
+                // the part after the loop plays whole (docs/sound.md). The
+                // 2ЭС4К's Tifon.wav (region 0.12-0.48 s, then 1.46 s of
+                // horn and its decay) landed in its last half second, 13-20
+                // dB under the horn: cut off at the release, where RTS plays
+                // it out (testers 2026-12-20).
                 const auto& clip = *voice->clip;
                 const auto frames = clip.frames;
+                const bool region = voice->region && clip.has_loop();
                 std::uint64_t at = 0;
                 if (const auto c = sink.cursor(voice->id)) {
                     at = *c;
                 } else {
                     at = voice->start_frame + static_cast<std::uint64_t>(voice->age * static_cast<float>(clip.sample_rate));
+                    // Still looping: round its region, as the voice goes.
+                    if (region && voice == &stream.loop && at >= clip.loop_end)
+                        at = clip.loop_start + (at - clip.loop_start) % (clip.loop_end - clip.loop_start);
                 }
                 at %= frames;
-                const bool loop_alone = voice->region && clip.has_loop() && voice->start_frame >= clip.loop_start;
+                const bool loop_alone = region && voice->start_frame >= clip.loop_start;
                 if (!loop_alone) {
                     auto from = frames - at;
-                    if (voice->region && clip.has_loop()) from = (std::max)(from, clip.loop_start);
+                    if (region) {
+                        from = (std::max)(from, clip.loop_start);
+                        if (at >= clip.loop_start && at < clip.loop_end) from = (std::min)(from, clip.loop_end);
+                    }
                     if (from + 1 >= frames) {
                         gone = true; // nothing left to play: started and released in one go
                     } else {
-                        sink.seek(voice->id, from);
+                        to = from;
                     }
                 }
                 if (!trace_.empty()) {
                     note(static_cast<std::size_t>(&stream - streams_.data()),
                          "jump " + voice->file + " at frame " + std::to_string(at) + " of " + std::to_string(frames)
-                             + (voice->region ? ": on to the end" : gone ? ": nothing left, stopped" : ": from " + std::to_string(frames - at)));
+                             + (gone ? ": nothing left, stopped" : to ? ": from " + std::to_string(*to) : ": on to the end"));
                 }
             } else if (!trace_.empty()) {
                 note(static_cast<std::size_t>(&stream - streams_.data()), "release " + voice->file);
@@ -737,13 +751,22 @@ void SoundInstance::fire(Stream& stream, const std::size_t index, const float vo
                 break;
             }
             if (action.fade > 0.0f) {
-                // Fade out, then stop (the voice keeps looping meanwhile).
+                // Fade out, then stop (a loop let go without a jump keeps
+                // looping meanwhile).
                 voice->fade_out = action.fade;
                 voice->released = voice->age;
-            } else {
+            }
+            if (action.fade <= 0.0f || jump) {
                 // The current pass plays to the end (a one-shot: no change).
+                // After a jump the rest of the file plays once, fading or
+                // not (RTS 0x4A8C00 case 6 plays the new buffer once): left
+                // looping, a jump to the region's end went back into it.
                 sink.release(voice->id);
             }
+            // The jump after the release: the output's thread takes a seek
+            // at its next read, and a voice still looping there wraps from
+            // its region's end back to the region's start.
+            if (to) sink.seek(voice->id, *to);
             if (voice == &stream.loop) {
                 stream.one_shots.push_back(std::move(stream.loop));
                 stream.loop = {};

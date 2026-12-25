@@ -1,0 +1,72 @@
+# bench.openrts.dev: openRTS benchmark results (README.md here).
+#
+# Nothing in this file deploys by accident:
+# - the top level is for `wrangler dev --local` only: its D1 id is a
+#   placeholder (no such database), so a plain `wrangler deploy` fails;
+# - the real deploy is `wrangler deploy --env production`, and its D1 id
+#   below must first be replaced with the one `wrangler d1 create` prints.
+# No account id and no secrets here: DISCORD_WEBHOOK is a secret set with
+# `wrangler secret put` (README.md), never written in a file.
+
+name = "openrts-bench"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# No request logs kept by Cloudflare's Workers Logs (the site keeps no IPs).
+[observability]
+enabled = false
+
+[vars]
+# Discord posts at most this many a minute in all (the webhook's channel).
+DISCORD_POSTS_PER_MINUTE = "6"
+# Uploads at most this many an hour in all (a brake on a flood).
+UPLOADS_PER_HOUR = "120"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "openrts-bench"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# Uploads: 5 a minute per client (the key: a hash of the client's address,
+# never kept). The period is 10 or 60 s (Workers' rate limiting binding).
+[[ratelimits]]
+name = "UPLOAD_LIMIT"
+namespace_id = "4101"
+simple = { limit = 5, period = 60 }
+
+# Deletes: 20 a minute per client.
+[[ratelimits]]
+name = "DELETE_LIMIT"
+namespace_id = "4102"
+simple = { limit = 20, period = 60 }
+
+# ---------------------------------------------------------------------------
+# The real site: `wrangler deploy --env production` (README.md, "Deploy").
+# Bindings are not inherited by an environment: each is repeated here.
+[env.production]
+name = "openrts-bench"
+workers_dev = false
+routes = [{ pattern = "bench.openrts.dev", custom_domain = true }]
+
+[env.production.observability]
+enabled = false
+
+[env.production.vars]
+DISCORD_POSTS_PER_MINUTE = "6"
+UPLOADS_PER_HOUR = "120"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "openrts-bench"
+database_id = "d4eac441-6e11-4fbd-8fc8-cdc7995acaa3"
+
+[[env.production.ratelimits]]
+name = "UPLOAD_LIMIT"
+namespace_id = "4101"
+simple = { limit = 5, period = 60 }
+
+[[env.production.ratelimits]]
+name = "DELETE_LIMIT"
+namespace_id = "4102"
+simple = { limit = 20, period = 60 }

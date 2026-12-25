@@ -34,6 +34,9 @@ struct SessionSettings {
     std::uint8_t season = 1;     // 0 spring .. 3 winter
     std::uint8_t weather = 0;    // 0 clear, 1 snow, 2 rain, 3 storm
     bool weather_dynamic = false; // openRTS's dynamic weather from the start
+    // How hard the rain and snow fall and the wind from the start
+    // (ServerOptions::weather_effects; the window keeps the last ones).
+    net::OpenrtsWeatherEffects weather_effects;
     double time_of_day = 12.0 * 3600.0;
     bool admit = true;
     bool local = false;          // listens on 127.0.0.1 alone (tests: no firewall prompt)
@@ -46,6 +49,10 @@ struct SessionSettings {
     // as a player.
     std::string host_nick;
     std::string host_token;
+    // The proxies in front of the server whose PROXY headers give the
+    // players' own addresses (--proxy-protocol, proxy_protocol.hpp): their
+    // addresses by commas; empty (the default): none read from anyone.
+    std::string proxy_protocol;
     // The dispatcher's console from another computer logs in with it (empty:
     // only from this one; ServerOptions::dispatcher_password).
     std::string dispatcher_password;
@@ -58,6 +65,7 @@ struct SessionSettings {
     bool udp_positions = false;    // ServerOptions::udp_positions (experimental)
     bool server_runs_trains = false; // ServerOptions::server_runs_trains (experimental)
     bool physical_air = false;     // ServerOptions::physical_air (experimental)
+    bool derailment = true;        // ServerOptions::derailment (--no-derail: off)
     bool voice = true;             // ServerOptions::voice
     // Each talk kept (VoiceRecorder) in <data>/voice_records/<the start's
     // date and time> (ServerOptions::voice_records).
@@ -70,6 +78,11 @@ struct SessionSettings {
     // packet_dump_file, or <data>/packet_dumps/<the start>.mpdump.
     bool packet_dump = false;
     std::filesystem::path packet_dump_file;
+    // Past 4 GiB a dump goes on in a new file and keeps this many of its
+    // own, the oldest deleted (0: it stops at 4 GiB; --packet-dump-keep).
+    unsigned packet_dump_keep = 4;
+    // ServerOptions::silence_limit, s (--silence-limit).
+    double silence_limit = 45.0;
     // The network protocol (ServerOptions::protocol): 2, openRTS's protocol
     // v2 (openRTS v0.72.0 and newer); 1, RTS's (older openRTS, RTS's programs).
     int protocol = 2;
@@ -120,6 +133,8 @@ public:
     [[nodiscard]] ServerRoute& route() noexcept { return *route_; }
     [[nodiscard]] const SessionSettings& settings() const noexcept { return settings_; }
     [[nodiscard]] std::uint16_t port() const;
+    // Each open connection's traffic since it opened (the window's players).
+    [[nodiscard]] std::vector<ConnectionTraffic> traffic() const;
     // The script mods' host (null: no --mod given).
     [[nodiscard]] mods::ModHost* mods() noexcept;
     // A mod reloaded between ticks (docs/mods-api.md §9.3; the console's

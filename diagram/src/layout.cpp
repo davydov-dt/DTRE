@@ -271,6 +271,7 @@ LoadResult parse_layout(const std::string_view text) {
             s.stroke_from = static_cast<float>(v->items[0].number);
             s.stroke_to = static_cast<float>(v->items[1].number);
         }
+        s.other_side = Reader::flag(o, "other_side");
         layout.switches.push_back(std::move(s));
     });
     each("signals", [&](const Value& o) {
@@ -288,6 +289,7 @@ LoadResult parse_layout(const std::string_view text) {
         if (s.lenses.empty()) s.lenses = default_lenses(s.kind);
         s.wrong_track = Reader::flag(o, "wrong_track");
         s.name_ahead = Reader::flag(o, "name_ahead");
+        s.other_side = Reader::flag(o, "other_side");
         layout.signals.push_back(std::move(s));
     });
     const auto labels = [&](const char* key, std::vector<Label>& out) {
@@ -298,6 +300,7 @@ LoadResult parse_layout(const std::string_view text) {
             if (l.text.empty()) l.text = l.section;
             if (!r.point_of(o, "at", l.at)) return;
             l.small = Reader::flag(o, "small");
+            l.below = Reader::flag(o, "below");
             out.push_back(std::move(l));
         });
     };

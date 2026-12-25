@@ -5,10 +5,17 @@
 openRTS has two ways of drawing the world. **F10** switches between
 them, or Esc → "Settings" → "Graphics", the row "Renderer".
 
-- **As in RTS** (the default): the picture as RTS draws it. The fastest.
+- **As in RTS:** the picture as RTS draws it. The fastest.
   openRTS's sun shadows, soft shade in corners and lamps do not work.
-- **openRTS:** openRTS's light. The sun's shadows, soft shade in corners
-  and gaps, every lamp's light, haze, ray tracing if you like.
+- **openRTS** (the default, with HDR; since 2026-12-21): openRTS's light.
+  The sun's shadows, soft shade in corners and gaps, every lamp's light,
+  haze, materials with physically based light (PBR), ray tracing if you
+  like.
+
+On graphics built into the processor (Intel HD/UHD, AMD Radeon Graphics)
+the game draws as in RTS until you switch openRTS's renderer on yourself in
+the start menu ("Графика" → "Новый рендер"): there it draws
+about twice as slowly. The log says so at the start.
 
 The rows that need openRTS's renderer are greyed out with "As in RTS".
 

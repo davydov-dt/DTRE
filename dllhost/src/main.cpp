@@ -19,6 +19,8 @@
 
 #include "host.hpp"
 
+#include <openrts/platform/power_throttling.hpp>
+
 using namespace openrts::dllhost;
 
 namespace {
@@ -238,6 +240,10 @@ void usage() {
 
 int wmain(int argc, wchar_t** argv) {
     _setmode(_fileno(stdout), _O_U8TEXT);
+    // The DLLs' steps never slowed by Windows' power throttling: the game's
+    // window in front or not, the host has none (power_throttling.hpp). No
+    // line: a host a train.
+    static_cast<void>(openrts::platform::never_throttle());
     std::vector<std::wstring> args(argv + 1, argv + argc);
     if (args.empty()) {
         usage();

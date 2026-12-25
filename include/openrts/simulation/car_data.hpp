@@ -131,7 +131,11 @@ public:
 
 private:
     struct Car {
-        const formats::WagonDefinition* file = nullptr;
+        // A copy of the file's as the car was first set (reset() goes back
+        // to it): the viewer frees a train's definitions when it is taken
+        // off (TrainView::release_stock, 2026-12-21), and a network game's
+        // train comes back with new ones.
+        std::unique_ptr<const formats::WagonDefinition> file;
         // Its address stays while the store lives: the car's train reads it.
         std::unique_ptr<formats::WagonDefinition> own;
         struct Field {

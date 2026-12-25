@@ -40,6 +40,7 @@ constexpr BrakeSettings rts_brakes{.realistic = false, .dll_air = 0, .gauges = f
     a.own_savpe = b.own_savpe;
     a.own_couplers = b.own_couplers;
     a.passenger_gear = b.passenger_gear;
+    a.derailment = b.derailment;
     return a == b;
 }
 
@@ -151,6 +152,7 @@ BrakeSettings brake_preset(const BrakePreset preset, const BrakeSettings& now) {
     out.own_savpe = now.own_savpe;
     out.own_couplers = now.own_couplers;
     out.passenger_gear = now.passenger_gear;
+    out.derailment = now.derailment;
     return out;
 }
 
@@ -171,6 +173,7 @@ BrakeSettings load_brake_settings() {
         fresh.ek_switches = remembered_int("ek_switches", 0) != 0;
         fresh.own_savpe = std::clamp(remembered_int("own_savpe", 1), 0, 1);
         fresh.own_couplers = std::clamp(remembered_int("own_couplers", 0), 0, 1);
+        fresh.derailment = remembered_int("derailment", 1) != 0;
         remember_brake_settings(fresh);
         remember("brake_defaults", "1");
     }
@@ -199,6 +202,8 @@ BrakeSettings load_brake_settings() {
     s.own_savpe = std::clamp(remembered_int("own_savpe", 1), 0, 1);
     s.own_couplers = std::clamp(remembered_int("own_couplers", 0), 0, 1);
     s.passenger_gear = std::clamp(remembered_int("passenger_gear", 0), 0, 2);
+    // On unless turned off (2026-12-20; RTS derails).
+    s.derailment = remembered_int("derailment", 1) != 0;
     // After v0.58.0: once, the brake numbers to the books' for every player
     // (the developer, 2026-12-05; testers: with Brakes.dll's the УР charged
     // in II in 20 s, the real valve's 30-40, and the setting was hard to
@@ -254,6 +259,7 @@ void remember_brake_settings(const BrakeSettings& s) {
     remember("own_savpe", std::to_string(s.own_savpe));
     remember("own_couplers", std::to_string(s.own_couplers));
     remember("passenger_gear", std::to_string(s.passenger_gear));
+    remember("derailment", flag(s.derailment));
     if (brake_preset_of(s) == BrakePreset::own) remember("brakes_custom", custom_code(s));
 }
 
@@ -282,6 +288,24 @@ bool draw_brake_settings(BrakeSettings& s, const BrakeSettingsStatus* status, co
         if (!now.train.empty()) {
             row(tr("This train"));
             ImGui::TextWrapped("%s", now.train.c_str());
+        }
+        ImGui::EndTable();
+    }
+    // Derailment (simulation::TrainSettings::derailment, 2026-12-20): the
+    // world's, not a brake setting; shown open, not under the details
+    // (players on the converted ZDSim routes, whose limits do not match
+    // their curves, look for it). A network game's server decides it.
+    if (begin_rows("##derailment_rows")) {
+        row(tr("Derailment"));
+        ImGui::BeginDisabled(now.network);
+        ImGui::Checkbox(tr("on##derailment"), &s.derailment);
+        ImGui::EndDisabled();
+        if (now.network) {
+            note(tr("Only in single player; in a network game the server decides."));
+        } else {
+            note(tr(s.derailment ? "A car comes off the rails on a curve taken too fast and at a hard hit."
+                                 : "No train ever comes off the rails; handy on routes whose speed limits do not match their curves."));
+            note(tr("In a network game the server decides."));
         }
         ImGui::EndTable();
     }

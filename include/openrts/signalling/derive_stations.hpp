@@ -97,10 +97,21 @@ struct RouteTrack {
         std::uint32_t item = 0; // its first TDB item
     };
 
+    // A diamond crossing (simulation/diamonds.hpp): two pieces crossing at grade with no switch. Each
+    // side: where the other's centre line crosses it and the span of it that fouls the other (metres
+    // from its a, cut at its ends). The interlocking makes both spans one section.
+    struct Diamond {
+        std::uint32_t piece[2] = {no_piece, no_piece};
+        double at[2]{}, from[2]{}, to[2]{};
+        double angle_deg = 0.0;
+        bool items = false; // the track database's CrossoverItems name it
+    };
+
     std::vector<Node> nodes;
     std::vector<Piece> pieces;
     std::vector<Signal> signals;
     std::vector<Mark> marks;
+    std::vector<Diamond> diamonds;
     std::vector<std::string> notes; // what was odd (a junction with three branches, a mark with no other end)
 
     // A piece's point at `offset` (metres from a), on its line.
@@ -150,6 +161,9 @@ struct DerivedStation {
     std::vector<std::string> parks; // in the order first met
     std::vector<RouteTrack::Span> area;
     std::vector<StationCut> cuts;
+    // Its parks' junctions out on the line (RouteTrack nodes): its area keeps the switch, the line
+    // through it is a stretch's track (testers 2026-12-21).
+    std::vector<std::uint32_t> line_junctions;
     bool from_labels = false, from_platforms = false, from_rtsdb = false;
     std::size_t signals = 0; // named signals in its area
 };

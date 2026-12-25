@@ -330,6 +330,7 @@ The game can also be started directly:
 | `--spawn cab\|car\|above` | start in the cab, beside the car or above the train |
 | `--realistic-air` | every train on the openRTS realistic air (as the Train window's checkbox) |
 | `--physical-air` | the same with the pneumatics of parts for this run (experimental, `docs/pneumatics.md`); the Train window's choice stays |
+| `--no-derail` | no train comes off the rails in this single player run; the "Derailment" setting stays (in a network game the server decides) |
 | `--time 06:30:00`, `--speed <x>` | time of day and how fast it runs |
 | `--season spring\|summer\|autumn\|winter` | season |
 | `--weather clear\|snow\|rain` | weather |

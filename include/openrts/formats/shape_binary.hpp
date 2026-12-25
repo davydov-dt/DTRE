@@ -24,6 +24,10 @@ struct ShapeMeshVertex {
     // (ambient) colour, colour2 the emissive colour used by vertex-colour lighting.
     std::uint32_t colour1{};
     std::uint32_t colour2{};
+    // The second UV set (`vertex_uvs ( 2 <first> <second> )`; glTF's
+    // TEXCOORD_1), read by material maps with `uv: 1` (pbr-materials.md);
+    // the first set's again where the vertex has none.
+    float uv2[2]{};
 };
 
 struct ShapeMesh {
@@ -122,6 +126,8 @@ struct ShapeModel {
     // a single-level shape. The hierarchy is the first level's.
     std::vector<float> level_distances;
     std::vector<ShapeAnimation> animations;
+    // Some vertex has a second UV set (ShapeMeshVertex::uv2).
+    bool second_uv = false;
     std::string error;
 
     [[nodiscard]] bool ok() const noexcept {

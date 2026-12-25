@@ -116,6 +116,22 @@ std::optional<Project> load_project(const fs::path& folder, std::string& error) 
                 if (!folder_value.is_string()) return bad(folder_value, "drop_folders: a folder expected");
                 p.drop_folders[kind] = folder_value.string;
             }
+        } else if (key == "new_ground") {
+            if (!value.is_object()) return bad(value, "new_ground: an object expected");
+            for (const auto& [name, field] : value.members) {
+                if (name == "height") {
+                    if (!field.is_number()) return bad(field, "new_ground: height: a number expected");
+                    p.new_ground.height = field.number;
+                } else if (name == "tiling") {
+                    if (!field.is_number() || !(field.number > 0.0)) return bad(field, "new_ground: tiling: a number over 0 expected");
+                    p.new_ground.tiling = field.number;
+                } else if (name == "material" || name == "texture" || name == "microtexture") {
+                    if (!field.is_string()) return bad(field, "new_ground: " + name + ": a file name expected");
+                    (name == "material" ? p.new_ground.material : name == "texture" ? p.new_ground.texture : p.new_ground.microtexture) = field.string;
+                } else {
+                    return bad(field, "new_ground: unknown field \"" + name + "\"");
+                }
+            }
         } else if (key == "track_limits") {
             if (!value.is_object()) return bad(value, "track_limits: an object expected");
             for (const auto& [name, number] : value.members) {
@@ -159,6 +175,25 @@ std::string project_text(const Project& p) {
         first = false;
     }
     out << (first ? "}" : " }") << ",\n";
+    if (!p.new_ground.empty()) {
+        const auto& g = p.new_ground;
+        out << "  new_ground: {";
+        const char* comma = " ";
+        if (g.height) {
+            out << comma << "height: " << json5::number(*g.height);
+            comma = ", ";
+        }
+        if (!g.material.empty()) {
+            out << comma << "material: " << json5::quote(g.material) << ", tiling: " << json5::number(g.tiling);
+            comma = ", ";
+        }
+        if (!g.texture.empty()) {
+            out << comma << "texture: " << json5::quote(g.texture);
+            comma = ", ";
+            if (!g.microtexture.empty()) out << ", microtexture: " << json5::quote(g.microtexture);
+        }
+        out << " },\n";
+    }
     if (p.track_limits != TrackLimits{}) {
         auto limits = p.track_limits;
         out << "  track_limits: {";

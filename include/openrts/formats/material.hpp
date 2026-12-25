@@ -52,11 +52,35 @@ enum class ShadowMode : std::uint8_t { automatic, opaque, mask, transmission, no
 [[nodiscard]] const char* normal_y_name(NormalY y) noexcept;
 
 // A map a material file names: as written, and the file that named it (its
-// folder resolves the path).
+// folder resolves the path), and the UV set it is read by: 0 the first (the
+// shape's texture's), 1 the second (`{ texture: "...", uv: 1 }`; a shape's
+// `vertex_uvs ( 2 ... )`, glTF's TEXCOORD_1; the first where a model has
+// none). The base colour is always read by the first.
 struct MaterialMap {
     std::string path; // as written, '/' or '\'
     std::string from; // the material file's virtual path
+    std::uint8_t uv = 0;
     bool operator==(const MaterialMap&) const = default;
+};
+
+// A layer laid over the surface where one channel of the material's `mask`
+// says (openRTS; pbr-materials.md "Mask layers"): rust, dust, oil, moss, worn
+// paint, as the artist paints them. Its weight is the channel (0..1, read
+// as stored, no gamma) times `strength`, at most 1; where it lies it brings
+// its colour (mixed in, or multiplied for a tint or dirt), its roughness and
+// its metallic, each only when given. Up to four, laid in order.
+enum class MaskChannel : std::uint8_t { r, g, b, a };
+enum class LayerBlend : std::uint8_t { mix, multiply };
+inline constexpr std::size_t max_mask_layers = 4;
+struct MaskLayer {
+    std::string name; // for the inspector and, later, the mods (a layer's strength set from Luau)
+    MaskChannel channel = MaskChannel::r;
+    std::optional<std::array<float, 3>> colour; // linear, as base_color_factor
+    LayerBlend blend = LayerBlend::mix;
+    std::optional<float> roughness; // 0..1
+    std::optional<float> metallic;  // 0..1
+    float strength = 1.0f;          // 0..4
+    bool operator==(const MaskLayer&) const = default;
 };
 
 // Some of a material's fields; the ones not set come from the layer below.
@@ -83,6 +107,10 @@ struct MaterialPatch {
     // Snow lying on the model (openRTS): the colour of the snow, its alpha
     // where it lies; shown as the winter or a snowfall has it, unseen in summer.
     std::optional<MaterialMap> snow;
+    // The mask (each channel a layer's weight) and the layers over it; a new
+    // `layers` replaces the ones below as a whole.
+    std::optional<MaterialMap> mask;
+    std::optional<std::vector<MaskLayer>> layers;
     std::optional<AlphaMode> alpha_mode;  // the ray shadows' (shadow_caster); the drawing's not applied yet
     std::optional<float> alpha_cutoff;    // a cut-out's alpha a texel passes over (the drawing, its depth, the rays)
     std::optional<ShadowMode> shadow_mode;
@@ -125,6 +153,8 @@ struct Material {
     float height_scale = 0.01f;
     float height_reference = 1.0f;
     std::optional<MaterialMap> snow;
+    std::optional<MaterialMap> mask;
+    std::vector<MaskLayer> layers; // drawn only with a mask
     bool wet = false;
     std::optional<AlphaMode> alpha_mode;
     std::optional<float> alpha_cutoff;

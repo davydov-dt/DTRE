@@ -372,7 +372,9 @@ makes them visible.
 ## Paths and the reserved way (2026-11-01)
 
 - A train with a path has a movement authority (its reserved way,
-  `paths.md`); heads beyond it run with `enabled` 0 (RTS 0x508520).
+  `paths.md`); heads beyond it run with `enabled` 0 (RTS 0x508520). A path
+  ending on a stub track holds it to the buffer stop (2026-12-21), so the
+  stop signal there runs enabled and the entry signal lets the train in.
 - A pass is judged by the aspect shown while the train was still beyond the
   passing distance (RTS no longer runs an object being passed for the
   train); the train's own front reaching the signal no longer turns the pass

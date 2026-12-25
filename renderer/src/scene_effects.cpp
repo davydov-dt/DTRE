@@ -2,6 +2,7 @@
 #include <openrts/renderer/webgpu_context.hpp>
 #include <openrts/renderer/renderer_capabilities.hpp>
 #include <openrts/renderer/ray_scene.hpp>
+#include <openrts/renderer/benchmark_overrides.hpp>
 #include <openrts/renderer/gpu_pass_timer.hpp>
 #include <openrts/renderer/moving_cars.hpp>
 
@@ -529,6 +530,10 @@ struct SceneEffects::Impl {
     // sky_fresh and sky_filtered by turns, the last into ao_sky.
     WGPUBindGroupLayout sky_denoise_layout = nullptr;
     std::array<WGPUComputePipeline, 5> sky_denoise{};
+    // With the rays' grid at half the size (ray_sky_half): the denoiser's
+    // first four passes there, then this one (effects/ray_sky_upsample, the
+    // denoiser's layout and sky_denoise_last's group) to ao_sky.
+    WGPUComputePipeline sky_upsample = nullptr;
     std::array<WGPUBindGroup, 2> sky_denoise_first{}; // sky_kept_frames[turn] -> sky_filtered
     WGPUBindGroup sky_denoise_there = nullptr;        // sky_filtered -> sky_fresh
     WGPUBindGroup sky_denoise_back = nullptr;         // sky_fresh -> sky_filtered
@@ -542,6 +547,7 @@ struct SceneEffects::Impl {
     std::array<Texture, 2> sky_kept_frames;  // the frames' average and its moments, the last frame's and this one's
     Texture ao_sky;                          // two layers: the occlusion and the sky seen; the light thrown back
     bool sky_this_frame = false;
+    bool sky_half = false; // the rays' textures at half the frame's size (ray_sky_half), as made
     mutable std::uint32_t sky_turn = 0; // sky_kept_frames[sky_turn] written this frame
     mutable bool sky_kept = false; // the other holds the last frame's (set as it is recorded)
     // The reflections by rays (effects/ray_reflect, 2026-12-10): the
@@ -587,18 +593,18 @@ struct SceneEffects::Impl {
                && reflect_denoise_there && reflect_denoise_last && reflect_pipeline && reflect_keep
                && std::all_of(reflect_denoise.begin(), reflect_denoise.end(), [](auto p) { return p != nullptr; });
     }
-    void ensure_sky(const bool wanted, const bool reflections) {
+    void ensure_sky(const bool wanted, const bool reflections, const bool half) {
         const bool make = wanted && ao_is_real && ao.texture;
         // Three layers wherever the reflections can be (their layer unread
         // while they are off): switching them makes or drops their own
         // textures alone. Until 2026-12-11 the sky's were all made again
         // with them, their frames lost.
         const std::uint32_t layers = reflect_pipeline ? 3u : 2u;
-        const bool fits = ao_sky.texture && ao_sky.width == ao.width && ao_sky.height == ao.height && ao_sky.layers == layers;
+        const bool fits = ao_sky.texture && ao_sky.width == ao.width && ao_sky.height == ao.height && ao_sky.layers == layers && sky_half == half;
         const bool sky_fits = make == static_cast<bool>(ao_sky.texture) && (!make || fits);
         const bool reflect = make && reflections && reflect_pipeline;
         if (sky_fits && reflect == static_cast<bool>(ao_reflect)) return;
-        if (!sky_fits) make_sky(make, layers);
+        if (!sky_fits) make_sky(make, layers, half);
         release_reflect();
         if (reflect && ao_sky.texture) make_reflect();
         release_groups();
@@ -625,23 +631,26 @@ struct SceneEffects::Impl {
         ao_reflect = wgpuTextureCreateView(ao_sky.texture, &layer);
     }
     // The sky's rays' textures (ensure_sky): made again (`make`) or dropped.
-    void make_sky(const bool make, const std::uint32_t layers) {
+    void make_sky(const bool make, const std::uint32_t layers, const bool half) {
         for (auto* texture : {&sky_raw, &thrown_up, &thrown_down, &sky_guide, &sky_fresh, &sky_filtered, &sky_kept_frames[0], &sky_kept_frames[1], &ao_sky,
                               &kept_light})
             texture->release();
         release_reflect();
         sky_kept = false;
+        sky_half = half;
         if (make) {
             ++ray_textures_made;
             const auto usage = WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding;
-            sky_raw = make_texture(device, ray_light_format, usage, ao.width, ao.height, 1, WGPUTextureViewDimension_2D);
-            thrown_up = make_texture(device, ray_light_format, usage, ao.width, ao.height, 1, WGPUTextureViewDimension_2D);
-            thrown_down = make_texture(device, ray_light_format, usage, ao.width, ao.height, 1, WGPUTextureViewDimension_2D);
-            sky_guide = make_texture(device, sky_guide_format, usage, ao.width, ao.height, 1, WGPUTextureViewDimension_2D);
-            sky_fresh = make_texture(device, ray_light_format, usage, ao.width, ao.height, 2, WGPUTextureViewDimension_2DArray);
-            sky_filtered = make_texture(device, ray_light_format, usage, ao.width, ao.height, 2, WGPUTextureViewDimension_2DArray);
+            // The rays' grid: the frame's size, or half of it (ray_sky_half).
+            const std::uint32_t grid_width = half ? (ao.width + 1) / 2 : ao.width, grid_height = half ? (ao.height + 1) / 2 : ao.height;
+            sky_raw = make_texture(device, ray_light_format, usage, grid_width, grid_height, 1, WGPUTextureViewDimension_2D);
+            thrown_up = make_texture(device, ray_light_format, usage, grid_width, grid_height, 1, WGPUTextureViewDimension_2D);
+            thrown_down = make_texture(device, ray_light_format, usage, grid_width, grid_height, 1, WGPUTextureViewDimension_2D);
+            sky_guide = make_texture(device, sky_guide_format, usage, grid_width, grid_height, 1, WGPUTextureViewDimension_2D);
+            sky_fresh = make_texture(device, ray_light_format, usage, grid_width, grid_height, 2, WGPUTextureViewDimension_2DArray);
+            sky_filtered = make_texture(device, ray_light_format, usage, grid_width, grid_height, 2, WGPUTextureViewDimension_2DArray);
             for (auto& kept : sky_kept_frames)
-                kept = make_texture(device, ray_light_format, usage, ao.width, ao.height, 2, WGPUTextureViewDimension_2DArray);
+                kept = make_texture(device, ray_light_format, usage, grid_width, grid_height, 2, WGPUTextureViewDimension_2DArray);
             ao_sky = make_texture(device, ray_light_format, usage, ao.width, ao.height, layers, WGPUTextureViewDimension_2DArray);
             // The frame's light kept (keep_frame), at half the size: made here,
             // as the frame begins. Made by keep_frame, after the main pass, it
@@ -1010,7 +1019,7 @@ struct SceneEffects::Impl {
                               &ao_sky, &kept_light, &kept_stand_in, &reflect_source_stand_in})
             texture->release();
         release_reflect();
-        for (const auto pipeline : {sky_pipeline, sky_blur, sky_keep, keep_pipeline, cache_resolve, cache_update, reflect_pipeline, reflect_keep}) {
+        for (const auto pipeline : {sky_pipeline, sky_blur, sky_keep, sky_upsample, keep_pipeline, cache_resolve, cache_update, reflect_pipeline, reflect_keep}) {
             if (pipeline) wgpuComputePipelineRelease(pipeline);
         }
         for (const auto pipeline : sky_denoise) {
@@ -1232,7 +1241,8 @@ struct SceneEffects::Impl {
     // The sky seen by rays ready to be drawn: its passes' groups made.
     [[nodiscard]] bool sky_ready() const noexcept {
         return sky_group && sky_blur_group && sky_keep_groups[0] && sky_keep_groups[1] && sky_denoise_first[0] && sky_denoise_first[1]
-               && sky_denoise_there && sky_denoise_back && sky_denoise_last && std::all_of(sky_denoise.begin(), sky_denoise.end(), [](auto p) { return p != nullptr; });
+               && sky_denoise_there && sky_denoise_back && sky_denoise_last && (!sky_half || sky_upsample)
+               && std::all_of(sky_denoise.begin(), sky_denoise.end(), [](auto p) { return p != nullptr; });
     }
 
     void ensure_groups() {
@@ -1860,6 +1870,7 @@ SceneEffects::SceneEffects(const WGPUDevice device) : impl_(std::make_unique<Imp
                 };
                 impl.sky_denoise[k] = make_compute(device, impl.sky_denoise_layout, denoise_code, "ray_sky_denoise", constants);
             }
+            impl.sky_upsample = make_compute(device, impl.sky_denoise_layout, header + detail::shader_code("effects/ray_sky_upsample"), "ray_sky_upsample");
             // The frame's light kept (effects/radiance_keep): the uniform (0),
             // the pre-pass depth (1), the frame drawn (2), the light kept (3),
             // the trains' own depth (4: which texels a train's).
@@ -2157,7 +2168,13 @@ void SceneEffects::begin_frame(const SceneEffectView& view, const ModelLighting&
                    (std::max)(view.height, 1u), s.occlusion_low);
     // The reflections by rays with the light thrown back (its frame kept and
     // cells light what they meet).
-    impl.ensure_sky(sky_rays, sky_rays && s.ray_reflections && s.ray_bounce);
+    // The rays' grid at half the size (ray_sky_half; OPENRTS_SKY_HALF=off
+    // keeps it whole for a whole run, a check).
+    static const bool sky_half_refused = [] {
+        const char* value = std::getenv("OPENRTS_SKY_HALF");
+        return value && std::string_view(value) == "off";
+    }();
+    impl.ensure_sky(sky_rays, sky_rays && s.ray_reflections && s.ray_bounce, s.ray_sky_half && !sky_half_refused);
     impl.ensure_groups();
 
     const auto inverse_view = glm::inverse(view.view);
@@ -2234,9 +2251,12 @@ void SceneEffects::begin_frame(const SceneEffectView& view, const ModelLighting&
         }
     }
     frame.flags[0] = active && s.clustered_lights ? 1u : 0u;
-    frame.flags[1] = active && s.ambient_occlusion && impl.ao_is_real ? (s.show_occlusion ? 2u : 1u) : 0u;
-    impl.camera_depth_wanted =
-        active && (s.ambient_occlusion || s.bloom || s.light_shafts || s.temporal_aa || rays || sky_rays) && impl.ao_is_real && impl.depth.view;
+    // The benchmark's A/B part without the depth pre-pass: no camera depth,
+    // nor the occlusion made from it (benchmark_overrides.hpp).
+    const bool no_prepass = benchmark_no_camera_depth();
+    frame.flags[1] = active && s.ambient_occlusion && impl.ao_is_real && !no_prepass ? (s.show_occlusion ? 2u : 1u) : 0u;
+    impl.camera_depth_wanted = active && (s.ambient_occlusion || s.bloom || s.light_shafts || s.temporal_aa || rays || sky_rays) && impl.ao_is_real
+                               && impl.depth.view && !no_prepass;
     // The trains' own depth: the temporal AA's motion, and which pixels of
     // the sky's rays kept over the frames move with the eye's car
     // (effects/ray_sky_keep).
@@ -2263,7 +2283,9 @@ void SceneEffects::begin_frame(const SceneEffectView& view, const ModelLighting&
         frame.cloud_sun = clouds.sun;
         frame.cloud_edge = glm::vec4{clouds.edge, clouds.low_sun, 0.0f};
     }
-    if (ring.on) frame.aerial.x = 0.6f / fog_end;
+    // Its Atmosphere's haze thicker or clearer than the Earth's air: so much
+    // more (or less, a quarter left at least) extinction near the ground.
+    if (ring.on) frame.aerial.x = ring.haze == 0.0f ? 0.6f / fog_end : (std::max)(0.6f / fog_end + ring.haze, 0.15f / fog_end);
     // haze.w: RTS's fog strength, its fog colour's alpha (the fog shaders
     // scale their fog by it; the sky makes it 0 once the sun is 2 degrees
     // down, rts_sky.cpp): the land's end turns into the fog colour only so far.
@@ -2346,7 +2368,8 @@ void SceneEffects::begin_frame(const SceneEffectView& view, const ModelLighting&
     frame.previous_clip = impl.last_clip;
     frame.previous_eye = glm::vec4{impl.last_eye, 0.0f};
     frame.previous_riding = view.riding && impl.last_riding ? *impl.last_riding * glm::inverse(*view.riding) : glm::mat4{1.0f};
-    frame.light = glm::vec4{bounce ? 1.0f : 0.0f, 0.0f, std::clamp(s.ray_bounce_strength, 0.0f, 2.0f), 0.0f};
+    // y: the rays' grid's step (2: half the size, ray_sky_half).
+    frame.light = glm::vec4{bounce ? 1.0f : 0.0f, impl.sky_half ? 2.0f : 1.0f, std::clamp(s.ray_bounce_strength, 0.0f, 2.0f), 0.0f};
     // The reflections by rays (effects/ray_reflect): surfaces up to 0.65
     // rough (RTS's LoShine 0.5, HiShine 0.35; the default 1.0 none), their
     // rays out to 250 m; the last frame's averaged where it was traced, the
@@ -3049,15 +3072,17 @@ void SceneEffects::Impl::record_camera(const WGPUCommandEncoder encoder, const D
         const auto writes = compute_pass_timestamps(GpuPass::ray_sky);
         const WGPUComputePassDescriptor compute_descriptor{.timestampWrites = writes ? &*writes : nullptr};
         const auto compute = wgpuCommandEncoderBeginComputePass(encoder, &compute_descriptor);
+        // The rays' grid (the frame's size or half of it, ray_sky_half).
+        const auto grid_x = (sky_raw.width + 7) / 8, grid_y = (sky_raw.height + 7) / 8;
         wgpuComputePassEncoderSetPipeline(compute, sky_pipeline);
         wgpuComputePassEncoderSetBindGroup(compute, 0, sky_group, 0, nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(compute, (ao_sky.width + 7) / 8, (ao_sky.height + 7) / 8, 1);
+        wgpuComputePassEncoderDispatchWorkgroups(compute, grid_x, grid_y, 1);
         wgpuComputePassEncoderSetPipeline(compute, sky_blur);
         wgpuComputePassEncoderSetBindGroup(compute, 0, sky_blur_group, 0, nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(compute, (ao_sky.width + 7) / 8, (ao_sky.height + 7) / 8, 1);
+        wgpuComputePassEncoderDispatchWorkgroups(compute, grid_x, grid_y, 1);
         wgpuComputePassEncoderSetPipeline(compute, sky_keep);
         wgpuComputePassEncoderSetBindGroup(compute, 0, sky_keep_groups[sky_turn], 0, nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(compute, (ao_sky.width + 7) / 8, (ao_sky.height + 7) / 8, 1);
+        wgpuComputePassEncoderDispatchWorkgroups(compute, grid_x, grid_y, 1);
         wgpuComputePassEncoderEnd(compute);
         wgpuComputePassEncoderRelease(compute);
         // The denoiser's five passes (a pass of their own, their own time):
@@ -3066,11 +3091,20 @@ void SceneEffects::Impl::record_camera(const WGPUCommandEncoder encoder, const D
         const auto filter_writes = compute_pass_timestamps(GpuPass::ray_sky_denoise);
         const WGPUComputePassDescriptor filter_descriptor{.timestampWrites = filter_writes ? &*filter_writes : nullptr};
         const auto filter = wgpuCommandEncoderBeginComputePass(encoder, &filter_descriptor);
+        // At half the size the first four (1 to 8 of its pixels apart: 2 to
+        // 16 of the frame's, as wide as the five at the full size), the
+        // last into sky_fresh, then brought to the frame's pixels.
         const std::array<WGPUBindGroup, 5> denoise_groups{sky_denoise_first[sky_turn], sky_denoise_there, sky_denoise_back, sky_denoise_there,
                                                           sky_denoise_last};
-        for (std::size_t k = 0; k < denoise_groups.size(); ++k) {
+        const std::size_t passes = sky_half ? 4 : denoise_groups.size();
+        for (std::size_t k = 0; k < passes; ++k) {
             wgpuComputePassEncoderSetPipeline(filter, sky_denoise[k]);
             wgpuComputePassEncoderSetBindGroup(filter, 0, denoise_groups[k], 0, nullptr);
+            wgpuComputePassEncoderDispatchWorkgroups(filter, grid_x, grid_y, 1);
+        }
+        if (sky_half) {
+            wgpuComputePassEncoderSetPipeline(filter, sky_upsample);
+            wgpuComputePassEncoderSetBindGroup(filter, 0, sky_denoise_last, 0, nullptr);
             wgpuComputePassEncoderDispatchWorkgroups(filter, (ao_sky.width + 7) / 8, (ao_sky.height + 7) / 8, 1);
         }
         wgpuComputePassEncoderEnd(filter);

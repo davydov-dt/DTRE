@@ -29,7 +29,7 @@
 
 namespace openrts::assets {
 
-inline constexpr std::uint32_t gltf_importer_version = 2;
+inline constexpr std::uint32_t gltf_importer_version = 3; // 3: TEXCOORD_1, maps' uv sets
 
 struct GltfImportOptions {
     float scale = 1.0f;

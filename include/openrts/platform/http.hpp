@@ -1,9 +1,10 @@
 #pragma once
 
-// The network's one request: a GET over HTTPS (Windows: WinHTTP through
-// the system's proxy, HTTP/2 where the system has it; elsewhere it fails).
+// The network's requests: a GET over HTTPS (Windows: WinHTTP through the
+// system's proxy, HTTP/2 where the system has it; elsewhere it fails).
 // Taken out of the start menu's updates (game/src/update.cpp) for the map
-// editor's tile overlays (docs/editor.md 3.4); both use it.
+// editor's tile overlays (docs/editor.md 3.4); both use it. And a request
+// with a body (http_send) for the benchmark's site.
 
 #include <cstddef>
 #include <functional>
@@ -38,6 +39,20 @@ struct HttpResponse {
 // stops it: `error` then only says it was stopped, the caller tells why:
 // its cancel, a file it could not write).
 [[nodiscard]] HttpResponse http_get(const HttpRequest& request, const std::function<bool(const char*, std::size_t)>& sink = {});
+
+// A request with a body (POST, DELETE ...): the benchmark's upload to its
+// site (docs/benchmark.md). https://, or http:// to this computer alone
+// (127.0.0.1, localhost, [::1]: a site run locally for tests). The answer's
+// body whatever its status; `error` when there was none.
+struct HttpSend {
+    std::string method = "POST";
+    std::string url;
+    std::string user_agent; // required
+    std::vector<std::pair<std::string, std::string>> headers; // "Content-Type" ...
+    std::string body;
+    std::size_t most = 1u << 20; // the answer's most bytes
+};
+[[nodiscard]] HttpResponse http_send(const HttpSend& request);
 
 // The usual case: a 200's body, else nullopt and why ("HTTP 404", the
 // system's message).

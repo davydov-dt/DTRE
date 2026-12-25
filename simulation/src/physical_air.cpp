@@ -438,8 +438,9 @@ void PhysicalAir::step(std::vector<CarState>& cars, const AirInputs& inputs, con
             auto& car = cars[i];
             auto& c = b.cars[i];
             auto& rec = records_[i];
-            // The pipe's leaks (the car's own, its wear's), from every cell.
-            float leak = car.definition ? car.definition->brakes.train_pipe_leak_rate : 0.0f;
+            // The pipe's leaks (its wear's), from every cell; the file's
+            // TrainPipeLeakRate not, as in RTS (realistic_air.cpp).
+            float leak = 0.0f;
             const float p_tee = gauge(net.pressure(c.parts.tee()));
             if (car.wear.pipe_leak > 0.0f) leak += car.wear.pipe_leak / 60.0f * (p_tee / 5.0f);
             if (leak > 0.0f) {

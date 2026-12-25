@@ -411,6 +411,11 @@ std::span<const RouteId> Infrastructure::routes_from(SignalId start) const {
     return {routes_by_start_.data() + routes_from_[ix(start)], routes_from_[ix(start) + 1] - routes_from_[ix(start)]};
 }
 
+std::span<const CrossingPass> Infrastructure::crossings_of(const RouteId id) const {
+    if (ix(id) >= crossings_of_.size()) return {};
+    return crossings_of_[ix(id)];
+}
+
 std::size_t Infrastructure::table_routes() const {
     std::size_t n = routes.size();
     while (n > 0 && routes[n - 1].beyond_entry) --n;
@@ -531,6 +536,35 @@ void Infrastructure::finish() {
             if (next[0] == no_edge || next[1] != no_edge || edges[next[0]].section != r.destination) break; // the buffer, a switch, another section
             r.tail.push_back(next[0]);
             node = far_node(next[0], r.dir);
+        }
+    }
+    // The diamond crossings: in the hash, and each route's passes over them (its path and its tail).
+    crossings_of_.assign(routes.size(), {});
+    if (!crossings.empty()) {
+        std::map<std::uint32_t, std::vector<std::pair<std::uint32_t, std::uint8_t>>> at_edge;
+        for (std::size_t c = 0; c < crossings.size(); ++c)
+            for (std::uint8_t k = 0; k < 2; ++k)
+                for (const auto e : crossings[c].sides[k]) {
+                    at_edge[e].push_back({static_cast<std::uint32_t>(c), k});
+                    h.add(static_cast<std::uint64_t>(0x63726f7373000000ull + c * 2 + k));
+                    h.add(static_cast<std::uint64_t>(e));
+                }
+        for (std::size_t i = 0; i < routes.size(); ++i) {
+            auto& passes = crossings_of_[i];
+            const auto& r = routes[i];
+            for (const auto* list : {&r.path, &r.tail})
+                for (const auto e : *list) {
+                    const auto it = at_edge.find(e);
+                    if (it == at_edge.end()) continue;
+                    for (const auto& [c, k] : it->second) {
+                        auto p = std::find_if(passes.begin(), passes.end(), [&](const CrossingPass& x) { return x.crossing == c && x.side == k; });
+                        if (p == passes.end()) {
+                            passes.push_back({c, k, {}});
+                            p = passes.end() - 1;
+                        }
+                        if (std::find(p->sections.begin(), p->sections.end(), edges[e].section) == p->sections.end()) p->sections.push_back(edges[e].section);
+                    }
+                }
         }
     }
     const auto digest = h.digest();

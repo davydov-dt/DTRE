@@ -395,7 +395,8 @@ add_library(openrts_text STATIC ui/src/text.cpp ui/src/text_editor.cpp ui/src/te
     ui/src/text_log_net.cpp ui/src/text_log_window.cpp ui/src/text_log_scene.cpp ui/src/text_fields.cpp ui/src/text_air.cpp
     ui/src/text_dispatch.cpp ui/src/text_dispatch_dsp.cpp ui/src/text_dispatch_queue.cpp ui/src/text_dispatch_auto.cpp
     ui/src/text_dispatch_author.cpp ui/src/text_dispatch_line.cpp ui/src/text_dispatch_graph.cpp ui/src/text_benchmark.cpp
-    ui/src/text_menu.cpp ui/src/text_mods.cpp ui/src/text_signalling.cpp ui/src/text_diagram.cpp ui/src/text_tape.cpp ui/src/text_timetables.cpp)
+    ui/src/text_menu.cpp ui/src/text_mods.cpp ui/src/text_signalling.cpp ui/src/text_diagram.cpp ui/src/text_tape.cpp ui/src/text_timetables.cpp
+    ui/src/text_sky.cpp)
 openrts_configure_target(openrts_text)
 target_link_libraries(openrts_text PUBLIC openrts_core)
 add_subdirectory(script)
@@ -580,8 +581,9 @@ endif()
 # openRTS's own packs (docs/vfs.md, "openRTS's own packs"): packs/thunder,
 # packs/stock (the stock rules in Luau, docs/scripting.md), packs/snow (the
 # bodies' snow masks in MATERIALS, docs/pbr-materials.md), packs/rails (the
-# track's PBR materials in MATERIALS) and packs/cargo (openRTS's own cargo
-# kinds and their textures, docs/cargo.md)
+# track's PBR materials in MATERIALS), packs/cargo (openRTS's own cargo
+# kinds and their textures, docs/cargo.md) and packs/ek (routes' ЭК
+# corrections in GLOBAL/OPENRTS/EK, docs/brakes-dll-replacement.md)
 # packed by openrts-pack into PACKS beside the game, the viewer and the
 # server (the launcher starts build/server/<config>/openrts-server.exe, which
 # runs the trains: without the stock rules a multiple unit's compressor was a
@@ -611,6 +613,9 @@ if(OPENRTS_BUILD_TOOLS AND TARGET openrts_pack)
                     --kind global
             COMMAND $<TARGET_FILE:openrts_pack> pack "${CMAKE_SOURCE_DIR}/packs/cargo"
                     -o "$<TARGET_FILE_DIR:${program}>/PACKS/openrts-cargo.zip" --method deflate --name openrts-cargo
+                    --kind global
+            COMMAND $<TARGET_FILE:openrts_pack> pack "${CMAKE_SOURCE_DIR}/packs/ek" --as GLOBAL/OPENRTS/EK
+                    -o "$<TARGET_FILE_DIR:${program}>/PACKS/openrts-ek.zip" --method deflate --name openrts-ek
                     --kind global)
     endforeach()
     if(openrts_pack_commands)

@@ -97,6 +97,18 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
 
     s.tcp_ = std::make_unique<TcpServer>();
     s.tcp_->set_protocol(settings.protocol);
+    // Behind a proxy that sends the PROXY header (--proxy-protocol): the
+    // players' own addresses from it, from those proxies alone.
+    if (!settings.proxy_protocol.empty()) {
+        ProxyTrust trust;
+        if (!trust.set(settings.proxy_protocol, error)) {
+            error = trf("--proxy-protocol: %s", error.c_str());
+            return nullptr;
+        }
+        if (!trust.empty()) lines.push_back(trf("the PROXY protocol: the players' addresses from the proxy at %s (its header required from it)",
+                                                trust.text().c_str()));
+        s.tcp_->set_proxy_trust(std::move(trust));
+    }
     if (!s.tcp_->listen(settings.port, error, settings.local)) return nullptr;
     ServerOptions options;
     options.protocol = settings.protocol == 1 ? 1 : 2;
@@ -107,6 +119,7 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     options.weather = settings.weather == 3 ? std::uint8_t{2} : settings.weather;
     options.storm = settings.weather == 3;
     options.weather_dynamic = settings.weather_dynamic;
+    options.weather_effects = settings.weather_effects;
     options.counts = counts;
     options.time_of_day = settings.time_of_day;
     options.admit = settings.admit;
@@ -120,8 +133,12 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     options.fast_positions = settings.fast_positions;
     options.server_runs_trains = settings.server_runs_trains;
     options.physical_air = settings.physical_air;
+    options.derailment = settings.derailment;
+    server_log(settings.derailment ? tr("derailment: on (a car of the server's trains comes off the rails on a curve too fast and at a hard hit)")
+                                   : tr("derailment: off (no train the server runs comes off the rails)"));
     options.udp_positions = settings.udp_positions;
     options.voice = settings.voice;
+    options.silence_limit = settings.silence_limit;
     if (settings.voice && settings.record_voice) {
         // <data>/voice_records/<YYYY-MM-DD_HH-MM-SS>: this run's talks.
         const std::time_t started = std::time(nullptr);
@@ -140,6 +157,7 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     // What goes in and out, into a dump while one is written (packet_dump.hpp;
     // `packets on|off`, the window's "Packet dump", --packet-dump).
     s.dump_ = std::make_unique<PacketDump>(settings.data / "packet_dumps");
+    s.dump_->set_keep(settings.packet_dump_keep);
     s.dumping_ = std::make_unique<DumpingTransport>(*s.tcp_, *s.dump_);
     s.game_ = std::make_unique<GameServer>(*s.dumping_, options, route.network(), route.signals());
     // The forms at the players and the mods' messages (protocol v2 revision 3).
@@ -717,7 +735,8 @@ void ServerSession::step(const double now) {
             // broken one) costs that package, not the server with everyone on
             // it; the journal says which.
             try {
-                game_->received(event.connection, event.id, event.body, {.train = event.stamp_train, .version = event.stamp_version}, event.at_us);
+                game_->received(event.connection, event.id, event.body, {.train = event.stamp_train, .version = event.stamp_version}, event.at_us,
+                                event.datagram);
             } catch (const std::exception& e) {
                 const auto name = net::package_name(event.id);
                 game_->log_line(trf("error in package 0x%04X %s (%zu bytes) from connection %u: %s", static_cast<unsigned>(event.id),
@@ -850,6 +869,10 @@ std::string ServerSession::command(const std::string_view line, bool& quit) {
 
 std::uint16_t ServerSession::port() const {
     return tcp_->port();
+}
+
+std::vector<ConnectionTraffic> ServerSession::traffic() const {
+    return tcp_->traffic();
 }
 
 } // namespace openrts::server

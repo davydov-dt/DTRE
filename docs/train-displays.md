@@ -172,7 +172,7 @@ are each car's own:
 | `Limit` | the speed limit where the train is (0: none known) | km/h |
 | `LimitAhead`, `LimitAheadDistance` | the next different limit and how far it is (0: none) | km/h, m |
 | `Signal` | a signal ahead is known | yes / no |
-| `SignalColour` | its colour: `red`, `yellow`, `green`, `white` or empty | text |
+| `SignalColour` | its colour: `red`, `yellow`, `green`, `white`, `blue` or empty; its top light as the signal is drawn (a flashing yellow `CLEAR_2` is `yellow`), `red` at a stop aspect and `white` at a call-on one (by its aspect until 2026-12-21) | text |
 | `SignalDistance`, `SignalSpeed` | how far it is, the speed it allows (0: none given) | m, km/h |
 | `CabSignal` | the cab signal (АЛСН): `К`, `КЖ`, `Ж`, `З`, `Б` or empty while it is off; the player's train | text |
 | `CabSignalCode` | the same as the DLL's `Cabin::Signal` aspect 0..7, 8 while off | number |

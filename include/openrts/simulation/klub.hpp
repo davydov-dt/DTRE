@@ -103,6 +103,10 @@ enum class KlubKey : std::uint8_t {
     // BF (F): the ALSN's frequency without the ЭК, 25, 50, 75 Hz in turn
     // (openRTS's; Brakes.dll does nothing with it).
     frequency,
+    // BSO (ОТПР) of the КЛУБ's / БЛОК's own keypad: К280 for the КЛУБ
+    // (openRTS's, testers 2026-12-21); its САУТ part goes as SautKey::otp.
+    // The САУТ block's own ОТПР (SAUT_OTPID) is САУТ's alone.
+    departure,
 };
 struct KlubPress {
     KlubKey key{};
@@ -238,15 +242,39 @@ struct KlubState {
     // the same where openRTS's map gives none.
     float saut_signal_distance{}, saut_from_50{};
     float target_speed{}, target_distance{}; // + 116, + 120
-    // openRTS's (klub_real_rules(); testers 2026-12-17, a short block past
-    // a yellow): the first stop signal beyond the target one, m from the
-    // front (-1 none known). A train signal of the ALSN array past the
-    // target (the map's by its unit in the ЭК mode, else the first train
-    // signal) at STOP or STOP_AND_PROCEED; its metres past the target
-    // added to the target's distance as the КЛУБ has it (the map's). On З
-    // or Ж in the ЭК mode the permitted speed is under the stop curve to
-    // it as well (KlubWhy::curve_stop_beyond).
+    // openRTS's (klub_real_rules()): the train signal beyond the target one,
+    // m from the front (-1 none known): the first train signal of the ALSN
+    // array past the target (the map's by its unit in the ЭК mode, else the
+    // first train signal), its metres past the target added to the
+    // target's distance as the КЛУБ has it (the map's). The КЛУБ does not
+    // see past its target (testers 2026-12-21; their 2026-12-17 rule looked
+    // at its real aspect): on Ж in the ЭК mode it is taken as closed,
+    // whatever it shows, and the permitted speed is under the stop curve
+    // to it as well (KlubWhy::curve_stop_beyond), unless К282 is in force.
     float stop_beyond = -1.0f;
+    // openRTS's states of the testers' 2026-12-21 rules (klub_real_rules()):
+    // К282 (taken on Ж): the driver knows the signal beyond the yellow one
+    // is open, no stop curve to it. Over once the code is not Ж or the
+    // target signal is passed (its distance comes back up; the last seen
+    // kept here).
+    bool k282 = false;
+    float k282_target = -1.0f;
+    // Б came after Ж, no other code since: the signal ahead has a stop
+    // curve, open or not (KlubWhy::curve_white_after_yellow; without the ЭК
+    // 60 at most and 20 towards the end of KLUB_BLUCH, as at КЖ:
+    // KlubWhy::white_after_yellow).
+    bool after_yellow = false;
+    // К280, or the keypad's ОТПР (KlubKey::departure), taken on Б after Ж:
+    // the signal ahead is open, no stop curve to it. Over once a code comes
+    // or that signal is passed.
+    bool k280 = false;
+    float k280_target = -1.0f;
+    // КЖ without the ЭК once the train stood: 1 permitted 0 until the
+    // signal opens or a track number is entered (KlubWhy::kzh_standing; the
+    // ВК's 20 still lets the train on), 2 let go by a track entered, 0 none
+    // (any other code, the ЭК). kzh_stand_entries: track_entries then.
+    std::uint8_t kzh_stand = 0;
+    std::uint32_t kzh_stand_entries{};
     float permitted{};                    // + 140, km/h
     float signal_metres{};                // + 144
     std::uint32_t entry{};                // + 132
@@ -326,6 +354,10 @@ struct KlubState {
     // Tracks entered (with their sign): a new one, the same number too,
     // starts the ЭК afresh (EkState). openRTS's own.
     std::uint32_t track_entries{};
+    // К1 entered (the ЭК onto the next line at a fork, testers 2026-12-23):
+    // the map takes or refuses each (EkState::branch_requests). The screen
+    // shows nothing of it. openRTS's own.
+    std::uint32_t branch_entries{};
     // How long the track's sign (ПР / НП) has not been the one of the
     // train's direction (s): put right at klub_sign_delay. openRTS's own.
     float sign_wrong{};
@@ -391,7 +423,11 @@ enum class KlubWhy : std::uint8_t {
     shunting,       // the shunting mode: 60
     saut,           // САУТ's speed
     floor_10,       // 10 at least
-    curve_stop_beyond, // braking to a stop signal beyond the signal ahead (KlubState::stop_beyond)
+    curve_stop_beyond, // Ж: braking to the signal beyond the yellow one, taken as closed (KlubState::stop_beyond)
+    // openRTS's, testers 2026-12-21:
+    kzh_standing,             // КЖ without the ЭК, stood: 0 until the signal opens or a track is entered
+    curve_white_after_yellow, // Б after Ж in the ЭК mode: braking to the signal ahead, to stop
+    white_after_yellow,       // Б after Ж without the ЭК: 60 at most, 20 towards the end of KLUB_BLUCH
 };
 // The reason in Russian, for the tape and the log: "стрелка по отклонению
 // (ЭК) 43 через 240 м" and the like; none: empty.
@@ -428,9 +464,11 @@ inline bool& klub_kzh_until_passed() {
 // permitted speed shown rises (KlubState::rise_shown, the КЛУБ-У's and the
 // БЛОК's); no codes in the shunting mode, in double traction (РДТ) nor
 // behind cars (KlubInputs::cars_ahead), the КЖ taken before forgotten in
-// the first two; РДТ from the shunting mode too, never on КЖ or К; on З or
-// Ж in the ЭК mode the stop curve to a red beyond the signal ahead too
-// (KlubState::stop_beyond). False:
+// the first two; РДТ from the shunting mode too, never on КЖ or К. Since
+// 2026-12-21 (testers): on Ж in the ЭК mode the signal beyond the yellow one
+// taken as closed (KlubState::stop_beyond, К282 lifts it); Б after Ж braked
+// to the signal ahead (К280 or ОТПР lifts it); КЖ without the ЭК, stood: 0.
+// False:
 // Brakes.dll's (the shadow against its golden runs). Read each step.
 inline bool& klub_real_rules() {
     static bool on = true;

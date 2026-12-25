@@ -24,6 +24,11 @@ struct TemporalAAFrame {
     // reactive_target() was drawn into this frame: where it is set the
     // pixel is taken from this frame over the history (the rain).
     bool reactive = false;
+    // The tone curve's exposure (1: none, the frame shown as drawn) and the
+    // auto exposure's state (AutoExposure::state; null: none): the history
+    // blended in the light as shown.
+    float exposure = 1.0f;
+    WGPUBuffer exposure_state = nullptr;
 };
 
 // Temporal anti-aliasing over the resolved HDR frame (openRTS's own; over

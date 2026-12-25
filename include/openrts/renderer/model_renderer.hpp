@@ -369,6 +369,17 @@ struct ModelAnimationInfo {
     std::uint32_t frame_rate{};
 };
 
+// The benchmark's study of the cut-outs (benchmark_cutout_study): the
+// alpha-tested primitives made since the start and of them those whose
+// texture never goes below the cut-off (drawn as opaque with
+// benchmark_cutouts_as_opaque); in the last main pass, the alpha-tested
+// draws and their instances, and of them the never cut ones'.
+struct CutoutStats {
+    std::uint64_t made = 0, never_cut_made = 0;
+    std::uint64_t batches = 0, never_cut_batches = 0;
+    std::uint64_t instances = 0, never_cut_instances = 0;
+};
+
 struct ModelRendererStats {
     std::size_t cached_textures{};
     std::uint64_t texture_bytes{};       // the cached textures' levels on the GPU
@@ -534,6 +545,7 @@ public:
     void frame_submitted(WGPUQueue queue);
     std::size_t collect_retired();
     [[nodiscard]] ModelRendererStats stats() const;
+    [[nodiscard]] CutoutStats cutout_stats() const;
     // The last frame's draw calls by model, the most first (`top` lines):
     // calls, instances drawn, calls of one instance (not merged), the shape.
     [[nodiscard]] std::string draw_report(std::size_t top) const;
@@ -574,6 +586,9 @@ public:
     // A tag of the instance submitted last (0: none), the one its lamps carry
     // as ModelExtraLight::owner.
     void set_owner(std::uint32_t owner);
+    // The instance submitted last is a Forest object's trees (the main
+    // pass's split: GpuGroup::forests).
+    void set_forest(bool forest);
     // The instance submitted last with its colours changed by a script mod
     // (render.MaterialParam): its base colour times `tint`, `emission` (in
     // linear light) added, lit or not; the ray-traced passes see it as
@@ -604,6 +619,13 @@ public:
     // smaller size than the window's wants log2(that size / the window's)
     // (DLSS's guide), the textures as sharp as at the window's size.
     void set_texture_lod_bias(float bias) noexcept;
+    // Thin wires no thinner than a pixel (renderer/thin_wires.hpp): the half
+    // width a wire is drawn at least per metre of depth (thin_wire_half_width;
+    // 0: as they are), in the main pass and the camera's depth pre-pass, not
+    // in the shadows; the experimental path's alone. Widened, a wire is
+    // drawn blended by its real width's share of the drawn one, after the
+    // opaque models, the sky and the water, before the glass.
+    void set_thin_wires(float half_width_per_metre) noexcept;
     // After prepare(): a hash of this frame's moving instances (set_moving):
     // their models, distance levels, places and node poses, to a millimetre
     // and a ten-thousandth. The same as last frame: nothing moving moved
@@ -619,6 +641,15 @@ public:
     // Each is called at the end when there is nothing after its place.
     void render(WGPURenderPassEncoder pass, const std::function<void()>& before_translucent = {},
                 const std::function<void()>& before_last = {});
+    // The new renderer's cab depth first (cab_depth_first(),
+    // benchmark_overrides.hpp): the depth of the cab's opaque and
+    // alpha-tested primitives (RTS's last pass; its alpha test the same as
+    // their shading's), no colour, in `pass` before anything else is drawn
+    // in it. render() in the same pass then shades the cab's alpha-tested
+    // primitives with the depth test EQUAL, no alpha test; the world and the
+    // cab's own layers behind them fail the depth test before their
+    // shading. Nothing without a cab or on the RTS path.
+    void render_cab_depth(WGPURenderPassEncoder pass);
     // Builds the frame's draws and uploads its data once a frame (render()
     // and render_depth() call it when it was not called).
     void prepare();

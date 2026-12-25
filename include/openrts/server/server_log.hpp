@@ -24,6 +24,9 @@ bool open_server_log(const std::filesystem::path& data);
 // A line (several when it has '\n') into the journal; nothing when it is not
 // open (tests). Any thread.
 void server_log(std::string_view line);
+// Windows' power throttling off for the server (platform/power_throttling.hpp),
+// its line in the console and the journal.
+void log_power_throttling();
 
 // What the game's thread does now, for a crash report: the network event it
 // handles (its connection, package id and size) or the step. The events go

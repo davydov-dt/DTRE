@@ -1028,8 +1028,9 @@ without compliance and RTS refuses it too.
   `DragA` / `DragB` (the wheel chocks: `ChildNodes`, `FirstStateInvisible`,
   `NumStates`), `EndValveA` / `B`, `BrakePipeA` / `B`, `ChargingPipeA` / `B`
   (`StateKeyFrames`). openRTS draws a chock's nodes only while a chock lies
-  at that end (by the node's place in the shape); the cocks and hoses are
-  not posed yet.
+  at that end (by the node's place in the shape); since 2026-12-21 the
+  cocks, hoses, cables, handbrake and coupler lock take the frame of their
+  state (`docs/animation.md`, "A car's state objects").
 - **CONFIRMED How RTS finds a cab's blocks**: the cab loader (`0x51CD88`)
   looks each keyword up in its parent block's text with `0x4578C0`, at any
   depth (a match at a word boundary, case aside: the keywords are lower

@@ -98,6 +98,7 @@ struct GameMenuFrame {
     MenuScreen screen;
     audio::AudioEngine* sound = nullptr; // null: the game runs without sound
     MenuEnvironment environment;
+    bool benchmark = false; // a benchmark runs: the exit page only stops it
 };
 
 // What the player asked for this frame.

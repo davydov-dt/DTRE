@@ -147,4 +147,51 @@ WeatherCycle& weather_cycle() {
     return cycle;
 }
 
+std::optional<WindAt> layer_wind(const formats::EnvWindLayer& layer) {
+    const float x = layer.direction[0] * layer.speed, z = layer.direction[2] * layer.speed;
+    const float speed = std::hypot(x, z);
+    if (!(speed > 1e-3f)) return std::nullopt;
+    // Blowing towards (x, z): from the other way, clockwise from north (z).
+    const float from = std::atan2(-x, -z) * 57.29578f;
+    return WindAt{.speed = speed, .from = from < 0.0f ? from + 360.0f : from};
+}
+
+std::optional<WindAt> environment_wind(const std::vector<formats::EnvWindLayer>& environment) {
+    const formats::EnvWindLayer* lowest = nullptr;
+    for (const auto& layer : environment) {
+        if (layer_wind(layer) && (!lowest || layer.max_height < lowest->max_height)) lowest = &layer;
+    }
+    return lowest ? layer_wind(*lowest) : std::nullopt;
+}
+
+std::vector<formats::EnvWindLayer> scene_wind(const std::vector<formats::EnvWindLayer>& environment, const WindChoice& choice,
+                                              const float speed_only) {
+    if (!choice.by_hand) {
+        auto wind = environment;
+        if (speed_only >= 0.0f) {
+            if (wind.empty()) wind.push_back({.max_height = 1000.0f, .direction = {1.0f, 0.0f, 0.0f}});
+            for (auto& layer : wind) layer.speed = speed_only;
+        }
+        return wind;
+    }
+    // Up to the environment's lowest layer that blows.
+    float height = 200.0f;
+    const formats::EnvWindLayer* lowest = nullptr;
+    for (const auto& layer : environment) {
+        if (layer_wind(layer) && (!lowest || layer.max_height < lowest->max_height)) lowest = &layer;
+    }
+    if (lowest && lowest->max_height > 0.0f) height = lowest->max_height;
+    const float speed = std::isfinite(choice.speed) ? std::clamp(choice.speed, 0.0f, 40.0f) : 0.0f;
+    const float radians = (std::isfinite(choice.from) ? choice.from : 0.0f) / 57.29578f;
+    const float length = speed / rts_wind_speed;
+    formats::EnvWindLayer layer;
+    layer.max_height = height;
+    // From the bearing: towards the other way (from the north: south, -z).
+    layer.direction[0] = -std::sin(radians) * length;
+    layer.direction[1] = 0.0f;
+    layer.direction[2] = -std::cos(radians) * length;
+    layer.speed = rts_wind_speed;
+    return {layer};
+}
+
 } // namespace openrts::viewer

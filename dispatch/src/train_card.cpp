@@ -5,6 +5,7 @@
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 namespace openrts::dispatch {
@@ -185,6 +186,84 @@ TrainCard train_card(const Client& client, const std::string& number, const int 
         row(tr("Now"), tr("off the line's track"));
     }
     return card;
+}
+
+TrainSheet train_sheet(const Client& client, const std::string& number) {
+    TrainSheet s;
+    s.number = number;
+    const sg::TrainMark* mark = nullptr;
+    if (client.mirror.valid)
+        for (const auto& t : client.state().trains)
+            if (t.number == number) mark = &t;
+    if (const TrainFacts* facts = client.facts_of(number)) {
+        s.facts = *facts;
+        s.told = true;
+    }
+    s.here = mark || (s.told && s.facts.present);
+    s.kind = mark ? mark->kind : -1;
+    for (const auto& t : client.timetable)
+        if (s.kind < 0 && t.number == number) s.kind = t.kind;
+    s.schedule = train_card(client, number, s.kind, true).schedule;
+    if (!client.mirror.infra) return s;
+    const auto& in = client.infra();
+    const std::int64_t start = client.hello().start_s;
+    const auto clock = [&](const std::int64_t seconds) -> std::string {
+        if (seconds < 0) return {};
+        const std::int64_t total = start + seconds;
+        char text[16];
+        std::snprintf(text, sizeof text, "%02d:%02d", static_cast<int>(total / 3600 % 24), static_cast<int>(total / 60 % 60));
+        return text;
+    };
+    const auto name = [&](const sg::StationId station) {
+        return station != sg::StationId::none && ix(station) < in.stations.size() ? in.at(station).name : std::string();
+    };
+    // Its events: the mark's train, or the last one that had the number.
+    auto id = mark ? mark->id : sg::TrainId::none;
+    for (auto e = client.graph.rbegin(); id == sg::TrainId::none && e != client.graph.rend(); ++e)
+        if (e->number == number) id = e->train;
+    const sg::GraphEvent* first = nullptr;
+    const sg::GraphEvent* last = nullptr;
+    for (const auto& e : client.graph) {
+        if (id != sg::TrainId::none ? e.train != id : e.number != number) continue;
+        if (name(e.station).empty()) continue;
+        if (!first) first = &e;
+        last = &e;
+    }
+    const auto plan = plan_of(client, number);
+    if (last) {
+        const char* operations[] = {tr("appeared on the line (an operation)"), tr("arrival (an operation)"), tr("departure (an operation)"),
+                                    tr("passing (an operation)"), tr("left the line (an operation)")};
+        s.operation = operations[std::min<std::size_t>(static_cast<std::size_t>(last->kind), 4)];
+        s.station = name(last->station);
+        const auto at = static_cast<std::int64_t>(last->tick / sg::ticks_per_second);
+        s.time = clock(at);
+        s.track = last->track;
+        // The normative graph's time of the same operation there.
+        for (const auto& stop : plan) {
+            if (stop.station != last->station) continue;
+            const bool arrived = last->kind == sg::GraphEvent::Kind::arrived;
+            const std::int32_t norm = arrived ? (stop.arrival_s >= 0 ? stop.arrival_s : stop.departure_s) : (stop.departure_s >= 0 ? stop.departure_s : stop.arrival_s);
+            if (norm >= 0) {
+                s.plan_time = clock(norm);
+                s.late_min = static_cast<int>(std::lround(static_cast<double>(at - norm) / 60.0));
+            }
+            break;
+        }
+    }
+    s.from = !plan.empty() ? name(plan.front().station) : first ? name(first->station) : std::string();
+    s.to = !plan.empty() ? name(plan.back().station) : std::string();
+    if (mark && !mark->sections.empty() && ix(mark->sections.front()) < in.sections.size()) {
+        const auto& section = in.at(mark->sections.front());
+        if (section.station != sg::StationId::none) {
+            s.now = name(section.station);
+        } else if (section.stretch != sg::StretchId::none) {
+            s.now = in.at(section.stretch).name;
+            s.stretch_track = in.at(section.stretch).tracks[section.stretch_track].name;
+        }
+    } else if (last) {
+        s.now = s.station;
+    }
+    return s;
 }
 
 } // namespace openrts::dispatch

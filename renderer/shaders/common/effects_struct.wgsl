@@ -39,7 +39,7 @@ struct Effects {
     previous_clip: mat4x4<f32>,          // the last frame's world -> clip (its light kept, effects/radiance_keep)
     previous_riding: mat4x4<f32>,        // a point of the car the eye rides in, now -> where it was then (identity: not riding)
     previous_eye: vec4<f32>,             // xyz: the last frame's eye
-    light: vec4<f32>,                    // the light thrown back by rays (effects/ray_sky): x 1 on, z its strength
+    light: vec4<f32>,                    // the light thrown back by rays (effects/ray_sky): x 1 on, y the sky's rays' grid step (1 every pixel, 2 half the size: ray_sky_half), z its strength
     sky_history: vec4<f32>,              // the sky's rays over the frames (effects/ray_sky_keep): x 1 the last frame's kept, y the frames at most, z the rays' radius offset (0..1), w 1 the denoiser's filter
     cache: vec4<u32>,                    // the light kept in the world (effects/radiance_cache_common): x 1 on, y this frame's number, z its cells less one (a power of two), w bit 0 a check (OPENRTS_CACHE_CHECK), bit 1 the surfaces rays meet not read (effects/ray_hit)
     cache_origin: vec4<f32>,             // xyz: the effects' space's origin in the route (m) less cache_grid's steps (0..1024); w: what a cell not seen yet gives back of its light

@@ -19,8 +19,9 @@ class NetSession;
 class TrainView;
 
 // Each player's name where his camera is (the server relays the places),
-// with how far he is; within `range` m of the eye.
-void collect_player_labels(const NetSession& net, std::vector<WorldLabel>& labels, const glm::vec3& eye,
+// with how far he is; within `range` m of the eye. `trains`: one riding in
+// a train drawn here on his car as it is drawn now (NetSession::players).
+void collect_player_labels(const NetSession& net, const TrainView* trains, std::vector<WorldLabel>& labels, const glm::vec3& eye,
                            const formats::RoutePosition& origin, float range);
 
 // The panel's section: the players, asking to help one, one's help and

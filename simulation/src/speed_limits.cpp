@@ -185,6 +185,7 @@ SpeedLimit SpeedLimits::evaluate(const Train& train, const TrainCategory categor
         if (at_tail > 0.0f && (current < 0.0f || at_tail < current)) current = at_tail;
     }
     result.current = current;
+    result.at_head = at_head;
     const auto ahead = look_ahead(*network_, lead->node(), lead->offset(), lead->forward(), distance,
                                   [&](const formats::TrackItem& item) { return by_item_.contains(item.id); });
     // The most restrictive post within the look-ahead is the one that shapes

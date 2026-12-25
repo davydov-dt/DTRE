@@ -76,8 +76,11 @@ train, else the driven one):
   train has a timetable, the timetable instead, as RTS shows it
   (`docs/activities.md`, "The timetable");
 - **the panels can be dragged** with the left mouse button; each keeps the
-  edge it is anchored to (F5 the left one, Ctrl+F5 and F6 the right one) and
-  its place is remembered in `viewer_state.ini`;
+  edge it is anchored to (Ctrl+F5 and F6 the right one) and its place is
+  remembered in `viewer_state.ini`;
+- **F5's cars** are a window of their own (2026-12-22, testers): moved by
+  its title, resized by hand, collapsed by its arrow to a strip as wide as
+  the title, and opened again at its size (as every collapsed window);
 - **Ctrl+F7** — signal names from the route database (`<route>/<RouteID>.rtsdb`)
   within 150 m, 3 m above the signal, fading from 30 m on; Track control
   shows them next to the signals when zoomed in. A name belongs to one of
@@ -141,6 +144,18 @@ train, else the driven one):
   station's platforms; zooming out, only the stations with more platforms
   stay named (RTS's rule: items × 300 above its zoom, none past zoom 3500);
   "Stations" turns them off;
+- the names kept apart (2026-12-21, testers: on a big route the trains'
+  and the stations' names piled up): every name (the trains', the
+  stations', the platforms' and sidings', the signals', the radio zones')
+  has its own place, as above, and a few round its thing; one whose place
+  another took goes to the next free one (beside it, then farther off with
+  a thin line back to its thing), and with no room the least important is
+  left out: the picked train's first, then the trains', the stations' (the
+  bigger first), the platforms', the sidings', the signals', the radio
+  zones'. A moved name stays where it went while that is free and goes
+  back once its own place is clearly free, so the names do not jump as the
+  map pans or zooms (`trackmap/label_layout.hpp`; the server's window the
+  same). The names are drawn over the map's lines;
 - menus:
   - **train:** jump to it (the camera follows it), drive it with the
     keyboard / run it as traffic (AI) / let it stand, create or edit its
@@ -194,8 +209,12 @@ train, else the driven one):
       placed);
   - **path point:** change the start direction, change a waiting time,
     remove the point;
-- saved paths go to `user_paths/<route>/<name>.pat` in the working directory
-  (never into the route) and appear in the path lists as `user/<name>`.
+- saved paths go to `user_paths/<route>/<name>.pat` in the user's openRTS
+  folder (`%LOCALAPPDATA%\openRTS`; next to the program with `portable.txt`),
+  never into the route, and appear in the path lists as `user/<name>`; the
+  route's own `PATHS/*.pat` are listed too (a file that does not read as a
+  path is left out). The start window's train path list has them too,
+  after the route's own (2026-12-24, testers).
 
 ## Paths
 
@@ -273,6 +292,14 @@ for the train. A junction reserved for a path cannot be thrown by hand
 (`TrackNetwork::throw_junction`); trains without a path work as before (no
 reservation, junctions as they are set).
 
+A path that ends on a stub track (its last vector node runs on to a buffer
+stop, at most 1500 m beyond the end point) holds the stub to the buffer:
+nothing can come in behind the train there. MSTS paths end a few metres
+short of the stop signal at the buffer; held, that signal runs enabled
+(`T_Always_R` gives STOP_AND_PROCEED) and the signal before it lets the
+train in. Before (2026-12-21) the entry to Pavlovsk's airport track stayed
+red: the path ends 2.6 m before the buffer's signal.
+
 ## Speed limits
 
 `simulation/speed_limits`; `formats::speed_post` reads SpeedpostTrItemData
@@ -297,7 +324,12 @@ or mph (flag 0x100), passenger / freight / both (0x20 / 0x40 / 0x80).
   alike. Where single player takes it from is not traced yet. openRTS
   does the same with the server's category in a network game
   (`simulation::TrainCategory`, `SpeedLimits::applies`); in single player
-  a train with no passenger cars is freight and any other passenger.
+  a train with no passenger cars is freight and any other passenger; a
+  multiple unit's cars count as passenger cars (the stock rules'
+  `passenger`, 2026-12-23). The Train window (F5) picks it there, under
+  the limit: by its cars, passenger, freight or other, its posts at once
+  (2026-12-23, testers); in a network game it only says the
+  dispatcher's.
 - **In force:** the nearest applicable post behind the train's front; a
   higher limit only once the rear has passed its post too.
 - **Ahead:** the next applicable post within 3 km.

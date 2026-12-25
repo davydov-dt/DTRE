@@ -66,6 +66,9 @@ struct RouteNames {
 struct RouteBuildOptions {
     double fouling_m = 50.0; // from a switch to the joint assumed on its way
     double joint_m = 3.0;    // signals this close stand at one joint
+    // The diamond crossings (RouteTrack::diamonds): over one only one route at a time (Infrastructure::
+    // crossings). Off: none (only for comparing).
+    bool diamonds = true;
     RouteSearch search{.max_edges = 400, .max_variants = 3, .variant_slack = 2, .max_visits = 64, .max_crossover_mm = 150000};
 };
 
@@ -102,10 +105,14 @@ struct RouteReport {
     std::size_t signals_off_station = 0; // an exit, route or shunting signal outside every station: it stands, no route starts at it
     std::size_t renamed_signals = 0;   // a second «М1» of a station: «М1(2)»
     std::size_t twists = 0;            // ways cut for the routes (a wye, a loop)
+    std::size_t twists_by_names = 0;   // loops whose cut the «Н» and «Ч» signals moved (Builder::turn_by_names)
     std::size_t orientation_classes = 0; // parts of the track nothing ties the directions of
     std::size_t bad_junctions = 0;     // a junction without its three ways: no switch made
     std::size_t slot_errors = 0;       // more than two ways from a point one way: an edge left unjoined
     std::size_t switches_off_station = 0; // outside every area: given to the nearest station
+    std::size_t chains_stray = 0;         // runs of blocks ending at such a switch: no stretch's
+    std::size_t chains_joined = 0;        // runs of blocks joined through such switches the straight way
+    std::size_t chains_looped = 0;        // runs of blocks from a place back to itself: no stretch's
     std::size_t switches_unnumbered = 0;  // no number given: «с<tdb>»
     std::size_t stations_empty = 0;    // derived, with no track in their area: left out
     std::size_t borders_unsignalled = 0; // a station's border with no entry signal
@@ -113,6 +120,8 @@ struct RouteReport {
     std::size_t areas_trimmed = 0;     // an area reaching past its station's entry signal: cut at the signal
     std::size_t stretch_tracks = 0;
     std::size_t renames_applied = 0, renames_lost = 0;
+    // Diamond crossings: in the interlocking, and left out (a track of one is not on the graph).
+    std::size_t diamonds = 0, diamonds_left_out = 0;
     double total_km = 0.0;
     RouteSearchReport search;
     std::vector<std::string> notes; // in the interface's language

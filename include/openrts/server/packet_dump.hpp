@@ -6,6 +6,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <openrts/net/wire.hpp>
 #include <openrts/server/transport.hpp>
@@ -31,8 +32,11 @@
 // RTS's messages 0x4611; the journal keeps no chat text either): their id
 // and length only (the length field says how long the body was; n is 6).
 // The rest stays: nicks, addresses, trains, names and notes. It is for its
-// server's owner and those he hands it to, not to be published. It stops by
-// itself at its size limit (4 GiB by default).
+// server's owner and those he hands it to, not to be published. At its size
+// limit (4 GiB by default) it goes on in a new file, <first>_2.mpdump, _3 and
+// so on, and keeps the newest few of its own (4 by default; the oldest of
+// this dump's files deleted, never another's); with none to keep it stops
+// there (2026-12-20: the event's dump stopped at 4 GiB mid-game).
 namespace openrts::server {
 
 class PacketDump {
@@ -52,10 +56,13 @@ public:
     [[nodiscard]] std::filesystem::path file() const;
     [[nodiscard]] std::uint64_t bytes() const;
     [[nodiscard]] std::uint64_t frames() const;
-    // The size it stops at.
+    // The size a file goes to.
     void set_limit(std::uint64_t bytes);
-    // Why it stopped by itself (the limit, a write error), once; empty: it
-    // did not.
+    // How many of its files it keeps as it goes on past the limit (0: it
+    // stops at the limit).
+    void set_keep(unsigned files);
+    // Why it stopped by itself (a write error, the limit with nothing to
+    // keep) or went on in a new file, once; empty: neither.
     [[nodiscard]] std::string take_stopped();
 
     void received(ConnectionId connection, std::uint16_t id, const net::Bytes& body);
@@ -71,6 +78,8 @@ private:
     void raw(std::uint8_t kind, ConnectionId connection, const std::uint8_t* data, std::size_t size, bool closing = false);
     [[nodiscard]] double seconds() const;
     void stop_locked(std::string_view why);
+    // At the limit: a new file, the oldest of its own past `keep_` deleted.
+    void next_file_locked();
 
     mutable std::mutex mutex_;
     std::filesystem::path folder_;
@@ -80,6 +89,10 @@ private:
     std::uint64_t bytes_ = 0;
     std::uint64_t frames_ = 0;
     std::uint64_t limit_ = 4ull << 30;
+    unsigned keep_ = 4;
+    std::vector<std::filesystem::path> files_; // this dump's, oldest first
+    std::filesystem::path first_;              // its first file (the next ones' names)
+    unsigned next_number_ = 2;                 // the next one's: <first>_<n>
     std::string stopped_;
     std::int64_t began_ns_ = 0;
 };
@@ -91,6 +104,7 @@ public:
     void send(ConnectionId to, net::Bytes bytes) override;
     void close(ConnectionId to) override;
     void send_message(ConnectionId to, std::uint32_t type, net::Bytes body) override;
+    void drop(ConnectionId to, net::Bytes last = {}, std::uint32_t type = 0) override;
     void offer_datagrams(ConnectionId to, std::uint64_t token) override { inner_.offer_datagrams(to, token); }
     bool send_datagram(ConnectionId to, const net::Bytes& bytes) override;
     [[nodiscard]] std::uint16_t datagram_port() const override { return inner_.datagram_port(); }

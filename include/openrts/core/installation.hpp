@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <openrts/core/vfs.hpp>
@@ -31,10 +32,24 @@ struct InstallationConfig {
 // (the ZIPs in PACKS beside the program, own_packs_directory()), PACKS/base,
 // content folders, PACKS/patch, then the mods in load order; builds the index.
 void mount_installation(Vfs& vfs, const std::filesystem::path& root, const InstallationConfig& config);
+// The folders and ZIPs in `<root>/MODS_OPENRTS` that the [Mods] list does
+// not name: lying there unused (testers 2026-12-21: a mod's САВПЭ voices put
+// there were never read and nothing told why). Sorted.
+[[nodiscard]] std::vector<std::string> unlisted_mods(const std::filesystem::path& root, const InstallationConfig& config);
 // The routes built into ROUTES_OPENRTS since `vfs` was mounted (a project
 // built while the launcher or the game ran): mounted as mount_installation
 // does, the index rebuilt when there were any. Returns how many.
 std::size_t mount_new_built_routes(Vfs& vfs, const std::filesystem::path& root);
+
+// The routes an installation offers, as the game's start menu finds them:
+// the ROUTES folders the VFS shows (on disk, in PACKS, in the mods of
+// openrts.ini, built into ROUTES_OPENRTS) that hold a file ending in
+// `extension` (".trk": a route; ".tdb": its track), sorted. The server's
+// start form and the ДСП console list these, not the ROUTES folder on disk
+// alone: a route that comes in a pack would be missing there.
+[[nodiscard]] std::vector<std::string> installation_routes(const Vfs& vfs, std::string_view extension = ".trk");
+// The same, with the installation mounted for it.
+[[nodiscard]] std::vector<std::string> installation_routes(const std::filesystem::path& root, std::string_view extension = ".trk");
 
 // The folder the running program is in.
 [[nodiscard]] std::filesystem::path program_directory();

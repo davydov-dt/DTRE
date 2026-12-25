@@ -223,6 +223,73 @@ winter from the start, all of it after some 4 minutes of a snowfall,
 gone in some 10 minutes after one outside winter. It grows from the
 thickest snow (the alpha's highest) out. Off with "Rain and snow".
 
+### Mask layers (2026-12-20)
+
+Wear, dust, rust, oil, moss and worn paint laid over a surface by a mask,
+not baked into its texture (a route builder's request: one tiled concrete
+texture on many objects, each with its own small mask, as Unreal's
+material instances with a mask from Substance Painter; a generalisation
+proposed with it: the channels have no fixed meaning). `mask` is an image
+whose channels are the layers' weights; `layers` says what each one lays:
+
+```json5
+// concrete.ace -> concrete.material.json5
+{
+  format: "openrts-material/1",
+  mask: { texture: "barrier_mask.png", uv: 1 },
+  layers: [
+    { name: "edges", channel: "r", colour: [0.36, 0.24, 0.14], roughness: 0.8, strength: 1.0 },
+    { name: "dust",  channel: "g", colour: [0.42, 0.40, 0.38], strength: 0.7 },
+    { name: "fade",  channel: "b", colour: [0.9, 0.9, 0.9], blend: "multiply", strength: 0.5 },
+  ],
+}
+```
+
+- **The mask** is read as stored (no gamma): 0 nothing of the layer, 255
+  all of it. PNG, JPEG, TGA, BMP or ACE; an ACE of blocks goes to the GPU as
+  it is (BC7 for four channels, BC1 for three with some loss; BC4 holds one,
+  BC5 two). DDS is not read yet.
+- **A layer:** `channel` (`"r"`, `"g"`, `"b"` or `"a"`, required),
+  `strength` (0..4, 1), and what it brings where it lies, each only when
+  given: `colour` (linear, as `base_color_factor`), `roughness`,
+  `metallic` (0..1). Its weight is the channel times the strength, at most
+  1. `blend: "multiply"` multiplies the surface's colour by `colour` (a tint,
+  dirt, a faded patch) instead of laying the colour over it. `name` names
+  it in the inspector's «слои по маске» row and, later, for the mods.
+- **Up to four**, laid in order: a later one over the earlier ones. A
+  later layer of materials (the shape's file over the texture's) with
+  `layers` replaces the list as a whole.
+- **Under the snow:** the surface's colour times `base_color_factor`, the
+  layers over it, then the snow map as before. The roughness and metallic
+  of the layers go over the ORM map's.
+- **Not yet:** the reflections by rays and the light thrown back take the
+  surface without its layers; the layers' strengths from Luau (a material
+  set by code, as Source's material proxies) wait for the mods' API.
+
+### A second UV set (2026-12-20)
+
+A map can be read by the model's second UV set: `{ texture: "file", uv: 1 }`
+for `orm` (and its single maps), `normal`, `emissive`, `height`, `snow` and
+`mask`. The usual pair: the texture tiled on the first set, the mask on a
+unique unwrap (0..1) on the second.
+
+- **In a shape:** `vertex_uvs ( 2 <first> <second> )`, both indices into
+  `uv_points` (the format had room for more; the second is kept now, any
+  further ones are skipped). RTS draws the first set, so the shape's
+  texture goes there.
+- **In glTF:** `TEXCOORD_1`, and a texture's `texCoord: 1` sets its map's
+  `uv` to 1.
+- **The base colour** (the shape's texture or `base_color`) is always read
+  by the first set: the cut-outs, the depth and shadow passes, the shadows
+  by rays and RTS read it so. A `base_color` with `uv: 1` is warned about.
+- **A model without a second set** reads `uv: 1` maps by its first.
+- **A normal map on the second set** has its tangents from that set
+  (MikkTSpace); a height map there shifts that set's maps alone.
+- **The cost:** the second set rides in the extra vertex buffer of
+  normal-mapped models (the tangent and the set: 16 bytes a vertex, the
+  tangent now 16-bit); other models' vertices stay as they are. A model
+  with a second set keeps its own vertex buffer, as a normal-mapped one.
+
 ## The shape's file
 
 ```json5

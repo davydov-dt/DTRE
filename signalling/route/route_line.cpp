@@ -14,6 +14,9 @@
 #include <map>
 #include <exception>
 #include <string_view>
+#include <thread>
+#include <atomic>
+#include <vector>
 
 namespace openrts::signalling {
 
@@ -288,11 +291,13 @@ RouteLineResult build_route_line(const simulation::TrackNetwork& network, const 
     line->derive_ms = since(t0);
     t0 = std::chrono::steady_clock::now();
     line->diagrams.resize(line->stations.stations.size());
-    for (std::size_t i = 0; i < line->stations.stations.size(); ++i) {
+    // The stations' diagrams are independent of one another: laid out on several threads
+    // (a big route's consoles took seconds one after another).
+    const auto lay_out = [&](const std::size_t i) {
         auto& d = line->diagrams[i];
         try {
             d.slice = diagram::slice(line->track, line->stations.stations[i]);
-            if (d.slice.edges.empty()) continue;
+            if (d.slice.edges.empty()) return;
             // For the ДСП's console: its own spacing (the testers on the first real station:
             // the switches and the signals were pressed into one another).
             d.built = diagram::build(d.slice, edits, diagram::console_spacing);
@@ -300,6 +305,19 @@ RouteLineResult build_route_line(const simulation::TrackNetwork& network, const 
         } catch (const std::exception&) {
             d.made = false; // the station still gets its sections and routes, numbered here
         }
+    };
+    {
+        const std::size_t count = line->diagrams.size();
+        const std::size_t workers =
+            std::min<std::size_t>(count, std::max(1u, std::thread::hardware_concurrency()));
+        std::atomic<std::size_t> next{0};
+        const auto work = [&] {
+            for (std::size_t i = next++; i < count; i = next++) lay_out(i);
+        };
+        std::vector<std::thread> threads;
+        for (std::size_t k = 1; k < workers; ++k) threads.emplace_back(work);
+        work();
+        for (auto& t : threads) t.join();
     }
     line->diagrams_ms = since(t0);
     t0 = std::chrono::steady_clock::now();

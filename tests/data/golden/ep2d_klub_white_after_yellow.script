@@ -1,0 +1,20 @@
+# The ЭП2Д (its БЛОК) on openRTS's КЛУБ without the ЭК, held at 54 km/h past
+# a yellow onto a track without codes: Б after Ж is led as КЖ without the ЭК,
+# 60 at most and 20 towards the end of KLUB_BLUCH (1000 m) run since Б came
+# (Б's own speed above it at first); the keypad's ОТПР (KLUB_BSOID1, 424) is
+# К280 too and lifts it to Б's 43 (testers 2026-12-21).
+0    voltage 25000 50
+0    line_limit 90
+0    line_signal S1 400 3
+0    line_signal S2 2400 8
+0    line_signal S3 6000 7
+2    switch 58 1
+3    speed 15
+5    switch 147 1
+20   expect var140 > 60
+40   expect var140 <= 60
+90   expect var140 < 40
+90   expect var140 > 20
+103  expect var140 == 20
+105  press 424
+108  expect var140 >= 43

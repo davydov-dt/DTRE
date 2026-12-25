@@ -50,6 +50,13 @@ constexpr double tile = 2048.0;
     return std::sqrt(cx * cx + cy * cy);
 }
 
+// What the console says of its radio zone sent: its circles, its rectangles.
+[[nodiscard]] std::string radio_zone_sent(const net::RadioZone& zone) {
+    if (zone.empty()) return tr("radio zone: the whole route, sent to the server");
+    if (zone.rectangles.empty()) return trf("radio zone: %zu circles, sent to the server", zone.circles.size());
+    return trf("radio zone: %zu circles, %zu rectangles, sent to the server", zone.circles.size(), zone.rectangles.size());
+}
+
 } // namespace
 
 TrackControl::TrackControl(simulation::TrackNetwork& network, const formats::RoutePosition origin)
@@ -75,23 +82,218 @@ void TrackControl::show_train(TrainView& trains, const std::uint64_t train) {
     open_ = true;
 }
 
-std::optional<bool> TrackControl::radio_handle_at(const ImVec2 mouse) const {
+std::optional<TrackControl::RadioHandle> TrackControl::radio_handle_at(const ImVec2 mouse) const {
 #ifdef OPENRTS_HAS_IMGUI
     if (!radio_editing_ || !network_actions_.radio_zone || !network_actions_.set_radio_zone) return std::nullopt;
     const auto zone = network_actions_.radio_zone();
-    if (*radio_editing_ >= zone.circles.size()) return std::nullopt;
-    // Within 6 px of the edge: the radius; inside (or within 9 px of the
-    // centre): moved.
-    const auto& c = zone.circles[*radio_editing_];
-    const auto centre = map_.screen(simulation::TrackPoint{.tile_x = c.tile_x, .tile_z = c.tile_z, .x = c.x, .z = c.z});
-    const auto radius = static_cast<float>(c.radius * map_.scale());
-    const auto off = std::hypot(mouse.x - centre.x, mouse.y - centre.y);
-    if (radius >= 12.0f && std::abs(off - radius) <= 6.0f) return true;
-    if (off <= (std::max)(radius, 9.0f)) return false;
+    if (!radio_editing_->rectangle) {
+        if (radio_editing_->index >= zone.circles.size()) return std::nullopt;
+        // Within 6 px of the edge: the radius; inside (or within 9 px of the
+        // centre): moved.
+        const auto& c = zone.circles[radio_editing_->index];
+        const auto centre = map_.screen(simulation::TrackPoint{.tile_x = c.tile_x, .tile_z = c.tile_z, .x = c.x, .z = c.z});
+        const auto radius = static_cast<float>(c.radius * map_.scale());
+        const auto off = std::hypot(mouse.x - centre.x, mouse.y - centre.y);
+        if (radius >= 12.0f && std::abs(off - radius) <= 6.0f) return RadioHandle::radius;
+        if (off <= (std::max)(radius, 9.0f)) return RadioHandle::move;
+        return std::nullopt;
+    }
+    if (radio_editing_->index >= zone.rectangles.size()) return std::nullopt;
+    // A rectangle (2026-12-21): its turning handle within 8 px; an end or a
+    // side within 6 px (the rectangle 12 px across at least); inside (or
+    // within 9 px of the centre): moved.
+    const auto& b = zone.rectangles[radio_editing_->index];
+    const auto handle = radio_turn_handle(b);
+    if (std::hypot(mouse.x - handle.x, mouse.y - handle.y) <= 8.0f) return RadioHandle::turn;
+    const auto corners = radio_corners(b);
+    if (b.length * map_.scale() >= 12.0 && b.width * map_.scale() >= 12.0) {
+        constexpr RadioHandle edges[] = {RadioHandle::end_ahead, RadioHandle::side_right, RadioHandle::end_behind, RadioHandle::side_left};
+        std::optional<RadioHandle> nearest;
+        double best = 6.0, t = 0.0;
+        for (std::size_t i = 0; i < 4; ++i) {
+            const auto& a = corners[i];
+            const auto& e = corners[(i + 1) % 4];
+            const double d = segment_distance(mouse.x, mouse.y, a.x, a.y, e.x, e.y, t);
+            if (d <= best) {
+                best = d;
+                nearest = edges[i];
+            }
+        }
+        if (nearest) return nearest;
+    }
+    // Inside: on the same side of every edge (the corners go round one way).
+    bool inside = true;
+    float sign = 0.0f;
+    for (std::size_t i = 0; i < 4 && inside; ++i) {
+        const auto& a = corners[i];
+        const auto& e = corners[(i + 1) % 4];
+        const float cross = (e.x - a.x) * (mouse.y - a.y) - (e.y - a.y) * (mouse.x - a.x);
+        if (sign == 0.0f) sign = cross >= 0.0f ? 1.0f : -1.0f;
+        inside = cross * sign >= 0.0f;
+    }
+    const auto centre = map_.screen(simulation::TrackPoint{.tile_x = b.tile_x, .tile_z = b.tile_z, .x = b.x, .z = b.z});
+    if (inside || std::hypot(mouse.x - centre.x, mouse.y - centre.y) <= 9.0f) return RadioHandle::move;
 #else
     (void)mouse;
 #endif
     return std::nullopt;
+}
+
+std::pair<double, double> TrackControl::radio_centre(const net::RadioRectangle& b) const {
+    const simulation::TrackPoint centre{.tile_x = b.tile_x, .tile_z = b.tile_z, .x = b.x, .z = b.z};
+    return {world_x(centre), world_z(centre)};
+}
+
+std::array<ImVec2, 4> TrackControl::radio_corners(const net::RadioRectangle& b) const {
+    const auto [cx, cz] = radio_centre(b);
+    const double angle = b.angle * 3.14159265358979323846 / 180.0;
+    const double ax = std::cos(angle) * b.length * 0.5, az = std::sin(angle) * b.length * 0.5;  // half its length
+    const double nx = -std::sin(angle) * b.width * 0.5, nz = std::cos(angle) * b.width * 0.5;  // half its width, to its left
+    return {map_.screen(cx + ax + nx, cz + az + nz), map_.screen(cx + ax - nx, cz + az - nz), map_.screen(cx - ax - nx, cz - az - nz),
+            map_.screen(cx - ax + nx, cz - az + nz)};
+}
+
+ImVec2 TrackControl::radio_turn_handle(const net::RadioRectangle& b) const {
+    const auto [cx, cz] = radio_centre(b);
+    const double angle = b.angle * 3.14159265358979323846 / 180.0;
+    const auto end = map_.screen(cx + std::cos(angle) * b.length * 0.5, cz + std::sin(angle) * b.length * 0.5);
+    // 22 px on past its end ahead, the way its length goes (z up the screen).
+    return {end.x + static_cast<float>(std::cos(angle)) * 22.0f, end.y - static_cast<float>(std::sin(angle)) * 22.0f};
+}
+
+net::RadioZone TrackControl::own_radio_zone() const {
+    if (radio_drag_) return radio_drag_->zone;
+    return network_actions_.radio_zone ? network_actions_.radio_zone() : net::RadioZone{};
+}
+
+void TrackControl::radio_zone_labels() {
+    // The radio zones' names go among the map's own (2026-12-21: placed so
+    // that none covers another, the zones' first left out): inside a
+    // circle's upper left, inside a rectangle's highest corner; the shape
+    // being edited named first of all but the picked train.
+    if (!network_actions_.radio_zones) return;
+    const double scale = map_.scale();
+    const auto add = [&](const std::int16_t tile_x, const std::int16_t tile_z, const double x, const double z, std::string text,
+                         const ImU32 colour, const int priority) {
+        // Map metres against the shape's tile: a point there.
+        map_.labels.push_back({.at = {.tile_x = tile_x, .tile_z = tile_z, .x = static_cast<float>(x), .z = static_cast<float>(z)},
+                               .text = std::move(text),
+                               .colour = colour,
+                               .priority = priority});
+    };
+    const auto circle = [&](const net::RadioCircle& c, std::string text, const ImU32 colour, const int priority) {
+        if (c.radius * scale < 2.0) return;
+        add(c.tile_x, c.tile_z, c.x - c.radius * 0.7, c.z + c.radius * 0.7, std::move(text), colour, priority);
+    };
+    const auto rectangle = [&](const net::RadioRectangle& b, std::string text, const ImU32 colour, const int priority) {
+        if ((std::min)(b.length, b.width) * scale < 2.0) return;
+        const double angle = b.angle * 3.14159265358979323846 / 180.0;
+        const double ax = std::cos(angle) * b.length * 0.5, az = std::sin(angle) * b.length * 0.5;
+        const double nx = -std::sin(angle) * b.width * 0.5, nz = std::cos(angle) * b.width * 0.5;
+        const std::pair<double, double> corners[] = {{ax + nx, az + nz}, {ax - nx, az - nz}, {-ax - nx, -az - nz}, {-ax + nx, -az + nz}};
+        auto top = corners[0];
+        for (const auto& c : corners)
+            if (c.second > top.second || (c.second == top.second && c.first < top.first)) top = c;
+        // 10 px in from it towards the centre (at most half the way).
+        const double reach = std::hypot(top.first, top.second);
+        const double in = reach > 0.0 ? (std::min)(10.0 / scale, reach * 0.5) / reach : 0.0;
+        add(b.tile_x, b.tile_z, b.x + top.first * (1.0 - in), b.z + top.second * (1.0 - in), std::move(text), colour, priority);
+    };
+    const auto own = own_radio_zone();
+    const std::string mine = tr("my radio zone");
+    constexpr ImU32 green = IM_COL32(20, 150, 60, 255), orange = IM_COL32(160, 70, 0, 255), grey = IM_COL32(90, 90, 100, 255);
+    for (std::size_t i = 0; i < own.circles.size(); ++i) {
+        const bool edited = radio_editing_ == RadioShape{.rectangle = false, .index = i};
+        circle(own.circles[i], edited ? trf("editing the circle, %.2f km", own.circles[i].radius / 1000.0f) : mine, edited ? orange : green,
+               edited ? trackmap::label_priority::edited : trackmap::label_priority::owner);
+    }
+    for (std::size_t i = 0; i < own.rectangles.size(); ++i) {
+        const auto& b = own.rectangles[i];
+        const bool edited = radio_editing_ == RadioShape{.rectangle = true, .index = i};
+        rectangle(b, edited ? trf("editing the rectangle, %.2f x %.2f km, %.0f degrees", b.length / 1000.0f, b.width / 1000.0f, b.angle) : mine,
+                  edited ? orange : green, edited ? trackmap::label_priority::edited : trackmap::label_priority::owner);
+    }
+    // This console's own as the server has it (as sent, not as being
+    // dragged; an older server's: the circles that stand for its rectangles).
+    const auto sent = network_actions_.radio_zone ? network_actions_.radio_zone() : net::RadioZone{};
+    const auto as_older = net::RadioZone{.circles = net::radio_rectangle_circles(sent)};
+    for (const auto& d : network_actions_.radio_zones()) {
+        if (d.zone == sent || d.zone == as_older) continue;
+        const auto nick = net::to_utf8(d.nick);
+        for (const auto& c : d.zone.circles) circle(c, nick, grey, trackmap::label_priority::owner - 1);
+        for (const auto& b : d.zone.rectangles) rectangle(b, nick, grey, trackmap::label_priority::owner - 1);
+    }
+}
+
+void TrackControl::draw_radio_zones(ImDrawList* draw) const {
+#ifdef OPENRTS_HAS_IMGUI
+    // The dispatchers' radio zones (net/voice.hpp): this console's green, the
+    // others' grey (their nicks among the map's names); under everything else.
+    if (!network_actions_.radio_zones) return;
+    const auto own = own_radio_zone();
+    const auto circle = [&](const net::RadioCircle& c, const ImU32 line, const ImU32 fill, const float thickness) {
+        const auto centre = map_.screen(simulation::TrackPoint{.tile_x = c.tile_x, .tile_z = c.tile_z, .x = c.x, .z = c.z});
+        const auto radius = static_cast<float>(c.radius * map_.scale());
+        if (radius < 2.0f) return;
+        draw->AddCircleFilled(centre, radius, fill, 96);
+        draw->AddCircle(centre, radius, line, 96, thickness);
+    };
+    const auto rectangle = [&](const net::RadioRectangle& b, const ImU32 line, const ImU32 fill, const float thickness) {
+        if ((std::min)(b.length, b.width) * map_.scale() < 2.0) return;
+        const auto q = radio_corners(b);
+        draw->AddQuadFilled(q[0], q[1], q[2], q[3], fill);
+        draw->AddQuad(q[0], q[1], q[2], q[3], line, thickness);
+    };
+    constexpr ImU32 green_line = IM_COL32(20, 150, 60, 220), green_fill = IM_COL32(40, 200, 90, 28);
+    constexpr ImU32 orange_line = IM_COL32(230, 110, 0, 255), orange_fill = IM_COL32(255, 150, 30, 40);
+    const auto dot = [&](const ImVec2 p, const float r) {
+        draw->AddCircleFilled(p, r, orange_line);
+        draw->AddCircle(p, r, IM_COL32(255, 255, 255, 255), 0, 1.5f);
+    };
+    for (std::size_t i = 0; i < own.circles.size(); ++i) {
+        const auto& c = own.circles[i];
+        if (radio_editing_ != RadioShape{.rectangle = false, .index = i}) {
+            circle(c, green_line, green_fill, 2.0f);
+            continue;
+        }
+        // The one being edited: orange, a thick edge (dragged: the radius),
+        // its centre marked (inside dragged: moved).
+        circle(c, orange_line, orange_fill, 4.0f);
+        dot(map_.screen(simulation::TrackPoint{.tile_x = c.tile_x, .tile_z = c.tile_z, .x = c.x, .z = c.z}), 5.0f);
+    }
+    for (std::size_t i = 0; i < own.rectangles.size(); ++i) {
+        const auto& b = own.rectangles[i];
+        if (radio_editing_ != RadioShape{.rectangle = true, .index = i}) {
+            rectangle(b, green_line, green_fill, 2.0f);
+            continue;
+        }
+        // The one being edited: orange, a thick edge, a square at the middle
+        // of each end and side (dragged: its length, its width), its centre
+        // (inside dragged: moved), a round handle past its end ahead on a
+        // line (dragged round: turned).
+        rectangle(b, orange_line, orange_fill, 4.0f);
+        const auto q = radio_corners(b);
+        for (std::size_t k = 0; k < 4; ++k) {
+            const ImVec2 m((q[k].x + q[(k + 1) % 4].x) * 0.5f, (q[k].y + q[(k + 1) % 4].y) * 0.5f);
+            draw->AddRectFilled(ImVec2(m.x - 4.0f, m.y - 4.0f), ImVec2(m.x + 4.0f, m.y + 4.0f), orange_line);
+            draw->AddRect(ImVec2(m.x - 4.0f, m.y - 4.0f), ImVec2(m.x + 4.0f, m.y + 4.0f), IM_COL32(255, 255, 255, 255), 0.0f, 0, 1.5f);
+        }
+        const ImVec2 end((q[0].x + q[1].x) * 0.5f, (q[0].y + q[1].y) * 0.5f);
+        const auto handle = radio_turn_handle(b);
+        draw->AddLine(end, handle, orange_line, 2.0f);
+        dot(handle, 6.0f);
+        dot(map_.screen(simulation::TrackPoint{.tile_x = b.tile_x, .tile_z = b.tile_z, .x = b.x, .z = b.z}), 4.0f);
+    }
+    const auto sent = network_actions_.radio_zone ? network_actions_.radio_zone() : net::RadioZone{};
+    const auto as_older = net::RadioZone{.circles = net::radio_rectangle_circles(sent)};
+    for (const auto& d : network_actions_.radio_zones()) {
+        if (d.zone == sent || d.zone == as_older) continue; // this console's own, as the server has it
+        for (const auto& c : d.zone.circles) circle(c, IM_COL32(110, 110, 120, 200), IM_COL32(120, 120, 130, 20), 2.0f);
+        for (const auto& b : d.zone.rectangles) rectangle(b, IM_COL32(110, 110, 120, 200), IM_COL32(120, 120, 130, 20), 2.0f);
+    }
+#else
+    (void)draw;
+#endif
 }
 
 net::RadioCircle TrackControl::radio_circle_at(const double x, const double z, const float radius) const {
@@ -306,6 +508,43 @@ void TrackControl::chocks_menu(TrainView& trains, const std::uint64_t id) {
     ImGui::EndMenu();
 }
 
+void TrackControl::server_train_menus(const std::uint64_t id) {
+    const auto record = network_actions_.train_record ? network_actions_.train_record(id) : std::nullopt;
+    if (!record) return;
+    const char* categories[] = {tr("Other"), tr("Passenger"), tr("Freight")};
+    // Its category, the speed limits it obeys (testers 2026-12-21: a
+    // locomotive coupled to passenger cars kept freight ones).
+    if (network_actions_.set_category &&
+        ImGui::BeginMenu((trf("Category: %s", categories[record->subtype < 3 ? record->subtype : 0]) + "###train_category").c_str())) {
+        for (const int k : {1, 2, 0}) {
+            if (!ImGui::MenuItem(categories[k], nullptr, record->subtype == k)) continue;
+            network_actions_.set_category(id, k);
+            message_ = tr("asked the server to change it");
+        }
+        if (ImGui::MenuItem(tr("By its number and cars"))) {
+            network_actions_.set_category(id, -1);
+            message_ = tr("asked the server to change it");
+        }
+        ImGui::EndMenu();
+    }
+    // Its kept state dropped, started anew as chosen (testers 2026-12-21:
+    // a VL10's battery ran flat, only putting it again helped).
+    if (!network_actions_.reset_state) return;
+    const std::string label = std::string(record->owned ? tr("Reset its state (take it back from its player first)") : tr("Reset its state")) +
+                              "###train_reset_state";
+    if (!ImGui::BeginMenu(label.c_str(), !record->owned)) return;
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 22.0f);
+    ImGui::TextDisabled("%s", tr("What was kept of it (air, devices, the DLLs' memory) is dropped; its number and place stay. It starts anew:"));
+    ImGui::PopTextWrapPos();
+    const char* states[] = {tr("Cold, everything off"), tr("Switched on, standing"), tr("Running")};
+    for (std::uint8_t s = 0; s < 3; ++s) {
+        if (!ImGui::MenuItem(states[s])) continue;
+        network_actions_.reset_state(id, s);
+        message_ = tr("asked the server to reset its state");
+    }
+    ImGui::EndMenu();
+}
+
 void TrackControl::lay_placement(TrainView& trains) {
     auto& p = placement_;
     p.cars.clear();
@@ -497,7 +736,7 @@ void TrackControl::spawn_options() {
     ImGui::SetNextItemWidth(150.0f);
     ImGui::Combo(tr("Train type##spawn"), &spawn_category_, categories, 4);
     ImGui::SameLine();
-    ImGui::TextDisabled("%s", tr(spawn_category_ == 0 ? "(for the speed posts: freight without passenger cars, else passenger)"
+    ImGui::TextDisabled("%s", tr(spawn_category_ == 0 ? "(for the speed posts: passenger with passenger cars or a multiple unit, else freight)"
                                                       : "(for the speed posts, as the dispatcher's train form)"));
     const char* states[] = {tr("running"), tr("on, standing"), tr("cold")};
     ImGui::SetNextItemWidth(150.0f);
@@ -565,13 +804,18 @@ void TrackControl::draw_map(TrainView& trains, const simulation::SignalSystem* s
     map_.trains.clear();
     map_.lines.clear();
     map_.marks.clear();
+    map_.labels.clear();
     map_.selected_train = selected_;
     map_.selected_signal = selected_signal_;
     // Electrification: each stretch in its supply type's colour (the
     // .electrotype's AARRGGBB), dead wire grey; track without wire stays black.
     auto& electro = trains.electrification();
     if (show_electrification_ && electro.mode() == simulation::Electrification::Mode::sections) {
-        if (electro_built_.size() < network_->node_count()) {
+        // Read again every second: a section switched, the pieces of track
+        // a route gave its train's current (2026-12-21: drawn once, the map
+        // kept the section's colour over them).
+        if (electro_built_.size() < network_->node_count() || ImGui::GetTime() - electro_built_at_ >= 1.0) {
+            electro_built_at_ = ImGui::GetTime();
             electro_built_.assign(network_->node_count(), false);
             electro_stretches_.assign(network_->node_count(), {});
         }
@@ -585,13 +829,12 @@ void TrackControl::draw_map(TrainView& trains, const simulation::SignalSystem* s
             for (const auto& piece : electro_stretches_[n]) {
                 if (piece.state == simulation::LineState::no_wire) continue;
                 ImU32 colour = IM_COL32(150, 150, 150, 255);
-                if (piece.state == simulation::LineState::live) {
-                    if (const auto* type = electro.supply_type(static_cast<std::size_t>(piece.section))) {
-                        const auto c = type->colour;
-                        colour = IM_COL32((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff, 255);
-                    }
+                if (piece.state == simulation::LineState::live && piece.type) {
+                    const auto c = piece.type->colour;
+                    colour = IM_COL32((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff, 255);
                 }
-                map_.lines.push_back({.points = map_.along(n, piece.from, piece.to), .colour = colour, .width = 3.0f});
+                // A piece on a route's current (its own source) a little wider.
+                map_.lines.push_back({.points = map_.along(n, piece.from, piece.to), .colour = colour, .width = piece.own ? 4.5f : 3.0f});
             }
         }
     }
@@ -703,9 +946,26 @@ void TrackControl::draw_map(TrainView& trains, const simulation::SignalSystem* s
         const auto* train = trains.train_by_id(summary.id);
         if (!train || !train->placed()) continue;
         trackmap::MapTrain t{.id = summary.id, .derailed = summary.derailed};
-        t.rear_first = summary.role == TrainView::Role::driven ? trains.driven_from_rear()
-                     : network_actions_.rear_first           ? network_actions_.rear_first(summary.id)
-                                                             : false;
+        // The car its driver sits in: his nick by it.
+        if (summary.role == TrainView::Role::driven) {
+            t.label_car = trains.head_car();
+        } else if (network_actions_.driver_car) {
+            if (const auto car = network_actions_.driver_car(summary.id)) t.label_car = *car;
+        }
+        // Standing: the end its driver's active cab faces (the train driven
+        // here), else the last one (kept here; the server's in a network
+        // game), else the server's head and way.
+        std::optional<bool> standing;
+        if (summary.role == TrainView::Role::driven) {
+            if (const auto cab = trains.active_cab_rear()) {
+                standing = cab;
+                cab_rear_[summary.id] = *cab;
+            } else if (const auto last = cab_rear_.find(summary.id); last != cab_rear_.end() && !network_actions_.rear_first) {
+                standing = last->second;
+            }
+        }
+        if (!standing && network_actions_.rear_first) standing = network_actions_.rear_first(summary.id);
+        t.rear_first = map_rear_first(*train, standing.value_or(false));
         t.colour = summary.role == TrainView::Role::driven ? IM_COL32(200, 30, 200, 255)
                  : summary.role == TrainView::Role::ai     ? IM_COL32(40, 60, 220, 255)
                                                            : IM_COL32(140, 120, 20, 255);
@@ -748,42 +1008,8 @@ void TrackControl::draw_map(TrainView& trains, const simulation::SignalSystem* s
     cut_hover_ = std::exchange(cut_hover_next_, CutHover{});
     map_.overlay = [&](ImDrawList* draw) {
         const auto at = [&](const simulation::TrackPoint& p) { return map_.screen(p); };
-        // The dispatchers' radio zones (net/voice.hpp): his own green, the
-        // others' grey with their nicks; under everything else.
-        if (network_actions_.radio_zones) {
-            const auto own = radio_drag_ ? radio_drag_->zone : network_actions_.radio_zone ? network_actions_.radio_zone() : net::RadioZone{};
-            const auto circle = [&](const net::RadioCircle& c, const ImU32 line, const ImU32 fill, const std::string& label) {
-                const auto centre = at({.tile_x = c.tile_x, .tile_z = c.tile_z, .x = c.x, .z = c.z});
-                const auto radius = static_cast<float>(c.radius * map_.scale());
-                if (radius < 2.0f) return;
-                draw->AddCircleFilled(centre, radius, fill, 96);
-                draw->AddCircle(centre, radius, line, 96, 2.0f);
-                if (!label.empty()) draw->AddText(ImVec2(centre.x - radius * 0.7f, centre.y - radius * 0.7f), line, label.c_str());
-            };
-            const auto mine = tr("my radio zone");
-            for (std::size_t i = 0; i < own.circles.size(); ++i) {
-                const auto& c = own.circles[i];
-                if (radio_editing_ != i) {
-                    circle(c, IM_COL32(20, 150, 60, 220), IM_COL32(40, 200, 90, 28), mine);
-                    continue;
-                }
-                // The one being edited: orange, a thick edge (dragged: the
-                // radius), its centre marked (inside dragged: moved).
-                const auto centre = at({.tile_x = c.tile_x, .tile_z = c.tile_z, .x = c.x, .z = c.z});
-                const auto radius = static_cast<float>(c.radius * map_.scale());
-                draw->AddCircleFilled(centre, radius, IM_COL32(255, 150, 30, 40), 96);
-                draw->AddCircle(centre, radius, IM_COL32(230, 110, 0, 255), 96, 4.0f);
-                draw->AddCircleFilled(centre, 5.0f, IM_COL32(230, 110, 0, 255));
-                draw->AddCircle(centre, 5.0f, IM_COL32(255, 255, 255, 255), 0, 1.5f);
-                const auto label = trf("editing the circle, %.2f km", c.radius / 1000.0f);
-                draw->AddText(ImVec2(centre.x - radius * 0.7f, centre.y - radius * 0.7f), IM_COL32(160, 70, 0, 255), label.c_str());
-            }
-            for (const auto& d : network_actions_.radio_zones()) {
-                if (d.zone == own) continue; // his own as the server has it
-                const auto nick = net::to_utf8(d.nick);
-                for (const auto& c : d.zone.circles) circle(c, IM_COL32(110, 110, 120, 200), IM_COL32(120, 120, 130, 20), nick);
-            }
-        }
+        // The dispatchers' radio zones: under everything else of the owner's.
+        draw_radio_zones(draw);
         if (routing_.active) draw_routing(draw);
         // The cut the uncouple menu's hovered item makes: the cars cut off
         // edged orange, a red bar across the coupling with "cut 5-12", the
@@ -928,78 +1154,165 @@ void TrackControl::draw_map(TrainView& trains, const simulation::SignalSystem* s
         }
     };
     map_.retarders_editable = retarders_editable();
+    radio_zone_labels();
     const auto frame = map_.draw(signals, ImGui::IsPopupOpen("track_control_menu"));
     map_.overlay = nullptr;
     if (frame.retarder) set_retarder(frame.retarder->retarder, frame.retarder->point, frame.retarder->setting, frame.retarder->done);
-    // The dispatcher's own radio zone circle being edited (2026-12-12; the
-    // menu's "Edit the circle"): dragged by any point inside it moves, by
-    // its edge its radius changes; it changes once the cursor goes 3 px, and
-    // goes to the server as the button is let go, only when it changed. A
-    // click outside it, Enter or Escape ends the editing.
+    // The dispatcher's own radio zone shape being edited (2026-12-12 the
+    // circles, 2026-12-21 the rectangles; the menu's "Edit the circle",
+    // "Edit the rectangle"): dragged by any point inside it moves; by a
+    // circle's edge its radius changes, by a rectangle's end its length and
+    // by its side its width (the other end or side stays), by its round
+    // handle its angle; it changes once the cursor goes 3 px, and goes to the
+    // server as the button is let go, only when it changed. A click outside
+    // it, Enter or Escape ends the editing.
     const auto map_point = [&](const ImVec2 at) {
         const auto middle = map_.screen(map_.centre_x(), map_.centre_z());
         return std::pair{map_.centre_x() + (at.x - middle.x) / map_.scale(), map_.centre_z() - (at.y - middle.y) / map_.scale()};
     };
+    const auto shape_there = [](const net::RadioZone& zone, const RadioShape& shape) {
+        return shape.rectangle ? shape.index < zone.rectangles.size() : shape.index < zone.circles.size();
+    };
+    const auto editing_done = [&] {
+        message_ = radio_editing_ && radio_editing_->rectangle ? tr("radio zone rectangle: editing done") : tr("radio zone circle: editing done");
+        radio_editing_.reset();
+    };
+    // The cursor over a handle: a rectangle's end or side by the way it
+    // drags, more along the screen's width or its height.
+    const auto cursor = [&](const RadioHandle handle, const net::RadioZone& zone) {
+        if (handle == RadioHandle::move) return ImGuiMouseCursor_ResizeAll;
+        if (handle == RadioHandle::radius) return ImGuiMouseCursor_ResizeNESW;
+        if (handle == RadioHandle::turn) return ImGuiMouseCursor_Hand;
+        float angle = 0.0f;
+        if (radio_editing_ && radio_editing_->rectangle && radio_editing_->index < zone.rectangles.size())
+            angle = zone.rectangles[radio_editing_->index].angle;
+        const double radians = angle * 3.14159265358979323846 / 180.0;
+        const bool lengthwise = std::abs(std::cos(radians)) >= std::abs(std::sin(radians));
+        const bool end = handle == RadioHandle::end_ahead || handle == RadioHandle::end_behind;
+        return end == lengthwise ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS;
+    };
     if (radio_editing_ && (!network_actions_.radio_zone || !network_actions_.set_radio_zone
-                           || *radio_editing_ >= network_actions_.radio_zone().circles.size())) {
+                           || !shape_there(network_actions_.radio_zone(), *radio_editing_))) {
         radio_editing_.reset();
         radio_drag_.reset();
     }
     if (radio_editing_ && !radio_drag_ && (frame.hovered || focused_)
         && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)
             || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
-        radio_editing_.reset();
-        message_ = tr("radio zone circle: editing done");
+        editing_done();
     }
     bool radio_grabbed = false;
     if (radio_editing_ && !placement_.active && frame.left_click && !radio_drag_) {
-        if (const auto edge = radio_handle_at(frame.mouse)) {
+        if (const auto handle = radio_handle_at(frame.mouse)) {
             auto zone = network_actions_.radio_zone();
-            const auto& c = zone.circles[*radio_editing_];
-            const simulation::TrackPoint centre{.tile_x = c.tile_x, .tile_z = c.tile_z, .x = c.x, .z = c.z};
+            double centre_x = 0.0, centre_z = 0.0;
+            if (radio_editing_->rectangle) {
+                std::tie(centre_x, centre_z) = radio_centre(zone.rectangles[radio_editing_->index]);
+            } else {
+                const auto& c = zone.circles[radio_editing_->index];
+                const simulation::TrackPoint centre{.tile_x = c.tile_x, .tile_z = c.tile_z, .x = c.x, .z = c.z};
+                centre_x = world_x(centre);
+                centre_z = world_z(centre);
+            }
             const auto [press_x, press_z] = map_point(frame.mouse);
-            radio_drag_ = RadioDrag{.circle = *radio_editing_,
-                                    .edge = *edge,
-                                    .zone = std::move(zone),
+            radio_drag_ = RadioDrag{.shape = *radio_editing_,
+                                    .handle = *handle,
+                                    .zone = zone,
+                                    .pressed = zone,
                                     .press = frame.mouse,
-                                    .offset_x = world_x(centre) - press_x,
-                                    .offset_z = world_z(centre) - press_z};
+                                    .offset_x = centre_x - press_x,
+                                    .offset_z = centre_z - press_z};
             radio_grabbed = true;
         } else {
-            radio_editing_.reset();
-            message_ = tr("radio zone circle: editing done");
+            editing_done();
         }
     }
     if (radio_drag_) {
-        if (radio_drag_->circle >= radio_drag_->zone.circles.size() || !network_actions_.set_radio_zone) {
+        if (!shape_there(radio_drag_->zone, radio_drag_->shape) || !network_actions_.set_radio_zone) {
             radio_drag_.reset();
         } else {
-            auto& c = radio_drag_->zone.circles[radio_drag_->circle];
             if (!radio_drag_->moving && std::hypot(frame.mouse.x - radio_drag_->press.x, frame.mouse.y - radio_drag_->press.y) > 3.0f)
                 radio_drag_->moving = true;
             const auto [mouse_x, mouse_z] = map_point(frame.mouse);
-            if (radio_drag_->moving && radio_drag_->edge) {
-                const simulation::TrackPoint centre{.tile_x = c.tile_x, .tile_z = c.tile_z, .x = c.x, .z = c.z};
-                const double radius = std::hypot(mouse_x - world_x(centre), mouse_z - world_z(centre));
-                c.radius = std::clamp(static_cast<float>(std::round(radius / 50.0) * 50.0), net::radio_zone_smallest, net::radio_zone_largest);
-            } else if (radio_drag_->moving) {
-                c = radio_circle_at(mouse_x + radio_drag_->offset_x, mouse_z + radio_drag_->offset_z, c.radius);
+            const auto handle = radio_drag_->handle;
+            // In 50 m, within the bounds a size is kept in.
+            const auto metres = [](const double m) {
+                return std::clamp(static_cast<float>(std::round(m / 50.0) * 50.0), net::radio_zone_smallest, net::radio_zone_largest);
+            };
+            std::string shown;
+            if (!radio_drag_->shape.rectangle) {
+                auto& c = radio_drag_->zone.circles[radio_drag_->shape.index];
+                if (radio_drag_->moving && handle == RadioHandle::radius) {
+                    const simulation::TrackPoint centre{.tile_x = c.tile_x, .tile_z = c.tile_z, .x = c.x, .z = c.z};
+                    c.radius = metres(std::hypot(mouse_x - world_x(centre), mouse_z - world_z(centre)));
+                } else if (radio_drag_->moving) {
+                    c = radio_circle_at(mouse_x + radio_drag_->offset_x, mouse_z + radio_drag_->offset_z, c.radius);
+                }
+                shown = handle == RadioHandle::radius ? trf("radio zone circle: radius %.2f km", c.radius / 1000.0f) : tr("radio zone circle: moved");
+            } else {
+                auto& b = radio_drag_->zone.rectangles[radio_drag_->shape.index];
+                const auto& was = radio_drag_->pressed.rectangles[radio_drag_->shape.index];
+                const auto [was_x, was_z] = radio_centre(was);
+                const double radians = was.angle * 3.14159265358979323846 / 180.0;
+                const double ax = std::cos(radians), az = std::sin(radians);   // along its length
+                const double nx = -std::sin(radians), nz = std::cos(radians); // across, to its left
+                // The cursor along it and across it from its centre as pressed.
+                const double along = (mouse_x - was_x) * ax + (mouse_z - was_z) * az;
+                const double across = (mouse_x - was_x) * nx + (mouse_z - was_z) * nz;
+                const auto centre_at = [&](const double x, const double z) {
+                    const auto at = radio_circle_at(x, z, 0.0f);
+                    b.tile_x = at.tile_x;
+                    b.tile_z = at.tile_z;
+                    b.x = at.x;
+                    b.z = at.z;
+                };
+                // Its centre `du` along and `dv` across from where it was.
+                const auto shift = [&](const double du, const double dv) { centre_at(was_x + ax * du + nx * dv, was_z + az * du + nz * dv); };
+                if (radio_drag_->moving) {
+                    switch (handle) {
+                    case RadioHandle::move: centre_at(mouse_x + radio_drag_->offset_x, mouse_z + radio_drag_->offset_z); break;
+                    case RadioHandle::end_ahead:
+                        b.length = metres(along + was.length * 0.5);
+                        shift((b.length - was.length) * 0.5, 0.0);
+                        break;
+                    case RadioHandle::end_behind:
+                        b.length = metres(was.length * 0.5 - along);
+                        shift(-(b.length - was.length) * 0.5, 0.0);
+                        break;
+                    case RadioHandle::side_left:
+                        b.width = metres(across + was.width * 0.5);
+                        shift(0.0, (b.width - was.width) * 0.5);
+                        break;
+                    case RadioHandle::side_right:
+                        b.width = metres(was.width * 0.5 - across);
+                        shift(0.0, -(b.width - was.width) * 0.5);
+                        break;
+                    case RadioHandle::turn:
+                        // The handle is past its end ahead: the way from its
+                        // centre to the cursor, in whole degrees.
+                        b.angle = net::radio_angle(static_cast<float>(std::round(std::atan2(mouse_z - was_z, mouse_x - was_x) * 180.0 / 3.14159265358979323846)));
+                        break;
+                    case RadioHandle::radius: break;
+                    }
+                }
+                shown = handle == RadioHandle::move ? std::string(tr("radio zone rectangle: moved"))
+                      : handle == RadioHandle::turn ? trf("radio zone rectangle: angle %.0f degrees", b.angle)
+                                                    : trf("radio zone rectangle: %.2f x %.2f km", b.length / 1000.0f, b.width / 1000.0f);
             }
             if (radio_drag_->moving) {
-                ImGui::SetMouseCursor(radio_drag_->edge ? ImGuiMouseCursor_ResizeNESW : ImGuiMouseCursor_ResizeAll);
-                ImGui::SetTooltip("%s", radio_drag_->edge ? trf("radio zone circle: radius %.2f km", c.radius / 1000.0f).c_str()
-                                                          : tr("radio zone circle: moved"));
+                ImGui::SetMouseCursor(cursor(handle, radio_drag_->zone));
+                ImGui::SetTooltip("%s", shown.c_str());
             }
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                 if (radio_drag_->zone != network_actions_.radio_zone()) {
                     network_actions_.set_radio_zone(radio_drag_->zone);
-                    message_ = trf("radio zone: %zu circles, sent to the server", radio_drag_->zone.circles.size());
+                    message_ = radio_zone_sent(radio_drag_->zone);
                 }
                 radio_drag_.reset();
             }
         }
     } else if (frame.hovered && !placement_.active) {
-        if (const auto edge = radio_handle_at(frame.mouse)) ImGui::SetMouseCursor(*edge ? ImGuiMouseCursor_ResizeNESW : ImGuiMouseCursor_ResizeAll);
+        if (const auto handle = radio_handle_at(frame.mouse)) ImGui::SetMouseCursor(cursor(*handle, network_actions_.radio_zone()));
     }
     // Ctrl+T: the camera to the point under the cursor (the menu's
     // "Teleport here" stays; 2026-11-21, the organiser).
@@ -1017,6 +1330,14 @@ void TrackControl::draw_map(TrainView& trains, const simulation::SignalSystem* s
     if (frame.right_click) {
         menu_ = pick(frame.mouse.x, frame.mouse.y, trains, signals);
         std::tie(menu_map_x_, menu_map_z_) = map_point(frame.mouse);
+        // The track's way there (a track within 40 px): a new radio zone
+        // rectangle lies along it (2026-12-21).
+        menu_track_angle_.reset();
+        if (network_actions_.set_radio_zone) {
+            if (const auto near = map_.nearest_track(frame.mouse, 40.0))
+                if (const auto p = network_->point(near->node, near->offset))
+                    menu_track_angle_ = net::radio_angle(static_cast<float>(std::atan2(std::cos(p->heading), std::sin(p->heading)) * 180.0 / 3.14159265358979323846));
+        }
         ImGui::OpenPopup("track_control_menu");
     }
     if (placement_.active) {
@@ -1069,60 +1390,127 @@ void TrackControl::draw_map(TrainView& trains, const simulation::SignalSystem* s
 
 void TrackControl::radio_zone_menu() {
 #ifdef OPENRTS_HAS_IMGUI
-    // The dispatcher's radio zone (net/voice.hpp, 2026-12-12): circles on
-    // the map; only the players in them hear him and are heard. A circle
-    // the clicked point is in is edited on the map (then dragged) or taken
-    // away; a new one put round the point.
+    // The dispatcher's radio zone (net/voice.hpp, 2026-12-12): circles and
+    // (2026-12-21, testers: a varied route took many circles) turned
+    // rectangles on the map; only the players in them hear the dispatcher
+    // and are heard. A shape the clicked point is in is edited on the map (then
+    // dragged) or taken away; a new one put at the point, a rectangle along
+    // the track there.
     auto zone = network_actions_.radio_zone();
-    std::optional<std::size_t> under; // the last one put on top
-    for (std::size_t i = zone.circles.size(); i-- > 0;) {
+    // The one under the point: the last rectangle put (drawn over the
+    // circles), else the last circle.
+    std::optional<RadioShape> under;
+    for (std::size_t i = zone.rectangles.size(); i-- > 0 && !under;) {
+        const auto& b = zone.rectangles[i];
+        const auto [cx, cz] = radio_centre(b);
+        const double radians = b.angle * 3.14159265358979323846 / 180.0;
+        const double along = (menu_map_x_ - cx) * std::cos(radians) + (menu_map_z_ - cz) * std::sin(radians);
+        const double across = -(menu_map_x_ - cx) * std::sin(radians) + (menu_map_z_ - cz) * std::cos(radians);
+        if (std::abs(along) <= b.length * 0.5 && std::abs(across) <= b.width * 0.5) under = RadioShape{.rectangle = true, .index = i};
+    }
+    for (std::size_t i = zone.circles.size(); i-- > 0 && !under;) {
         const auto& c = zone.circles[i];
         const simulation::TrackPoint centre{.tile_x = c.tile_x, .tile_z = c.tile_z, .x = c.x, .z = c.z};
-        if (std::hypot(menu_map_x_ - world_x(centre), menu_map_z_ - world_z(centre)) <= c.radius) {
-            under = i;
-            break;
-        }
+        if (std::hypot(menu_map_x_ - world_x(centre), menu_map_z_ - world_z(centre)) <= c.radius) under = RadioShape{.rectangle = false, .index = i};
     }
     const auto sent = [&] {
         network_actions_.set_radio_zone(zone);
         radio_editing_.reset();
         radio_drag_.reset();
-        message_ = zone.circles.empty() ? tr("radio zone: the whole route, sent to the server")
-                                        : trf("radio zone: %zu circles, sent to the server", zone.circles.size());
+        message_ = radio_zone_sent(zone);
     };
     if (radio_editing_ && (!under || *under == *radio_editing_)) {
-        if (ImGui::MenuItem(tr("Finish editing the circle"), "Enter")) {
+        if (ImGui::MenuItem(radio_editing_->rectangle ? tr("Finish editing the rectangle") : tr("Finish editing the circle"), "Enter")) {
+            message_ = radio_editing_->rectangle ? tr("radio zone rectangle: editing done") : tr("radio zone circle: editing done");
             radio_editing_.reset();
-            message_ = tr("radio zone circle: editing done");
         }
-    } else if (under && ImGui::MenuItem(trf("Edit the circle (%.2f km)", zone.circles[*under].radius / 1000.0f).c_str())) {
+    } else if (under && !under->rectangle && ImGui::MenuItem(trf("Edit the circle (%.2f km)", zone.circles[under->index].radius / 1000.0f).c_str())) {
         radio_editing_ = *under;
         radio_drag_.reset();
         message_ = tr("editing the radio zone circle: drag it by any point inside to move it, by its edge to change its radius; "
                       "Enter, Escape or a click outside it: done");
+    } else if (under && under->rectangle
+               && ImGui::MenuItem(trf("Edit the rectangle (%.1f x %.1f km)", zone.rectangles[under->index].length / 1000.0f,
+                                      zone.rectangles[under->index].width / 1000.0f)
+                                      .c_str())) {
+        radio_editing_ = *under;
+        radio_drag_.reset();
+        message_ = tr("editing the radio zone rectangle: drag it by any point inside to move it, by an end (a square in the middle) to "
+                      "change its length, by a side to change its width, by the round handle to turn it; Enter, Escape or a click "
+                      "outside it: done");
     }
     if (ImGui::BeginMenu(tr("Radio zone"))) {
-        ImGui::TextUnformatted(zone.circles.empty() ? tr("Now: the whole route, players everywhere hear you")
-                                                    : trf("Now: %zu circles, only players in them hear you and are heard", zone.circles.size()).c_str());
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+        ImGui::TextWrapped("%s", zone.empty()                ? tr("Now: the whole route, players everywhere hear you")
+                                 : zone.rectangles.empty() ? trf("Now: %zu circles, only players in them hear you and are heard", zone.circles.size()).c_str()
+                                                           : trf("Now: %zu circles and %zu rectangles, only players in them hear you and are heard",
+                                                                 zone.circles.size(), zone.rectangles.size())
+                                                                 .c_str());
+        // An older server (its list came without rectangles): it takes a
+        // rectangle by the circles round it.
+        if (const auto takes = network_actions_.radio_rectangles ? network_actions_.radio_rectangles() : std::nullopt; takes && !*takes) {
+            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(230, 150, 40, 255));
+            ImGui::TextWrapped("%s", tr("This server is an older version: it takes each rectangle as a few circles round it, a little "
+                                        "larger than the rectangle."));
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopTextWrapPos();
+        const bool room = zone.shapes() < net::radio_zone_shapes;
+        ImGui::Separator();
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
         ImGui::InputFloat(tr("radius of a new circle, km"), &radio_radius_km_, 1.0f, 5.0f, "%.1f");
         radio_radius_km_ = std::clamp(radio_radius_km_, net::radio_zone_smallest / 1000.0f, net::radio_zone_largest / 1000.0f);
-        if (zone.circles.size() < net::radio_zone_circles
-            && ImGui::MenuItem(trf("Add a circle of %.1f km round this point", radio_radius_km_).c_str())) {
+        if (room && ImGui::MenuItem(trf("Add a circle of %.1f km round this point", radio_radius_km_).c_str())) {
             zone.circles.push_back(radio_circle_at(menu_map_x_, menu_map_z_, radio_radius_km_ * 1000.0f));
             sent();
         }
-        if (under && ImGui::MenuItem(trf("Remove the circle of %.1f km this point is in", zone.circles[*under].radius / 1000.0f).c_str())) {
-            zone.circles.erase(zone.circles.begin() + static_cast<std::ptrdiff_t>(*under));
+        ImGui::Separator();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+        ImGui::InputFloat(tr("length of a new rectangle, km"), &radio_length_km_, 1.0f, 5.0f, "%.1f");
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+        ImGui::InputFloat(tr("width of a new rectangle, km"), &radio_width_km_, 0.5f, 1.0f, "%.1f");
+        radio_length_km_ = std::clamp(radio_length_km_, net::radio_zone_smallest / 1000.0f, net::radio_zone_largest / 1000.0f);
+        radio_width_km_ = std::clamp(radio_width_km_, net::radio_zone_smallest / 1000.0f, net::radio_zone_largest / 1000.0f);
+        const auto add_rectangle = menu_track_angle_ ? trf("Add a rectangle of %.1f x %.1f km here, along the track", radio_length_km_, radio_width_km_)
+                                                     : trf("Add a rectangle of %.1f x %.1f km here", radio_length_km_, radio_width_km_);
+        if (room && ImGui::MenuItem(add_rectangle.c_str())) {
+            const auto at = radio_circle_at(menu_map_x_, menu_map_z_, 0.0f);
+            zone.rectangles.push_back({.tile_x = at.tile_x,
+                                       .tile_z = at.tile_z,
+                                       .x = at.x,
+                                       .z = at.z,
+                                       .length = radio_length_km_ * 1000.0f,
+                                       .width = radio_width_km_ * 1000.0f,
+                                       .angle = menu_track_angle_.value_or(0.0f)});
             sent();
         }
-        if (!zone.circles.empty() && ImGui::MenuItem(tr("Clear the zone: the whole route"))) {
-            zone.circles.clear();
-            sent();
-        }
-        if (!zone.circles.empty()) {
+        if (!room) {
             ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
-            ImGui::TextDisabled("%s", tr("To change a circle: a right click inside it, \"Edit the circle\", then drag it on the map."));
+            ImGui::TextDisabled("%s", trf("At most %zu circles and rectangles together.", net::radio_zone_shapes).c_str());
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::Separator();
+        if (under && !under->rectangle &&
+            ImGui::MenuItem(trf("Remove the circle of %.1f km this point is in", zone.circles[under->index].radius / 1000.0f).c_str())) {
+            zone.circles.erase(zone.circles.begin() + static_cast<std::ptrdiff_t>(under->index));
+            sent();
+        }
+        if (under && under->rectangle &&
+            ImGui::MenuItem(trf("Remove the rectangle of %.1f x %.1f km this point is in", zone.rectangles[under->index].length / 1000.0f,
+                                zone.rectangles[under->index].width / 1000.0f)
+                                .c_str())) {
+            zone.rectangles.erase(zone.rectangles.begin() + static_cast<std::ptrdiff_t>(under->index));
+            sent();
+        }
+        if (!zone.empty() && ImGui::MenuItem(tr("Clear the zone: the whole route"))) {
+            zone.circles.clear();
+            zone.rectangles.clear();
+            sent();
+        }
+        if (!zone.empty()) {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+            ImGui::TextDisabled("%s", tr("To change a circle or a rectangle: a right click inside it, \"Edit the circle\" or \"Edit the "
+                                         "rectangle\", then drag it on the map."));
             ImGui::PopTextWrapPos();
         }
         ImGui::EndMenu();
@@ -1208,6 +1596,7 @@ void TrackControl::draw_menu(TrainView& trains, simulation::SignalSystem* signal
             }
             if (network_actions_.move_train && ImGui::MenuItem(tr("Move it (on the map)"))) start_moving(trains, id);
             if (network_actions_.set_chocks) chocks_menu(trains, id);
+            server_train_menus(id);
             // Off the track for a while, its state kept; put again from the
             // track's menu, "Put a lifted train here" (2026-12-12).
             if (network_actions_.lift_train && ImGui::MenuItem(tr("Lift it off the track (its state kept, to put it again)"))) {
@@ -1395,9 +1784,14 @@ void TrackControl::draw_menu(TrainView& trains, simulation::SignalSystem* signal
         // A network game: the server's signals. The dispatcher's console
         // holds a head at an aspect there, or gives it back to its script.
         if (network_actions_.throw_junction) {
+            // A route from it without a train, of its kind at once (testers
+            // 2026-12-21, as the server's map: the kind was only in the
+            // banner); its end then picked on the map.
             if (network_actions_.set_signal && signals && network_actions_.free_routes_available && network_actions_.free_routes_available()) {
                 ImGui::Separator();
-                if (ImGui::MenuItem(tr("Route from this signal (no train)"))) start_free_routing(*signals, menu_.signal);
+                if (ImGui::MenuItem(tr("Open for a train route..."))) start_free_routing(*signals, menu_.signal, false, false);
+                if (ImGui::MenuItem(tr("Open for a shunting route..."))) start_free_routing(*signals, menu_.signal, true, false);
+                if (ImGui::MenuItem(tr("Open by the invitation signal..."))) start_free_routing(*signals, menu_.signal, false, true);
             }
             if (network_actions_.set_signal && signals && menu_.signal < signals->objects().size()) {
                 ImGui::Separator();
@@ -2096,8 +2490,10 @@ void TrackControl::draw_panel(TrainView& trains, simulation::SignalSystem* signa
     ImGui::TextDisabled(tr("Wheel: zoom. Right drag: move. Right click: menu.\nLeft click: select. Double click a train: follow it."));
     ImGui::TextDisabled(tr("Trains: magenta driven, blue traffic (AI), olive standing.\nJunctions: orange reserved, red occupied."));
     if (network_actions_.set_radio_zone)
-        ImGui::TextDisabled("%s", tr("Your radio zone (green circles): a right click inside a circle, \"Edit the circle\", then drag it by any point "
-                                     "inside to move it, by its edge to change its radius; a new one: a right click, Radio zone."));
+        ImGui::TextDisabled("%s", tr("Your radio zone (green circles and rectangles): a right click inside one, \"Edit\", then drag it by "
+                                     "any point inside to move it; a circle by its edge to change its radius; a rectangle by an end or a "
+                                     "side to change its length or width, by its round handle to turn it; a new one: a right click, "
+                                     "Radio zone."));
     ImGui::PopTextWrapPos();
 #else
     (void)trains;
@@ -2175,8 +2571,14 @@ void TrackControl::draw_electrification_panel(TrainView& trains) {
             for (int k = -1; k < static_cast<int>(section.sources.size()); ++k) {
                 if (!ImGui::Selectable(describe(k).c_str(), k == current)) continue;
                 // The console's: the server's, for everyone (it tells it back).
-                if (network_actions_.set_section_source) network_actions_.set_section_source(section.id, k);
-                else electro.set_current_source(i, k);
+                // Alone: the pieces of track a route switched take the
+                // section's source again, as the server does (2026-12-21).
+                if (network_actions_.set_section_source) {
+                    network_actions_.set_section_source(section.id, k);
+                } else {
+                    electro.set_current_source(i, k);
+                    (void)electro.pieces_to_section(i);
+                }
             }
             ImGui::EndCombo();
         }
@@ -2224,11 +2626,28 @@ void TrackControl::draw_electrification_panel(TrainView& trains) {
 
 // ---- a route set on the map, as the server's (console_route) ----
 
+// The end a train's arrow is at on the map (2026-12-20, the event of
+// 2026-12-19: the consoles' arrows pointed against the way trains went).
+// Moving: the end it goes towards, by its speed here (along its car list; a
+// train of another player's as his motions come), not the server's last
+// position. Standing: `standing_rear_first`, the end its driver's active
+// cab faces, or the server's head and way.
+bool TrackControl::map_rear_first(const simulation::Train& train, const bool standing_rear_first) {
+    const double speed = train.speed();
+    if (std::abs(speed) > 0.1) return speed < 0.0;
+    return standing_rear_first;
+}
+
 void TrackControl::start_routing(const std::uint64_t train, const bool edit) {
     routing_ = {};
     routing_.active = true;
     routing_.train = train;
     selected_ = train;
+    // From the end its arrow is at (2026-12-20: always from its first car's
+    // end, the dispatchers turned it by hand for every train run from its
+    // last car's end).
+    for (const auto& t : map_.trains)
+        if (t.id == train) routing_.ask.rear_first = t.rear_first;
     if (edit) send_routing(net::ConsoleRouteAsk::Kind::fetch);
 }
 
@@ -2236,7 +2655,7 @@ void TrackControl::start_routing(const std::uint64_t train, const bool edit) {
 // head with a name (on a mast with the other way's marker, the named
 // signal's way, 2026-12-13), else its first placed head, facing the way it
 // protects.
-void TrackControl::start_free_routing(simulation::SignalSystem& signals, const std::uint32_t object) {
+void TrackControl::start_free_routing(simulation::SignalSystem& signals, const std::uint32_t object, const bool shunting, const bool invitation) {
     if (object >= signals.objects().size()) return;
     std::optional<std::uint32_t> from;
     std::string name;
@@ -2257,6 +2676,8 @@ void TrackControl::start_free_routing(simulation::SignalSystem& signals, const s
     if (name.empty() && map_.signal_name) name = map_.signal_name(object);
     routing_.from_name = name.empty() ? trf("signal %u", head.track_item) : name;
     routing_.ask.from = net::ConsoleRouteStart{head.node, head.offset, head.forward};
+    routing_.ask.shunting = shunting;
+    routing_.ask.invitation = invitation && !shunting;
 }
 
 void TrackControl::send_routing(const net::ConsoleRouteAsk::Kind kind) {

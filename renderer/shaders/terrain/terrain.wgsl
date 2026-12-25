@@ -14,7 +14,7 @@ struct Frame {
     fog_distance: vec4<f32>,
     lights: array<Light, 90>, // nine a ring
     ring_counts: array<vec4<i32>, 3>,
-    shading: vec4<f32>, // x: the experimental path's night ambient factor, z: 1 the frame is linear, w: 1 PBR
+    shading: vec4<f32>, // x: the experimental path's night ambient factor, y: the ground's texture LOD bias (the benchmark's "without texturing", else 0), z: 1 the frame is linear, w: 1 PBR
     fog_sun: vec4<f32>,             // xy: the sun's way along the ground (0: no ring), zw: the eye's x, z
     fog_ring: array<vec4<f32>, 12>, // the horizon's colour at each fog_ring_angle (fog_ring.hpp)
     surface: vec4<f32>,             // the ground: roughness, metallic, a dielectric's F0, specular factor (SurfaceMaterial)
@@ -97,7 +97,7 @@ fn vs_main(input: VertexIn) -> VertexOut {
 // green ground (no .rtst), the wind's strength; uv_rect.x: the lamps' ring.
 struct GrassIn {
     @location(6) place: vec4<f32>,  // xyz in the tile, w the height
-    @location(7) ground: vec4<f32>, // uv, seed, width
+    @location(7) ground: vec4<f32>, // uv, seed (its whole part: the share's place, 0..1023), width
     @builtin(vertex_index) corner: u32,
 };
 
@@ -105,7 +105,8 @@ struct GrassIn {
 fn vs_grass(input: GrassIn) -> VertexOut {
     var out: VertexOut;
     out.ring = min(u32(draw.uv_rect.x), 9u);
-    let seed = input.ground.z;
+    let seed = fract(input.ground.z);
+    let place = (floor(input.ground.z) + 0.5) / 1024.0;
     var height = input.place.w;
     // The ground under it, blurred (a texel alone gives a speckle): the
     // blade's colour, and no grass on ballast, sand, tarmac or snow.
@@ -124,6 +125,14 @@ fn vs_grass(input: GrassIn) -> VertexOut {
     let root_world = input.place.xyz + draw.offset.xyz;
     let away = length(root_world.xz - frame.fog_sun.zw);
     height = height * (1.0 - smoothstep(draw.uv_mode.y * 0.75, draw.uv_mode.y, away));
+    // Thinner with distance (terrain_grass.hpp, grass_share): every tuft
+    // within a fifth of the reach, then a share as 1/distance; a tuft past
+    // its share shrinks away (no pop), the kept ones wider so the ground
+    // stays as covered (a far blade was thinner than a pixel).
+    let near = max(draw.uv_mode.y * 0.2, 1.0);
+    let share = select(near / max(away, 1e-3), 1.0, away <= near);
+    height = height * (1.0 - smoothstep(share * 0.8, share, place));
+    let widen = inverseSqrt(share);
 
     // A tuft: three blades from one root fanning out (45 vertices), each 15:
     // two quads and the pointed tip. A flower (width < 0): a thin stem and,
@@ -161,7 +170,7 @@ fn vs_grass(input: GrassIn) -> VertexOut {
     let wind = vec3<f32>(0.8, 0.0, 0.6) * gust * draw.uv_mode.w;
     let lean = select(0.2 + 0.45 * jitter, 0.08, flower);
     let bend = (facing * lean + wind) * t * t * blade_height;
-    let width = abs(input.ground.w) * (1.0 - t * 0.9);
+    let width = abs(input.ground.w) * widen * (1.0 - t * 0.9);
     let root = input.place.xyz + facing * 0.015;
     var local = root + vec3<f32>(0.0, t * blade_height, 0.0) + bend + across * side * width;
     out.normal = normalize(mix(facing, vec3<f32>(0.0, 1.0, 0.0), 0.6));
@@ -194,8 +203,11 @@ fn vs_grass(input: GrassIn) -> VertexOut {
     // petals white, yellow, blue or red.
     let luma = dot(ground, vec3<f32>(0.3, 0.55, 0.15));
     let greener = mix(ground, vec3<f32>(luma * 0.85, luma * 1.12, luma * 0.55), 0.45);
+    // Lighter and a little yellower to the tip (it stood out too little
+    // from the ground, 2026-12-20), the root still in the others' shade.
     let tone = 0.85 + 0.3 * jitter;
-    out.colour = vec4<f32>(greener * tone * (0.55 + 0.55 * t), 1.0);
+    let tip = mix(vec3<f32>(1.0), vec3<f32>(1.12, 1.06, 0.72), t * (0.3 + 0.4 * fract(seed * 5.3)));
+    out.colour = vec4<f32>(greener * tone * tip * (0.65 + 0.6 * t), 1.0);
     if (petal) {
         let pick = u32(fract(seed * 13.7) * 4.0);
         var tint = vec3<f32>(0.92, 0.92, 0.88);
@@ -221,6 +233,11 @@ fn vs_grass(input: GrassIn) -> VertexOut {
 // The grass's colour is its vertices' (vs_grass), lit as the ground is.
 @fragment
 fn fs_grass(input: VertexOut) -> @location(0) vec4<f32> {
+    // Debug view 1 (the base colour; the benchmark's simple pixel shader).
+    if (effects.views.x > 0.5 && effects.views.x < 1.5) {
+        let shown = clamp(input.colour.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(select(shown, pow(shown, vec3<f32>(2.2)), frame.shading.z > 0.5), 1.0);
+    }
     return shade_experimental(input, vec4<f32>(input.colour.xyz, 1.0), normalize(input.normal), vec3<f32>(1.0, 0.85, 0.0));
 }
 
@@ -458,11 +475,22 @@ fn shade_material(input: VertexOut, texel: vec4<f32>, bent: vec3<f32>, orm: vec3
 
 @fragment
 fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(base_texture, terrain_sampler, input.uv)
-        * textureSample(micro_texture, terrain_sampler, input.uv * 16.0) * 2.0;
+    // The texture LOD bias: 0 but in the benchmark's "without texturing".
+    let bias = frame.shading.y;
+    let texel = textureSampleBias(base_texture, terrain_sampler, input.uv, bias)
+        * textureSampleBias(micro_texture, terrain_sampler, input.uv * 16.0, bias) * 2.0;
+    // Debug view 1 (the base colour; the benchmark's simple pixel shader):
+    // the maps not read, no light.
+    if (experimental && effects.views.x > 0.5 && effects.views.x < 1.5) {
+        if (texel.w <= 0.0) {
+            return vec4<f32>(0.0);
+        }
+        let shown = clamp(texel.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(select(shown, pow(shown, vec3<f32>(2.2)), frame.shading.z > 0.5), texel.w);
+    }
     // The material's maps (sampled here, in uniform control flow).
-    let mapped = textureSample(normal_texture, terrain_sampler, input.uv).xyz;
-    let orm = textureSample(orm_texture, terrain_sampler, input.uv).xyz;
+    let mapped = textureSampleBias(normal_texture, terrain_sampler, input.uv, bias).xyz;
+    let orm = textureSampleBias(orm_texture, terrain_sampler, input.uv, bias).xyz;
     let bent = ground_normal(input.normal, input.world.xyz, input.uv, mapped);
     if (experimental) {
         return ground_experimental(input, texel, bent, orm, ground.factors, ground.extra);

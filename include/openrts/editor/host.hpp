@@ -122,7 +122,9 @@ struct ObjectMark {
 // of its own (in memory, the editor's) whose cells (row0, column0) ..
 // (row0 + rows, column0 + columns) changed their heights and/or their
 // layers' weights and holes; all of it (`whole`: the stroke's end, an
-// undo); or none any longer (`tile` null: the route's own ground back).
+// undo); or none there (`tile` null: no ground, a made tile undone or a
+// tile removed; the route's files have none, or will have after a save
+// and a build).
 struct TerrainUpdate {
     std::int32_t tile_x = 0;
     std::int32_t tile_z = 0;
@@ -232,6 +234,11 @@ struct Bridge {
     // The picture of a VFS file (a model or an image), made in the
     // background: asked for each frame it is shown.
     std::function<Thumbnail(const std::string& path)> thumbnail;
+    // A picture the editor made (RGBA8, straight alpha, rows from the top)
+    // put on the card for ImGui, kept by `key` while asked for each frame
+    // (the geodata map's tiles, docs/editor.md stage 7): `rgba` empty only
+    // asks whether it is there (0: not yet); with its pixels it is put there.
+    std::function<ImTextureID(const std::string& key, std::uint32_t width, std::uint32_t height, const std::vector<std::uint8_t>& rgba)> picture;
     // The game's files (MCP's assets_find in: game); null before a route.
     std::function<std::shared_ptr<const core::Vfs>()> vfs;
     // A model's lamps as the game has them, and the lamps the editor gave a
@@ -322,10 +329,11 @@ public:
     // Unsaved scenes and ground (the window's close asks first).
     [[nodiscard]] bool unsaved_objects() const;
     // The terrain tools (docs/editor.md 3.3): the tiles' changes for the
-    // game (once a frame), the tiles edited and not saved (given again
-    // after the game read the route's files again), the brush's mark.
+    // game (once a frame), the tiles edited and not saved, each whole (a
+    // removed one's: none; given again after the game read the route's
+    // files again), the brush's mark.
     [[nodiscard]] std::vector<TerrainUpdate> take_terrain_updates();
-    [[nodiscard]] std::vector<std::shared_ptr<const assets::TerrainTile>> edited_terrain_tiles();
+    [[nodiscard]] std::vector<TerrainUpdate> edited_terrain_updates();
     [[nodiscard]] BrushMark brush_mark() const;
     // The map overlays' pictures of the terrain tiles round the Edit camera
     // (3.4; none while Show > Map overlays is off).

@@ -49,6 +49,7 @@ add_library(openrts_renderer STATIC
     src/terrain_cdlod.cpp
     src/terrain_renderer.cpp
     src/terrain_grass.cpp
+    src/thin_wires.cpp
     src/shader_code.cpp)
 openrts_configure_target(openrts_renderer)
 
@@ -93,7 +94,7 @@ if(OPENRTS_ENABLE_WGPU)
         set_target_properties(openrts_wgpu_native PROPERTIES IMPORTED_LOCATION "${OPENRTS_WGPU_LIBRARY}")
     endif()
 
-    target_sources(openrts_renderer PRIVATE src/wgpu_context.cpp src/wgpu_texture.cpp src/gpu_ledger.cpp)
+    target_sources(openrts_renderer PRIVATE src/wgpu_context.cpp src/wgpu_texture.cpp src/gpu_ledger.cpp src/gpu_work.cpp)
     target_include_directories(openrts_renderer PUBLIC "${OPENRTS_WGPU_INCLUDE_DIR}")
     # Who holds the video memory (gpu_ledger.hpp): every C++ source of the
     # renderer and of what is built on it makes and lets go of buffers and

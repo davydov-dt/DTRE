@@ -200,6 +200,34 @@ bool ProjectWork::set_track_limits(const project::TrackLimits& limits, std::stri
     return true;
 }
 
+bool ProjectWork::set_new_ground(const project::NewGround& ground, std::string& error) {
+    if (!project_) {
+        error = "no project open";
+        return false;
+    }
+    if (project_->new_ground == ground) return true;
+    auto changed = *project_;
+    changed.new_ground = ground;
+    if (!project::save_project(changed, error)) return false;
+    project_->new_ground = ground;
+    return true;
+}
+
+bool ProjectWork::set_start_tile(const std::int32_t tile_x, const std::int32_t tile_z, std::string& error) {
+    if (!project_) {
+        error = "no project open";
+        return false;
+    }
+    if (project_->start_tile_x == tile_x && project_->start_tile_z == tile_z) return true;
+    auto changed = *project_;
+    changed.start_tile_x = tile_x;
+    changed.start_tile_z = tile_z;
+    if (!project::save_project(changed, error)) return false;
+    project_->start_tile_x = tile_x;
+    project_->start_tile_z = tile_z;
+    return true;
+}
+
 void ProjectWork::close() {
     cancel_ = true;
     if (thread_.joinable()) thread_.join();

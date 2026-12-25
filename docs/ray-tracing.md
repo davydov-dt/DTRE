@@ -93,8 +93,10 @@ by 2 cm plus 1 mm a metre from the eye. It writes the mask (R32F, the
 frame's size); the lit shaders read it (`common/ray_shadow`, binding 14 of
 the effects' group; `common/ray_shadow_off`'s 1 without ray queries). A
 point before the pre-pass's surface (glass, a blended body) takes what is
-behind it. The sun's shadow is the least of the cascades' and the mask's,
-times the clouds'.
+behind it. The sun's shadow, times the clouds': on a surface the rays saw
+facing the sun, the mask's with the untraced cascades' only (below); facing
+away from the sun, or before the pre-pass's surface, the least of the
+cascades' and the mask's.
 
 **Reading the mask (2026-11-30, testers).** The mask is a value a pixel of
 the pre-pass; a fragment of another surface there (a polygon's edge drawn
@@ -165,9 +167,10 @@ itself: every overdrawn fragment paid, and the heavier shader ran slower;
 on Kuban's yard with 600 cars (the testers' 80 fps against 165 with the
 maps) the main pass grew by 4.9 ms at 1280 x 720. The mask: 0.58 ms.
 
-With shadows by rays the sun's cascades (`DepthPassKind::sun_shadow`) leave
-out the primitives in the ray scene: the maps hold the cut-outs and the
-ground. The lamps' maps and the cab's are as they were.
+With shadows by rays the sun's cascades (`DepthPassKind::sun_shadow`) hold
+everything again (the volumetric rays and glass read them); the untraced
+cascades leave out the primitives in the ray scene (above). The lamps' maps
+and the cab's are as they were.
 
 ## The lamps' shadows by rays (2026-11-27)
 
@@ -290,7 +293,8 @@ measurements before them were partly at 30 fps, an unfocused window's).
 `shadow_rays`, off by default), greyed where the GPU has none. "The sky's
 light by rays" (`sky_rays`: 0 off, 1, 2 or 4 rays a pixel; `sky_rays_reach`
 in metres), off by default. "Denoise the rays (SVGF)" (`sky_denoise`, 0 or
-1, on by default with the sky's light by rays). "Light thrown back by rays"
+1, on by default with the sky's light by rays). "Sky rays at half
+resolution (faster)" (`sky_half`, 0 or 1, on by default; below). "Light thrown back by rays"
 (`sky_bounce`, 0 or 1, with the sky's light by rays only;
 `sky_bounce_strength` 0..2, 1 by default), off by default. "Light from
 what is off the screen or hidden (kept in the world)" (`sky_bounce_world`,
@@ -350,7 +354,12 @@ same pre-pass depth, the same TLAS and cut-outs (the shared part:
   post far off) takes the eye's direction as its normal; its rays went
   along its own tube and the wires were dark.
 - `effects/ray_sky_blur.wgsl`: a 5 x 5 box over the same surface (as the
-  shadows' blur: a block's 25 ways in each box). Then the denoiser (below);
+  shadows' blur: a block's 25 ways in each box). A workgroup's 8 x 8
+  pixels and 2 round them are read once into its memory and the boxes
+  summed from there (2026-12-23: the blur 0.78 ms -> 0.45 at 1440p on an
+  RTX 4070 Ti SUPER, the same picture; the denoiser's passes done the same
+  way came out slower, 1.6 -> 1.9 ms, and were left as they were). Then
+  the denoiser (below);
   its last pass writes, beside GTAO's occlusion, a two-layer RGBA16Float
   array (layer 0: r the occlusion, g the sky seen; layer 1: the light
   thrown back, below) that the main pass reads in place of the occlusion.
@@ -462,6 +471,30 @@ against 0.78). Cost: "rays' denoiser" in the GPU timings, the frame log's
 `ray_sky_denoise_ms`: at 1280 x 720 from 0.27 ms (the GPU at full clocks)
 to 1.3 ms (at 30 fps, its clocks down), as much as the rays at 1 or 2 a
 pixel or less; about four times that at 2560 x 1440.
+
+### At half the resolution (2026-12-23)
+
+"Sky rays at half resolution (faster)" (`sky_half`, 0 or 1, on by
+default; `--effects ...,skyfull` or `OPENRTS_SKY_HALF=off` for a whole
+run: every pixel, as before): the rays, their blur, the frames kept and
+the denoiser's first four passes run on every second pixel of each axis
+(`effects.light.y`, the grid's step, 2), a quarter of the pixels. A pixel
+of that grid stands for the frame's pixel at its 2 x 2 block's top left:
+its depth, its normal, where it was in the last frame. Its four passes, 1,
+2, 4 and 8 of its pixels apart, reach as far as the five at the full size.
+Then `effects/ray_sky_upsample` brings it to the frame's pixels, in place
+of the fifth pass: each takes the grid's pixels round it (a tent 1.5 of
+them wide), each as much as it lies on that pixel's plane (the guide's
+normal) against the way between them, so a step's or a post's edge takes
+nothing from the other side; a pixel on none of their planes (a wire, a
+post narrower than two pixels) takes the one whose plane it lies nearest.
+`effects/radiance_keep` reads the grid's normals at its own half size.
+
+Checked: the full benchmark's Watt-burning part (8 s, 2560 x 1440, RTX
+4070 Ti SUPER): the sky's rays 1.83 ms -> 0.54, the denoiser 1.62 -> 0.55
+(with the upsample), 82 fps -> 101. Uspensk by day (1280 x 720, 2 rays a
+pixel), against every pixel: 0.49 % of the pixels more than 2 of 255 off,
+a handful more than 8 (the edge of a signal's lens).
 
 ## The light thrown back by rays (2026-12-02)
 
