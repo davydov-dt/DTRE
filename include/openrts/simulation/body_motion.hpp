@@ -10,7 +10,10 @@ struct WagonDefinition;
 // spring along three axes driven by one sine of the speed; RTS only ever
 // moved the driver's camera with it, never a body. openRTS's (this file,
 // docs/reverse/rolling-stock.md "openRTS's body motion") moves the body
-// over its bogies: bounce, pitch, sway, yaw and roll, driven by the track
+// over its bogies as a rigid mass on its secondary suspension: six degrees
+// of freedom (lateral, vertical and longitudinal shifts, roll, pitch and
+// yaw) through M q'' + C q' + K q = Q, with the stiffness and damping of the
+// suspension in the three directions at both bogies, driven by the track
 // under each bogie (its errors, laid along the track, so each car meets the
 // same ones after the car ahead), the rail joints and junctions each bogie
 // passes, the bogies' own hunting, the curves and the train's pull and
@@ -39,18 +42,28 @@ struct TrackIrregularity {
 // A rail joint's dip (m), by the joint's node and its stretch index.
 [[nodiscard]] float joint_depth(std::uint32_t node, double index);
 
-// A body's springs: natural angular frequencies (rad/s) and damping ratios
-// of its modes, and its bogies' hunting.
+// The body and its secondary suspension in SI units. The stiffness and
+// damping are summed over both bogies (each bogie gets half); the vertical
+// pair comes from the car's FrameSpringStiffness / FrameSpringDamping when
+// it has them, else (with the lateral, roll and longitudinal pairs) from
+// its kind; each car a little different by `seed`.
 struct BodyModes {
-    float bounce{}, pitch{}, sway{}, yaw{}, roll{}, surge{};
-    float vertical_damping{}, lateral_damping{}, roll_damping{}, surge_damping{};
+    // The body as a rigid mass: kg, and kg*m^2 about the roll (lateral),
+    // pitch (transverse) and yaw (vertical) axes.
+    float mass{};
+    float roll_inertia{}, pitch_inertia{}, yaw_inertia{};
+    // N/m and N*s/m, lateral, vertical, longitudinal.
+    float lateral_stiffness{}, vertical_stiffness{}, longitudinal_stiffness{};
+    float lateral_damping{}, vertical_damping{}, longitudinal_damping{};
+    // N*m/rad and N*m*s/rad, total.
+    float roll_stiffness{}, roll_damping{};
+    // m: the suspension's roll centre below the centre of mass; lateral
+    // forces there roll the body, and the track's cross level shifts it.
+    float suspension_height{};
     float hunting_wavelength{}; // m
     float hunting_amplitude{};  // m at a bogie, at full speed
     float swell_length{};       // m: the hunting comes and goes over this
 };
-// From the car's FrameSpringStiffness / FrameSpringDamping when it has
-// them (their bounce frequency and damping, held to sensible ranges), else
-// by its kind; each car a little different by `seed`.
 [[nodiscard]] BodyModes body_modes(const formats::WagonDefinition& wagon, float mass, std::uint64_t seed);
 
 // What moves the body in one step. Bogie 0 is the one towards the train's

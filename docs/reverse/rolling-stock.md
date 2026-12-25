@@ -283,9 +283,7 @@ field stays 0, and each kind gets its own springs):
   push goes into the slow sway; a joint or a frog knocks that end down by
   its depth times |v| / 15 m/s (at most 1.5) on another (7 Hz, damping 0.5,
   gone in half a second), and 0.4 of the old dip (0.3 at a frog) goes into
-  the slow bounce. The lateral damping is 2.6 times the bounce's (0.9 at
-  first, 1.8 from 2026-11-13, 2.6 from 2026-11-26), so the smooth sway is
-  about half.
+  the slow bounce. The slow sway itself now follows the suspension's own stiffness and damping (below).
 - **Since 2026-11-14** (testers: at speed the throw jerked the body like a
   blow; it started with a step in the body's sideways speed, up to 2 g):
   a junction pushes that end of the bogie aside and back smoothly (a
@@ -301,9 +299,11 @@ field stays 0, and each kind gets its own springs):
   swelling and fading over 120 to 340 m.
 - **The curve:** the synthetic cant is made from the curvature and the
   design speed (up to 0.15 m of outer rail, 5.7 degrees); its `g sin(cant)`
-  takes most of `v^2 / R` at line speed, the rest pushes the body out on its
-  springs and rolls it outwards (0.015 rad per m/s^2); braking dips the front
-  (0.004 rad per m/s^2), the pull and the brake move it along (as RTS). A
+  takes most of `v^2 / R` at line speed, the rest is a lateral force at the
+  body's centre of mass: it shifts and rolls the body outwards about the
+  roll centre below the centre of mass, and the pull and the brake move it
+  along and pitch it (the front up under power, down under braking) through
+  the suspension's stiffnesses and dampers (below). A
   turnout's diverging curve at the end of a node next to a junction gets a
   fifth of that cant (the track through a turnout is all but level), so the
   car does not bank with the line's five degrees there; while the bogies
@@ -313,19 +313,7 @@ field stays 0, and each kind gets its own springs):
   the body's roll — is hard-capped at 5.4 degrees (94.25 mrad) either side.
   The cap is applied after the cant is smoothed, so no curve can bank the
   locomotive further.
-- **The body:** bounce and pitch from the two bogies' levels, sway and yaw
-  from their lines, roll from the cross level and with the sway (the top
-  further out than the floor), each a mass on a spring and a damper driven
-  through both (4 sub-steps a 0.05 s step); bump stops at 6 cm aside, 5 cm
-  up and down, 0.05 rad roll. The bounce frequency and damping are the
-  car's `FrameSpringStiffness` / `FrameSpringDamping` when it has them (0.8
-  to 2.6 Hz, damping 0.24 to 0.5), else by its kind (passenger 1.1 Hz / 0.34,
-  engine 1.45 Hz / 0.45, freight 2.3 Hz less when loaded / 0.23); pitch 1.2
-  times it, sway 0.8 (engine 0.95), yaw 0.9, roll 0.85 (engine 0.9); the sway
-  is damped 2.6 times the bounce, the roll 1.15 times (engine 1.25), and an
-  engine's hunting is 0.6 of the others'. Each car's frequencies 8 to 10 %
-  and dampings 15 % different (a seed of its own), so no two cars move in
-  step.
+- **The body:** a rigid mass on its secondary suspension in six degrees of freedom — lateral, vertical and longitudinal shifts, roll, pitch and yaw — through the differential equation `M q'' + C q' + K q = Q` (8 sub-steps of the 0.05 s train step, semi-implicit Euler; bump stops at 6 cm aside, 5 cm up and down, 5 cm along, 0.05 rad roll, 0.02 rad pitch, 0.01 rad yaw). Each bogie carries half of the suspension in the three directions and of the roll pair: `K` and `C` are assembled from their stiffnesses (N/m, N*m/rad) and dampers (N*s/m, N*m*s/rad) through the bogie points' geometry (`y_b = y + z_b*pitch`, `x_b = x + z_b*yaw - h*roll`, `z_b = z + h*pitch`, with the suspension/roll centre `h = 1 m` below the centre of mass), so pitch comes from the two bogies' levels, yaw from their lines, roll from the cross level and from lateral forces at the centre of mass, and the body's inertia comes from its size (`m*L^2/12` for pitch, `m*(L^2+W^2)/12` for yaw, `m*(W^2+H^2)/12` for roll). The vertical stiffness and damping are the car's `FrameSpringStiffness` / `FrameSpringDamping` in N/m and N*s/m when present (held to 0.5 to 3.5 Hz and damping ratio 0.05 to 1.2; EP20's 2.8e5 keeps its low zeta 0.11), else by kind (passenger 1.1 Hz / zeta 0.34, engine 1.45 Hz / 0.45, freight 2.3 Hz less when loaded / 0.23, default 1.5 Hz / 0.2); the lateral pair is softer (frequency 0.8 of the vertical, engine 0.9; zeta 0.45, engine 0.5, freight 0.35), the roll pair sits at 0.85 of the vertical frequency (engine 0.9) with zeta 0.4 (engine 0.5, freight 0.3), the longitudinal pair at 2 Hz with zeta 0.35, and an engine's hunting is 0.6 of the others'. Each car's stiffness differs by a few percent (4 %) and damping by 8 % (a seed of its own), so no two cars move in step.
 - **Standing** (since 2026-11-15): once its swing has died away (its
   springs' speeds under 1 mm/s and 1 mrad/s), the body rests on the track as
   it lies under the bogies, and sets off from there; after a stop it swings
@@ -341,8 +329,9 @@ field stays 0, and each kind gets its own springs):
   stays at rest and the camera is carried as the body carries that point.
   The "Body sway" slider scales it.
 - On a passenger car at 72 km/h on average track (`openrts_body_motion_test`):
-  about 2.5 to 3 mm of sway, 0.11 degrees of roll, 2 mm of bounce rms, the
-  roof's side 5 to 6 mm rms; two cars' sway correlates about 0. A 138 t
+  about 1.75 to 1.9 mm of sway, 0.049 to 0.051 degrees of roll, 1.55 to 1.7 mm
+  of bounce rms, the roof's side 3.1 to 3.5 mm rms; two cars' sway correlates
+  about -0.53. A 138 t
   locomotive at 72 km/h on the same track: 1.6 mm of sway rms (5.1 peak),
   1.2 mrad of roll rms (3.6 peak), 1.9 mm of bounce rms; about the same at
   100 km/h. Through a 300 m radius, 10 degree turnout it banks about 1 degree
