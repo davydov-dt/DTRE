@@ -241,6 +241,7 @@ struct Track {
     std::vector<float> times, values;
     cgltf_size each = 0;
     cgltf_interpolation_type kind = cgltf_interpolation_type_linear;
+    double fps = frames_per_second;
 
     [[nodiscard]] bool empty() const { return times.empty(); }
     [[nodiscard]] std::array<double, 4> key(const std::size_t i, const std::size_t part) const {
@@ -293,20 +294,21 @@ struct Track {
     // from key to key, so a step is held until the frame before the next
     // and a curve taken frame by frame.
     void frames(std::map<std::uint32_t, double>& into) const {
-        const auto frame = [](const double time) { return static_cast<std::uint32_t>(std::lround(time * frames_per_second)); };
+        const auto frame = [this](const double time) { return static_cast<std::uint32_t>(std::lround(time * fps)); };
         for (std::size_t i = 0; i < times.size(); ++i) {
             if (i > 0 && kind == cgltf_interpolation_type_step && frame(times[i]) > frame(times[i - 1]) + 1)
-                into.emplace(frame(times[i]) - 1, (std::max)(double{times[i - 1]}, (frame(times[i]) - 1) / frames_per_second));
+                into.emplace(frame(times[i]) - 1, (std::max)(double{times[i - 1]}, (frame(times[i]) - 1) / fps));
             if (i > 0 && kind == cgltf_interpolation_type_cubic_spline)
-                for (auto between = frame(times[i - 1]) + 1; between < frame(times[i]); ++between) into.emplace(between, between / frames_per_second);
+                for (auto between = frame(times[i - 1]) + 1; between < frame(times[i]); ++between) into.emplace(between, between / fps);
             into[frame(times[i])] = times[i];
         }
     }
 };
 
-Track track_of(const cgltf_animation_sampler& sampler, const cgltf_size each) {
+Track track_of(const cgltf_animation_sampler& sampler, const cgltf_size each, const double fps = frames_per_second) {
     Track out;
     out.each = each;
+    out.fps = fps;
     out.kind = sampler.interpolation;
     if (sampler.interpolation != cgltf_interpolation_type_linear && sampler.interpolation != cgltf_interpolation_type_step
         && sampler.interpolation != cgltf_interpolation_type_cubic_spline)
@@ -396,6 +398,19 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
 
     // The default scene's nodes, parents before children.
     const cgltf_scene* scene = data->scene ? data->scene : (data->scenes_count ? &data->scenes[0] : nullptr);
+    // The scene's own data (openRTS's shape export): its distance levels.
+    std::vector<float> file_lod_distances;
+    if (scene && scene->extras.data) {
+        if (auto parsed = core::json5::parse(scene->extras.data); parsed.ok()) {
+            if (const auto* orts = parsed.value->find("openrts"); orts) {
+                if (const auto* list = orts->find("lod_distances"); list && list->is_array()) {
+                    for (const auto& value : list->items)
+                        if (value.is_number() && std::isfinite(value.number) && value.number > 0.0 && value.number <= 1e9)
+                            file_lod_distances.push_back(static_cast<float>(value.number));
+                }
+            }
+        }
+    }
     std::vector<const cgltf_node*> order;
     std::map<const cgltf_node*, std::int32_t> index_of;
     std::vector<std::pair<const cgltf_node*, std::int32_t>> waiting; // the last first
@@ -586,6 +601,7 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
     };
     // The materials: one per glTF material and node (MSTS's primitive
     // states hang on a matrix; the material files select by it).
+    std::vector<int> material_state_index;
     std::map<std::pair<const cgltf_material*, std::int32_t>, std::uint32_t> material_of;
     const auto material = [&](const cgltf_material* source, const std::int32_t node) -> std::uint32_t {
         const auto key = std::pair{source, node};
@@ -717,7 +733,7 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
             if (options.two_sided) patch.double_sided = true;
         }
         if (orts) {
-            if (const auto text = orts_text("name"); !text.empty()) made.name = text;
+            if (const auto* value = orts->find("name"); value && value->is_string()) made.name = value->string;
             if (const auto text = orts_text("shader"); !text.empty()) made.shader = text;
             if (const auto v = orts_number("light_material")) made.light_material = to_i32(*v);
             if (const auto v = orts_number("flags")) made.flags = to_u32(*v);
@@ -728,6 +744,12 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
             if (const auto v = orts_number("vertex_flags")) made.vertex_flags = to_u32(*v);
         }
         const auto index = static_cast<std::uint32_t>(m.materials.size());
+        int state_index = -1;
+        if (orts) {
+            if (const auto* value = orts->find("index"); value && value->is_number() && std::isfinite(value->number))
+                state_index = static_cast<int>(std::clamp(std::lround(value->number), -1L, 65535L));
+        }
+        material_state_index.push_back(state_index);
         m.materials.push_back(std::move(made));
         m.material_patches.push_back(std::move(patch));
         material_of.emplace(key, index);
@@ -750,7 +772,7 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
     std::map<RangeKey, Range> ranges;
     std::size_t work = 0, broken_faces = 0, broken_vertices = 0, packed = 0;
     bool too_detailed = false;
-    Numbers read_positions, read_normals, read_uv, read_uv2, read_colours, read_joints, read_weights;
+    Numbers read_positions, read_normals, read_uv, read_uv2, read_colours, read_colour2, read_joints, read_weights;
     const auto primitive_range = [&](const cgltf_primitive& primitive, const std::size_t node) -> const Range& {
         const auto* skin = order[node]->skin;
         RangeKey key{.primitive = &primitive, .skinned = skin ? order[node] : nullptr};
@@ -778,6 +800,14 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
         };
         const auto* normals = numbers_of(read_normals, attribute(cgltf_attribute_type_normal, 0), {3});
         const auto* colours = numbers_of(read_colours, attribute(cgltf_attribute_type_color, 0), {3, 4});
+        const auto custom_attribute = [&](const std::string_view wanted) -> const cgltf_accessor* {
+            for (cgltf_size a = 0; a < primitive.attributes_count; ++a) {
+                const auto& attr = primitive.attributes[a];
+                if (attr.type == cgltf_attribute_type_custom && attr.name && std::string_view(attr.name) == wanted) return attr.data;
+            }
+            return nullptr;
+        };
+        const auto* colours2 = numbers_of(read_colour2, custom_attribute("_ORTS_COLOR2"), {3, 4});
         // Where the textures lie; the second place is the file's second set
         // for a material that asks for one way only.
         const auto it = laid.find(primitive.material);
@@ -942,6 +972,14 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 }
             vertex.colour1 = detail::pack_colour(c);
             vertex.colour2 = 0;
+            if (colours2) {
+                std::array<float, 4> c2{1.0f, 1.0f, 1.0f, 1.0f};
+                for (std::size_t k = 0; k < read_colour2.each; ++k) {
+                    const float x = (*colours2)[v * read_colour2.each + k];
+                    c2[k] = std::isfinite(x) ? x : 1.0f;
+                }
+                vertex.colour2 = detail::pack_colour(c2);
+            }
             m.vertices.push_back(vertex);
         }
         range.first = static_cast<std::uint32_t>(m.indices.size());
@@ -1013,7 +1051,16 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 too_detailed = true;
                 break;
             }
-            const auto lod = static_cast<std::uint8_t>(level[i]);
+            int primitive_level = level[i];
+            if (primitive.extras.data) {
+                if (auto parsed = core::json5::parse(primitive.extras.data); parsed.ok()) {
+                    if (const auto* orts = parsed.value->find("openrts"); orts) {
+                        if (const auto* value = orts->find("level"); value && value->is_number() && std::isfinite(value->number))
+                            primitive_level = static_cast<int>(std::clamp(std::lround(value->number), 0L, 255L));
+                    }
+                }
+            }
+            const auto lod = static_cast<std::uint8_t>(std::clamp(primitive_level, 0, 255));
             drawn[i] = 1;
             m.draws.push_back({.first_index = range.first, .index_count = range.count, .material = material_index, .node = node_index, .level = lod});
             if (range.back_count)
@@ -1039,6 +1086,37 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
             }
         }
     }
+    // A shape exported from MSTS keeps its primitive states' numbers: place
+    // each material at the state's index when every material says one.
+    if (!material_state_index.empty() && std::all_of(material_state_index.begin(), material_state_index.end(), [](const int i) { return i >= 0; })) {
+        const auto largest = *std::max_element(material_state_index.begin(), material_state_index.end());
+        if (largest < 4096) {
+            std::vector<int> slot(static_cast<std::size_t>(largest) + 1, -1);
+            bool unique = true;
+            for (std::size_t i = 0; i < material_state_index.size(); ++i) {
+                const auto state = static_cast<std::size_t>(material_state_index[i]);
+                if (slot[state] != -1) {
+                    unique = false;
+                    break;
+                }
+                slot[state] = static_cast<int>(i);
+            }
+            if (unique) {
+                std::vector<Material> materials(slot.size());
+                std::vector<formats::MaterialPatch> patches(slot.size());
+                std::vector<std::uint32_t> remap(m.materials.size(), 0);
+                for (std::size_t i = 0; i < m.materials.size(); ++i) {
+                    const auto state = static_cast<std::size_t>(material_state_index[i]);
+                    materials[state] = std::move(m.materials[i]);
+                    patches[state] = std::move(m.material_patches[i]);
+                    remap[i] = static_cast<std::uint32_t>(state);
+                }
+                for (auto& draw : m.draws) draw.material = remap[draw.material];
+                m.materials = std::move(materials);
+                m.material_patches = std::move(patches);
+            }
+        }
+    }
     if (too_detailed) {
         detail::fail(out, ImportText::too_detailed, {">" + std::to_string(detail::most_triangles), std::to_string(detail::most_triangles)});
         return out;
@@ -1052,7 +1130,9 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
     }
     m.bounds_low = low;
     m.bounds_high = high;
-    detail::set_levels(m, options.lod_distances, {});
+    detail::set_levels(m, options.lod_distances, file_lod_distances);
+    if (options.lod_distances.empty() && !file_lod_distances.empty() && file_lod_distances.size() == m.level_distances.size())
+        m.level_distances = file_lod_distances;
 
     // The animations: moves and turns at 30 frames a second. A node's place
     // is its parent's old space, its own movement and its rest undone:
@@ -1066,6 +1146,23 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
     std::size_t keys = 0;
     for (cgltf_size a = 0; a < data->animations_count && keys < most_keys; ++a) {
         const auto& source = data->animations[a];
+        double rate = frames_per_second;
+        bool preserve_frames = false;
+        std::uint32_t declared_frame_count = 0;
+        if (source.extras.data) {
+            if (auto parsed = core::json5::parse(source.extras.data); parsed.ok()) {
+                if (const auto* orts = parsed.value->find("openrts"); orts) {
+                    if (const auto* value = orts->find("frame_rate"); value && value->is_number() && std::isfinite(value->number) && value->number > 0.0
+                        && value->number <= 1000.0) {
+                        rate = value->number;
+                        preserve_frames = true;
+                    }
+                    if (const auto* value = orts->find("frame_count"); value && value->is_number() && std::isfinite(value->number) && value->number >= 0.0
+                        && value->number <= 1e7)
+                        declared_frame_count = static_cast<std::uint32_t>(std::lround(value->number));
+                }
+            }
+        }
         struct Moved {
             std::int32_t node = 0;
             Track move, turn, size;
@@ -1084,12 +1181,12 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
             if (bone[at] && !moves_something[at]) continue;
             auto it = std::find_if(moved.begin(), moved.end(), [&](const Moved& one) { return one.node == found->second; });
             if (it == moved.end()) it = moved.insert(moved.end(), Moved{.node = found->second});
-            if (channel.target_path == cgltf_animation_path_type_translation) it->move = track_of(*channel.sampler, 3);
-            else if (channel.target_path == cgltf_animation_path_type_rotation) it->turn = track_of(*channel.sampler, 4);
-            else it->size = track_of(*channel.sampler, 3);
+            if (channel.target_path == cgltf_animation_path_type_translation) it->move = track_of(*channel.sampler, 3, rate);
+            else if (channel.target_path == cgltf_animation_path_type_rotation) it->turn = track_of(*channel.sampler, 4, rate);
+            else it->size = track_of(*channel.sampler, 3, rate);
         }
         Animation animation;
-        animation.frame_rate = static_cast<std::uint32_t>(frames_per_second);
+        animation.frame_rate = static_cast<std::uint32_t>(std::lround(rate));
         // Blender starts at its frame 1: the first key is the start.
         std::uint32_t first = 0xFFFFFFFFu, last = 0;
         std::vector<std::map<std::uint32_t, double>> frames(moved.size());
@@ -1138,7 +1235,7 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                     scaled = true; // shrunk to nothing
                     continue;
                 }
-                const auto number = frame_number - first;
+                const auto number = preserve_frames ? frame_number : frame_number - first;
                 for (std::size_t c = 0; c < 3; ++c) moves = moves || !close(now.m[c][3], still[9 + c]);
                 // The turn against its rest: MSTS's rows are the columns.
                 for (std::size_t r = 0; r < 3 && !turns; ++r)
@@ -1156,7 +1253,7 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
             animation.nodes.push_back(std::move(made));
         }
         if (animation.nodes.empty()) continue;
-        animation.frame_count = last + 1;
+        animation.frame_count = preserve_frames && declared_frame_count > 0 ? declared_frame_count : last + 1;
         m.animations.push_back(std::move(animation));
     }
     detail::complete_model(out, options);

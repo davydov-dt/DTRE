@@ -39,6 +39,7 @@
 #include <openrts/formats/ktx2_file.hpp>
 #include <openrts/formats/material.hpp>
 #include <openrts/formats/png_file.hpp>
+#include <openrts/formats/shape_animation.hpp>
 #include <openrts/formats/shape_binary.hpp>
 #include <openrts/formats/shape_file.hpp>
 #include <openrts/formats/shape_override.hpp>
@@ -284,15 +285,22 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
         return gltf.materials.size() - 1;
     };
 
-    // Meshes: the nearest level's primitives, by the node they hang on; each
-    // primitive with its own vertices (those its triangles use).
+    // Meshes: every distance level's primitives, by the node they hang on;
+    // each primitive with its own vertices (those its triangles use) and its
+    // level in extras (the LOD rule a shape's replacement keeps).
     std::map<std::int32_t, std::vector<std::string>> node_primitives;
     std::size_t triangles = 0;
+    const auto add_colour = [](std::vector<float>& out, const std::uint32_t colour) {
+        out.push_back(static_cast<float>((colour >> 16) & 0xFFu) / 255.0f);
+        out.push_back(static_cast<float>((colour >> 8) & 0xFFu) / 255.0f);
+        out.push_back(static_cast<float>(colour & 0xFFu) / 255.0f);
+        out.push_back(static_cast<float>((colour >> 24) & 0xFFu) / 255.0f);
+    };
     for (const auto& draw : model.draws) {
-        if (draw.level != 0 || draw.primitive_state_index >= model.primitive_states.size()) continue;
+        if (draw.primitive_state_index >= model.primitive_states.size()) continue;
         const auto end = std::min<std::size_t>(std::size_t{draw.first_index} + draw.index_count, model.indices.size());
         std::map<std::uint32_t, std::uint32_t> local;
-        std::vector<float> positions, normals, uvs;
+        std::vector<float> positions, normals, uvs, uvs2, colours, colours2;
         std::vector<std::uint32_t> indices;
         std::array<float, 3> low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f};
         for (std::size_t first = draw.first_index; first + 3 <= end; first += 3) {
@@ -319,6 +327,10 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
                     normals.insert(normals.end(), n.begin(), n.end());
                     uvs.push_back(v.uv[0]);
                     uvs.push_back(v.uv[1]);
+                    uvs2.push_back(v.uv2[0]);
+                    uvs2.push_back(v.uv2[1]);
+                    add_colour(colours, v.colour1);
+                    add_colour(colours2, v.colour2);
                 }
                 indices.push_back(it->second);
             }
@@ -331,10 +343,15 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
         const auto position = gltf.accessor(gltf.view(positions.data(), positions.size() * 4, 34962), count, "VEC3", 5126, bounds);
         const auto normal = gltf.accessor(gltf.view(normals.data(), normals.size() * 4, 34962), count, "VEC3", 5126);
         const auto uv = gltf.accessor(gltf.view(uvs.data(), uvs.size() * 4, 34962), count, "VEC2", 5126);
+        const auto uv2 = gltf.accessor(gltf.view(uvs2.data(), uvs2.size() * 4, 34962), count, "VEC2", 5126);
+        const auto colour = gltf.accessor(gltf.view(colours.data(), colours.size() * 4, 34962), count, "VEC4", 5126);
+        const auto colour2 = gltf.accessor(gltf.view(colours2.data(), colours2.size() * 4, 34962), count, "VEC4", 5126);
         const auto index = gltf.accessor(gltf.view(indices.data(), indices.size() * 4, 34963), indices.size(), "SCALAR", 5125);
         std::ostringstream out;
-        out << "{\"attributes\":{\"POSITION\":" << position << ",\"NORMAL\":" << normal << ",\"TEXCOORD_0\":" << uv << "},\"indices\":" << index
-            << ",\"material\":" << material_of(draw.primitive_state_index) << "}";
+        out << "{\"attributes\":{\"POSITION\":" << position << ",\"NORMAL\":" << normal << ",\"TEXCOORD_0\":" << uv;
+        if (model.second_uv) out << ",\"TEXCOORD_1\":" << uv2;
+        out << ",\"COLOR_0\":" << colour << ",\"_ORTS_COLOR2\":" << colour2 << "},\"indices\":" << index
+            << ",\"material\":" << material_of(draw.primitive_state_index) << ",\"extras\":{\"openrts\":{\"level\":" << int(draw.level) << "}}}";
         node_primitives[draw.matrix_index].push_back(out.str());
     }
 
@@ -380,6 +397,117 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
         roots.push_back(gltf.nodes.size() - 1);
     }
 
+    // Animations: each key frame's local pose, z mirrored as the nodes are,
+    // with the original frame numbers (the rate and length in extras).
+    const auto pose_trs = [](const formats::ShapeMatrix& matrix, float (&translation)[3], float (&rotation)[4]) {
+        const auto& v = matrix.values;
+        const double s[3]{1.0, 1.0, -1.0};
+        translation[0] = v[9];
+        translation[1] = v[10];
+        translation[2] = -v[11];
+        double r[3][3];
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 3; ++col) r[row][col] = s[row] * s[col] * static_cast<double>(v[col * 3 + row]);
+        const double trace = r[0][0] + r[1][1] + r[2][2];
+        double qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0;
+        if (trace > 0.0) {
+            const double k = std::sqrt(trace + 1.0) * 2.0;
+            qw = 0.25 * k;
+            qx = (r[2][1] - r[1][2]) / k;
+            qy = (r[0][2] - r[2][0]) / k;
+            qz = (r[1][0] - r[0][1]) / k;
+        } else if (r[0][0] > r[1][1] && r[0][0] > r[2][2]) {
+            const double k = std::sqrt(1.0 + r[0][0] - r[1][1] - r[2][2]) * 2.0;
+            qw = (r[2][1] - r[1][2]) / k;
+            qx = 0.25 * k;
+            qy = (r[0][1] + r[1][0]) / k;
+            qz = (r[0][2] + r[2][0]) / k;
+        } else if (r[1][1] > r[2][2]) {
+            const double k = std::sqrt(1.0 + r[1][1] - r[0][0] - r[2][2]) * 2.0;
+            qw = (r[0][2] - r[2][0]) / k;
+            qx = (r[0][1] + r[1][0]) / k;
+            qy = 0.25 * k;
+            qz = (r[1][2] + r[2][1]) / k;
+        } else {
+            const double k = std::sqrt(1.0 + r[2][2] - r[0][0] - r[1][1]) * 2.0;
+            qw = (r[1][0] - r[0][1]) / k;
+            qx = (r[0][2] + r[2][0]) / k;
+            qy = (r[1][2] + r[2][1]) / k;
+            qz = 0.25 * k;
+        }
+        const double length = std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+        const double scale = length > 1e-12 ? 1.0 / length : 1.0;
+        rotation[0] = static_cast<float>(qx * scale);
+        rotation[1] = static_cast<float>(qy * scale);
+        rotation[2] = static_cast<float>(qz * scale);
+        rotation[3] = static_cast<float>(qw * scale);
+    };
+    std::vector<std::string> animations;
+    for (std::size_t ai = 0; ai < model.animations.size(); ++ai) {
+        const auto& source = model.animations[ai];
+        const float rate = source.frame_rate > 0 ? static_cast<float>(source.frame_rate) : 30.0f;
+        struct Track {
+            std::size_t node;
+            bool move;
+            bool turn;
+            std::vector<std::uint32_t> frames;
+        };
+        std::vector<Track> tracks;
+        std::set<std::uint32_t> all_frames;
+        for (const auto& node : source.nodes) {
+            if (node.matrix_index <= 0 || static_cast<std::size_t>(node.matrix_index) >= model.matrices.size()) continue;
+            std::set<std::uint32_t> frames;
+            for (const auto& key : node.positions) frames.insert(key.frame);
+            for (const auto& key : node.rotations) frames.insert(key.frame);
+            if (frames.empty()) continue;
+            Track track{static_cast<std::size_t>(node.matrix_index), !node.positions.empty(), !node.rotations.empty(),
+                        std::vector<std::uint32_t>(frames.begin(), frames.end())};
+            all_frames.insert(track.frames.begin(), track.frames.end());
+            tracks.push_back(std::move(track));
+        }
+        if (tracks.empty()) continue;
+        std::map<std::uint32_t, std::vector<formats::ShapeMatrix>> poses;
+        for (const auto frame : all_frames) poses.emplace(frame, formats::animate_matrices(model, ai, static_cast<float>(frame)));
+        std::vector<std::string> channels, samplers;
+        for (const auto& track : tracks) {
+            std::vector<float> times;
+            times.reserve(track.frames.size());
+            for (const auto frame : track.frames) times.push_back(static_cast<float>(frame) / rate);
+            const std::string bounds = ",\"min\":[" + num(times.front()) + "],\"max\":[" + num(times.back()) + "]";
+            const auto input = gltf.accessor(gltf.view(times.data(), times.size() * 4, 0), times.size(), "SCALAR", 5126, bounds);
+            const auto add_track = [&](const bool translation) {
+                std::vector<float> values;
+                values.reserve(track.frames.size() * (translation ? 3 : 4));
+                for (const auto frame : track.frames) {
+                    const auto& pose = poses.at(frame)[track.node];
+                    float move[3], turn[4];
+                    pose_trs(pose, move, turn);
+                    if (translation) values.insert(values.end(), move, move + 3);
+                    else values.insert(values.end(), turn, turn + 4);
+                }
+                const auto output = gltf.accessor(gltf.view(values.data(), values.size() * 4, 0), track.frames.size(),
+                                                  translation ? "VEC3" : "VEC4", 5126);
+                const auto sampler = samplers.size();
+                samplers.push_back("{\"input\":" + std::to_string(input) + ",\"interpolation\":\"LINEAR\",\"output\":" + std::to_string(output) + "}");
+                channels.push_back("{\"sampler\":" + std::to_string(sampler) + ",\"target\":{\"node\":" + std::to_string(track.node) + ",\"path\":\""
+                                   + (translation ? "translation" : "rotation") + "\"}}");
+            };
+            if (track.move) add_track(true);
+            if (track.turn) add_track(false);
+        }
+        if (channels.empty()) continue;
+        std::ostringstream out;
+        out << "{\"name\":" << json5::quote("animation_" + std::to_string(ai)) << ",\"channels\":[" << join(channels) << "],\"samplers\":["
+            << join(samplers) << "],\"extras\":{\"openrts\":{\"frame_rate\":" << num(rate)
+            << ",\"frame_count\":" << source.frame_count << "}}}";
+        animations.push_back(out.str());
+    }
+
+    std::ostringstream scene_extras;
+    scene_extras << ",\"extras\":{\"openrts\":{\"shape\":" << json5::quote(shape->str()) << ",\"lod_distances\":[";
+    for (std::size_t k = 0; k < model.level_distances.size(); ++k) scene_extras << (k ? "," : "") << num(model.level_distances[k]);
+    scene_extras << "]}}";
+
     const auto bin_name = name + ".bin";
     std::ofstream(out_folder / from_utf8(bin_name), std::ios::binary) << gltf.buffer;
     std::ostringstream json;
@@ -388,15 +516,17 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
     json << "\"asset\":{\"version\":\"2.0\",\"generator\":\"openRTS openrts-shape\"},\"scene\":0,\"scenes\":[{\"name\":" << json5::quote(name)
          << ",\"nodes\":[";
     for (std::size_t k = 0; k < roots.size(); ++k) json << (k ? "," : "") << roots[k];
-    json << "]}],\"nodes\":[" << join(gltf.nodes) << "],\"meshes\":[" << join(gltf.meshes) << "],\"materials\":[" << join(gltf.materials)
-         << "],\"textures\":[" << join(gltf.textures) << "],\"images\":[" << join(gltf.images)
-         << "],\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}],\"accessors\":[" << join(gltf.accessors)
+    json << "]" << scene_extras.str() << "}],\"nodes\":[" << join(gltf.nodes) << "],\"meshes\":[" << join(gltf.meshes) << "],\"materials\":["
+         << join(gltf.materials) << "],\"textures\":[" << join(gltf.textures) << "],\"images\":[" << join(gltf.images) << "]";
+    if (!animations.empty()) json << ",\"animations\":[" << join(animations) << "]";
+    json << ",\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}],\"accessors\":[" << join(gltf.accessors)
          << "],\"bufferViews\":[" << join(gltf.buffer_views) << "],\"buffers\":[{\"uri\":" << json5::quote(bin_name)
          << ",\"byteLength\":" << gltf.buffer.size() << "}]}\n";
     progress.step("Writing " + name + ".gltf and " + bin_name);
     std::ofstream(out_folder / from_utf8(name + ".gltf"), std::ios::binary) << json.str();
     std::cout << shape->str() << " -> " << utf8(out_folder / from_utf8(name + ".gltf")) << ": " << gltf.nodes.size() << " nodes, " << gltf.meshes.size()
-              << " meshes, " << gltf.materials.size() << " materials, " << gltf.images.size() << " textures, " << triangles << " triangles\n";
+              << " meshes, " << gltf.materials.size() << " materials, " << gltf.images.size() << " textures, " << triangles << " triangles, "
+              << animations.size() << " animations\n";
     return 0;
 }
 
