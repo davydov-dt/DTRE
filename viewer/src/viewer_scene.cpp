@@ -999,7 +999,7 @@ public:
         loading_.title = std::string(route_.filename());
         if (!content_.consist().empty()) loading_.title += "  \xE2\x80\x94  " + content_.consist();
         if (content_.activity()) loading_.title += "  \xE2\x80\x94  " + content_.activity()->name;
-        if (const auto picture = route_.resolve("load.ace"); picture && content_.vfs() && content_.vfs()->exists(*picture))
+        if (const auto picture = route_.resolve("load.ace"); picture && content_.vfs() && assets::exists(*content_.vfs(), *picture))
             loading_.picture = picture->str();
         loading_since_ = std::chrono::steady_clock::now();
         loading_quiet_ = 0;

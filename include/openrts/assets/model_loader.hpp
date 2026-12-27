@@ -9,6 +9,7 @@
 //  3. the importer (and the result put in the cache).
 
 #include <filesystem>
+#include <optional>
 #include <string>
 
 #include <openrts/assets/model.hpp>
@@ -21,10 +22,17 @@ namespace openrts::assets {
 [[nodiscard]] core::VirtualPath locate(const core::Vfs& vfs, const core::VirtualPath& path);
 
 // Whether `path` is there as itself or built (`<path>.orc`: a built route
-// keeps only the built form of its models and textures), or as an image a
+// keeps only the built form of its models and textures), as an image a
 // model that is not built carries (`<model file>.image0.png`, the name a
-// build gives it; assets::load_texture reads it).
+// build gives it; assets::load_texture reads it), or as a texture's `.ktx2`
+// or other image beside a legacy `.ace` name (resolve_texture_path).
 [[nodiscard]] bool exists(const core::Vfs& vfs, const core::VirtualPath& path);
+
+// A modern model of the same name beside a legacy MSTS shape: `<stem>.gltf`,
+// else `<stem>.glb` (file or built `.orc`). While both formats are read,
+// load_msts_shape takes it instead of the `.s`. nullopt for another file or
+// when there is none.
+[[nodiscard]] std::optional<core::VirtualPath> model_replacement(const core::Vfs& vfs, const core::VirtualPath& shape);
 
 // Where imported models are cached; empty (the default): no cache.
 void set_model_cache_directory(std::filesystem::path directory);

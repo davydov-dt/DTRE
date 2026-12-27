@@ -7,6 +7,7 @@
 // compresses it further as its settings say (renderer/bc7.hpp).
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -20,6 +21,7 @@ struct Container;
 
 inline constexpr std::uint32_t ace_importer_version = 1;
 inline constexpr std::uint32_t image_importer_version = 1;
+inline constexpr std::uint32_t ktx2_importer_version = 1;
 inline constexpr std::uint32_t texture_container_version = 1;
 
 struct TextureOrigin {
@@ -42,11 +44,21 @@ struct Texture {
 // PNG, BMP or TGA by `extension` (".png", any case): RGBA8, no mip levels
 // (the renderer makes them).
 [[nodiscard]] Texture import_image(std::string_view bytes, std::string_view extension);
+// A KTX 2.0 texture: GPU blocks (BC1..BC7) or RGBA8, its levels.
+[[nodiscard]] Texture import_ktx2(std::string_view bytes);
 // Whether `extension` is a texture file an importer reads.
 [[nodiscard]] bool texture_source(std::string_view extension);
 
+// Where a texture named `path` is found while both formats live together:
+// a `.ktx2` of the same name beside the file wins over `.ace` (and over the
+// other image files a legacy `.ace` name may have been converted to); the
+// original path is the fallback. Likewise a built `<file>.orc` counts.
+// nullopt when none of them is there (nor carried by an unbuilt model).
+[[nodiscard]] std::optional<core::VirtualPath> resolve_texture_path(const core::Vfs& vfs, const core::VirtualPath& path);
+
 // The texture `path`: built beside it (`<path>.orc`), else imported by its
-// extension; `error` says what went wrong.
+// extension; a `.ktx2` beside an `.ace` of the same name is taken first
+// (resolve_texture_path). `error` says what went wrong.
 [[nodiscard]] Texture load_texture(const core::Vfs& vfs, const core::VirtualPath& path);
 
 // load_texture as the decoders give it (formats::decode_ace_rgba's form):

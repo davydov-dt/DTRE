@@ -2,6 +2,7 @@
     src/ace_file.cpp
     src/ace_writer.cpp
     src/block_compression.cpp
+    src/ktx2_file.cpp
     src/png_file.cpp
     src/formats.cpp
     src/shape_animation.cpp

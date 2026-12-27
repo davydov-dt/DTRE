@@ -440,7 +440,8 @@ Rule rule_for(const fs::path& file) {
     if (material_file(name)) return Rule::material;
     const auto extension = lower(utf8(file.extension()));
     if (assets::model_file(name) != assets::ModelFile::none) return Rule::model;
-    if (extension == ".ace" || extension == ".png" || extension == ".bmp" || extension == ".tga" || extension == ".jpg" || extension == ".jpeg")
+    if (extension == ".ace" || extension == ".png" || extension == ".bmp" || extension == ".tga" || extension == ".jpg" || extension == ".jpeg"
+        || extension == ".ktx2")
         return Rule::texture;
     return Rule::copy;
 }
@@ -1193,7 +1194,9 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
             }
             // The images it carries, beside it as built textures.
             for (const auto& image : imported.embedded) {
-                auto texture = image.extension == ".ace" ? assets::import_ace(image.bytes) : assets::import_image(image.bytes, image.extension);
+                auto texture = image.extension == ".ace"     ? assets::import_ace(image.bytes)
+                               : image.extension == ".ktx2" ? assets::import_ktx2(image.bytes)
+                                                           : assets::import_image(image.bytes, image.extension);
                 if (!texture.ok()) {
                     say(imported.warnings, assets::ImportText::texture_unread, {image.name});
                     continue;
@@ -1262,7 +1265,9 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
             written = assets::write_container(assets::model_container(model));
         } else if (job.rule == Rule::texture) {
             const auto extension = lower(utf8(job.file.extension()));
-            auto texture = extension == ".ace" ? assets::import_ace(*bytes) : assets::import_image(*bytes, extension);
+            auto texture = extension == ".ace"     ? assets::import_ace(*bytes)
+                           : extension == ".ktx2" ? assets::import_ktx2(*bytes)
+                                                 : assets::import_image(*bytes, extension);
             if (!texture.ok()) {
                 r.state.state = SourceState::State::failed;
                 r.state.message = texture.error;

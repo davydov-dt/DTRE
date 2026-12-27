@@ -24,6 +24,7 @@
 
 #include <openrts/formats/ace_file.hpp>
 #include <openrts/formats/ace_writer.hpp>
+#include <openrts/formats/ktx2_file.hpp>
 #include <openrts/formats/png_file.hpp>
 
 #ifdef _WIN32
@@ -103,6 +104,8 @@ struct Options {
     bool format_given = false;
     std::optional<AceFormat> format; // none: auto
     openrts::formats::AceWriteOptions write;
+    std::optional<openrts::formats::Ktx2Format> ktx_format; // to-ktx2: none: automatic
+    bool ktx_srgb = false;
 };
 
 // The files of a folder (or the file itself) with that extension.
@@ -172,6 +175,31 @@ std::optional<fs::path> ace_to_png(const fs::path& input, const Options& options
         std::cout << "  мипмапы: " << image.mips.size() << (image.mips_from_file ? " (из файла)" : " (построены)") << '\n';
     }
     return target;
+}
+
+// One ACE as KTX2 (for the hybrid content: the game reads either).
+bool ace_to_ktx2(const fs::path& input, const Options& options) {
+    const auto decoded = openrts::formats::decode_structured_ace_rgba_path(input);
+    if (!decoded.ok()) {
+        std::cout << utf8(input) << ": " << decoded.error << '\n';
+        return false;
+    }
+    openrts::formats::Ktx2WriteOptions write;
+    write.format = options.ktx_format.value_or(openrts::formats::Ktx2Format::automatic);
+    write.srgb = options.ktx_srgb;
+    const auto encoded = openrts::formats::encode_ktx2(*decoded.image, write);
+    if (!encoded.ok()) {
+        std::cout << utf8(input) << ": " << encoded.error << '\n';
+        return false;
+    }
+    const auto target = output_for(input, options, ".ktx2");
+    if (!write_file(target, encoded.bytes)) {
+        std::cout << utf8(target) << ": cannot be written\n";
+        return false;
+    }
+    std::cout << utf8(input) << " -> " << utf8(target) << " (" << decoded.image->width << " x " << decoded.image->height << ", "
+              << encoded.bytes.size() / 1024 << " KB)\n";
+    return true;
 }
 
 using openrts::formats::openrts_only;
@@ -433,7 +461,7 @@ int main(int argc, char* argv[]) {
     // The command, then the paths and the options.
     std::string command;
     std::size_t first = 0;
-    if (args[0] == "to-png" || args[0] == "to-ace") {
+    if (args[0] == "to-png" || args[0] == "to-ace" || args[0] == "to-ktx2") {
         command = args[0];
         first = 1;
     }
@@ -459,6 +487,23 @@ int main(int argc, char* argv[]) {
             }
             options.format = *format;
             options.format_given = true;
+        } else if (a == "--ktx2-format" && i + 1 < args.size()) {
+            const auto word = lower(args[++i]);
+            using openrts::formats::Ktx2Format;
+            if (word == "auto") options.ktx_format = Ktx2Format::automatic;
+            else if (word == "rgba" || word == "rgba8") options.ktx_format = Ktx2Format::rgba8;
+            else if (word == "bc1") options.ktx_format = Ktx2Format::bc1;
+            else if (word == "bc2" || word == "dxt3") options.ktx_format = Ktx2Format::bc2;
+            else if (word == "bc3" || word == "dxt5") options.ktx_format = Ktx2Format::bc3;
+            else if (word == "bc4") options.ktx_format = Ktx2Format::bc4;
+            else if (word == "bc5") options.ktx_format = Ktx2Format::bc5;
+            else if (word == "bc7") options.ktx_format = Ktx2Format::bc7;
+            else {
+                std::cout << "unknown KTX2 format: " << args[i] << " (auto, rgba8, bc1, bc2, bc3, bc4, bc5, bc7)\n";
+                return 1;
+            }
+        } else if (a == "--srgb") {
+            options.ktx_srgb = true;
         } else {
             paths.push_back(from_utf8(a));
         }
@@ -510,6 +555,10 @@ int main(int argc, char* argv[]) {
 #else
         (void)double_click;
 #endif
+    } else if (command == "to-ktx2") {
+        for (const auto& path : paths) {
+            for (const auto& file : inputs(path, ".ace", options.recursive)) (ace_to_ktx2(file, options) ? done : failed) += 1;
+        }
     } else {
         std::vector<fs::path> files;
         for (const auto& path : paths) {

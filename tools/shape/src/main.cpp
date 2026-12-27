@@ -36,6 +36,7 @@
 #include <openrts/core/json5.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/ace_file.hpp>
+#include <openrts/formats/ktx2_file.hpp>
 #include <openrts/formats/material.hpp>
 #include <openrts/formats/png_file.hpp>
 #include <openrts/formats/shape_binary.hpp>
@@ -58,10 +59,10 @@ using namespace openrts;
 }
 
 void usage() {
-    std::cout << "openrts-shape export <file.s> [--out <folder>]\n"
-                 "  The shape's nearest distance level as glTF 2.0 (.gltf, .bin, PNG textures) for Substance Painter\n"
-                 "  and Blender: a material per primitive state, what openRTS's material files select it by in its\n"
-                 "  extras (docs/pbr-materials.md).\n";
+    std::cout << "openrts-shape export <file.s> [--out <folder>] [--ktx2]\n"
+                 "  The shape's nearest distance level as glTF 2.0 (.gltf, .bin, PNG textures, or KTX2 with\n"
+                 "  KHR_texture_basisu when --ktx2 is given) for Substance Painter and Blender: a material per\n"
+                 "  primitive state, what openRTS's material files select it by in its extras (docs/pbr-materials.md).\n";
 }
 
 // Where an image of a shape is: beside it, its TEXTURES, its parent's TEXTURES.
@@ -73,7 +74,10 @@ void usage() {
     if (const auto textures = folder.resolve(std::string_view("TEXTURES"))) candidates.push_back(textures->resolve(name));
     if (const auto textures = folder.parent().resolve(std::string_view("TEXTURES"))) candidates.push_back(textures->resolve(name));
     for (const auto& candidate : candidates) {
-        if (candidate && vfs.exists(*candidate)) return candidate;
+        if (!candidate) continue;
+        const auto modern = candidate->with_extension(".ktx2");
+        if (vfs.exists(modern)) return modern;
+        if (vfs.exists(*candidate)) return candidate;
     }
     return std::nullopt;
 }
@@ -136,7 +140,7 @@ private:
     std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
 };
 
-int export_shape(const fs::path& file, fs::path out_folder) {
+int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
     const Progress progress;
     std::error_code error;
     const auto absolute = fs::absolute(file, error);
@@ -186,7 +190,7 @@ int export_shape(const fs::path& file, fs::path out_folder) {
     Gltf gltf;
     const auto signatures = formats::primitive_signatures(model);
 
-    // Images: each texture once, as PNG.
+    // Images: each texture once, as PNG or KTX2 (--ktx2).
     std::map<std::uint32_t, std::size_t> image_texture; // shape image -> glTF texture
     const auto texture_of = [&](const std::uint32_t image) -> std::optional<std::size_t> {
         if (const auto it = image_texture.find(image); it != image_texture.end()) return it->second;
@@ -198,16 +202,37 @@ int export_shape(const fs::path& file, fs::path out_folder) {
             return std::nullopt;
         }
         progress.step("Texture " + std::to_string(image_texture.size() + 1) + ": " + path->str());
-        const auto decoded = formats::decode_ace_rgba(vfs, *path);
+        formats::AceDecodeResult decoded;
+        if (core::fold_case(path->extension()) == ".ktx2") {
+            if (const auto bytes = vfs.read(*path)) decoded = formats::decode_ktx2(*bytes);
+            if (!decoded.ok() && decoded.error.empty()) decoded.error = "cannot read " + path->str();
+        } else {
+            decoded = formats::decode_ace_rgba(vfs, *path);
+        }
         if (!decoded.ok()) {
             std::cerr << "  texture " << path->str() << ": " << decoded.error << '\n';
             return std::nullopt;
         }
-        const auto png_name = utf8(from_utf8(path->filename()).stem()) + ".png";
-        std::ofstream(out_folder / from_utf8(png_name), std::ios::binary)
-            << formats::encode_png(decoded.image->width, decoded.image->height, decoded.image->pixels);
-        gltf.images.push_back("{\"uri\":" + json5::quote(png_name) + ",\"name\":" + json5::quote(path->filename()) + "}");
-        gltf.textures.push_back("{\"sampler\":0,\"source\":" + std::to_string(gltf.images.size() - 1) + "}");
+        const auto stem = utf8(from_utf8(path->filename()).stem());
+        if (ktx2) {
+            const auto encoded = formats::encode_ktx2(*decoded.image);
+            if (!encoded.ok()) {
+                std::cerr << "  texture " << path->str() << ": " << encoded.error << '\n';
+                return std::nullopt;
+            }
+            const auto modern_name = stem + ".ktx2";
+            std::ofstream(out_folder / from_utf8(modern_name), std::ios::binary) << encoded.bytes;
+            gltf.images.push_back("{\"uri\":" + json5::quote(modern_name) + ",\"name\":" + json5::quote(path->filename())
+                                  + ",\"mimeType\":\"image/ktx2\"}");
+            gltf.textures.push_back("{\"sampler\":0,\"extensions\":{\"KHR_texture_basisu\":{\"source\":"
+                                    + std::to_string(gltf.images.size() - 1) + "}}}");
+        } else {
+            const auto png_name = stem + ".png";
+            std::ofstream(out_folder / from_utf8(png_name), std::ios::binary)
+                << formats::encode_png(decoded.image->width, decoded.image->height, decoded.image->pixels);
+            gltf.images.push_back("{\"uri\":" + json5::quote(png_name) + ",\"name\":" + json5::quote(path->filename()) + "}");
+            gltf.textures.push_back("{\"sampler\":0,\"source\":" + std::to_string(gltf.images.size() - 1) + "}");
+        }
         image_texture[image] = gltf.textures.size() - 1;
         return gltf.textures.size() - 1;
     };
@@ -246,7 +271,14 @@ int export_shape(const fs::path& file, fs::path out_folder) {
         if (match.index) selector += (selector.empty() ? "" : ",") + std::string("\"index\":") + std::to_string(*match.index);
         out << ",\"extras\":{\"openrts\":{\"shape\":" << json5::quote(shape->str()) << ",\"index\":" << index << ",\"name\":" << json5::quote(signature.name)
             << ",\"image\":" << json5::quote(signature.image) << ",\"matrix\":" << json5::quote(signature.matrix) << ",\"shader\":"
-            << json5::quote(signature.shader) << ",\"light_material\":" << signature.light_material << ",\"match\":{" << selector << "}}}}";
+            << json5::quote(signature.shader) << ",\"light_material\":" << signature.light_material
+            << ",\"flags\":" << state.flags << ",\"z_bias\":" << num(state.z_bias) << ",\"alpha_test\":" << state.alpha_test_mode
+            << ",\"z_buffer\":" << state.z_buffer_mode;
+        if (state.vertex_state_index >= 0 && state.vertex_state_index < model.vertex_states.size()) {
+            const auto& vertex = model.vertex_states[state.vertex_state_index];
+            out << ",\"light_config\":" << vertex.light_config_index << ",\"vertex_flags\":" << vertex.flags;
+        }
+        out << ",\"match\":{" << selector << "}}}}";
         gltf.materials.push_back(out.str());
         state_material[index] = gltf.materials.size() - 1;
         return gltf.materials.size() - 1;
@@ -351,7 +383,9 @@ int export_shape(const fs::path& file, fs::path out_folder) {
     const auto bin_name = name + ".bin";
     std::ofstream(out_folder / from_utf8(bin_name), std::ios::binary) << gltf.buffer;
     std::ostringstream json;
-    json << "{\"asset\":{\"version\":\"2.0\",\"generator\":\"openRTS openrts-shape\"},\"scene\":0,\"scenes\":[{\"name\":" << json5::quote(name)
+    json << "{";
+    if (ktx2) json << "\"extensionsUsed\":[\"KHR_texture_basisu\"],\"extensionsRequired\":[\"KHR_texture_basisu\"],";
+    json << "\"asset\":{\"version\":\"2.0\",\"generator\":\"openRTS openrts-shape\"},\"scene\":0,\"scenes\":[{\"name\":" << json5::quote(name)
          << ",\"nodes\":[";
     for (std::size_t k = 0; k < roots.size(); ++k) json << (k ? "," : "") << roots[k];
     json << "]}],\"nodes\":[" << join(gltf.nodes) << "],\"meshes\":[" << join(gltf.meshes) << "],\"materials\":[" << join(gltf.materials)
@@ -381,13 +415,16 @@ int main(int argc, char** argv) {
         return 1;
     }
     fs::path out;
+    bool ktx2 = false;
     for (std::size_t i = 2; i < args.size(); ++i) {
         if (args[i] == "--out" && i + 1 < args.size()) {
             out = from_utf8(args[++i]);
+        } else if (args[i] == "--ktx2") {
+            ktx2 = true;
         } else {
             std::cerr << "openrts-shape: unknown option " << args[i] << '\n';
             return 1;
         }
     }
-    return export_shape(from_utf8(args[1]), out);
+    return export_shape(from_utf8(args[1]), out, ktx2);
 }

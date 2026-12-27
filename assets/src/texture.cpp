@@ -4,6 +4,7 @@
 #include <openrts/assets/container.hpp>
 #include <openrts/assets/model_loader.hpp>
 #include <openrts/formats/bmp_tga.hpp>
+#include <openrts/formats/ktx2_file.hpp>
 #include <openrts/formats/png_file.hpp>
 
 #include "carried_images.hpp"
@@ -17,6 +18,13 @@ std::string lower(std::string_view s) {
     for (auto& c : out)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return out;
+}
+
+// A file or its built form (`<path>.orc`).
+bool there(const core::Vfs& vfs, const core::VirtualPath& path) {
+    if (vfs.exists(path)) return true;
+    const auto built = core::VirtualPath::parse(path.key() + ".orc");
+    return built && vfs.exists(*built);
 }
 
 } // namespace
@@ -58,13 +66,47 @@ Texture import_image(const std::string_view bytes, const std::string_view extens
     return texture;
 }
 
+Texture import_ktx2(const std::string_view bytes) {
+    Texture texture;
+    texture.origin.importer = "ktx2";
+    texture.origin.importer_version = ktx2_importer_version;
+    auto decoded = formats::decode_ktx2(bytes);
+    if (!decoded.ok()) {
+        texture.error = decoded.error.empty() ? "the KTX2 cannot be decoded" : decoded.error;
+        return texture;
+    }
+    texture.image = std::move(*decoded.image);
+    return texture;
+}
+
 bool texture_source(const std::string_view extension) {
     const auto kind = lower(extension);
-    return kind == ".ace" || kind == ".png" || kind == ".bmp" || kind == ".tga" || kind == ".jpg" || kind == ".jpeg";
+    return kind == ".ace" || kind == ".png" || kind == ".bmp" || kind == ".tga" || kind == ".jpg" || kind == ".jpeg" || kind == ".ktx2";
+}
+
+std::optional<core::VirtualPath> resolve_texture_path(const core::Vfs& vfs, const core::VirtualPath& path) {
+    const auto extension = lower(path.extension());
+    const bool image = extension == ".ace" || extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".tga"
+        || extension == ".bmp";
+    if (image) {
+        std::vector<std::string> extensions{".ktx2"};
+        if (extension == ".ace")
+            for (const char* other : {".png", ".jpg", ".jpeg", ".tga", ".bmp"}) extensions.push_back(other);
+        extensions.push_back(extension);
+        for (const auto& candidate_extension : extensions) {
+            const auto candidate = path.with_extension(candidate_extension);
+            if (there(vfs, candidate) || detail::carries(vfs, candidate)) return candidate;
+        }
+        return std::nullopt;
+    }
+    if (there(vfs, path) || detail::carries(vfs, path)) return path;
+    return std::nullopt;
 }
 
 Texture load_texture(const core::Vfs& vfs, const core::VirtualPath& path) {
-    if (const auto built = locate(vfs, path); built != path) {
+    const auto resolved = resolve_texture_path(vfs, path);
+    const auto target = resolved ? *resolved : path;
+    if (const auto built = locate(vfs, target); built != target) {
         std::string error;
         if (const auto bytes = vfs.read(built)) {
             if (const auto c = read_container(*bytes, error); c && c->type == AssetType::texture) {
@@ -73,13 +115,19 @@ Texture load_texture(const core::Vfs& vfs, const core::VirtualPath& path) {
         }
     }
     std::string error;
-    auto bytes = vfs.read(path, &error);
-    auto kind = lower(path.extension());
+    auto bytes = vfs.read(target, &error);
+    auto kind = lower(target.extension());
+    if (!bytes && target != path) bytes = vfs.read(path, &error);
     if (!bytes) {
         // One a model that is not built carries.
-        if (auto carried = detail::carried_image(vfs, path)) {
+        if (auto carried = detail::carried_image(vfs, target)) {
             bytes = std::move(carried->bytes);
             kind = carried->extension;
+        } else if (target != path) {
+            if (auto carried = detail::carried_image(vfs, path)) {
+                bytes = std::move(carried->bytes);
+                kind = carried->extension;
+            }
         }
     }
     if (!bytes) {
@@ -87,9 +135,11 @@ Texture load_texture(const core::Vfs& vfs, const core::VirtualPath& path) {
         failed.error = error.empty() ? "cannot read " + path.str() : error;
         return failed;
     }
-    // PNG, BMP, TGA, JPEG by their names; anything else is read as ACE, as before.
-    auto texture = kind == ".png" || kind == ".bmp" || kind == ".tga" || kind == ".jpg" || kind == ".jpeg" ? import_image(*bytes, kind) : import_ace(*bytes);
-    texture.origin.source = path.key();
+    // PNG, BMP, TGA, JPEG, KTX2 by their names; anything else is read as ACE, as before.
+    auto texture = kind == ".ktx2"       ? import_ktx2(*bytes)
+                   : kind == ".png" || kind == ".bmp" || kind == ".tga" || kind == ".jpg" || kind == ".jpeg" ? import_image(*bytes, kind)
+                                                                                                    : import_ace(*bytes);
+    texture.origin.source = target.key();
     return texture;
 }
 

@@ -6,6 +6,7 @@
 
 #include <glm/geometric.hpp>
 
+#include <openrts/assets/texture.hpp>
 #include <openrts/formats/ace_file.hpp>
 
 namespace openrts::viewer {
@@ -208,7 +209,7 @@ const std::vector<GlyphPiece>& CabScreens::glyph(const formats::ScreenObject& de
     if (font == fonts_.end()) {
         std::shared_ptr<const GlyphImage> image;
         if (vfs_) {
-            const auto decoded = formats::decode_ace_rgba(*vfs_, texture);
+            const auto decoded = assets::load_texture_image(*vfs_, texture);
             if (decoded.ok())
                 image = std::make_shared<const GlyphImage>(glyph_image(decoded.image->width, decoded.image->height, decoded.image->pixels));
         }

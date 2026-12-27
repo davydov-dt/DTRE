@@ -11,6 +11,7 @@
 
 #include <openrts/assets/container.hpp>
 #include <openrts/assets/msts_shape_import.hpp>
+#include <openrts/assets/texture.hpp>
 #include <openrts/formats/shape_file.hpp>
 
 #include "carried_images.hpp"
@@ -75,7 +76,20 @@ core::VirtualPath locate(const core::Vfs& vfs, const core::VirtualPath& path) {
     return path;
 }
 
-bool exists(const core::Vfs& vfs, const core::VirtualPath& path) { return there(vfs, path) || detail::carries(vfs, path); }
+bool exists(const core::Vfs& vfs, const core::VirtualPath& path) {
+    if (there(vfs, path) || detail::carries(vfs, path)) return true;
+    if (model_replacement(vfs, path)) return true;
+    return texture_source(path.extension()) && resolve_texture_path(vfs, path).has_value();
+}
+
+std::optional<core::VirtualPath> model_replacement(const core::Vfs& vfs, const core::VirtualPath& shape) {
+    if (model_file(shape.filename()) != ModelFile::msts) return std::nullopt;
+    for (const char* extension : {".gltf", ".glb"}) {
+        const auto candidate = shape.with_extension(extension);
+        if (there(vfs, candidate)) return candidate;
+    }
+    return std::nullopt;
+}
 
 ModelImport detail::import_unbuilt(const core::Vfs& vfs, const core::VirtualPath& model) {
     ModelImport out;
@@ -129,15 +143,18 @@ std::optional<core::Hash128> msts_shape_key(const core::Vfs& vfs, const core::Vi
 
 LoadedModel load_msts_shape(const core::Vfs& vfs, const core::VirtualPath& shape) {
     LoadedModel result;
-    const auto kind = model_file(shape.filename());
+    // Hybrid: a glTF (or GLB) of the same name beside an MSTS shape replaces
+    // it; the legacy `.s` is still read when there is none.
+    const auto source = model_replacement(vfs, shape).value_or(shape);
+    const auto kind = model_file(source.filename());
     const bool imported_model = kind != ModelFile::none && kind != ModelFile::msts;
     // 1. Built beside it.
-    if (const auto built = locate(vfs, shape); built != shape) {
+    if (const auto built = locate(vfs, source); built != source) {
         std::string error;
         if (const auto bytes = vfs.read(built)) {
             // A built route keeps no sources: a model of an older importer
             // is taken as it is when there is nothing to import again.
-            if (const auto c = read_container(*bytes, error); c && (current_importer(c->importer, c->importer_version) || !vfs.exists(shape))) {
+            if (const auto c = read_container(*bytes, error); c && (current_importer(c->importer, c->importer_version) || !vfs.exists(source))) {
                 if (auto model = model_from_container(*c, error); model && model->ok()) {
                     result.model = std::move(*model);
                     result.from = LoadedModel::From::built;
@@ -149,10 +166,15 @@ LoadedModel load_msts_shape(const core::Vfs& vfs, const core::VirtualPath& shape
     // A glTF, an OBJ or an FBX not built: imported as it is, with its files
     // and images beside it; those it carries kept for assets::load_texture.
     if (imported_model) {
-        auto imported = detail::import_unbuilt(vfs, shape);
-        detail::keep_carried(vfs, shape, std::move(imported.embedded));
+        auto imported = detail::import_unbuilt(vfs, source);
+        detail::keep_carried(vfs, source, std::move(imported.embedded));
         result.model = std::move(imported.model);
         result.model.origin.source = shape.key();
+        return result;
+    }
+    // The legacy shape read below is the one `shape` names (no replacement).
+    if (source != shape) {
+        result.model.error = "unresolved model replacement";
         return result;
     }
     // 2. The cache.

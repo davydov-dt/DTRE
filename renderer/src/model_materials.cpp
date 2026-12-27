@@ -186,7 +186,8 @@ std::optional<Rgba> decode_map(const core::Vfs& vfs, const core::VirtualPath& fi
         return std::nullopt;
     }
     // Through openRTS's textures (a built route keeps only `<file>.orc`).
-    if (extension == ".png" || extension == ".ace" || extension == ".jpg" || extension == ".jpeg" || extension == ".tga" || extension == ".bmp") {
+    if (extension == ".png" || extension == ".ace" || extension == ".ktx2" || extension == ".jpg" || extension == ".jpeg"
+        || extension == ".tga" || extension == ".bmp") {
         auto ace = assets::load_texture_image(vfs, file);
         if (!ace.ok()) {
             error = file.str() + ": " + ace.error;
@@ -194,7 +195,7 @@ std::optional<Rgba> decode_map(const core::Vfs& vfs, const core::VirtualPath& fi
         }
         return Rgba{ace.image->width, ace.image->height, std::move(ace.image->pixels)};
     }
-    error = file.str() + ": a map is read from PNG, JPEG, TGA, BMP or ACE (" + std::string(file.extension()) + " is not read yet)";
+    error = file.str() + ": a map is read from PNG, JPEG, TGA, BMP, KTX2 or ACE (" + std::string(file.extension()) + " is not read yet)";
     return std::nullopt;
 }
 
@@ -250,7 +251,9 @@ std::shared_ptr<const formats::AceDecodeResult> build_map(const core::Vfs& vfs, 
     const auto prebuilt = [&](const formats::MaterialMap& map,
                               const std::initializer_list<formats::BlockFormat> allowed) -> std::shared_ptr<const formats::AceDecodeResult> {
         const auto file = map_path(map);
-        if (!file || core::fold_case(file->extension()) != ".ace") return nullptr;
+        if (!file) return nullptr;
+        const auto extension = core::fold_case(file->extension());
+        if (extension != ".ace" && extension != ".ktx2") return nullptr;
         auto ace = assets::load_texture_image(vfs, *file);
         if (!ace.ok() || ace.image->blocks.empty()) return nullptr;
         if (allowed.size() > 0 && std::find(allowed.begin(), allowed.end(), ace.image->block_format) == allowed.end()) return nullptr;

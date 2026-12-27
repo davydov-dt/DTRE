@@ -15,7 +15,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <map>
+
+#include <openrts/assets/texture.hpp>
+#include <openrts/core/json5.hpp>
 #include <memory>
 #include <optional>
 
@@ -481,18 +485,8 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
     // The images: a file beside the model by its URI, or one it carries.
     detail::ImageFinder images(out, name, read, options);
     std::map<const cgltf_image*, std::string> image_names;
-    const auto image_name = [&](const cgltf_texture_view& view) -> std::string {
-        if (!view.texture) return {};
-        const auto* image = view.texture->image;
-        if (!image) {
-            // KTX2 or WebP alone.
-            const auto* other = view.texture->basisu_image ? view.texture->basisu_image : view.texture->webp_image;
-            if (!other) return {};
-            const auto uri = unescaped(other->uri);
-            const auto file = uri.starts_with("data:") ? std::string_view{} : detail::file_part(uri);
-            say(out.warnings, ImportText::texture_kind, {!file.empty() ? std::string(file) : text_or(other->name, view.texture->basisu_image ? "KTX2" : "WebP")});
-            return {};
-        }
+    const auto resolve_image = [&](const cgltf_image* image) -> std::string {
+        if (!image) return {};
         if (const auto it = image_names.find(image); it != image_names.end()) return it->second;
         const auto uri = unescaped(image->uri);
         const std::string shown = text_or(image->name, "image" + std::to_string(cgltf_image_index(data.get(), image)));
@@ -513,10 +507,48 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 carried.assign(reinterpret_cast<const char*>(cgltf_buffer_view_data(from)), from->size);
             }
             if (carried.empty()) say(out.warnings, ImportText::texture_unread, {shown});
-            else result = images.carry(std::move(carried), kind.find("jp") != std::string::npos ? ".jpg" : ".png", shown);
+            else {
+                const auto kind_low = detail::lower_ascii(kind);
+                std::string extension = ".png";
+                if (kind_low.find("jp") != std::string::npos) extension = ".jpg";
+                else if (kind_low.find("ktx") != std::string::npos) extension = ".ktx2";
+                result = images.carry(std::move(carried), extension, shown);
+            }
+        }
+        // The glTF image's own name keeps the logical name of the content it
+        // came from (a shape's `body.ace` for its `body.ktx2` or `body.png`
+        // export): material files and TextureChanges still match it.
+        if (!result.empty()) {
+            const auto own = unescaped(image->name);
+            const auto own_dot = own.find_last_of('.');
+            if (own_dot != std::string::npos && own.find_first_of("/\\") == std::string::npos && texture_source(own.substr(own_dot))) {
+                const auto actual = detail::file_part(result);
+                const auto actual_dot = actual.find_last_of('.');
+                const auto actual_stem = actual_dot == std::string_view::npos ? actual : actual.substr(0, actual_dot);
+                const auto own_stem = own.substr(0, own_dot);
+                if (detail::lower_ascii(actual_stem) == detail::lower_ascii(own_stem)) {
+                    const auto folder = result.find_last_of("/\\");
+                    result = (folder == std::string::npos ? std::string() : result.substr(0, folder + 1)) + own;
+                }
+            }
         }
         image_names.emplace(image, result);
         return result;
+    };
+    const auto image_name = [&](const cgltf_texture_view& view) -> std::string {
+        if (!view.texture) return {};
+        // KHR_texture_basisu: its KTX2 is drawn when it is there; the core
+        // image remains the fallback of a file whose KTX2 is missing.
+        if (view.texture->basisu_image) {
+            if (auto ktx = resolve_image(view.texture->basisu_image); !ktx.empty()) return ktx;
+        }
+        if (view.texture->image) return resolve_image(view.texture->image);
+        if (view.texture->webp_image) {
+            const auto* other = view.texture->webp_image;
+            const auto file = unescaped(other->uri).empty() ? text_or(other->name, "WebP") : std::string(detail::file_part(unescaped(other->uri)));
+            say(out.warnings, ImportText::texture_kind, {file});
+        }
+        return {};
     };
     std::map<std::string, std::uint32_t> drawn_images;
     const auto drawn_image = [&](const std::string& image) {
@@ -578,6 +610,34 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
             made.textures.push_back({.image = drawn_image(image), .filter = "MipLinear", .mip_bias = 0.0f});
         };
         formats::MaterialPatch patch;
+        // openRTS's own fields kept in the material's extras (a shape's
+        // primitive state exported to glTF): the RTS renderer draws the
+        // model with the same shader, light material and states.
+        const core::json5::Value* orts = nullptr;
+        std::optional<core::json5::Value> extras;
+        if (source && source->extras.data) {
+            auto parsed = core::json5::parse(source->extras.data);
+            if (parsed.ok()) {
+                extras = std::move(*parsed.value);
+                orts = extras->find("openrts");
+            }
+        }
+        const auto orts_text = [&](const std::string_view key) {
+            const auto* value = orts ? orts->find(key) : nullptr;
+            return value && value->is_string() ? value->string : std::string{};
+        };
+        const auto orts_number = [&](const std::string_view key) -> std::optional<double> {
+            const auto* value = orts ? orts->find(key) : nullptr;
+            return value && value->is_number() ? std::optional<double>(value->number) : std::nullopt;
+        };
+        const auto to_u32 = [](const double value) {
+            const double bounded = std::isfinite(value) ? std::clamp(value, 0.0, 4294967295.0) : 0.0;
+            return static_cast<std::uint32_t>(std::llround(bounded));
+        };
+        const auto to_i32 = [](const double value) {
+            const double bounded = std::isfinite(value) ? std::clamp(value, -2147483648.0, 2147483647.0) : 0.0;
+            return static_cast<std::int32_t>(std::llround(bounded));
+        };
         // A number of the file's within its range; one that is none (nan) is what the format takes without it.
         const auto within = [](const float x, const float low, const float high, const float otherwise) { return std::isfinite(x) ? std::clamp(x, low, high) : otherwise; };
         if (source) {
@@ -655,6 +715,17 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
         } else {
             draw_with(images.colour({1.0f, 1.0f, 1.0f, 1.0f})); // glTF's default material: white
             if (options.two_sided) patch.double_sided = true;
+        }
+        if (orts) {
+            if (const auto text = orts_text("name"); !text.empty()) made.name = text;
+            if (const auto text = orts_text("shader"); !text.empty()) made.shader = text;
+            if (const auto v = orts_number("light_material")) made.light_material = to_i32(*v);
+            if (const auto v = orts_number("flags")) made.flags = to_u32(*v);
+            if (const auto v = orts_number("z_bias")) made.z_bias = std::isfinite(*v) ? static_cast<float>(*v) : 0.0f;
+            if (const auto v = orts_number("alpha_test")) made.alpha_test = to_u32(*v);
+            if (const auto v = orts_number("z_buffer")) made.z_buffer = to_u32(*v);
+            if (const auto v = orts_number("light_config")) made.light_config = to_u32(*v);
+            if (const auto v = orts_number("vertex_flags")) made.vertex_flags = to_u32(*v);
         }
         const auto index = static_cast<std::uint32_t>(m.materials.size());
         m.materials.push_back(std::move(made));

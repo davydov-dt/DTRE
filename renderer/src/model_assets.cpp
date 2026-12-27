@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <exception>
@@ -168,10 +169,11 @@ RecentImages& recent_images() {
         }
         texture.candidates.insert(texture.candidates.begin(), alternatives.begin(), alternatives.end());
     }
-    // A candidate is there as its file or built (`<file>.orc`, assets::locate).
+    // A candidate is there as its file or built (`<file>.orc`, assets::locate),
+    // or as a `.ktx2` (or other modern image) beside its legacy name.
     for (const auto& candidate : texture.candidates) {
-        if (assets::exists(vfs, candidate)) {
-            texture.source_path = candidate;
+        if (const auto resolved = assets::resolve_texture_path(vfs, candidate)) {
+            texture.source_path = *resolved;
             break;
         }
     }
@@ -662,6 +664,7 @@ StreamedModelAsset load_model_asset_unguarded(const core::Vfs& vfs,
         }
         result.sources = {geometry, description_file};
     }
+    if (const auto replacement = assets::model_replacement(vfs, geometry)) result.sources.push_back(*replacement);
     assets::ModelDescription about;
     if (const auto description = formats::load_shape_description(vfs, description_file); description.ok()) {
         about.alternative_texture = description.value->alternative_texture;

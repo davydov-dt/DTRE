@@ -147,7 +147,7 @@ std::optional<std::string> find_model_image(const std::string_view model_name, c
     const auto name = file.substr(0, dot);
     std::vector<std::string> files;
     if (dot != std::string::npos && texture_source(file.substr(dot))) files.push_back(file);
-    for (const char* extension : {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".ace"})
+    for (const char* extension : {".ktx2", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".ace"})
         if (files.empty() || files.front() != name + extension) files.push_back(name + extension);
     for (const auto& candidate : files)
         for (const auto& folder : folders)

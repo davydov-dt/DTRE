@@ -33,7 +33,8 @@ std::string without_orc(const std::string& path) {
 }
 
 bool is_image(const std::string& kind) {
-    return kind == ".ace" || kind == ".png" || kind == ".jpg" || kind == ".jpeg" || kind == ".tga" || kind == ".bmp" || kind == ".dds";
+    return kind == ".ace" || kind == ".png" || kind == ".jpg" || kind == ".jpeg" || kind == ".tga" || kind == ".bmp" || kind == ".ktx2"
+        || kind == ".dds";
 }
 
 // A material's own file (not a model's list of its parts').
@@ -196,7 +197,7 @@ EditorThumbnails::Made EditorThumbnails::make(const core::Vfs& vfs, const std::s
         }
         if (!material.patch.base_color) {
             const auto name = std::string(parsed->filename());
-            for (const char* image : {".ace", ".png", ".jpg", ".tga", ".bmp"}) {
+            for (const char* image : {".ktx2", ".ace", ".png", ".jpg", ".tga", ".bmp"}) {
                 auto file = name.substr(0, name.size() - project::material_file_suffix.size()) + image;
                 if (const auto beside = parsed->parent().resolve(file); beside && assets::exists(vfs, *beside)) {
                     material.patch.base_color = formats::MaterialMap{.path = std::move(file), .from = parsed->str()};

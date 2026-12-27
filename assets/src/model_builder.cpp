@@ -76,6 +76,12 @@ GuessedUnit guess_unit(const double largest_side) {
 
 namespace {
 
+Texture import_any(const std::string_view bytes, const std::string_view extension) {
+    if (extension == ".ace") return import_ace(bytes);
+    if (extension == ".ktx2") return import_ktx2(bytes);
+    return import_image(bytes, extension);
+}
+
 // What an image is by its first bytes; "" one without a mark (a TGA).
 std::string kind_of_image(const std::string_view bytes) {
     const auto starts = [&](const std::string_view mark) { return bytes.substr(0, mark.size()) == mark; };
@@ -195,7 +201,7 @@ std::string ImageFinder::carry(std::string bytes, const std::string_view kind, c
         say(out_.warnings, ImportText::texture_kind, {shown});
         return {};
     }
-    const auto texture = extension == ".ace" ? import_ace(bytes) : import_image(bytes, extension);
+    const auto texture = import_any(bytes, extension);
     if (!texture.ok()) {
         say(out_.warnings, ImportText::texture_unread, {shown});
         return {};
@@ -236,7 +242,7 @@ std::optional<ImageFinder::Pixels> ImageFinder::decode(const std::string& image)
         bytes = std::move(*read);
         extension = lower_ascii(std::string_view(image).substr((std::min)(image.rfind('.'), image.size())));
     }
-    auto texture = extension == ".ace" ? import_ace(bytes) : import_image(bytes, extension);
+    auto texture = import_any(bytes, extension);
     if (!texture.ok() || texture.image.pixels.size() < std::size_t{texture.image.width} * texture.image.height * 4) return std::nullopt;
     return Pixels{.width = texture.image.width, .height = texture.image.height, .rgba = std::move(texture.image.pixels)};
 }
