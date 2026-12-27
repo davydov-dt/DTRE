@@ -20,6 +20,7 @@
 #include <openrts/net/v2/messages.hpp>
 #include <openrts/net/voice.hpp>
 #include <openrts/net/wire.hpp>
+#include <openrts/server/car_destinations.hpp>
 #include <openrts/server/industry_stats.hpp>
 #include <openrts/server/server_route.hpp>
 #include <openrts/server/transport.hpp>
@@ -74,6 +75,13 @@ struct ServerOptions {
     // rts_server.exe sends the time every 300 s (live capture 2026-11-05).
     double time_period = 300.0;
     bool admit = true;             // new players taken (else 0x4702)
+    // The oldest openRTS let in ("0.80.0"), the game's and the dispatchers'
+    // АРМ's (testers 2026-12-27: players and dispatchers of an older one do
+    // not see what the server does): an older one is refused at its hello
+    // and told which version it takes (v2::Refuse::needs). Empty: any that
+    // speaks a common revision. The server program gives its own version
+    // (--old-versions: empty). By RTS's protocol no version is said: not checked.
+    std::string oldest_program;
     // Dispatcher consoles (0x4500: openRTS's in the game; rts_server_DSP.exe
     // expects replies not read yet). Off: refused with 0x4702. Hidden from
     // 2026-11-09 until the server was done; on since 2026-11-21.
@@ -105,6 +113,15 @@ struct ServerOptions {
     // (openrts_train_motion), relayed to the others, who draw them a fifth
     // of a second behind instead of 1.75 s. Off: positions as RTS's alone.
     bool fast_positions = true;
+    // Lean sending (2026-12-25, net.md, "What the server sends"): what the
+    // server said again though nothing changed goes out less: the switches'
+    // round and the walkers' places packed for protocol v2's revision 5
+    // (v2::Junctions, v2::PlayerAt), the place of a train it steps that
+    // stands where it was told to openRTS's players every 15 s, not every
+    // 1.5 s, and the whole looks of the trains it runs every 30 s, not every
+    // 5 s; what changed goes at once, and as before for 8 s after. Off: all
+    // of it as before (the console's "lean on|off").
+    bool lean_sending = true;
     // Experimental (2026-11-28): the fast positions by UDP between this
     // server and its openRTS players (net/datagram.hpp), TCP while UDP does
     // not get through. Off: by TCP as all else.
@@ -128,6 +145,18 @@ struct ServerOptions {
     // whose limits do not match their curves. A train a player's openRTS
     // runs (server_runs_trains off) derails as his game has it: on.
     bool derailment = true;
+    // A route given up with its train at its signal keeps its junctions 3 min (a shunting one 1 min), as
+    // the ЭЦ does (GameServer's own routes and the interlocking's). Off (--no-release-delay, testers
+    // 2026-12-26): 4 s, as with no train near; of a train's own route the junctions it cannot stop short
+    // of, and those up to the next signal, stay held while it is going.
+    bool release_delay = true;
+    // The threaded tick (docs/net-protocol-v2.md, step 4): how many threads
+    // step the trains this server runs (their DLL hosts' exchanges and
+    // their physics, a train a job; the tick's own thread is one of them).
+    // 1: all on the tick's thread, one train after another, as before step
+    // 4 (the default while the numbers are looked at); 0: the computer's
+    // cores less one. The same world whatever the number.
+    unsigned tick_threads = 1;
     // Voice between openRTS players and dispatchers (2026-12-06, docs/net.md,
     // "Chat and voice"): the server relays each talk to those within its
     // reach (net::voice_level). Off: no voice; the text chat stays.
@@ -172,6 +201,12 @@ struct NewTrain {
     // placement kept it: a JSON5 object's text a car, empty none; shorter
     // than `cars`: none for the rest.
     std::vector<std::string> data;
+    // Each car's loads from the start (its consist's own, ConsistTrain::cargo;
+    // the bytes of set_train_cargo); shorter than `cars`: none for the rest.
+    std::vector<net::Bytes> cargo;
+    // Where a placement kept each car going (industry::destination_line);
+    // shorter than `cars`, empty: the server chooses.
+    std::vector<std::string> destinations;
 };
 
 // A train about to be made, as the script mods see it before it is built
@@ -204,6 +239,8 @@ struct StandingTrain {
     std::vector<net::Bytes> cargo;
     // What is set for each car alone (car_data_set), empty: none.
     std::vector<std::string> data;
+    // Where each goes to be worked (industry::destination_line), empty: none.
+    std::vector<std::string> destinations;
 };
 
 // One line of a report for the console.
@@ -298,6 +335,16 @@ public:
     // The dispatcher's actions. Each sends what RTS's server sends for it.
     // A train is not put where another stands ("occupied by train N").
     [[nodiscard]] std::optional<std::uint32_t> add_train(NewTrain train, std::string& error);
+    // Whether a train `length` m long may be put there now by the server
+    // itself (spawn_points.hpp), stricter than add_train: the whole of it on
+    // the track, no other train on it, near it or running at it, none of it
+    // on a route, no junction under it or by its ends in use or locked.
+    struct PlaceCheck {
+        enum class Why : std::uint8_t { free, no_track, junction, train, route };
+        Why why = Why::free;
+        std::uint32_t by{}; // the train's id, the junction's node; 0: not known
+    };
+    [[nodiscard]] PlaceCheck check_place(std::uint32_t node, double offset, bool forward, double length) const;
     bool assign(std::uint32_t train, std::string_view nick, std::string& error);
     bool unassign(std::uint32_t train, std::string& error);
     // A TDB signal item's name for the journal (the route database's).
@@ -461,6 +508,27 @@ public:
     // ServerOptions::derailment, for every train it steps from its next step.
     void set_derailment(bool on);
     [[nodiscard]] bool derailment() const noexcept { return options_.derailment; }
+    [[nodiscard]] bool release_delay() const noexcept { return options_.release_delay; }
+    // ServerOptions::tick_threads, from the next step of its trains (0: the
+    // computer's cores less one); the number in use.
+    void set_tick_threads(unsigned threads);
+    [[nodiscard]] unsigned tick_threads() const noexcept;
+    // How long the steps of the trains it runs took (each 0.05 s of the
+    // game: their DLLs' exchanges, then the world's step), since the last
+    // reset: real time, ms. `late`: the ticks whose step came more than
+    // 150 ms after the one before (the server busy).
+    struct TickTimes {
+        std::uint64_t steps{}, late{};
+        double mean_ms{}, worst_ms{};
+        double dlls_ms{}, world_ms{}; // the two parts' means
+        // Of the DLLs' part: what they are told worked out (the line, the
+        // route; one train after another) and the exchanges with the hosts
+        // (on the threads); the rest of it is their answers taken.
+        double feed_ms{}, exchange_ms{};
+        std::size_t trains{};         // stepped in the last step
+        unsigned threads = 1;
+    };
+    [[nodiscard]] TickTimes tick_times(bool reset = false);
     // To one player (by nick) or to everyone ("*").
     bool message(std::string_view nick, std::u16string_view text, std::string& error);
     // The server's own line in the openRTS chat, to everyone (net/voice.hpp).
@@ -534,6 +602,9 @@ public:
     // them from train_structure) in car_ids' order: the script mods' car
     // ids (docs/mods-api.md §4.2). Empty when the two lists differ.
     [[nodiscard]] std::vector<std::uint64_t> car_numbers(std::uint32_t train) const;
+    // The numbers up to this one were cars' in an earlier run and are still
+    // known by them (spawn_points.hpp): a new car gets a higher one.
+    void keep_car_numbers(std::uint64_t highest);
     // A train's cars' definitions in car_ids' order (null where a car has
     // none): the mods' car components read theirs (docs/mods-api.md §6.4).
     [[nodiscard]] std::vector<const formats::WagonDefinition*> car_definitions(std::uint32_t train) const;
@@ -584,9 +655,37 @@ public:
     // cars his trains ran.
     [[nodiscard]] const IndustryStats& industry() const noexcept;
     [[nodiscard]] IndustryStats& industry() noexcept;
+    // The loads the server keeps for each car of a train, front to rear, a
+    // cargo a load (the last its driver's openRTS told); empty: none known.
+    [[nodiscard]] std::vector<std::vector<IndustryStats::Load>> car_loads(std::uint32_t train) const;
+    // Says which cargo the loaded files' own is (docs/cargo.md, "The loaded
+    // file's own cargo") on these cars of a train, by their lasting numbers:
+    // a kind by its id or its name, any case, or "not named" again. The cars
+    // it was said of (those with some of it left that take such a kind);
+    // empty: none, no such kind, a route without industries.
+    std::vector<std::uint64_t> name_own_cargo(std::uint32_t train, const std::vector<std::uint64_t>& cars, std::string_view cargo);
     // A cargo of the statistics as the players see it: a kind's name
     // (openRTS's own in Russian), a cargo object's id as it is.
     [[nodiscard]] std::string cargo_name(const std::string& cargo) const;
+    // Where the cars go to be loaded and unloaded (car_destinations.hpp,
+    // docs/cargo.md "Destinations"): the route's industries, set by the
+    // session; without them, or on a route with none, no car goes anywhere.
+    void set_industries(std::shared_ptr<const industry::RouteIndustries> route);
+    [[nodiscard]] bool has_industries() const noexcept;
+    [[nodiscard]] std::vector<CarsGoing> cars_going(std::uint32_t train, std::optional<std::uint32_t> car = {}) const;
+    // The places for car `car` of the train (its index), or for any of its cars.
+    [[nodiscard]] std::vector<PlaceForCars> places_for_cars(std::uint32_t train, std::optional<std::uint32_t> car = {}) const;
+    [[nodiscard]] std::vector<RoutePlace> work_places() const; // the route's
+    // The host's or a dispatcher's choice for a car or the whole train.
+    struct DestinationOrder {
+        enum class What : std::uint8_t { place, nowhere, by_itself }; // by_itself: the server's choice again
+        What what = What::place;
+        std::string place; // industry::Industry::key
+        industry::Action action = industry::Action::none;
+        std::optional<std::uint32_t> car;
+    };
+    // `who` for the journal. How many cars it was done to; 0: `error`.
+    std::uint32_t order_destination(std::uint32_t train, const DestinationOrder& order, const std::string& who, std::string& error);
     [[nodiscard]] std::uint8_t season() const noexcept { return options_.season; }
     // Throws junction `node` (TDB node number); `lock` set or cleared when given.
     bool set_junction(std::uint32_t node, std::optional<std::uint32_t> branch, std::optional<bool> lock, std::string& error);
@@ -657,8 +756,15 @@ public:
     // RESTRICTING) and a reception by the invitation signal (a train route
     // onto an occupied track, its signals at STOP_AND_PROCEED, the white
     // invitation) may end in a section other cars stand in, stopping 5 m
-    // short of them; neither passes cars in an earlier section.
+    // short of them; neither passes cars in an earlier section. By the
+    // invitation signal only past train signals that have the light for it
+    // (invitation_light): one on the way without it refuses the order.
     enum class RouteKind : std::uint8_t { train, shunting, invitation };
+    // The signal of TDB item `item` has a light for the invitation, or is no
+    // train signal (simulation::invitation_lamps: a white lens among its
+    // mast's lamps). False: a train signal with no white lens, an additional
+    // entry signal's yellow, red, yellow.
+    [[nodiscard]] bool invitation_light(std::uint32_t item) const;
     bool set_route(std::uint32_t train, const std::vector<std::vector<std::uint32_t>>& stops, std::string& result,
                    RouteKind kind = RouteKind::train);
     bool cancel_route(std::uint32_t train, std::string& error);
@@ -730,11 +836,13 @@ public:
     struct FreeRouteSummary {
         std::uint32_t number{};
         std::string label;     // its number, start signal and end, as messages name it
-        std::uint32_t train{}; // the train that took it, 0 none yet
+        std::uint32_t train{}; // the train that took it (its cars on it, or its own route laid over it), 0 none yet
         RouteKind kind = RouteKind::train;
         simulation::RouteLeg leg;
         double from{}; // where along its way it is still held from (the train's trailing end)
     };
+    // The interlocking's own routes (RouteSystem::standing_routes) are among them, numbered from
+    // net::console_standing_route_base on.
     [[nodiscard]] std::vector<FreeRouteSummary> free_routes() const;
     bool cancel_free_route(std::uint32_t number, std::string& result);
     // The train's simulation id (its signals' settings are kept by it).
@@ -812,6 +920,9 @@ public:
     // previous segment) and queued by its priority (0x41F520); each step
     // sets those whose turn it is (0x46A348). Its id, or why not.
     std::optional<std::uint32_t> add_segment(const SegmentRequest& request, std::string& error);
+    // Several one after another (the station routes standing ahead of the train and the one after them,
+    // one click): up to the first refused, `error` why. The last one queued.
+    std::optional<std::uint32_t> add_segments(const std::vector<SegmentRequest>& requests, std::string& error);
     // Cancelled (0x469C68): the train's route goes (to its previous
     // segment's end when it has one).
     bool cancel_segment(std::uint32_t id, std::string& error);
@@ -827,20 +938,48 @@ public:
         std::optional<std::uint32_t> after;    // the segment it follows, nothing from the train
     };
     [[nodiscard]] std::optional<NextFrom> next_from(std::uint32_t train, bool back) const;
+    // Whose route the whole way of a station route stands set by already, for train `train` to run
+    // (2026-12-27: a ДСП sets a route from the АРМ, a dispatcher at the map goes on from it): a ДСП's from
+    // his console or the automation's, one without a train set on a map, the train's own. Nobody's:
+    // some of it is not set, or it is another train's.
+    enum class StandsBy : std::uint8_t { nobody = 0, console = 1, map = 2, train = 3 };
+    [[nodiscard]] StandsBy route_stands(std::uint32_t train, const simulation::RouteLeg& leg) const;
+    // The station routes standing so one after another ahead of the train from `from` on, none of them
+    // behind another driven train; `end`: where the next one is looked for from (`from`, with none).
+    struct StandingRoute {
+        std::size_t route{}; // StationRoutes::routes() index
+        bool reverse = false;
+        double distance{};
+        StandsBy by = StandsBy::nobody;
+    };
+    struct StandingChain {
+        std::vector<StandingRoute> routes;
+        NextFrom end;
+    };
+    [[nodiscard]] StandingChain standing_chain(std::uint32_t train, const NextFrom& from) const;
     // The station routes the train can take next from there (as the
     // window's "Станционные маршруты" lists them: main tracks first, onto a
     // wrong track last, the nearest first between): a console's
-    // console_next answered.
-    [[nodiscard]] net::ConsoleNext next_routes(std::uint32_t train, bool back) const;
+    // console_next answered. `standing`: with those that stand set already marked, the standing chain
+    // and the routes on from its end.
+    [[nodiscard]] net::ConsoleNext next_routes(std::uint32_t train, bool back, bool standing = true) const;
     void set_admit(bool admit) noexcept { options_.admit = admit; }
     // Fast positions on or off (ServerOptions::fast_positions): the openRTS
     // players are told at once.
     void set_fast_positions(bool on);
     [[nodiscard]] bool fast_positions() const noexcept { return options_.fast_positions; }
+    // Lean sending on or off (ServerOptions::lean_sending), from the next
+    // thing sent.
+    void set_lean_sending(bool on) noexcept { options_.lean_sending = on; }
+    [[nodiscard]] bool lean_sending() const noexcept { return options_.lean_sending; }
     // The fast positions by UDP on or off (ServerOptions::udp_positions).
     void set_udp_positions(bool on);
     [[nodiscard]] bool udp_positions() const noexcept { return options_.udp_positions; }
     [[nodiscard]] bool admits() const noexcept { return options_.admit; }
+    // The oldest openRTS let in (ServerOptions::oldest_program), for those
+    // who log in from now on; empty: any.
+    void set_oldest_program(std::string version) { options_.oldest_program = std::move(version); }
+    [[nodiscard]] const std::string& oldest_program() const noexcept { return options_.oldest_program; }
     // What a console's command line (console_command) runs: the server's
     // console commands; its answer goes back as console_reply.
     void set_console_commands(std::function<std::string(std::string_view line)> run) { console_commands_ = std::move(run); }
@@ -920,6 +1059,9 @@ public:
         };
         // `way`: the train's id, or a route without a train's. `from_signal`: it begins at a signal.
         [[nodiscard]] virtual Answer look_way(std::uint32_t way, const simulation::RouteLeg& leg, RouteKind kind, bool from_signal) const = 0;
+        // The switches ahead of a place as the routes standing there hold them (junction, branch), in
+        // their order: the route the place lies in, then those set on from its end.
+        [[nodiscard]] virtual std::vector<std::pair<std::uint32_t, std::uint32_t>> standing_ahead(const simulation::TrackLocation& from) const = 0;
         // Asked; what the way's earlier asking set and this one does not keep is cancelled.
         virtual Answer set_way(std::uint32_t way, const simulation::RouteLeg& leg, RouteKind kind, bool from_signal) = 0;
         // Given up: its routes not yet run are cancelled the interlocking's way (with its time delays).
@@ -931,6 +1073,35 @@ public:
         [[nodiscard]] virtual std::optional<std::string> throw_junction(std::uint32_t node, std::uint32_t branch) = 0;
         // Who asks the ways from now on, in words (RouteOrigin); empty: the server itself.
         virtual void set_origin(std::string) {}
+        // The routes that stand and are no way's: a ДСП's from his console, the automation's, one whose
+        // train has gone on. For the maps (free_routes), which know the server's ways alone.
+        struct Standing {
+            std::uint32_t id = 0;    // the interlocking's instance
+            std::string label;       // the station, the route, who set it
+            std::uint32_t train = 0; // the train on it, or whose way runs over it; 0: none yet
+            RouteKind kind = RouteKind::train;
+            simulation::RouteLeg leg; // what of it is still locked
+        };
+        [[nodiscard]] virtual std::vector<Standing> standing_routes() const { return {}; }
+        // Whether the whole of a way stands set by train routes locked now, each still free for a train
+        // coming to its signal (way.hpp, standing_over), and whose they are.
+        struct Stands {
+            bool on_line = false;            // the way is on the interlocking's track
+            bool whole = false;
+            bool consoles = false;           // one of them is no way's: a ДСП's from his console, the automation's
+            std::vector<std::uint32_t> ways; // the ways that set the others or run over any
+        };
+        [[nodiscard]] virtual Stands stands_over(const simulation::RouteLeg&) const { return {}; }
+        // One of them cancelled the interlocking's way. False: no such one, or its train has come onto it.
+        virtual bool cancel_standing(std::uint32_t, std::string&) { return false; }
+        // Whether a train may not be put on a stretch of track now (`node`, m along it): a section
+        // under it is locked in a route, occupied, blocked or closed.
+        struct Stretch {
+            std::uint32_t node{};
+            double low{}, high{};
+            bool forward = true; // the train's front toward the node's end
+        };
+        [[nodiscard]] virtual bool track_taken(const std::vector<Stretch>&) const { return false; }
     };
     void set_route_system(RouteSystem* system) noexcept;
     [[nodiscard]] RouteSystem* route_system() const noexcept;
@@ -1013,6 +1184,9 @@ private:
     // last published, a new version and its train_structure to the v2
     // users where they changed, train_gone for the trains no more.
     void publish_structures();
+    // The trains' cars given their destinations, the changes told to the
+    // players (protocol v2, revision 5).
+    void tend_destinations();
     void send_structure(const User& user, net::v2::TrainId train);
     void send_all_structures(const User& user);
     // 0x4619 to everyone, kept in the train's record for the snapshot.
@@ -1107,10 +1281,17 @@ private:
     // A helper's train gone or given to another: his help ends.
     void check_helpers();
     std::unique_ptr<Impl> impl_;
-    // The positions by UDP offered to an openRTS player (ServerOptions::udp_positions).
+    // The positions by UDP offered to an openRTS player, the voice by it to
+    // him and to a dispatcher's console (ServerOptions::udp_positions).
     void offer_udp(User& user);
     // A chat line to everyone who takes the chat, kept for those who come later.
     void chat_to_all(const net::ChatMessage& message);
+    // A voice frame that came: what it brings of the talk, each frame once
+    // (its own, and those it repeats that were lost), relayed.
+    void voice_came(User& speaker, net::VoiceFrame frame);
+    // A frame to one who hears it (net::send_voice): by UDP with the frames
+    // before it while his gets through, else by TCP.
+    void send_voice(const User& to, const net::VoiceFrame& frame, std::vector<net::VoiceRepeat> before);
     // A player's or dispatcher's voice frame to those who hear him.
     void relay_voice(User& speaker, net::VoiceFrame frame);
     // A console's frame on the selector to those in its talk (set_selector_hears).

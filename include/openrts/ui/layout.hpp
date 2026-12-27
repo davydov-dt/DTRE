@@ -36,6 +36,11 @@ void wrapped_text(const char* text, const char* text_end = nullptr);
 // The same in the disabled colour (hints, explanations).
 void wrapped_hint(const char* text, const char* text_end = nullptr);
 
+// A line of a dispatcher's list of station routes for one that stands set
+// already: `label`, then `words` who set it, in a colour of their own; the
+// words a line lower where they do not fit. True when clicked.
+bool standing_route_row(const char* label, const char* words, const char* id, bool selected = false);
+
 // Collapsed windows as wide as their title, open again at the width they
 // had (testers 2026-12-22: collapsed windows stretched across the screen).
 // Once a frame, before ImGui::NewFrame (its first call before the layout

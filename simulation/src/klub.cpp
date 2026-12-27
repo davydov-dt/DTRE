@@ -82,8 +82,10 @@ void alsn(KlubState& s, const KlubInputs& in) {
     if (s.own_limit > 0.0f) s.limit = s.own_limit;
     s.device &= ~d::distance_white;
     bool found = false, distance_white = false;
-    // A shunting signal (its SHUNTING head alone) nearer than the train
-    // signal whose codes are taken.
+    // A shunting signal nearer than the train signal whose codes are taken,
+    // or in its place: the routes' red and white ones have a NORMAL head, RTS
+    // gives their red as a train signal's (testers 2026-12-25: a cold engine
+    // taken over in a depot before one had КЖ).
     bool shunting_nearer = false;
     // Its frequency not the route's (KlubInputs::alsn_frequency): no codes
     // from any signal, Б, or К after КЖ.
@@ -111,7 +113,7 @@ void alsn(KlubState& s, const KlubInputs& in) {
                 distance_white = true;
                 s.device |= d::distance_white;
             }
-            if (!found && (g.flags & 4) && !(g.flags & 1)) shunting_nearer = true;
+            if (!found && (g.shunting || ((g.flags & 4) && !(g.flags & 1)))) shunting_nearer = true;
             if (!(g.flags & 1)) continue;
             if (!found) {
                 found = true;

@@ -39,6 +39,8 @@ namespace openrts::formats {
 void describe(reflect::Type<Coupling>& type);
 void describe(reflect::Type<Friction>& type);
 void describe(reflect::Type<BrakeEquipment>& type);
+void describe(reflect::Type<CarPlace>& type);
+void describe(reflect::Type<CarAttach>& type);
 void describe(reflect::Type<LightState>& type);
 void describe(reflect::Type<LightDefinition>& type);
 void describe(reflect::Type<LineVoltageRange>& type);

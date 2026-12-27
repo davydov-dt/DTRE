@@ -1850,6 +1850,37 @@ struct Builder {
             for (int n = 2; !used.insert(s.key).second; ++n) s.key = base + "(" + std::to_string(n) + ")";
         }
     }
+
+    // ---------------------------------------------------------------- three yellows
+
+    // The receptions with three yellows (Infrastructure::three_yellows), after the routes are found: the route's
+    // database marks the way from the one track to the other (RouteStations::three_yellows), and the track says the
+    // same, the signal at its end being a route signal that takes trains on onto another track of the station. A mark
+    // on a way the track does not show so is left alone, and so is a divided track with no mark.
+    void three_yellows() {
+        if (rs.three_yellows.empty()) return;
+        std::map<std::uint32_t, SectionId> section_of; // by the database's point
+        for (std::size_t si = 0; si < in.stations.size(); ++si)
+            for (const auto& own : in.stations[si].tracks)
+                for (const auto& tr : rs.stations[derived[si]].tracks)
+                    if (tr.number == own.number)
+                        for (const auto point : tr.points) section_of.emplace(point, own.section);
+        std::set<std::pair<SectionId, SectionId>> marked;
+        for (const auto& mark : rs.three_yellows) {
+            const auto from = section_of.find(mark.from), to = section_of.find(mark.to);
+            if (from != section_of.end() && to != section_of.end()) marked.insert({from->second, to->second});
+        }
+        const auto reception = [](const Route& r) { return r.kind == RouteKind::train && r.cls == RouteClass::reception; };
+        std::set<SignalId> dividing;
+        for (const auto& r : in.routes)
+            if (reception(r) && in.signals[ix(r.start)].kind == SignalKind::route) dividing.insert(r.start);
+        std::set<std::pair<SignalId, SectionId>> taken;
+        for (const auto& r : in.routes) {
+            if (!reception(r) || !dividing.contains(r.next_signal)) continue;
+            if (!marked.contains({in.signals[ix(r.start)].behind, r.destination}) || !taken.insert({r.start, r.destination}).second) continue;
+            in.three_yellows.push_back({r.start, r.destination});
+        }
+    }
 };
 
 } // namespace
@@ -1887,6 +1918,7 @@ RouteBuildResult build_route(const RouteTrack& track, const RouteStations& stati
         result.error = std::move(error);
         return result;
     }
+    b.three_yellows();
     infra->finish();
     auto& r = result.report;
     r.nodes = infra->nodes.size();

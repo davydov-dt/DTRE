@@ -47,7 +47,7 @@ frame has one encoding throughout and the path can be switched at any frame.
 | Terrain (both shaders), the openRTS water | as the models | as before |
 | openRTS's sky, the frame's slot | its light as it is, over the moon by what the clouds let through | gamma 2.2; the water's probe faces always gamma |
 | RTS's sky dome and satellites | per draw (the draw uniform's `padding`, slot 0): decoded | as RTS; the probe faces gamma |
-| Light sprites (signals, headlights, rain, smoke) | added: `(texel x colour x alpha)^2.2`; laid over: `(texel x colour)^2.2 x alpha`, premultiplied | as before |
+| Light sprites (signals, headlights, rain, smoke) | added: `(texel x colour x alpha)^2.2`; laid over: `(texel x colour)^2.2 x alpha`, premultiplied (also a light whose texture gives none: a route board's black letters, reverse/signals.md) | as before |
 | Track and signal lines, helper lines | the colour decoded (the line uniform; the wide lines on the CPU) | as before |
 | Cab screens (straight and supersampled) | the display colour decoded | as before |
 | Lightning | decoded | as before |
@@ -207,7 +207,8 @@ With the physically based light the sky lights the scene itself, image
 based: what a surface takes from the sky and the ground under it is what
 the sky's probe shows (`include/openrts/renderer/sky_light.hpp`,
 `renderer::SkyLight`), no longer the environment's ambient colour with its
-corrections. Each frame, after the main pass:
+corrections. After the main pass (the probe each frame, the light from it
+over a round of six frames, below):
 
 - **The probe** (`SkyRenderer::render_reflection_probe`, 128 x 128 a face,
   one face a frame) is drawn while this light is on, not only for the
@@ -232,6 +233,23 @@ corrections. Each frame, after the main pass:
 - **The split sum's table** (64 x 64, made once on the CPU): F0's scale and
   bias at n.v and roughness, GGX with the height-correlated Smith
   visibility as the direct light's.
+
+**A round of six frames** (2026-12-25, `SkyLight::update`). The probe takes
+a face a frame, and the light is made as it is: a round's first frame makes
+the SH9 and the source from the probe as it is then and prefilters the
+cube's first face from it, each of the next five frames a face more. Until
+then all of it was made each frame for one new face of the probe's six: 48
+samples for each of the cube's 32 000 texels whatever the frame's size, the
+same on a weak card's small frame. A change within a round of the sun's
+direction (0.002 of its unit vector) or light (2 %), of the ground's
+reflectance, and a lightning's flash on the clouds are followed whole, at
+once and for the six frames the probe takes to show them, as before.
+`OPENRTS_SKY_LIGHT_ROUNDS=off` makes it whole each frame for a run (a
+check). On an RTX 4070 Ti SUPER, at any frame size: 0.12 ms every frame
+before; now 0.12 in a round's first frame and 0.013 in the other five, 0.03
+a frame on average; the test
+`openrts.sky_light_round` compares a round's light with a whole one's to the
+bit.
 
 A surface then takes, in the model and terrain shaders:
 
@@ -315,7 +333,8 @@ linear luminance, the sky's own against the old:
 The openness measured: the open stretch, the cab by day and the cab in rain
 at dusk 1, the tunnel 0.1 (without the floor its walls went black). The
 probe costs 0.04 .. 0.11 ms of the GPU, the sky's light 0.16 .. 0.27 ms
-(RTX 4070 Ti SUPER). The shadows turn bluish and lighter, as under a real
+(RTX 4070 Ti SUPER; since 2026-12-25 a sixth of it a frame, above). The
+shadows turn bluish and lighter, as under a real
 sky; the dome's probe gives about the same light as openRTS's sky.
 
 What it does not do yet: the openness is the eye's, so a tunnel's far walls
@@ -534,6 +553,23 @@ with eight trains (56 lights) the main pass went from 5.8 to 3.6 ms
 (RTX 4070 Ti SUPER, 1440p, MSAA 4x), 110 to 159 fps; Novokuznetsk's works
 at night 7.9 to 4.9 ms. The pictures are the same (at most 1/255 apart).
 
+Of the lamps a cluster keeps most still miss a given point: at night at
+Novokuznetsk a pixel tried 16 lamps and 3 lit it. Since 2026-12-25 a lamp
+whose cone misses the point is left out before the rest of its record (192
+bytes) is read (`light_misses`, common/light_shapes.wgsl): the point's place
+along the lamp's axis and off it against the cone's opening and reach, two
+numbers `light_cone_test` (renderer/src/rts_light_shapes.hpp) puts into the
+record's padding. It is a little wider than the cone, so no lit point is
+lost (the test `openrts.light_cone` tries points all round lamps of every
+shape). A lamp the two numbers do not tell of (a sphere, a box, a row of
+lamps, a cone starting as a disc, a scaled one, one 8 km from the scene's
+origin) goes without the test. The main pass (RTX 4070 Ti
+SUPER, MSAA 4x; both ways in turn, a second each, 13 to 23 turns a run):
+at night at Novokuznetsk 3.6 to 2.6 ms (1440p, high) and 1.3 to 1.1 ms
+(1080p, low), at Kievskij_hod's Москва-Пасс. 4.1 to 3.3 ms (1440p, high),
+at noon the same. The pictures are the same (at night at most 2/255 apart,
+as two frames of one run are).
+
 «Фонарей на точку, самые яркие» (`lamps_per_cluster`, 4..64; `--effects
 ...,lamps<n>`): the lights a cluster keeps (2026-12-04). Until then it kept
 the 64 nearest to the eye, and Kievskij_hod's Москва-Пасс., lit by 125
@@ -542,7 +578,14 @@ them into every cluster: each pixel tried 64 lamps (testers: the main pass
 101 ms on an RX 580). Now each light is weighed by its light at the
 cluster's nearest point (its fall-off as the shaders give it: RTS's linear
 one, the physical or the photometric inverse square) and the brightest
-stay; the rest light that cluster too little to see. The presets: low 8,
+stay; the rest light that cluster too little to see, unless more lamps reach
+it than it may hold. Then a lamp that misses the cluster but not the box round
+it must not take a place: since 2026-12-25 a cluster is tried in four parts by
+depth, each in its own box (`light_clusters.wgsl`; off the middle of the view
+one box round the whole cluster is several times as wide as its tile). Under
+the 125 floodlights of Kievskij_hod at night the points darker than with the
+whole list of 64 by more than 8 of 255 went from 0.10 % to 0.005 % at high and
+from 1.2 % to 0.44 % at low; the pass costs 0.01 ms more. The presets: low 8,
 medium 16, high 24 (the default), ultra 32, «жжём ватты» 64. There, from
 above at night (720p, RTX 4070 Ti SUPER at 30 fps; the GPU's frame, the
 median of 540 frames, two runs each): 10.6 ms with 64, 8.3 with 24, 6.7
@@ -818,6 +861,40 @@ Then (2026-11-02):
   - Frames unchanged: pixel for pixel within the run-to-run noise (Vulkan,
     both paths, day and night; DirectX 12 identical byte for byte, OpenGL
     4 pixels).
+  - **Shared buffers** (2026-11-20): a group was a model's, as were its
+    buffers and bindings, so a station's track pieces, fences and houses
+    were a command each however many shared a texture (Kuban, a station:
+    585 calls, 541 commands, the CPU's `encode` 1 ms of a 2.2 ms frame;
+    each command some 1.2 us in wgpu). Now the models' vertices and
+    indices are ranges of shared pages (`ModelPools`: 1 M vertices and 4 M
+    indices a page; a normal-mapped model keeps its own buffers beside its
+    tangents) and their MaterialUniforms ranges of shared storage pages
+    (65536 slots of 224 bytes; a draw's slot is its place there), so a
+    binding is a material page and textures, shared by every model with
+    them; the draws take their offsets as `first_index` and `base_vertex`.
+    The groups go by pipeline, buffers and binding (the blended ones and
+    the cab's as before), so one multi-draw takes every model's parts with
+    the same textures; an opaque depth pass's by the material page alone
+    (it samples no texture). Measured (DirectX 12, 1280 x 720, MSAA 4x):
+    the station at night 541 -> 221 commands, `encode` 0.99 -> 0.61 ms,
+    the frame 2.22 -> 1.84 ms; by day with the sun's shadows 509 -> 221,
+    2.68 -> 2.06 ms; the ВЛ80С's cab by day 785 -> 338, 3.42 -> 2.68 ms.
+    Frames unchanged (within 5 of 255, the cars on the roads apart).
+    `OPENRTS_SHARED_MODEL_BUFFERS=0` gives every model its own as before
+    (a check).
+  - **Models lost from a new page** (2026-12-26): wgpu clears what was never
+    written of a buffer when it is first drawn from, in that frame's commands.
+    What a loading thread wrote to the page while that frame was being sent
+    ran before the clear, which wiped it: the models were there, drawn, and
+    not seen till they were loaded again (an editor's picture of a consist
+    without its tank wagons, once in ten starts; the game's own pages could
+    lose theirs the same way). A page's buffers are now made mapped, so they
+    are whole and zero from the start; the page is made with the others let
+    go, so a frame does not wait for it. `openrts.model_pages` draws from new
+    pages while four threads fill them: without this up to 1452 of 3218
+    models were not seen, with it none of 15245. The rays' tables (UVs,
+    normals, materials, cut-out masks) are filled the same way and are made
+    whole when they are created (`openrts.ray_tables`).
 - **What `finish` was** (2026-11-07): the stage is now four, `end` (the
   main pass ended), `post` (the depth copy for ReShade, the HDR tone pass
   and the panel), `encode` (`wgpuCommandEncoderFinish`) and `join` (waiting
@@ -1030,7 +1107,8 @@ frame on the experimental path (`renderer::BloomRenderer`). What it takes:
   depth-tested against the camera's depth pre-pass: a lamp behind a house
   does not bloom; the cab's glass is blended, not in the pre-pass, so the
   lights outside bloom through it. The pre-pass is drawn for the bloom
-  without the ambient occlusion too.
+  without the ambient occlusion too. A light whose texture gives none (a
+  route board's black letters) is left out.
 - **The scene over 1** before the exposure (scene-linear, a soft threshold
   from 0.5): the sun, the sky's brightest, lights laid over lit surfaces.
 - **At night, the textures' brightest** («Ночью и от самых ярких мест

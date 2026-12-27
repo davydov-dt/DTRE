@@ -6,15 +6,19 @@
 add_library(openrts_signalling STATIC
     src/plan.cpp
     src/routes.cpp
+    src/variants.cpp
     src/route_infrastructure.cpp
     src/occupancy.cpp
     src/way.cpp
     src/world.cpp
     src/commands.cpp
+    src/chain.cpp
     src/reasons.cpp
     src/canonical.cpp
     src/infra_text.cpp
     src/session.cpp
+    src/train_papers.cpp
+    src/graph_marks.cpp
     src/schedule.cpp
     src/profile.cpp)
 openrts_configure_target(openrts_signalling)

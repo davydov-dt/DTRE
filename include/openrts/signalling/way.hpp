@@ -32,6 +32,9 @@ struct Way {
     std::vector<std::uint32_t> edges; // under the way, in the order run
     std::vector<std::int8_t> dirs;    // how each is run: +1 from its a to its b
     std::vector<Step> steps;          // in the way's order
+    // Of `standing`, the one the way begins inside (its first step): the
+    // train runs over it already, nothing is asked for it.
+    RouteId under = RouteId::none;
     // A station's signal the way passes and no route of the table leaves it
     // along the way: the way cannot be set (the steps before it are listed).
     SignalId no_route = SignalId::none;
@@ -44,7 +47,17 @@ struct Way {
 // `from_signal`: the way begins at a signal (a route without a train), so
 // the signal at its first joint starts its first route; a train's way begins
 // at its head, past any signal there.
+// `standing`: the routes locked now. A train's way that begins inside one of
+// them and keeps to it as far as both go has it for its first step: the
+// signals along it (shunting ones in a station's throat) start no other.
 [[nodiscard]] Way way_over(const Infrastructure& in, const RouteBinding& binding, std::span<const WaySpan> spans, RouteKind kind,
-                           bool from_signal);
+                           bool from_signal, std::span<const RouteId> standing = {});
+
+// The routes of `standing` a way runs over, in its order, when the whole of it stands set by them
+// already: every station's signal it passes and every switch on it lies in one of them, run its way
+// (plain track before the first, past the last and between two of them needs none). Empty: some of
+// it is not set. Whatever the way's own route of the table is: a dispatcher's may go on past the
+// way's end.
+[[nodiscard]] std::vector<RouteId> standing_over(const Infrastructure& in, const Way& way, std::span<const RouteId> standing);
 
 } // namespace openrts::signalling

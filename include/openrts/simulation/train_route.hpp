@@ -48,6 +48,15 @@ struct PlanPoint {
     // Vector nodes the way must not run onto (other trains standing there;
     // the server's routes), but for the point's own node.
     std::set<std::uint32_t> avoid;
+    // Instead of `through`, for a .pat made for another version of the route
+    // (plan_from_path): the places it lists on the way here, in order, each
+    // as the nodes that lie there now (tracks, a junction). The way passes as
+    // many of them as it can; a place left out is counted (TrainRoute::missed).
+    // `branches` are then preferred, not kept to.
+    std::vector<std::vector<std::uint32_t>> places;
+    // The way it is passed along its node; empty: whichever is nearer
+    // (order_points sets it).
+    std::optional<bool> forward;
 };
 
 // An editable train path.
@@ -84,6 +93,15 @@ struct RouteMark {
     std::size_t point{}; // index into PathPlan::points
 };
 
+// The way reserved for a train on its path: the metres ahead of the end the
+// path leads by, and which end that is. Not always the end the train last
+// moved by: standing at a reverse point, or coupled to cars ahead of it, it
+// goes on the other way.
+struct ReservedWay {
+    double ahead{};
+    bool front_leads = true; // the train's front (car 0) leads
+};
+
 // One run in one direction; a reverse point ends a leg.
 struct RouteLeg {
     std::vector<RouteSpan> spans;
@@ -102,12 +120,38 @@ struct TrainRoute {
     std::string name;
     std::vector<RouteLeg> legs;
     std::string error;
+    // Its number: build_route gives each route it makes a new one (0: not
+    // made by it), a copy keeps it. What was worked out for a route is told
+    // apart by this, not by the route's address: an edited path has its new
+    // route where the old one lay (testers 2026-12-25: the САВПЭ kept the
+    // stops of the path's first version).
+    std::uint64_t made = 0;
+    // A path made for another version of the route: its places
+    // (PlanPoint::places) and how many of them the way does not pass.
+    std::size_t places = 0;
+    std::size_t missed = 0;
     [[nodiscard]] bool ok() const noexcept { return error.empty() && !legs.empty(); }
 };
 
 // Resolves the plan on the network: each way between points is the
 // shortest (or the listed junctions, or the chosen branches).
 [[nodiscard]] TrainRoute build_route(const TrackNetwork& network, const PathPlan& plan);
+
+// A plan of one run whose points to pass were marked on a map, in whatever
+// order: the same points in the order, and each passed the way along its
+// track, that make the whole way the shortest (build_route's costs), the
+// marked order kept when it is as short. Testers 2026-12-27 (Киевский ход):
+// a point past Нара was marked first, then one on a side track of Нара, and
+// the way was asked for in that order: none, or 390 km through the loop at
+// the far end of the route and back. The end's `branches` and `avoid` are
+// every point's. The plan as it was: no point to pass, more than
+// `most_ordered_points` of them, a point that is not a plain one (a wait, a
+// reverse, `through`, `places`), or no order that leads there.
+inline constexpr std::size_t most_ordered_points = 10;
+[[nodiscard]] PathPlan order_points(const TrackNetwork& network, PathPlan plan);
+// The numbers of marked places as a leg passes them, from 1 (the maps'
+// marks); those not on it come after, in the order they were marked in.
+[[nodiscard]] std::vector<std::size_t> passing_numbers(const RouteLeg& leg, const std::vector<TrackLocation>& places);
 
 // A .pat as a plan (RTS 0x4886EC): TrackPDPs of kind 2 are junctions (the
 // junction node at that position), others are points on the track; the
@@ -132,6 +176,25 @@ struct RouteCrossing {
 };
 [[nodiscard]] std::vector<RouteCrossing> route_crossings(const TrackNetwork& network, const TrainRoute& route, const TrackPoint& point,
                                                          double tolerance = 10.0);
+
+// Why no way leads from one place to another in one run (build_route's "no
+// way"; the map editor's train paths). `faces`: the train is at `from`
+// facing the way `from` runs; else it may start either way.
+// - gap: the two are on tracks nothing joins: `from`, `to` the ends of the
+//   one and of the other nearest each other, `distance` metres apart (a
+//   track with no end, a ring: the place itself).
+// - turn: they are joined, but the train would have to run past a switch
+//   and come back: `from` the switch, `turn` the place just past it on the
+//   track it would turn on, `to` that place's.
+// - turns: joined, with more than one such turn between them.
+struct RouteBreak {
+    enum class Kind : std::uint8_t { gap, turn, turns } kind = Kind::gap;
+    TrackPoint from, to;
+    double distance{};
+    std::uint32_t from_node{}, to_node{}; // gap: the ends' nodes; turn: the junction and the track past it
+    std::optional<TrackLocation> turn;
+};
+[[nodiscard]] RouteBreak find_break(const TrackNetwork& network, const TrackLocation& from, const TrackLocation& to, bool faces = false);
 
 // The junction node whose world position is within `tolerance` metres of
 // `point` (RTS 0x47E700 matches .pat junction points this way).

@@ -2,7 +2,10 @@
 
 #include <openrts/dispatch/client.hpp>
 
+#include <openrts/signalling/graph_marks.hpp>
+
 #include <algorithm>
+#include <utility>
 #include <variant>
 
 namespace openrts::dispatch {
@@ -57,8 +60,12 @@ void Client::pump() {
                        [&](sg::Clock& m) { clock = m; },
                        [&](sg::Link& m) { link = m.up; },
                        [&](sg::PreviewAnswer& m) { previews.push_back(std::move(m)); },
-                       [&](sg::GraphEvent& m) { graph.push_back(std::move(m)); },
+                       [&](sg::GraphEvent& m) {
+                           graph.push_back(std::move(m));
+                           merged_stale_ = true;
+                       },
                        [&](sg::GraphMark& m) {
+                           merged_stale_ = true;
                            const auto it = std::find_if(marks.begin(), marks.end(), [&](const sg::GraphMark& other) { return other.id == m.id; });
                            if (m.removed) {
                                if (it != marks.end()) marks.erase(it);
@@ -85,6 +92,27 @@ void Client::pump() {
         ++resyncs;
         session.resync();
     }
+}
+
+const std::vector<sg::GraphEvent>& Client::events() const {
+    if (std::none_of(marks.begin(), marks.end(), [](const sg::GraphMark& m) { return m.kind == sg::GraphMark::Kind::hand; })) return graph;
+    if (merged_stale_) {
+        merged_ = sg::with_hand_marks(graph, marks);
+        merged_stale_ = false;
+    }
+    return merged_;
+}
+
+std::vector<const sg::TrainMark*> Client::left_to_right() const {
+    std::vector<const sg::TrainMark*> out;
+    out.reserve(state().trains.size());
+    for (const auto& t : state().trains) out.push_back(&t);
+    const auto place = [&](const sg::TrainMark* t) {
+        const auto it = train_places.find(t->id);
+        return it == train_places.end() ? std::pair{1, std::int64_t{0}} : std::pair{0, it->second};
+    };
+    std::stable_sort(out.begin(), out.end(), [&](const sg::TrainMark* a, const sg::TrainMark* b) { return place(a) < place(b); });
+    return out;
 }
 
 std::string Client::time_text(const sg::Tick tick) const { return sg::clock_text(tick, session.hello().start_s); }

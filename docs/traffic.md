@@ -70,9 +70,16 @@ why and leaves it out).
 - **`ModifyVelocity ( MaxVel MaxAcc MaxDec )`** changes a traffic train's
   maximum speed and rates (not positive: unchanged); **`WaitHere ( t )`**
   makes it stand t s once it has stopped (t ≤ 0: for good).
+- **`StartIgnoringSignals ( type )` / `StopIgnoringSignals ( type )`** and
+  **`StartIgnoringSpeedLimits` / `StopIgnoringSpeedLimits`** (2026-12-25)
+  turn the flags of the same names on and off; `TrainID` names the train,
+  else the event's. The type is `NORMAL` when none is given. Traffic keeps to
+  `NORMAL` signals only, so ignoring other types changes nothing; obeying them
+  (`StopIgnoringSignals ( SHUNTING )`) is not done yet, the log says so.
 - **The log** has a line for every traffic train once a minute of game
   time: speed, where on its path, how far its way is reserved and what
-  holds it (`held by block point <service> <point>`, a junction taken).
+  holds it (`held by block point <service> <point>`, a junction taken);
+  and one for the player's train while it has a path (2026-12-25).
 
 ## Block points
 
@@ -95,7 +102,9 @@ end before it.
   points, −2 the event's service; point −1 all of them), at
   `ReleaseOnTime`, when a train named by `ReleaseOnReach ( ServiceID
   TrainID )` reaches it, when one named by `ReleaseOnApproach` gets its way
-  reserved up to it.
+  reserved up to it. Such a train may be of another service, which the point
+  does not hold: the point is then only a mark on its route (2026-12-25;
+  until then only a train the point holds released it).
 - **Enabled again**: `EnableBlockPoint ( ServiceID PointID ( Distance ) )`.
   A train whose way already runs past it goes on when it is nearer than
   `Distance` or its distance of no return (`TrainsDistanceOfNoReturn`,

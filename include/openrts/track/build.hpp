@@ -70,7 +70,8 @@ namespace openrts::track {
 // or the junction whose trunk it stands for; a port "<object
 // id>[/<part>]:<connector>"), and the next new one.
 // The route's own TrackShapes (own and mirrored pieces) by their piece's
-// key ("<file>", "shape <n> mirrored", "<file> mirrored"), and the next
+// key ("<file>", "shape <n> mirrored", "<file> mirrored", a turnout thrown
+// by hand by its object's word with " by hand" after them), and the next
 // new one: kept too, as the tiles' TrackObj copies name shapes by number.
 // The items' numbers the build gave (heads with none, or a copy's), by the
 // head's key (items.hpp), and the next new one.

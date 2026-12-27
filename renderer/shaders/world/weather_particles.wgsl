@@ -123,7 +123,7 @@ fn ground_at(p: vec3<f32>) -> f32 {
 // in over 0.3 m from its box.
 fn outside_cars(p: vec3<f32>) -> f32 {
     var left = 1.0;
-    let cars = u32(u.car_count.x);
+    let cars = min(u32(u.car_count.x), 8u);
     for (var k = 0u; k < cars; k = k + 1u) {
         let r = (u.cars[k].to_local * vec4<f32>(p, 1.0)).xyz;
         let out = max(max(u.cars[k].low.xyz - r, r - u.cars[k].high.xyz), vec3<f32>(0.0));
@@ -340,7 +340,7 @@ fn make(vertex: u32, lit: bool) -> Made {
 // reach.
 fn rts_lamps(p: vec3<f32>) -> vec3<f32> {
     var lamp = vec3<f32>(0.0);
-    let lamps = u32(u.lamp_count.x);
+    let lamps = min(u32(u.lamp_count.x), 8u);
     for (var k = 0u; k < lamps; k = k + 1u) {
         let apex = u.lamps[k * 3u];
         let axis = u.lamps[k * 3u + 1u];

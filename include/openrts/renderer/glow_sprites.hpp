@@ -3,6 +3,7 @@
 #ifdef OPENRTS_HAS_WGPU
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include <glm/mat4x4.hpp>
@@ -49,8 +50,17 @@ struct GlowSprite {
 
 // How sprites meet the frame: added (rgb x alpha, an emissive light in the
 // HDR experimental path) or laid over by their alpha as RTS does (its light
-// loop keeps GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA).
+// loop keeps GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA). Paint (paint_texture)
+// is laid over either way.
 enum class GlowBlend { added, over };
+
+// A light's texture that gives no light: what its alpha shows is black on the
+// whole. Content prints with such "lights" (the ER9P's route board: black
+// letters on a lit strip), as RTS lays every light over. Added, black adds
+// nothing: only the letters' edges were seen (testers 2026-12-25). Across the
+// installations' trains and signals (444 textures) the letters are 0 and the
+// next darkest, a headlight's faint beam, 0.2 of full brightness, by the alpha.
+[[nodiscard]] bool paint_texture(const Rgba8ImageView& image) noexcept;
 
 // Light sprites (signal lights, RTS LightTex): a textured quad tinted by the
 // light colour, added to the scene or laid over it (GlowBlend), depth-tested without writing depth. A
@@ -67,12 +77,17 @@ public:
 
     [[nodiscard]] bool ready() const noexcept;
     // An RGBA8 texture for sprites; returns its id (0 on failure: the built-in glow).
-    [[nodiscard]] std::uint32_t add_texture(Rgba8ImageView image);
+    // `light`: a train's or a signal's light: one that gives none (paint_texture)
+    // is laid over among lights added too, after them, and does not bloom.
+    [[nodiscard]] std::uint32_t add_texture(Rgba8ImageView image, bool light = false);
     // Sprites for this frame. Their size is fixed: RTS multiplies a light's
     // size by its camera's field of view / 45 degrees, so its lights grow and
     // shrink as the FOV changes; here it is the factor at RTS's installed
     // FOV (65 degrees), whatever the field of view, as content was made for.
     void set_sprites(std::vector<GlowSprite> sprites);
+    // The same from memory of the caller's own (many sprites every frame):
+    // put in the textures' order there unless they are in it, not kept.
+    void put_sprites(std::span<GlowSprite> sprites);
     // The size factor (default RTS's lights: 65 / 45); smoke and rain use 1.
     void set_size_factor(float factor) noexcept;
     void render(WGPURenderPassEncoder pass, const glm::mat4& projection, const glm::mat4& view, float viewport_height,

@@ -237,6 +237,12 @@ struct RecorderParameters {
 // recorder", "КПД-3", "УКБМ / МУ" or the brake parameter openRTS does not
 // know (BR_PPTID1, BR_334ID1...).
 [[nodiscard]] std::string brakes_dll_kept_reason(const formats::EngineDefinition& engine);
+// The folder the train's DLLs run in (LegacyHost::start), RTS's own: they
+// name some of the installation's files from it ("../USAVPP_ROUTES/...",
+// "../RTS_TAPES/..."), so it lies right in the installation, beside its
+// TRAINS: `rts_root` (the folder of rts1.exe) when it does, else RTS, else
+// TRAINS itself. Empty: `vfs` has no TRAINS on the disk.
+[[nodiscard]] std::filesystem::path dll_working_folder(const core::Vfs& vfs, const std::filesystem::path& rts_root);
 // mdd_Libraries/Brakes/ChangeStanc.bto: the КЛУБ's station names (upper case).
 [[nodiscard]] std::vector<std::pair<std::u16string, std::u16string>> load_klub_station_names(const core::Vfs& vfs);
 // The working cab's devices for step_cab_brakes, as its switches stand.
@@ -329,6 +335,9 @@ struct LegacyWorld {
     // none; SignalSystem::other_train): openRTS's КЛУБ takes no codes of the
     // signals beyond it (not the DLLs' arrays).
     float other_train_ahead = -1.0f, other_train_behind = -1.0f;
+    // The distances of the shunting signals among alsn_ahead and alsn_behind
+    // (SignalPosition::shunting): openRTS's КЛУБ's too.
+    std::vector<float> shunting_ahead, shunting_behind;
     float next_limit = -1.0f;
     float next_limit_distance = -1.0f;
     // The route database the SignalInputs' units index (RTSSignalData), the
@@ -380,6 +389,9 @@ public:
         // index of `cars`; set_own_klub).
         std::vector<std::uint8_t> klub_vent;
         std::vector<float> klub_saut_service; // openRTS's САУТ's УР reduction asked, atm (KlubOutput::saut_service)
+        // The switches the player's own control desk holds between two
+        // positions (set_smooth_switch), by car and id.
+        std::vector<std::pair<std::size_t, std::uint32_t>> smooth_switches;
         // openRTS's cab brake devices' air sounds since the last step, by
         // car, and whether a car's devices worked (own_brakes): its
         // controller writes them (through the read-only outputs it holds),
@@ -505,6 +517,11 @@ public:
     [[nodiscard]] DllAir air() const noexcept { return air_->mode; }
     // openRTS's cab brake devices in place of Brakes.dll's, with the books'
     // numbers or Brakes.dll's (DllAirSetting::own_brakes, book_numbers).
+    // Car `car`'s switch `id` stands where its frame is, not at its State:
+    // openRTS's brakes read the independent brake valve between its steps
+    // (the player's own control desk, a real valve on a potentiometer; the
+    // mouse's drags stay at the steps).
+    void set_smooth_switch(std::size_t car, std::uint32_t id, bool smooth);
     void set_own_brakes(const bool own, const bool books) noexcept {
         air_->own_brakes = own || stubbed_count_ > 0;
         air_->book_numbers = books;
@@ -534,6 +551,12 @@ public:
     [[nodiscard]] static bool is_savpe_library(const formats::AuxLibraryDefinition& library);
     // The engine has a САВПЭ (a library of it is_savpe_library).
     [[nodiscard]] static bool has_savpe(const formats::EngineDefinition& engine);
+    // The library is an informer without a screen of its own (that module,
+    // simulation::savpe_informer): silent till its train's number, entered on
+    // the КЛУБ, has a timetable.
+    [[nodiscard]] static bool is_informer_library(const formats::AuxLibraryDefinition& library);
+    // The engine has one, and no САВПЭ.
+    [[nodiscard]] static bool has_informer(const formats::EngineDefinition& engine);
     // The engine's САВПЭ Usavp.dll (is_savpe_library) also runs other devices:
     // a key not of the САВПЭ's (USAVP_*), as the ИТП's ITP_* (the screen and
     // keys of the route indicator, ЭД4М, ЭД9М) or the roller route board's

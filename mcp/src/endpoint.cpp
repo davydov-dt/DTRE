@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <condition_variable>
+#include <exception>
 #include <mutex>
 #include <optional>
 
@@ -21,6 +23,13 @@ constexpr int invalid_params = -32602;
 constexpr int internal_error = -32603;
 constexpr int header_mismatch = -32020;
 constexpr int unsupported_version = -32022;
+
+// Every number in it is one (the parser reads JSON5: NaN and Infinity too).
+[[nodiscard]] bool finite(const json5::Value& value) {
+    if (value.is_number()) return std::isfinite(value.number);
+    return std::all_of(value.items.begin(), value.items.end(), [](const json5::Value& v) { return finite(v); })
+           && std::all_of(value.members.begin(), value.members.end(), [](const auto& m) { return finite(m.second); });
+}
 
 [[nodiscard]] std::string lower(std::string_view text) {
     std::string out(text);
@@ -344,7 +353,22 @@ HttpResponse Endpoint::handle(const HttpRequest& request) {
             if (!waiting->result) waiting->result = std::move(result);
             waiting->done.notify_all();
         };
-        auto run = [job = std::move(job), reply]() mutable { job(reply); };
+        // What a tool throws is its answer: past here it would end the
+        // program, and what is not saved with it.
+        auto run = [job = std::move(job), reply, guard = guard_]() mutable {
+            const auto cancel = guard ? guard() : std::function<void()>();
+            try {
+                job(reply);
+            } catch (const std::exception& e) {
+                std::string text = std::string("It failed: ") + e.what();
+                try {
+                    if (cancel) cancel();
+                } catch (const std::exception& again) {
+                    text += std::string("; what it began is not cancelled: ") + again.what();
+                }
+                reply(text_result(std::move(text), true));
+            }
+        };
         if (post_) {
             post_(std::move(run));
         } else {
@@ -404,6 +428,9 @@ HttpResponse Endpoint::handle(const HttpRequest& request) {
         ToolResult result;
         if (read_only_ && found->changes) {
             result = text_result("The editor's MCP server is read-only: this tool changes the map or the game.", true);
+        } else if (const auto* given = member(params, "arguments"); given && !finite(*given)) {
+            // (NaN and 1e999: every tool would put them where it puts numbers.)
+            result = text_result("A number among the arguments is not finite.", true);
         } else {
             const json5::Value* arguments = member(params, "arguments");
             const json5::Value args = arguments && arguments->is_object() ? *arguments : object_value();

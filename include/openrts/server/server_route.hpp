@@ -12,10 +12,14 @@
 #include <vector>
 
 #include <openrts/core/vfs.hpp>
+#include <openrts/formats/cargo.hpp>
 #include <openrts/formats/rolling_stock.hpp>
+#include <openrts/simulation/cargo.hpp>
 #include <openrts/simulation/stock_rules.hpp>
 #include <openrts/formats/route_database.hpp>
+#include <openrts/formats/route_geo.hpp>
 #include <openrts/formats/train_path.hpp>
+#include <openrts/industry/load.hpp>
 #include <openrts/net/snapshot.hpp>
 #include <openrts/server/station_routes.hpp>
 #include <openrts/simulation/electrification.hpp>
@@ -47,6 +51,9 @@ struct RouteCounts {
 struct ConsistTrain {
     std::vector<simulation::CarSetup> cars;
     std::vector<net::TrainCar> records;
+    // Each car's own load from the consist (docs/cargo.md, "Loaded from the
+    // start"), as a placement keeps it (net::placement_cargo); empty: none.
+    std::vector<net::Bytes> cargo;
     float top_speed{}; // m/s: the consist's MaxVelocity, else its first engine's
     std::string error;
     [[nodiscard]] bool ok() const noexcept { return error.empty() && !cars.empty(); }
@@ -70,6 +77,7 @@ public:
     [[nodiscard]] const core::Vfs& vfs() const noexcept { return vfs_; }
     [[nodiscard]] const core::VirtualPath& route_path() const noexcept { return route_; }
     [[nodiscard]] const std::string& route_id() const noexcept { return route_id_; } // the .trk RouteID
+    [[nodiscard]] const formats::RouteGeo& geo() const noexcept { return geo_; }     // where it is on the globe
     [[nodiscard]] const RouteCounts& counts() const noexcept { return counts_; }
     [[nodiscard]] simulation::TrackNetwork& network() noexcept { return *network_; }
     // nullptr when the route's signals did not load (the server runs without).
@@ -78,6 +86,10 @@ public:
     // its substations and electrosections for the dispatcher (GameServer's
     // power_*); nullptr on a route not electrified by sections.
     [[nodiscard]] simulation::Electrification* electrification() noexcept { return electrification_.get(); }
+    // The line as its files have it, whatever they are (Electrification::mode:
+    // a route with nothing but .trk's Electrified, one without a wire): what
+    // an engine for this route is chosen by. The one above when there is one.
+    [[nodiscard]] const simulation::Electrification& line() const noexcept { return electrification_ ? *electrification_ : *line_; }
     [[nodiscard]] const std::vector<formats::TrainPath>& paths() const noexcept { return paths_; }
     // A path by file stem or TrPathName, case ignored.
     [[nodiscard]] const formats::TrainPath* path(std::string_view name) const;
@@ -106,13 +118,36 @@ public:
         double length = 0.0;
         // Each electric engine's WorksOnLineVoltages (empty: any line).
         std::vector<std::vector<formats::LineVoltageRange>> electric;
+        std::vector<std::uint32_t> cars; // front to back, by their place in consist_vehicles()
+        bool loaded = false;             // its file puts a cargo on a car
+    };
+    // A car the consists name, as the freight trains' maker weighs it (freight_maker.hpp).
+    struct Vehicle {
+        std::string folder, name; // name: the file's stem
+        bool engine = false;      // an .eng
+        bool passenger = false;
+        float mass = 0.0f; // t
+        float width = 0.0f, height = 0.0f, length = 0.0f;
+        float pair_load = 0.0f, own_load = 0.0f; // kg: WagonDefinition::pair_load, own_load
+        formats::EngineKind kind = formats::EngineKind::unknown; // an engine's
+        float power = 0.0f, force = 0.0f, top_speed = 0.0f;      // W, N, m/s; 0: its file gives none
+        std::vector<formats::LineVoltageRange> lines;            // an electric one's WorksOnLineVoltages (empty: any)
     };
     void start_consist_summaries();
     [[nodiscard]] const std::vector<ConsistSummary>* consist_summaries() const noexcept;
+    // The cars of those consists; ready with them.
+    [[nodiscard]] const std::vector<Vehicle>& consist_vehicles() const noexcept { return vehicles_; }
     [[nodiscard]] std::pair<std::size_t, std::size_t> consist_summaries_read() const noexcept { return {summaries_read_, summaries_total_}; }
     // A consist's cars; `number` goes into each car's uid (number << 18 |
     // index). The wagon files are read once and kept for the server's life.
     [[nodiscard]] ConsistTrain consist(std::string_view name, std::uint32_t number);
+    // The cargoes the loaded files' own may be (docs/cargo.md, "The loaded
+    // file's own cargo") on any of these cars; empty: none of them has one.
+    [[nodiscard]] std::vector<const formats::CargoKind*> own_cargo_kinds(const ConsistTrain& train);
+    // Says which it is on the cars of train `number` that the choice takes
+    // in (simulation::name_own_cargoes); the loads they have besides stay.
+    void name_own_cargo(const std::vector<simulation::CarSetup>& cars, const std::vector<net::TrainCar>& records, std::vector<net::Bytes>& cargo,
+                        const simulation::OwnCargoChoice& choice, std::uint32_t number);
     // Several consists one after another as one train (the placement
     // generator's engine at a rake's head); its top speed the lowest given.
     [[nodiscard]] ConsistTrain consist_of(const std::vector<std::string>& names, std::uint32_t number);
@@ -140,6 +175,9 @@ public:
     [[nodiscard]] const StationRoutes& station_routes() const noexcept { return station_routes_; }
     // The route database as read (the server's saved copy when there is one).
     [[nodiscard]] const formats::RouteDatabase& route_database() const noexcept { return route_database_; }
+    // The route's industries (docs/cargo.md, "Destinations"): its pickups by
+    // the tracks they serve; empty on a route without them.
+    [[nodiscard]] const std::shared_ptr<const industry::RouteIndustries>& industries() const noexcept { return industries_; }
     // How the signals' modes were set at the load (from the route database).
     [[nodiscard]] const std::string& signal_modes() const noexcept { return signal_modes_; }
     // The route database the server writes and reads first:
@@ -164,18 +202,32 @@ private:
     std::atomic<bool> summaries_stop_{false}, summaries_ready_{false};
     std::atomic<std::size_t> summaries_read_{0}, summaries_total_{0};
     std::vector<ConsistSummary> summaries_; // written once, before summaries_ready_
+    std::vector<Vehicle> vehicles_;         // with them
+
+    // A consist's car's load for its record (ConsistTrain::cargo).
+    [[nodiscard]] net::Bytes consist_cargo(const formats::ConsistEntry& entry, const formats::WagonDefinition& definition);
 
     core::Vfs vfs_;
     std::shared_ptr<simulation::StockRules> stock_rules_; // TRAINS/OPENRTS/STOCK, read with the first car
+    // The cargo files, read with the first consist that names a cargo.
+    struct CargoFiles {
+        formats::CargoKinds kinds;
+        formats::CargoDescriptions descriptions;
+        std::vector<formats::CargoObject> objects;
+    };
+    std::unique_ptr<CargoFiles> cargo_;
+    const CargoFiles& cargo_files();
     core::VirtualPath route_;
     std::string folder_;
     std::string route_id_;
+    formats::RouteGeo geo_;
     RouteCounts counts_;
     std::unique_ptr<simulation::TrackNetwork> network_;
     std::shared_ptr<const formats::SignalConfig> signal_config_;
     std::shared_ptr<const formats::SignalScriptFile> signal_scripts_;
     std::unique_ptr<simulation::SignalSystem> signals_;
     std::unique_ptr<simulation::Electrification> electrification_;
+    std::unique_ptr<simulation::Electrification> line_; // line(), when that is null
     std::vector<formats::TrainPath> paths_;
     std::map<std::string, std::unique_ptr<formats::WagonDefinition>> wagons_; // by folder\name.ext, lower case
     std::vector<std::pair<std::string, std::uint32_t>> signal_names_;           // name, TDB item; by name
@@ -187,6 +239,7 @@ private:
     formats::RouteDatabase route_database_;          // as read (the saved one when there is one)
     std::vector<std::int32_t> unit_records_;         // by signal unit: its SignalUnit in route_database_, -1 none
     StationRoutes station_routes_;                   // points into route_database_
+    std::shared_ptr<const industry::RouteIndustries> industries_;
     std::vector<std::string> notes_;
 };
 

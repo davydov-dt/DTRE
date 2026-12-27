@@ -139,7 +139,7 @@ fn cs_setup(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // The trains' cars: the air in one moves with it; near one moving, it is
     // dragged along (the air a train pulls after it).
-    let n = u32(s.lmod.w);
+    let n = min(u32(s.lmod.w), 32u);
     for (var k = 0u; k < n; k = k + 1u) {
         let car = cars[k];
         let local = (car.to_local * vec4<f32>(centre, 1.0)).xyz;

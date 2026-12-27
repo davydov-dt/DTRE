@@ -554,6 +554,31 @@ glm::vec3 Engineer::local_eye(const CabView& cab) const {
     return feet_ + glm::vec3{0.0f, rise(cab) - crouch_share * height_ * crouch_, 0.0f};
 }
 
+glm::vec3 Engineer::eye_in(const CabView& cab) const {
+    if (inside()) return local_eye(cab);
+    const auto& chairs = cab.description().chairs;
+    // By the chair he last took, or by the other desk's when he had walked
+    // over to it and not sat down (1.5 m nearer: a desk's second chair is
+    // not another desk).
+    std::size_t chair = chair_;
+    if (last_eye_ && chair < chairs.size()) {
+        float nearest = glm::distance(vec(chairs[chair].seated), *last_eye_);
+        for (std::size_t i = 0; i < chairs.size(); ++i) {
+            const float distance = glm::distance(vec(chairs[i].seated), *last_eye_);
+            if (distance + 1.5f >= nearest) continue;
+            nearest = distance;
+            chair = i;
+        }
+    }
+    const glm::vec3 seat = chair < chairs.size() ? vec(chairs[chair].seated) : cab.eye();
+    return seat + glm::vec3{0.0f, seated_eye_, 0.0f};
+}
+
+void Engineer::take_chair(const std::size_t chair) noexcept {
+    chair_ = chair;
+    last_eye_.reset();
+}
+
 float Engineer::rise(const CabView& cab) const noexcept {
     return walks_on_planes(cab) ? height_ : eye_share * height_;
 }
@@ -1189,18 +1214,17 @@ void Engineer::update(CabView& cab, const EngineerControls& controls, const glm:
     camera.fly = true;
     if (focus_active_) {
         step_screen_focus(cab, car, base, elapsed, camera);
+    } else if (inside()) {
+        const glm::vec3 target = local_eye(cab);
+        last_eye_ = target;
+        const float t = blend_ * blend_ * (3.0f - 2.0f * blend_);
+        const glm::vec3 eye = blend_ < 1.0f ? blend_from_ + (target - blend_from_) * t : target;
+        camera.position = glm::vec3(car * glm::vec4(eye, 1.0f));
+        camera.yaw = base + look_yaw_;
     } else {
-        if (inside()) {
-            const glm::vec3 target = local_eye(cab);
-            const float t = blend_ * blend_ * (3.0f - 2.0f * blend_);
-            const glm::vec3 eye = blend_ < 1.0f ? blend_from_ + (target - blend_from_) * t : target;
-            camera.position = glm::vec3(car * glm::vec4(eye, 1.0f));
-            camera.yaw = base + look_yaw_;
-        } else {
-            camera.position = feet_ + glm::vec3{0.0f, eye_height(), 0.0f}; // RTS: Height above his feet
-        }
-        camera.pitch = std::clamp(look_pitch_, -1.4f, 1.4f);
+        camera.position = feet_ + glm::vec3{0.0f, eye_height(), 0.0f}; // RTS: Height above his feet
     }
+    camera.pitch = std::clamp(look_pitch_, -1.4f, 1.4f);
     last_yaw_ = camera.yaw;
     camera_set_ = true;
 }

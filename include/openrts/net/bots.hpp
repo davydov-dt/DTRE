@@ -7,7 +7,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -64,6 +66,46 @@ struct BotOptions {
     // whole way to the DLLs and back, nothing changed in the train).
     bool drive = false;
     int hand_every_ms = 200;
+    // Cameras (2026-12-25): each bot says where its camera is as the game
+    // does (player_pos four times a second while it moves, every 5 s
+    // anyway; riding, its place in the car too, revision 4): a driving bot
+    // rides its train, the others watch a train each, the trains shared out
+    // in turn. As the game, such a bot asks for a train's look when the
+    // train comes within 2.9 km of its camera after being 3 km off.
+    // `place`: a place of the track in the world (the tool gives it from the
+    // route's track database); without it no bot has a camera.
+    bool camera = false;
+    struct WorldPlace {
+        std::int32_t tile_x{}, tile_z{};
+        double x{}, y{}, z{};
+    };
+    std::function<std::optional<WorldPlace>(std::uint32_t node, float offset)> place;
+    // The check (BotSwarm::check): each bot keeps every train's place and
+    // its cars' looks as they come.
+    bool check = false;
+};
+
+// BotSwarm::check: what the bots hold against the world a player joining
+// now is given (the server's own keeping). A train's place: where its rear
+// end stands (the same node, offset and way for one standing; one moving
+// within what it runs in 2 s, told only with BotOptions::place). A look:
+// what the server keeps of a car (its state, view, lights, the exterior
+// sound's state and values, the doors) byte for byte. Counted lost: off in
+// two worlds taken 2 s apart, the bot's own unchanged between them (what
+// is on its way or changes all the time is not).
+struct BotCheck {
+    bool done = false;         // both worlds taken
+    std::size_t bots{};        // the bots compared
+    std::size_t trains{};      // the trains of the second world
+    std::size_t places{};      // places compared (bots x trains)
+    std::size_t places_moving{}; // of them of moving trains (their tolerance, or not compared without BotOptions::place)
+    std::size_t places_lost{};
+    std::size_t trains_missing{}; // trains of the world a bot does not have
+    std::size_t looks{};       // looks compared (bots x looks kept)
+    std::size_t looks_far{};   // not compared: beyond the bot's camera's range
+    std::size_t looks_lost{};
+    std::vector<std::string> problems; // the first few, "botN: train T: what"
+    [[nodiscard]] bool ok() const noexcept { return done && places_lost == 0 && trains_missing == 0 && looks_lost == 0; }
 };
 
 struct BotReport {
@@ -84,6 +126,11 @@ struct BotReport {
     std::uint64_t hands{};
     std::uint64_t cabs{};
     std::uint64_t own_places{};
+    // BotOptions::camera: the bots with a camera, their places sent, the
+    // looks they asked for (a train near again).
+    std::size_t cameras{};
+    std::uint64_t camera_places{};
+    std::uint64_t looks_asked{};
     // Step 2 (revision 3): the bots that took the world as one message
     // (World), from asking to having it (s: median, worst) and the largest
     // (bytes). The server's clock: the bots that know it, how far it may be
@@ -116,10 +163,16 @@ public:
     // 50 ms).
     void step();
     [[nodiscard]] BotReport report() const;
+    // BotOptions::check: takes the world twice, 2 s apart, as a player
+    // joining then (a bot of its own each time) and compares; some 4 s, the
+    // bots stepped meanwhile.
+    [[nodiscard]] BotCheck check();
     void stop();
 
 private:
     struct Bot;
+    // One bot's turn: what came for it read and answered.
+    void advance(Bot& bot, double now, std::size_t index);
     BotOptions options_;
     std::vector<std::unique_ptr<Bot>> bots_;
 };

@@ -17,6 +17,7 @@
 #include <imgui_internal.h>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
+#include <openrts/ui/look.hpp>
 #endif
 
 #include "hud_style.hpp"
@@ -279,10 +280,13 @@ void draw_log_console(LogConsole& console) {
     }
     ImGui::SetNextWindowSize({860.0f, 420.0f}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos({40.0f, 60.0f}, ImGuiCond_FirstUseEver);
+    // In the map editor: its Log, docked, in its look.
+    const ui::look::Scope editor_look(console.editor);
+    if (console.editor) ui::dockable_next_window();
     hud::push_window_style(20.0f, 16.0f, true);
     ImGui::SetNextWindowBgAlpha(0.96f);
-    const std::string title = std::string(tr("Console (Ctrl+F2): the game's messages")) + "###console";
-    if (!ImGui::Begin(title.c_str(), &console.open, ImGuiWindowFlags_NoCollapse)) {
+    const std::string title = std::string(console.editor ? tr("Log") : tr("Console (Ctrl+F2): the game's messages")) + "###console";
+    if (!ImGui::Begin(title.c_str(), console.editor ? nullptr : &console.open, ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
         hud::pop_window_style();
         return;
@@ -365,6 +369,9 @@ void draw_log_console(LogConsole& console) {
         if (!text.empty()) ImGui::SetClipboardText(text.c_str());
     }
     ImGui::Separator();
+    // The lines in the monospace font (the editor's look has a proportional
+    // one; in the game it is the window's own).
+    ImGui::PushFont(ui::look::font(ui::look::Font::mono));
     if (ImGui::BeginChild("##lines", {0.0f, 0.0f}, ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar)) {
         // Every line one row high, its text after the time at one place:
         // a point on the screen gives the line and the byte under it.
@@ -469,6 +476,7 @@ void draw_log_console(LogConsole& console) {
         if (console.follow && !console.choosing && ImGui::GetScrollY() < ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
     }
     ImGui::EndChild();
+    ImGui::PopFont();
     hud::pop_window_font();
     ImGui::End();
     hud::pop_window_style();

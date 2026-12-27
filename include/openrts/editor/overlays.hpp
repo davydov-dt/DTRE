@@ -10,8 +10,9 @@
 // keeping each tile as the server's headers say (else 7 days), asked again
 // conditionally once stale; the program's own User-Agent. Each overlay has
 // its opacity and order. A terrain tile's picture is worked out here pixel
-// by pixel (a route point -> latitude and longitude by MSTS's map -> the
-// image's pixel or Web Mercator's) for the game to draw.
+// by pixel (a route point -> latitude and longitude by the route's place on
+// the globe, formats/route_geo.hpp -> the image's pixel or Web Mercator's)
+// for the game to draw.
 // No ImGui and no GPU here (the tests reach all of it).
 
 #include <array>
@@ -34,6 +35,7 @@
 
 #include <openrts/editor/terrain_edit.hpp>
 #include <openrts/formats/msts_geo.hpp>
+#include <openrts/formats/route_geo.hpp>
 #include <openrts/platform/http.hpp>
 
 namespace openrts::editor {
@@ -209,6 +211,7 @@ private:
 // each at the zoom whose pixel is about its pixel on the screen (2 m at
 // the finest); nearest first, at most `most`.
 struct OverlayView {
+    formats::RouteGeo geo; // where the route is on the globe
     RoutePoint eye;
     double eye_height = 0.0;
     double ground = 0.0;
@@ -235,10 +238,10 @@ struct OverlayLayer {
     std::string url;
     int max_zoom = 19;
 };
-[[nodiscard]] std::vector<std::uint8_t> overlay_picture(std::int32_t tile_x, std::int32_t tile_z, std::uint32_t size,
+[[nodiscard]] std::vector<std::uint8_t> overlay_picture(const formats::RouteGeo& geo, std::int32_t tile_x, std::int32_t tile_z, std::uint32_t size,
                                                         std::span<const OverlayLayer> layers);
 // The terrain tile's corners' latitudes and longitudes' box (nullopt off the map).
-[[nodiscard]] std::optional<GeoBox> terrain_tile_box(std::int32_t tile_x, std::int32_t tile_z);
+[[nodiscard]] std::optional<GeoBox> terrain_tile_box(const formats::RouteGeo& geo, std::int32_t tile_x, std::int32_t tile_z);
 // A tile's box on the globe.
 [[nodiscard]] GeoBox map_tile_box(const TileKey& key);
 // A picture's mip levels (each half the last, down to 1 x 1; box filtered).

@@ -104,6 +104,7 @@ struct Unit {
     std::optional<std::uint32_t> msts_shape;
     std::string piece_key;  // an own piece's (track/library.hpp)
     std::string piece_file; // its file, as the scene names it
+    bool by_hand = false;   // thrown by hand by its object's word (TrackPiece::by_hand)
     // A piece's place (its object's Transform, or a line's crossover piece's).
     glm::dvec3 position{0.0};
     glm::dquat rotation{1.0, 0.0, 0.0, 0.0};
@@ -354,7 +355,8 @@ private:
                 u.piece = definition;
                 u.msts_shape = piece->msts_shape;
                 // Its own file's piece, when that is what it is (not its
-                // shape's); a mirrored one a shape of the route's own.
+                // shape's); a mirrored one a shape of the route's own, and
+                // a turnout made one thrown by hand.
                 bool by_file = false;
                 if (!piece->piece.path.empty()) {
                     TrackPiece own;
@@ -362,10 +364,12 @@ private:
                     own.mirrored = piece->mirrored;
                     by_file = in_.pieces(own) == definition;
                 }
-                if (by_file || piece->mirrored) {
+                u.by_hand = piece->by_hand && !definition->by_hand && definition->paths.size() > 1;
+                if (by_file || piece->mirrored || u.by_hand) {
                     u.msts_shape.reset();
                     u.piece_key = by_file ? piece_key(piece->piece.path) : "shape " + std::to_string(piece->msts_shape.value_or(0));
                     if (piece->mirrored) u.piece_key += " mirrored";
+                    if (u.by_hand) u.piece_key += " by hand";
                     if (by_file) u.piece_file = piece->piece.path;
                 }
                 u.position = t.position;
@@ -1225,6 +1229,7 @@ private:
             }
             if (piece.main_route) shapes_text += format("\t\tMainRoute ( %u )\r\n", *piece.main_route);
             if (piece.clearance > 0.0f) shapes_text += format("\t\tClearanceDist ( %.3f )\r\n", piece.clearance);
+            if (piece.by_hand || u->by_hand) shapes_text += "\t\tManualJunctionShape ( )\r\n";
             shapes_text += "\t)\r\n";
         }
         out_.stats.own_shapes = own_shape.size();

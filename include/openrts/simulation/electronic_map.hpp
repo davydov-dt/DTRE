@@ -68,13 +68,19 @@
 // its point abreast. A single line (no line track of another number beside
 // it) is run both ways: there the signals facing the train alone, its
 // signals' way not looked at (testers 2026-12-23).
+// A main track's number entered on a stretch without that track (2 on a
+// single line, whose track is 1; testers 2026-12-25): there as a side
+// track's, up to the first signal past its own track's at the station
+// left, "без ЭК" from it, and on again from the signal before the next
+// station's entry (EkState::without_track). In the stations as before.
 // At a station with the route database's table of routes (2026-12-05, the
 // testers' rules) the way is its routes instead, park by park from where
 // the train comes in, whatever way the switches lie: onto a track of the
 // entered number, else the default (even 2, odd 1), then out onto the line
 // (update(): table_update). Above 2 the ЭК is on from the last signal before
 // the entered track's route signal (or entry) up to the first signal past
-// the track's own exit; numbers 1 and 2 throughout. Out of a station whose
+// the track's own exit; numbers 1 and 2 throughout (but on a stretch
+// without the track, above). Out of a station whose
 // lines lead to more than one neighbour (the corrections' branches, testers
 // 2026-12-23) by the line to its main one, К1 onto the next (update()).
 // Not yet: crossings, К280 / К282.
@@ -182,6 +188,11 @@ struct EkState {
         std::uint32_t number{};
     };
     std::optional<LeftExit> left_exit;
+    // A main track's number (2) entered and the train on a stretch without
+    // that track, past the first signal past the last station's own one:
+    // "без ЭК" up to the signal before the next station's (testers
+    // 2026-12-25).
+    bool without_track = false;
 
     // К1 (the КЛУБ-У's command at a fork, EkCorrections::branches; testers
     // 2026-12-23): the station whose lines it chose among and the neighbour
@@ -356,6 +367,11 @@ public:
     [[nodiscard]] std::uint32_t line_number(std::uint32_t node) const;
     // Whether line node `node` is a single line's (single_reach).
     [[nodiscard]] bool single_line(const std::uint32_t node) const { return single_lines_.contains(node); }
+    // Whether line node `node` is a stretch of one track trains run both
+    // ways on: a single line's whose block signals and entries face both
+    // ways. single_line() alone may be a track of a double line too: the
+    // other one farther off than single_reach, or with no number.
+    [[nodiscard]] bool one_track_line(const std::uint32_t node) const { return one_track_lines_.contains(node); }
     // A line node two stations' tracks led different numbers onto (its
     // number 0): the first number and station, then the other's.
     struct LineConflict {
@@ -418,6 +434,9 @@ public:
     // A line track with no other line track this near it, m, along most of
     // its node: a single line, run both ways.
     static constexpr double single_reach = 25.0;
+    // A route's end taken as leading onto the stretch that begins at most
+    // this far on, m (the short nodes between).
+    static constexpr double stretch_lead = 500.0;
 
 private:
     struct Signal {
@@ -522,6 +541,12 @@ private:
     // The line track's number (line_number()) at route `r`'s start or its
     // end, 0 if none there.
     [[nodiscard]] std::uint32_t route_line(const MapRoute& r, bool end) const;
+    // A stretch without main track `number` (line_of): line node `node` is
+    // one of one track, of another number; route `r` ends at such a one;
+    // and the front on a line with that track, under it or abreast.
+    [[nodiscard]] bool stretch_lacks(std::uint32_t node, std::uint32_t number) const;
+    [[nodiscard]] bool out_onto_lacking(const TrackNetwork& network, const MapRoute& r, std::uint32_t number) const;
+    [[nodiscard]] bool stretch_has(const TrackNetwork& network, std::uint32_t node, double offset, bool forward, std::uint32_t number) const;
     // The front's metres along `route`: on its way, else abreast of it
     // (within 150 m, running its way; a little past its ends), else none.
     // `hint`: about where (looked at first); `behind`: how far before its
@@ -603,6 +628,7 @@ private:
     std::vector<LineConflict> line_conflicts_;
     std::unordered_map<std::uint32_t, int> line_ways_; // line node -> its signals' way: 1 forward, -1 back (most of them)
     std::unordered_map<std::uint32_t, bool> single_lines_; // line nodes of a single line (single_reach), true
+    std::set<std::uint32_t> one_track_lines_;              // those of them one_track_line() says
     std::unordered_map<std::uint64_t, std::vector<LinePoint>> line_cells_;
     // The table's routes (first paths, not shunting): by their start point
     // (station, name), by the nodes their ways cross, by the node they start

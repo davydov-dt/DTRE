@@ -1,0 +1,19 @@
+// A line of one station for the variant buttons' tests (station.layout.json5).
+{
+  name: "Обходная",
+  stations: [
+    {name: "Обходная", km: 0.0, layout: "station.layout.json5", axis: 28},
+  ],
+  stretches: [
+    {name: "подход слева", b: "Обходная", block_m: 1200},
+    {name: "подход справа", a: "Обходная", block_m: 1200},
+  ],
+  scenario: {
+    start: "08:00",
+    seed: 1,
+    rules: "game",
+    dnc: false,
+    controls: {"Обходная": "dsp"},
+    trains: [],
+  },
+}

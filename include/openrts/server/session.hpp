@@ -25,6 +25,7 @@ namespace openrts::server {
 
 class SignallingHost;
 class SignallingRouteHost;
+class SpawnPoints;
 
 struct SessionSettings {
     std::filesystem::path root;  // the RTS installation
@@ -39,6 +40,7 @@ struct SessionSettings {
     net::OpenrtsWeatherEffects weather_effects;
     double time_of_day = 12.0 * 3600.0;
     bool admit = true;
+    bool old_versions = false;   // openRTS older than this server let in (ServerOptions::oldest_program; --old-versions)
     bool local = false;          // listens on 127.0.0.1 alone (tests: no firewall prompt)
     // Dispatcher consoles (0x4500) are taken. A user-hosted room turns them
     // off: its host is a player with dispatcher powers, and every relayed
@@ -66,6 +68,8 @@ struct SessionSettings {
     bool server_runs_trains = false; // ServerOptions::server_runs_trains (experimental)
     bool physical_air = false;     // ServerOptions::physical_air (experimental)
     bool derailment = true;        // ServerOptions::derailment (--no-derail: off)
+    bool release_delay = true;     // ServerOptions::release_delay (--no-release-delay: off)
+    unsigned tick_threads = 1;     // ServerOptions::tick_threads (--tick-threads; 0: the cores less one)
     bool voice = true;             // ServerOptions::voice
     // Each talk kept (VoiceRecorder) in <data>/voice_records/<the start's
     // date and time> (ServerOptions::voice_records).
@@ -135,6 +139,12 @@ public:
     [[nodiscard]] std::uint16_t port() const;
     // Each open connection's traffic since it opened (the window's players).
     [[nodiscard]] std::vector<ConnectionTraffic> traffic() const;
+    // What went out and came in by kind of package and message since the
+    // start or the last reset_kinds() (KindTraffic), as the console's
+    // `packets counts` prints it: a line a kind, the largest first, with
+    // what it is a second and of the whole.
+    [[nodiscard]] std::string kinds_report() const;
+    void reset_kinds();
     // The script mods' host (null: no --mod given).
     [[nodiscard]] mods::ModHost* mods() noexcept;
     // A mod reloaded between ticks (docs/mods-api.md §9.3; the console's
@@ -162,6 +172,8 @@ public:
     [[nodiscard]] SignallingHost* signalling() noexcept { return signalling_.get(); }
     // The interlocking on the route; null without it (--signalling-route).
     [[nodiscard]] SignallingRouteHost* signalling_route() noexcept { return signalling_route_.get(); }
+    // The points where freight trains appear (spawn_points.hpp).
+    [[nodiscard]] SpawnPoints& spawn_points() noexcept { return *spawn_points_; }
 
 private:
     ServerSession() = default;
@@ -176,6 +188,8 @@ private:
     // build without the diagrams' library has only the class's name.
     std::shared_ptr<SignallingHost> signalling_;
     std::shared_ptr<SignallingRouteHost> signalling_route_;
+    // After game_ and route_: its trains' making reads them.
+    std::unique_ptr<SpawnPoints> spawn_points_;
     double autosaved_at_ = 0.0; // `now` of the last autosave
     // The journal's status line a minute (server_log.hpp): its last `now`,
     // the network's counters then, the steps since.
@@ -184,6 +198,8 @@ private:
     double status_steps_ms_ = 0.0;
     double status_longest_ms_ = 0.0;
     std::size_t status_steps_ = 0;
+    double kinds_began_ = 0.0; // `now` when the kinds' counts began (reset_kinds)
+    std::uint64_t kinds_base_out_ = 0, kinds_base_in_ = 0; // the sockets' bytes then (TcpStats)
     // The journal's status line (players, steps, traffic, memory).
     void log_status(double now);
     // The industry's statistics: their changes when last written, and when.

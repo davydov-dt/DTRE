@@ -1,7 +1,10 @@
 #include <openrts/net/v2/messages.hpp>
 
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <cstring>
+#include <optional>
 
 namespace openrts::net::v2 {
 
@@ -36,6 +39,9 @@ std::string_view message_name(const std::uint32_t type) noexcept {
     case MessageType::world_objects: return "world_objects";
     case MessageType::train_sound: return "train_sound";
     case MessageType::player_place: return "player_place";
+    case MessageType::junctions: return "junctions";
+    case MessageType::player_at: return "player_at";
+    case MessageType::car_destinations: return "car_destinations";
     }
     return {};
 }
@@ -150,6 +156,7 @@ Bytes encode(const Refuse& m) {
     w.text_if(2, m.text);
     w.uint_if(3, m.oldest);
     w.uint_if(4, m.newest);
+    w.text_if(5, m.needs);
     return w.take();
 }
 
@@ -162,10 +169,48 @@ std::optional<Refuse> decode_refuse(const ByteView body) {
         case 2: m.text = r.text(); break;
         case 3: m.oldest = static_cast<std::uint32_t>(r.uint()); break;
         case 4: m.newest = static_cast<std::uint32_t>(r.uint()); break;
+        case 5: m.needs = r.text(); break;
         default: break;
         }
     }
     return done(r, std::move(m));
+}
+
+namespace {
+
+// The first "1.2" or "1.2.3" of a text.
+std::optional<std::array<int, 3>> version_in(const std::string_view text) {
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] < '0' || text[i] > '9' || (i > 0 && text[i - 1] != ' ' && text[i - 1] != 'v')) continue;
+        std::array<int, 3> version{};
+        const char* at = text.data() + i;
+        const char* const end = text.data() + text.size();
+        int read = 0;
+        while (read < 3) {
+            const auto [next, failure] = std::from_chars(at, end, version[static_cast<std::size_t>(read)]);
+            if (failure != std::errc{}) break;
+            ++read;
+            at = next;
+            if (at == end || *at != '.') break;
+            ++at;
+        }
+        if (read >= 2) return version;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+bool older_program(const std::string_view program, const std::string_view version) {
+    constexpr std::string_view ours = "openrts";
+    if (program.size() < ours.size()) return false;
+    for (std::size_t i = 0; i < ours.size(); ++i) {
+        const char c = program[i] >= 'A' && program[i] <= 'Z' ? static_cast<char>(program[i] - 'A' + 'a') : program[i];
+        if (c != ours[i]) return false;
+    }
+    const auto asked = version_in(version);
+    if (!asked) return false;
+    return version_in(program).value_or(std::array{0, 79, 0}) < *asked;
 }
 
 // Bye: 1 reason, 2 text.
@@ -903,6 +948,150 @@ std::optional<PlayerPlace> decode_player_place(const ByteView body) {
     }
     for (const float v : {m.x, m.y, m.z, m.heading})
         if (!std::isfinite(v)) return std::nullopt;
+    return done(r, std::move(m));
+}
+
+// CarDestinations: 1 whole, 2 a place (repeated) { 1 id, 2 name, 3 tracks,
+// 4 purpose }, 3 a car (repeated) { 1 its number, 2 action, 3 by hand,
+// 4 place }.
+Bytes encode(const CarDestinations& m) {
+    Writer w;
+    if (m.whole) w.boolean(1, true);
+    for (const auto& place : m.places) {
+        Writer p;
+        p.uint(1, place.id);
+        p.text_if(2, place.name);
+        p.text_if(3, place.tracks);
+        p.text_if(4, place.purpose);
+        w.message(2, p);
+    }
+    for (const auto& car : m.cars) {
+        Writer c;
+        c.uint(1, value(car.car));
+        c.uint_if(2, car.action);
+        if (car.by_hand) c.boolean(3, true);
+        c.uint_if(4, car.place);
+        w.message(3, c);
+    }
+    return w.take();
+}
+
+std::optional<CarDestinations> decode_car_destinations(const ByteView body) {
+    CarDestinations m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.whole = r.boolean(); break;
+        case 2: {
+            WorkPlace place;
+            Reader p = r.message();
+            while (p.next()) {
+                switch (p.field()) {
+                case 1: place.id = static_cast<std::uint32_t>(p.uint()); break;
+                case 2: place.name = p.text(); break;
+                case 3: place.tracks = p.text(); break;
+                case 4: place.purpose = p.text(); break;
+                default: break;
+                }
+            }
+            if (!p.ok()) return std::nullopt;
+            m.places.push_back(std::move(place));
+            break;
+        }
+        case 3: {
+            CarDestination car;
+            Reader c = r.message();
+            while (c.next()) {
+                switch (c.field()) {
+                case 1: car.car = static_cast<CarId>(c.uint()); break;
+                // Work this openRTS does not know: as none.
+                case 2: car.action = [&] { const auto a = c.uint(); return static_cast<std::uint8_t>(a <= 2 ? a : 0); }(); break;
+                case 3: car.by_hand = c.boolean(); break;
+                case 4: car.place = static_cast<std::uint32_t>(c.uint()); break;
+                default: break;
+                }
+            }
+            if (!c.ok()) return std::nullopt;
+            m.cars.push_back(car);
+            break;
+        }
+        default: break;
+        }
+    }
+    return done(r, std::move(m));
+}
+
+// Junctions: 1 their indexes (packed), 2 their branches (packed), 3 their
+// locks (packed; absent: none locked).
+Bytes encode(const Junctions& m) {
+    Writer w;
+    std::vector<std::uint64_t> indexes, branches, locks;
+    indexes.reserve(m.junctions.size());
+    branches.reserve(m.junctions.size());
+    bool locked = false;
+    for (const auto& j : m.junctions) {
+        indexes.push_back(j.index);
+        branches.push_back(j.branch);
+        locks.push_back(j.lock);
+        locked = locked || j.lock != 0;
+    }
+    if (!indexes.empty()) {
+        w.uints(1, indexes);
+        w.uints(2, branches);
+        if (locked) w.uints(3, locks);
+    }
+    return w.take();
+}
+
+std::optional<Junctions> decode_junctions(const ByteView body) {
+    std::vector<std::uint64_t> indexes, branches, locks;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: indexes = r.uints(); break;
+        case 2: branches = r.uints(); break;
+        case 3: locks = r.uints(); break;
+        default: break;
+        }
+    }
+    if (!r.ok() || indexes.size() != branches.size() || (!locks.empty() && locks.size() != indexes.size())) return std::nullopt;
+    Junctions m;
+    m.junctions.reserve(indexes.size());
+    for (std::size_t i = 0; i < indexes.size(); ++i) {
+        if (indexes[i] > 0xFFFFFFFFull || branches[i] > 0xFFFFFFFFull || (!locks.empty() && locks[i] > 0xFFull)) return std::nullopt;
+        m.junctions.push_back({.index = static_cast<std::uint32_t>(indexes[i]),
+                               .branch = static_cast<std::uint32_t>(branches[i]),
+                               .lock = static_cast<std::uint8_t>(locks.empty() ? 0 : locks[i])});
+    }
+    return m;
+}
+
+// PlayerAt: 1 user, 2 his place (player_at_bytes bytes, as in player_pos).
+Bytes encode(const PlayerAt& m) {
+    Writer w;
+    w.uint_if(1, m.user);
+    w.bytes(2, ByteView(m.place.data(), m.place.size()));
+    return w.take();
+}
+
+std::optional<PlayerAt> decode_player_at(const ByteView body) {
+    PlayerAt m;
+    bool placed = false;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.user = static_cast<std::uint32_t>(r.uint()); break;
+        case 2: {
+            const auto place = r.bytes();
+            if (place.size() != m.place.size()) return std::nullopt;
+            std::copy(place.begin(), place.end(), m.place.begin());
+            placed = true;
+            break;
+        }
+        default: break;
+        }
+    }
+    if (!placed) return std::nullopt;
     return done(r, std::move(m));
 }
 

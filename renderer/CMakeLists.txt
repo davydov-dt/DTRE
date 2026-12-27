@@ -21,12 +21,17 @@ add_library(openrts_renderer STATIC
     src/lightning.cpp
     src/depth_export.cpp
     src/frustum.cpp
+    src/sphere_cull.cpp
     src/model_assets.cpp
     src/model_materials.cpp
+    src/night_glow.cpp
     src/transfer_shape.cpp
     src/car_box_shape.cpp
     src/cargo_shape.cpp
     src/dynamic_track_shape.cpp
+    src/catenary_shape.cpp
+    src/structure_shape.cpp
+    src/structure_surfaces.cpp
     src/forest_shape.cpp
     src/forest_clearance.cpp
     src/grass_blockers.cpp
@@ -50,7 +55,8 @@ add_library(openrts_renderer STATIC
     src/terrain_renderer.cpp
     src/terrain_grass.cpp
     src/thin_wires.cpp
-    src/shader_code.cpp)
+    src/shader_code.cpp
+    src/shader_loops.cpp)
 openrts_configure_target(openrts_renderer)
 
 # The WGSL under shaders/ built into the program (src/shader_code.hpp):

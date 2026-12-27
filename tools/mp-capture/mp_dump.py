@@ -33,7 +33,7 @@ V2_NAMES = {1: 'hello', 2: 'welcome', 3: 'refuse', 4: 'bye', 5: 'ping', 6: 'pong
             21: 'coupling_ask', 22: 'cut_ask', 23: 'structure_refused', 24: 'world', 25: 'mod_event',
             26: 'mod_event_latest', 27: 'mod_list', 28: 'mod_ask', 29: 'mod_part', 30: 'form_open',
             31: 'form_model', 32: 'form_close', 33: 'form_event', 34: 'form_closed', 35: 'world_objects',
-            36: 'train_sound'}
+            36: 'train_sound', 37: 'player_place', 38: 'junctions', 39: 'player_at'}
 
 
 def varint(data, pos):

@@ -19,6 +19,7 @@ struct Sky {
     air_ozone: vec4<f32>,
     air_layer: vec4<f32>,          // the volcanic layer at its peak
     overcast: vec4<f32>,           // rgb an overcast's light under it (linear), w how overcast (0..1)
+    ground: vec4<f32>,             // rgb the ground's light under the horizon (linear), w the eye's height over it (m; 0: none)
 };
 
 override hdr_output: bool = false;
@@ -47,7 +48,7 @@ const volcanic_half_width: f32 = 7000.0;
 const pi: f32 = 3.14159265;
 
 struct VertexOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) ndc: vec2<f32>,
 };
 
@@ -534,6 +535,13 @@ fn fs_sky(input: VertexOut) -> @location(0) vec4<f32> {
     }
     let through = clamp(cloud.a, 0.0, 1.0);
     colour = colour * mix(1.0, through, cloud_fade(cloud_span(view))) + cloud.xyz;
+    // The map editor's ground where a route has none yet, hazier with its
+    // distance (the horizon's own colour at last).
+    var bare = 0.0;
+    if (sky.ground.w > 0.0 && view.y < 0.0) {
+        bare = exp(sky.ground.w / (view.y * 6000.0));
+        colour = mix(colour, sky.ground.xyz, bare);
+    }
     // A lightning flash lights the clouds round it.
     colour = colour + sky.flash_light.xyz * max(flash, 0.0);
     // The sun's disc is thousands of times the sky's light: through a

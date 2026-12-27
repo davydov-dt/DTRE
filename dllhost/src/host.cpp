@@ -1725,6 +1725,36 @@ bool Host::step(const StepRequest& request, StepReply& reply) {
     return true;
 }
 
+namespace {
+
+// What RTS takes of a car's engine as soon as its Run has returned, before
+// the next car's (0x424488, 0x5031D8): the forces, the brakes' demands, the
+// rates of the air and the fuel, the sanding. Until 2026-12-25 all was read
+// after the last car's Run: where a master clears its slaves' forces in its
+// own Run (each slave works its own out in its), the sections ahead of it
+// pulled nothing with the rear cab driven (testers: a ВЛ80С of three
+// sections).
+void read_run(const CarMirror& car, EngineOutput& o) {
+    const abi::Engine* e = reinterpret_cast<const abi::Engine*>(car.engine.data());
+    o.force = e->force;
+    o.brake_force = e->brake_force;
+    o.engine_force_count = static_cast<std::uint8_t>((std::min)(car.engine_force.size(), o.engine_forces.size()));
+    for (std::size_t k = 0; k < o.engine_force_count; ++k) o.engine_forces[k] = car.engine_force[k];
+    o.independent_brake = e->independent_brake_value;
+    o.train_pipe_rate = e->train_pipe_rate;
+    o.auxiliary_rate = e->auxilary_rate;
+    o.main_reservoir_rate = e->main_res_rate;
+    o.charging_rate = e->charging_rate;
+    o.handbrake_percent = e->handbrake_percent;
+    o.ep_value = e->ept_value;
+    o.systems = e->brake_systems_engaged;
+    o.sanding = e->sanding;
+    o.engine_flags = e->engine_flags;
+    if (car.spec.kind == car_diesel) o.fuel_consuming = static_cast<const abi::DieselEngine*>(e)->fuel_consuming;
+}
+
+} // namespace
+
 void Host::run_car(CarMirror& car, float dt, float air_temperature) {
     abi::Wagon* w = car.wagon();
     const std::uint32_t state = run_state(car);
@@ -1799,6 +1829,7 @@ void Host::run_car(CarMirror& car, float dt, float air_temperature) {
         w->acceleration = -w->acceleration;
     }
     if (car.spec.kind == car_electric) w->panto_raised = car.eng_e()->panto;
+    read_run(car, car.ran.emplace());
 }
 
 void Host::signals(const StepRequest& request) {
@@ -2546,27 +2577,18 @@ void Host::collect_car(CarMirror& car, CarOutput& out) {
     }
     abi::Engine* e = car.eng();
     EngineOutput& o = out.engine;
+    if (car.ran)
+        o = *car.ran;
+    else
+        read_run(car, o); // no Run this step (Init, a regrouping, another player's train)
+    car.ran.reset();
     o.power = e->power;
-    o.force = e->force;
-    o.brake_force = e->brake_force;
-    o.independent_brake = e->independent_brake_value;
-    o.train_pipe_rate = e->train_pipe_rate;
-    o.auxiliary_rate = e->auxilary_rate;
-    o.main_reservoir_rate = e->main_res_rate;
-    o.charging_rate = e->charging_rate;
-    o.handbrake_percent = e->handbrake_percent;
     o.dynamic_brake_percent = e->dynamic_brake_percent;
-    o.ep_value = e->ept_value;
     o.equalising = e->ur;
-    o.systems = e->brake_systems_engaged;
     o.alsn_on = e->alsn_on;
-    o.sanding = e->sanding;
-    o.engine_flags = e->engine_flags;
     o.flags = e->flags;
     o.reverse = e->reverse;
     o.wheelslip = e->wheelslip;
-    o.engine_force_count = static_cast<std::uint8_t>((std::min)(car.engine_force.size(), o.engine_forces.size()));
-    for (std::size_t k = 0; k < o.engine_force_count; ++k) o.engine_forces[k] = car.engine_force[k];
     o.throttle = e->throttle_position;
     o.milepost = e->current_milepost;
     if (car.spec.kind == car_electric) {
@@ -2575,7 +2597,6 @@ void Host::collect_car(CarMirror& car, CarOutput& out) {
         o.power_consuming = car.eng_e()->power_consuming;
     } else if (car.spec.kind == car_diesel) {
         o.diesel_on = car.eng_d()->diesel_on;
-        o.fuel_consuming = car.eng_d()->fuel_consuming;
         o.rpm = car.eng_d()->rpm;
     }
     // GlobalMsg: {action, id} pairs from the front; GM_MSG_POST carries a

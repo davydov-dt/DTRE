@@ -2,7 +2,9 @@ SIMISA@@@@@@@@@@JINX0D0t______
 
 Comment ( openRTS's own bulk cargo kinds (docs/cargo.md). RTS's own are built into rts1.exe; these add to them.
           Density: kg/m3 of the cargo heaped (testers' figures). Pile: its heap's shape, 0 flat .. 1 steep.
-          Texture: GLOBAL/TEXTURES/<Texture>1.ace, else <Texture>.ace (as RTS's RTSCargo_<cargo>1.ace). )
+          Texture: GLOBAL/TEXTURES/<Texture>1.ace, else <Texture>.ace (as RTS's RTSCargo_<cargo>1.ace).
+          LIQUID and GAS go into tank cars and show no heap: no Pile, no Texture.
+          A kind's number (saves, network) is its place here: add new ones at the end. )
 
 CargoTypes (
 	Cargo (
@@ -121,5 +123,75 @@ CargoTypes (
 		Pile ( 0.5 )
 		LoadingType ( PILE )
 		Texture ( oRTSCargo_oilcake )
+	)
+	Cargo (
+		ID ( KEROSENE )
+		Name ( "Kerosene" )
+		RussianName ( "Керосин" )
+		Density ( 800 )
+		LoadingType ( LIQUID )
+	)
+	Cargo (
+		ID ( BITUMEN )
+		Name ( "Bitumen" )
+		RussianName ( "Битум" )
+		Density ( 1200 )
+		LoadingType ( LIQUID )
+	)
+	Cargo (
+		ID ( LIQUIDNITROGEN )
+		Name ( "Liquid nitrogen" )
+		RussianName ( "Жидкий азот" )
+		Density ( 808 )
+		LoadingType ( LIQUID )
+	)
+	Cargo (
+		ID ( METHANOL )
+		Name ( "Methanol" )
+		RussianName ( "Метанол" )
+		Density ( 792 )
+		LoadingType ( LIQUID )
+	)
+	Cargo (
+		ID ( RESIN )
+		Name ( "Resin" )
+		RussianName ( "Смола" )
+		Density ( 1050 )
+		LoadingType ( LIQUID )
+	)
+	Cargo (
+		ID ( VEGETABLEOIL )
+		Name ( "Vegetable oil" )
+		RussianName ( "Растительное масло" )
+		Density ( 920 )
+		LoadingType ( LIQUID )
+	)
+	Cargo (
+		ID ( SYRUP )
+		Name ( "Syrup" )
+		RussianName ( "Патока" )
+		Density ( 1400 )
+		LoadingType ( LIQUID )
+	)
+	Cargo (
+		ID ( MILK )
+		Name ( "Milk" )
+		RussianName ( "Молоко" )
+		Density ( 1030 )
+		LoadingType ( LIQUID )
+	)
+	Cargo (
+		ID ( WINE )
+		Name ( "Wine materials" )
+		RussianName ( "Виноматериалы" )
+		Density ( 1000 )
+		LoadingType ( LIQUID )
+	)
+	Cargo (
+		ID ( AMMONIA )
+		Name ( "Ammonia" )
+		RussianName ( "Аммиак" )
+		Density ( 610 )
+		LoadingType ( GAS )
 	)
 )

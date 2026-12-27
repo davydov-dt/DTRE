@@ -786,10 +786,31 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
     const double left = centre_x_ - half_w, right = centre_x_ + half_w;
     const double bottom = centre_z_ - half_h, top = centre_z_ + half_h;
     std::vector<ImVec2> points;
+    // Only the stretches by the map's window, and those in pieces: one line
+    // of ImGui's holds 65 535 vertices (its 16-bit indices), and a way of
+    // 330 km and more (a point every 10 m) broke, a straight line across the
+    // map and nothing drawn after it (testers 2026-12-27).
     const auto polyline = [&](const std::vector<simulation::TrackPoint>& route_points, const ImU32 colour, const float width) {
+        constexpr std::size_t most = 4096;
         points.clear();
-        for (const auto& p : route_points) points.push_back(at(p));
-        if (points.size() > 1) draw->AddPolyline(points.data(), static_cast<int>(points.size()), colour, 0, width);
+        const auto flush = [&] {
+            if (points.size() > 1) draw->AddPolyline(points.data(), static_cast<int>(points.size()), colour, 0, width);
+            points.clear();
+        };
+        for (std::size_t i = 1; i < route_points.size(); ++i) {
+            const auto a = at(route_points[i - 1]), b = at(route_points[i]);
+            if ((std::max)(a.x, b.x) < corner.x - width || (std::min)(a.x, b.x) > far_corner.x + width ||
+                (std::max)(a.y, b.y) < corner.y - width || (std::min)(a.y, b.y) > far_corner.y + width) {
+                flush();
+                continue;
+            }
+            if (points.empty()) points.push_back(a);
+            points.push_back(b);
+            if (points.size() < most) continue;
+            flush();
+            points.push_back(b);
+        }
+        flush();
     };
     // The track's line; platforms and sidings are drawn over it as wide.
     constexpr float track_width = 2.0f;

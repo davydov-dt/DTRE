@@ -13,6 +13,7 @@
 #include <openrts/audio/audio_engine.hpp>
 #include <openrts/audio/sound_bank.hpp>
 #include <openrts/audio/voice.hpp>
+#include <openrts/audio/voice_playout.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/net/v2/messages.hpp>
 #include <openrts/net/voice.hpp>
@@ -65,22 +66,21 @@ private:
         // of a message, when not empty.
         std::string call;
     };
-    // A talk heard: its stream in the mix, its decoder and radio.
+    // A speaker heard: his frames put together and evened out, their stream
+    // in the mix, the radio's sound of him.
     struct Talk {
         std::string nick;
         bool dispatcher = false;
         bool aloud = false;                   // he talks aloud, not on the radio
         std::optional<net::VoicePlace> place; // heard directly, from there
         audio::AudioEngine::StreamId stream = 0;
-        std::unique_ptr<audio::VoiceDecoder> decoder;
+        net::VoiceCollector in;
+        std::unique_ptr<audio::VoicePlayout> playout;
         std::unique_ptr<audio::RadioVoice> radio;
         audio::VoiceLeveler leveler; // its loudness evened (voice.hpp)
-        std::uint16_t next = 0; // the frame expected
-        bool ended = true;
         double heard = 0.0;
         float gain = 1.0f, signal = 1.0f;
         std::uint32_t distance = net::voice_no_distance; // m, the server's
-        std::uint32_t frames = 0, lost = 0; // this talk's (the log)
     };
 
     void load_settings();

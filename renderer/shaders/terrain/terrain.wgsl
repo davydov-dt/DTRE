@@ -397,10 +397,12 @@ fn shade_material(input: VertexOut, texel: vec4<f32>, bent: vec3<f32>, orm: vec3
     let physical = frame.fog_distance.w > 0.5; // physical_light_falloff()
     if (effects.flags.x != 0u) {
         let cluster = effects_cluster(input.clip, input.world.xyz);
-        let count = min(cluster_counts[cluster], effects.clusters.w);
+        let count = min(min(cluster_counts[cluster], effects.clusters.w), 64u);
         let first = cluster * effects.clusters.w;
         for (var i = 0u; i < count; i = i + 1u) {
             let index = cluster_lights[first + i];
+            if (light_misses(scene_lights[index].position, scene_lights[index].opening, scene_lights[index].direction,
+                             scene_lights[index].ahead, input.world.xyz)) { continue; }
             let light = lamp_light(scene_lights[index], input.world, n, physical);
             if (any(light > vec3<f32>(0.0))) {
                 let lit = light * effects_lamp_shadow(index, input.world.xyz, n, input.clip) * effects_lamp_by_day(scene_lights[index]);

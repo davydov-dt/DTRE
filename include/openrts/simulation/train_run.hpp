@@ -21,6 +21,7 @@
 namespace openrts::simulation {
 
 class Dispatcher;
+class JobPool;
 class SignalSystem;
 
 enum class TrainRole : std::uint8_t { driven, ai, standing };
@@ -85,6 +86,13 @@ struct TrainRun {
     bool remote = false;
     // A scenario's train: its service and number in it.
     std::optional<std::pair<std::uint32_t, std::uint32_t>> activity_id;
+    // Its island's place among the others in the step's serial phases
+    // (docs/net-protocol-v2.md, step 4): the lowest lasting number (WagonId)
+    // of its cars, the owner's to give (the server's); what the trains
+    // queued in their step (junction writes, events) is applied by it, a
+    // train's own in the order it made them. 0, not given: as before step 4,
+    // the junction writes by the trains' ids, the events by the runs' places.
+    std::uint64_t island = 0;
 };
 
 // The world a step reads.
@@ -102,8 +110,12 @@ struct TrainWorld {
     // The order the runs' own parts step in (their traffic and physics), by
     // index into the runs; empty: as given. The result must not depend on it
     // (docs/net-protocol-v2.md, "State ownership" 4): the world-order test
-    // shuffles it, and step 4's threads will not keep any order.
+    // shuffles it, and step 4's threads keep none.
     std::span<const std::size_t> order = {};
+    // The worker threads the trains' physics steps on (step 4), a train a
+    // job; none, or a pool of one: on the caller's thread, one after
+    // another. The same world either way, to the last bit.
+    JobPool* jobs = nullptr;
     // A network game whose server alone couples (protocol v2 revision 2):
     // the meetings only report the couplings (ContactResult::couple_asked),
     // `met` asks them of the server.
@@ -129,14 +141,19 @@ struct TrafficCouple {
 // dispatcher after every run's orders, by the trains' ids.
 [[nodiscard]] std::vector<TrafficCouple> step_traffic(std::span<TrainRun* const> runs, const TrainWorld& world);
 // 3. Physics: every train not another computer's steps (in `order`, else
-//    as given), its junction writes queued; then the writes applied
-//    (apply_junction_writes), so no train's step writes the track another
-//    reads in the same step. Its events, by run, each run's in order.
+//    as given; on `jobs`' threads when given, a train a job), its junction
+//    writes and events kept in its own queue; then, on the caller's thread,
+//    the writes applied (apply_junction_writes), so no train's step writes
+//    the track another reads in the same step, and the events given back:
+//    by the trains' islands (TrainRun::island; none given: the writes by the
+//    trains' ids, the events by run), each train's own in the order it made
+//    them - never in the order the trains happened to step or end in.
 struct RunEvent {
     std::size_t run{};
     TrainEvent event;
 };
-[[nodiscard]] std::vector<RunEvent> step_physics(std::span<TrainRun* const> runs, std::span<const std::size_t> order = {});
+[[nodiscard]] std::vector<RunEvent> step_physics(std::span<TrainRun* const> runs, std::span<const std::size_t> order = {},
+                                                 JobPool* jobs = nullptr);
 
 // The world of trains' step (step 5 part 5): what the viewer and the server
 // both run each 0.05 s, after the DLLs' step. The owner keeps the trains

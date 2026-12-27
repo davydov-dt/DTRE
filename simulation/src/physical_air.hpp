@@ -11,8 +11,10 @@
 //  - a freight car's ВР 483 with its ЗР and cylinder of parts (its load and
 //    release modes as the car menu sets them);
 //  - at each engine whose controller works the pipe, the 395 from its main
-//    reservoir, the relay after the УР the controller keeps (I, III, IV, VI
-//    by what it asks), the ЭПК's exhaust beside it;
+//    reservoir through the engine's own pipes, the handle where the
+//    controller has it, its УР by the valve's own channels; a controller
+//    that keeps the УР itself (EngineDemands::valve_395 < 0) has it set and
+//    the relay after it; the ЭПК's breakaway valve beside it;
 //  - every other car's distributor (an engine's, a 292, a 305, a script, the
 //    auto mode) as in the realistic air (distributor.hpp), on the pipe at
 //    its tee: the air it takes from the pipe or gives back goes in and out
@@ -61,6 +63,10 @@ public:
     [[nodiscard]] std::vector<std::size_t> take_fired() { return std::exchange(fired_, {}); }
     // Cars in emergency now (Train::emergency_cars).
     [[nodiscard]] std::size_t emergency_cars() const noexcept;
+    // The УР the 395 of parts at `car` keeps itself, atm (< 0: none, or its
+    // controller keeps it), and its ЭПК's valve on its seat.
+    [[nodiscard]] float equalising(std::size_t car) const noexcept;
+    [[nodiscard]] bool epk_seated(std::size_t car) const noexcept;
     // Car `car`'s parts as they stand (Train::inspect_air); none before the
     // network is built or past the end.
     [[nodiscard]] std::optional<AirInspection> inspect(const std::vector<CarState>& cars, std::size_t car) const;
@@ -76,6 +82,8 @@ public:
         bool posed = false;        // its pistons below are where it stood
         double pose[5]{};          // Distributor483Pose
         float accelerator{};       // s its accelerator still vents (a 292 of parts: 1 while its valve 23 is open)
+        float equalising = -1.0f;  // the УР its 395 keeps itself, atm, as its controller was told it (< 0: none)
+        bool epk_seated = false;
         // A 292 (a 305) of parts: its КДР, chamber 40 and the 305's РК, atm
         // (< 0: from the pipe, empty, CarState::ep_pressure), and its pistons.
         float extra = -1.0f, chamber_40 = -1.0f, ep_working = -1.0f;

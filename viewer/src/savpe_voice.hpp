@@ -39,7 +39,9 @@ public:
     struct Setup {
         std::uint64_t train{};
         const simulation::TrainRoute* route = nullptr;
-        core::VirtualPath script; // the САВПЭ's AuxLibrarySound
+        // The САВПЭ's AuxLibrarySound; none: a passenger train without a
+        // САВПЭ in its cab, its timetable alone, nothing said.
+        core::VirtualPath script;
         std::string route_folder; // the route's folder's name: its own voices (simulation::savpe_own_voice_folders)
         // A timetable made in the game (stage 4): its ticked stops only, its
         // times; `timetable_version` tells a new one.
@@ -51,9 +53,17 @@ public:
         std::uint32_t number = 0;
     };
     [[nodiscard]] bool fits(const Setup& setup) const noexcept {
-        return made_ && setup.train == train_ && setup.route == route_ && setup.script == script_path_ &&
-               setup.timetable_version == timetable_version_ && setup.number == number_;
+        return other_route(setup) && setup.route == route_ && (!setup.route || setup.route->made == route_made_);
     }
+    // All as it was made for but, may be, the route.
+    [[nodiscard]] bool other_route(const Setup& setup) const noexcept {
+        return made_ && setup.train == train_ && setup.script == script_path_ && setup.timetable_version == timetable_version_ &&
+               setup.number == number_;
+    }
+    // Made for the same train on another route (its path edited on the way):
+    // it goes on where `before` was, what is being said said to its end
+    // (SavpeDevice::carry_on, whose stops it gives).
+    std::vector<int> carry_on(SavpeVoice&& before);
     // The stops on the route and their voices; `log` gets a line of it.
     void make(const Setup& setup, const simulation::TrackNetwork& network, const core::Vfs& vfs, std::string& log);
 
@@ -83,6 +93,8 @@ public:
     void set_speaker(audio::SpeakerWear wear) noexcept { announcer_.set_speaker(wear); }
 
     [[nodiscard]] const simulation::SavpeDevice& device() const noexcept { return device_; }
+    // No САВПЭ in the cab: the stops and the timetable alone (Setup::script).
+    [[nodiscard]] bool silent() const noexcept { return script_path_.empty(); }
     // Every stop of the route (a timetable's ticks aside), each one's far
     // end along the route, the voices' line (-1 none): the timetable maker's.
     [[nodiscard]] const std::vector<simulation::SavpeStop>& all_stops() const noexcept { return all_stops_; }
@@ -93,6 +105,9 @@ public:
     // Where the stops' voices come from and which have none, for the Train
     // window and the timetable maker (translated, a line or a few).
     [[nodiscard]] const std::string& voices_text() const noexcept { return voices_text_; }
+    // The route's voices for the timetable maker, the main one first
+    // (simulation::savpe_voice_choices; the script read again: on a click).
+    [[nodiscard]] std::vector<simulation::SavpeVoiceChoice> voice_choices(const core::Vfs& vfs) const;
     // The train's voices in a line (translated; empty without a number):
     // its own recordings, why they are not used, or that nothing voices it.
     // The САВПЭ timetable window's.
@@ -120,6 +135,16 @@ public:
     // it), from its leg on: the route of a path the player was put on,
     // which the dispatcher does not follow.
     [[nodiscard]] std::optional<double> locate(const simulation::Train& train);
+    // The same on one leg, near `head` along it (the dispatcher's place on
+    // the route it follows; a leg may pass a track twice).
+    [[nodiscard]] std::optional<double> locate_on(std::size_t leg, double head, const simulation::Train& train);
+    // The train's front leads along the route, as locate or locate_on found last.
+    [[nodiscard]] bool front_leads() const noexcept { return front_leads_; }
+    // The platforms ahead of the train, its leading end at `place` metres
+    // along the route, through the switches as they lie: the stops near
+    // take theirs there (simulation::SavpeDevice::set_platforms; twice a
+    // second). `log` gets a line for each stop whose platform changed.
+    void find_platforms(const simulation::TrackNetwork& network, const simulation::Train& train, double place, bool front_leads, std::string& log);
     // Metres along the whole route of a place on one of its legs.
     [[nodiscard]] double along(std::size_t leg, double distance) const noexcept {
         return (leg < leg_start_.size() ? leg_start_[leg] : 0.0) + distance;
@@ -131,8 +156,10 @@ private:
     bool made_ = false;
     std::uint64_t train_{};
     const simulation::TrainRoute* route_ = nullptr;
+    std::uint64_t route_made_ = 0; // its number (TrainRoute::made): an edited path's route may lie at the same address
     core::VirtualPath script_path_;
     core::VirtualPath folder_; // the script's folder: its files' paths start there
+    std::string route_folder_;
     simulation::SavpeDevice device_;
     std::uint64_t timetable_version_ = 0;
     std::uint32_t number_ = 0, recorded_ = 0;
@@ -144,6 +171,8 @@ private:
     std::optional<double> place_;
     std::vector<double> leg_start_;
     std::size_t leg_ = 0, span_hint_ = 0; // locate's
+    bool front_leads_ = true;
+    [[nodiscard]] std::optional<double> leading_end(std::size_t leg, const simulation::Train& train, std::size_t hint, std::size_t* span);
     void announce(const std::vector<simulation::SavpeAnnouncement>& said, const core::Vfs& vfs);
     audio::Announcer announcer_; // the files still to say, the one heard
     bool keyed_ = false;

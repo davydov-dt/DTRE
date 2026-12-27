@@ -8,6 +8,7 @@
 #include <set>
 
 #include <openrts/core/core.hpp>
+#include <openrts/core/mod_list.hpp>
 #include <openrts/core/virtual_path.hpp>
 #include <openrts/core/zip_archive.hpp>
 #include <openrts/ui/text.hpp>
@@ -116,6 +117,115 @@ Catalog player_mods(const fs::path& root, const core::InstallationConfig& config
         for (const auto& pack : script_packs(folder)) {
             if (auto mod = open_mod(pack, {}, from, out.problems)) out.mods.push_back(std::move(*mod));
         }
+    }
+    return out;
+}
+
+namespace {
+
+// A file at the mod's root, its name's case ignored: read from the folder
+// itself or the archive, no index of the whole mod made for it.
+class RootFiles {
+public:
+    RootFiles(const fs::path& location, std::string& problem) {
+        std::error_code error;
+        if (fs::is_directory(location, error)) {
+            for (const auto& entry : fs::directory_iterator(location, error)) {
+                std::error_code e;
+                if (entry.is_regular_file(e)) files_.push_back(entry.path());
+            }
+            return;
+        }
+        std::string why;
+        zip_ = core::ZipReader::open(location, why);
+        if (!zip_) problem = trf("the archive does not open: %s", why.c_str());
+    }
+    [[nodiscard]] std::optional<std::string> read(const std::string_view name) const {
+        if (zip_) {
+            for (const auto& entry : zip_->entries()) {
+                std::string why;
+                if (core::fold_case(entry.name) == name) return zip_->read(entry, why);
+            }
+            return std::nullopt;
+        }
+        for (const auto& file : files_) {
+            if (core::fold_case(core::path_text(file.filename())) != name) continue;
+            std::ifstream in(file, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        }
+        return std::nullopt;
+    }
+
+private:
+    std::vector<fs::path> files_;
+    std::optional<core::ZipReader> zip_;
+};
+
+[[nodiscard]] std::string trimmed(const std::string_view text) {
+    const auto first = text.find_first_not_of(" \t\r");
+    if (first == std::string_view::npos) return {};
+    return std::string(text.substr(first, text.find_last_not_of(" \t\r") - first + 1));
+}
+
+// openrts-pack.ini's Name and Version (docs/vfs.md, "Archives").
+void read_pack(const std::string_view text, InstalledMod& mod) {
+    for (std::size_t at = 0; at < text.size();) {
+        const auto end = (std::min)(text.find('\n', at), text.size());
+        auto line = text.substr(at, end - at);
+        at = end + 1;
+        line = line.substr(0, line.find(';'));
+        const auto equals = line.find('=');
+        if (equals == std::string_view::npos) continue;
+        const auto key = core::fold_case(trimmed(line.substr(0, equals)));
+        if (key == "name") mod.name = trimmed(line.substr(equals + 1));
+        if (key == "version") mod.version = trimmed(line.substr(equals + 1));
+    }
+}
+
+void describe(const fs::path& location, InstalledMod& mod) {
+    const RootFiles files(location, mod.problem);
+    if (const auto text = files.read("mod.json5")) {
+        mod.script = true;
+        std::string why;
+        const auto manifest = parse_manifest(*text, why);
+        if (!manifest) {
+            mod.problem = why;
+            return;
+        }
+        mod.name = manifest->name;
+        mod.version = manifest->version;
+        std::error_code error;
+        const auto id = core::path_text(fs::is_directory(location, error) ? location.filename() : location.stem());
+        if (manifest->id != id) mod.problem = trf("its id is \"%s\": the folder or the .zip must have that name", manifest->id.c_str());
+        else mod.problem = api_mismatch(*manifest);
+    } else if (const auto pack = files.read("openrts-pack.ini")) {
+        read_pack(*pack, mod);
+    }
+}
+
+} // namespace
+
+std::vector<InstalledMod> installed_mods(const fs::path& root) {
+    std::vector<InstalledMod> out;
+    core::InstallationConfig config;
+    config.mods = core::listed_mods(root);
+    const auto folder = find_child(root, "MODS_OPENRTS");
+    for (const auto& name : config.mods) {
+        InstalledMod mod{.file = name, .on = true, .there = false};
+        if (folder) {
+            if (const auto location = find_child(*folder, name)) {
+                mod.there = true;
+                describe(*location, mod);
+            }
+        }
+        out.push_back(std::move(mod));
+    }
+    auto rest = core::unlisted_mods(root, config);
+    std::sort(rest.begin(), rest.end(), [](const auto& a, const auto& b) { return core::fold_case(a) < core::fold_case(b); });
+    for (auto& name : rest) {
+        InstalledMod mod{.file = std::move(name)};
+        if (folder) describe(*folder / core::utf8_path(mod.file), mod);
+        out.push_back(std::move(mod));
     }
     return out;
 }

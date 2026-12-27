@@ -6,9 +6,11 @@
 #include <openrts/core/virtual_path.hpp>
 #include <openrts/formats/route_database.hpp>
 #include <openrts/formats/route_world.hpp>
+#include <openrts/formats/signal_config.hpp>
 #include <openrts/signalling/route_line.hpp>
 #include <openrts/signalling/route_profile.hpp>
 #include <openrts/signalling/sim/timetable_line.hpp>
+#include <openrts/simulation/electrification.hpp>
 #include <openrts/simulation/track_network.hpp>
 #include <openrts/timetables/rts_import.hpp>
 #include <openrts/ui/text.hpp>
@@ -60,7 +62,10 @@ sim::LineResult open_route(const fs::path& root, const std::string& route, std::
         return out;
     }
     const auto database = formats::load_route_database(vfs, *path);
-    auto built = sg::build_route_line(*network, database);
+    // The route's sigcfg for the masts' white lenses, as the server's line has them.
+    const auto lamps = formats::load_signal_config(vfs, *path);
+    const auto electrification = simulation::Electrification::load(vfs, *path, *network);
+    auto built = sg::build_route_line(*network, database, {}, {}, lamps.ok() ? &lamps : nullptr, electrification.get());
     if (!built.ok()) {
         out.error = trf("the interlocking on the route: %s", built.error.c_str());
         return out;

@@ -214,7 +214,7 @@ bool name_field(std::string& name) {
 bool photometric_fields(float& candela, float& lumens, float& kelvin) {
     bool changed = false;
     ImGui::SeparatorText(tr("Real brightness (new renderer)"));
-    ImGui::TextWrapped("%s", tr("Optional: the lamp's brightness in real units instead of its colour's. Works in the new renderer only; 0 in both fields: as in RTS."));
+    ImGui::TextWrapped("%s", tr("0 in both fields: as in RTS."));
     // A number typed or stepped (the arrows: x10 with Ctrl), and the usual lamps.
     const auto number = [&](const char* label, float& v, const float step, const float big) {
         if (!ImGui::InputFloat(label, &v, step, big, "%.0f")) return false;
@@ -320,10 +320,10 @@ void Inspector::draw_lamps(const InspectorWorld& world, const core::VirtualPath&
     const bool car = selection_.kind == Selection::Kind::car;
     if (world.trains) world.trains->hold_car_light(selection_.train, selection_.car, std::nullopt);
     if (!ImGui::CollapsingHeader(tr("Lamps"), ImGuiTreeNodeFlags_DefaultOpen)) return;
-    ImGui::TextWrapped("%s", car ? tr("The lights of this car's type (every car of it changes at once). Kept in the mod as the car's <file>.eng.openrts / .wag.openrts.")
-                                 : tr("The lamps of this object's shape (every object of it). Kept in the mod as the shape's <shape>.openrts."));
+    ImGui::TextWrapped("%s", car ? tr("The lights of every car of this type.")
+                                 : tr("The lamps of every object with this model."));
     if (editor_)
-        ImGui::TextWrapped("%s", tr("The chosen lamp's gizmo: the Edit tab's Moving (W) and Turning (E) tools, World or Local beside them. Shift: by 1 cm / 1 degree; Ctrl: turn slower."));
+        ImGui::TextWrapped("%s", tr("Moving (W), Turning (E). Shift: by 1 cm, 1 degree; Ctrl: turn slower."));
     ui::wrapped_checkbox(tr("Hold the chosen lamp on (to set it by day, paused too)"), &lamp_hold_);
     // Undo and redo: the buttons, and Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) while
     // the inspector has the keyboard (not in a text field: its own). With
@@ -828,7 +828,7 @@ void Inspector::save_edit_to_route(const InspectorWorld& world, const core::Virt
             return;
         }
     }
-    dirty_ = false;
+    dirty_ = look_dirty_ = false;
     const auto shown = file.generic_u8string();
     status_ = trf("Saved beside the shape in the route: %s", std::string(shown.begin(), shown.end()).c_str());
     // A mod's copy wins over the route's (the mods are above): say so.

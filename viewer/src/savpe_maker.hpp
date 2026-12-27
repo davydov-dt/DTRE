@@ -16,11 +16,12 @@ namespace openrts::viewer {
 [[nodiscard]] std::vector<simulation::SavpeTimetable> load_savpe_timetables(const std::filesystem::path& file);
 [[nodiscard]] bool save_savpe_timetables(const std::filesystem::path& file, const std::vector<simulation::SavpeTimetable>& timetables);
 
-// The timetable maker's window: the train's number, its start, a multiple
-// unit or a passenger train (its locomotive's traction force typed over),
-// strict or easy driving, the path's stops with ticks and their standing;
-// the times follow at once. «Составить» saves it in the route's file and
-// gives it to the game, which takes it at once (no restart).
+// The timetable maker's window, the САВПЭ's or a passenger train's (its
+// title says which): the train's number, its start, a passenger train's
+// locomotive's traction force typed over, strict or easy driving, the path's
+// stops with ticks and their standing; the times follow at once. «Составить»
+// saves it in the route's file and gives it to the game, which takes it at
+// once (no restart).
 class SavpeMaker {
 public:
     struct Source {
@@ -33,26 +34,47 @@ public:
         // The driven train when loco-hauled (not a multiple unit): its
         // traction for a passenger train's times (2026-12-23); none else.
         std::optional<simulation::SavpeHauled> hauled;
+        // Coaches behind a locomotive (tape::hauled_passenger): the window is
+        // a passenger train's, no multiple unit to choose (testers 2026-12-25).
+        bool passenger = false;
         double clock{};                           // the game's time of day, s
         int line = -1;                            // the voices' line, -1 none
         int odd_direction = 0;                    // that line's odd trains' way (1 the km rising, -1 falling), 0 not known
         std::string voices;                       // where the voices come from, the stops without one (SavpeVoice::voices_text)
+        // The route's voices on these stops, the main one first (SavpeVoice::voice_choices); empty: not told.
+        std::vector<simulation::SavpeVoiceChoice> voice_choices;
         std::filesystem::path file;               // the route's timetables
         bool stations_by_base = false;            // stations and halts told by the route's station base (savpe_mark_halts)
     };
     // Opened on the path's stops: the timetable the train goes by, if it
-    // is for this path, else a new one.
+    // is for this path, else a new one. Its voice and its doors' order: as
+    // the player chose them last in this window, till the program ends
+    // (testers 2026-12-27); not chosen yet, that timetable's, else the
+    // usual ones.
     void open(Source source, const simulation::SavpeTimetable* current);
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     void close() noexcept { open_ = false; }
     // Draws the window; a timetable made and saved: given back, to be taken at once.
     std::optional<simulation::SavpeTimetable> draw();
 
+    // The timetable as it is in the window.
+    [[nodiscard]] const simulation::SavpeTimetable& draft() const noexcept { return draft_; }
+
 private:
     void recompute();
     std::optional<simulation::SavpeTimetable> save(bool replace);
+    void draw_voice();
+    // Announced at all: a passenger train without a САВПЭ is not.
+    [[nodiscard]] bool announced() const noexcept { return !source_.passenger || !source_.voices.empty(); }
 
     bool open_ = false;
+    // The voice and the doors' order the player chose here, kept for the
+    // next trains (not in the settings: the next start has the usual ones).
+    struct Choice {
+        std::string voice;
+        bool doors_first = false;
+    };
+    std::optional<Choice> choice_;
     Source source_;
     simulation::SavpeTimetable draft_;
     std::array<char, 8> number_{};
@@ -93,6 +115,8 @@ public:
         bool powered = true;        // its «Сеть»
         bool has_device = true;     // openRTS's САВПЭ runs on the train
         std::string voices;         // the train's voices (SavpeVoice::train_voices), empty: not told
+        bool passenger = false;     // coaches behind a locomotive: its timetable, whatever its cab has
+        bool informer = false;      // an informer without a screen: its number is the КЛУБ's
     };
     void toggle() noexcept { open_ = !open_; }
     void set_open(bool open) noexcept { open_ = open; }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -21,6 +22,8 @@ namespace openrts::viewer {
 // of Track control's file dialog, where the HUD panels were dragged to).
 [[nodiscard]] std::optional<std::string> remembered(std::string_view key);
 void remember(std::string_view key, std::string_view value);
+// Grows with every remember() of this run.
+[[nodiscard]] std::uint64_t remembered_revision() noexcept;
 
 // The file kept as it is for the rest of the run (the full benchmark's
 // switches, docs/benchmark.md): from here on what is remembered stays in

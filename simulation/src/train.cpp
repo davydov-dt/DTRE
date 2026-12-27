@@ -1,6 +1,7 @@
 #include <openrts/simulation/train.hpp>
 
 #include <openrts/simulation/driver_valve.hpp>
+#include <openrts/simulation/job_pool.hpp>
 
 #include <openrts/simulation/electrification.hpp>
 
@@ -143,16 +144,7 @@ void cap_lean(CarState& car) {
 // author's own figure), through its rigging (wear) and the brake pressing
 // factor.
 [[nodiscard]] float bogie_full_force(const CarState& car, const std::size_t bogie, const TrainSettings& settings) {
-    const auto& brakes = car.definition->brakes;
-    const bool own = brakes.realistic_brake_force > 0.0f;
-    const auto shoe = shoe_in_use(car, bogie, settings);
-    // The content's force is its own shoes'; others on the same rigging
-    // grip as they do (the auto mode's composite shoes are the freight
-    // cars' own).
-    const bool auto_mode = settings.freight_auto_mode && car.definition->kind == formats::WagonKind::freight;
-    const auto fitted_for = auto_mode ? formats::BrakeShoe::composite : shoe_of(*car.definition);
-    float full = 0.5f * (own ? brakes.realistic_brake_force : brakes.max_brake_force) * shoe_swap_factor(fitted_for, shoe);
-    if (settings.limit_brake_force && !own) full = (std::min)(full, shoe_force_limit(shoe) * 0.5f * mass_of(car) * gravity);
+    const float full = 0.5f * shoes_full_force(*car.definition, shoe_in_use(car, bogie, settings), mass_of(car), settings);
     return full * car.wear.rigging * settings.brake_force_factor * TrainSettings::brake_force_base;
 }
 
@@ -533,6 +525,20 @@ double sa3_coupler_force(const double travel, const double rate) {
 double sa3_draft_gear_force(const double travel, const double rate) { return sa3_coupler_force(travel, rate); }
 float running_resistance(const formats::WagonDefinition& wagon, const float speed) {
     return rolling_resistance(wagon, speed);
+}
+
+formats::BrakeShoe car_shoe(const formats::WagonDefinition& car, const TrainSettings& settings) noexcept {
+    return settings.freight_auto_mode && car.kind == formats::WagonKind::freight ? formats::BrakeShoe::composite : shoe_of(car);
+}
+
+float shoes_full_force(const formats::WagonDefinition& car, const formats::BrakeShoe shoe, const float mass, const TrainSettings& settings) noexcept {
+    const auto& brakes = car.brakes;
+    const bool own = brakes.realistic_brake_force > 0.0f;
+    // The content's force is its own shoes'; others on the same rigging
+    // grip as they do (the auto mode's composite shoes are the freight
+    // cars' own).
+    const float full = (own ? brakes.realistic_brake_force : brakes.max_brake_force) * shoe_swap_factor(car_shoe(car, settings), shoe);
+    return settings.limit_brake_force && !own ? (std::min)(full, shoe_force_limit(shoe) * mass * gravity) : full;
 }
 
 // ---------------------------------------------------------------------------
@@ -1930,6 +1936,8 @@ void Train::step() {
             .independent = car.independent,
             .valve_feed = car.valve_feed,
             .equalising_leak = realistic_air ? equalising_leak(brake_condition_) : 0.0f,
+            .equalising = realistic_air && settings_.physical_air ? impl.physical.equalising(i) : -1.0f,
+            .epk_seated = realistic_air && settings_.physical_air && impl.physical.epk_seated(i),
             .distributor_channel = car.distributor_channel,
             .distributor_discharge = car.distributor_discharge,
             .ep_chamber = realistic_air && (car.definition->brakes.system & 2) && is_evr305(distributor_kind(*car.definition))
@@ -2156,6 +2164,7 @@ void Train::step() {
         air.has_controller = &has;
         air.joined.resize(n > 0 ? n - 1 : 0);
         air.auto_mode = settings_.freight_auto_mode;
+        air.equalising_leak = equalising_leak(brake_condition_);
         for (std::size_t i = 0; i + 1 < n; ++i) {
             air.joined[i] = !(cars_[i].pipe_ends & (pipe_hose_rear | pipe_cock_rear))
                 && !(cars_[i + 1].pipe_ends & (pipe_hose_front | pipe_cock_front));
@@ -2675,13 +2684,16 @@ void Train::set_body_motion(const BodyMotionModel model) noexcept {
 
 namespace {
 
-// A seed for a car's own springs (body_modes): each car its own.
-[[nodiscard]] std::uint64_t next_body_seed() {
-    static std::atomic<std::uint64_t> counter{0};
-    std::uint64_t z = (counter.fetch_add(1) + 1) * 0x9E3779B97F4A7C15ull;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return (z ^ (z >> 31)) | 1u;
+// A seed for a car's own springs (body_modes): each car its own, from its
+// identity in its world (CarState::id); a car with none (a test run's) from
+// its train and its place in it. Never from the order the world's cars
+// first swung in (until step 4 a counter of the process: with the trains
+// stepping on several threads a car's springs would have depended on which
+// thread came first).
+[[nodiscard]] std::uint64_t body_seed(const std::uint64_t train, const CarId car, const std::size_t index) {
+    constexpr std::uint64_t salt = 0x626F6479ull; // "body"
+    const std::uint64_t who = car.valid() ? car.value : (std::uint64_t{1} << 63) | (train << 20) | (index & 0xFFFFFu);
+    return island_random(salt, 0, who) | 1u;
 }
 
 } // namespace
@@ -2812,7 +2824,7 @@ void Train::sway() {
                     continue;
                 }
             }
-            if (motion.seed == 0) motion.seed = next_body_seed();
+            if (motion.seed == 0) motion.seed = body_seed(id_, car.id, static_cast<std::size_t>(&car - cars_.data()));
             const auto modes = body_modes(*car.definition, mass_of(car), motion.seed);
             motion.input.speed = std::abs(car.velocity);
             motion.input.lateral_acceleration =

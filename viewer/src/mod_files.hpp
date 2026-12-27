@@ -19,8 +19,8 @@ inline constexpr const char* default_edits_mod = "openrts_edits";
 [[nodiscard]] std::filesystem::path mod_file(const std::filesystem::path& root, std::string_view mod, std::string_view virtual_file);
 
 // Adds `mod` to the installation's openrts.ini [Mods] (after the others,
-// numbered when they are); false when it was there already. A mod listed
-// now is mounted from the next start.
+// core/mod_list.hpp); false when it was there already or the file was not
+// written. A mod listed now is mounted from the next start.
 bool list_mod(const std::filesystem::path& root, const std::string& mod);
 
 // The path as UTF-8 with forward slashes (for messages).

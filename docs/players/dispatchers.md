@@ -26,13 +26,20 @@ What the dispatcher does at the console:
   first car faces. It can be shifted and turned round.
 - **Gives a train to a player** and takes it back, deletes trains, gives a
   train its number and name.
+- **Sees where a train's cars go** to be loaded or unloaded and sends
+  them elsewhere: in the server's own window, the "Trains" tab; a ДСП or
+  ДНЦ in the АРМ, the "Линия" window.
 - **Sets a route:** "Set a route" in the train's menu, the route's end by a
   right click on a track; the order is a train route, a shunting route or
   on the calling-on signal. The way is drawn on the map at once, and
   nothing changes until you confirm it. Then the switches are thrown and
   held until the tail passes, and the signals clear ahead of the train.
+  An order on the calling-on signal is refused past a train signal that
+  has no lunar-white lens ("signal ЧД has no invitation light").
 - **Station routes** from a list, like "Build a route" in the RTS server:
-  the routes the train can take next, and a queue.
+  the routes the train can take next, and a queue. A route set already
+  (from the АРМ or by another dispatcher) is in blue: a click gives it to
+  the train, and the list goes on from its end.
 - **Switches and signals:** throw a switch, lock it from the players, set
   a signal's aspect.
 - **Time and weather** for everyone.
@@ -65,6 +72,10 @@ themselves on the signals).
 - A route is set by clicking its start and end (or by a directive); a
   refusal is written in the log, and the strip above the diagram shows
   what is in the way.
+- Small white dots «В1», «В2»… by the tracks are the buttons of another
+  way to the same end: press one between the start and the end.
+- Blue strokes along a track: no overhead wire there, an electric engine
+  cannot go.
 - Responsible commands (such as releasing a route by hand) have their own
   window, with a reason and a counter, as on a real console.
 - The "Тренажёр" (trainer) window: pause, speed from ×1 to ×10, faults

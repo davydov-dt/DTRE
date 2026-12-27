@@ -188,7 +188,9 @@ timed release (3 min a train route, 1 min a shunting one, as now). The
 white with the red) only while the ДСП holds it: as in МПЦ, the route
 prepared, the directive given, then ПКМ (the right mouse button) held until
 the train's head has passed the signal (the dispatcher among the testers,
-2026-12-13); no time-out. **Auto working** *(corrected)*: the route stays set after its
+2026-12-13); no time-out. Only at a signal whose mast has a lunar-white
+lens (rules 16, 2026-12-25): an additional entry signal's yellow, red,
+yellow has none. **Auto working** *(corrected)*: the route stays set after its
 train and locks again; a manual cancel ends it. Routes that ask for
 themselves (by a plan, or when a train approaches) are the automation's,
 outside the interlocking. **Changing a stretch's direction:** allowed
@@ -252,6 +254,11 @@ Route-dividing signals (testers, 2026-12-21, Krasnodar-1, where tracks 1,
   **one yellow**.
 Kuban's RTS scripts give flashing yellow or blue in the first case,
 depending on the switch beyond the next signal; the RTS tier keeps them.
+Built of these: the second (rules 18, 2026-12-26; which receptions it
+takes is in `native-signalling-implementation.md`, "Three yellows up to a
+dividing signal") and the third, which is what a straight reception
+shows anyway. The first, a train route through the dividing signal with
+its blue, is not built.
 
 **Luau:** a rules module may be Luau (a pure function, no writes to the
 world, a time budget), for other countries. The CIS module is C++ with
@@ -330,9 +337,9 @@ station's topology:
   dispatcher among the testers, 2026-12-13: a ДСП's console does not show
   them). A stretch block by block is the ДНЦ's view. Per track of each
   adjacent stretch the console has its cells (the same dispatcher): the
-  stretch control lamp (occupied or free), two direction lamps (the
-  block's direction: yellow when the station receives, green when it
-  sends; both flashing during a change), the «Смена направления» and «Дача согласия»
+  stretch's control lamp, an arrow (free: green when the station sends,
+  yellow when it receives; red with a train on the track; flashing during
+  a change), over the track on the diagram too, the «Смена направления» and «Дача согласия»
   buttons, drawn under the diagram (screen 01).
 - **Made, then corrected:** the layout is computed (the order of tracks
   across, of switches along, compacted to a grid); the author or the

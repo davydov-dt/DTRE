@@ -208,6 +208,17 @@ Value infrastructure_value(const Infrastructure& in, const RouteSearch& search) 
         }
         canon::put(root, "crossings", std::move(crossings));
     }
+    // The receptions with three yellows: the signal, the part of the track. A program before rules 18
+    // passes the word over.
+    if (!in.three_yellows.empty()) {
+        Value list = canon::array();
+        for (const auto& d : in.three_yellows) {
+            Value r = canon::array();
+            r.items = {id_value(d.signal), id_value(d.part)};
+            list.items.push_back(std::move(r));
+        }
+        canon::put(root, "three_yellows", std::move(list));
+    }
     return root;
 }
 
@@ -387,6 +398,17 @@ std::string infrastructure_from(const Value& root, std::shared_ptr<Infrastructur
             }
             if (!ok) return bad("crossing", i);
             in.crossings.push_back(std::move(c));
+            ++i;
+        }
+    i = 0;
+    if (const auto* list = root.find("three_yellows"); list && list->is_array())
+        for (const auto& item : list->items) {
+            Row r(item);
+            DividedReception d;
+            d.signal = r.id<SignalId>(n_signals);
+            d.part = r.id<SectionId>(n_sections);
+            if (!r.ok || d.signal == SignalId::none || d.part == SectionId::none) return bad("reception with three yellows", i);
+            in.three_yellows.push_back(d);
             ++i;
         }
     if (auto error = find_routes(in, search); !error.empty()) return error;

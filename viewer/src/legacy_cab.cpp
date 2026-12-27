@@ -155,6 +155,7 @@ void LegacyCab::bind_keys(const std::size_t car) {
 bool LegacyCab::reconsist(const core::Vfs& vfs, const std::vector<std::vector<LegacyCarRef>>& trains,
                           const std::vector<simulation::Train*>& sims) {
     if (!driver_) return false;
+    release_desk();
     const auto before = driver_->consist().player();
     const bool ok = driver_->reconsist(vfs, trains, sims);
     take_log();
@@ -180,6 +181,7 @@ bool LegacyCab::reconsist(const core::Vfs& vfs, const std::vector<std::vector<Le
 
 bool LegacyCab::enter(const std::size_t car, const simulation::Train& train, const int state) {
     if (!driver_ || !driver_->consist().has_dll(car) || car == driver_->consist().player()) return false;
+    release_desk();
     release_keys();
     held_.reset();
     drag_.reset();
@@ -264,17 +266,66 @@ bool LegacyCab::apply_operate(const std::size_t car, const std::uint32_t id, con
     return driver_ && driver_->consist().operate(car, id, state);
 }
 
-void LegacyCab::apply_drag(const std::size_t car, const std::uint32_t id, const float delta, const bool release) {
+bool LegacyCab::apply_drag(const std::size_t car, const std::uint32_t id, const float delta, const bool release) {
     if (remote_) {
         if (remote_->drag) remote_->drag(car, id, delta, release);
+        return true;
+    }
+    return driver_ && driver_->consist().drag(car, id, delta, release);
+}
+
+std::uint32_t LegacyCab::next_serial() noexcept {
+    static std::uint32_t last = 0;
+    return ++last;
+}
+
+bool LegacyCab::desk_set(const std::uint32_t id, const std::uint32_t state) { return operate(id, state, SIZE_MAX, true); }
+
+bool LegacyCab::desk_slide(const std::uint32_t id, const float delta) {
+    if (!working()) return false;
+    const bool moved = delta == 0.0f || apply_drag(player(), id, delta, false);
+    take_log();
+    return moved;
+}
+
+void LegacyCab::desk_let_go(const std::uint32_t id) {
+    if (working()) let_go(player(), id);
+}
+
+void LegacyCab::desk_hold(const std::uint32_t id, const bool held, const bool smooth) {
+    if (held) {
+        if (!desk_held_.emplace(id, smooth).second) return;
+    } else if (desk_held_.erase(id) == 0) {
         return;
     }
-    if (driver_) driver_->consist().drag(car, id, delta, release);
+    if (!smooth || !working()) return;
+    if (driver_) driver_->consist().set_smooth_switch(player(), id, held);
+    if (!held) (void)apply_drag(player(), id, 0.0f, true);
+}
+
+void LegacyCab::release_desk() {
+    const auto held = desk_held_;
+    for (const auto& [id, smooth] : held) desk_hold(id, false, smooth);
+}
+
+bool LegacyCab::in_hand(const std::uint32_t id) const {
+    return (drag_ && drag_->id == id && drag_->car == player()) || (held_ && held_->id == id && held_->car == player()) || key_held(id, 0);
+}
+
+std::uint32_t LegacyCab::touched(const std::uint32_t id) const {
+    const auto at = touched_.find(id);
+    return at == touched_.end() ? 0u : at->second;
 }
 
 void LegacyCab::take_log() {
     if (!driver_) return;
-    for (auto& line : driver_->take_log()) log(std::move(line));
+    // In the log file too: a library switched off after its crash was said in
+    // the DLL window alone (until 2026-12-27), so a log sent by a tester could
+    // not show it. What a DLL asks to open is the game's to say.
+    for (auto& line : driver_->take_log()) {
+        if (!line.starts_with("openrts-open: ")) std::cout << line << std::endl;
+        log(std::move(line));
+    }
 }
 
 std::unique_ptr<LegacyCab> LegacyCab::remote(Remote target, const std::size_t player) {
@@ -287,6 +338,7 @@ std::unique_ptr<LegacyCab> LegacyCab::remote(Remote target, const std::size_t pl
 
 void LegacyCab::set_remote_player(const std::size_t car) {
     if (!remote_ || car == remote_player_) return;
+    release_desk();
     release_keys();
     held_.reset();
     drag_.reset();
@@ -405,7 +457,10 @@ void LegacyCab::drag(const float dx, const float dy, const bool shift) {
     const auto d = *drag_;
     if (d.frames_per_state > 0.0f) {
         const float delta = (dx * d.precision[0] + dy * d.precision[1]) / d.frames_per_state;
-        if (delta != 0.0f) apply_drag(d.car, d.id, delta, false);
+        if (delta != 0.0f) {
+            (void)apply_drag(d.car, d.id, delta, false);
+            if (d.car == player()) ++touched_[d.id];
+        }
         take_log();
         return;
     }
@@ -427,7 +482,7 @@ void LegacyCab::drag(const float dx, const float dy, const bool shift) {
 void LegacyCab::drag_end() {
     const auto d = std::exchange(drag_, std::nullopt);
     if (!d || !working()) return;
-    if (d->frames_per_state > 0.0f) apply_drag(d->car, d->id, 0.0f, true);
+    if (d->frames_per_state > 0.0f) (void)apply_drag(d->car, d->id, 0.0f, true);
     // A NONFIXED switch goes back to its FixedState (0x4121BC).
     if ((d->flags & formats::cab_non_fixed) != 0) {
         if (held_ && held_->car == d->car && held_->id == d->id) held_.reset();
@@ -474,9 +529,10 @@ void LegacyCab::let_go(const std::size_t car, const std::uint32_t id) {
     if (car_or_player(car) == player()) returning_.insert(id);
 }
 
-void LegacyCab::operate(std::uint32_t id, std::uint32_t state, std::size_t car) {
-    if (!working()) return;
+bool LegacyCab::operate(std::uint32_t id, std::uint32_t state, std::size_t car, const bool by_desk) {
+    if (!working()) return false;
     const auto at = car_or_player(car);
+    if (!by_desk && at == player()) ++touched_[id];
     const auto* sd = cab_of(at);
     const auto* spec = sd ? sd->find_switch(id) : nullptr;
     const auto* out = out_of(at);
@@ -492,6 +548,7 @@ void LegacyCab::operate(std::uint32_t id, std::uint32_t state, std::size_t car) 
         else if (allowed) off_rest_.insert(k);
     }
     take_log();
+    return allowed;
 }
 
 void LegacyCab::release_keys() {
@@ -537,7 +594,7 @@ void LegacyCab::return_released(const float dt) {
         const auto id = *it;
         // Held again, by a key or the mouse: it stays.
         const bool mouse = held_ && held_->id == id && car_or_player(held_->car) == player();
-        if (id >= out->switches.size() || key_held(id, 0) || mouse) {
+        if (id >= out->switches.size() || key_held(id, 0) || mouse || desk_holds(id)) {
             it = returning_.erase(it);
             continue;
         }

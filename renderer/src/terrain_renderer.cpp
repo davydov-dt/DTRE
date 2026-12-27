@@ -10,6 +10,7 @@
 #include <openrts/assets/texture.hpp>
 #include <openrts/renderer/benchmark_overrides.hpp>
 #include <openrts/renderer/gpu_pass_timer.hpp>
+#include <openrts/renderer/sphere_cull.hpp>
 #include <openrts/renderer/terrain_renderer.hpp>
 
 #include <openrts/core/profile.hpp>
@@ -19,6 +20,7 @@
 #include <atomic>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <optional>
 
 #include <glm/geometric.hpp>
@@ -478,6 +480,7 @@ std::optional<core::VirtualPath> resolve_terrain_texture(const core::Vfs& vfs,
 
 #include "rts_light_shapes.hpp"
 #include "shader_code.hpp"
+#include "shader_loops.hpp"
 #include "terrain_cdlod.hpp"
 #include "terrain_grass.hpp"
 
@@ -667,7 +670,7 @@ struct TileJob {
     const assets::ContentResolver resolver(vfs);
     const assets::AssetContext context{.route_name = std::string(route.filename())};
     const auto found = [&](const formats::WorldObjectPlacement& o) {
-        return resolver.resolve(assets::AssetKind::shape, o.shape_file.generic_string(), context).found();
+        return resolver.resolve_shape(o.shape_file, context).found();
     };
     for (const auto& hole : holes) {
         const auto cover = assets::hole_cover(hole, around, found);
@@ -732,6 +735,13 @@ struct TerrainRenderer::Impl {
         WGPUBuffer vertices = nullptr;
         WGPUBuffer indices = nullptr;
         std::vector<TerrainPatchMesh> patches;
+        // The patches as render() goes through them: their bounding spheres
+        // with the tile at `placed_at`, and each one's material once it is
+        // in (null before), of `bindings_of` (Impl::materials_made).
+        SphereList spheres;
+        glm::vec3 placed_at{0.0f};
+        std::vector<WGPUBindGroup> bindings;
+        std::uint64_t bindings_of = 0;
         WGPUBuffer water = nullptr;
         std::uint32_t water_vertices = 0;
         WGPUBuffer surface_vertices = nullptr; // the openRTS water
@@ -896,6 +906,9 @@ struct TerrainRenderer::Impl {
     std::map<TileKey, bool> failed_tiles;
     std::map<std::string, GpuTexture> textures; // by virtual path key
     std::map<std::pair<std::string, std::string>, WGPUBindGroup> materials;
+    // Grows when they are let go: what holds one of them looks for it again.
+    std::uint64_t materials_made = 1;
+    std::vector<SeenSphere> seen_patches; // render()'s, kept between frames
     // openRTS's grass: the blades near the eye, their buffer, its pipelines
     // ([experimental] as the terrain's; the RTS path draws none).
     detail::GrassField grass;
@@ -994,6 +1007,7 @@ struct TerrainRenderer::Impl {
             if (binding) wgpuBindGroupRelease(binding);
         }
         materials.clear();
+        ++materials_made;
     }
 
     // Returns the texture view once decoded and uploaded; starts decoding on first use.
@@ -1514,10 +1528,12 @@ namespace {
         .passOp = WGPUStencilOperation_Keep,
     };
     // RTS terrain: depth test GL_LEQUAL with writes, blend and alpha test off.
+    // The new renderer's comes after the solid models (ground_after_models):
+    // at the same depth they stay, as they did when drawn over it.
     const WGPUDepthStencilState depth{
         .format = depth_format,
         .depthWriteEnabled = WGPUOptionalBool_True,
-        .depthCompare = depth_nearer_or_equal,
+        .depthCompare = experimental ? depth_nearer : depth_nearer_or_equal,
         .stencilFront = keep_stencil,
         .stencilBack = keep_stencil,
         .stencilReadMask = ~0u,
@@ -1763,6 +1779,12 @@ TerrainRenderer::TerrainRenderer(const WGPUDevice device,
                 place[3] = glm::vec4{static_cast<float>((key.first - impl->origin.tile_x) * size - impl->origin.x),
                                      static_cast<float>(-impl->origin.y),
                                      static_cast<float>((key.second - impl->origin.tile_z) * size - impl->origin.z), 1.0f};
+                // An own tile is drawn by its 2 m cells, its rays' mesh has
+                // 8 m ones: by the heights' 1 cm step the ground drawn lies
+                // up to a centimetre under it. A shadow's ray starts a
+                // millimetre off near the eye (shadow_start): the ground
+                // would shade itself in patches, so the rays' lies lower.
+                if (tile.own) place[3].y -= 0.03f;
                 scene.add(tile.blas, place, tile.ray_entry);
             }
         });
@@ -1814,7 +1836,7 @@ TerrainRenderer::TerrainRenderer(const WGPUDevice device,
         .code = {.data = shader_code.data(), .length = shader_code.size()},
     };
     const WGPUShaderModuleDescriptor shader_descriptor{.nextInChain = &source.chain};
-    const auto shader = wgpuDeviceCreateShaderModule(device, &shader_descriptor);
+    const auto shader = detail::create_own_shader_module(device, &shader_descriptor);
     impl_->effects_layout = create_scene_effects_layout(device);
     const std::array<WGPUBindGroupLayout, 3> layouts{impl_->material_layout, impl_->frame_layout, impl_->effects_layout};
     const WGPUPipelineLayoutDescriptor layout_descriptor{
@@ -1845,7 +1867,7 @@ TerrainRenderer::TerrainRenderer(const WGPUDevice device,
             .code = {.data = water_code.data(), .length = water_code.size()},
         };
         const WGPUShaderModuleDescriptor water_descriptor{.nextInChain = &water_source.chain};
-        const auto water_shader = wgpuDeviceCreateShaderModule(device, &water_descriptor);
+        const auto water_shader = detail::create_own_shader_module(device, &water_descriptor);
         impl_->surface_layout = create_water_surface_layout(device);
         const std::array<WGPUBindGroupLayout, 3> water_layouts{impl_->surface_layout, impl_->frame_layout, impl_->effects_layout};
         const WGPUPipelineLayoutDescriptor water_layout_descriptor{
@@ -2374,23 +2396,66 @@ void TerrainRenderer::render(const WGPURenderPassEncoder pass,
     const auto frustum = Frustum::from_view_projection(view_projection);
     index = 0;
     bool own_tiles = false;
+    WGPUBindGroup bound_material = nullptr;
     for (auto& [key, tile] : impl.tiles) {
         const auto tile_offset = impl.tile_offset(key);
         const auto offset = static_cast<std::uint32_t>(index++ * draw_uniform_stride);
         own_tiles = own_tiles || tile.own;
         if (tile.own) continue;
-        wgpuRenderPassEncoderSetBindGroup(pass, 1, impl.frame_binding, 1, &offset);
-        wgpuRenderPassEncoderSetVertexBuffer(pass, 0, tile.vertices, 0, WGPU_WHOLE_SIZE);
-        wgpuRenderPassEncoderSetIndexBuffer(pass, tile.indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
-        for (const auto& patch : tile.patches) {
-            if (!frustum.intersects_sphere(tile_offset + glm::vec3{patch.center[0], patch.center[1], patch.center[2]}, patch.radius)) continue;
-            const auto material = impl.material(patch);
-            if (!material) continue;
-            wgpuRenderPassEncoderSetBindGroup(pass, 0, material, 0, nullptr);
-            // The patch's ring of further lights (RTS 0x4A2AD4) as the first instance.
-            const auto ring = rings.ring_for(tile_offset + glm::vec3{patch.center[0], patch.center[1], patch.center[2]}, patch.radius);
-            wgpuRenderPassEncoderDrawIndexed(pass, patch.index_count, 1, patch.first_index, 0, ring);
+        const auto patches = tile.patches.size();
+        if (tile.spheres.size() != patches || tile.placed_at != tile_offset) {
+            tile.spheres.resize(patches);
+            for (std::size_t p = 0; p < patches; ++p) {
+                const auto& patch = tile.patches[p];
+                tile.spheres.set(p, tile_offset + glm::vec3{patch.center[0], patch.center[1], patch.center[2]}, patch.radius);
+            }
+            tile.placed_at = tile_offset;
         }
+        if (tile.bindings.size() != patches || tile.bindings_of != impl.materials_made) {
+            tile.bindings.assign(patches, nullptr);
+            tile.bindings_of = impl.materials_made;
+        }
+        cull_spheres(tile.spheres, frustum, impl.eye, std::numeric_limits<float>::infinity(), 0.0f, impl.seen_patches);
+        // Neighbours in the tile's indices with the same material and ring
+        // are one draw, their triangles in the same order.
+        struct {
+            WGPUBindGroup material = nullptr;
+            std::uint32_t ring = 0, first = 0, count = 0;
+        } run;
+        bool tile_bound = false;
+        const auto draw_run = [&] {
+            if (run.count == 0) return;
+            if (!tile_bound) {
+                tile_bound = true;
+                wgpuRenderPassEncoderSetBindGroup(pass, 1, impl.frame_binding, 1, &offset);
+                wgpuRenderPassEncoderSetVertexBuffer(pass, 0, tile.vertices, 0, WGPU_WHOLE_SIZE);
+                wgpuRenderPassEncoderSetIndexBuffer(pass, tile.indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+            }
+            if (run.material != bound_material) {
+                bound_material = run.material;
+                wgpuRenderPassEncoderSetBindGroup(pass, 0, run.material, 0, nullptr);
+            }
+            wgpuRenderPassEncoderDrawIndexed(pass, run.count, 1, run.first, 0, run.ring);
+        };
+        for (const auto& seen : impl.seen_patches) {
+            const auto p = std::size_t{seen.index};
+            const auto& patch = tile.patches[p];
+            auto& material = tile.bindings[p];
+            if (!material) material = impl.material(patch);
+            if (!material) continue;
+            // The patch's ring of further lights (RTS 0x4A2AD4) as the first instance.
+            const auto ring = rings.ring_for(glm::vec3{tile.spheres.x[p], tile.spheres.y[p], tile.spheres.z[p]}, patch.radius);
+            if (run.count > 0 && material == run.material && ring == run.ring && patch.first_index == run.first + run.count) {
+                run.count += patch.index_count;
+                continue;
+            }
+            draw_run();
+            run.material = material;
+            run.ring = ring;
+            run.first = patch.first_index;
+            run.count = patch.index_count;
+        }
+        draw_run();
     }
 
     // The own tiles by CDLOD: a draw a node's part under one MSTS patch (its
@@ -2575,6 +2640,16 @@ void TerrainRenderer::render_water(const WGPURenderPassEncoder pass) {
 
 void TerrainRenderer::set_sky_probe(const WGPUTextureView cube) {
     if (impl_) impl_->sky_probe = cube;
+}
+
+bool TerrainRenderer::lays_clear_water(const glm::mat4& view_projection) const {
+    if (!impl_ || impl_->native_active()) return false;
+    if (std::none_of(impl_->water_layers.begin(), impl_->water_layers.end(), [](const auto& layer) { return layer.blended; })) return false;
+    const auto frustum = Frustum::from_view_projection(view_projection);
+    return std::any_of(impl_->tiles.begin(), impl_->tiles.end(), [&](const auto& entry) {
+        return entry.second.water_vertices > 0
+               && frustum.intersects_sphere(impl_->tile_offset(entry.first), static_cast<float>(formats::route_tile_size * 0.75));
+    });
 }
 
 bool TerrainRenderer::draws_native_water() const noexcept {

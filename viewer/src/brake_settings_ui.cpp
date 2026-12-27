@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cfloat>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <sstream>
 #include <vector>
 
@@ -233,6 +235,20 @@ BrakeSettings load_brake_settings() {
         remember("savpe_default", "1");
     }
     return s;
+}
+
+const simulation::TrainSettings& remembered_train_settings() {
+    static simulation::TrainSettings settings;
+    static std::optional<std::uint64_t> read_at;
+    if (const auto now = remembered_revision(); !read_at || *read_at != now) {
+        const auto s = load_brake_settings();
+        settings = {.brake_model = s.realistic ? simulation::BrakeModel::realistic : simulation::BrakeModel::rts,
+                    .limit_brake_force = s.limit,
+                    .brake_force_factor = static_cast<float>(s.pressing) / 100.0f,
+                    .freight_auto_mode = s.freight_auto_mode && s.realistic};
+        read_at = remembered_revision(); // reading may remember a default once
+    }
+    return settings;
 }
 
 void remember_brake_settings(const BrakeSettings& s) {

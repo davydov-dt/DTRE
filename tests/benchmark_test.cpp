@@ -1362,6 +1362,7 @@ void computer_facts(const fs::path& folder) {
     r.gpu_integrated = true;
     r.shared_mb = 3968;
     r.power = "battery";
+    r.version = "0.75.0 (nightly f1a6b90)"; // a build with a label
     r.route_version = "0123456789ab";
     const BenchmarkRun run{.full = false, .ab = false, .seconds = 90, .segments = {r}};
     const auto message = benchmark_discord_text(run);
@@ -1396,6 +1397,7 @@ void computer_facts(const fs::path& folder) {
     const auto upload = benchmark_upload_json(benchmark_json(run));
     check(upload.has_value(), "sent");
     if (upload) {
+        check(upload->find("nightly") == std::string::npos && upload->find("\"0.75.0\"") != std::string::npos, "the version sent without the build's label");
         check(upload->find("route_version") == std::string::npos && upload->find("shared_mb") == std::string::npos &&
                   upload->find("\"integrated\"") == std::string::npos && upload->find("\"power\"") == std::string::npos,
               "no new field in the upload");

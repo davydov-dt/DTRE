@@ -355,7 +355,7 @@ std::optional<double> GameModWorld::ground_height(const double x, const double z
 }
 
 std::optional<std::pair<double, double>> GameModWorld::lat_lon(const mods::Point& point) const {
-    return mods::engine::lat_lon(point);
+    return mods::engine::lat_lon(point, sources_.geo ? sources_.geo() : formats::RouteGeo{});
 }
 
 bool GameModWorld::message(const std::uint64_t player, const std::string& text, const std::string&, std::string& error) {

@@ -1,8 +1,11 @@
 #include <openrts/scene/components.hpp>
+#include <openrts/scene/prefab.hpp>
 #include <openrts/scene/scene.hpp>
 
 #include <algorithm>
 #include <stdexcept>
+#include <unordered_set>
+#include <utility>
 
 namespace openrts::scene {
 
@@ -52,7 +55,7 @@ void describe(reflect::Type<ModelLamp>& type) {
 }
 
 bool derived(const Object& object) {
-    return object.get<ModelLamp>() != nullptr;
+    return object.get<ModelLamp>() || object.get<PrefabPart>();
 }
 
 void describe(reflect::Type<MstsLink>& type) {
@@ -91,6 +94,7 @@ void register_scene_components(Registry& registry) {
     registry.add<MstsLink>();
     registry.add<EditorState>();
     registry.add<ModelLamp>();
+    registry.add<Prefab>();
 }
 
 const reflect::TypeInfo& Unknown::type() const noexcept {
@@ -180,6 +184,27 @@ bool Scene::set_parent(Object& object, Object* parent, const std::size_t index) 
     object.parent_ = parent;
     auto& now = parent ? parent->children_ : roots_;
     now.insert(now.begin() + static_cast<std::ptrdiff_t>((std::min)(index, now.size())), &object);
+    return true;
+}
+
+bool Scene::arrange(Object* parent, const std::span<const std::pair<std::size_t, Object*>> at) {
+    auto& now = parent ? parent->children_ : roots_;
+    if (std::all_of(at.begin(), at.end(), [&](const auto& p) { return p.first < now.size() && now[p.first] == p.second; })) return false;
+    std::unordered_set<const Object*> placed;
+    for (const auto& [_, object] : at) placed.insert(object);
+    std::vector<Object*> order;
+    order.reserve(now.size());
+    auto rest = now.begin();
+    const auto next_other = [&] {
+        while (rest != now.end() && placed.contains(*rest)) ++rest;
+        return rest != now.end();
+    };
+    for (const auto& [index, object] : at) {
+        while (order.size() < index && next_other()) order.push_back(*rest++);
+        order.push_back(object);
+    }
+    while (next_other()) order.push_back(*rest++);
+    now = std::move(order);
     return true;
 }
 

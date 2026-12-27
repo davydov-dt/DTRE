@@ -37,7 +37,10 @@ and starts it again from there, as RTS's save and Load did (RTS saves on F2,
     and the air flowing between the cars; the controllers' handles, valves
     and compressor governors;
   - its path and place on it (the leg and the next mark), a scenario
-    train's service, its remove and waiting times;
+    train's service, its remove and waiting times (`scenario=`) and its
+    speeds as the scenario's events left them (`speeds=`; 2026-12-25);
+  - its cars' cargo and where they go to be loaded or unloaded
+    (`cargo.md`);
   - the DLLs' state by car key (`LegacyConsist::save_state`, RTS's
     saved locomotive, `docs/reverse/train-dll.md` §20);
   - whether the engineer was in the cab, and where (2026-11-30): the cab's
@@ -45,8 +48,10 @@ and starts it again from there, as RTS's save and Load did (RTS saves on F2,
     turn; put back so (`[engineer] spot=`).
 - **The scenario** (`ActivityView::save`): its clock, every event's state
   (enabled, level, timers, the wagon states last seen), the scripts
-  waiting, the services in play, the cars tracked, the journal, the
+  waiting, the services in play, the menus' items changed
+  (`ModifyMenuItem`), the cars tracked, the journal, the
   messages open; the traffic started or given up, the services held, the
+  scenario's speed limits of single trains (`limit=`), the
   block points (TrainView's `[scenario]` part).
 
 ## How it is put back
@@ -67,7 +72,8 @@ on, its six DLLs back, the engineer in the cab; the Pavlovsk exam saved and
 started again: its ten trains, seventy events, scripts and services the
 same. `train_test` saves a train running and braking and puts it back into
 a new one: both run on alike to the last digit, with RTS's air and the
-realistic air.
+realistic air. An automated run saves its game with the capture:
+`OPENRTS_TEST_SAVE=<file>`.
 
 ## Not yet
 

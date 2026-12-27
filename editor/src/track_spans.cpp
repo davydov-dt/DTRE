@@ -9,6 +9,7 @@
 #include <openrts/scene/components.hpp>
 #include <openrts/scene/scene.hpp>
 #include <openrts/track/chainage.hpp>
+#include <openrts/track/platform_body.hpp>
 #include <openrts/ui/layout.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -28,21 +29,6 @@ namespace {
 
 constexpr ImU32 colour_platform = IM_COL32(255, 170, 60, 220);
 constexpr ImU32 colour_siding = IM_COL32(90, 220, 230, 220);
-
-// A text field that gives its text when left or Enter is pressed.
-bool text_row(const char* label, const char* id, std::string& value) {
-    ui::wrapped_text(label);
-    char buffer[256];
-    std::snprintf(buffer, sizeof buffer, "%s", value.c_str());
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    bool given = ImGui::InputText(id, buffer, sizeof buffer, ImGuiInputTextFlags_EnterReturnsTrue);
-    given = given || ImGui::IsItemDeactivatedAfterEdit();
-    if (given && value != buffer) {
-        value = buffer;
-        return true;
-    }
-    return false;
-}
 
 // A number field that gives its value when left (or stepped).
 bool number_row(const char* label, const char* id, double& value, const double step, const double fast, const char* format, const double low,
@@ -239,11 +225,7 @@ void TrackObjectTools::span_window() {
         if (double_row(tr("Passengers waiting"), "##span_passengers", passengers, 1.0, 10.0, "%.0f"))
             spec.passengers = static_cast<std::uint32_t>(std::clamp(passengers, 0.0, 10000.0));
     }
-    ui::wrapped_hint(placing == TrackPlacing::siding
-                         ? tr("A click on the track places its first end; it runs the given metres the way the trains that see it on their "
-                              "chosen side run (F turns it round). The build writes its two ends as the route's SidingItems, on one track node.")
-                         : tr("A click on the track places its first end; it runs the given metres the way the trains that see it on their "
-                              "chosen side run (F turns it round). The build writes its two ends as the route's PlatformItems, on one track node."));
+    ui::wrapped_hint(tr("A click on the track places its first end; F turns it round."));
 }
 
 void TrackObjectTools::span_chosen_ui(const ObjectKey& key, scene::Object& object) {
@@ -271,13 +253,18 @@ void TrackObjectTools::span_chosen_ui(const ObjectKey& key, scene::Object& objec
     }
     const auto* platform = object.get<track::TrackPlatform>();
     const auto* siding = object.get<track::TrackSiding>();
+    if (platform && frame_.build_platform
+        && ui::wrapped_button(track::is_platform_body(object) ? tr("Change how it is built") : tr("Build this platform"))) {
+        frame_.build_platform(key);
+        return;
+    }
     const auto first = platform ? platform->first_item : siding->first_item;
     const auto last = platform ? platform->last_item : siding->last_item;
     const auto number = [](const std::optional<std::uint32_t>& n) { return n ? std::to_string(*n) : std::string(tr("(the build gives one)")); };
     ui::wrapped_text(trf("Its ends' items: %s (first), %s (last)", number(first).c_str(), number(last).c_str()).c_str());
     if (platform ? platform->kept : siding->kept)
-        ui::wrapped_hint(tr("Kept as the route's TDB has it: the converter could not put it on the scene's track (or its ends were not one pair)."));
-    ui::wrapped_hint(tr("Drag it along the track; Tab and F turn it round with its trains; its last end stays on the first end's track node."));
+        ui::wrapped_hint(tr("Kept as the route's TDB has it: it could not be put on the track."));
+    ui::wrapped_hint(tr("A drag moves it along the track, Tab and F turn it round."));
 }
 
 // Level crossings
@@ -371,7 +358,7 @@ void TrackObjectTools::crossing_window() {
     ImGui::SeparatorText(tr("New level crossings"));
     ui::wrapped_text(tr("The model (the track scene's level crossings; a new one copies their timing):"));
     if (templates.empty()) {
-        ui::wrapped_hint(tr("The track scene has no level crossings to copy: convert the route's (they come with its track) or take any model below."));
+        ui::wrapped_hint(tr("No level crossings to copy: take any model below."));
     } else if (ImGui::BeginChild("##crossing_models", {0.0f, 110.0f}, ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar)) {
         for (const auto& t : templates)
             if (ImGui::Selectable(trf("%s: %zu", file_name(t.model).c_str(), t.count).c_str(), lower(t.model) == lower(crossing_model))) crossing_model = t.model;
@@ -392,8 +379,7 @@ void TrackObjectTools::crossing_window() {
     ui::wrapped_text(crossing_model.empty() ? tr("No model chosen.") : trf("Chosen: %s", crossing_model.c_str()).c_str());
     double_row(tr("Its items also on the tracks within, m (0: its own track alone)"), "##crossing_abreast", crossing_abreast, 1.0, 5.0, "%.1f");
     crossing_abreast = std::clamp(crossing_abreast, 0.0, 50.0);
-    ui::wrapped_hint(tr("A click on the track places it there, an item on that track and on each track within the given metres (the trains "
-                        "on them close it). Its road items (the road database's) are not made: road traffic does not stop at a new one."));
+    ui::wrapped_hint(tr("A click on the track places it. Road traffic does not stop at it."));
 }
 
 void TrackObjectTools::crossing_chosen_ui(const ObjectKey& key, scene::Object& object) {
@@ -431,10 +417,9 @@ void TrackObjectTools::crossing_chosen_ui(const ObjectKey& key, scene::Object& o
     ui::wrapped_text(trf("Its items: %zu; road items: %zu (the road database's, kept as they are)", c->items.size(), c->road_items.size()).c_str());
     for (std::size_t i = 0; i < c->items.size(); ++i) {
         const auto& item = c->items[i];
-        const auto* t = object.scene().find(item.track.id);
         const std::string line = item.kept ? trf("item %s: kept as the route's TDB has it", item.item ? std::to_string(*item.item).c_str() : "?")
-                                           : trf("%s, path %u, %.1f m; item %s", t ? World::label(*t).c_str() : tr("(its track is gone)"), item.path,
-                                                 item.distance, item.item ? std::to_string(*item.item).c_str() : tr("(the build gives one)"));
+                                           : trf("%s, %.1f m; item %s", World::track_label(object.scene().find(item.track.id), item.path).c_str(), item.distance,
+                                                 item.item ? std::to_string(*item.item).c_str() : tr("(the build gives one)"));
         ui::wrapped_text(line.c_str());
     }
     double_row(tr("Tracks within, m"), "##crossing_again_abreast", crossing_abreast, 1.0, 5.0, "%.1f");
@@ -501,7 +486,7 @@ void TrackObjectTools::add_span_tools(mcp::Endpoint& endpoint) {
         if (!at) return std::nullopt;
         const auto saved_stand = stand;
         if (const auto* v = args.find("stand"); v && v->is_string()) stand = v->string == "left" ? track::TrackSide::left : track::TrackSide::right;
-        auto placing_now = placing_at(*at, std::clamp(number_of(args.find("reach"), 25.0), 0.1, 500.0));
+        auto placing_now = placing_at(*at, std::clamp(number_of(args.find("reach"), 25.0), 0.1, 500.0), only_track(args));
         stand = saved_stand;
         if (placing_now) {
             placing_now->sideways = 0.0;
@@ -526,7 +511,8 @@ void TrackObjectTools::add_span_tools(mcp::Endpoint& endpoint) {
                                        {"passengers", typed_schema("number", "A platform's passengers waiting (20 default).")},
                                        {"stand", mcp::enum_schema({"right", "left"}, "The side of its trains the place is on.")},
                                        {"reversed", typed_schema("boolean", "Facing against the path (instead of by the side).")},
-                                       {"reach", typed_schema("number", "The track found within these metres (25 default).")}},
+                                       {"reach", typed_schema("number", "The track found within these metres (25 default).")},
+                                       {"track", typed_schema("integer", "A track object's id: put on that one alone (between tracks side by side).")}},
                                       {"place"}),
         .changes = true,
         .call =
@@ -600,6 +586,7 @@ void TrackObjectTools::add_span_tools(mcp::Endpoint& endpoint) {
                                        {"abreast", typed_schema("number", "Items also on the tracks within these metres (10 default).")},
                                        {"reversed", typed_schema("boolean", "Facing against the path.")},
                                        {"reach", typed_schema("number", "The track found within these metres (25 default).")},
+                                       {"track", typed_schema("integer", "A track object's id: put on that one alone (between tracks side by side).")},
                                        {"name", typed_schema("string", "Its name.")}},
                                       {"model", "place"}),
         .changes = true,

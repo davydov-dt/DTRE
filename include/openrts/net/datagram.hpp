@@ -10,9 +10,17 @@
 // trains' fast positions (0x45EE) between an openRTS server and its openRTS
 // players by UDP, on the TCP port's number, beside the TCP connection that
 // keeps everything else. The server hands each player a token over TCP
-// (openrts_udp_offer); the player says hello with it once a second, the
+// (openrts_udp_offer); the player says hello with it twice a second, the
 // server answers each; while answers come (3 s), both send the positions
-// this way, else by TCP again.
+// this way, else by TCP again. The voice goes so too (net/voice.hpp), a
+// dispatcher's console's as well: of a console's the voice alone.
+//
+// The hello says whether the server's datagrams come (2026-12-27: u8 1 or
+// 0 after the token): the hellos may get through and nothing back (a
+// router or a provider that lets one way alone), and the server's voice and
+// positions went nowhere. It sends by UDP only while they come. An older
+// openRTS's hello says nothing: taken as before, by the hellos alone; an
+// older server reads no further than the token.
 //
 // A datagram: "oRU1", a kind (u8), the token (u64), then for a package its
 // frame (u16 id, u32 length, body) as on TCP.
@@ -24,8 +32,13 @@ inline constexpr std::uint8_t datagram_magic[4] = {'o', 'R', 'U', '1'};
 inline constexpr std::size_t datagram_header = 13;
 // Below a usual path's MTU, so a datagram is never split.
 inline constexpr std::size_t datagram_largest = 1200;
+// A package's body in it: what its frame (u16 id, u32 length) leaves.
+inline constexpr std::size_t datagram_body_largest = datagram_largest - datagram_header - 6;
 // Without a datagram from the other side for this long, back to TCP.
 inline constexpr double datagram_silence = 3.0;
+// The player's hellos, ms apart (1000 until 2026-12-27): at a loss of 17 %
+// each way three answers in a row are lost 3 times in 100, six 1 in 1000.
+inline constexpr long long datagram_hello_ms = 500;
 
 struct Datagram {
     DatagramKind kind{};
@@ -52,6 +65,24 @@ struct Datagram {
     out.payload = data.subspan(datagram_header);
     return out;
 }
+
+// The player's hello, whether the server's datagrams come to him.
+[[nodiscard]] inline Bytes make_hello(const std::uint64_t token, const bool hears) {
+    const std::uint8_t told[1] = {static_cast<std::uint8_t>(hears ? 1 : 0)};
+    return make_datagram(DatagramKind::hello, token, ByteView(told, 1));
+}
+
+// One player's UDP as the server has it: worth sending to while something
+// comes from him and his hellos do not say that nothing comes back.
+struct DatagramPath {
+    double heard = -1.0e9;     // when anything last came, s
+    std::optional<bool> hears; // his last hello's; none: an older openRTS
+    void came(const Datagram& datagram, const double now) {
+        heard = now;
+        if (datagram.kind == DatagramKind::hello) hears = datagram.payload.empty() ? std::nullopt : std::optional(datagram.payload[0] != 0);
+    }
+    [[nodiscard]] bool open(const double now) const noexcept { return now - heard <= datagram_silence && hears.value_or(true); }
+};
 
 // The offer over TCP (openrts_udp_offer): the token and the UDP port.
 struct OpenrtsUdpOffer {

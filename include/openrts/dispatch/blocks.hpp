@@ -82,6 +82,15 @@ struct StretchTrack {
     std::string pending;   // "", "wait" (a change waits for consent), "consent" (asked of us)
     std::string change_action;
     std::string consent_action;
+    // Pressed once: the command is chosen and not sent, the button now reads
+    // «Подтвердить» and its action sends it (testers 2026-12-25: «ничего не
+    // происходит»; the command waited for the button under the diagram).
+    bool confirm_change = false;
+    bool confirm_consent = false;
+    // Grey while they would do nothing: the direction is asked by the station
+    // that receives, a consent given only to a change that waits for it.
+    bool can_change = true;
+    bool can_consent = true;
 };
 
 // A track's key-staff (ключ-жезл) under the stretch's tracks: where it is, in words, and what its button does.
@@ -158,7 +167,7 @@ struct Node {
 
 // A legend's row: a symbol (line, dots, dash, dashed, thin, thick, gap,
 // release, frame, dashframe, lamp, ring, swmoving, swframe, cross, box, dim,
-// badge, chip, an icon's name, ...), its colour(s) by meaning, its words.
+// badge, chip, variant, an icon's name, ...), its colour(s) by meaning, its words.
 struct LegendItem {
     std::string symbol;
     std::vector<std::string> colours;

@@ -263,6 +263,28 @@ int main() {
             map.centre(map.centre_x() + 37.0 / map.scale(), map.centre_z() - 11.0 / map.scale());
             map_frame(map);
             check(chosen_of(map.label_layout()) == on_map, "panned 37 px and 11 px: the same places");
+
+            // A way of 400 km (40 000 points): what is drawn after it (the
+            // overlay) has its own vertices, and a way off the window none.
+            io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+            openrts::trackmap::MapLine way{.colour = IM_COL32(0, 120, 255, 220), .width = 7.0f, .over = true};
+            for (int k = 0; k < 40000; ++k) way.points.push_back(*network->point(1, 400.0 + static_cast<double>(k % 20) * 10.0));
+            map.trains.clear();
+            map.labels.clear();
+            map.lines.push_back(way);
+            bool own = false;
+            int vertices = 0;
+            map.overlay = [&](ImDrawList* draw) {
+                vertices = draw->VtxBuffer.Size;
+                draw->AddRectFilled(ImVec2(10.0f, 10.0f), ImVec2(20.0f, 20.0f), IM_COL32(220, 30, 30, 255));
+                own = draw->CmdBuffer.back().VtxOffset + draw->IdxBuffer.back() + 1 == static_cast<unsigned>(draw->VtxBuffer.Size);
+            };
+            map_frame(map);
+            check(vertices > 80000 && own, "a mark drawn after a way of 40 000 points is drawn where it is (" + std::to_string(vertices) + " vertices)");
+            const int with_way = vertices;
+            map.centre(map.centre_x() + 100000.0, map.centre_z());
+            map_frame(map);
+            check(vertices < with_way - 79000 && own, "the way off the window: not drawn");
         }
         ImGui::DestroyContext();
     }

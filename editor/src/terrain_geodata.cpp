@@ -10,16 +10,18 @@
 #include <openrts/assets/world_scene.hpp>
 #include <openrts/core/core.hpp>
 #include <openrts/core/user_data.hpp>
-#include <openrts/formats/msts_geo.hpp>
+#include <openrts/formats/route_geo.hpp>
 #include <openrts/formats/terrain.hpp>
 #include <openrts/project/build.hpp>
 #include <openrts/project/project.hpp>
 #include <openrts/scene/scene.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
+#include <openrts/ui/look.hpp>
 #include <openrts/ui/text.hpp>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -148,6 +150,41 @@ bool double_row(const char* label, const char* id, double& value, const double s
     });
 }
 
+// The object the route's scene describes the route by.
+[[nodiscard]] scene::Object* route_object(World* world) {
+    auto* scene = world && world->active() ? world->scene(SceneKey::route_scene()) : nullptr;
+    if (!scene) return nullptr;
+    for (auto* root : scene->roots())
+        if (root->active && root->get<assets::Route>()) return root;
+    return nullptr;
+}
+
+// Its place on the globe written into it (none: MSTS's map, on purpose).
+void write_anchor(scene::Object& route, const std::optional<formats::GeoAnchor>& anchor) {
+    auto& a = route.add<assets::RouteAnchor>();
+    const auto to = anchor.value_or(formats::GeoAnchor{});
+    a.map = anchor ? assets::RouteMap::own : assets::RouteMap::msts;
+    a.tile_x = to.tile_x;
+    a.tile_z = to.tile_z;
+    a.x = to.x;
+    a.z = to.z;
+    a.latitude = to.latitude;
+    a.longitude = to.longitude;
+}
+
+// A tile's corners on the globe (nullopt off the route's map).
+[[nodiscard]] std::optional<std::array<formats::GeoPoint, 4>> corners_of(const formats::RouteGeo& geo, const TerrainKey& key) {
+    constexpr double h = tile_size * 0.5;
+    constexpr std::pair<double, double> at[4] = {{-h, -h}, {h, -h}, {h, h}, {-h, h}};
+    std::array<formats::GeoPoint, 4> out{};
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto p = geo.geo_point(key.first, key.second, at[i].first, at[i].second);
+        if (!p) return std::nullopt;
+        out[i] = *p;
+    }
+    return out;
+}
+
 // The sources' credits written down in the project (Content: the build
 // takes the file into the route), each once.
 void write_credits(const project::Project& project, const std::vector<std::string>& credits) {
@@ -165,6 +202,124 @@ void write_credits(const project::Project& project, const std::vector<std::strin
 }
 
 } // namespace
+
+// The project's place on the globe
+
+std::optional<formats::RouteGeo> TerrainTools::written_geo() const {
+    const auto* route = route_object(frame_.world);
+    const auto* a = route ? route->get<assets::RouteAnchor>() : nullptr;
+    if (!a) return std::nullopt;
+    if (a->map != assets::RouteMap::own) return formats::RouteGeo{};
+    return formats::RouteGeo(formats::GeoAnchor{
+        .tile_x = a->tile_x, .tile_z = a->tile_z, .x = a->x, .z = a->z, .latitude = a->latitude, .longitude = a->longitude});
+}
+
+formats::RouteGeo TerrainTools::map_geo() const {
+    if (const auto written = written_geo()) return *written;
+    return formats::RouteGeo(geo_->pending);
+}
+
+formats::RouteGeo TerrainTools::route_geo() const {
+    const auto& g = *geo_;
+    if (import_ && g.shown && g.loading_tied && !written_geo()) return g.loading_geo;
+    return map_geo();
+}
+
+TerrainKey TerrainTools::start_tile() const {
+    if (const auto* object = route_object(frame_.world))
+        if (const auto* route = object->get<assets::Route>(); route->has_start) return {route->start_tile_x, route->start_tile_z};
+    return frame_.project ? TerrainKey{frame_.project->start_tile_x, frame_.project->start_tile_z} : TerrainKey{};
+}
+
+// The project's ground, read again when it changed (a step, a save).
+void TerrainTools::geodata_see_ground() {
+    auto& g = *geo_;
+    const auto seen = attached_ + "|" + std::to_string(frame_.world ? frame_.world->revision() : 0) + "|" + std::to_string(unsaved());
+    if (g.project_tiles_of == seen) return;
+    g.project_tiles_of = seen;
+    g.project_tiles = frame_.project ? ground_tiles(*frame_.project, msts_tiles_folder()) : std::vector<TerrainKey>{};
+    for (const auto& [x, z] : tiles_.keys())
+        if (tiles_.held(x, z).value_or(false) && std::find(g.project_tiles.begin(), g.project_tiles.end(), TerrainKey{x, z}) == g.project_tiles.end())
+            g.project_tiles.emplace_back(x, z);
+    const formats::RouteGeo msts;
+    g.on_msts = std::any_of(g.project_tiles.begin(), g.project_tiles.end(),
+                            [&](const TerrainKey& key) { return msts.geo_point(key.first, key.second, 0.0, 0.0).has_value(); });
+}
+
+bool TerrainTools::place_open() {
+    if (!frame_.project || !frame_.project->converted_from.empty() || !route_object(frame_.world) || written_geo()) return false;
+    geodata_see_ground();
+    const auto start = start_tile();
+    return !geo_->on_msts && !formats::RouteGeo{}.geo_point(start.first, start.second, 0.0, 0.0);
+}
+
+bool TerrainTools::geodata_tie(const formats::GeoPoint& at) {
+    const auto start = start_tile();
+    const formats::GeoAnchor anchor{.tile_x = start.first, .tile_z = start.second, .latitude = at.latitude, .longitude = at.longitude};
+    if (!anchor.valid()) return false;
+    geo_->pending = anchor;
+    return true;
+}
+
+bool TerrainTools::set_anchor(const std::optional<formats::GeoAnchor>& anchor, std::string& error) {
+    auto& g = *geo_;
+    auto* route = route_object(frame_.world);
+    if (!route) {
+        error = tr("The project has no route scene to keep its place in.");
+        return false;
+    }
+    if (g.loader->busy() || import_ || edit_ || frame_.world->stepping()) {
+        error = tr("Finish or cancel what is shown on the ground first.");
+        return false;
+    }
+    if (anchor && !anchor->valid()) {
+        error = tr("The latitude is 85 degrees at most.");
+        return false;
+    }
+    const auto written = written_geo();
+    if (written ? *written == formats::RouteGeo(anchor) : !anchor && !place_open()) return true; // as it is
+    frame_.world->touch(World::key_of(SceneKey::route_scene(), *route));
+    write_anchor(*route, anchor);
+    frame_.world->changed(SceneKey::route_scene());
+    frame_.world->commit(tr("The project's place on the globe"));
+    // The tiles chosen were of the place before.
+    g.anchor_open = g.anchor_pick = false;
+    g.pending.reset();
+    g.chosen.clear();
+    g.box.reset();
+    g.clip = false;
+    g.map_note.clear();
+    return true;
+}
+
+json5::Value TerrainTools::geodata_place() {
+    const auto written = written_geo();
+    const auto geo = map_geo();
+    const bool open = !written && place_open();
+    auto out = mcp::object_value({{"map", mcp::string_value(geo.anchor() ? "own" : open ? "none" : "msts")},
+                                  {"written", mcp::boolean_value(written.has_value())}});
+    if (const auto& a = geo.anchor()) {
+        mcp::set_member(out, "tile", mcp::array_value({mcp::number_value(a->tile_x), mcp::number_value(a->tile_z)}));
+        mcp::set_member(out, "x", mcp::number_value(a->x));
+        mcp::set_member(out, "z", mcp::number_value(a->z));
+        mcp::set_member(out, "latitude", mcp::number_value(a->latitude));
+        mcp::set_member(out, "longitude", mcp::number_value(a->longitude));
+    }
+    return out;
+}
+
+// Another project: the map's choice was of the last one.
+void TerrainTools::geodata_forget() {
+    auto& g = *geo_;
+    g.pending.reset();
+    g.chosen.clear();
+    g.box.reset();
+    g.clip = false;
+    g.map_note.clear();
+    g.map_placed = false;
+    g.anchor_open = g.anchor_pick = false;
+    g.reopen = false;
+}
 
 // The request
 
@@ -213,7 +368,12 @@ bool TerrainTools::geodata_load(std::vector<TerrainKey> tiles, const std::option
         error = tr("A heightmap is shown: apply or cancel it first.");
         return false;
     }
-    if (box && tiles.empty()) tiles = tiles_in_box(*box);
+    // A project with no place yet: a box's middle is its start tile's.
+    const bool open = place_open();
+    if (box && tiles.empty()) {
+        if (open) (void)geodata_tie({(box->north + box->south) * 0.5, (box->west + box->east) * 0.5});
+        tiles = tiles_in_box(map_geo(), *box);
+    }
     std::sort(tiles.begin(), tiles.end());
     tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
     if (tiles.empty()) {
@@ -224,10 +384,16 @@ bool TerrainTools::geodata_load(std::vector<TerrainKey> tiles, const std::option
         error = trf("%zu tiles is too many at once: at most %zu.", tiles.size(), dem_most_tiles);
         return false;
     }
+    const auto geo = map_geo();
+    if (!box_of_tiles(geo, tiles)) {
+        error = open && !g.pending ? tr("The project has no place on the globe yet: choose it on the map first.") : tr("The place is off the project's map.");
+        return false;
+    }
     // A relief shown already: this one in its place.
     if (import_ && g.shown) cancel_heightmap();
     g.shown.reset();
     auto request = g.request;
+    request.geo = geo;
     request.tiles = tiles;
     request.box = box;
     request.files = split_files(g.files);
@@ -235,6 +401,8 @@ bool TerrainTools::geodata_load(std::vector<TerrainKey> tiles, const std::option
     g.first_ground = project_without_ground() && unsaved() == 0;
     g.loading_for = attached_;
     g.loading_tiles = tiles;
+    g.loading_geo = geo;
+    g.loading_tied = open && g.pending.has_value();
     g.status.clear();
     g.cache_bytes.reset();
     g.far = false;
@@ -251,6 +419,8 @@ void TerrainTools::geodata_poll() {
     }
     // Cancelled elsewhere (Esc, the import's Cancel).
     if (g.shown && !import_) g.shown.reset();
+    // Its place written meanwhile (a step done again), or ground on MSTS's map there.
+    if (g.pending && !place_open()) g.pending.reset();
     if (auto result = g.loader->take()) {
         g.cache_bytes.reset();
         if (g.loading_for != attached_) return; // another project meanwhile
@@ -272,7 +442,8 @@ void TerrainTools::geodata_poll() {
         if (g.shown->voids > 0) line += " " + trf("%zu points with no data filled from around them.", g.shown->voids);
         g.status = line;
     }
-    // The view to the relief shown, when it is far from it.
+    // The view to the relief shown, when it is far from it, under it, or the
+    // project's first.
     if (g.move_camera && import_ && g.shown && frame_.bridge && frame_.bridge->set_camera && frame_.frame && frame_.frame->edit_camera.valid) {
         g.move_camera = false;
         const auto& camera = frame_.frame->edit_camera;
@@ -283,8 +454,9 @@ void TerrainTools::geodata_poll() {
         const bool near = std::any_of(g.loading_tiles.begin(), g.loading_tiles.end(), [&](const TerrainKey& key) {
             return std::abs(key.first - eye_tile.first) <= 2 && std::abs(key.second - eye_tile.second) <= 2;
         });
+        const bool buried = near && eye.y < tiles_.height({eye.x, eye.z}).value_or(eye.y - 10.0) + 2.0;
         g.far = false;
-        if (const auto middle = middle_tile(g.loading_tiles); middle && !near) {
+        if (const auto middle = middle_tile(g.loading_tiles); middle && (!near || buried || g.first_ground)) {
             const double ground = tiles_.height({middle->first * tile_size, middle->second * tile_size}).value_or(0.0);
             // Refused past the view's reach (the game's numbers round off
             // far from its origin): seen once the route opens there.
@@ -304,26 +476,34 @@ StrokeResult TerrainTools::geodata_apply() {
     auto& g = *geo_;
     if (!import_ || !g.shown) return {};
     // A project with no ground yet: its route starts at the relief (the
-    // route's scene in the same step; project.json5's start_tile).
+    // route's scene in the same step; project.json5's start_tile), where it
+    // starts already when the relief is there too. Its place on the globe
+    // chosen on the map: written in the same step.
     std::optional<TerrainKey> start;
-    if (g.first_ground) start = middle_tile(g.loading_tiles);
-    if (start && frame_.world) {
-        auto* world = frame_.world;
-        const auto key = *start;
-        g.before_commit = [world, key] {
-            auto* scene = world->scene(SceneKey::route_scene());
-            if (!scene) return;
-            for (auto* root : scene->roots())
-                if (auto* route = root->get<assets::Route>()) {
-                    world->touch(World::key_of(SceneKey::route_scene(), *root));
-                    route->has_start = true;
-                    route->start_tile_x = key.first;
-                    route->start_tile_z = key.second;
-                    route->start_x = 0.0;
-                    route->start_z = 0.0;
-                    world->changed(SceneKey::route_scene());
-                    break;
-                }
+    auto* route_root = route_object(frame_.world);
+    if (g.first_ground) {
+        const auto now = start_tile();
+        const bool there = std::find(g.loading_tiles.begin(), g.loading_tiles.end(), now) != g.loading_tiles.end();
+        const auto* route = route_root ? route_root->get<assets::Route>() : nullptr;
+        if (!there) start = middle_tile(g.loading_tiles);
+        else if (route && !route->has_start) start = now;
+    }
+    const auto anchor = g.loading_tied && !written_geo() ? g.loading_geo.anchor() : std::nullopt;
+    if ((start || anchor) && route_root) {
+        g.before_commit = [world = frame_.world, start, anchor] {
+            auto* object = route_object(world);
+            if (!object) return;
+            world->touch(World::key_of(SceneKey::route_scene(), *object));
+            if (start) {
+                auto* route = object->get<assets::Route>();
+                route->has_start = true;
+                route->start_tile_x = start->first;
+                route->start_tile_z = start->second;
+                route->start_x = 0.0;
+                route->start_z = 0.0;
+            }
+            if (anchor) write_anchor(*object, anchor);
+            world->changed(SceneKey::route_scene());
         };
     }
     auto result = finish(std::move(import_), keep_objects, tr("Relief from geodata"));
@@ -336,6 +516,7 @@ StrokeResult TerrainTools::geodata_apply() {
         if (!frame_.set_start_tile(start->first, start->second, error)) note = " " + trf("project.json5 is not written: %s", error.c_str());
     }
     if (result.changed && frame_.project) write_credits(*frame_.project, g.shown->credits);
+    if (result.changed) g.pending.reset();
     g.status = result.changed ? trf("Applied to %zu tiles (one step of the undo).", result.tiles) + note : std::string(tr("Nothing changed."));
     // The first ground, too far for the view: offered to open the route there.
     g.reopen = result.changed && start && g.far && frame_.save_build_open;
@@ -450,9 +631,9 @@ void TerrainTools::geodata_show_place() {
         g.place_error = error;
         return;
     }
-    const auto key = tile_at(point->latitude, point->longitude);
-    if (!key) {
-        g.place_error = tr("The place is off MSTS's map of the world.");
+    geodata_choose(*point, false);
+    if (!g.map_note.empty()) {
+        g.place_error = std::exchange(g.map_note, {});
         return;
     }
     g.place_error.clear();
@@ -461,10 +642,6 @@ void TerrainTools::geodata_show_place() {
     g.latitude = std::clamp(point->latitude, -85.0, 85.0);
     g.longitude = point->longitude;
     g.zoom = 12.0;
-    g.chosen = {*key};
-    g.box.reset();
-    g.clip = false;
-    g.map_note.clear();
 }
 
 void TerrainTools::geodata_advanced_ui() {
@@ -560,7 +737,11 @@ void TerrainTools::geodata_in_picture(const ImVec2 pos, const ImVec2 size, const
             auto keys = std::exchange(g.marked, {});
             g.marking = false;
             std::string error;
-            if (!geodata_load(std::move(keys), std::nullopt, error)) g.status = error;
+            if (!geodata_load(std::move(keys), std::nullopt, error)) {
+                g.status = error;
+                // No place to take it from: the map to choose one on.
+                if (place_open() && !g.pending) g.map_open = true;
+            }
         }
     }
     // The tiles outlined on the ground (or on the new ground's plane).
@@ -600,6 +781,15 @@ void TerrainTools::geodata_in_picture(const ImVec2 pos, const ImVec2 size, const
 
 // The map window
 
+bool TerrainTools::geodata_map_escape() {
+    const auto* window = ImGui::FindWindowByName("###editor_geodata_map");
+    const auto* focused = ImGui::GetCurrentContext()->NavWindow;
+    if (!geo_->map_open || geodata_busy() || !window || !(window->Active || window->WasActive) || !focused || focused->RootWindow != window) return false;
+    if (geo_->anchor_pick) geo_->anchor_pick = false;
+    else geo_->map_open = false;
+    return true;
+}
+
 void TerrainTools::open_geodata_map() {
     geo_->map_open = true;
 }
@@ -618,55 +808,193 @@ void TerrainTools::geodata_choose_box(const GeoBox& box) {
         g.map_note = trf("The box is too big: at most %zu tiles at once (about 16 by 16 km).", dem_most_tiles);
         return;
     }
-    g.chosen = tiles_in_box(box);
+    // A project with no place yet: the box's middle is its start tile's.
+    if (place_open() && !geodata_tie({middle, (box.west + box.east) * 0.5})) {
+        g.map_note = tr("The place is off the project's map.");
+        return;
+    }
+    g.chosen = tiles_in_box(map_geo(), box);
+    if (g.chosen.empty()) g.map_note = tr("The place is off the project's map.");
     if (g.chosen.size() > dem_most_tiles) g.map_note = trf("%zu tiles is too many at once: at most %zu.", g.chosen.size(), dem_most_tiles);
+}
+
+void TerrainTools::geodata_choose(const formats::GeoPoint& at, const bool add) {
+    auto& g = *geo_;
+    std::optional<TerrainKey> key;
+    bool more = add;
+    if (place_open() && (!add || !g.pending)) {
+        // No place yet: where the click is, the start tile goes.
+        if (geodata_tie(at)) key = start_tile();
+        more = false;
+    } else {
+        key = tile_at(map_geo(), at.latitude, at.longitude);
+    }
+    if (!key) {
+        g.map_note = tr("The place is off the project's map.");
+        return;
+    }
+    if (more) {
+        if (const auto it = std::find(g.chosen.begin(), g.chosen.end(), *key); it != g.chosen.end()) g.chosen.erase(it);
+        else g.chosen.push_back(*key);
+    } else {
+        g.chosen = {*key};
+    }
+    g.box.reset();
+    g.clip = false;
+    g.map_note = g.chosen.size() > dem_most_tiles ? trf("%zu tiles is too many at once: at most %zu.", g.chosen.size(), dem_most_tiles) : std::string();
+}
+
+const std::vector<TerrainKey>& TerrainTools::geodata_chosen() const {
+    return geo_->chosen;
+}
+
+// "Change...": as the project is tied now, else what it could be: the
+// place of the tile under the view on MSTS's map, the click's.
+void TerrainTools::geodata_edit_anchor() {
+    auto& g = *geo_;
+    g.anchor_open = true;
+    g.anchor_pick = false;
+    g.anchor_error.clear();
+    g.anchor_place[0] = '\0';
+    const auto geo = map_geo();
+    g.anchor_map = geo.anchor() || place_open() ? 0 : 1;
+    auto tile = start_tile();
+    std::optional<formats::GeoPoint> at;
+    if (const auto& anchor = geo.anchor()) {
+        tile = {anchor->tile_x, anchor->tile_z};
+    } else if (frame_.frame && frame_.frame->edit_camera.valid) {
+        const auto& camera = frame_.frame->edit_camera;
+        const auto eye = glm::vec3(glm::inverse(camera.view)[3]);
+        const auto under = tile_of(camera.origin.tile_x * tile_size + camera.origin.x + eye.x, camera.origin.tile_z * tile_size + camera.origin.z + eye.z);
+        if (geo.geo_point(under.first, under.second, 0.0, 0.0)) tile = under;
+    }
+    at = geo.geo_point(tile.first, tile.second, 0.0, 0.0);
+    g.anchor_tile[0] = tile.first;
+    g.anchor_tile[1] = tile.second;
+    if (at) std::snprintf(g.anchor_place, sizeof g.anchor_place, "%.5f, %.5f", at->latitude, at->longitude);
+}
+
+// Where the project is tied, over the map; "Change..." opens its fields.
+void TerrainTools::geodata_anchor_ui() {
+    auto& g = *geo_;
+    const auto geo = map_geo();
+    std::string line;
+    if (const auto& a = geo.anchor()) {
+        line = trf("Tied to the globe: tile %d, %d at %.4f, %.4f", a->tile_x, a->tile_z, a->latitude, a->longitude);
+        if (g.pending) line += tr(" (kept when the relief is applied)");
+    } else if (place_open()) {
+        const auto start = start_tile();
+        line = trf("Not tied to the globe yet: the first click puts tile %d, %d there.", start.first, start.second);
+    } else {
+        line = tr("Tied to the globe: MSTS's map (as RTS routes are)");
+    }
+    ImGui::AlignTextToFramePadding();
+    ui::wrapped_text(line.c_str());
+    ui::same_line_for(tr("Change..."));
+    const bool blocked = g.loader->busy() || import_ || edit_;
+    ImGui::BeginDisabled(blocked);
+    if (ImGui::Button(tr("Change..."))) {
+        if (g.anchor_open) g.anchor_open = g.anchor_pick = false;
+        else geodata_edit_anchor();
+    }
+    ImGui::EndDisabled();
+    if (blocked) g.anchor_open = g.anchor_pick = false;
+    if (!g.anchor_open) return;
+    if (ui::look::begin_panel("##geo_anchor", {0.0f, 0.0f}, ImGuiChildFlags_AutoResizeY)) {
+        ImGui::RadioButton(tr("A point of its own (undistorted)"), &g.anchor_map, 0);
+        ui::look::same_line_for_box(tr("MSTS's map (as RTS routes)"));
+        ImGui::RadioButton(tr("MSTS's map (as RTS routes)"), &g.anchor_map, 1);
+        if (g.anchor_map == 0) {
+            if (ui::look::begin_form("##geo_anchor_form")) {
+                ui::look::form_row(tr("Tile (x, z)"));
+                ImGui::InputInt2("##geo_anchor_tile", g.anchor_tile);
+                ui::look::form_row(tr("Latitude and longitude of its middle"));
+                ImGui::InputText("##geo_anchor_place", g.anchor_place, sizeof g.anchor_place);
+                ui::look::end_form();
+            }
+            if (ui::look::button(ui::look::Icon::none, g.anchor_pick ? tr("Click the place on the map...") : tr("Pick it on the map"), {.selected = g.anchor_pick}))
+                g.anchor_pick = !g.anchor_pick;
+        } else {
+            g.anchor_pick = false;
+        }
+        geodata_see_ground();
+        if (!g.project_tiles.empty()) ui::wrapped_hint(tr("Relief already placed stays on its tiles."));
+        if (!g.anchor_error.empty()) ui::wrapped_text(g.anchor_error.c_str());
+        if (ui::look::button(ui::look::Icon::none, tr("Tie"), {.primary = true})) {
+            std::optional<formats::GeoAnchor> anchor;
+            std::string error;
+            bool good = true;
+            if (g.anchor_map == 0) {
+                const auto at = parse_coordinates(g.anchor_place, error);
+                good = at.has_value();
+                if (at) anchor = formats::GeoAnchor{.tile_x = g.anchor_tile[0], .tile_z = g.anchor_tile[1], .latitude = at->latitude, .longitude = at->longitude};
+            }
+            if (good && set_anchor(anchor, error)) {
+                g.anchor_open = g.anchor_pick = false;
+                if (anchor && (!g.map_seen || anchor->latitude > g.map_seen->north || anchor->latitude < g.map_seen->south
+                               || anchor->longitude < g.map_seen->west || anchor->longitude > g.map_seen->east)) {
+                    g.latitude = anchor->latitude;
+                    g.longitude = anchor->longitude;
+                    g.zoom = (std::max)(g.zoom, 11.0);
+                }
+            }
+            g.anchor_error = error;
+        }
+        ui::same_line_for(tr("Cancel"));
+        if (ImGui::Button(tr("Cancel"))) g.anchor_open = g.anchor_pick = false;
+    }
+    ui::look::end_panel();
 }
 
 void TerrainTools::draw_geodata_map() {
     auto& g = *geo_;
     if (!g.map_open) return;
-    // The project's ground: read once a project, the map placed over it
-    // (and its tiles chosen when they are few enough).
-    // Read again when the ground changed (a step, a save).
-    const auto seen = attached_ + "|" + std::to_string(frame_.world ? frame_.world->revision() : 0) + "|" + std::to_string(unsaved());
-    if (g.project_tiles_of != seen) {
-        g.project_tiles_of = seen;
-        g.project_tiles = frame_.project ? ground_tiles(*frame_.project, msts_tiles_folder()) : std::vector<TerrainKey>{};
-        for (const auto& [x, z] : tiles_.keys())
-            if (tiles_.held(x, z).value_or(false) && std::find(g.project_tiles.begin(), g.project_tiles.end(), TerrainKey{x, z}) == g.project_tiles.end())
-                g.project_tiles.emplace_back(x, z);
+    // The project's ground, its tiles' corners by its place on the globe; the
+    // map placed over it (and its tiles chosen when they are few enough),
+    // else over the point it is tied to.
+    geodata_see_ground();
+    const bool open = place_open();
+    if (open && !g.pending && g.map_note.empty()) {
+        // No place (its step undone): what was chosen is nowhere.
+        g.chosen.clear();
+        g.box.reset();
+    }
+    const auto geo = map_geo();
+    if (g.corners_of != g.project_tiles_of || !(g.corners_geo == geo)) {
+        g.corners_of = g.project_tiles_of;
+        g.corners_geo = geo;
         g.project_corners.clear();
-        for (const auto& [tx, tz] : g.project_tiles) {
-            std::array<formats::GeoPoint, 4> corners{};
-            constexpr double h = tile_size * 0.5;
-            const std::pair<double, double> at[4] = {{-h, -h}, {h, -h}, {h, h}, {-h, h}};
-            bool ok = true;
-            for (int i = 0; i < 4 && ok; ++i) {
-                const auto p = formats::msts_geo_point(tx, tz, at[i].first, at[i].second);
-                ok = p.has_value();
-                if (p) corners[static_cast<std::size_t>(i)] = *p;
+        std::vector<TerrainKey> there;
+        for (const auto& key : g.project_tiles)
+            if (const auto corners = corners_of(geo, key)) {
+                g.project_corners.push_back(*corners);
+                there.push_back(key);
             }
-            if (ok) g.project_corners.push_back(corners);
-        }
-        if (!g.project_tiles.empty() && !g.map_placed) {
+        if (!there.empty() && !g.map_placed) {
             g.map_placed = true;
-            if (const auto box = box_of_tiles(g.project_tiles)) {
+            if (const auto box = box_of_tiles(geo, there)) {
                 g.latitude = (box->north + box->south) * 0.5;
                 g.longitude = (box->west + box->east) * 0.5;
-                const auto a = mercator_pixel(box->north, box->west, 0), b = mercator_pixel(box->south, box->east, 0);
-                const double wide = (std::max)(std::abs(b[0] - a[0]), 1e-9), high = (std::max)(std::abs(b[1] - a[1]), 1e-9);
+                const auto nw = mercator_pixel(box->north, box->west, 0), se = mercator_pixel(box->south, box->east, 0);
+                const double wide = (std::max)(std::abs(se[0] - nw[0]), 1e-9), high = (std::max)(std::abs(se[1] - nw[1]), 1e-9);
                 g.zoom = std::clamp(std::log2((std::min)(560.0 / wide, 360.0 / high)), least_zoom, 15.0);
-                if (g.project_tiles.size() <= dem_most_tiles) {
+                if (there.size() <= dem_most_tiles) {
                     g.box = *box;
-                    g.chosen = g.project_tiles;
+                    g.chosen = there;
                     g.clip = false;
                 }
             }
         }
+        if (const auto& anchor = geo.anchor(); anchor && !g.map_placed) {
+            g.map_placed = true;
+            g.latitude = anchor->latitude;
+            g.longitude = anchor->longitude;
+            g.zoom = 12.0;
+        }
     }
     ui::dockable_next_window();
-    ImGui::SetNextWindowSize({760.0f, 680.0f}, ImGuiCond_FirstUseEver);
-    const std::string title = std::string(tr("Relief from a map")) + "###editor_geodata_map";
+    ImGui::SetNextWindowSize({ui::look::px(760.0f), ui::look::px(680.0f)}, ImGuiCond_FirstUseEver);
+    const std::string title = std::string(tr("Real relief: choose on a map")) + "###editor_geodata_map";
     if (!ImGui::Begin(title.c_str(), &g.map_open)) {
         ImGui::End();
         return;
@@ -677,25 +1005,34 @@ void TerrainTools::draw_geodata_map() {
         return;
     }
     const bool busy = g.loader->busy();
-    if (g.chosen.empty()) ui::wrapped_text(tr("Click a tile on the map, or drag a box over several."));
-    else ui::wrapped_text(trf("Chosen: %zu tiles (at most %zu at once).", g.chosen.size(), dem_most_tiles).c_str());
-    if (!g.map_note.empty()) ui::wrapped_text(g.map_note.c_str());
-    ImGui::BeginDisabled(busy || g.chosen.empty() || g.chosen.size() > dem_most_tiles);
-    if (ImGui::Button(tr("Load the relief"))) {
-        std::string error;
-        if (!geodata_load(g.chosen, g.clip ? g.box : std::nullopt, error)) g.status = error;
+    // All but the map in a part of its own, as high as it needs and never
+    // more than leaves the map over half of the window: then it scrolls.
+    const float room = ImGui::GetContentRegionAvail().y;
+    const float hint_high = ImGui::GetTextLineHeightWithSpacing() * 2.0f;
+    ImGui::SetNextWindowSizeConstraints({0.0f, 0.0f}, {FLT_MAX, (std::max)(room * 0.48f - hint_high, ImGui::GetFrameHeight() * 4.0f)});
+    if (ImGui::BeginChild("##geo_controls", {0.0f, 0.0f}, ImGuiChildFlags_AutoResizeY)) {
+        geodata_anchor_ui();
+        if (g.chosen.empty()) ui::wrapped_text(tr("Click a tile on the map, or drag a box over several."));
+        else ui::wrapped_text(trf("Chosen: %zu tiles (at most %zu at once).", g.chosen.size(), dem_most_tiles).c_str());
+        if (!g.map_note.empty()) ui::wrapped_text(g.map_note.c_str());
+        ImGui::BeginDisabled(busy || g.chosen.empty() || g.chosen.size() > dem_most_tiles);
+        if (ImGui::Button(tr("Load the relief"))) {
+            std::string error;
+            if (!geodata_load(g.chosen, g.clip ? g.box : std::nullopt, error)) g.status = error;
+        }
+        ImGui::EndDisabled();
+        ui::same_line_for(tr("Apply"));
+        geodata_actions_ui();
+        ui::wrapped_hint(trf("Heights: %s. Their credits go into Content/ELEVATION_CREDITS.txt.", tr(dem_source(g.request.source).name)).c_str());
+        if (ImGui::CollapsingHeader(tr("More settings"))) geodata_advanced_ui();
     }
-    ImGui::EndDisabled();
-    ui::same_line_for(tr("Apply"));
-    geodata_actions_ui();
-    ui::wrapped_hint(trf("Heights: %s. Their credits go into Content/ELEVATION_CREDITS.txt.", tr(dem_source(g.request.source).name)).c_str());
-    if (ImGui::CollapsingHeader(tr("More settings"))) geodata_advanced_ui();
+    ImGui::EndChild();
     ui::wrapped_hint(tr("Click: a tile. Drag: a box. Ctrl+click: one more tile. Right button: move the map. Wheel: zoom."));
 
     // The map: OpenStreetMap's tiles in Web Mercator at a zoom between two whole ones.
     ImVec2 size = ImGui::GetContentRegionAvail();
     size.x = (std::max)(size.x, 120.0f);
-    size.y = (std::max)(size.y, 260.0f);
+    size.y = (std::max)(size.y, 160.0f);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 p1{p0.x + size.x, p0.y + size.y};
     ImGui::InvisibleButton("##geo_map", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
@@ -792,28 +1129,39 @@ void TerrainTools::draw_geodata_map() {
         if (fill) list->AddConvexPolyFilled(points, 4, fill);
         list->AddPolyline(points, 4, colour, ImDrawFlags_Closed, thickness);
     };
-    const auto corners_of = [](const TerrainKey& key) -> std::optional<std::array<formats::GeoPoint, 4>> {
-        constexpr double h = tile_size * 0.5;
-        const std::pair<double, double> at[4] = {{-h, -h}, {h, -h}, {h, h}, {-h, h}};
-        std::array<formats::GeoPoint, 4> out{};
-        for (std::size_t i = 0; i < 4; ++i) {
-            const auto p = formats::msts_geo_point(key.first, key.second, at[i].first, at[i].second);
-            if (!p) return std::nullopt;
-            out[i] = *p;
-        }
-        return out;
-    };
     for (const auto& corners : g.project_corners) polygon(corners, IM_COL32(80, 160, 255, 220), 1.5f, IM_COL32(80, 160, 255, 40));
     for (const auto& key : g.chosen)
-        if (const auto corners = corners_of(key)) polygon(*corners, IM_COL32(60, 220, 90, 255), 2.0f, IM_COL32(60, 220, 90, 70));
+        if (const auto corners = corners_of(geo, key)) polygon(*corners, IM_COL32(60, 220, 90, 255), 2.0f, IM_COL32(60, 220, 90, 70));
     if (busy)
         for (const auto& key : g.loading_tiles)
-            if (const auto corners = corners_of(key)) polygon(*corners, IM_COL32(255, 170, 60, 255), 2.5f, 0);
+            if (const auto corners = corners_of(g.loading_geo, key)) polygon(*corners, IM_COL32(255, 170, 60, 255), 2.5f, 0);
     if (g.box) {
         const auto a = to_screen(g.box->north, g.box->west), b = to_screen(g.box->south, g.box->east);
         list->AddRect(a, b, IM_COL32(255, 220, 60, 255), 0.0f, 0, 2.0f);
     }
-    // The press: a click chooses the tile under it, a drag a box.
+    // The point the project is tied to (orange); the one being put in its
+    // place (white).
+    const auto mark = [&](const double latitude, const double longitude, const ImU32 colour) {
+        const auto at = to_screen(latitude, longitude);
+        const float r = ui::look::px(6.0f), arm = ui::look::px(11.0f);
+        for (const auto& [ink, thick] : {std::pair{IM_COL32(0, 0, 0, 200), 4.5f}, std::pair{colour, 2.0f}}) {
+            list->AddCircle(at, r, ink, 0, thick);
+            list->AddLine({at.x - arm, at.y}, {at.x + arm, at.y}, ink, thick);
+            list->AddLine({at.x, at.y - arm}, {at.x, at.y + arm}, ink, thick);
+        }
+    };
+    if (const auto& anchor = geo.anchor())
+        if (const auto at = geo.geo_point(anchor->tile_x, anchor->tile_z, anchor->x, anchor->z)) mark(at->latitude, at->longitude, IM_COL32(255, 140, 40, 255));
+    if (g.anchor_open && g.anchor_map == 0) {
+        std::string ignored;
+        if (const auto at = parse_coordinates(g.anchor_place, ignored)) mark(at->latitude, at->longitude, IM_COL32(255, 255, 255, 255));
+    }
+    {
+        const auto nw = to_geo(p0), se = to_geo(p1);
+        g.map_seen = GeoBox{nw.latitude, se.latitude, nw.longitude, se.longitude};
+    }
+    // The press: a click chooses the tile under it, a drag a box (while the
+    // project's point is picked: that).
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         const auto geo = to_geo(io.MousePos);
         g.drag_from = std::array{geo.latitude, geo.longitude};
@@ -825,21 +1173,15 @@ void TerrainTools::draw_geodata_map() {
         const auto here = to_geo(io.MousePos);
         const GeoBox box{(std::max)((*g.drag_from)[0], here.latitude), (std::min)((*g.drag_from)[0], here.latitude),
                          (std::min)((*g.drag_from)[1], here.longitude), (std::max)((*g.drag_from)[1], here.longitude)};
-        if (g.dragging) list->AddRect(to_screen(box.north, box.west), to_screen(box.south, box.east), IM_COL32(255, 255, 255, 230), 0.0f, 0, 1.5f);
+        if (g.dragging && !g.anchor_pick) list->AddRect(to_screen(box.north, box.west), to_screen(box.south, box.east), IM_COL32(255, 255, 255, 230), 0.0f, 0, 1.5f);
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            if (g.dragging) {
+            if (g.anchor_pick) {
+                std::snprintf(g.anchor_place, sizeof g.anchor_place, "%.5f, %.5f", here.latitude, here.longitude);
+                g.anchor_pick = false;
+            } else if (g.dragging) {
                 geodata_choose_box(box);
-            } else if (const auto key = tile_at(here.latitude, here.longitude)) {
-                const auto it = std::find(g.chosen.begin(), g.chosen.end(), *key);
-                if (io.KeyCtrl) {
-                    if (it != g.chosen.end()) g.chosen.erase(it);
-                    else g.chosen.push_back(*key);
-                } else {
-                    g.chosen = {*key};
-                }
-                g.box.reset();
-                g.clip = false;
-                g.map_note = g.chosen.size() > dem_most_tiles ? trf("%zu tiles is too many at once: at most %zu.", g.chosen.size(), dem_most_tiles) : std::string();
+            } else {
+                geodata_choose(here, io.KeyCtrl);
             }
             g.drag_from.reset();
             g.dragging = false;
@@ -847,11 +1189,21 @@ void TerrainTools::draw_geodata_map() {
     }
     // The tile under the cursor, and where it is.
     if (hovered && !g.dragging) {
-        const auto geo = to_geo(io.MousePos);
-        if (const auto key = tile_at(geo.latitude, geo.longitude)) {
+        const auto here = to_geo(io.MousePos);
+        const formats::GeoAnchor anchor{
+            .tile_x = start_tile().first, .tile_z = start_tile().second, .latitude = here.latitude, .longitude = here.longitude};
+        // No place yet: the click puts the start tile here.
+        const bool ties = open && !(io.KeyCtrl && g.pending) && anchor.valid();
+        const auto under = ties ? formats::RouteGeo(anchor) : geo;
+        if (g.anchor_pick) {
+            picture_label(list, io.MousePos, trf("%.5f, %.5f", here.latitude, here.longitude), p0, size);
+        } else if (const auto key = tile_at(under, here.latitude, here.longitude)) {
             if (g.zoom >= 8.0)
-                if (const auto corners = corners_of(*key)) polygon(*corners, IM_COL32(255, 255, 255, 200), 1.5f, 0);
-            picture_label(list, io.MousePos, trf("%.5f, %.5f: tile %d, %d", geo.latitude, geo.longitude, key->first, key->second), p0, size);
+                if (const auto corners = corners_of(under, *key)) polygon(*corners, IM_COL32(255, 255, 255, 200), 1.5f, 0);
+            picture_label(list, io.MousePos,
+                          ties ? trf("%.5f, %.5f: tile %d, %d goes here", here.latitude, here.longitude, key->first, key->second)
+                               : trf("%.5f, %.5f: tile %d, %d", here.latitude, here.longitude, key->first, key->second),
+                          p0, size);
         }
     }
     // OpenStreetMap's tiles are never shown without its credit.
@@ -880,14 +1232,20 @@ void TerrainTools::add_geodata_tool(mcp::Endpoint& endpoint) {
                        "(degrees; clip: only inside it), or of the tile at point (\"53.76, 87.13\"), downloaded (Terrain Tiles, "
                        "Copernicus GLO-30: no key) or read from files, on a thread of its own: it returns at once; status: what it is "
                        "doing, then the preview shown (heights, tiles made and changed); apply: one step of the undo; cancel; "
-                       "map: the map window opened (at point, its tile chosen); open_there: after the first ground of a project "
+                       "map: the map window opened (at point, its tile chosen); anchor: where the project is on the globe, or, with map, "
+                       "tile or point, tied there (one step of the undo; the relief already placed stays on its tiles): map own, a point of "
+                       "its own round which nothing is distorted (tile's middle at point; none given: its start tile, the place it has "
+                       "now), or msts, MSTS's map as RTS routes are. A new project has no place: the first point or box loaded is its "
+                       "start tile's, kept when it is applied; open_there: after the first ground of a project "
                        "applied too far from the view, the project saved, built and its route opened there (the editor starts again). "
                        "source, files, offset, multiplier, smoothing, feather, fill_voids, cache: kept as the window's settings.",
-        .input_schema = object_schema({{"action", enum_schema({"load", "status", "apply", "cancel", "map", "open_there"}, "What to do.")},
+        .input_schema = object_schema({{"action", enum_schema({"load", "status", "apply", "cancel", "map", "anchor", "open_there"}, "What to do.")},
                                        {"tiles", typed_schema("array", "Tiles, each [tile_x, tile_z].")},
                                        {"box", typed_schema("object", "{north, south, west, east}, degrees: its tiles.")},
                                        {"clip", typed_schema("boolean", "With box: only inside it (the ground round it kept).")},
                                        {"point", typed_schema("string", "A place, \"53.76, 87.13\" as a web map gives it: its tile.")},
+                                       {"map", enum_schema({"own", "msts"}, "anchor: a point of the project's own, or MSTS's map.")},
+                                       {"tile", typed_schema("array", "anchor: the tile whose middle is at point, [tile_x, tile_z].")},
                                        {"source", enum_schema({"terrain_tiles", "copernicus", "files"}, "Where the heights come from.")},
                                        {"files", typed_schema("array", "source files: .hgt, .hgt.gz, .tif files or folders.")},
                                        {"offset", typed_schema("number", "Metres added.")},
@@ -925,7 +1283,8 @@ void TerrainTools::add_geodata_tool(mcp::Endpoint& endpoint) {
                                                   {"status", mcp::string_value(geodata_status())},
                                                   {"shown", mcp::boolean_value(import_ && g.shown)},
                                                   {"too_far_to_show", mcp::boolean_value(g.far)},
-                                                  {"open_there_offered", mcp::boolean_value(g.reopen)}});
+                                                  {"open_there_offered", mcp::boolean_value(g.reopen)},
+                                                  {"place", geodata_place()}});
                     if (g.loader->busy()) {
                         const auto p = g.loader->progress();
                         mcp::set_member(out, "done", mcp::number_value(static_cast<double>(p.cells_done)));
@@ -949,6 +1308,34 @@ void TerrainTools::add_geodata_tool(mcp::Endpoint& endpoint) {
                     return reply(mcp::text_result(json5::write(out, {.strict = true})));
                 }
                 if (!frame_.world || !frame_.world->active()) return reply(mcp::text_result("the live world is off", true));
+                if (action == "anchor") {
+                    const auto *map = args.find("map"), *tile = args.find("tile"), *p = args.find("point");
+                    if (map || tile || p) {
+                        std::optional<formats::GeoAnchor> anchor;
+                        std::string error;
+                        if (string_of(map, "own") != "msts") {
+                            const auto geo = map_geo();
+                            auto key = geo.anchor() ? TerrainKey{geo.anchor()->tile_x, geo.anchor()->tile_z} : start_tile();
+                            if (tile) {
+                                if (!tile->is_array() || tile->items.size() != 2 || !tile->items[0].is_number() || !tile->items[1].is_number())
+                                    return reply(mcp::text_result("tile: [tile_x, tile_z]", true));
+                                key = {static_cast<std::int32_t>(tile->items[0].number), static_cast<std::int32_t>(tile->items[1].number)};
+                            }
+                            auto at = geo.geo_point(key.first, key.second, 0.0, 0.0);
+                            if (p) {
+                                at = parse_coordinates(string_of(p), error);
+                                if (!at) return reply(mcp::text_result(error, true));
+                            }
+                            if (!at) return reply(mcp::text_result("point: the tile has no place yet", true));
+                            anchor = formats::GeoAnchor{.tile_x = key.first, .tile_z = key.second, .latitude = at->latitude, .longitude = at->longitude};
+                        }
+                        frame_.world->set_step_prefix("MCP: ");
+                        const bool tied = set_anchor(anchor, error);
+                        frame_.world->set_step_prefix({});
+                        if (!tied) return reply(mcp::text_result(error, true));
+                    }
+                    return reply(mcp::text_result(json5::write(geodata_place(), {.strict = true})));
+                }
                 if (action == "apply") {
                     if (!import_ || !g.shown) return reply(mcp::text_result("no relief shown: load first, then wait for status shown", true));
                     frame_.world->set_step_prefix("MCP: ");
@@ -960,7 +1347,7 @@ void TerrainTools::add_geodata_tool(mcp::Endpoint& endpoint) {
                                                                                   {"undo_next", mcp::string_value(frame_.world->undo().undo_name())}}),
                                                                {.strict = true})));
                 }
-                if (action != "load") return reply(mcp::text_result("action: load, status, apply, cancel or map", true));
+                if (action != "load") return reply(mcp::text_result("action: load, status, apply, cancel, map, anchor or open_there", true));
                 auto& r = g.request;
                 if (const auto* s = args.find("source"); s && s->is_string()) {
                     const auto source = dem_source_of(s->string);
@@ -991,9 +1378,9 @@ void TerrainTools::add_geodata_tool(mcp::Endpoint& endpoint) {
                     std::string error;
                     const auto point = parse_coordinates(p->string, error);
                     if (!point) return reply(mcp::text_result(error, true));
-                    const auto key = tile_at(point->latitude, point->longitude);
-                    if (!key) return reply(mcp::text_result("the place is off MSTS's map", true));
-                    tiles.push_back(*key);
+                    geodata_choose(*point, false);
+                    if (!g.map_note.empty() || g.chosen.empty()) return reply(mcp::text_result(g.map_note, true));
+                    tiles.push_back(g.chosen.front());
                 }
                 if (box && tiles.empty()) {
                     geodata_choose_box(*box);
@@ -1005,7 +1392,7 @@ void TerrainTools::add_geodata_tool(mcp::Endpoint& endpoint) {
                 if (!geodata_load(tiles, clip ? box : std::nullopt, error)) return reply(mcp::text_result(error, true));
                 std::vector<json5::Value> list;
                 for (const auto& [x, z] : g.loading_tiles) list.push_back(mcp::array_value({mcp::number_value(x), mcp::number_value(z)}));
-                reply(mcp::text_result(json5::write(mcp::object_value({{"loading", mcp::boolean_value(true)}, {"tiles", mcp::array_value(std::move(list))}}),
+                reply(mcp::text_result(json5::write(mcp::object_value({{"loading", mcp::boolean_value(true)}, {"tiles", mcp::array_value(std::move(list))}, {"place", geodata_place()}}),
                                                     {.strict = true})));
             },
     });

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <string>
 
 namespace openrts::renderer::rts {
@@ -108,6 +109,11 @@ FixedFunctionState apply_material(const PrimitiveMaterial& material) noexcept {
 
 int object_pass(const std::uint16_t flags) noexcept {
     return (flags & primitive_translucent) != 0 ? translucent_pass : opaque_pass;
+}
+
+float looped_frame(const std::uint32_t frame_count, const std::uint32_t frame_rate, const double time) noexcept {
+    if (frame_count <= 1) return 0.0f;
+    return static_cast<float>(std::fmod(time * static_cast<double>((std::max)(frame_rate, 1u)), static_cast<double>(frame_count)));
 }
 
 int object_pass(const std::uint16_t model_flags, const std::uint32_t static_flags) noexcept {

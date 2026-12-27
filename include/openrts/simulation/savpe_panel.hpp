@@ -44,6 +44,26 @@ struct SavpeControls {
 };
 [[nodiscard]] SavpeControls savpe_controls(const std::vector<formats::EngineParameter>& parameters);
 
+// An informer without a screen or keys of its own (docs/savpe.md): the same
+// AuxLibrary with USAVP_MODE and none of the САВПЭ's (the ЭП2Д's). Its train
+// number is the one entered on the КЛУБ, as the train's own screen shows it.
+[[nodiscard]] bool savpe_informer(const std::vector<formats::EngineParameter>& parameters);
+
+// The number of such a train: which one entered on the КЛУБ is taken, once
+// each time another is entered.
+class InformerNumber {
+public:
+    // Each frame: the КЛУБ's number (0: none), the timetable's it goes by
+    // now (0: none). Something to take: the number just entered.
+    [[nodiscard]] std::optional<std::uint32_t> step(std::uint32_t entered, std::uint32_t going_by) noexcept;
+    // Another train.
+    void reset() noexcept { *this = {}; }
+
+private:
+    bool looked_ = false;
+    std::uint32_t last_ = 0; // the number entered last, 0 none yet
+};
+
 enum class SavpeKey : std::uint8_t { go, f1, f2, limit, extra, mode, test, pause, minus, digit };
 
 // What the screen shows of the train, each frame.
@@ -54,7 +74,11 @@ struct SavpePanelInputs {
     std::uint32_t aspect = 8;     // the cab's locomotive signal (Cabin::Signal: 0 К, 1 КЖ, 2 Б, 3-5 Ж, 6-7 З), 8: none
     float signal_distance = -1.0f; // m to the next signal, -1: none
     std::optional<double> place;  // the leading end in metres along the route (SavpeDevice's), none: not known
+    std::optional<float> grade;   // under the train, per mille, + uphill the way it goes; none: not known
 };
+// The grade as the screen writes it: tenths, uphill without a sign, downhill
+// with a minus (testers 2026-12-26).
+[[nodiscard]] std::u16string savpe_grade_text(std::optional<float> grade);
 
 // The device's screen and keys. Its pages as the installed one's: power on,
 // some 10 s of its name with a blinking block, then the run screen (the
@@ -100,6 +124,18 @@ public:
     // the route as a timetable gives them.
     void set_stops(std::vector<double> along, std::vector<double> lengths, std::vector<double> arrival = {},
                    std::vector<double> departure = {});
+    // Another path for the same train (SavpeDevice::carry_on): its ПУСК
+    // stays pressed, the way it counts goes on to the stop next after those
+    // behind it. `were`: which of its stops till now each one is, -1 none.
+    void change_stops(std::vector<double> along, std::vector<double> lengths, std::vector<double> arrival,
+                      std::vector<double> departure, const std::vector<int>& were);
+    // The same stops, their platforms where the train really goes
+    // (SavpeDevice::set_platforms): the count goes on.
+    void move_stops(const std::vector<double>& along, std::vector<double> lengths) {
+        if (along.size() != along_.size() || lengths.size() != along.size()) return;
+        along_ = along;
+        lengths_ = std::move(lengths);
+    }
     void set_train(std::uint32_t number) noexcept { train_ = number; }
     void set_route(int route) noexcept { route_ = route; }
     // The dates of its date page («dd.mm.yy»): today's and its base's.

@@ -470,6 +470,14 @@ std::optional<std::string> benchmark_upload_json(const std::string_view result_j
     upload.kind = Kind::object;
     for (const auto& [key, value] : root.members) {
         if (key == "route_version") continue;
+        // The number alone: the site takes no build's label after it
+        // ("0.78.0 (nightly f1a6b90)").
+        if (key == "version" && value.is_string()) {
+            Value number = value;
+            number.string = value.string.substr(0, value.string.find(' '));
+            upload.members.emplace_back(key, std::move(number));
+            continue;
+        }
         if (key == "computer" && value.is_object()) {
             Value computer;
             computer.kind = Kind::object;

@@ -44,9 +44,10 @@ bool SceneLists::refresh(const renderer::RouteStreamer& streamer, renderer::Mode
         return true;
     }
     using Kind = formats::WorldObjectKind;
+    ShapeModels models(streamer, library);
     for (std::uint32_t i = 0; i < count; ++i) {
         const auto& instance = visible[i];
-        auto* model = instance.source_path.empty() ? nullptr : library.find(instance.source_path);
+        auto* model = models.find(instance);
         const Entry entry{i, model};
         if ((model && !model->lights().empty()) || (instance.lights && !instance.lights->empty())) lamps_.push_back(entry);
         switch (instance.kind) {

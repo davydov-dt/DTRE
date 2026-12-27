@@ -18,6 +18,7 @@
 namespace openrts::simulation {
 
 class TrackNetwork;
+class TrackTraveller;
 class Train;
 struct RouteLeg;
 
@@ -188,6 +189,18 @@ public:
     };
     [[nodiscard]] std::vector<Stretch> stretches(std::uint32_t node) const;
 
+    // The neutral inserts of alternating current along a train's way, for the
+    // profile strip's signs (testers 2026-12-25): wire in no electrosection
+    // with alternating current's on both sides, by the route's own files,
+    // whatever is switched off now. From `lead` (the leading end, facing the
+    // way it goes) `ahead` m forward and `behind` m back, through the
+    // junctions as they are set; m from it, ahead +, by distance.
+    struct NeutralInsert {
+        double from{}, to{};
+        bool from_seen = true, to_seen = true; // off: it goes on past the way looked at
+    };
+    [[nodiscard]] std::vector<NeutralInsert> neutral_inserts(const TrackTraveller& lead, double ahead, double behind) const;
+
     // Whether `engine` (electric, without a DLL: openRTS's default logic) can
     // take power from `supply`: some voltage of a kind one of its
     // WorksOnLineVoltages has (by the frequency: AC or DC), or of any kind
@@ -203,6 +216,10 @@ private:
     [[nodiscard]] float source_frequency(const formats::ElectroPowerSource& source) const;
     [[nodiscard]] const formats::ElectricSupplyType* type_of(const formats::ElectroPowerSource& source) const;
     [[nodiscard]] bool wire_at(const formats::NodeElectrification& node, double offset) const;
+    // What the route's files put over a point: no wire, wire in no
+    // electrosection, or the kind of current of the section's sources.
+    enum class FileWire : std::uint8_t { none, neutral, ac, dc };
+    [[nodiscard]] FileWire file_wire(std::uint32_t node, double offset) const;
     [[nodiscard]] const formats::ElectricityPiece* piece_at(const formats::NodeElectrification& node, double offset) const;
 
     formats::RouteElectrification data_;

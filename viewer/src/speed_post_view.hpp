@@ -74,6 +74,10 @@ private:
         std::vector<std::array<float, 4>> signs;
         std::vector<std::string> texts; // a two-sided post's, one per sign (none: `text` on each)
         std::array<float, 3> size{};
+        // Its digits where it stands (collect), made again when it moves
+        // (the scene's origin, the editor).
+        glm::mat4 placed_by{0.0f};
+        std::vector<PostDigitVertex> placed;
     };
     const formats::WorldObjectPlacement* world_object(const Key& key);
     std::optional<core::VirtualPath> texture_path(const std::string& name) const;

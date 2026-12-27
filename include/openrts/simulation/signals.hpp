@@ -15,6 +15,7 @@
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/formats/signal_script.hpp>
 #include <openrts/simulation/track_network.hpp>
+#include <openrts/simulation/train_route.hpp>
 
 // The signals of a route as RTS runs them (docs/reverse/signals.md, plan in
 // docs/signals.md): compiled scripts on a register VM, block_state and
@@ -136,6 +137,44 @@ struct LitLight {
 // (an invisible marker's "No Light").
 [[nodiscard]] std::vector<LitLight> head_lights(const SignalHead& head, const formats::SignalConfig& config);
 
+// A signal mast's lamps for the invitation, by its heads' types (null ones passed over). The invitation
+// is a lunar-white light, flashing: an entry signal's own lens for it, an exit or a route signal's
+// shunting white.
+//   train: a head of function NORMAL with a yellow or a green lamp, a train signal's (a shunting
+//          signal has neither);
+//   white: a white lens: a white lamp no smaller than half the head's largest red, yellow, green or
+//          blue lamp (of the mast's, on a head with none of those). A route indicator's small whitish
+//          lamps are not one. Whether an aspect of the type lights it is not asked: on the routes'
+//          types RESTRICTING lights it on most heads and nothing on some that have the lens.
+// A train signal without the white has nothing to show the invitation by: an additional entry signal
+// from the wrong track is often yellow, red, yellow.
+struct InvitationLamps {
+    bool train = false;
+    bool white = false;
+    [[nodiscard]] bool missing() const noexcept { return train && !white; }
+};
+[[nodiscard]] InvitationLamps invitation_lamps(std::span<const formats::SignalType* const> types, const formats::SignalConfig& config);
+// The white lens may stand apart from the mast's heads, a signal item of its own: RTS routes have such
+// a head (T_Head_I: one white lamp, function DISTANCE) 1 to 7 m along the track from the mast's
+// items, on the same vector node, facing the same way (the test installs, 2026-12-25). How far along
+// the track it is looked for:
+inline constexpr double invitation_head_reach = 10.0;
+// `apart`, the head types of another signal at such a place, is `mast`'s white lens: it has no red,
+// yellow, green or blue lamp, and a white one no smaller than half the mast's largest lens. A route
+// indicator (small lamps) and a shunting signal (its blue lamp) are none.
+[[nodiscard]] bool white_lens_apart(std::span<const formats::SignalType* const> mast, std::span<const formats::SignalType* const> apart,
+                                    const formats::SignalConfig& config);
+// The same of a mast's heads (indices into `all`, SignalSystem::heads()), a white lens standing apart
+// counted to it: the placed heads of `all` on its first placed head's node, facing its way, within
+// invitation_head_reach of it (those at one offset together, white_lens_apart).
+[[nodiscard]] InvitationLamps invitation_lamps(std::span<const SignalHead> all, std::span<const std::uint32_t> heads, const formats::SignalConfig& config);
+
+// A shunting signal by its lamps: a white lens with a blue or a red one, no yellow and no green on any
+// head, the white one's head never at CLEAR (a covering signal's, "Светофор прикрытия", is). By the head's function it is not told: the routes' "Маневровый ... БС" (blue, white) are of
+// function INFO or DISTANCE, "... КБ" (red, white) of NORMAL, none of SHUNTING (the test installs,
+// 2026-12-25). It gives no ALSN codes.
+[[nodiscard]] bool shunting_signal(std::span<const formats::SignalType* const> types, const formats::SignalConfig& config);
+
 // A signal object along a train's way as RTS hands it to a locomotive DLL's
 // ALSN (SignalsInfo, 0x508520): the strongest aspect of its heads of each
 // function, which functions it has, and the speed the train obeys there.
@@ -146,6 +185,7 @@ struct SignalPosition {
     std::uint32_t aspect[4]{};
     std::uint32_t flags{}; // 1 normal, 2 distance, 4 shunting, 8 info (ts.h SignalsInfo::Flags)
     float speed = -1.0f;   // m/s
+    bool shunting = false; // shunting_signal(): openRTS's КЛУБ's, not the DLLs'
 };
 
 // A train's leading end passed a signal object.
@@ -211,11 +251,13 @@ public:
     [[nodiscard]] std::vector<SignalPass> take_passes();
     [[nodiscard]] const SignalStats& stats() const noexcept { return stats_; }
     [[nodiscard]] const std::vector<std::string>& messages() const noexcept { return messages_; }
-    // Movement authority: metres ahead of a train's leading end reserved for
-    // it (its path's reserved junctions, simulation::Dispatcher). Heads
-    // beyond it run with `enabled` 0 (RTS 0x508520: beyond the train's path
-    // or reservation end). No value: unlimited (a train without a path).
-    void set_authority(std::function<std::optional<double>(const Train&)> authority);
+    // Movement authority: the way reserved for a train on its path (its
+    // reserved junctions, simulation::Dispatcher). Heads beyond it, and
+    // those ahead of the end the path does not lead by, run with `enabled` 0
+    // (RTS 0x508520: beyond the train's path or reservation end). A train
+    // that does not run against its path looks along it, whichever end it
+    // last moved by. No value: unlimited (a train without a path).
+    void set_authority(std::function<std::optional<ReservedWay>(const Train&)> authority);
     // The player's train (RTS train types 1 and 4). RTS runs the signals
     // ahead of both its ends every step, whichever way it moves or when it
     // stands (0x508520: the front pass and the rear pass). Other trains: the
@@ -230,7 +272,8 @@ public:
     [[nodiscard]] TrainSignalSettings train_settings(std::uint64_t train) const;
     // Debug/test: run every head every step instead of only changed ones.
     void set_full_evaluation(bool on) noexcept { full_evaluation_ = on; }
-    // block_state / route_set of a head right now (debug panel).
+    // block_state / route_set of a head right now (debug panel). They walk the
+    // track with the step's own notes: one thread at a time, as update().
     [[nodiscard]] int block_state(std::uint32_t head, int mask = 0) const;
     [[nodiscard]] int route_set(std::uint32_t head, int mask = 0) const;
     // Locals of a head's script (shared by every head of that type).
@@ -268,14 +311,18 @@ public:
     [[nodiscard]] bool unit_pinned(std::uint32_t unit) const;
     // A mode (the console's "open" / "automatic block", a route, a type's
     // switch): its heads run at once with it (0x40CD40); manual then holds
-    // what they give with `enabled` 0. Unpins it.
+    // what they give with `enabled` 0. Unpins it. A manual unit that only
+    // repeats (no NORMAL or SHUNTING head) does not hold that: update()
+    // runs it on with `enabled` 0 when the signal ahead changes, till an
+    // aspect is held on it (hold_aspect).
     void set_unit_mode(std::uint32_t unit, UnitMode mode);
     // Manual at `aspect` (0x40C714): its heads run once with `enabled` 0,
     // then the first head of its lowest function whose type has the aspect
     // shows it (its draw state and speed) and its other heads go dark; when
     // none has it, every head takes the aspect with the type's draw state
     // for it, else for STOP, else for STOP_AND_PROCEED. `pinned`: the
-    // dispatcher picked it.
+    // dispatcher picked it. Held till its next mode (set_unit_mode,
+    // restore_defaults): no script of it runs meanwhile.
     void hold_aspect(std::uint32_t unit, formats::SignalAspect aspect, bool pinned);
     void set_defaults(std::uint32_t unit, const UnitDefaults& defaults);
     [[nodiscard]] std::optional<UnitDefaults> defaults(std::uint32_t unit) const;

@@ -6,7 +6,8 @@ of the common order in `roadmap.md` §9), 2.2–2.5 (2026-12-08); 3.1,
 objects (2026-12-08); 3.2, the terrain tile's format and the height
 sampler (2026-12-09) and its CDLOD renderer (2026-12-11); 3.3, the
 terrain tools, 3.4, the map overlays, and 3.5, the terrain converter
-(2026-12-18); stage 4, parts 1–7, and stage 5, parts 1–5 (2026-12-18); stages 6–8 and
+(2026-12-18); stage 4, parts 1–7, and stage 5, parts 1–5 (2026-12-18); stage 6's
+prefabs (2026-12-25); the rest of stages 6–8 and
 the acceptance test planned (2026-12-20). Each has "Built" under it. The order in which openRTS's
 map editor is built, on the design in `scene.md` (objects and components,
 scenes in JSON5) and `assets.md` (assets, importing, building). Each stage
@@ -110,7 +111,7 @@ looked at and given what the F12 inspector does.
 - The editor always runs with the HDR frame. A material view chosen in
   the old renderer turns the new one on (said in the log; F10 turns it
   back); only on OpenGL it cannot, and the View menu says so.
-- The chosen lamp's gizmo is the Edit bar's: Moving (W) for its arrows,
+- The chosen lamp's gizmo is the toolbar's: Moving (W) for its arrows,
   Turning (E) for its rings, World/Local beside them; the F12 inspector's
   small "Tools" window is not shown in the editor. The Play tab has none of
   the editor's marks: no box round the chosen object, no lamps, no gizmo.
@@ -215,8 +216,9 @@ looked at and given what the F12 inspector does.
      objects on it are locked until ⏹.
    - Only the tab being looked at is drawn. With the two tabs side by
      side, the other shows its last frame; both live is "Later".
-8. **The Edit tab's bar.** Every button has its caption: the meaning is in
-   the label, not in a tooltip.
+8. **The Edit tab's bar** (since 2026-12-25 its buttons stand in the one
+   toolbar under the menu: "The editor's look"). Every button has its
+   caption: the meaning is in the label, not in a tooltip.
    - Tools: Select Q, Move W, Rotate E, Scale R, Terrain T, Track Y,
      Track objects U. The last three are greyed out until their stages.
    - Snapping:
@@ -266,7 +268,8 @@ looked at and given what the F12 inspector does.
 12. **Starting it.**
     - `--editor [--project <folder> | --route <name>]`.
     - With neither, a start page: recent projects, "New", "Open",
-      "Convert an RTS route".
+      "Convert an RTS route" (built 2026-12-25 as the start screen over
+      the Edit picture while no project is open: "The editor's look").
     - An "Editor" button in the launcher (`game/src/launcher.cpp`).
 13. **MCP v1** (below, "MCP").
 
@@ -282,6 +285,161 @@ looked at and given what the F12 inspector does.
 - side effects of the docking branch (the server's window, ImGuizmo);
 - HUD places missed;
 - the TAA and DLSS targets made again on every resize.
+
+## The editor's look (built 2026-12-25)
+
+**Goal:** the editor reads as one tool: one palette, one way a button
+looks, icons and pictures where there were rows of names. Nothing that
+took one click takes two; the keys, the commands and MCP's names stay.
+
+- **The theme** (`include/openrts/ui/look.hpp`, `ui/src/look.cpp`, in
+  `openrts_ui`): the colours, spacing, rounding, fonts and icons in one
+  place, kin to the start menu's (`viewer/src/menu_style.hpp`): a calm
+  dark ground and one accent. Text is in a proportional font (Segoe UI;
+  without it Tahoma, Arial, Verdana, DejaVu Sans or Noto Sans); the
+  monospaced one (Consolas, Lucida Console, Courier New, DejaVu Sans
+  Mono) stays for the Log. A table's numbers are in the text's font
+  (its digits are one width) at their column's right edge, digit under
+  digit. A field, a tick box, a round switch and a button have a thin
+  rim: an empty box is seen on the panel.
+  - It is not the program's ImGui style. `ui::look::Scope` puts it on
+    round the editor's own windows and takes it off again, so the game's
+    windows (the F12 inspector, the panel, the HUD and the track control
+    in the Play tab) look as they did: ImGui's style and font after the
+    editor's frame are those before it (`tests/editor_look_test.cpp`).
+    The game's windows the editor keeps docked (Settings, the Log, the
+    viewer's Hierarchy and Inspector, the Map tab) do get it.
+  - The icons are the editor's own: strokes on a 16 unit grid, drawn by
+    code (`ui/src/look_icons.cpp`) into the font atlas as glyphs from
+    U+E000, so any label takes one (`look::label(icon, text)`). No icon
+    font is shipped.
+  - The interface's scale: View → "Interface scale", 100 to 200 %, the
+    system's by default (`ui_scale` in `editor.json5`; 0 is the
+    system's). The fonts are made again at the scale; a size in the
+    code goes through `look::px()`.
+  - The tabs round the picture are "Edit", "Play" and "Map" («Мир»,
+    «Игра», «Карта»), without the English word after them. The windows
+    of the right column have short names on their tabs ("Model",
+    "Ground", "Track laying", "Track objects"); a tab's cross shows
+    under the mouse, and only on a tab with room for it beside the
+    name (tabs that do not fit their row are squeezed, ImGui's way).
+- **The toolbar**: one bar under the menu, across the window, in place of
+  the main bar and the Edit tab's bar: Play, Pause, Stop | Build | the
+  tools (an icon, the name, the key; the chosen one filled with the
+  accent) | at the right Local/World, Pivot/Centre, Snapping and the
+  menus "Steps", "View", "Show", "Camera". It is one row in a window
+  1920 wide; a narrower window wraps it by groups and nothing is cut
+  off. The tools' keys beside their names go first when they would cost
+  a row (the Tools menu and the tool's line over the picture have
+  them). The commands and the keys are the same.
+- **The Inspector and the Hierarchy** of the live world
+  (`editor/src/objects.cpp`, `field_ui.cpp`): a component is a card with
+  its icon and a header that folds; a field's label and its value stand
+  in two columns, the unit in the label; a position's numbers are X, Y,
+  Z in the gizmo's colours (in a narrow window the three stand in a row
+  under their label, in a still narrower one under one another: a
+  number is never cut off); a list's name longer than the label column
+  runs on over the value's; the Inspector does not scroll sideways: its
+  lines wrap. A row of the tree has its kind's icon, then the name, then
+  dim what else it is ("(tied to the track)", "(hidden)", "(off)" for
+  one that is not active, its name dim too: the kind is
+  the icon's to say); a row longer than the window ends in "..." there,
+  and the tree scrolls sideways; "Save" is lit while something is not
+  saved; with nothing chosen the Inspector says what to click. The
+  converted RTS objects' fields and kinds have their Russian
+  (`ui/src/text_fields.cpp`).
+- **The windows' first places** (and after View → "Reset the windows'
+  layout"): the Hierarchy, the Inspector and the strip below are as
+  large as their words need (200 to 340 and 280 to 420 px wide, the
+  strip 170 to 340 px high, at 100 %), not a share of the editor's
+  window, so in a window of 1280 × 720 the picture keeps most of the
+  room. A layout already kept stays as it is.
+- **The start screen** (`editor/src/start_screen.cpp`): while no project
+  is open it lies over the Edit picture. Three large cards, "New
+  project", "Open project" and "Convert an RTS route", open the File
+  menu's dialogs; under them the recent projects are cards with a
+  picture, the name and when it was opened (four at most; the File menu
+  has them all). "Look at the route", Esc or a click beside it puts it
+  away; the line over the picture then says why the route is only
+  looked at and has the button "Getting started" that brings it back.
+  Closing the project brings it back as well. In a low picture the
+  cards get smaller, then their names take one line; with no room even
+  for those the screen is the three large cards alone.
+  - A project's picture is the Edit picture made small (480 × 270),
+    taken three seconds after the project's own route is shown, when it
+    has none, and again after a save. It is kept in the user's folder
+    (`editor_thumbs/`), never in the project; the times are in
+    `editor.json5` (`recent_times`).
+  - MCP: `start_screen` with `show` puts it away or brings it back (a
+    snapshot of the whole window then shows the picture);
+    `editor_state` has `start_screen`.
+- **The dialogs** of the project (New project, Open project, Convert an
+  RTS route, "The route is converted") and the question at closing with
+  something not saved are in one style (`look::begin_dialog`,
+  `look::dialog_buttons`): a label at the left and its field at the
+  right, the main button in the accent at the bottom right; Enter
+  presses it, Esc goes back. A folder's field has "Browse..." beside it:
+  the system's folder dialog (`Bridge::pick_folder`, Windows).
+- **What is not saved is asked about** before it would be lost
+  (`Host::Impl::let_go`), not only when the window closes: File > New,
+  Open, Recent projects and Close the project, a converted route's
+  project opening by itself, and the editor starting again on the
+  project's route ("Update the track" too, when
+  something was changed during the build). "Save the changes?" lists the
+  files; Save, Do not save or Cancel, and what was asked for goes on
+  after the first two. The consist and a model's material (the Model
+  window) are no project's: another project leaves them as they are, only
+  the editor's end asks about them. A material changed and not saved is
+  kept while another model is chosen. A recent project that is not there
+  any more: the Open dialog says so. An editor that did not end by itself
+  asks when its project is opened again (2.6).
+- **A tool and its window go together:** choosing Terrain, Track
+  objects or Fill opens its window, another tool closes it (Terrain's
+  stays while a height map is set up there; the Track window stays). The
+  chosen tool pressed again brings its window to the front.
+- **Over the Edit picture**: a compass in the top right corner (its top
+  is where the camera looks, the red mark on its rim is north, the
+  number is the course from north); the
+  chosen tool's line at the bottom left: its icon, name and key and
+  what the mouse does with it (the track tools' own line while they
+  have one); above it short messages that fade: "Saved", a build's end,
+  why a save failed, a play session's start, the camera's speed as the
+  wheel sets it.
+- **The status bar** is shorter: the route, what is chosen and not
+  saved, where the camera is; at the right the project's build with a
+  mark in its state's colour, MCP ("MCP: port N", "MCP: <client>") and
+  the editor's rate. A narrow window drops the camera's place, then the
+  rate, then MCP: nothing is cut off.
+- **The Assets and the Consist windows** are in it too, what they do
+  and say as before: buttons with icons (Build, the consist's New,
+  Open, Save, Show on the track, lit while the consist stands there),
+  the path over the list as quiet buttons, a lens in the search
+  fields, a folder's or a file's kind as an icon before its name in
+  the tables, sections' titles, the palette's colours for errors and
+  warnings, the numbers of the cars' table at their column's right
+  edge, the consist's small dialogs as the project's; tiles grow with
+  the interface's scale. Rows of ticks and buttons go a row lower
+  instead of past the window's edge.
+- **For the other windows** (the tools' windows move to it one by one):
+  `look::button` (an icon and a caption; chosen,
+  main, quiet), `look::Flow` (a row of buttons that wraps),
+  `look::section`, `look::begin_card`/`end_card`,
+  `look::begin_form`/`form_row`/`form_wide`, `look::drag_axes`,
+  `look::search_field`, `look::tile_button`, `look::picture_card`,
+  `look::chip`, `look::note`, `look::hint`, `look::empty_state`,
+  `look::toast`, `look::begin_dialog`/`dialog_buttons`,
+  `look::checkbox`. A window drawn outside `Host`'s frame puts
+  `const ui::look::Scope look;` before its `Begin`.
+- **The Ground window** says when the ground under the camera has no
+  cover (a new project's ground is grey) and which brush lays one.
+
+**Checks:** `openrts.editor_look` (the style and the font round the
+editor's frame, the icons, the scale, the toolbar's rows at 1920, 1280
+and 1000, the start screen without a project), `openrts.editor_unsaved`
+(the question about what is not saved, by its menus and buttons, and what
+is in the files after each answer) and `openrts.ui_text`;
+snapshots of the whole window at 1280 × 720, 1920 × 1080 and
+2560 × 1440, at 100 and 150 %, in Russian and in English.
 
 ## Stage 2: the representation, projects, building, the converter
 
@@ -419,7 +577,7 @@ xxHash in `core/hash.*`), `assets::Model` (`assets/model.*`), the
 forests, cargo, the car box; dyntrack bends a `Model`), the load order in
 `assets/model_loader.*` (`<file>.orc`, the user data's `cache/assets/`,
 the importer). The renderer, the cab, signals, crossings, cargo and the
-cars' rigs take `assets::Model`. The gate: `openrts.content.asset_model`
+cars' rigs take `assets::Model`. The gate: `openrts.content.asset_model_0` … `_3`
 compares all 11 206 `.s` of Kuban_RTS and GLOBAL with their former fields
 and round-trips them through `.orc` and the cache; render-check (rts, pbr)
 gives the same images as before (the scenes that change from run to run
@@ -445,15 +603,17 @@ length and cut step from the model's description.
   Scenes/         route.scene.json5, tiles/<x>_<z>.scene.json5, (stage 4) track.scene.json5
   Content/        what ROUTES/<id>/ holds: SHAPES, TEXTURES (+seasons/NIGHT), TERRTEX, ENVFILES, SOUND, MATERIALS,
                   own Models/, Textures/, raw MSTS data (TDB, tsection.dat, sigcfg/sigscr, PATHS, ACTIVITIES, TILES …)
+  Trains/         the project's consists and its cars' data, in folders as the game's TRAINS ("The project's consists and cars", below)
   Terrain/        stage 3        Overlays/  the editor's only
   Trash/          removed tiles' files (3.3), not built
-  Library/        the import cache and build.db (can be deleted; in .gitignore)
+  Library/        the import cache, build.db and the autosave (2.6) (can be deleted; in .gitignore)
 ```
 
 **Import settings:** `<file>.import.json5` beside a source, only where they
 differ from the default.
 - Textures: colour or data, compression, mipmaps, largest size.
-- Models: scale, axes, tangents, LOD distances.
+- Models: scale, axes, tangents, LOD distances; an OBJ's or an FBX's
+  unit and which way is up (3.1).
 - Sounds: loops, 3D.
 
 **Building:** Ctrl+B in the editor, `openrts-build <project>`, or
@@ -462,7 +622,12 @@ differ from the default.
   it is.
 - The key: xxh3 of the source, the settings, the importer and its
   version, the keys of the dependencies. A `.s` depends on its `.sd`,
-  `.openrts` and `.material.json5`.
+  `.openrts` and `.material.json5`; a `.gltf`, an `.obj` or an `.fbx` on
+  every file its importer looked for (`.bin`, `.mtl`, images): where it
+  is, and the bytes of those it read, as it read them. One that was
+  missing builds the model again when it comes, one saved while the model
+  was being built does too. Names are compared as the game does, letters
+  large and small alike.
 - What has not changed is skipped (by `Library/build.db`).
 - The build runs in parallel and writes atomically: a temporary file,
   then a rename.
@@ -479,6 +644,8 @@ there are now (`ModelLibrary::notify_changes`, the material maps).
 - A build writes `<installation>/ROUTES_OPENRTS/<id>/`, which
   `core::mount_installation` mounts as `ROUTES/<id>`.
 - "Pack" makes `<id>.zip` with `openrts-pack`; it is mounted as well.
+  In the editor it runs beside the work; a message over the picture
+  tells the archive, or why there is none.
 - Mods override such a route as they do any other.
 - The id must not be the name of a folder in `ROUTES/`.
 
@@ -491,6 +658,39 @@ there are now (`ModelLibrary::notify_changes`, the material maps).
 Kept: ids, names, unknown components, `MstsLink`. GLOBAL, TRAINS and
 mounted routes are not copied: they stay referred to by VFS path and are
 imported when loaded. There is no tool from a built route to a project.
+
+**The project's consists and cars (2026-12-25).** The project's `Trains/`
+goes with its route: build the project, and a consist with a changed car is
+chosen in the start menu and runs without the editor.
+- **Where to.** Every file of `Trains/` is carried over as it is into
+  `ROUTES_OPENRTS/<id>/Trains/`; the consists of `Trains/CONSISTS/` go into
+  `Trains/CONSISTS_RTS/`, where the game looks for a consist first, so the
+  project's consist wins over the game's of the same name. What is deleted
+  in the project leaves the route too, what has not changed is not written
+  again. The installation's files do not change.
+- **Where it acts.** On this route alone. Opening it, the game and the
+  server show the route's `Trains/` under `TRAINS/`, over the game's files
+  and the mods' (`assets::mount_route_trains`, `vfs.md`); on another route
+  the car is as it was. In the editor nothing is laid over: there the open
+  project's data act.
+- **The start menu.** The chosen route's consists come first, under "Of this
+  route", the others after them. Another route does not list them.
+- **A car is missing.** A consist with a car that is neither in the game nor
+  in the project is built all the same; the build's log, the "Problems"
+  window (the kind "Consists and cars"; a click opens the consist),
+  `openrts-build` and `editor_state` (MCP: `last_build.trains`) name the
+  consist and the cars. So do a consist that does not read and the data of a
+  car the game does not have. The cars are looked for in the project and in
+  the game's files with its packs and mods; with no installation nothing is
+  said of them.
+- **Packing.** "Pack" and `openrts-pack` carry `Trains/` along.
+- **The server.** It reads the same consists and cars' data as the game. The
+  route build's hash counts the files of `Trains/` too, and the server gives
+  it at the login: a player with another build is told in the chat to update
+  the route. That does not keep anyone out. Each works with the files there: a
+  train is worked out by whoever runs it (its player or the server), so with
+  two builds one car's mass can differ. A consist a player does not have is
+  not in that player's list.
 
 **The "Assets" window:**
 - the project's sources with their import state: built, out of date, or
@@ -508,18 +708,52 @@ imported when loaded. There is no tool from a built route to a project.
   textures its URIs name (their relative paths kept); a `.s` with its
   `.sd`, `.openrts` and `.material.json5` and, when asked, the textures
   it names from the folder's `../TEXTURES`. What is missing is listed in
-  the log; the file is imported anyway.
+  the log; the file is imported anyway. A path of another disk or machine
+  is never opened: it is listed too.
 - **A name taken:** a window with "Replace", "Keep both" (a number added)
   and "Skip", and "For all" when several are dropped.
 - **Onto the game view (Edit):** copied into the folder by type
   (`Content/Models`, `Textures`, `Sounds`, `Scripts`, … as set in the
   project) and, for a model, placed as one dragged from "Assets": the
-  ghost on the ground under the cursor once its import is done.
+  ghost on the ground under the cursor once its import is done (a glTF,
+  an OBJ or an FBX: "Models from the disk" below).
 - **From inside the project:** not copied, only chosen in "Assets".
 - **Unknown types:** copied as "Other" (bytes), with a line in the log.
 - The copying and the import go in the background, their progress in
   the status bar. Placing the model is one undo step; the copied files
-  stay (deleted in "Assets").
+  stay (deleted in "Assets"; a model's import below is taken back whole).
+
+**Models from the disk** (2026-12-25; `editor/src/asset_import.*`,
+`import_files.*`): File > Import..., or files and folders let go on the
+editor's window.
+- **What a model is made of** goes with it, as its importer finds it: the
+  `.mtl`, the `.bin`, the images, an image's own material. A model with
+  such files gets a folder of its own, `Content/Models/<name>/`; one alone
+  in its file goes into `Content/Models/`. An image from outside the
+  model's folder goes to `textures/` beside it. A folder goes whole, but
+  for other programs' scenes and the models that do not read: both are
+  named.
+- **The unit and which way is up,** when the file does not say, are
+  guessed (3.1) and written into the model's `.import.json5`: the model
+  exported again comes out the same. One whose origin lies aside from it,
+  or in its very middle, is stood on the ground.
+- **Its card:** a picture beside a person, the height, the width and the
+  length, what it lacks; the file's unit, each with the height it would
+  give, the axis, two ticks. Each change is one undo step, the model built
+  again. "Unit and axes..." in "Assets" opens the card of any model of the
+  project.
+- **One question at most:** another file of that name is in the project:
+  "Replace", "Keep both (a number added)" or "Skip", for all at once.
+- **Undo** takes all its files out of the project, with the folders made
+  for them, and puts back those they replaced; redo brings them again.
+  They lie in `Library/Undo/` for a week.
+- Let go over the Edit picture, a single model is placed there once it is
+  built; over "Assets", the files go into the folder open in it.
+- A `.blend`, an archive and the like are refused, with what to do.
+- Reading, copying and the pictures are the workers'; "Cancel" leaves the
+  project as it was.
+- **MCP:** `asset_import`, `asset_import_settings`. **Test:**
+  `editor_import`.
 
 **Tests:**
 - a `.gltf` dropped: its `.bin` and textures copied beside it, the model
@@ -534,8 +768,9 @@ imported when loaded. There is no tool from a built route to a project.
 (`openrts-project/1`, unknown fields are errors), making a project with its
 folders; the build (`project/build.hpp`): `.s` with its `.sd` and
 `.ace`/`.png`/`.bmp`/`.tga` to `<file>.orc`, `<file>.import.json5`
-(scale, lod_distances, mirror_z for glTF (3.1), max_size, mipmaps; kind
-and compression kept for later), everything else carried; keys by xxh3 with the rule's, importer's
+(scale, lod_distances, mirror_z for glTF, unit, up, two_sided and
+on_ground (3.1), max_size, mipmaps; kind and compression kept for later),
+everything else carried; keys by xxh3 with the rule's, importer's
 and container's versions; `Library/build.db` skips the unchanged; worker
 threads, atomic writes, the outputs of removed sources deleted, `route.orc`
 (the manifest) last; `pack_built_route` makes `<id>.zip`.
@@ -547,11 +782,11 @@ project, Route > Build (Ctrl+B), build everything again, pack; the status
 bar's build state; the Assets window's "Project" tab (each source's state,
 Import again, Show in Explorer); the watched project folder builds what
 changed; files dropped from Explorer go to the drop folders by kind (a .s
-with its .sd, a .gltf with its files; a taken name asks). A `.gltf` or
-`.glb` is built into a model's `.orc` (3.1). A route built for the first
-time while the launcher runs is in its list when the game or the editor
-closes (`core::mount_new_built_routes`, 2026-12-09); the editor itself
-starts again on it (2.4). Not yet: `.wav`, `.ogg` and `.sms` are carried
+with its .sd, a .gltf with its files; a taken name asks). A `.gltf`, a
+`.glb`, an `.obj` or an `.fbx` is built into a model's `.orc` (3.1). A
+route built for the first time while the launcher runs is in its list when
+the game or the editor closes (`core::mount_new_built_routes`, 2026-12-09);
+the editor itself starts again on it (2.4). Not yet: `.wav`, `.ogg` and `.sms` are carried
 as they are, the sound engine reading them; the sounds' import settings
 (loops, 3D) wait for a sound component of openRTS's own to take them.
 
@@ -679,7 +914,8 @@ TEXTURES with the seasons and night, TERRTEX, ENVFILES, SOUND, MATERIALS.
 - build time (ACE carried as it is keeps it short);
 - the UiD links kept right.
 **Built 2026-12-08:** `assets/world_scene.*`: the MSTS components
-(`MstsObject` kind and flags, `MstsSignal`, `MstsTransfer`, `Forest`,
+(`MstsObject` kind and flags, `MstsTrackItems` the TrItemIds of a post, a
+platform, a siding or a pickup, `MstsSignal`, `MstsTransfer`, `Forest`,
 `MstsLevelCrossing`, `MstsCarSpawner`, `MstsSpeedPost`, `MstsPickup`,
 `MstsDyntrack`; with `Transform`, `MstsLink`, `Model`) and the bridge both
 ways, `world_tile_to_scene` / `scene_to_world_tile`. The build compiles
@@ -710,6 +946,71 @@ not place) are kept as text (`MstsWorldFile`, `MstsObject.other`), the
 parser reading the same objects as before; `--with-mods` converts the route
 as the VFS shows it; "File → Convert an RTS route..." in the editor
 converts in the background, then opens and builds the project.
+
+### 2.6 Autosave (built 2026-12-26)
+
+An editor that did not end by itself (it fell, was killed, the power went)
+loses two minutes of work at most, not everything since the last save.
+
+- **What is copied.** All that the question about what is not saved asks
+  about (`Host::Impl::close_dialog`): the scenes (the track with them), an
+  open prefab, models' lamps, the ground, the planting, the cars' data, the
+  consist and the looks changed in the Model window. Each part as the files
+  its own save would write, byte for byte, by the same writers
+  (`World::unsaved_files`, `TerrainTools`, `ScatterField`, `CarDataModel`):
+  a scene's text is made object by object by the code `save_scene` uses
+  (`scene::scene_text_object`).
+- **Where.** `Library/Autosave/<one a run>/` in the project: `Library/` is
+  neither built, packed, listed among the assets, watched nor given to git.
+  Nothing of it is ever written over the project's own files. With no project
+  open there is no copy.
+- **When.** Two minutes after the first change that is in no copy yet; only
+  what changed since the last copy is written again. Not in the middle of a
+  gesture (a drag, a brush's stroke, a height map being set up): right after
+  it. Files moved in the Assets window rewrite the project's scenes, so a new
+  copy is made at once.
+- **Whole or none.** A copy's files have names of their own, each flushed to
+  the disk under a temporary name and then renamed; `copy.json5`, written last
+  the same way, names them with their sizes and hashes. Till it is there the
+  copy before it stands. Reading checks every size and hash.
+- **The frame does not wait.** It gives a copy a thirtieth of its time (1 to
+  8 ms): the objects' texts and the tiles' samples are taken piece by piece;
+  those already taken stay good till their object changes, so work going on
+  does not start the copy over. Joining, the PNGs, the hashes and the disk are
+  a thread's of their own. On the largest project here (931 MB,
+  a track scene of 17.5 MB) a copy after edits of every kind is whole some
+  20 s after it began and takes 1.6 to 2.5 ms of its longest frame (measured
+  2026-12-26, 30 frames/s).
+- **The question.** The project's route shown again, "Changes of 14:32 were
+  not saved" lists what there is.
+  - "Put them back": they are edits not saved, as before the end; the
+    project's files stay as they are till the person saves. There are no steps
+    to undo in them. What cannot be put back stays in the copy, the log says
+    what.
+  - "Open what was saved" (Esc too): the project as its files have it. The
+    copy stays till the next one is made, and is asked about again the next
+    time: a slip of the hand loses nothing.
+  - A part whose files were saved after the copy is left as it is; the
+    question says how many.
+- **When it goes.** Everything saved, or closed "without saving": no copy is
+  left. An editor that ends with nobody asked (the video card is lost) makes a
+  last one.
+- **Two editors on one project** have a copy each and hold it by a lock the
+  system takes back when the program dies (`project::FileLock`, the one moving
+  assets uses): neither offers nor deletes the other's. Their saves are as
+  before: the last one wins.
+- A damaged copy, one not whole or another version's never stops a project
+  from opening: a line in the log. Another version's is not touched.
+- MCP: `editor_state` tells of the last copy and of one that waits
+  (`autosave`), `project_recover` answers the question.
+
+**Checks:** `openrts.project_autosave` (a copy damaged in every way, two at
+once, one saved since, the build and the archive with one there),
+`openrts.editor_autosave` (edits of every kind, the project as a killed editor
+left it, put back and saved: the same bytes as without the end; the other
+answers, closing, the video card lost). The same live on that
+project: the process killed, the project's 16776 files untouched, "Put them
+back", saved: the same bytes as in the copy.
 
 ## Stage 3: objects and terrain together
 
@@ -755,7 +1056,7 @@ converts in the background, then opens and builds the project.
   the chosen objects.
 - A model is dragged from "Assets" into the view: a ghost on the ground,
   let go and it is placed, Esc cancels. One dragged in from Explorer
-  is copied into the project first (2.3, "Files dropped in").
+  is copied into the project first (2.3, "Models from the disk").
 - An object moved into another tile goes into that tile's scene with the
   same id.
 
@@ -829,13 +1130,20 @@ Built 2026-12-09 as shared lamps, a prefab's (the user's choice): see
   Ctrl the other way; onto the ground, along its normal or onto the track
   (`TrackNetwork::locate`); Shift + drag copies.
 - **Commands:** Ctrl+D, Delete, Ctrl+C/V (JSON5 on the clipboard, new ids,
-  onto the ground under the cursor), Ctrl+G groups, F2, hide, lock, F; a
-  model dragged from "Assets" is a ghost on the ground until let go, Esc
-  cancels.
+  onto the ground under the cursor), Ctrl+G groups, Ctrl+A chooses all in
+  the chosen's scenes (nothing chosen: in the tile under the camera, or in
+  the open prefab), F2, hide, lock, F; a model dragged from "Assets" is a
+  ghost on the ground until let go, Esc cancels.
+- **Names:** a track drawn and a group get none; the lists show "Track,
+  1984 m" and "Group, objects: 3" (`World::label`) until one is typed.
+  Files made before 2026-12-26 have the undo step's words for a name
+  ("Draw track", in that editor's language): shown as none, the files left
+  as they are.
 - **Undo**, `editor::UndoStack` (`editor/undo.*`): a step is its two ways
   and its size; the limit is 256 MB, the oldest steps go first. The
   world's steps keep each object's JSON5 before and after (`touch`,
-  `changed`, `commit`), so making, changing and deleting undo alike; edits
+  `changed`, `commit`), so making, changing and deleting undo alike, the
+  objects' order in their scene too: the file is the same again; edits
   merge while an ImGui item is active. In the editor the F12 inspector's
   lamp editor puts its steps on the same stack ("Change the lamps"; its
   Undo/Redo buttons name the shared stack's steps).
@@ -845,26 +1153,128 @@ Built 2026-12-09 as shared lamps, a prefab's (the user's choice): see
   it on all; "Add a component" from the registry, "Remove the component".
 - **glTF** (`assets/gltf_import.*`, cgltf; `.gltf` with its `.bin` and
   images, or `.glb`):
-  - taken: the nodes with their names and matrices; triangles with
-    positions, normals (made when missing), uv0, COLOR_0; `_LOD<n>` levels
-    (100 m × 4ⁿ unless the import settings say, the last never cut off);
-    metallic-roughness as the model's own PBR layer, the base colour
-    texture drawn, a double-sided material's triangles drawn from behind
-    too; translation and rotation animations at 30 frames a second.
-    Tangents are made by MikkTSpace as for every model.
-  - left out with a warning: uv1, skins, morph targets, scale animation;
-    a file requiring an extension other than `KHR_materials_emissive_strength`,
-    `KHR_texture_transform` and `KHR_materials_unlit` is refused.
+  - taken: the nodes with their names and matrices; triangles, strips and
+    fans with positions, normals (made when missing), uv0, uv1, COLOR_0;
+    `_LOD<n>` levels (100 m × 4ⁿ unless the import settings say, the last
+    never cut off; the lowest number there is the nearest);
+    metallic-roughness (and the older specular-glossiness) as the model's
+    own PBR layer, the base colour texture drawn; a glass seen through by
+    its transmission is blended; a double-sided material's triangles drawn
+    from behind too; a skinned mesh as it stands; translation and rotation
+    animations at 30 frames a second. Tangents are made by MikkTSpace as
+    for every model.
+  - **Textures' places:** each by its uv set and its shift, turn and tiling
+    (`KHR_texture_transform`), two ways of laying on one material: the
+    base colour's and another; a third is drawn as the first, and said.
+  - **Nodes:** a node keeps its turn; its stretch, slant or mirror goes
+    into the vertices; a wheel set's (`WHEELS*`) stands along the model's
+    axes, as a shape's, so that the wheels roll.
+  - **Metal not said:** a material wholly metal and wholly rough with no
+    map of either (glTF's numbers where a file says nothing) is taken as
+    matte: openRTS's metals only reflect the sky, and such a model was
+    black in its shade.
+  - left out with a warning: morph targets, scale animation, a skeleton's
+    movement. A file that needs Draco's or meshopt's compression, or an
+    extension openRTS cannot do without, is refused, the extension named.
   - Z is mirrored and the winding reversed (`mirror_z: false` in its
     `.import.json5` keeps the axes as they are).
   - Images the file carries (a `.glb`'s, data URIs) are written by the build
-    beside the model as `<file>.imageN.<ext>`. A material without a
+    beside the model as `<file>.imageN.<ext>`; an unbuilt model's (a mod's)
+    are read out of it (`assets/src/carried_images.*`). A material without a
     texture gets `<file>.colourN.png`, its base colour: RTS's light draws a
     part without a texture black.
+  - Every number's place in the file is checked before it is read: a
+    damaged or cut file is an error with its reason, a `.bin` shorter than
+    the `.gltf` says too.
   - JPEG is read by `formats/jpeg_file` (stb_image). The game also reads an
-    unbuilt `.gltf` or `.glb` straight from the VFS.
+    unbuilt `.gltf` or `.glb` straight from the VFS; a built one of an older
+    importer is drawn as it was built where its source is not there.
   - Checked on the Khronos samples Box, BoxTextured, BoxAnimated and
-    DamagedHelmet (kept out of the repository).
+    DamagedHelmet (kept out of the repository) and on models written by
+    Blender 5.3.
+- **OBJ and FBX** (2026-12-25; `assets/model_import.hpp`: one way in for
+  every format, `assets/src/obj_import.cpp` and `fbx_import.cpp`): built,
+  shown and placed as a glTF is, unbuilt ones too.
+  - **OBJ** by a reader of openRTS's own, with its `.mtl` (the `mtllib`
+    lines', else the one named as the model; one not there, or with
+    nothing in it, is said): faces of any number of
+    corners cut into triangles, normals made by the smoothing groups (or
+    past 40° sharp) when it has none; of a material `Kd`, `Ke`, `d` or
+    `Tr`, `Ns`, the PBR lines (`Pr`, `Pm`, `norm`, `map_Pr`…), `-s` and
+    `-o` of its maps. An OBJ has no nodes: one part per material, its
+    objects named `_LOD<n>` the distance levels.
+  - **FBX** by ufbx 0.25 (`third_party/ufbx`, MIT): binary and text files
+    of versions 3 to 7.7; the nodes with their names, standing along the
+    model's axes (a turn and a scale go into the vertices, so wheels and
+    doors move as a shape's); LOD groups and `_LOD<n>` names; PBR and
+    older materials; images beside it and carried in it (written as a
+    `.glb`'s); hidden nodes and collision hulls (`UCX_`…) left out; a
+    skinned mesh drawn as it stands.
+  - **Animation:** moves and turns at 30 frames a second. openRTS plays a
+    model's first animation only, so parts animated each by itself are
+    joined in it; of Blender's "every action for every object" an object
+    keeps the ones named after it.
+  - **Units:** an FBX says its own; an OBJ's by a comment naming them,
+    Blender's metres, else guessed by the largest side (to 60: metres, to
+    3000: centimetres, more: millimetres) and said. `unit` ("m", "cm",
+    "mm", "in", "ft" or metres to one), `up` ("y", "z"), `on_ground` (its
+    middle over the origin, its lowest point on it) and `two_sided` in its
+    `.import.json5` have the last word.
+  - **Images** are looked for as written (an OBJ's in its `.mtl`'s folder
+    first), then by their name beside the model and in `textures`,
+    `../textures` and the like: a path from the author's disk is no
+    trouble, and is never opened. An image with cut-out places is drawn
+    cut out, a normal map with its green down is turned.
+  - **A wrong file is an error with its reason** ("cut short", "an FBX of
+    too old a version", "no faces"), never an empty model; what was left
+    out (curves, shape keys, a missing image) is said in the build's log,
+    in the interface's language. `openrts.model_import` spoils and cuts
+    files of each: OBJ and its `.mtl`, binary and text FBX, `.glb`, `.gltf`
+    and its `.bin`; `openrts.bmp_tga` does the same to BMP and TGA.
+  - Not taken: skeletons' movement, morph targets, cameras and lights;
+    several images layered on one material (one is drawn).
+  - Checked on one wagon written by Blender 5.3 as OBJ, FBX, glTF and
+    GLB: the same sizes, sides, nodes and materials.
+- **Materials of their own** (2026-12-25): one material for many models.
+  - **The file:** `Content/Materials/<name>.material.json5` (any folder of
+    the project will do), in the format of a texture's
+    (`pbr-materials.md`); `base_color: null` is a plain colour without a
+    picture. A model's part takes it by an entry of the model's own file,
+    `{ match: { ... }, material: "../Materials/steel.material.json5" }`;
+    the entry's other fields go over it.
+  - **What it replaces:** the part's look whole, the colour and the maps
+    the model came with. Only the part's picture stays when the material
+    names none. A file beside the texture itself still lies under it.
+  - **The build** writes the material out into the built model's own file,
+    its maps by their paths from there, so the game reads nothing new. A
+    material or a map of it changed: the models it lies on are built again,
+    at once in the editor. One that is not there is a warning in the log,
+    the part drawn as the model has it.
+  - **The window "Materials"** (View; `editor/src/material_window.*`):
+    each material a lit ball, the search, "New" with fourteen to begin with
+    (paint, steel, glass...); an empty project shows them at once. The
+    chosen one: its ball, name, colour and picture, roughness, metallic,
+    relief; the rest of its fields under "More"; the models it lies on,
+    each with a cross to take it off. The file is written when the mouse is
+    let go, in its places, its comments kept: one step of the undo.
+  - **A picture of a set** (`..._Color`, `..._NormalGL`, `..._Roughness`,
+    `..._ARM`, as the material sites name them) chosen for a material
+    without maps brings the others of its name.
+  - **Onto a model:** the ball, or the file in "Assets", dragged over the
+    Edit picture shows the part under the mouse with the material on it,
+    outlined; let go, it lies there; with Ctrl on the whole model. Another
+    route's model, a train's or GLOBAL's is not the project's to change:
+    said by the mouse.
+  - **Undo** puts the files back byte for byte. One changed by another
+    program meanwhile is left as it is, and said.
+  - The balls are worked out on the processor as the physically based light
+    does it, in one studio for all (`assets/material_preview.*`); a
+    material's file in "Assets" has one as its picture. RTS's own light
+    draws the colour and the picture only, and the window says so.
+  - **MCP:** `materials_list`, `material_read` (a model's parts too),
+    `material_edit` (make, change, rename, delete), `material_apply`,
+    `material_drop` (the drag). **Tests:** `editor_materials`,
+    `material_preview`, `material`, `project_build`.
 - **`Light`**: a lamp of openRTS's own, a cone along its +Z or a sphere;
   colour × intensity, reach, half angle; always lit. An object with a
   `Light` (alone, or a child of a model, a lamp post's) is built into its
@@ -883,13 +1293,14 @@ Built 2026-12-09 as shared lamps, a prefab's (the user's choice): see
   them without converting again. Ctrl+S writes the changed models' lamps
   into their `Content/<path>.s.openrts` (what else it holds kept), the
   build taking them to the route. A lamp of a model outside the project
-  (GLOBAL, another route) is shown, not edited: the window "Model: lamps
-  and materials" edits those. A lamp cannot be copied, grouped or given another parent.
+  (GLOBAL, another route) is shown, not edited: the window "Model"
+  edits those. A lamp cannot be copied, grouped or given another parent.
 - **Thumbnails** (`assets/thumbnail.*`, on the processor): a model's
   nearest level seen from the front right and above, twice supersampled,
-  its textures on, lit; an image fitted. Made one at a time on a worker
-  thread (`viewer/editor_thumbnails.*`), the latest asked first, 256 px,
-  at most 192 kept, made again when the files change. "Assets" shows the
+  its textures on, lit; an image fitted. Three at a time are made
+  on worker threads (`viewer/editor_thumbnails.*`), the latest asked first,
+  256 px, at most 320 kept; after a build each stays till it is made
+  again. "Assets" shows the
   chosen file's picture at its right in both tabs ("Pictures" turns it
   off), its width set by dragging the bar between; a picture also shows
   over a model or an image the mouse is on. A built route's `x.glb.orc`
@@ -922,7 +1333,8 @@ Built 2026-12-09 as shared lamps, a prefab's (the user's choice): see
       before this, or its route scene deleted), and drops it once a source
       does.
 
-    The empty route opens, and its objects can be edited.
+    The empty route opens, and its objects can be edited. "New project"
+    builds it and opens it by itself: nothing else to press.
   - The Log sorts its lines into kinds by their first words: other
     messages, content loading, graphics, project and building, network,
     performance (`perf`). Each has a tick with its count; performance is
@@ -937,7 +1349,8 @@ Built 2026-12-09 as shared lamps, a prefab's (the user's choice): see
   chooses it in "Assets"; `show_window` brings the Log, "Assets", the
   hierarchy, the inspector or the map overlays' window (opened if
   closed) to the front; `open_project_route` restarts
-  the editor on the project's built route. Each changing call is one step
+  the editor on the project's built route (refused while something is not
+  saved: the user is asked). Each changing call is one step
   of the undo, "MCP: <command>".
 - **Tests:** `editor_world` (a project built and attached; making, moving
   with undo and redo, a duplicate's UiD, two objects scaled in one step,
@@ -1209,7 +1622,7 @@ GeoTIFF and HGT: stage 7 (relief from elevation data, built 2026-12-21).
   `.height.png`, `.splat0/1.png`, `.holes.png`, `.water.png`, each
   atomically; images the tile no longer has are deleted. The Edit menu's
   Save counts them, the status line says how many wait.
-- **The window** "Ground: brushes and heightmaps" (the Ground tool, T;
+- **The window** "Ground" (the Ground tool, T;
   docked by the Inspector the first time): the brush as a row of
   choices, its settings with their meaning in the labels ("Strength: a
   dab moves the ground up to 0.50 m"), [ and ] change the radius in the
@@ -1235,8 +1648,10 @@ GeoTIFF and HGT: stage 7 (relief from elevation data, built 2026-12-21).
 - **Importing a heightmap:** PNG16 (grey) or RAW16 (width and height, 0
   for a square; byte order). Placed by the route's coordinates (its
   north-west pixel's tile and metres, metres between pixels, or "The
-  corner where the brush is") or by its edges' latitude and longitude
-  (`formats/msts_geo.*`, MSTS's Goode projection both ways). A unit's
+  corner where the brush is") or by its edges' latitude and longitude, on
+  the route as the project lies on the globe (`formats/route_geo.*`: its
+  own point, or MSTS's map; stage 7). A new project with no place yet
+  refuses it and says where to give it one. A unit's
   metres and an offset (the window shows what 0 and 65535 become);
   replace, add, the higher, the lower, or a mask (a grey PNG lying as
   the image); a feather fading it in from its edges; Catmull-Rom bicubic
@@ -1494,8 +1909,9 @@ Each overlay has its own opacity and order.
   roof, as on the ground). The editor works out a picture for each of
   the 3 × 3 terrain tiles round the Edit camera (1024² texels, 2 m each,
   premultiplied, with mip levels) on a thread of its own, pixel by pixel
-  in 16-texel blocks: a route point → latitude and longitude by MSTS's
-  Goode map (`formats/msts_geo.*`) → the image's pixel (pins, or the
+  in 16-texel blocks: a route point → latitude and longitude by the
+  project's place on the globe (`formats/route_geo.*`, stage 7; worked out
+  anew when it changes) → the image's pixel (pins, or the
   corners by Mercator or degrees) or a map tile's (Web Mercator, the
   finest zoom whose tiles are in memory for the block). The viewer
   (`viewer/src/editor_overlay_decal.*`) keeps them in a texture array of
@@ -1934,7 +2350,7 @@ scene):**
   their grades kept near them, vertical curves where the grade changes;
   its curve for the game).
 - **The Track tool** (Y, `editor/src/track_tools.*`), with its window
-  "Track: laying and drawing":
+  "Track laying":
   - Pieces: tsection.dat's shapes (the route's and GLOBAL's: 12 053 on
     Kuban) in a list with a filter; a click lays the chosen one, the
     magnet landing it on a free end near the cursor; [ and ] turn a free
@@ -1944,13 +2360,21 @@ scene):**
     and the kink.
   - Drawing: a click starts on a free end (the magnet) or on the ground;
     clicks put the corners; a click on a free end ends there; double
-    click or Enter ends at the last point; Backspace takes a point back;
-    Esc drops the drawing. The preview draws the alignment as it would
+    click or Enter ends at the last point; Backspace or Ctrl+Z takes a
+    point back, Ctrl+Y puts it again; Esc drops the drawing. Another tool
+    leaves it as it is, for later. The preview draws the alignment as it would
     be with the cursor's point, its corners and legs, red with its
-    issues. Radius, transitions, vertical curves' radius and a grid for
-    the points are the window's.
-  - Ctrl held turns the magnet off; the magnet's reach, pixels and angle
-    are in the window. Its settings are kept with the editor's.
+    issues. Radius and transitions are the window's; the vertical curves'
+    radius and a grid for the points are under its "More".
+  - Ctrl held turns the magnet off. Its settings are kept with the
+    editor's.
+  - The window's order: the mode, the magnet's switch, what is laid (the
+    pieces' list; the drawing's radius, transitions and grade; the
+    formulas), the aids and the ground, then "More" folded: what is set
+    once (the free piece's heading, the magnet's reach, pixels and angle,
+    the mirror image, the own pieces read again and saved, the vertical
+    curves' radius, the points' grid); "Problems" and "Track map" are the
+    last row.
   - Laid and drawn track joins every free connector its own ends meet
     (within 1 cm and 0.5°).
 - **Not yet:** the magnet's other targets (intersection points, cutting
@@ -2048,8 +2472,7 @@ scene):**
   are an alignment's (0 start, 1 end); they and the pieces' now carry
   their curvature, so a joint tells its kink and its jump of curvature
   and cant.
-- **The Track window's third mode, "Formulas (the section
-  generator)":** the presets (the chosen one's name on its own row, the
+- **The Track window's third mode, "Formulas":** the presets (the chosen one's name on its own row, the
   list, its numbers, "Fill the formulas in"); the length, "given as the
   curvature / the radius", the three formulas, each with its mistakes
   under it (a caret under the column, then the field, the column, the
@@ -2389,9 +2812,10 @@ scene):**
   converter's note. A click picks converted track back by its world
   UiD; a new object in that tile gets another one.
 - **The session:** Play drives the track network the route was opened
-  with. When the track scene changed, the toolbar shows "Play drives the
-  track loaded; the new one: save, build, open again": a click saves,
-  builds and opens the route again (the editor starts again on it, its
+  with. When the track scene changed, the toolbar shows "Update
+  the track" (Play drives the one loaded till then): a click saves,
+  builds and opens the route again (the editor starts again on it, the
+  camera where it was on that route, its
   windows kept). Building the network again inside a running session is
   left (every track view holds the network).
 - **Problems:** a new kind "The build's notes" (warnings): the track
@@ -2524,6 +2948,19 @@ scene):**
   way; numbers kept when built again, a new mirrored shape after them,
   saved and read back), `editor_track` (a turnout laid mirrored over
   MCP: its diverging heel to the left).
+
+**Built 2026-12-25 (turnouts thrown by hand):**
+- On foot by a turnout (within 5 m) Enter throws it: any in a free run;
+  in a scenario and on a server only those thrown by hand, as in RTS,
+  the shapes `tsection.dat` marks `ManualJunctionShape` (GLOBAL's
+  `...Mnl.s`). The library's list says which are.
+- **Any laid turnout made one:** the object's field `TrackPiece.by_hand`
+  ("Thrown by hand"; over MCP `object_set`). The build gives it a shape
+  of the route's own ("shape N by hand") with `ManualJunctionShape`, its
+  model stays the piece's. An own piece's file has the same field,
+  `by_hand`, taken with a shape saved as one.
+- Tests: `track_build` (by the object's field and by the piece's file:
+  the junction's shape says so, the rest of it as it was).
 
 ## Stage 5: objects on the track
 
@@ -2825,7 +3262,9 @@ track, the heads' ways):**
 - **MCP:** `track_speed_post_models` (the track scene's speed post
   models, with counts by kind), `track_place_speed_post`,
   `track_speed_post` (what a post says, its trains, its items made again
-  on the tracks within `abreast` metres), `track_chainage` (a generator
+  on the tracks within `abreast` metres; 2026-12-25 its sign too:
+  `digit_texture`, `plates`, `text_size`, for a model no post of the
+  scene has yet), `track_chainage` (a generator
   placed or changed, its posts made again; `number`: `at_post` or
   `next_km`; `remove`: deleted).
 - **Run in the editor** on Kuban converted again (a scratch project and
@@ -3081,6 +3520,224 @@ track, the heads' ways):**
   refused; `track_turnout` designed, saved, remade, refused; the
   pickets' model by default).
 
+**Built 2026-12-25, part 6 (train paths, `.pat`):**
+- **The tool**: "a train path" among what a click on the track places
+  (the Track objects window, U). A click on the rails is the start, a
+  second one the end. The way between them is found by itself, on the
+  track built as the build would build it, and drawn at once along the
+  rails: arrows the way it runs, a mark at each switch (a plus: straight,
+  a minus: off it), its length and switches by the cursor. Shift+click: a
+  point on the way. Where the train has to run past a switch and come
+  back, the turn is put in by itself. Esc or Ctrl+Z takes the last point
+  back, Ctrl+Y puts it again; another tool leaves the points for later.
+- **No way**: the picture marks the place and says what is there: a gap
+  of so many metres (its ends joined by a dashed line), rails lying end
+  to end but not joined, more than one turn back needed. No path is made.
+- **The chosen path** is drawn thick with its ends' names. A point is
+  dragged along the rails, the line itself onto other rails (a point on
+  the way appears there); a change that leaves no way is refused. The
+  window: the paths with their lengths (or "no way"), the name, the start
+  and the end in words, "Turn round (F)", "The way back too" (one more
+  path beside it), "Delete"; under "More" the points on the way (runs
+  through, waits so many seconds, turns back) and the file's name. Each
+  change is one step of the undo.
+- **Names**: the ends are named by the platform's station or the siding
+  within 400 m, the path "start — end", its file the same in Latin
+  letters. A name made of the ends changes with them, one given stays.
+- **Kept** as the component `TrackTrainPath` on an object of the track
+  scene (`track/train_paths.hpp`): its points are places on track objects
+  (the object, its path, the distance along it and where on the route
+  that was). They go with the rails when these are moved or changed; when
+  the rails under a point are deleted it stays where it was and takes new
+  rails laid there (within 0.5 m).
+- **The build** writes each path that has a way to `PATHS/<file>.pat`
+  (`project/train_paths.hpp`): its points and each switch between them,
+  as in RTS's paths, by the code the game saves Track control's path
+  with. The project's own `.pat` files of Content/PATHS are carried over
+  as they are and keep their names (a path of the scene gets `_2`). A
+  path with no way is not written: a note of the build and an error of
+  the Problems list (the kind "Train paths") with the place and the track
+  where it breaks.
+- **A point after the start**: where the straight line from the start to
+  the next point does not run the way the rails do there, one more point
+  is written to the `.pat`, 20 m on at most: RTS and openRTS read from
+  that line which way the train stands. So are the paths Track control
+  saves.
+- **MCP:** `train_paths` (the paths with their ways and switches, or
+  where they break; the project's own `.pat` files), `train_path_draw`
+  (`start`, `end`, `through`, names), `train_path_edit`,
+  `train_path_reverse` (`beside`: the way back beside it); deleted as any
+  object (`objects_edit`).
+- **Chosen here:** the train stands with its rear at the path's start, as
+  in the game; the way is the shortest, straight through the switches of
+  equal ones; a path has one way (no MSTS passing sidings,
+  `next_siding`); a point goes no nearer than 2 m to a switch's toe or a
+  track's end, or a `.pat`'s millimetres would not tell the branch it is
+  on.
+- Tests: `editor_train_path` (a path over two turnouts, named by a
+  station and a siding; the turn past a switch; refusals with the gap's
+  place; the end moved, a point added, undone, redone; names; turned
+  round and the way back beside it; a straight taken out from under it
+  and put back; the rails under its start deleted and new ones laid; MCP;
+  saved, read, built: the `.pat` files read as the game reads them run
+  over the same rails; the project's own `.pat` untouched; a path with no
+  end not written), `path` and `project_build`.
+
+**Built 2026-12-25, part 7 (Play puts the train, "Play from here"):**
+- **Play** (Ctrl+P) puts the train on the chosen train path. With none
+  chosen the trains stay as they stand, and where there are none the
+  train goes on the route's first path; on a route with no paths, by its
+  start (the rails nearest it, the way with more track ahead).
+- **"Play from here"** (the Game menu, Ctrl+Shift+P): on the rails the
+  Edit tab looks at, within 100 m of the middle of the picture, else the
+  nearest to the camera (up to 2 km). The train stands with its front
+  there and runs the way the view looks; where the rails behind it are
+  too short for its cars it is moved on.
+- **The consist** is the last one chosen: the one loaded now, else the
+  start menu's; one chosen in the game itself is remembered too. While
+  none is chosen, a message over the picture says where to do it, and
+  one chosen then stands at the same place.
+- **New track.** The game drives the track the route was opened with.
+  When the rails have changed since and Play is asked on a chosen path or
+  "from here" (or the route was opened with no rails at all), the route
+  is saved, built, opened again, and the game starts by itself
+  (`--editor-play`). A plain Play with changed rails runs on the opened
+  track, as before. A train path does not change the rails: Play takes it
+  at once.
+- **With no train** (no rails, no consist) the game's camera stays where
+  the Edit tab looked, not under the ground at the route's start; a
+  message over the picture says why.
+- **In the game itself** a route with no `.pat` puts the chosen consist by
+  its start too; nothing changed for routes that have paths.
+- **"Try it"** in the "Consist" window: Play with the consist open there, on
+  the track where it is shown, else from here (`consist-editor.md`, "The 3D
+  view").
+- **MCP:** `play_control` takes `path` (a train path's id), `from: "view"`
+  and `consist: true` (the consist editor's consist);
+  `play_note` of `editor_state` says why the game did not
+  start or runs with no train.
+- Tests: `editor_train_path` (nothing chosen, a path chosen, "from here",
+  no rails near, the rails changed, a route with no rails, after opening
+  again: once and not built a second time).
+
+**Built 2026-12-25, part 8 (the ground to the track, the profile along
+the ground):**
+- **"The ground to the track"**, a part of the Track window under the
+  ruler's buttons: an embankment where the chosen track (or the way of the chosen train
+  path) lies over the ground, a cutting where it lies in it. Two
+  settings: the bed's width (7.5 m) and the slopes (1 to 1.5); under
+  "More" how far the bed lies under the track's base (0.05 m: the
+  standard pieces' ballast is 0.2 m over it) and a stretch of it, from
+  and to. What comes of it is drawn in the picture at once: the bed's
+  edges white, the slopes orange on an embankment and blue in a cutting;
+  the volumes and the greatest height stand by the button. One step of
+  the undo.
+- **The rails stay free**: the ground is at the bed over its whole
+  width, nowhere over the track's base and nowhere hanging under it, on
+  curves and grades too. Ground more than 12 m off the track is left for
+  a bridge or a tunnel, and how much of the track that is, is said; the
+  same again when the ground is brought once more. Two
+  tracks side by side get one bed, sloping from one to the other where
+  their heights differ; where one track crosses over another the ground
+  is the lower one's.
+- **What stays as it is**: a track beside that was not chosen (neither
+  buried nor undercut); platforms and level crossings (the bed goes on
+  under them, the ground stays 0.2 m under their top); objects within
+  4 m of the axis. Other objects standing on the ground move with it
+  (the Ground window's "Keep objects on the ground").
+- **Drawn track lies along the ground** ("Profile along the ground", on
+  by itself): as near it as grades no steeper than the limit let it
+  (10 per mille), as deep in a hill as high over a valley, in runs of
+  one grade from 100 m, with vertical curves between them. The ends'
+  heights are kept, and at a connector its grade; ends too far apart in
+  height for the limit get the gentlest grade there is, and it is said.
+  Off: straight between the ends, as before.
+- **MCP:** `terrain_to_track` (`objects`: track or a train path, else
+  the chosen ones; `from`, `to`, `width`, `slope`, `below`, `dry_run`);
+  `track_draw` with `profile` (`ground`, `straight`) and `max_grade`:
+  answers the steepest grade, the deepest cutting and the highest
+  embankment.
+- **Not done**: ditches, a cover of its own on the slopes, a new profile
+  for track laid already.
+- Tests: `editor_track_ground` (the profile: flat, gentle and steep
+  ground, the limit, the ends' heights and grades, a gap in the ground;
+  the ground: widths, slopes and volume, on a curve and a grade 0 to
+  0.12 m under the sleepers, brought twice the same, two beds, a track
+  beside, a platform, a valley under a bridge, a tunnel's mouth, a
+  crossing over; in a project: one step,
+  undone, redone, saved, the house moved, the mast and the platform kept,
+  a stretch, a train path; MCP).
+
+**Built 2026-12-25, part 9 (the contact line):**
+- **The tool**: "a contact line" among what a click on the track places
+  (the Track objects window, U). A click on the rails starts a stretch, a
+  second one ends it; the way between them is found along the rails, and
+  the masts, the brackets and the wires over it are shown while the mouse
+  moves, with the number of masts and the length by the cursor. Esc or
+  Ctrl+Z takes the start back, Ctrl+Y puts it again; with another tool it
+  waits, and goes with the rails under it, said so.
+- **The masts place themselves** (`track/catenary_lay.hpp`). The spans go
+  by the curves' radius: 65 m on the straight, less where the wire, straight
+  from mast to mast, would leave the pantograph (0.45 m from its middle,
+  the wind counted): about 52 m at R 600. No mast stands on a turnout
+  (by one past its blades, where there is no other place), within 8 m of a
+  level crossing, in another track's clearance (3.1 m from its axis to the
+  mast), on a signal or another stretch's mast; by a platform it stands
+  behind it (5.7 m). With two tracks abreast each stretch keeps to its own
+  outer side. Tracks on both sides leave no room: the tool says so, a
+  gantry over them is placed as a model for now.
+- **The settings**: the masts' model (dragged from Assets; none: openRTS's
+  own concrete ones), the side, the longest span, the wire's height over
+  the rail heads (6.25 m; 5.75 to 6.8). Under "More": the current
+  (alternating 25 kV, direct 3 kV, none), the contact wires (by the
+  current: one, two for direct), the messenger's height over them, the
+  masts' distance from the axis, a model's turn and openRTS's brackets on
+  it. They are a new stretch's until one is chosen, then that one's: its
+  masts are placed again where they depend on them.
+- **A chosen stretch**: its ends are dragged along the rails (the masts
+  placed again), a mast between them too: that one alone moves and stays
+  where it was put when the others are placed again ("Back to its own
+  place" lets it go). Each change is one step of the undo. With another
+  tool on, it is shown whole along its wires, not in a box.
+- **The wires**: the contact wire runs straight between the masts, pulled
+  0.3 m aside in turn on the straight, 0.4 m to the outside in a curve;
+  the messenger over it hangs in a parabola, a dropper at most every
+  8.5 m. The stretch starts and ends on an anchor mast, where the wires
+  leave the track's axis in the last span. In the picture they are
+  geometry of their real thickness, widened to a pixel far off
+  (`renderer/thin_wires.hpp`), in both renderers.
+- **Kept** as the component `TrackCatenary` on an object of the track
+  scene (`track/catenary.hpp`): its masts are places on track objects, as
+  a train path's points, and go with the rails.
+- **The build** writes the masts and the wires into the tiles' scenes
+  (pieces of five spans) and, for the stretches that carry a current,
+  `<route>.electrotype` and `<route>.electrodb`
+  (`project/catenary_power.hpp`): each stretch a section fed by its own
+  substation, 27.5 kV or 3.3 kV all along, the wire from its first mast to
+  its last. An electric locomotive runs under it and loses the line past
+  its end. Not written, with a note of the build, when the project has its
+  own `.electrotype` or `.electrodb`, or when the route is marked
+  Electrified with neither: its whole line is live already, and a
+  database would leave the tracks without a stretch dead.
+- **The Problems list** (the kind "Contact lines"): a mast or a span
+  without rails, a mast nearer than 3.1 m to a track, a span longer than
+  the curve lets it be.
+- **MCP:** `contact_lines` (each with its settings, problems, masts),
+  `contact_line_draw` (`start`, `end`, settings), `contact_line_edit`
+  (settings, ends, `again`), `contact_line_mast` (`place`, `side`, `away`,
+  `free`); deleted as any object (`objects_edit`).
+- **Not done**: gantries and flexible cross-spans; overlaps between two
+  stretches and neutral sections; points' crossing wires. Wires of a
+  converted route are its models as before: nothing is drawn from
+  `CatenaryTypes`.
+- Tests: `catenary` (the masts' places, the wires' geometry, the pieces
+  over tiles' borders, what the renderer makes of them) and
+  `editor_catenary` (a stretch past a platform, a turnout and a crossing;
+  two and three tracks abreast; refusals; settings, a mast, an end,
+  undone and redone to the byte; the rails moved and taken away; MCP;
+  built: current under the wire, none past its end; the project's own
+  files left alone).
+
 ## Before stage 6: a small acceptance run (plan, 2026-12-20)
 
 Stages 1–5 were built in two weeks and checked by tests and captures; no
@@ -3095,6 +3752,98 @@ gaps:
 5. built, packed, run on another PC.
 
 What breaks or is missing is fixed first or goes into the stages below.
+
+## What the acceptance run found (2026-12-25)
+
+The small route above was made from nothing over the editor's MCP alone:
+an empty project, ground of three tiles from a PNG16 heightmap with a
+grass cover of its own, 5 km of track (a main line, a station with a
+600 m loop on two turnouts of the library), a platform, a loop track's
+marker, eight signals on a `sigcfg.dat` and a `sigscr.dat` written for
+it, kilometre posts, five glTF models made by a script (a booth, a
+bench, a lamp post, a platform slab, a kilometre post). Built, packed,
+the archive put into an installation that has only GLOBAL, TRAINS and
+SOUND, with an empty user folder and no project: the route opens, a
+train of the installation stands on the rails at the station, its cab
+shows the track, the kilometre posts show their numbers to both
+directions, and along a path the dispatcher holds the way through both
+turnouts for the train (4200 m, the next signal clear). Not driven
+under power: that needs the keyboard, which the run did not use.
+
+**Fixed in the run** (each with a test beside the stage's tests):
+- `openrts-build --new` made a project without its route scene (the
+  editor's File > New wrote it): now both do.
+- A heightmap laid exactly on tile borders made the ring of tiles round
+  it too (15 tiles for 3): a tile the picture touches only along an
+  edge or at a corner is not made.
+- A route with no ENVFILES had no sun, no sky and no light (grey on
+  grey): the game takes openRTS's own environment (sun, moon, native
+  sky; no rain or snow textures) and says so once in the log. A new route
+  begins at tile 0, the south pole of MSTS's map, where that sun stayed 10°
+  up all day and the RTS renderer lit the ground teal at 11:00: off the map
+  it goes by 50° north now, its colours steady (2026-12-26).
+- The ground's height was not known on a route without track (objects
+  and the first track went to height 0): the editor reads the project's
+  tiles itself there.
+- `track_draw` into a connector: a last place already on the
+  connector's line became a corner halfway (a 50 m curve for the 200 m
+  asked); two connectors facing each other on one line got a "curve"
+  and its warnings. Both are a straight now.
+- Packing had no MCP tool: `pack_route` (the built route to
+  `<id>.zip`).
+- `sigscr.dat` saved in UTF-16 (as `sigcfg.dat` is) gave "no script"
+  for every signal without a word: read now.
+- A kilometre post of an own model could not get its plates (a route
+  made from nothing has no post to copy them from, `object_set` does
+  not take them): `track_speed_post` sets the sign (`digit_texture`,
+  `plates`, `text_size`), the next posts and the generators copy it
+  (a generator made before: its `post_model` given again).
+- Between two tracks 5 m apart a signal or a post went to the nearer
+  one, whichever was meant: the placing tools take `track` (the track
+  object's id).
+- `openrts-pack unpack` of a built route's archive spilled its files
+  over the installation's root: they go to `ROUTES_OPENRTS/<id>`.
+
+**Left, by weight:**
+1. *A train's start.* A route made from nothing has no paths (`.pat`)
+   and the editor makes none: the game puts no train ("the route has no
+   paths"), Play in the editor has no train either; only Track control
+   by mouse works. A two-point `.pat` written by hand in
+   `Content/PATHS` does work (the dispatcher finds the way between the
+   points). Built 2026-12-25: train paths in the editor, Play on a path
+   and "from here", a game with no paths by the route's start (stage 5,
+   parts 6 and 7).
+2. *Signals.* A new route has no `sigcfg.dat`/`sigscr.dat`, and writing
+   them is not an author's work: the run's own files drive the logic,
+   but their lights' places were guessed for the model, and close by
+   the head looks dark (the lights show from afar). Needed: openRTS's
+   own small set (a signal model, the two files) offered to a new
+   project. Goes with the native signals plan.
+3. *Ground cover.* A new project's ground has no material; the author
+   makes a texture and a `.material.json5` by hand. Needed: a few
+   starter materials and a picker (stage 6, assets).
+4. *The track's profile.* `track_draw` takes heights only at the ends;
+   there is no "ground to the track" tool, only the ramp brush stroke
+   by stroke. Built 2026-12-25: embankments and cuttings along the
+   track, a drawn track's profile along the ground (stage 5, part 8).
+5. *A new project over MCP.* Only File > New and `openrts-build --new`.
+   Built 2026-12-25: `project_new`.
+6. *Station tracks.* A loop's 200 m curves are reported against the
+   main line's limits; a track cannot be marked as a station track.
+7. *Play before the first build of the track* starts under the ground
+   with no train; opening the route again after the build helps. Built
+   2026-12-25: the route is built and opened again by itself (stage 5,
+   part 7).
+8. *Small things.* The archive is zstd inside ZIP, which Windows' own
+   unpacker does not read (put the `.zip` into ROUTES_OPENRTS as it is,
+   or `openrts-pack unpack`); a post's sign changed by
+   `track_speed_post` is drawn anew only after the route is opened
+   again; traffic without a path does not move. Mended 2026-12-25:
+   `object_set` takes list fields (plates, text sizes); a tile whose
+   edits are all undone is not unsaved any longer (`unsaved_tiles`, the
+   question at closing); any turnout can be made one thrown by hand
+   (stage 4, part 7); a new project's route has 120 km/h, 25 km/h at a
+   restriction.
 
 ## Stage 6: assets (plan, 2026-12-20)
 
@@ -3114,7 +3863,7 @@ F12 inspector's PBR material (`inspector.md`).
   - A file moved in Explorer: the build sees a source gone and a new one
     with the same content hash (xxh3, kept in `Library/build.db`) and
     offers to fix the references.
-- **Prefabs** (`scene.md`, "Later"): a scene used as an object in another
+- **Prefabs** (`scene.md`, "Prefabs"; built, below): a scene used as an object in another
   (`prefab: "path"`), nested, with overrides per instance by object id
   and field. The prefab changed, every instance follows but for its
   overrides. "Make a prefab of the chosen", "Open the prefab", "Apply the
@@ -3126,10 +3875,11 @@ F12 inspector's PBR material (`inspector.md`).
     signals) is laid onto the track as stage 5's objects are and binds
     to it there.
 - **Importers:** OBJ; FBX through ufbx (MIT), never Autodesk's FBX SDK
-  (its licence does not go with the GPL).
+  (its licence does not go with the GPL). Built 2026-12-25 (3.1, "OBJ and
+  FBX").
 - **Materials as assets of their own:** the PBR material in a file,
   shared by models, with a preview on a lit sphere, dropped onto a
-  model's part.
+  model's part. Built 2026-12-25 (3.1, "Materials of their own").
 - **"Assets" in two views** (the user, 2026-12-20): a table as now
   (name, kind, "In the route", size) and tiles, each file its thumbnail
   with the name under it, the tiles' size set by a slider. The view and
@@ -3157,20 +3907,395 @@ F12 inspector's PBR material (`inspector.md`).
   kept; a package there and back; importing a package that needs a
   missing one says which.
 
+### Asset references (built 2026-12-25)
+
+**What is read** (`project/references.hpp`, no ImGui). A reference is a
+file's name inside another file; each is looked for where the game looks
+for it, in any case and with either slash.
+
+| File | Its references | Looked for in |
+|---|---|---|
+| `.scene.json5`, `.prefab.json5` | the model; the track piece and a copy's prefab; a forest's texture; the posts' models and digits (the track scene's too); the route's environments; the same in what a prefab's copy has otherwise | `SHAPES`, `GLOBAL/SHAPES`, then from `Content`; from `Content`; `TEXTURES`, `GLOBAL/TEXTURES`; `ENVFILES` |
+| `.material.json5` | the maps (`base_color`, `orm`, `normal`, ...); a shared material on a model's part (`material`) | beside the file |
+| a model's `.material.json5` | `match: { image }` too | among the model's own images, by the file name |
+| `.terrain.json5` | the layers' materials; the patches' textures | from `Content`; `TERRTEX` |
+| `.scatter.json5` | the planted models | as a scene's |
+| `.trackpiece.json5` | the model | as a scene's |
+| `.gltf`, `.glb` | the buffers' `uri`; the images' `uri` | beside the file; as the import finds images |
+| `.obj` | its `.mtl` files (`mtllib`) | from its folder, else by the name beside it |
+| `.mtl`, `.fbx` | the images | as the import finds images |
+| `.openrts`, `.rml`, `.rcss` | a screen's document, script, font; pictures and styles | beside the file |
+| `project.json5` | the new tiles' ground | from `Content`; `TERRTEX` |
+| MSTS: `.s`, `.w`, `.t`, `.trk`, `.env`, `.sms`, `.ws`, `.dat`, `.haz`, `.sd`, `.ref` | the files they name | as the game looks for them |
+
+- MSTS files, FBX and Luau scripts are only read: their references show,
+  and are never rewritten. So are the `.w` and `.trk` blocks a scene keeps
+  as they were (`other`).
+- An image an FBX carries is no reference. A model's image counts as found
+  where its importer finds it (3.1), so what a model needs is what its
+  import opens.
+- **Tied by the name:** not written as a reference, counted all the same:
+  `x.s` has `x.sd`; `x.obj` has `x.mtl`; any model its `.openrts` and
+  `.material.json5` (`x.s.openrts`, `x.fbx.material.json5`); an image its
+  `.material.json5` and its variants in `SNOW`, `NIGHT`, `AUTUMN` and the
+  other folders; any file its `.import.json5`.
+- The scenes' fields that name files are one list (`naming_fields`): a
+  scene is read by it, rewritten by it on the disk and in memory.
+- A file is known by its folder of the project (`Content`, `Scenes`,
+  `Terrain`, `Scatter`) and its path in it: `Content/Scenes` is not the
+  project's `Scenes`.
+- Scenes, ground and planting not saved yet are taken as the editor holds
+  them.
+- Read on a thread of its own; the second time only the files that changed
+  (by size and time).
+- A folder that is a link to another place (a junction) is not gone into. A
+  folder that does not read, a file whose name does not, is told of
+  (`References::unread`).
+
+**"Where it is used" and "What it needs"** are at the right of the project
+tab of "Assets", under the chosen file's picture (the "Picture and links"
+tick).
+- A click on a file opens its folder and chooses it; a GLOBAL file opens in
+  the "The game's files" tab.
+- A click on a scene's object chooses it and brings the Edit camera to it;
+  the project's route has to be open.
+- A tile of the planting says how many of the model stand on it.
+- What is neither in the project nor in the game is red.
+
+**MCP:** `asset_used_by`, `asset_needs`.
+
+**Test** `openrts.project_references`: references in every kind of file,
+names with blanks, Cyrillic letters, another case and the other slash; names
+written into a file with every other byte in its place; each field of the
+list rewritten alike in the file and in an open scene; the planting alike in
+its file and in memory, how many of each model; a new text field of a
+scene's component fails the test till it is said whether it names a file; the
+OBJ, MTL, FBX and glTF files need exactly what their importers open.
+
+**Gaps:** a `.s`'s image names not in Latin letters do not read (nor does
+the game read them), "Assets" says so; overlays (`Overlays/`) are
+not looked into; in scripts only names written whole are seen.
+
+### Moving assets (built 2026-12-25)
+
+**"Rename or move..."** is in the menu of a file and of a folder in the
+project tab of "Assets" (or F2). The window takes the new path and lists
+the whole change under it at once:
+- the files that go;
+- the references rewritten, by file, each "was -> will be";
+- the references of MSTS and FBX files that will lose it: those files are
+  not changed;
+- warnings, and the files that did not read.
+
+Nothing is written before the "Move" button. When the project's files
+changed meanwhile, the new list is shown and it is decided again.
+
+**What goes with a file** is what belongs to it by its name: `x.s` takes
+its `.sd`, `.openrts` and material, an OBJ its `.mtl`; an image its material
+and its seasons' variants with theirs. Going to another folder, a `.gltf`
+takes its `.bin` and an OBJ an `.mtl` of another name when that is beside it
+and nobody else's; an FBX, whose names cannot be rewritten, its images nobody
+else has, laid about it as they were. A material shared by two images stays,
+and that is said. Said too: a file waiting at the new place that will belong to
+the one moved by its name, and the other way round.
+
+A name of another kind is refused: the extension stays, both of them in
+`x.trackpiece.json5`, `.scene.json5`, `.material.json5`. So are the folders
+`Content/Scenes`, `Content/Terrain`, `Content/Scatter`: the built scenes,
+ground and planting have those names.
+
+**A folder that goes whole** takes with it the project's folder for dropped
+files (`drop_folders` in `project.json5`) when that is it or is in it; a
+file moved out of the folder does not, though it was the last. That one name
+is rewritten, the rest of `project.json5` stays to the letter, with its
+comments and what was changed by hand.
+
+**How the new reference is written:** from the folder it was counted from,
+with the slash it had; `../` only when nothing else leads there. The name
+alone changes, every other byte of the file stays (comments, order,
+blanks). A path in a `.gltf`, an `.obj` or an `.mtl` that led to its file as
+written leads there as written again: other programs read these files too. A
+match in a material follows its image's name in the glTF or the `.mtl`; a
+`.s` and an FBX keep the old name, and so does their material's match.
+
+**Another case alone** (`Models` to `models`) is a move too: the file or
+the folder is called so on the disk. A folder with other files in it keeps
+its spelling when a file goes into it.
+
+**So that nobody's work is lost** (`project/move.hpp`):
+1. First everything is worked out: each file whole, before and after.
+2. Copies "before" and "after" and the list of steps are written into
+   `Library/move/`.
+3. The files are replaced and renamed. Any failure puts back all that had
+   changed by then.
+4. The program closed in the middle of it: when the project is opened the
+   files are put back as they were, with a line about it in "Assets". A
+   file edited between the two stays as edited, and is named.
+
+- **Another program.** Each file is read again right before it is replaced:
+  one changed meanwhile is not overwritten, the move is put back and the
+  file named.
+- **Another editor** with the same project: one at a time moves files. The
+  lock (`Library/move.lock`) is held by the system while the program lives,
+  so a closed or fallen one leaves none.
+- **A file another program holds** is waited for (0.3 s). One that still
+  does not open: nothing is moved or taken back, it is named. When a move
+  cut short is put back, the journal waits for it till the next opening.
+- **A folder that does not read whole** (a path longer than 260 characters,
+  no rights), a file whose name does not read (half a letter in it): nothing
+  is moved, it is named. The build counts it as an error in "Assets" and
+  keeps what was built of the folder's files.
+- **Nothing is written outside the project**, through a link (a junction, a
+  symbolic link) in it neither: such a move is refused and the link named.
+
+**Undo** is one step of Ctrl+Z, and it takes back what the move did, no
+more: the files, and the references it rewrote, each at its place (the
+object, the field). A reference that had the new name before the move keeps
+it. Each file not changed since comes back byte for byte, in the others the
+names alone go back; a name that cannot be told whose it is stays, and the
+file is named. Scenes, ground and planting not saved are renamed in memory:
+a saved scene stays saved, one not saved stays so. The Ground brush's
+material and the Fill tool's models go with their files too. When it cannot be undone (another
+program holds a file) the step stays on the undo's list. The files' texts
+wait for it in a temporary file in `Library/`, not in memory: a big move
+does not push earlier edits off the list. With no room on the disk the names
+alone go back.
+
+The game shows the new models once the route is built; the build starts by
+itself after a move.
+
+**A file moved in Explorer.** The build keeps each source's fingerprint
+(xxh3, `Library/build.db`). When a source is gone and a file with the same
+bytes appeared in another place, "Files moved outside the editor: N" and
+the "Fix the references..." button show over the list in "Assets".
+- By itself it changes nothing: the window says where each file's
+  references would lead, with the whole list of changes, as a move's.
+- Several files the same: the person chooses, nothing is ticked before.
+- A file that lay there beside the one gone is not taken for it.
+- "Do not offer these again" forgets them. A file back in its place: the
+  offer goes.
+- The fix is one step of the undo too; the files stay where they were put.
+
+**MCP:** `asset_move` (without `apply` only the list of what changes;
+`dialog` opens the window for the person to decide), `assets_moved_outside`
+(the files moved in Explorer and their references), `assets_view` (shows a
+file or a folder in "Assets"); undone with `objects_history`.
+
+**Tests** `openrts.project_move`, `openrts.editor_asset_move`: a file, a
+folder, an image, a `.gltf`, an OBJ with its `.mtl`, an FBX with its images
+moved, and the route built after it; the undo byte for byte; a failure in the
+middle; the program closed after every step of a move, and of putting it
+back; a file another program holds or changes meanwhile; a second program
+opening the project; links; a folder and a name that do not read; another
+case alone; a match in a material; what is tied by the name alone; a big
+scene's move on the undo's list, the disk refusing its texts; `Content`'s own
+`Scenes` and `project.json5`; the old and the new name both in the
+references before the move, undone and done again; a scene, ground and
+planting not saved, the brushes; a file moved by hand, and two the same.
+
+**Gaps:**
+- an FBX's image renamed: the FBX goes on asking for the old name, the list
+  says so before the move;
+- files in the ground's trash (`Trash/`) are not rewritten;
+- files the game finds by their name and place (`.trk`, `.tdb`, `.w`, `.t`,
+  `.dat`) move with a warning;
+- edits in the game's "Model" window not written yet when the file moves are
+  written under its old name;
+- objects copied before a move and pasted after it, and the post and
+  crossing models chosen for placing, have the old name;
+- a file made for the new name after the move (`y.s.openrts`) stays there
+  when the move is undone;
+- the window waits while a move is done: some 6 s for a folder of 10 000
+  files in a project of 20 000 files and 1000 scenes, some 9 s for its undo;
+  several times longer when other programs load the PC.
+
+### Tiles (built 2026-12-25)
+
+The "Tiles" tick in "Assets" shows the files as pictures with the name
+under each; a slider beside it sets their size (96-256). In both tabs, the
+project's and the game's files. The view and the size are remembered
+(written when the editor closes, like its other settings).
+- The tiles fill the window's width; a long name goes on to more lines,
+  broken after "_", "-" or a blank where it can be, its row as high as its
+  longest name. Another folder or search starts at its top, in the table
+  too.
+- A texture lies on a light ground, so that a see-through one is seen.
+- A file with no picture is a sheet with the letters of its kind (`PDF`,
+  `MATERIAL`), a folder a folder. A `.sd` beside its model takes no tile of
+  its own; it is in the table, in a search, and when something is wrong
+  with it. A build's error and "not built yet" are a line under the
+  name.
+- The menu, a model dragged onto the map and the double click into a folder
+  are the table's.
+- Pictures are made for the tiles in sight alone, 288 at once at most; the
+  project's files have theirs while its route is open.
+
+### Prefabs (built 2026-12-25)
+
+`editor/src/prefab_ui.cpp`, the "Prefabs" part of `editor/world.hpp`; the
+file and the build: `scene.md`.
+
+- **Making one:** objects chosen, "Make a prefab..." (the Edit menu, the
+  Hierarchy's menu), a name (the window shows a picture of what it will
+  be). They go into
+  `Content/Prefabs/<name>.prefab.json5` and a copy takes their place,
+  everything standing where it stood. One object: the prefab's origin is
+  its own; several: the middle of them, at the lowest's height.
+- **Placing:** dragged from "Assets" into the picture as a model is. A copy
+  moves, turns, is duplicated, copied and deleted as one object: a click
+  in the picture chooses it whole (one box round it all), the next click
+  its part, Esc the whole again.
+- **In the Hierarchy** a copy and its parts have the prefab's icon and
+  colour, a copy with changes of its own says "(changed)", one whose
+  prefab does not read says so in red.
+- **A copy's own changes:** a part moved or edited is changed in that copy
+  alone, one deleted is switched off in it. The Inspector marks the
+  changed fields, each with "Revert"; for the whole copy a card of its own
+  lists what is changed, with "Apply to the prefab" (every copy gets it,
+  what was put under this copy too) and "Revert to the prefab".
+- **"Take apart into objects"** (the Hierarchy's menu of a copy): its parts
+  become objects of their own under it, it their group; the prefab and its
+  other copies stay as they are, and a copy inside it stays a copy of its
+  own prefab.
+- **"Open the prefab"** (the Inspector, the Hierarchy's menu, a double
+  click in "Assets"): its own objects are edited where the copy stands; from
+  "Assets", at the copy nearest to where the camera looks, or there on the
+  ground when no copy is within 150 m. The Hierarchy shows them
+  alone, a line over the picture says the edits go to every copy, "Done"
+  or Esc closes it. What is placed meanwhile, a row of the Fill tool too,
+  goes into it. A prefab inside the open one opens the same way.
+  - One with a sick prefab inside opens too, and what is wrong is said:
+    the sick copy can be deleted or given another file there.
+  - The copy it is open at shows the prefab without this copy's own
+    changes, so that copy is not edited until it is closed.
+- **Its objects put under other parents** (grouped, taken out of a group):
+  a part some copy has a place of its own for stays where it stood in that
+  copy. This is done in the tiles read by then and those near the camera;
+  **in a tile not read yet** the copy keeps its old numbers, now counted
+  from the new parent, and the part stands elsewhere there: look those
+  copies over ("Where it is used"), or "Revert" the part's place.
+- **Refused, the step undone, with why** (next to the copy's file in the
+  Inspector, in the answer to an AI client): a prefab put inside itself,
+  whichever way it is tried, too many of them one inside another, too many
+  objects (`scene.md`).
+- **Undo:** each of these is one step. Undoing "Make a prefab" puts the
+  objects back and takes the file away.
+- **Saving:** the prefabs first, then the tiles, last the files of the
+  prefabs undone, those only when all the rest is written. What one step
+  changed in several files ("Apply to the prefab", a copy moved over a
+  tile's border) is written in all of them or in none: when another
+  program holds one, the others stay as they were and are saved next
+  time.
+- **Its picture** in "Assets" is all of it as it stands, its lamps
+  glowing, the edits not saved yet in it (`assets::models_thumbnail`,
+  `editor::Bridge::scene_thumbnail`).
+- **A file as the others** in "Assets": a tile with its picture, "Open the
+  prefab" in its menu, "Where it is used" (its copies, those inside other
+  prefabs too; a click leads to the copy, for an object of a prefab the
+  prefab opens), "Rename or move...": the copies follow, the open prefab
+  stays open, `.prefab.json5` stays at the end of the name. A model a
+  copy has otherwise than its prefab is a reference like any other.
+- **2000 copies of ten objects in one tile** (2026-12-25, an order of
+  magnitude: the machine was busy): the tile read in 0.05-0.1 s; one copy
+  dragged told to the game in 0.1 ms a move; an object of the prefab
+  changed, every copy follows in 0.05-0.15 s; the frame costs what the same
+  20,000 objects placed one by one do.
+- **MCP:** `prefab` (list, make, open, close, changes, apply, revert,
+  take_apart); `object_create`, `objects_tree` and the objects' keys take
+  `prefab`; `asset_picture` of a prefab's file; `show_window` takes
+  `make_prefab` (the dialog, the person gives the name).
+- **Tests:** `prefab` (the parts and their ids, overrides, nested ones, a
+  loop, the limits, one file by several names, a missing and a broken one,
+  applying, objects regrouped, the build: what is built again, the last
+  output kept) and `editor_prefab` (all of the above in the editor with
+  its undo, saved, built and read again, a save with a file held by
+  another program, the windows and the MCP tool), `gltf_import` (the
+  picture of several models);
+  `prefab_links`: who names a prefab and what it names, one renamed, a
+  model of one, their folder (the drop folder in it, a prefab edited and
+  not saved), in the files and in the editor's memory, undone and done
+  again.
+- **Not yet: a prefab with objects on the track** (a level crossing with
+  its signals); making one of them is refused, with why. How it is to be:
+  - such a copy stands in the track scene, with a `TrackAttachment` of its
+    own: where the prefab's origin is on the track;
+  - the prefab keeps each object's place along the track from there: the
+    metres along it, the track beside it, the side, the turn;
+  - the parts' attachments are worked out of the copy's by going along the
+    track through its joints: a signal 200 m before the crossing stands on
+    the curve, not beside it;
+  - what stands off the track (the crossing's cabin, lamps) goes with the
+    copy: the track's placer and build learn to place it;
+  - the copy is dragged along the track as a signal is.
+- **Not yet, smaller:** a prefab's file changed by another program is not
+  read again by an open editor (nor are the tiles' scenes).
+
 ## Stage 7: geodata (plan, 2026-12-20; relief from elevation data built 2026-12-21)
 
 Already there before (3.3, 3.4): PNG16/RAW16 heightmaps placed by the
 route's coordinates or by latitude and longitude, a multiplier, an
 offset, blending, a preview, undo, tiles made where there is no ground;
-overlays of one's own images and OSM's tiles. The tiles themselves are
-tied to the Earth (MSTS's Goode projection, `formats/msts_geo`), so a
-project always knows where it is.
+overlays of one's own images and OSM's tiles. The tiles themselves were
+tied to the Earth by MSTS's Goode projection (`formats/msts_geo`); since
+2026-12-27 a project has a place of its own (below).
+
+**Built 2026-12-27: the project's own place on the globe, undistorted**
+(testers: the farther from one fixed point, the more the relief and the
+satellite picture were pulled out of shape; the relief lay on tiles past
+10,000 while the view stayed at zero).
+
+- **Why.** MSTS's map keeps north up only by its central meridian, 30° E,
+  and stretches lengths: at 55° N a tile is 2.3 km north to south and
+  1.8 km east to west, near Novokuznetsk also a parallelogram whose sides
+  lean 27° off north. Its tile numbers are in the thousands, a new project
+  begins at 0, 0.
+- **What.** A route lies on the globe either by MSTS's map (every RTS
+  and MSTS route, every project made of one) or by **a point of its own**:
+  a tile and metres in it tied to a latitude and a longitude (WGS 84).
+  Round that point the oblique stereographic projection (EPSG's method
+  9809, by way of the conformal sphere, scale 1): a metre of the route is
+  a metre of the ground, north is up, angles hold everywhere; lengths grow
+  by 0.006 % 100 km away, 0.06 % at 300 km. Past 1000 km nothing.
+  `formats/route_geo.hpp`: `ObliqueStereographic`, `RouteGeo`.
+- **A new project.** The first click on the map (or the middle of the
+  first box) is where its start tile 0, 0 goes; the relief is placed there,
+  where the view is already. The place is written in the same step of the
+  undo as the relief: undone, both go. The next piece, the overlays, a
+  heightmap by degrees and a click on a tile in the picture go by it.
+- **The map window's top line** says where the project is tied ("Tied to
+  the globe: tile 0, 0 at 53.7600, 87.1300"), and an orange mark on the map
+  shows the point. "Change...": a point of its own or MSTS's map, the
+  tile, the latitude and longitude of its middle in one field (as a web map
+  copies them), or "Pick it on the map". One step of the undo. The ground
+  already placed stays on its tiles.
+- **Older projects** with ground, or a start, on MSTS's map (v0.79.0's
+  relief) stay on it; "Change..." offers the place the tile under the view
+  has there.
+- **Where it is kept.** The route's scene: a component `RouteAnchor`
+  ("Place on the globe") beside `Route` (`map` own_point or msts_map,
+  `tile_x`, `tile_z`, `x`, `z`, `latitude`, `longitude`). A scene without
+  it is on MSTS's map and is written as before. The build writes the
+  `.trk`'s own block `ORTSGeoAnchor` ([vfs.md](vfs.md)); RTS and other
+  readers skip it.
+- **Who goes by it:** relief, heightmaps by degrees, the overlays, the
+  map; in the game the sun's height and the mods' `World.ToLatLon` (the
+  server's too). Nothing of it goes over the network: every player reads
+  the same route.
+- **The map keeps its place in the window:** the lines and the open
+  sections over it take half of the window at most and scroll past that.
+- Relief is not loaded across the 180th meridian (one line says so).
+- **Tests:** `route_geo` (EPSG's published example to a millimetre; there
+  and back, scale and angles at the point and 100 km away, the south, 180°;
+  the `.trk` block), `editor_dem` (a new project: heights at known metres
+  against the ellipsoid's, the undo, a second piece, the build read back;
+  a project on MSTS's map as before), `editor_overlay`, `world_scene`,
+  `rts_sky`.
 
 **Built 2026-12-21: relief from elevation data, nothing to download by
 hand** (testers could not make PNG16 heightmaps).
 
-- **The simple way.** The Ground window's button "Relief from a map..."
-  opens a map of OSM's tiles (the overlays' loader and cache,
+- **The simple way.** The Ground window's button "Real relief: choose
+  on a map..." opens a map of OSM's tiles (the overlays' loader and cache,
   `%LOCALAPPDATA%\openRTS\cache\map-tiles`): the right button drags
   it, the wheel zooms; no search box. A click chooses a tile, Ctrl+click
   adds one, a drag chooses a box; 64 tiles at a time at most (said in
@@ -3181,13 +4306,14 @@ hand** (testers could not make PNG16 heightmaps).
   (one line: the heights from and to); "Apply" makes the tiles missing
   and sets the heights, one step of the undo ("Relief from geodata").
   Progress and errors in one line of plain words.
-- **An empty project:** the place chosen becomes where its ground is: the
-  relief's middle tile is the project's start (`project.json5`
-  `start_tile`, the route scene's start in the same step of the undo).
-  When it is too far from the route shown to be seen there, the window
-  says so and offers "Save, build and open the route there" (the editor
-  starts again on it).
-- **The Ground window's mode "Relief from geodata":** a click on a tile
+- **An empty project:** the place chosen becomes its start tile's (above).
+  On MSTS's map (chosen on purpose, or an RTS route's project) the relief
+  goes to that map's tiles: its middle tile becomes the project's start
+  (`project.json5` `start_tile`, the route scene's start in the same step
+  of the undo), and when it is too far from the route shown to be seen
+  there, the window says so and offers "Save, build and open the route
+  there" (the editor starts again on it).
+- **The Ground window's mode "Real relief (click the tiles)":** a click on a tile
   in the Edit picture, or a drag over several (as "Add ground"), loads
   their relief; a tile with no ground is made. The same preview and
   apply.
@@ -3246,9 +4372,11 @@ hand** (testers could not make PNG16 heightmaps).
   box), the edge blend easing into the ground kept beside. A thread
   (`DemLoader`) with its progress and cancel.
 - **MCP:** `terrain_geodata` (action: load, status, apply, cancel, map,
-  open_there; tiles, box, clip, point, source, files, offset, multiplier,
-  smoothing, feather, fill_voids, cache); `set_tool` takes `terrain_mode`
-  geodata; `editor_state.terrain.geodata` holds the settings.
+  anchor, open_there; tiles, box, clip, point, map, tile, source, files,
+  offset, multiplier, smoothing, feather, fill_voids, cache); `anchor`
+  reads the project's place, or with `map` (own, msts), `tile` or `point`
+  sets it; `set_tool` takes `terrain_mode` geodata;
+  `editor_state.terrain.geodata` holds the settings and the `place`.
 - **Tests** (`editor_dem`, offline, made-up data): an HGT read and
   sampled; GeoTIFFs in UTM (north and south; strips and tiles; none,
   deflate, LZW; predictors) give the heights the same place's HGT does;
@@ -3279,15 +4407,467 @@ Still planned:
   (OSM's geometry is too rough for it).
 - **Test:** an OSM guide lies on the ground where the overlay shows it.
 
-## Stage 8: filling the route (plan, 2026-12-20)
+## Stage 8: filling the route (plan, 2026-12-20; the brush, rows and the track's aids built 2026-12-25, roads, platforms and fences 2026-12-26)
 
-- Forest and grass brushes (on `vegetation.md`).
+- Forest and grass brushes (on `vegetation.md`). Built: the scatter brush
+  (part 1). Grass, and a renderer of the forest's own, wait.
 - Objects along the track and along a free spline: a step, an offset,
   one side or both; random turn and scale within set ranges, a seed.
+  Built: rows along the track and along a line of straight legs (part
+  2); the random turn and scale are the brush's, a row has none yet.
 - Generators: catenary from the track's data; platforms; fences; roads
-  as splines.
+  as splines. Built: roads (part 4), platforms (part 5),
+  fences (part 6).
 - Snapping to vertices and to other objects (now: the ground, grid
   steps, the track).
+
+**Built 2026-12-25, part 1 (the scatter brush):**
+
+- **The tool:** "Fill" on the Edit toolbar (I), its window docked with
+  the Inspector: the brush, or a row of objects (part 2). The brush has
+  a mix of models (dragged from the Assets window, or the chosen
+  object's; each with its picture and its share), "Plant" or "Erase"
+  (Ctrl in the picture: the other), the radius ([ and ]) and the
+  density (instances on 100 m² where it is thickest). Under "More"
+  (open as it was left): random turn, size from and to, leaning with
+  the slope, the steepest slope, heights from and to, the clearance
+  from the track, clearings, the seed.
+- **In the picture:** the brush's circle on the ground (green planting,
+  red erasing) and a dot for every instance a press there would plant,
+  in its model's colour. A press and a drag is a stroke: it plants along
+  its path as the mouse goes, and the trees stand at once. One stroke is
+  one step of the undo (Ctrl+Z, Ctrl+Y); Esc during a stroke drops it.
+- **Where an instance goes** is a matter of the place and the seed, not
+  of the stroke. The route is cut into squares, their side
+  10 / sqrt(density) metres; each square has one place for an instance
+  (anywhere in the middle 60 % of it), a model by the shares, a turn and
+  a size, all made of the seed and the square's number. A stroke plants
+  the squares within the radius of its path, each once. So the same seed
+  over the same ground gives the same forest however it was painted,
+  and painting over it again adds nothing. Low noise of the same seed
+  thins it into thickets and clearings ("Clearings": 0 even, 1 wide
+  clearings); the outer quarter of the circle is thinned to a soft edge.
+  Another density is another grid: a new instance keeps 0.4 of its
+  square's side from every instance already there.
+- **Kept clear:** the track (the clearance from each track's axis, 6 m
+  unless set; 12 m at least along a platform), ground steeper than the
+  limit (30° unless set), ground outside the heights given, places with
+  no ground or over a hole. The track is the track scene's; a route's
+  track kept only as its database is not seen.
+- **The eraser** takes away the instances of the mix's models inside
+  the circle (of any model when the mix is empty); other models' stay.
+- **Stored** per tile, as `vegetation.md` part 4 has it:
+  `Scatter/<x>_<z>.scatter.json5` in the project, a list of instances
+  (its number, model, place to a centimetre, turn in whole degrees,
+  size, lean), not objects of the tile's scene: twenty thousand trees
+  are a 0.8 MB file (40 bytes an instance) and no rows in the Hierarchy.
+  The build writes `Scatter/<x>_<z>.scatter.json5.orc` (a blob
+  container, section `SCAT`) and `RouteContent` adds a tile's instances
+  to its placements; a tile that has nothing but instances is listed
+  too. Ctrl+S saves the changed tiles with the scenes (the status bar
+  counts them with the ground's: "N tiles unsaved"); a tile emptied has
+  its file removed. A file that is there but cannot be read (another
+  program holds it) is told of and never written over, here as in the
+  scenes, the ground and the track's numbers. A file's name and the
+  `tile` in it must agree: one copied by hand under another tile's name
+  is refused by the editor and by the build, as is a name like `05_3`.
+- **Drawn** as any placement of the tile: static objects of the route
+  streamer, UiDs from 0x80000000 (the scenes' objects from 1, the track
+  scene's from 0x40000000). No renderer of their own yet: the levels of
+  detail and far impostors of `vegetation.md` wait, as does grass kept
+  out of trunks. They are not chosen by a click and have no Inspector.
+- **The ground under them:** a Ground brush's stroke (and its undo)
+  moves the instances standing there to the new height once the stroke
+  rests (10 frames).
+- **Limits:** a stroke plants 100,000 at most (the window and MCP say
+  so); a radius of 1–500 m; a density of 0.01–400.
+- **Tied with the assets' references** ("Asset references", "Moving
+  assets" above): a model's "Where it is used" lists the tiles it is
+  planted on, with how many; a model moved or renamed goes by its new name
+  in them, in the files and in memory, in the brush's mix and the row too.
+- **The streamer** (`renderer/src/route_streamer.cpp`): many changes of
+  one tile at once (64 and more) are applied in one pass over its
+  objects (a stroke of 20,000 was a pass per instance); changes that
+  come while a tile is being read are kept and applied when it has
+  loaded (they were lost).
+- **MCP:** `scatter_stroke` (a stroke along route places with the
+  settings given, those left out the window's; one step, "MCP: ..."),
+  `scatter_preview` (what a press at a place would plant, by model; the
+  circle and the dots shown there for a few seconds, for a snapshot),
+  `scatter_state` (how many, the tiles, how many unsaved, a tile's
+  models and counts); `set_tool` "fill", `show_window` "fill".
+- **Files:** `include/openrts/assets/scatter.hpp`,
+  `assets/src/scatter.cpp` (the format), `assets/src/route_content.cpp`
+  (built tiles), `project/src/build.cpp` (the build's rule),
+  `editor/src/scatter.*` (the brush on the processor),
+  `editor/src/fill_tools.*` (the window, the picture, MCP),
+  `editor/src/world.cpp` (`set_tile_extras`, `touch_tile`),
+  `ui/src/text_fill.cpp` (Russian).
+- **Checks:** `openrts.editor_fill` (`tests/editor_fill_test.cpp`): the
+  source and the built file read back the same; a stroke, its undo and
+  redo; one stroke and two give the same forest, another seed another;
+  the shares of a mix; the eraser by model; the track's clearance and a
+  platform's; slopes, heights, a tile's border; the preview equals what
+  is planted; saving, building, opening again; MCP. Its timing on
+  22,564 trees (no window): the stroke 26 ms, handing them to the game
+  3 ms, undo 25 ms, redo 16 ms, saving 53 ms (902 KiB), reading 179 ms,
+  building 220 ms (275 KiB built), the game's tile 186 ms; 100,000 in
+  one stroke 224 ms. Live (2026-12-25, a project made from nothing,
+  models of 108–160 triangles, the experimental path, a picture of
+  1394 × 730, other builds running on the PC): a stroke of 20,325 trees
+  0.07 s through MCP, undo 0.03 s (0.13 s with as many more left
+  standing; a stroke of 52,535 is 0.16 s, its undo 0.33 s), saving
+  0.04 s; the frame's processor work 3.3 ms and the video card's 5.9 ms
+  against 1.6 and 1.6 with no trees; the editor ready 16.5 s after its
+  start against 14 s. With 87,600 instances: strokes 0.06–0.2 s each,
+  saving 0.1 s (3.9 MB), the frame 15 ms and 9 ms. The built route
+  opened by the game with no editor shows them (87,998 placements in
+  three tiles).
+
+**Built 2026-12-25, part 2 (a row of objects):**
+
+- **The Fill window's "Row":** one model or prefab (dragged in, or the
+  chosen object's) repeated every "Step" metres along the track or along a line
+  drawn on the ground: poles, fences, masts. "Offset" from the track's
+  axis or the line, the side (left, right, both); under "More": turned
+  along the run (on by default; those on the left are turned round, so
+  both sides face the run) and a turn more in degrees (without "turned
+  along the run" all look that way, 0 north).
+- **Along the track:** a click on the track is the row's start, a
+  second click its end (later clicks move the end; Backspace or Ctrl+Z
+  takes the end, then the start away, Ctrl+Y puts them again). The row follows the track between them
+  across the joints, through switches the straighter way, for 30 km at
+  most each way from the start.
+- **Along a line:** clicks put its corners; a row aside of the line
+  keeps its distance round the corners (mitred; a sharp corner's mitre
+  is cut at 4 offsets).
+- **Before it is placed** every object is shown in the picture where it
+  would stand: a post with a tick the way it looks, the run as a line,
+  the count and the run's length in the window. "Place" (Enter in the
+  picture) makes them, "Start over" (Esc) drops the row.
+- **Placed,** they are plain objects of their tiles' scenes with the
+  model (a prefab's row: its copies), each on the ground under it (at the track's height where there
+  is no ground), all of them one step of the undo and chosen. They are
+  not a generator: each can be moved or deleted afterwards. A row has
+  5,000 objects at most.
+- **MCP:** `row_place` (points, model, along, step, offset, side,
+  follow, turn; `preview: true` shows the row in the picture and places
+  nothing).
+- **Files:** `editor/src/fill_row.*` (the track's run, the rows, placing
+  them), the row's part of `editor/src/fill_tools.*`.
+- **Checks:** `openrts.editor_fill`: a row every 10 m of 100; both
+  sides and their turns; a corner inside and outside; all one way; the
+  limit; the track's run across a joint and round a curve; `row_place`
+  previewed, placed (one step, chosen), undone, redone; refusals. Live:
+  33 masts each side of 1.9 km of double track round a curve (their
+  brackets over the tracks), 200 spans of a fence, a fenced yard along
+  a closed line.
+
+**Built 2026-12-25, part 3 (the Track tool's aids: a ruler, a track
+beside, a curve between straights; players' suggestion, 2026-12-22):**
+
+- **Where:** three buttons in the Track window under its modes:
+  "Ruler", "Track beside", "Curve between straights". One is taken up at
+  a time (a second press, another mode or Esc puts it down; Esc first
+  drops what was begun). While one is, the clicks in the Edit picture
+  are its own and the laying waits. They work with the Track tool
+  chosen.
+- **The ruler:** two clicks. It tells the distance in plan, the metres
+  along the track when both points are on one run of it (across the
+  joints, through switches the straighter way), the rise and the grade
+  (per mille). A point lands on the track's nearest mark within 12
+  pixels: a track's end or a joint, a curve's start or end (every
+  boundary of an alignment's elements), an alignment's corner (where its
+  tangents cross), else the track's axis, else the ground; Ctrl held:
+  the place itself. The marks round the cursor are drawn. A third click
+  starts over. Nothing in the scene changes.
+- **A track beside:** a click on a laid track is its start, a second
+  its end (later clicks move the end); the spacing between the axes
+  (4.1 m unless set, 1–100 m) and the side, left or right of the way
+  from the first click to the second. The new track is an alignment of
+  its own at the laid track's heights. Where the run is straights and
+  plain curves between them (a transition in, an arc, a transition out;
+  either transition may be none), each curve stays a curve: an arc
+  about the laid one's centre, its radius less or more by the spacing,
+  its transitions shorter or longer by the square root of the radii's
+  ratio (their shift, L²/24R, then stays the same, which is what keeps
+  the arcs about one centre). Along a transition the spacing is then
+  off by millimetres (0.5 mm beside R 600 with transitions of 80 m);
+  were it off by more than 8 mm, and for other track (a run that starts
+  or ends on a curve, a compound curve, formulas' transitions, a kink
+  at a joint), the offset is fitted with arcs within half a millimetre
+  (`track::fit_alignment`, the lines' way). Laid of an installation's
+  pieces a track turns a little at every joint, and is a millimetre or so
+  aside: fitted as closely as that, the line beside ran in a zigzag of
+  5–40 m radii. Where the laid track turns at a point, the turn is spread
+  over metres, the line within 3 cm of its offset (400 stretches on each
+  of four routes: half of them within 5 mm, their sharpest radius 0.93 to
+  0.98 of the laid track's own). A step aside at a joint that would turn
+  the line sharper than 80 m is refused: end the stretch before it. A
+  spacing the curve has no
+  room for on its inside is refused. Before it is laid the run and the
+  new line are shown with the new track's length and sharpest radius;
+  "Place" (Enter) lays it: one step of the undo, its ends joined to the
+  free ends they meet (1 cm, 0.5°).
+- **A curve between two straights:** a click on each. Each straight is
+  followed from its click to its free end on the corner's side; the
+  corner is where the ends' lines cross. The curve is an arc of the
+  radius given with transitions of the length given (the same
+  `plan_alignment` as drawing). A straight that ends short of the curve
+  is reached by the new track's own straight; one that runs past the
+  curve's start is shortened to it: a drawn one only (an alignment, not
+  a line of several tracks, a library piece or a formula), within its
+  last straight, only when nothing stands on the part that goes, and at
+  its start only when nothing stands on the track at all (objects, speed
+  posts and crossings are kept by their metres from the start). The new track is one alignment from the one end to the other,
+  joined to both; its heights run from the first's end to the second's,
+  their grades kept at the ends (vertical curves of the Track window's
+  radius, less where there is little room); its cant is 0. Refused with
+  the reason in the window: parallel straights, a place on a curve, one
+  straight twice, a radius or transitions too long for the turn or for
+  the straights, an end that is joined already. Shown before it is laid
+  (the curve, its tangents to the corner, the turn, its length, how
+  much each straight grows or shrinks); "Place" (Enter) lays it, one
+  step of the undo with the straights' shortening in it.
+- **MCP:** `track_measure` (from, to, snap; `show`: the ruler taken up
+  with the two points), `track_beside` (from, to, gap, side, preview),
+  `track_curve_between` (first, second, radius, transition,
+  transition_out, preview). A preview lays nothing; with the Track tool
+  chosen it is shown in the picture as after the clicks (Enter there
+  lays it).
+- **Files:** `editor/src/track_aids.*`; `TrackTools::more_ui` (what the
+  Track window draws under its modes); the track's run with its poses
+  in `editor/src/fill_row.*`.
+- **Checks:** `openrts.editor_track_aids`
+  (`tests/editor_track_aids_test.cpp`): the ruler's numbers, the marks
+  it lands on (a joint once, curves' ends, corners), a corner to its
+  curve's start equal to the tangent, 450 m along the track across a
+  joint; a track beside on the inside and the outside of a curve with
+  transitions (its radius, its length shorter or longer by the turn's
+  share of the spacing, the spacing all along) and of one without, from
+  the middle of an arc (fitted), a curve with no room refused; beside 18
+  pieces with kinks and steps at their joints (no zigzag, 3 cm at most, the
+  radius near theirs), a step of 9 cm refused; a curve
+  between two straights short of it and between two that cross (one
+  shortened at its end, one at its start, its grade kept), undone and
+  redone, what is refused; the MCP tools and their previews. Live: 25°
+  at R 600 with transitions of 80 m between two straights 77 m and 127 m
+  short of it (joined to both), then 1.94 km of second track 4.1 m
+  beside (R 595.9, three points, 0.5 mm off).
+
+**Built 2026-12-26, part 4 (roads):**
+
+- **Where:** the Fill tool's third mode, "Road"; the tool taken with a
+  road chosen opens in it. The window has the
+  surface (asphalt, concrete slabs, gravel, dirt), the width, the white
+  lines (none, the middle one, the edges' too; asphalt and slabs only)
+  and the shoulder. Under "More": a material of the project's own (or
+  drop one on the road in the picture), how many metres its picture
+  covers, the length of the hills smoothed out, the steepest climb, the
+  rounding at a junction. What is set is the chosen road's, and the next
+  one's when none is chosen.
+- **Drawing:** click where it begins, then its points; Enter or a double
+  click ends it, Backspace takes the last point back, Esc drops it all.
+  From the first move of the mouse the picture shows the road itself on
+  its own ground, not a line. A bend takes as much room as its
+  neighbours leave (or a point's `radius`). The window's changes are
+  seen at once on the road being drawn.
+- **Changing:** a click on a road chooses it; its points are dragged, a
+  drag of the road between two points puts one in, Backspace over a
+  point takes it away. A click on an end goes on from there. An end put
+  on another road's end: the two become one road when they are alike,
+  else they meet at one height. The gizmo, the Inspector, copying and
+  deleting work as on any object.
+- **One object, one step.** A road is one object of the track scene
+  (`TrackRoad`, `track/road.hpp`): its points, its settings, and what is
+  worked out when it is laid (`levels`, `crossings`, `joins`). Its
+  ground is changed in the same step of the undo. A road being drawn is
+  one unfinished step: another tool, Ctrl+S or the question "Save the
+  changes?" end it, it is never lost.
+- **How it lies:** the ground along the axis with its waves shorter than
+  "Smooths out hills shorter than" taken out, no steeper than the
+  steepest climb, through the rail heads of the tracks it crosses and
+  the surface of the roads it joins. The ground is brought to it as to a
+  track (`ground_to_track`): a bed as wide as the road and its
+  shoulders, slopes 1 to 1.5, no more than 12 m up or down. The tracks
+  and the other roads there are neither buried nor undercut. A track 3 m
+  or more over or under the road is a bridge's or a tunnel's: no
+  crossing there (the bridge is a model the author places).
+- **Its ground is remembered** while the project is open: a road moved
+  or deleted gives back the ground as it was, where nobody has worked it
+  since. After the project is opened again the ground is taken as it is.
+- **When anything under it changes** the road is laid again within the
+  same step: the track moved, raised or deleted, another road it joins
+  changed. A new name or material lays nothing. "Lay on the ground
+  again" does it by hand after the ground was worked with the brushes.
+- **A level crossing** comes by itself where the road meets a track at
+  30° or more: the road at the rail heads, in the plane of the track's
+  cant and grade, a deck of concrete panels (planks on gravel and dirt)
+  between the rails and 2 m from the axis outside, with grooves for the
+  flanges along both rails, on a curve too. The window offers "Place the
+  crossing's barriers": a level crossing object for the tracks side by
+  side, of the model chosen in the Track objects tool.
+- **Junctions:** an end on another road's side is rounded to its edge by
+  arcs; that road's edge line stops there. An end that goes past the
+  road by less than 8 m stops at it: no stub on the far side. Two roads
+  across each other are flat there and their lines stop; the better
+  surface goes through (asphalt and slabs, gravel, dirt), then the
+  wider, then the older, and the other follows its height.
+- **No trees on it:** the scatter brush's instances on a new road are
+  taken away in its step; MSTS forests plant nothing on it (they are
+  planted again half a second after a road is let be); no grass grows
+  through it.
+- **What stands on it:** objects put down with the mouse, "onto the
+  ground", a row of objects and MCP's `object_create` without `y` stand
+  on the road's surface; the driver on foot walks on it.
+- **Drawn** as pieces of some 100 m, three levels of detail each
+  (`formats::StructureShape`, made in `track/src/road_shape.cpp`, drawn
+  by `renderer/src/structure_shape.cpp`), by the same code in the editor
+  and in the game: no model files are written and the built route needs
+  no project. The surfaces are worked out by openRTS
+  (`renderer/src/structure_surfaces.cpp`): grain, cracks, patches, slab
+  joints, wheel tracks and the wear of the whole width, which does not
+  repeat with the picture. The RTS renderer draws the colour alone, the
+  experimental one with relief, roughness and snow.
+- **"Problems":** a track crossed at less than 30° (no deck), a crossing
+  with no level crossing's object, a road along a track where its trains
+  go, one steeper than asked (its crossings force it), a track gone from
+  under it.
+- **MCP:** `road_draw` (points, the settings, `preview`), `road_finish`
+  (`keep`), `road_set` (settings, points, `again`, `crossings`),
+  `road_list` (`id`: with its heights). `road_draw` with `preview` needs
+  the tool in its mode: `set_tool` `fill` with `fill_mode` `road`
+  (`brush`, `row`).
+- **Files:** `track/src/road.cpp`, `road_shape.cpp`, `road_check.cpp`;
+  `editor/src/road_lay.cpp` (laying and its ground),
+  `editor/src/road_tools.cpp` (the tool, the window, MCP).
+- **Checks:** `openrts.road` (the line, the heights, the crossings and
+  joins, the mesh with no gaps between its pieces and its grooves clear
+  for the flanges on a curve, the surfaces), `openrts.editor_road` (in a
+  project: drawn, dropped, undone and done again with the project's
+  files the same to the byte, points, ends, two roads made one, the
+  track moved under it, side roads, trees, the built route, MCP).
+
+**Built 2026-12-26, part 5 (platforms):**
+
+- **Where:** the Fill tool's fourth mode, "Platform"; the tool taken with
+  a platform chosen opens in it. The window has the station and the
+  platform's name, the height over the rails (200, 550 or 1100 mm), the
+  width, "An island, to the track beside" and the surface (asphalt,
+  paving, slabs). Under "More": the models along it, the railing, the
+  yellow line and the tactile paving, a wall or posts under the edge, a
+  ramp, stairs or a wall at each end, any other height, its own distance
+  from the track, a material of the project's own.
+- **Placing:** a click on the track where it begins, a click where it
+  ends. From the first metre the picture shows the platform itself on its
+  own ground, along the track between the two, on the side the mouse is
+  on; its length keeps to whole metres. Enter ends it, Esc drops it.
+- **Changing:** a click on a platform chooses it; its ends and its back
+  are dragged by their handles, the settings in the window are the chosen
+  one's. "To the other side of the track", Tab does the same; the gizmo,
+  the Inspector, copying and deleting work as on any object on the track.
+- **One object, one step.** A platform is one object on the track: its
+  `TrackAttachment`, `TrackPlatform` (the name and the station, what the
+  activities and the timetables know) and `TrackPlatformBody` (what is
+  built, `track/platform_body.hpp`). Its ground is changed in the same
+  step of the undo. A platform of the track that has nothing built (a
+  converted route's) has the button "Build this platform" in the Track
+  objects tool: along its stretch, on the side the other tracks leave
+  free.
+- **Its edge** goes along the track as the trains do, over the joints and
+  through the switches, measured in the plane of the canted rails: 1.920
+  m from the axis for a platform over 200 mm high, 1.745 m for a low one,
+  36/R m more on a curve of the radius R (GOST 9238; the same numbers in
+  the TSI INF, 4.2.9.3). The track moved, raised or bent: the platform
+  goes with it by itself, its ground in the same step.
+- **An island** takes its far edge from the track beside, so its width is
+  what the two tracks leave. A new platform wider than the room up to the
+  next track becomes one by itself. "A platform for the other track too"
+  puts a `TrackPlatform` with the next name on the other track, abreast of
+  the first.
+- **The ground** under it and a step behind it is flat, 0.375 m under the
+  rail heads; slopes, what is remembered of the ground before it, the
+  tracks and the roads beside are as with the roads (part 4). Roads and
+  platforms do not bury or undercut each other.
+- **Things along it:** a model from the Assets window, its step, where the
+  first one stands, how far from the edge, its turn. None are put there
+  unasked. A prefab does not go there: a row of objects (part 2) does, it
+  stands on the platform's surface. So does everything put down with the
+  mouse, "onto the ground" or by MCP without `y`; the driver on foot
+  walks on it, up its ramps and stairs too.
+- **Drawn** as the roads are (`track/src/platform_shape.cpp`): the coping,
+  the yellow line, the tactile strip, the wall or the posts with their
+  beams, the railing, in pieces of some 100 m, three levels of detail.
+- **"Problems":** a platform on no track, one the track ends before, an
+  edge inside the clearance of its own track or of another, one standing
+  on a track or at a switch, an island with no track beside, one narrower
+  than 1.5 m, shorter than a metre.
+- **Not yet:** `TrackPlatform` lives on one node of the track's database:
+  the built route's activities know a platform over a switch up to the
+  switch only (the platform itself is built whole). No canopies: they are
+  models the author places.
+- **MCP:** `platform_list` (`id`), `platform_place` (from, to, the
+  settings, `preview`), `platform_finish` (`keep`), `platform_set`
+  (settings, name, station, length, side, `first`, `last`, `second`).
+  `platform_place` with `preview` needs `set_tool` `fill` with
+  `fill_mode` `platform`.
+- **Files:** `track/src/platform_body.cpp`, `platform_shape.cpp`,
+  `platform_check.cpp`; `editor/src/platform_lay.cpp` (its ground),
+  `editor/src/platform_tools.cpp` (the tool, the window, MCP).
+- **Checks:** `openrts.platform` (the edge by the clearance on a straight,
+  a curve, a cant, over joints and switches, the island, the mesh with no
+  gaps, the things, "Problems"), `openrts.editor_platform` (in a project:
+  placed, dropped, undone and done again with the project's files the
+  same to the byte, dragged, the track moved, an island, one of the track
+  built, roads beside, trees, the built route, MCP).
+
+**Built 2026-12-26, part 6 (fences):**
+
+- **Where:** the Fill tool's fifth mode, "Fence"; the tool taken with a
+  fence chosen opens in it. The window has the kind (concrete panels,
+  corrugated sheets, wire mesh, railing, wall), the height, how far apart
+  the posts are, and "On a slope": in steps or along it. Under "More": the
+  sheets' colour, a material of the project's own.
+- **By points:** a click a point, a double click or Enter ends, Backspace
+  takes the last one back, Esc drops it. An end lands on another fence's
+  end or corner near it (Ctrl: not). **Along the track:** a click beside
+  the track where it begins, that far from the axis it goes, a click where
+  it ends; the track moved, it goes with it by itself.
+- **Changing:** a click on a fence chooses it; its points (its ends along
+  the track) are dragged, a drag between two bends it there, Backspace
+  over a point takes it away. "Add a gate": a click where it is to be; it
+  is dragged along the fence, its width is in the window.
+- **One object, one step:** a `TrackFence` (`track/fence.hpp`), with a
+  `TrackAttachment` when it is along the track.
+- **On the ground:** the posts are evenly apart between two corners, near
+  the step asked for, one on each side of a gate; a concrete panel's
+  plinth, a wall and the posts go under the ground everywhere, in a hollow
+  too. The game has no ground when it places a fence, so the fence keeps
+  the heights along it (`levels`, each metre); any step that changes the
+  ground, a road or a platform under a fence sets it down again in the
+  same step of the undo. It stands on a road and a platform it crosses.
+- **Drawn** as the roads are (`track/src/fence_shape.cpp`), in pieces of
+  some 100 m; the sheets have their real profile from near, painted on the
+  right of the way the line goes, the posts and the rails on the other
+  side. A mesh and a railing are not drawn past 500 m.
+- **"Problems":** a fence nearer the axis of a track than 2.45 m (one up to
+  1.15 m high: than a platform's edge), across a track, across a road with
+  no gate there, on no track.
+- **Not yet:** the gates are openings: their leaves are models the author
+  places. A ready row of models is the "Row" mode (part 2), as before.
+- **MCP:** `fence_list` (`id`), `fence_draw` (`points`, or `from` and `to`
+  beside the track; the settings, `gates`, `preview`), `fence_finish`
+  (`keep`), `fence_set` (the settings, `points`, `gates`, `from_axis`,
+  `first`, `last`). `fence_draw` with `preview` needs `set_tool` `fill`
+  with `fill_mode` `fence`.
+- **Files:** `track/src/fence.cpp`, `fence_shape.cpp`, `fence_check.cpp`;
+  `editor/src/fence_tools.cpp` (the tool, the window, MCP).
+- **Checks:** `openrts.fence` (the posts, the corners, the gates, beside a
+  track in a curve, the mesh of each kind, in steps and along the slope,
+  the scene, "Problems"), `openrts.editor_fence` (in a project: drawn,
+  dropped, undone and done again with the files the same to the byte,
+  points, gates, a hill and a road under it, the track moved, the built
+  route, MCP).
 
 ## The acceptance test: a whole route (plan, 2026-12-20)
 
@@ -3381,12 +4961,14 @@ example wanted: Київ — Дніпро (the train 079/080) as a real line.
 
 **Turning it on:**
 - off by default;
-- the status line says "MCP: waiting for a client (port N)" or "MCP:
-  <client> connected";
+- the status line says "MCP: port N" while it waits for a client, then
+  "MCP: <client>";
 - a read-only mode.
 
 **Running calls.** The HTTP thread queues a call; the main thread runs it
-between frames. A capture waits for the next frame drawn.
+between frames. A capture waits for the next frame drawn. A call that ends
+in an exception takes back what it began (a stroke, a preview, an open step);
+what the person holds stays.
 
 **Several clients at once** (the user, 2026-12-05: can several agents
 connect, say ten building one line?). They can now: the server keeps no
@@ -3443,9 +5025,17 @@ by stage 3 (when the tools edit):
 - stage 2: finding assets, "where used", importing and importing again,
   building the route, converting. Built (2026-12-09): `assets_find` (the
   project's sources with their build state, or the game's files under a
-  folder), `asset_used_by` (a model: the objects placing it; a texture:
-  the placed `.s` naming it, read in the background), `asset_reimport`,
-  `build_route`, `route_convert`, `asset_picture`;
+  folder), `asset_used_by` (every file of the project naming it, with the
+  field, the line and the scene's object; 2026-12-25, in place of the
+  search over objects and `.s` alone), `asset_needs` (what a file needs and
+  where each name leads), `asset_move` (a move with the references
+  rewritten), `assets_moved_outside` (files moved in Explorer),
+  `assets_view` (what the "Assets" window shows), `asset_reimport`,
+  `build_route`, `route_convert`, `asset_picture`; (2026-12-25)
+  `pack_route` (the built route to `<id>.zip`), `project_new` (an empty
+  project, opened), `project_recover` (2.6), `materials_list`, `material_read`, `material_edit`,
+  `material_apply`, `material_drop` (3.1), `asset_import`,
+  `asset_import_settings` (2.3);
 - stage 3:
   - objects: the tree (by pages), reading an object, creating one from an
     asset at a point, fields, components, deleting, duplicating, the
@@ -3470,7 +5060,25 @@ by stage 3 (when the tools edit):
   `track_speed_post`, `track_chainage` (part 3); `track_place_platform`,
   `track_platform`, `track_level_crossing_models`,
   `track_place_level_crossing`, `track_level_crossing` (part 4);
-  `track_turnout` (part 5).
+  `track_turnout` (part 5). The placing tools take `track` (2026-12-25):
+  the track object the thing goes on, between tracks side by side;
+  `train_paths`, `train_path_draw`, `train_path_edit`,
+  `train_path_reverse` (part 6); `play_control` with `path` and
+  `from: "view"` (part 7); `terrain_to_track`, `track_draw` with
+  `profile` and `max_grade` (part 8); `contact_lines`, `contact_line_draw`,
+  `contact_line_edit`, `contact_line_mast` (part 9).
+- stage 6: assets. Built (2026-12-25): `prefab`, `asset_used_by`,
+  `asset_needs`, `asset_move`, `assets_moved_outside`, `assets_view`.
+- stage 8: a brush's stroke, a row of objects, the track's aids. Built
+  (2026-12-25): `scatter_state`, `scatter_stroke`, `scatter_preview`
+  (part 1); `row_place` (part 2); `track_measure`, `track_beside`,
+  `track_curve_between` (part 3); `road_draw`, `road_finish`, `road_set`,
+  `road_list` (2026-12-26, part 4); `platform_list`, `platform_place`,
+  `platform_finish`, `platform_set` (2026-12-26, part 5); `fence_list`,
+  `fence_draw`, `fence_finish`, `fence_set` (2026-12-26, part 6).
+- cars (`car-editor.md`). Built (2026-12-25): `car_data`,
+  `car_data_set`, `car_data_reset`, `car_data_save`; `car_open`,
+  `car_tree`, `car_view`, `car_place`, `car_attach`.
 
 **Resources:** the editor's documents, a tile's scene, the log. Built
 (2026-12-09): `openrts://editor/state`, `openrts://editor/log`,
@@ -3521,16 +5129,21 @@ splines.
 - **Track tools** (players' suggestion, 2026-12-22). Built already: drawing
   through clicked corners, each with its radius and transitions, the legs
   trimmed to the curve; heights from the ends with vertical curves; lines
-  of 2-4 tracks on one axis at a given spacing (`TrackBundle`). Wanted:
-  - laid track edited by its points: its ends moved, its length changed,
-    a point added mid-track (cut there, for a turnout), a point's height
-    (the profile);
+  of 2-4 tracks on one axis at a given spacing (`TrackBundle`). Built
+  2026-12-25 (stage 8, part 3):
   - a ruler: the distance between two points (a curve's corner to its
     start, say);
   - a curve between two laid straights: transitions and arc from a radius
-    and lengths given, the straights shortened or lengthened to it;
+    and lengths given, the straights shortened or lengthened to it (a
+    straight is shortened only when it was drawn; the transitions' two
+    lengths differ only through MCP);
   - a track beside a laid one at a given spacing, left or right of its
     axis.
+
+  Wanted still:
+  - laid track edited by its points: its ends moved, its length changed,
+    a point added mid-track (cut there, for a turnout), a point's height
+    (the profile).
 - **Editing together** (players' suggestion, 2026-12-11): several
   people on one map over a local network or the internet. The hard part
   is keeping copies in sync and settling conflicting edits (who holds a
@@ -3552,11 +5165,17 @@ splines.
   fitting, `SectionTable` and pins move into `track/`, the Goode
   projection into `formats/msts_geo.hpp` (made for 3.3's heightmaps: a
   point's route place and back; the converter still has its own).
+- `formats/src/route_geo.cpp`: where a route is on the globe, by its own
+  point or MSTS's map (stage 7).
 - `editor/src/terrain_edit.cpp`, `terrain_tools.cpp` and
   `viewer/src/editor_brush_decal.cpp`: the terrain tools (3.3).
 - `editor/src/overlays.cpp`, `overlay_tools.cpp`,
   `viewer/src/editor_overlay_decal.cpp` and `platform/src/http.cpp`: the
   map overlays (3.4).
+- `editor/src/material_library.cpp`, `material_window.cpp`,
+  `picture_maker.cpp`, `assets/src/material_preview.cpp`,
+  `project/src/materials.cpp` and `core/src/json5_edit.cpp`: the shared
+  materials (3.1).
 - `assets/src/terrain_holes.cpp`: a tile's holes and what covers them;
   `renderer/src/terrain_renderer.cpp`: MSTS tiles' hidden quads left
   out, the uncovered holes told (3.5).
@@ -3578,7 +5197,27 @@ splines.
   (stage 5: signals, speed posts, kilometre posts, platforms, sidings,
   level crossings). `track/src/turnout.cpp` and
   `editor/src/track_turnouts.cpp`: turnouts by their parameters (stage
-  5, part 5).
+  5, part 5). `track/src/train_paths.cpp`, `project/src/train_paths.cpp`
+  and `editor/src/train_path_tools.cpp`: the train paths (part 6);
+  `editor/src/play_start.cpp`: where Play puts the train (part 7).
+  `track/src/ground_profile.cpp`, `editor/src/track_ground.cpp` and
+  `track_ground_tools.cpp`: the profile along the ground, the ground
+  brought to the track (part 8).
+  `track/src/catenary.cpp`, `catenary_lay.cpp`, `way.cpp`,
+  `renderer/src/catenary_shape.cpp`, `project/src/catenary_power.cpp` and
+  `editor/src/catenary_tools.cpp`: the contact line (part 9).
+- `assets/src/scatter.cpp`, `editor/src/scatter.cpp`,
+  `editor/src/fill_row.cpp`, `editor/src/fill_tools.cpp`: the scatter
+  brush and the rows of objects (stage 8, parts 1 and 2);
+  `editor/src/track_aids.cpp`: the ruler, a track beside, a curve
+  between straights (stage 8, part 3). `track/src/road*.cpp`,
+  `editor/src/road_lay.cpp`, `editor/src/road_tools.cpp`,
+  `renderer/src/structure_*.cpp`: roads (stage 8, part 4).
+  `track/src/platform_*.cpp`, `editor/src/platform_lay.cpp`,
+  `editor/src/platform_tools.cpp`: platforms (stage 8, part 5).
+  `track/src/fence*.cpp`, `editor/src/fence_tools.cpp`: fences (part 6).
+- `project/src/autosave.cpp`, `project/src/file_lock.cpp` and
+  `editor/src/autosave.cpp`: the autosave (2.6).
 - New modules: `scene/`, `editor/`, `mcp/`, `track/`,
   `tools/route-convert/`, `tools/build/`. `assets/` grows: the container,
   the model, the importers, `RouteContent`.

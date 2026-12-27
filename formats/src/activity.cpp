@@ -184,6 +184,17 @@ void read_block_points(const TextNode* list, std::vector<ActivityBlockPoint>& po
         for (const auto& train : trains->children)
             if (train.name == "train") service.trains.push_back(read_train(train));
     }
+    // The whole service placed by two points, no path file (activity.pdf 5,
+    // ServicePlacement: for standing trains): the place of each of its
+    // trains that has none of its own.
+    if (const auto* placement = node.child("serviceplacement")) {
+        const auto start = point(placement->child("pointstart")), heading = point(placement->child("pointheading"));
+        for (auto& train : service.trains) {
+            if (train.start || train.heading) continue;
+            train.start = start;
+            train.heading = heading;
+        }
+    }
     read_events(node.child("serviceevents"), service.events);
     return service;
 }

@@ -88,6 +88,9 @@ struct ValveOutput {
     // or let out at their own rates); else target (ep_value).
     EpCommand ep_command = EpCommand::target;
     std::uint16_t systems = 1; // BrakeSystemsEngaged: 1, | 2 with the ЭПТ
+    // Where the valve of the air of parts stands for it
+    // (EngineDemands::valve_395): VЭ that takes nothing from the УР is IV.
+    ValvePosition handle = ValvePosition::running;
 };
 
 // One step of `dt` s of a 395 as the ВЛ10к DLL works it (vl10k_main.cpp),

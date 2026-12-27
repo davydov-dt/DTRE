@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <limits>
@@ -81,6 +82,7 @@ struct SoundInstance::Stream {
         float released = -1.0f; // age when released with a fade, else < 0
         std::uint64_t start_frame = 0; // where a loop began in its clip
         std::string file;              // for the trace
+        bool told = false;             // the trace has the volume it started at
         bool region = false;           // looping its clip's loop region (StartLoopRelease with cue points)
         // A PlayOneShot of several files selected in order (RTS 0x4A8C00,
         // 0x4A7C64): its files one after another, the stream busy till the
@@ -1083,6 +1085,20 @@ void SoundInstance::update_streams(const float dt, const SoundInputs& raw_inputs
             sink.set_velocity(voice.id, inputs.velocity);
             sink.set(voice.id, (std::max)(volume * voice.volume * voice.fade(), 0.0f), (std::max)(pitch, 0.01f),
                      inputs.position);
+            // The trace: the volume a voice starts at, before its fade, and
+            // what it is made of (the group's, the stream's with its curve
+            // and sources, the share heard); the mixer plays it at v^1.5,
+            // from 1 up in full (AudioEngine::set).
+            if (!trace_.empty() && !voice.told) {
+                voice.told = true;
+                const float v = (std::max)(volume * voice.volume, 0.0f);
+                const float heard = group_->volume * inputs.gain;
+                char text[200];
+                std::snprintf(text, sizeof text, "%s at volume %.3f (group %.2f, heard %.2f, stream %.3f): %.1f dB", voice.file.c_str(), v,
+                              group_->volume, inputs.gain, heard > 0.0f ? v / heard : 0.0f,
+                              v >= 1.0f ? 0.0f : v > 0.0f ? 30.0f * std::log10(v) : -100.0f);
+                note(static_cast<std::size_t>(&stream - streams_.data()), text);
+            }
         };
         if (stream.loop.id) {
             if (sink.playing(stream.loop.id)) {
@@ -1110,6 +1126,7 @@ void SoundInstance::update_streams(const float dt, const SoundInputs& raw_inputs
                 voice.file = file.name;
                 voice.age = 0.0f;
                 voice.fade_in = 0.0f;
+                voice.told = false;
                 if (!trace_.empty()) note(static_cast<std::size_t>(&stream - streams_.data()), "one-shot then " + voice.file);
                 break;
             }

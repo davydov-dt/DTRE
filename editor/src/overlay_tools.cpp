@@ -1,5 +1,7 @@
 #include "overlay_tools.hpp"
 
+#include "field_ui.hpp"
+
 #include <openrts/core/core.hpp>
 #include <openrts/core/json5.hpp>
 #include <openrts/core/user_data.hpp>
@@ -121,6 +123,7 @@ void OverlayTools::publish() {
     for (const auto& o : overlays_)
         if (o.shown) snapshot->overlays.push_back(o);
     snapshot->root = root_;
+    snapshot->geo = geo_;
     {
         const std::lock_guard lock(mutex_);
         snapshot->version = snapshot_ ? snapshot_->version + 1 : 1;
@@ -134,6 +137,16 @@ void OverlayTools::update(const OverlayFrame& frame) {
     frame_ = frame;
     const fs::path root = frame.project ? frame.project->root : fs::path{};
     const double now = ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0;
+    // The project tied to another place: none of the pictures holds.
+    if (!(frame.geo == geo_)) {
+        geo_ = frame.geo;
+        {
+            const std::lock_guard lock(mutex_);
+            pictures_.clear();
+        }
+        last_want_ = -1.0;
+        if (root == root_) publish();
+    }
     if (root != root_) {
         root_ = root;
         folder_ = root.empty() ? fs::path{} : root / "Overlays";
@@ -176,6 +189,7 @@ void OverlayTools::update(const OverlayFrame& frame) {
     if (now - last_want_ > 0.3 || now < last_want_) {
         last_want_ = now;
         OverlayView view;
+        view.geo = geo_;
         view.eye = eye;
         view.eye_height = camera.origin.y + camera.eye.y;
         view.ground = view.eye_height - 2.0;
@@ -195,7 +209,7 @@ void OverlayTools::update(const OverlayFrame& frame) {
     if (!arrived.empty()) {
         const std::lock_guard lock(mutex_);
         for (const auto& tile : wanted_) {
-            const auto box = terrain_tile_box(tile.first, tile.second);
+            const auto box = terrain_tile_box(geo_, tile.first, tile.second);
             if (!box) continue;
             for (const auto& [_, key] : arrived)
                 if (boxes_meet(*box, map_tile_box(key))) {
@@ -285,7 +299,7 @@ bool OverlayTools::work_one() {
         }
         layers.push_back(std::move(layer));
     }
-    auto pixels = overlay_picture(tile.first, tile.second, picture_size_, layers);
+    auto pixels = overlay_picture(snapshot->geo, tile.first, tile.second, picture_size_, layers);
     std::shared_ptr<OverlayPicture> picture;
     bool any = false;
     for (std::size_t i = 3; i < pixels.size() && !any; i += 4) any = pixels[i] != 0;
@@ -390,7 +404,10 @@ void OverlayTools::add_ui() {
     ImGui::RadioButton(tr("One's own image (PNG or JPG)"), &a.kind, 0);
     ImGui::RadioButton(tr("Map tiles (XYZ; OpenStreetMap's by default)"), &a.kind, 1);
     if (a.kind == 0) {
-        (void)input_text(tr("Image file: in the project or a full path"), "##overlay_image", a.image);
+        label_line(tr("Image file: in the project or a full path"));
+        char image[1024];
+        std::snprintf(image, sizeof image, "%s", a.image.c_str());
+        if (file_field(frame_.bridge, "##overlay_image", image, sizeof image, tr("Images"), "*.png;*.jpg;*.jpeg")) a.image = image;
         ImGui::RadioButton(tr("Tied by its corners' latitude and longitude"), &a.tie, 0);
         ImGui::RadioButton(tr("Tied by 2 or 3 pins (an image pixel on a route place)"), &a.tie, 1);
         if (a.tie == 0) {
@@ -483,7 +500,7 @@ void OverlayTools::draw_window() {
         ImGui::End();
         return;
     }
-    ui::wrapped_hint(tr("Pictures over the ground in the Edit picture, the editor's only: never built into the route or a pack."));
+    ui::wrapped_hint(tr("Pictures over the ground, seen in the editor only."));
     if (!frame_.shown) ui::wrapped_hint(tr("Hidden: Show > Map overlays shows them."));
     if (overlays_.empty()) ui::wrapped_text(tr("No overlays yet."));
     bool changed = false;
@@ -560,8 +577,7 @@ void OverlayTools::draw_window() {
                              s.fetched, s.revalidated, s.failed)
                              .c_str());
         if (!s.last_error.empty()) ui::wrapped_hint(trf("Last failure: %s", s.last_error.c_str()).c_str());
-        ui::wrapped_hint(trf("Only the tiles the view shows are loaded, none ahead; each is kept as long as the server says, else 7 days, "
-                             "in %s.",
+        ui::wrapped_hint(trf("Only the tiles in view are loaded; kept in %s.",
                              utf8(cache_->folder()).c_str())
                              .c_str());
         if (std::any_of(overlays_.begin(), overlays_.end(), [](const Overlay& o) { return o.kind == OverlayKind::tiles && osm_server(o.url); }))

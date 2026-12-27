@@ -8,7 +8,9 @@ stand's norms; trains run on the physical air behind an experimental
 switch, in single player and on a server; `openrts-pneumatics compare`
 and `bench` are there. The passenger distributor 292 and the ЭВР 305 of
 parts followed the same day (see "Level 2 results: the 292 and the 305").
-Off by default. The old
+2026-12-25 added the catalogue of references, checked automatically (see
+"The catalogue of references"), the 395 wholly of parts in a train, the
+engine's air way and the ЭПК 150. Off by default. The old
 model ("realistic air", `simulation/src/realistic_air.cpp`,
 [train.md](train.md)) stays the stable default.
 
@@ -143,7 +145,9 @@ first set:
   atmosphere.
 - **Piston / diaphragm.** A moving element:
   - areas facing chambers (each a variable volume or a fixed one);
-  - a spring with a rate and a preload;
+  - springs with a rate and a preload, each with the place it starts to
+    act at. The spring of a valve the piston lifts off its seat carries
+    that valve's air too;
   - static and sliding friction;
   - stops;
   - viscous damping;
@@ -339,14 +343,30 @@ Built at stage 4 (2026-12-14).
   - the 305's command mirrors the old model's ЭПТ: no ЭПТ wired or the
     line off releases; the engine's apply, hold and release are the
     brake valve and the lap valve both on, the lap valve alone, both off;
-    a target pressure keeps РК within 0.03 atm of it. The old model's
+    a target pressure keeps РК within 0.03 atm of it. РК goes no higher
+    than the car's full service (3.8; `distributor_full_cylinder`), as in
+    today's model: however long the braking is held, the cylinder stands
+    at 3.8 (until 2026-12-25 4.9 after 400 s). The old model's
     scatter of the cars' ЭПТ filling scales the brake valve's area;
   - at each engine whose controller works the pipe, the 395 fed from a
-    main reservoir of the engine's volume. The controller keeps the УР
-    (and the УК, except in I) at its value every sub-step. The handle is
-    I, III, IV or VI by what the controller asks; II and V work as IV
-    after the controller's УР. Every engine with a controller has the
-    ЭПК's exhaust (26.5 mm);
+    main reservoir of the engine's volume. Between the reservoir and the
+    valve and between the valve and the pipe stand the blocking device 367
+    and the pipes (`parts.valve_way`). The valve works by itself
+    (2026-12-25): its handle stands where the driver holds it (I, II, III,
+    IV, VА, V, VI), and its channels fill and let down the УР and the УК.
+    The controller hands over the handle, the charging pressure (the feed
+    valve's screw) and the time of an overcharge's removal (the
+    stabiliser's), and takes the УР back from the air for the gauge, the
+    САУТ and the DLLs' devices (`EngineDemands::valve_395`,
+    `EngineInputs::equalising`). The УР is set anew only when something
+    else changed it;
+  - a valve that keeps the УР itself (the 334, a DLL's, the САУТ while it
+    brakes): the controller keeps the УР (and the УК, except in I) at its
+    value every sub-step, and the handle is I, III, IV or VI by what it
+    asks;
+  - at every engine with a controller, the ЭПК 150 of parts: tripped, it
+    opens its breakaway valve, which shuts by itself with 0.15 MPa left in
+    the pipe ("The ЭПК 150" below);
   - every other distributor (an engine's own, a Luau script, a car
     under the auto mode 265А-1) runs as in the realistic air, on its
     car's pipe taken as one volume (its cells' mean). The air it takes or
@@ -371,7 +391,8 @@ Built at stage 4 (2026-12-14).
   it is charged again (`Train::emergency_cars`, the brake log).
 - **Save.** The network's whole state is saved, the distributors' pistons
   with it, so a restored game runs on as saved (1e-6 atm apart in the
-  test). A save holds a whole state whenever it comes (2026-12-19).
+  test). The УР of a valve that keeps its own is written apart too
+  (`pa3.valve`). A save holds a whole state whenever it comes (2026-12-19).
   Between a cut, a coupling, a turn or a car's air put anew and the
   next step the network is taken apart, each car's own part of it
   waiting for the network built at that step; a save cannot wait for
@@ -446,12 +467,12 @@ Built 2026-12-14.
   the start of the game and of the server
   (`simulation/pneumatic_devices.hpp`). A train takes them when its air
   is built: a coupling, a cut, a load.
-- **What.** Six sections, 288 parameters (`pneumatics/src/params.cpp`):
+- **What.** Seven sections, 309 parameters (`pneumatics/src/params.cpp`):
   - `car`: the pipe, the hoses, the joints, ЗР, the cylinder;
-  - `parts`: the end cock, the stop valve, the release valve, the ЭПК,
-    the accelerator;
-  - `vr483`, `vr292`, `evr305`, `valve395`: their definitions' numbers
-    (`vr292.reservoir` is the passenger car's ЗР).
+  - `parts`: the end cock, the stop valve, the release valve, the
+    accelerator, an engine's way to its driver's valve and from it;
+  - `vr483`, `vr292`, `evr305`, `valve395`, `epk150`: their definitions'
+    numbers (`vr292.reservoir` is the passenger car's ЗР).
 
   A file gives only what it changes:
 
@@ -476,9 +497,10 @@ Built 2026-12-14.
   given a number, and says how many values differ from the built-in
   ones. A wrong key changes nothing else.
 - **Not in a file.** The car's length (from the car), the main reservoir
-  (the engine's), the modes (the car menu). In a train the controller
-  keeps the УР, so `valve395.charging` and the feed valve's and
-  stabiliser's numbers act on the stand only.
+  (the engine's), the modes (the car menu). In a train the driver sets
+  the charging pressure, so `valve395.charging` acts on the stand only.
+  `valve395.stabiliser` is the stabiliser's screw at the usual 100 s for
+  0.2; another time from the train's settings turns it from there.
 
 ### The inspector
 
@@ -494,7 +516,8 @@ brake works.
 - **The schema.** The car's chambers as boxes: the pipe's cells in the top
   row with the neighbours' pipes at the ends, the 483's magistral part
   (МК, М26, К; КДР, ЗК, РК) over its main part (ТЦ, ЗТК, ЗР), the 395's
-  ГР, ПК, УК, УР, О9, СТ, С1. A 292 shows its chambers (К40 over the
+  ГР, ПМ and ТМк (the pipes at the valve), ПК, УК, УР, О9, СТ, С1 and the
+  ЭПК's chamber. A 292 shows its chambers (К40 over the
   accelerator, the spool's, the plug's, the КДР) and a 305 its РК, relay
   channel and switching valve. Each box shows its pressure in kgf/cm² over
   the atmosphere, a blue bar from 0 to 9. The links between them (holes,
@@ -691,20 +714,22 @@ Pressures are in kgf/cm².
 
 | Check | Reference | Class | Result |
 |---|---|---|---|
-| II from 0: the УР to the charging pressure | 30–40 s, [К] pp. 304–305 | 2 | 35.8 s |
-| II from 0: the brake pipe while the УР charges | diagram, [К] p. 108: 7.6–7.7 from 6 s to 34 s, back at 39 s (read off) | 2 | 7.54 / 7.45 / 7.62 at 6 / 20 / 34 s, back at 38.9 s |
+| II from 0: the УР to the charging pressure | 30–40 s, [К] pp. 304–305 | 2 | 34.5 s |
+| II from 0: the brake pipe while the УР charges | diagram, [К] p. 108: 7.6–7.7 from 6 s to 34 s, back at 39 s (read off) | 2 | 7.76 / 7.76 / 7.76 at 6 / 20 / 34 s, back at 37.2 s |
 | I from 0 | ≈30 s, not slower than II | 3 | 30.9 s |
-| V: the УР down 1.0 | 4–6 s, [К] pp. 102, 305 | 2 | 4.8 s |
+| V: the УР down 1.0 | 4–6 s, [К] pp. 102, 305 | 2 | 4.5 s |
 | IV after V: the УР warms back | +0.2–0.3 after a full service, [К] pp. 102–103 | 2 | +0.21 in 60 s after −1.0 |
 | VA: the УР down 0.5 | 15–20 s, [К] pp. 103, 305 | 2 | 18.5 s |
+| VA: how far the УР fell when the pipe began to | at most 0.2, 3508 8.3.28.8 | 1 | 0.03 |
 | II: an overcharge 6.0 → 5.8 | 80–120 s, [К] pp. 305, 337 | 2 | 83.8 s |
-| II: from 6.3, 5.7 → 5.5 | 80–120 s, ПТО-2014 | 1 | 97.1 s |
-| II, IV: a 2 mm leak | at most 0.15 off, [К] pp. 304–305 | 2 | 0.06 |
-| II: a 5 mm leak | at most 0.15 off, ПТО-2014 | 1 | 0.06 |
-| Throughput: 1000 l from 6.0 to 5.0, the pipe open | 9–12 s, ПТО-2014 | 1 | 10.7 s |
+| II: from 6.3, 5.7 → 5.5 | 80–120 s, ПТО-2014 | 1 | 97.0 s |
+| II, IV: a 2 mm leak | at most 0.15 off, [К] pp. 304–305 | 2 | 0.13 |
+| II: a 5 mm leak | at most 0.15 off, ПТО-2014 | 1 | 0.13 |
+| II: a 1 and a 2 mm leak, the pipe's largest change in 1 s | no jerks (testers 2026-12-20); 0.01 is our number | 3 | 0.002 |
+| Throughput: 1000 l from 6.0 to 5.0, the pipe open | 9–12 s, ПТО-2014 | 1 | 10.1 s |
 | III with a 1 mm leak | not fed; the УР follows the pipe down, [К] pp. 100, 102 | 2 | pipe 4.47, УР 4.50 after 60 s |
-| VI: the first second | at least 0.8 (the distributors' emergency rate), [К] pp. 132, 154 | 2 | 2.0 |
-| VI: 5.0 → 2.5 | at most 3 s, ПТО-2014 | 1 | 1.35 s |
+| VI: the first second | at least 0.8 (the distributors' emergency rate), [К] pp. 132, 154 | 2 | 2.1 |
+| VI: 5.0 → 2.5 | at most 3 s, ПТО-2014 | 1 | 1.25 s |
 
 The whole device test runs in 0.07 s.
 
@@ -722,9 +747,53 @@ Notes:
   to it. The УК's volume (0.5 l) is a guess; the plateau hardly depends
   on it.
 - **Who lets what down.** V and VA let the УР down (choke 8, hole 22),
-  and the УК follows through Г. VI empties the УК (Ат2) and the pipe.
+  and the УК follows through Г. VI empties the УК (Ат2), the pipe and the
+  УР itself (recesses УР3 and УР4, hole 9 and channel 16, [К] p. 103).
 - **Files.** The 395's numbers are `DriverValve395Def`'s defaults; a file
   may override them ("Device data").
+
+#### The relay without jerks (2026-12-25)
+
+Testers (2026-12-20): the real piston is much more sensitive and holds
+the pressure steadily, not in jumps. Ours stood until the pipe was 0.026
+off the УР, jumped, and stopped with the valve open, and the pipe
+overshot the УР by 0.02. With 5 cars in II this repeated every 13–14 s.
+
+- **The cause.** The static dry friction (20 N) was above the sliding one
+  (15 N), and an invented soft spring (2000 N/m) held the piston. A piston
+  with such a pair of numbers cannot stop at a small opening: it breaks
+  loose and slides past. The feed valve's diaphragm did the same (1.0 and
+  0.75 N), and its jerks went through the УК to the relay.
+- **What was done.** The invented centring spring and lap are gone. The
+  piston stands between two real seats:
+  - down, it lifts the supply valve off its seat, against its spring and
+    the main reservoir's air under it;
+  - up, it lifts its stem off the hollow valve, against the brake pipe's
+    air on its bore.
+
+  The sizes and the spring are 3508/р's (tables 8.9 and 8.10), the tail
+  and the bore are measured on [К] fig. 80. One friction, at rest and
+  moving: 10 N, a guess. The norms hold it from above: 39 N in an oiled
+  bush (3508 8.3.10), 30 N by the 2 mm leak (0.15), 25 N by the
+  pipe's even fall in III, and with the engine's air way 15 N by the
+  5 mm leak (0.15).
+- **What had to follow.** The relay now holds the pipe under the УК by its
+  insensitivity, so the plateau of 7.6–7.7 on [К]'s diagram needs the feed
+  valve's port at 2.2 mm (it was 2). V's choke has Cd 0.75 (it was 0.7):
+  the norm is the pipe's, and that lags the УР. The travels of the feed
+  valve's and the stabiliser's diaphragms are 3508/р's 0.8 mm, no longer
+  guesses.
+- **What came of it.** On the stand, at leaks of 1 and 2 mm, the pipe
+  changes by at most 0.002 in a second (up to 0.11 before). In a train
+  (ВЛ10's two sections and 5 tank cars, condition 6, II) the piston
+  stands at a small opening, and the pipe at the engine moves by 0.003 in
+  a minute.
+- **What follows.** To open the supply valve the pipe must be under the
+  УР. While the train takes air, the pipe at the valve stands
+  0.10–0.14 under the УР. The norm at a 2 mm leak is 0.15. Testers
+  are asked whether the real valve does so.
+- **III.** It still feeds no 1 mm leak: the pipe and the УР go down
+  together.
 
 #### The 395's parameters
 
@@ -745,35 +814,136 @@ The classes are those of "Parameters and their origin":
 | III: hole 9, channel К | 4 mm, 3 mm | 1 | [К] p. 101 |
 | III: the check valve's cracking | 0.005 | 5 | III feeds no leak |
 | VA: hole 22 | 0.75 mm, Cd 0.85 | 1; Cd 5 | [К] p. 103, countersunk to 1.5 mm; VA 15–20 s |
-| V: choke 8 | 2.3 mm, Cd 0.7 | 1 | [К] p. 102; V 4–6 s |
+| V: choke 8 | 2.3 mm, Cd 0.75 | 1; Cd 5 | [К] p. 102; V: the pipe from 5.0 to 4.0 in 4–5 s, 3508 8.3.28.6 |
 | VI: pipe → air (channel 16, Ат1) | 12 mm | 4, to 5 | the old model's; ПТО-2014: 5.0 → 2.5 in at most 3 s |
 | VI: УК → air, Ат2 | 5 mm | 1 | [К] p. 101 |
-| The equalising piston | 100 mm | 5 | no drawing found; a search snippet says 100 mm |
-| Its friction, static / sliding | 20 / 15 N | 5 | it must move at 40 N on the stand, [К] p. 305; the leak norms |
-| Its damping; centring spring | 300 N·s/m; 2000 N/m | 5 | — |
-| Supply valve | port 10.1 mm (≈80 mm²), Cd 0.9 | 2; Cd 5 | [К] p. 98; the throughput, ПТО-2014 |
-| Exhaust valve (Ат3) | 8 mm | 5 | the pipe following the УР in V |
-| The valves' lap; stroke | 0.2 mm; ±3 mm | 5 | — |
-| Feed valve's diaphragm | 78 mm | 1 | [К] p. 98 |
+| VI: УР → air (УР3, УР4, hole 9, channel 16 in series) | 2.4 mm, Cd 0.7 | 3 | the way: [К] p. 103; its size by the testers: the УР from 5 to 0 in 40–45 s |
+| The equalising piston (its bush) | 99.85 mm | 1 | 3508 table 8.9 |
+| Its friction, at rest and moving | 10 N | 5 | at most 39 N, 3508 8.3.10; the leak and sensitivity norms; a difference between the two jerks |
+| Its damping | 300 N·s/m | 5 | — |
+| Supply valve: its spring | 111.8 N on the seat, 5.32 N/mm | 1 | 3508 table 8.10: 40 mm free, 19 mm under 111.8 ± 11.2 N |
+| Supply valve: its seat; its tail in the cuff | 18 mm, a 45° chamfer; 13 mm | 1; 2 | 3508 table 8.9; [К] fig. 80: 12.4–13.6 mm |
+| Supply valve: its port; its lift | 10.1 mm (≈80 mm²), Cd 0.62; 2.5 mm | 2, Cd 5; 1 | [К] p. 98; Cd a sharp edge's, the throughput with the engine's way; 3508 table 8.9: 2.01–3.03 mm |
+| Exhaust valve (Ат3): its bore; its lift | 9 mm; 5.3 mm | 2; 1 | [К] fig. 80; 3508 table 8.9: 4.5–6.09 mm |
+| Feed valve's diaphragm; its travel | 78 mm; 0.8 mm | 1 | [К] p. 98; 3508 table 8.9 |
 | Its setting | 5.0 | the train's charging pressure | [К] p. 342; ПТО-2014 |
-| Its spring; its port | 30 kN/m; 2 mm | 5 | sensitivity 0.005 MPa, [К] p. 100; the plateau's height |
-| Stabiliser's diaphragm | 55 mm | 1 | [К] p. 98 |
+| Its spring; its port; its friction | 30 kN/m; 2.2 mm; 1 N, at rest and moving | 5 | sensitivity 0.005 MPa, [К] p. 100; the plateau's height |
+| Stabiliser's diaphragm; its travel | 55 mm; 0.8 mm | 1 | [К] p. 98; 3508 table 8.9 |
 | C2 | 0.45 mm, Cd 0.7 | 1 | [К] p. 98 |
 | C1's pressure | 0.9 | 5 | the overcharge norms |
+| The engine's way: main reservoir → valve and valve → pipe (`parts.valve_way`) | 11.8 and 17.5 mm, Cd 0.7; pipes of 2 and 2 l | 5 | the sum: СНГ app. 5, 1000 l from 6.0 to 5.0 in 9–12 s in I, 16–20 s in II; the sharing: a 5 mm leak lowers the pipe by 0.15 at most (СНГ), so no less than 16.5 mm on the pipe's side |
+
+#### The push in I: the engine's way (2026-12-25)
+
+In I the valve joins the main reservoir to the pipe through ≈200 mm². Our
+head of a short pipe rose to the main reservoir's pressure within a
+second, and the ЭП2К with 14 cars got 7.95 after 2 s in I, not the
+5.8–5.9 of the live train (testers).
+
+- **What was missing.** On an engine the blocking device 367 and the 1″
+  and 1¼″ pipes stand between the main reservoir and the valve and between
+  the valve and the pipe; ours stood right on both. [К] says the same
+  (p. 118): the 367M's channel between the main line and the brake pipe is
+  narrow, and the tape shows no overcharge in I.
+  There is a norm for the whole way (СНГ app. 5): with an end cock open,
+  1000 l fall from 6.0 to 5.0 in 9–12 s in I and in 16–20 s in II. Ours
+  took 3.6 s in I, and the 10.7 s of II used to be read against I's norm.
+- **What was done.** Two restrictions with their pipes' volume: main
+  reservoir → valve and valve → pipe. Their size is by that norm and by
+  the 5 mm leak's, not by the push. The push has no limit: it is what the
+  way lets through.
+- **What came of it.** 1000 l from 6.0 to 5.0: 10.1 s in I,
+  17.2 s in II.
+
+| The pipe's rise at the valve, atm | Testers | Before | After |
+|---|---|---|---|
+| I for 1 s, a pipe of 50 / 100 / 200 m | 2.7 / 1.42 / 0.83 (reckoned) | 2.62 / 2.29 / 2.13 | 1.86 / 1.16 / 0.92 |
+| I for 2 s, 100 / 200 / 400 m | 2.7 / 1.42 / 0.83 (reckoned) | 2.45 / 2.17 / 2.14 | 1.73 / 1.17 / 1.08 |
+| ЭП2К + 14 cars, I for 2 s from 5.1: the pipe | 5.8–5.9 (a live train) | 7.95 | 6.50 |
+| 2ТЭ116 + 54 gondolas, I after a step of 0.7: in 1 s | +1.06 | +3.28 | +1.23 |
+
+- **What is still not there.** The testers' reckoning takes an even feed
+  and spreads the air over the whole pipe at once. Ours feeds less as the
+  pipe nears the main reservoir, so a short train gets less (50 m in 1 s:
+  1.86 instead of 2.7), and a long pipe's friction holds its head up,
+  so it gets more there (400 m in 2 s: 1.08 instead of 0.83).
+  Nothing was fitted to these rows.
+- **The list of differences did not only shrink here.** While the valve
+  stood right on the main reservoir, some rows were met by accident: too
+  strong a feed hid something else. With the real way they are missed and
+  went on the list:
+  `push.1.50`, `push.2.100`, `push.2.150`, `push.lead`, `vi.emu`,
+  `t07.fall`.
+
+#### The valve in a train wholly of parts (2026-12-25)
+
+Until now only the relay was of parts in a train: the controller took the
+УР along at rates of its own. Now the УР's rates, its warming on lap and
+the pipe's hump in II are the valve's.
+
+| In a train | Reference | Before | After |
+|---|---|---|---|
+| The pipe's hump over the charging pressure in II, 8 passenger cars: from nothing / after a step / after a full service | 1.2–2.3 / 0.5–1.6 / 0.2–1.3 (testers) | −0.6 / −0.1 / −0.1 | 2.2 / 1.0 / 1.2 |
+| The УР to 4.95 in II after a step of 0.8 / after a full service | ≈4 / ≈12 s (testers) | 3.0 / 6.2 s | 4.8 / 10.2 s |
+| VI: the УР from 5.0 to nothing | 40–45 s (testers) | 3.5 s | 43 s |
+| 2ТЭ116 + 54 gondolas, II after 6 s in I: the pipe to 5.6 | 0.4–0.6 atm/s (testers) | never fell | 1.7 atm/s |
+
+- **What went on the list of differences.** While the controller kept the
+  УР, its fitted rate met the row `vi.straight`.
+- **The УР's leak** by the brakes' condition is today's model's (the norm,
+  3508 8.3.28.9: at most 0.1 in 3 min).
+- **Today's model has not changed.** The controllers keep the УР as
+  before until the air tells them it keeps it itself.
+- **The electric brake's vent, the combined valve, a DLL's vent** with the
+  handle elsewhere than VI open the engine's pipe through a stop valve's
+  hole (25 mm): the model has no device of its own for them.
+
+#### The ЭПК 150 (2026-12-25)
+
+The ЭПК was a hole of 26.5 mm, fitted so that the pipe stood at 2.0–2.5 in
+II while the valve fed it harder than the norm. It is now the book's
+device ([К] pp. 228–230, fig. 190):
+- the breakaway valve 3 lies on a 25 mm seat; the pipe fills the chamber
+  over it through hole М, 0.8 mm;
+- a trip opens valve 7 and vents the chamber: the pipe lifts the breakaway
+  valve and goes out through it;
+- at 0.15 MPa the spring shuts the valve, tripped or not. From there the
+  pipe goes only through М and valve 7, about 0.2 a minute on a 55 l
+  stand.
+
+| Check | Reference | Class | Result |
+|---|---|---|---|
+| Stand, a 55 l pipe: the valve shut at | 1.3–2.0, [К] pp. 230, 307 | 2 | 1.43 |
+| An engine, the ЭПК tripped, II: the pipe | 2.0–2.5 (testers) | 3 | 1.64 |
+| The same, I | as II (testers) | 3 | 1.55 |
+| The same, III after 2 min | to nothing (testers); by the book the valve shut before | 3 | 1.41 |
+
+| The ЭПК's parameter | Value | Class | Source |
+|---|---|---|---|
+| The breakaway valve's piston | 51 mm | 2 | measured on fig. 190 |
+| Its lift | 7.5 mm | 1 | [К] p. 307: 6–9 mm |
+| Shuts with the pipe at | 1.5 | 1 | [К] pp. 230, 307: 0.15 +0.05 −0.02 MPa |
+| Its spring | 6 N/mm | 2 | fig. 190: the wire, the diameter, the turns |
+| Its friction; damping | 10 N; 200 N·s/m | 5 | — |
+| The chamber over the piston | 0.05 l | 5 | by fig. 190 |
+| Hole М | 0.8 mm | 1 | [К] p. 307 |
+| Valve 7 | 5 mm | 5 | wide against М |
+| Seat; port | 25 mm; 18.5 mm | 2 | fig. 190: the channel, the gap round the nut and the outlet in series |
 
 ### Level 2 results: the 483 and the car (2026-12-14)
 
 `tests/pneumatics_car_test.cpp` (`openrts_pneumatics_car_test`) builds a
 loaded car of parts (`add_car`: the pipe, ЗР 78 l, a 14″ cylinder, the
 483) and drives its pipe as the stand does. Then 100 such cars behind an
-engine with the 395. Pressures in MPa.
+engine with the 395. Pressures in MPa; the train was run again on
+2026-12-26, with the valve of parts.
 
 | Check | Reference | Class | Result |
 |---|---|---|---|
 | ЗР from 0.40 to 0.45 | 25–45 s, [К] p. 312 | 2 | 41 s |
 | ЗК and РК charged | 20 s to 4 min, [К] pp. 143, 153 | 2 | ЗК 54 s, РК 107 s |
 | A fall of 0.02 in 50 s | brakes nothing, [К] p. 154, table 9 | 2 | 0 |
-| A step of 0.06, loaded | 0.08–0.18, held 2 min, [К] p. 312 | 2 | 0.142, held |
+| A step of 0.06, loaded | 0.08–0.18, held 2 min, [К] p. 312 | 2 | 0.141, held |
 | Full service, empty / medium / loaded | 0.14–0.18 / 0.28–0.33 / 0.39–0.45, [К] p. 145 | 2 | 0.166 / 0.305 / 0.424 |
 | Full service to 0.35, hole 32 of 0.9 mm | 7–14 s, [К] p. 154 | 2 | 9.7 s |
 | Emergency to 0.35, hole 32 of 0.9 mm | 7–14 s, [К] p. 154 | 2 | 7.6 s |
@@ -782,15 +952,15 @@ engine with the 395. Pressures in MPa.
 | Flat mode: a rise of 0.03 | releases fully, table 9 | 2 | 0 |
 | Flat mode: a slow rise of half the step | releases fully (40 %), [К] p. 155 | 2 | 0; a quarter keeps 0.204 |
 | Mountain mode: a 0.12 step, rises to 0.41, 0.44, 0.50 | releases in steps, nearly off at the charging pressure, [К] p. 148 | 2 | 0.387 → 0.380 → 0.255 → 0 |
-| 100 cars, VI: the wave | 290 m/s (240–340), table 9 | 2 | 251 m/s |
-| 100 cars, VI: cylinders at 0.35, first / last | 10 / 30 s (at most 16 / 40) | 2 | 7.5 / 20.5 s |
-| 100 cars, V to full service: the wave | 270 m/s (200–330), table 9 | 2 | 240 m/s |
-| 100 cars, full service: 0.35, first / last | 13 / 40 s (at most 20 / 55) | 2 | 11.0 / 29.0 s |
-| 100 cars, II after full service: the last at 0.04 | 60 s (at most 90), table 9 | 2 | 31.5 s |
-| 100 cars, a first step of 0.06 | every car brakes and holds 2 min | 2 | 0.137–0.178, held |
+| 100 cars, VI: the wave | 290 m/s (240–340), table 9 | 2 | 248 m/s |
+| 100 cars, VI: cylinders at 0.35, first / last | 10 / 30 s (at most 16 / 40) | 2 | 7.5 / 22.3 s |
+| 100 cars, V to full service: the wave | 270 m/s (200–330), table 9 | 2 | 246 m/s |
+| 100 cars, full service: 0.35, first / last | 13 / 40 s (at most 20 / 55) | 2 | 10.9 / 37.5 s |
+| 100 cars, II after full service: the last at 0.04 | 60 s (at most 90), table 9 | 2 | 38.6 s |
+| 100 cars, a first step of 0.06 | every car brakes and holds 2 min | 2 | 0.176–0.200, held |
 
-The step by fig. 135 (a fall of 0.04 / 0.05 / 0.06): empty 0 / 0.086 /
-0.103, medium 0 / 0.086 / 0.104, loaded 0 / 0.090 / 0.142.
+The step by fig. 135 (a fall of 0.04 / 0.05 / 0.06): empty 0 / 0.087 /
+0.104, medium 0 / 0.087 / 0.104, loaded 0 / 0.089 / 0.141.
 
 Notes:
 - **Valve 29 is its own piston.** Spring 9 pushes the diaphragm to
@@ -804,13 +974,15 @@ Notes:
 - **The charging side's stiffness** (40 kN/m, the plunger from 0.5 mm,
   holes 27 from 0.7 mm): the plunger opens at 0.02–0.03 MPa. At 1000 N/m
   any rise of 0.01 released a step.
-- **A step of 0.04 in a long train hardly brakes.** The cylinders reach
-  at most 0.024 and are off after 2 minutes. The 395's УР warms back by
-  0.01 after it (0.015 after a step of 0.06), the pipe rises with it and
-  the 483s release. Drivers' rule: a freight train's first step is
-  0.06–0.08.
-- The whole car test runs in about 10 s; the 100-car train costs about
-  18 µs per car per tick (1316 nodes, 14.6 sub-steps a tick).
+- **A step of 0.04 in a long train** (2026-12-25) brakes every car:
+  0.13–0.20 after a minute. The relay stops the pipe 0.01 under the
+  УР, so the cars see a deeper step than the УР shows. On lap the УР
+  warms back by 0.01 (0.015 after a step of 0.06), the pipe rises with
+  it, and in the second minute some cars nearly release (no less than
+  0.03). Before that a step of 0.04 hardly braked. Drivers' rule: a
+  freight train's first step is 0.06–0.08.
+- The train of 100 cars has 1316 nodes and takes about 15 sub-steps a
+  tick; what it costs is in "Level 6 results".
 
 #### The 483's parameters
 
@@ -880,16 +1052,17 @@ MPa.
 | The 305 held in brake 400 s | the cylinder rises towards the pipe's 0.5–0.52, p. 194 | 2 | ТЦ 0.497, ЗР 0.50 |
 
 Notes:
-- **A step of 0.03 is open in a train.** The textbook's stand norm
-  (p. 307) is 0.04 ± 0.01 in the cylinder, today's (732) at least 0.04;
-  the 292 of parts gives 0.117, about formula 38. In a train
-  of ten cars (`tests/train_test.cpp`) a step of 0.032 brakes only the
-  first two: further back the pipe falls slower than the ЗР flows back
-  through holes 5 and 6 (about 0.002 MPa/s at the piston's start, 0.005
-  MPa), the 292's softness. The old model braked every car to 0.13. The
-  CIS rules allow a passenger train's first step of 0.03 whatever its
-  length (see "Against today's norms"); the train test takes a step of
-  0.05, which brakes every car.
+- **A step of 0.03 in a train.** The textbook's stand norm (p. 307) is
+  0.04 ± 0.01 in the cylinder, today's (732) at least 0.04; the 292 of
+  parts gives 0.117, about formula 38. The CIS rules allow a passenger
+  train's first step of 0.03 whatever its length. Every car begins to
+  brake, but not every one holds: the 292s' additional discharge drops the
+  tail's pipe below the step, then the pipe comes back, and the tail cars
+  release. Before 2026-12-25 it came back by 0.013, and 4 cars of 10 held
+  and 15 of 20. The relay on its real seats sets the pipe 0.01 under the
+  УР, it comes back by 0.006, and 10 of 10 hold and 16 of
+  20 (`step.first` in the catalogue). So near the edge small things tell:
+  after 10 minutes' charging 9 of 10. From a step of 0.05 every car holds.
 - **The piston's damping** (1500 N·s/m) is what makes a step land on
   formula 38: with less the piston overshoots, the cutoff spool shuts
   early, and the piston sticks in its friction's dead band short of lap
@@ -954,8 +1127,9 @@ Topics:
 - short pushes of the handle to I;
 - the train's longitudinal forces.
 
-`openrts-pneumatics run <scenario>` runs one. It reports each measure
-against its expectation and its class, and writes CSV and plots.
+`openrts-pneumatics catalogue` runs them (see "The catalogue of
+references"): each measure against its expectation, tolerance and source.
+`compare` writes the plots.
 
 ### Level 4: old against new
 
@@ -988,37 +1162,41 @@ blue, the old one orange, light and dark, a crosshair with the values, a
 table every 5 s. `index.html` lists the scenarios.
 
 60 cars, pressures in MPa, times from the handle's move (the new
-model with the joints' obstruction, run again 2026-12-14):
+model with the valve of parts, run on 2026-12-26):
 
 | Scenario | Measure | Old | New |
 |---|---|---|---|
-| Full service (V by 0.15, then III) | cylinders first / middle / last | 0.364 / 0.352 / 0.348 | 0.424 / 0.424 / 0.417 |
-| | 0.35 reached first / middle / last | 24.8 / 60.8 s / not reached | 11.5 / 18.2 / 21.2 s |
-| A step of 0.06, IV 120 s | cylinders first / middle / last | 0.140 / 0.129 / 0.125 | 0.162 / 0.178 / 0.195 |
-| | 95 % reached first / last | 14.3 / 35.5 s | 4.0 / 7.2 s |
-| | the last car's pipe at its lowest | 0.432 | 0.407 |
-| Emergency (VI) | cylinders | 0.371–0.373 | 0.417–0.423 |
-| | 0.35 reached first / last | 8.3 / 10.8 s | 7.8 / 13.8 s |
-| Charging from nothing (II, main reservoir 9) | the last car's pipe at 0.45 / 0.47 | 400 / 510 s | 441 / 504 s |
-| | at 600 s | 0.478 | 0.485 |
+| Full service (V by 0.15, then III) | cylinders first / middle / last | 0.365 / 0.353 / 0.349 | 0.409 / 0.360 / 0.360 |
+| | 0.35 reached first / middle / last | 24.0 / 55.2 s / not reached | 12.5 / 20.2 / 22.8 s |
+| A step of 0.06, IV 120 s | cylinders first / middle / last | 0.141 / 0.130 / 0.126 | 0.162 / 0.131 / 0.025 |
+| | 95 % of the most reached first / last | 14.2 / 35.5 s | 6.0 / 8.0 s |
+| | the last car's pipe at its lowest | 0.432 | 0.398 |
+| | the УР right after V / at the end of IV | 0.431 / 0.431 | 0.430 / 0.446 |
+| Emergency (VI) | cylinders | 0.371–0.373 | 0.410–0.414 |
+| | 0.35 reached first / last | 8.2 / 10.8 s | 8.0 / 13.8 s |
+| Charging from nothing (II, main reservoir 9) | the last car's pipe at 0.45 / 0.47 | 406 / 512 s | 508 s / not reached |
+| | at 600 s | 0.477 | 0.470 |
 
 What the differences say:
-- **Full service.** The 483 of parts goes to its loaded mode's limit,
-  0.39–0.45 by the book. The old model stopped at 0.35–0.36. The new one
-  also fills faster along the train: its pipe falls with the 483s'
-  extra discharge.
-- **A first step deeper at the tail.** The extra discharge of each 483
-  takes the pipe 0.02 under the УР at the tail, and the 483s there brake
-  harder. The controller holds the УР where it was set, so the УР's
-  warming that lets the car test's step back (see "Level 2 results: the
-  483 and the car") does not come here. Testers are asked which is
-  nearer the real train.
+- **Full service.** The new model fills faster along the train: its pipe
+  falls with the 483s' extra discharge. On lap the valve's УР warms back
+  (0.343 → 0.362), the pipe goes with it, and away from the head the
+  cylinders stop at 0.36 against the head's 0.41. While the controller held
+  the УР (before 2026-12-25) every car had 0.42.
+- **A freight train's first step does not stay.** The extra discharge of
+  the 483s takes the pipe 0.03 under the УР at the tail, and the 483s
+  there brake harder: 0.196 in the last car after 10 s. But on lap the УР
+  warms back by 0.016 in two minutes, the pipe goes with it, and from the
+  second minute the cars from the middle to the tail release: 0.025 in the
+  last one at the end of IV. Before 2026-12-25 no УР warmed in a train and
+  the step held. A train of 100 cars holds the same step. Testers are
+  asked whether the real one does so.
 - **Emergency.** The tail reaches 0.35 three seconds later: the physical
   pipe empties through the open ЭПК and the 483s' extra discharge, not
   at a set rate. Both are well inside table 9's 30 s.
-- **Charging.** The physical pipe lets the last cars charge to the end:
-  0.485 after 10 minutes against 0.478 (0.492 before the joints'
-  obstruction).
+- **Charging.** With the engine's air way a long pipe fills slower: the
+  last car's is at 0.45 after 508 s, the old model's after 406, and at
+  0.470 against 0.477 after 10 minutes. Before 2026-12-25 it took 441 s.
 - **A step on an overcharge** (`overcharge`, added 2026-12-14 for a
   tester's question): a full service, released in I until the УР is
   0.07 MPa over the charging pressure, then II; at 160 s, the overcharge
@@ -1026,9 +1204,13 @@ What the differences say:
   - Old: the cylinders 0.10 / 0.02 / 0 (first, middle, last): the head
     brakes, the tail not. Its pipe falls 0.036, the head's 0.05: the
     step comes on a pipe still uneven along the train.
-  - New: every car brakes, about 0.17. Then the middle and the tail
-    release in 30–40 s as their pipe rises 0.03 back to the УР after the
-    dip (the flat mode releases at a rise of 0.015–0.03); the head holds.
+  - New: every car brakes, about 0.19. Then the middle and the tail
+    release within a minute as their pipe rises 0.035 back to the УР after
+    the dip (the flat mode releases at a rise of 0.015–0.03); the head
+    holds until II.
+  - The new one's overcharge goes sooner: 0.55 → 0.50 in 85 s. The УР's air
+    is warm after a quick charge; it cools, and the pressure falls by
+    itself, not only through the stabiliser.
   - A 292 brakes as soon as the pipe falls under what its ЗР has charged
     to (the testers' rule, and the old model's). A calibration point for
     stage 5, with the testers' practice.
@@ -1037,25 +1219,29 @@ A passenger train, 20 cars with the 292 (`--stock passenger --cars 20`):
 
 | Scenario | Measure | Old | New |
 |---|---|---|---|
-| Full service | cylinders first / middle / last | 0.354 / 0.353 / 0.352 | 0.390 / 0.390 / 0.390 |
-| | the pipe at lap (the УР 0.343) | 0.343 | 0.333–0.339 |
-| | released to 0 after II | under 20 s | 20–40 s |
-| A step of 0.06 | cylinders first / middle / last | 0.133 / 0.132 / 0.132 | 0.223 / 0.214 / 0.203 |
-| Emergency (VI) | cylinders | 0.373 | 0.391 |
-| | the first car's pipe 5 / 10 / 20 s after VI | 0.004 / 0 / 0 | 0.262 / 0.215 / 0.120 |
-| Overcharge, then a step | cylinders first / middle / last | 0.119 / 0.109 / 0.106 | 0.195 / 0.230 / 0.226 |
-| | after II (the УР 0.490, 0.007 over) | all held | the middle released at once, the tail within 100 s, the head held |
-| | the first car's pipe in I | 0.562 | 0.697 |
-| Charging (II) | the last car's pipe at 30 / 60 / 120 s | 0.376 / 0.435 / 0.474 | 0.398 / 0.442 / 0.468 |
+| Full service | cylinders first / middle / last | 0.354 / 0.353 / 0.352 | 0.379 / 0.379 / 0.379 |
+| | the УР and the pipe at the end of lap | 0.343 and 0.343 | 0.358 and 0.357 |
+| | under 0.04 after II | 15.0–18.8 s | 8.5–12.5 s |
+| A step of 0.06 | cylinders first / middle / last | 0.133 / 0.132 / 0.132 | 0.111 / 0.128 / 0.123 |
+| Emergency (VI) | cylinders | 0.373 | 0.380–0.381 |
+| | the first car's pipe 5 / 10 / 20 s after VI | 0.004 / 0.000 / 0.000 | 0.230 / 0.200 / 0.113 |
+| Overcharge, then a step | cylinders first / middle / last | 0.118 / 0.108 / 0.106 | 0.190 / 0.219 / 0.208 |
+| | released after II (first / middle / last) | holds / holds / holds | 13 / 15 / 16 s |
+| | the first car's pipe in I | 0.622 | 0.625 |
+| Charging (II) | the last car's pipe at 30 / 60 / 120 s | 0.376 / 0.435 / 0.474 | 0.286 / 0.417 / 0.448 |
 
 With the ЭПТ (`--stock ep --cars 20`, the `ep` scenario): the old and the
-new cylinders reach 0.373 / 0.389 in about 4 s and release alike
-(0.116 / 0.126 at 6 s after II); the pipe stays near the УР in both.
+new cylinders reach 0.373 / 0.37 in about 4 s and release alike
+(0.116 / 0.117 at 6 s after II); the pipe stays near the УР in both.
 
 What the differences say:
-- **A step brakes as formula 38 says.** The car's cylinder (14″ at
-  100 mm, 1.5 l dead) with a ЗР of 55 l gives 0.226 for 0.06; the new
-  model 0.20–0.22. The old model's ratio of 2.5 gave 0.13. The
+- **A step is weaker than formula 38 says.** The car's cylinder (14″ at
+  100 mm, 1.5 l dead) with a ЗР of 55 l gives 0.226 for 0.06, and the new
+  model gave as much (0.20–0.22) while the controller held the УР. With
+  the valve of parts the pipe stands under the УР before the step, and
+  after it the УР warms back: the pipe falls by 0.04, not 0.06, and the
+  cylinders come to 0.11–0.13, as the old model's with its ratio of 2.5
+  (0.13). The
   passenger cylinder's rod travel (130–160 mm) would lower both the step
   and the full service (0.35 at 160 mm): it waits for the norms'
   comparison.
@@ -1065,19 +1251,21 @@ What the differences say:
   магистрали примерно 0,35 МПа", p. 133). After that the pipe empties at
   the head alone, through VI and the ЭПК. The old model vented every
   car's pipe to nothing in 5 s. The cylinders are full either way.
-- **The release after an overcharge** is a 292's known weak point: II
-  raises the pipe 0.007 over what its ЗР stands at after the step, under
-  the 0.01–0.02 the 292 needs to release (p. 133), so it depends on each
-  car's friction. Drivers release in I there. The old model held every
-  car.
-- **The pipe at the head in I** nears the main reservoir's pressure
-  through the 395's wide channel (0.697 for 0.56 in the УР). The old
-  model's pipe followed the УР.
+- **The release after an overcharge** is a 292's known weak point: to
+  release it needs 0.01–0.02 over its ЗР (p. 133). Before 2026-12-25 II
+  raised the pipe by only 0.007 over it, and some cars held. Now the
+  overcharge is nearly gone by the step (the УР at 0.50), II's hump lifts
+  the pipe by 0.02–0.03, and every car releases in 13–16 s. The old model
+  held every car.
+- **The pipe at the head in I** nears the main reservoir's pressure as far
+  as the engine's air way lets it (0.625 for 0.55 in the УР; 0.697 without
+  the way). The old model's pipe followed the УР.
 
-### Against today's norms (2026-12-14)
+### Against today's norms (2026-12-14, figures of 2026-12-26)
 
 The tables above check the devices against the 1983 textbook. Today's
-norms were gathered on 2026-12-14:
+norms were gathered on 2026-12-14; the valve's and the trains' figures are
+of 2026-12-26 ("The catalogue of references" checks the same):
 - the CIS brake rules (Правила … по тормозам, protocol 60 of 2014, the
   2019 edition) — "СНГ";
 - the repair rules 732-ЦВ-ЦЛ (2011, the same numbers in the 2023 edition)
@@ -1089,48 +1277,51 @@ Pressures in MPa. ✓ inside the norm, ✗ outside it, — not measured yet.
 
 | Device / train | Norm | Source | Ours | |
 |---|---|---|---|---|
-| 395, V: pipe 0.49 → 0.39 | 4.5 ± 0.5 s (4–5) | 3508 8.3.28.6; GOST 33724.1 | 4.8 s | ✓ |
-| 395, VA: УР 0.49 → 0.44 | 15–20 s | 3508 | 18.5 s | ✓ |
-| 395, II: УР 0 → 0.49 | 30–40 s | 3508 | 35.8 s | ✓ |
-| 395, I: 0 → 0.49 | 20–30 s | 3508 | 30.9 s (the УР) | edge |
-| 395, stabiliser: 0.59 → 0.57 after 0.63 | 80–120 s | 3508; GOST | 83.8 s (6.0 → 5.8 kgf) | ✓ |
-| 395, a 2 mm leak in II, IV | falls ≤ 0.015 | 3508 | 0.006 | ✓ |
-| 395, IV after a step of 0.05 | ± 0.01 for 3 min | 3508 | the УР warms +0.021 in 60 s after 0.10 | — |
-| 395, the pipe after 0.15 and IV | rises ≤ 0.03 in 40 s | 3508; СНГ | — | — |
+| 395, V: pipe 0.49 → 0.39 | 4.5 ± 0.5 s (4–5) | 3508 8.3.28.6; GOST 33724.1 | 4.5 s | ✓ |
+| 395, VA: УР 0.49 → 0.44 | 15–20 s | 3508 | 19.4 s | ✓ |
+| 395, II: УР 0 → 0.49 | 30–40 s | 3508 | 37.1 s | ✓ |
+| 395, I: 0 → 0.49 | 20–30 s ("резервуар времени") | 3508 | the УР 33.2 s | ✗ |
+| 395, stabiliser: 0.59 → 0.57 after 0.63, a 2 mm leak | 80–120 s, evenly | 3508; GOST | 97 s, evenly | ✓ |
+| 395, a 2 mm leak in II, IV | falls ≤ 0.015 | 3508 | 0.012 | ✓ |
+| 395, IV after a step of 0.05, a 2 mm leak | ± 0.01 for 3 min | 3508 | the УР moves by 0.002, the pipe by 0.003 | ✓ |
+| 395, the pipe after 0.15 and IV | rises ≤ 0.03 in 40 s | 3508; СНГ | 0.012 | ✓ |
 | 483, full service: empty / medium / loaded | 0.14–0.18 / 0.30–0.34 / 0.40–0.45 (GOST 0.29–0.33 / 0.39–0.44) | 732 16.3 | 0.166 / 0.305 / 0.424 | ✓ |
 | 483, full service: the fill to 0.35 | 7–15 s (GOST 8–15) | 732 | 9.7 s | ✓ |
 | 483, released after full service | ≤ 60 s | 732 | 19.4 s | ✓ |
 | 483, a step | ≥ 0.06, no release by itself | 732 | 0.142 at a step of 0.06 | ✓ |
-| 483, softness: 0.60 → 0.57 in 50–60 s | brakes nothing | 732 | tested at 0.02 in 50 s (the book's) | — |
-| 483, a group of 100: the emergency wave | ≥ 275 m/s | GOST 33724.1 table 4.3 | 251 m/s (100 cars) | ✗ |
-| 483, a group of 100: ТЦ 120 s after a step | 0.06–0.18 | GOST | 0.137–0.178 | ✓ |
+| 483, softness: 0.60 → 0.57 in 50–60 s | brakes nothing | 732 | ТЦ 0 | ✓ |
+| 483, a group of 100: the emergency wave | ≥ 275 m/s | GOST 33724.1 table 4.3 | 254 m/s (100 cars) | ✗ |
+| 483, a group of 100: ТЦ 120 s after a step | 0.06–0.18 | GOST | 0.176–0.200 (0.06 by the УР, the pipe 0.01 lower still) | ✗ |
 | A freight car: emergency discharge | ≥ 0.08 MPa/s | GOST 34434 3.18 | VI's first second 0.2 | ✓ |
 | 292, a step of 0.03 held 1 min | ТЦ **at least** 0.04, ± 0.01 | 732 39.2.3 | 0.117, held | ✓ |
 | 292, emergency to 0.35: К / Д | 5–8 / 10–16 s (GOST 4–7 / 12–16) | 732 39.2 | 6.0 / 14.4 s | ✓ |
 | 292, released after emergency: К / Д | 9–13 / 19–27 s (GOST 8–12 / 18–24) | 732; GOST | 10.3 / 21.7 s | ✓ |
 | 292, two steps of 0.03, then slow charging through Ø0.8 | ТЦ under 0.04 in ≤ 70 s | 732 39.2.3 | — | — |
-| 292, a group: the emergency wave | ≥ 250 m/s | GOST 33724.1 table 4.1 | — | — |
-| 305: filled to 0.29–0.3 | 2.5–3.5 s (732: 3 ± 0.5; GOST 33724.4: 2.5–4) | 3508 19.7.2 | 2.86 s | ✓ |
+| 292, a group: the emergency wave | ≥ 250 m/s | GOST 33724.1 table 4.1 | 227 m/s (20 cars) | ✗ |
+| 305: filled to 0.29–0.3 | 2.5–3.5 s (732: 3 ± 0.5; GOST 33724.4: 2.5–4) | 3508 19.7.2 | 2.86 s, in a train 2.7 s | ✓ |
 | 305: released to 0.04 | 3.5–4.5 s (732: 4.5 ± 1; GOST: 3.5–5) | 3508 | 305-000 9.4 s; 305-001 4.0 s | ✗ / ✓ |
-| Passenger train: a first step | 0.03–0.06, **whatever the train's length** | СНГ item 50 | 0.03 brakes 2 cars of 10 | ✗ |
-| Freight train, empty: a first step | 0.04–0.06 | СНГ | 0.04 in a long loaded train: ≤ 0.024, off in 2 min | ✗ (to check empty) |
-| Freight train, loaded: a first step | 0.05–0.08 | СНГ | 0.06: every car of 100 | ✓ |
+| Passenger train: a first step | 0.03–0.06, **whatever the train's length** | СНГ item 50 | 0.03 holds in 10 cars of 10, 16 of 20 | ✗ |
+| Freight train, empty: a first step | 0.04–0.06 | СНГ | 0.04 brakes 100 cars of 100 | ✓ |
+| Freight train, loaded: a first step | 0.05–0.08 | СНГ | 0.05 brakes 100 cars of 100 | ✓ |
 | Train check: ТЦ after a full service, passenger / loaded | ≤ 0.41 / ≤ 0.44 | СНГ app. 5 | 0.390 / 0.424 | ✓ |
-| Train check: release, passenger ≤ 80 axles | ≤ 25 s | СНГ app. 5 | 20 cars: 20–40 s to zero | ✗ (to 0.04: to measure) |
-| Train check: release, freight ≤ 400 axles | ≤ 60 s | СНГ app. 5 | 100 cars: 31.5 s | ✓ |
-| The pipe's tail under the head, ≤ 300 axles | ≤ 0.03 | СНГ p. 94 | 60 cars after 10 min: 0.015 | ✓ |
-| ЭПТ: full braking | 0.37–0.39 | СНГ | 0.389 | ✓ |
+| Train check: release, passenger ≤ 80 axles | ≤ 25 s | СНГ app. 5 | 20 cars, II after full service, to 0.04: 8.5–12.5 s | ✓ |
+| Train check: release, freight ≤ 400 axles | ≤ 60 s | СНГ app. 5 | 100 cars: 26 s after a step, 41 s after full service | ✓ |
+| The pipe's tail under the head, ≤ 300 axles | ≤ 0.03 | СНГ p. 94 | 75 cars, brake condition 6: 0.012 | ✓ |
+| ЭПТ: full braking | 0.37–0.39 | СНГ | 0.37 | ✓ |
 | A passenger car's rod travel, cast iron | 130–160 mm at full service, 80–120 at a first step | СНГ table III.1 | 100 mm, fixed | ✗ |
 
 What it says:
 - **The 292's step of 0.03 on the stand is in the norm.** The current
   repair rules ask for at least 0.04 in the cylinder, held within
   ± 0.01 for a minute; the textbook's 0.04 ± 0.01 is the 1983 figure.
-- **In a train a step of 0.03 is not.** The CIS rules let a passenger
-  train's first step be 0.03 whatever its length; ours brakes only the
-  head cars. The calibration this needs is the 292's softness in a
-  train (holes 5 and 6 against the pipe's fall at the tail) and the
-  rigging (below), not the stand.
+- **A train's first step** (2026-12-25): 0.04 in an empty and 0.05 in a
+  loaded freight train brake every car, 0.03 in a passenger one not yet:
+  of 15–20 cars two to four at the tail release. The norms give the step
+  by the УР, and the 395's relay sets the pipe 0.01 under it: the cars get
+  a deeper step. The other side of it: after a step of 0.06 the cylinders
+  of a long freight train stand over GOST's upper bound.
+- **I fills the УР to 0.49 in 33.2 s.** 3508 speaks of a "резервуар
+  времени" and gives 20–30 s; testers name 30 s for the УР.
 - **The passenger car's rod travel.** 130–160 mm at a full service and
   80–120 at a first step means an elastic rigging: the travel grows with
   the pressure. Ours stops at 100 mm. With the norm's travel the full
@@ -1139,13 +1330,84 @@ What it says:
 - **The 305's default is the 305-000** of 1983 (the ВП's seat 1.3 mm,
   released in 9.4 s). Today's three documents ask 3.5–5.5 s, which the
   305-001's 2.0 mm gives (4.0 s).
-- **The 483's emergency wave**, 251 m/s, is inside the textbook's
-  240–340 but under GOST's 275 for a group of 100 (on its own stand, not
-  a train).
-- **Not measured yet:** the 395's lap after a step of 0.05 (± 0.01 in
-  3 min) and its rise after 0.15 (≤ 0.03 in 40 s); the 483's softness at
-  732's rate; the 292's release by slow charging and its group wave; the
-  passenger release to 0.04.
+- **The emergency waves are slower than GOST's**: the 483's 254 m/s
+  (inside the textbook's 240–340 but under 275 for a group of 100), the
+  292's 227 instead of 250. GOST measures them on its own stand, not a
+  train; the cause is not found.
+- **Not measured yet:** the 292's release by slow charging (732 39.2.3).
+
+### The catalogue of references (2026-12-25)
+
+Level 3 as one command: the norms, the textbook's figures and the
+testers' remarks, each a run of the new model with its tolerance and its
+source. The test `openrts.pneumatics.catalogue` checks the same and prints
+the whole table.
+
+`openrts-pneumatics catalogue [ids] [--data file] [--realistic]
+[--markdown] [--values file] [--before file] [--threads N]`:
+- ids' beginnings, comma separated (`395.,push.`): only those rows;
+- `--data` takes a device data file ("Device data") over the built-in
+  values: what a number changes is seen without a rebuild; `compare` and
+  `bench` take it too;
+- `--values` writes the figures to a file, `--before` shows such a file's
+  beside: builds before and after a change are compared this way;
+- `--realistic`: the same trains on today's model (it has no stands), its
+  figures only shown;
+- `--markdown`: a table for a document.
+
+What is run:
+- the 395 on the norms' stand: the УР 20 l, the brake pipe 55 l, the main
+  reservoir at 8.0;
+- a locomotive with the valve: its main reservoirs of 1000 l, its brake
+  pipe, a 5 mm leak, an open end cock;
+- trains of synthetic cars: up to 100 loaded, up to 20 passenger, a
+  multiple unit. Their masses, lengths, main reservoirs and distributors
+  are those of the norms' and the remarks' trains.
+
+The rules:
+- **A reference limits nothing.** It never goes into the model: the
+  catalogue only compares.
+- **Known differences** are the list `known_differences()` in
+  `tools/pneumatics/src/catalogue.cpp`: what the model does not come to
+  yet, why, and how far from the tolerance it may stand. Such a row does
+  not fail the test.
+- **The list only shrinks.** The test fails when a reference is missed and
+  not on the list, when a difference grew, and when a row is met and still
+  on the list.
+- An "open" row has no tolerance: the testers have not answered yet, the
+  figure is only shown.
+- Coupling and uncoupling, the auxiliary reservoirs' leak, the 254 and the
+  cab's devices are `openrts.train`'s: not in the catalogue.
+
+Known differences (atm: kgf/cm²):
+
+| What | Reference | Model | Why |
+|---|---|---|---|
+| `395.ii.mr`: II from 0: the УР's time with the main reservoir at 7.5 to that at 9.0 | 0.9–1.1 (testers) | 1.21 | the УР fills from the УК, and that stands higher with a higher main reservoir |
+| `emu.charge`: a multiple unit of 10 cars, the pipe from 0, II, charging to 4.6: the head to 4.45 | 2–6 s (testers) | 11.3 | by the norm's throughput II passes that much air no sooner |
+| `step.first.20`: the same, 20 cars | 1 (a norm) | 0.800 | the tail's pipe falls below the step and comes back: its cars begin to brake and release |
+| `release.tail`: 100 loaded, a step of 0.7, I to +0.6: the tail begins to release | 17–20 s (testers) | 15.6 | the release reaches the tail sooner than on the testers' trains; the cause is not found |
+| `push.1.50`: I for 1 s, a 50 m pipe: the rise at the head | 2.2–3.3 atm (testers) | 1.86 | the testers' reckoning takes the feed as constant, and it falls as the pipe nears the main reservoir |
+| `push.1.100`: I for 1 s, a 100 m pipe: the rise at the head | 1.16–1.74 atm (testers) | 1.16 | the testers' reckoning takes the feed as constant, and it falls as the pipe nears the main reservoir |
+| `push.2.100`: I for 2 s, a 100 m pipe: the rise at the head | 2.2–3.3 atm (testers) | 1.73 | the testers' reckoning takes the feed as constant, and it falls as the pipe nears the main reservoir |
+| `push.2.150`: I for 2 s, a 150 m pipe: the rise at the head | 1.55–2.32 atm (testers) | 1.35 | the testers' reckoning takes the feed as constant, and it falls as the pipe nears the main reservoir |
+| `push.2.400`: I for 2 s, a 400 m pipe: the rise at the head | 0.68–1.02 atm (testers) | 1.08 | the long pipe's friction holds its head up, the testers' reckoning has none |
+| `push.build`: a 400 m pipe: the share of a second's push gained in half of it | ≤0.75 (testers) | 0.831 | the wave lifts the head at once, then the pipe's friction holds it |
+| `push.length`: I for 2 s: the rise with 7 passenger cars to the rise with 60 gondolas | ≥1.2 times (testers) | 1.10 | the short train's tail sends the wave back within a second, but it adds less |
+| `push.ep2k`: ЭП2К + 14 passenger cars, I for 2 s from 5.1: the largest pipe pressure | 5.7–6 atm (testers) | 6.50 | the way is by the 395's norms; the ЭП2К's is asked |
+| `push.ep2k.hold`: the same, I for 5 s: the pipe | 5.7–6.4 atm (testers) | 6.87 | the same |
+| `push.2te.3`: the same: the pipe at 3 s | 5.3–5.9 atm (today's model) | 6.20 | the feed falls as the pipe nears the main reservoir; today's model feeds nearly evenly |
+| `push.2te.11`: the same: the pipe at 11 s | 6.7–7.4 atm (today's model) | 6.51 | the same |
+| `push.2te.fall`: the same, II from the 6th second: the pipe's fall to 5.6 | 0.35–0.9 atm/s (testers) | 1.67 | without I the head loses its push at once, and the relay opens its exhaust |
+| `push.lead`: the same, I until the УР is 7.0: the pipe's lead over the УР | 0–0.7 atm (testers) | -0.205 | the long train takes all the way lets through: the УР gets ahead of the pipe |
+| `vi.straight`: VI: the УР's time to 2.5 to that to 0.05 | 0.4–0.6 (testers) | 0.216 | a hole empties the УР: the lower its pressure, the slower |
+| `epk.ii`: the ЭПК open, II: the engine's pipe | 2–2.5 atm (testers) | 1.64 | by the book the breakaway valve holds the pipe at about its 1.5 |
+| `epk.iii`: the ЭПК open, III: the pipe after 2 min | ≤0.2 atm (testers) | 1.41 | by the book the breakaway valve shuts at 1.5, then 0.8 mm vents |
+| `wave.483`: 100 loaded, VI: the emergency wave of 483s | 275–340 m/s (a norm) | 254 | slower than the norm; the cause is not found |
+| `wave.292`: 20 passenger cars, VI: the emergency wave of 292s | 250–340 m/s (a norm) | 227 | slower than the norm; the cause is not found |
+| `cock.front`: 2 sections, the rear one's cock open, II: the front one's pipe | 2.5–3.8 atm (testers) | 0.768 | the open cock lets out more than the 395 feeds at the norm's throughput |
+| `t07.fall`: the check from the tail (Т07), 2 sections + 60 gondolas, the last cock open 10 s: the head's fall | 0.1–0.25 atm (testers) | 0.305 | the way from the valve to the pipe takes its share; where the gauge stands is asked |
+| `ep.release.000`: the 305-000: the cylinder from 3.8 to 0.4 | 3.5–5.5 s (a norm) | 9.35 | the textbook's 305-000 releases in 8-10 s, the norm is today's 305s' |
 
 ### Level 5: results that depend on the pneumatics
 
@@ -1204,6 +1466,35 @@ models.
   A 292 has 9 chambers and 4 pistons; it sleeps no better than the rest
   until the network's sleep comes.
 
+#### Faster with the same numbers (2026-12-25)
+
+The orifices' law and the pipe's friction were worked out anew every
+sub-step, though nearly all of it is constant for an orifice and a pipe.
+- The nozzle's constants (its critical ratio, its choked flow, where it
+  turns linear) and the pipe's roughness term are taken once; the lines
+  and the driven orifices have lists of their own, not a walk over every
+  link. The numbers are the same bit for bit.
+- The nozzle's law takes one power instead of four:
+  `Ψ² = κ/(κ−1)·s·(s−r)`, `s = r^(1/κ)`. It differs in the last digits
+  (1e-13).
+
+The processor's time per car per step, 1 before 2026-12-25 (`bench
+--stock …`, 4 trains of 21 cars, 60 s, cycles, in turn on one machine):
+
+| Stock | Before | The valve, the ЭПК and the way of parts | Sped up |
+|---|---|---|---|
+| Freight (483) | 1 | 1.01 | 0.67 |
+| Passenger (292) | 1 | 0.97 | 0.62 |
+| With the ЭПТ (292 and 305) | 1 | 0.99 | 0.62 |
+
+- **Bigger cells** (`car.pipe.cell` in a data file). 5 m give next to
+  nothing: as many sub-steps. 7 m take 0.48 / 0.41 / 0.42 of "before". But a
+  14 m car has two cells then, its tee is off the middle, and the gauge
+  beside an open end cock shows 0.11 instead of 0.29; the 483's wave runs
+  at 246 m/s instead of 254, and a step of 0.03 in 10 passenger
+  cars holds in 8 instead of 10. The rest of the catalogue
+  stays. The default is still 3.5 m.
+
 ### What testers can check
 
 - Every device's parameters with their origins (`describe`).
@@ -1237,33 +1528,19 @@ models.
    the adapter in the train, the switch in single player and on the
    server, `compare` and `bench`, the joints' wear, the device data. Done
    2026-12-14.
-5. Level 3 over the catalogue; calibration of the class-5 parameters;
-   level 5 (coupler swings, ×1.3).
+5. Level 3 over the catalogue. The catalogue of references, the relay and
+   the whole 395 in a train, the engine's air way, the ЭПК 150, the held
+   ЭПТ: done, 2026-12-25. Left: the catalogue's known differences, the
+   engines' distributors and the 254 of parts, the network's sleep,
+   calibration of the class-5 parameters, level 5 (coupler swings, ×1.3).
 6. The testers' review. The new model becomes the default only after it
    passes and testers agree.
 
 ## Open questions
 
-- **The 395's equalising piston sticks** (a tester's note 2026-12-20: the
-  real piston is much more sensitive and holds the set pressure steadily,
-  not in jumps).
-  - `--relay-watch` shows it in a train: the piston stands until the pipe
-    is 0.026 off the УР, jumps, and sticks again with the supply valve
-    open, so the pipe overshoots the УР by 0.02 before it shuts. With 5
-    cars in II this repeats every 13–14 s.
-  - The cause:
-    - its dry friction (20 N static, 15 N sliding, a guess) is over the
-      19 N under which 3508/р item 8.1.10 has a ringed piston move
-      "evenly, without sticking";
-    - the double valve gives no force back while open.
-  - At 3 N the pipe holds within 0.002–0.009 of the УР and IV's 2 mm
-    leak takes 0.010 off, not 0.060. But III then feeds a 1 mm leak: the
-    УК, let down through hole 9 and the check valve, stays above the pipe
-    by more than the piston's band.
-  - To do at stage 5: the friction by 3508, the supply valve's spring and
-    the air on its seat, and III's path. 3508's table 8.9 also gives the
-    piston, 99.5 mm in a 99.85 mm bush with a lapped metal ring, lifting
-    4.5–6 mm (ours ±3 mm).
+- **How far the pipe stands under the УР in II while the train takes
+  air.** By the real valve's forces about 0.1 ("The relay without
+  jerks"). Testers are asked.
 - The data format: JSON5 for the device data (decided 2026-12-14); the
   scenarios as the catalogue, JSON5 too.
 - The convergence criteria (1 % of arrival time, 0.01 kgf/cm²): to agree
@@ -1279,14 +1556,15 @@ models.
     each rise of the pipe;
   - the РК's charging time: p. 153 and p. 143 read differently (the test
     takes 1 to 4 minutes);
-  - a first step of 0.04 in a long freight train: the УР's warming after
-    it takes the extra discharge back and nothing brakes; is that how
-    the train behaves;
-  - the physical air brakes harder at full service than the old model
-    (0.42 against 0.35–0.36 MPa loaded) and a first step deeper at the
-    tail (see "Level 4 results"): which is nearer the real train;
-  - a passenger train: a step of 0.06 gives 0.20–0.22 (formula 38) against
-    the old model's 0.13, and a step of 0.03 brakes only the head (see
-    "Level 2 results: the 292 and the 305"); after an emergency the pipe empties at the head
-    alone; after a step on an overcharge II releases only some cars: is
-    that the cars testers know.
+  - a first step of 0.04 in a long freight train: every car brakes, but
+    the УР warms back and in the second minute some of them nearly
+    release; is that how the train behaves;
+  - a step of 0.06 in a freight train of 60 cars weakens by itself on lap:
+    the УР warms back by 0.016, and from the second minute the middle and
+    the tail cars release (see "Level 4 results"): does the real train do
+    so;
+  - a passenger train: a step of 0.06 gives 0.11–0.13, as the
+    old model's (formula 38 would give 0.20–0.22, see "Level 4 results");
+    after an emergency the pipe empties at the head alone;
+    after a step on an overcharge II releases every car:
+    are those the cars testers know.

@@ -19,7 +19,9 @@
 // - a platform names its station and its track («Краснодар-1 п.1АП»);
 // - the route database's RoutePoints: tracks (type 2) by station and number,
 //   entries of neighbours (type 1, «Ч Албаши»); its signal units give the
-//   signals' names and functions (UnitFlags 1 and 5: entry, 4: block).
+//   signals' names and functions (UnitFlags 1 and 5: entry, 4: block);
+// - its station routes («ЧМ1 => 1БП путь [три желтых]») mark in their names
+//   the receptions whose signal shows three yellows.
 // A station's area runs from its tracks through the switches up to its
 // entry signals (the cuts to the stretches); where a side has no entry
 // signal it stops at 4 km past its last track or where another station's
@@ -141,6 +143,7 @@ struct StationTrack {
     bool platform = false; // has a platform
     std::vector<RouteTrack::Span> spans;
     std::vector<std::string> sources; // "label", "platform", "rtsdb"
+    std::vector<std::uint32_t> points; // the route database's points it is, of those RouteStations::three_yellows names
 };
 
 // Where a station's area ends: at an entry signal, or at its limit.
@@ -168,8 +171,16 @@ struct DerivedStation {
     std::size_t signals = 0; // named signals in its area
 };
 
+// A station route the database's author marked «[три желтых]»: from one track onto another, each by its point
+// (StationTrack::points; a point that is no station's track has none, and the mark means nothing).
+struct ThreeYellowsMark {
+    std::uint32_t from = 0;
+    std::uint32_t to = 0;
+};
+
 struct RouteStations {
     std::vector<DerivedStation> stations;
+    std::vector<ThreeYellowsMark> three_yellows;
     // What did not become a station's track: the labels not «<станция> п.<путь>»
     // (and not САУТ marks), and the stations with no track found.
     std::vector<std::string> unparsed;
@@ -186,6 +197,12 @@ struct RouteStations {
 // A station's name as files and commands compare it: case folded, Cyrillic
 // and Latin look-alikes as one, spaces collapsed.
 [[nodiscard]] std::string station_key(std::string_view name);
+// Its key without what only the spelling adds: the place's kind before the
+// name («рзд.», «разъезд», «ст.», «станция», «о.п.»), spaces round a hyphen
+// and between a number and «км», a Latin letter typed for the Cyrillic one in
+// a Cyrillic word. Two places of one core whose areas meet with no entry
+// signal between are one station (derive_stations).
+[[nodiscard]] std::string station_name_core(std::string_view name);
 
 // The route's track, from its network and route database.
 [[nodiscard]] RouteTrack route_track(const simulation::TrackNetwork& network, const formats::RouteDatabase& database);

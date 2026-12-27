@@ -1,9 +1,12 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <openrts/net/wire.hpp>
@@ -50,6 +53,16 @@ inline constexpr std::size_t chat_longest = 400;
 // Opus bytes (none with the end alone). By UDP when the player's datagrams
 // are live (net/datagram.hpp), else TCP.
 //
+// To a peer of protocol v2's revision 6 (2026-12-27, voice at a poor link)
+// after the Opus bytes: u8 the talk's number (the speaker's talks counted,
+// wrapping: a talk whose end was lost is not taken for the next one), u8
+// how many repeats follow (0 by TCP, at most voice_repeats by UDP), each u8
+// how many frames before this one it is, u16 length and its Opus bytes. The
+// losses seen were nearly all of one or two frames in a row (the event of
+// 2026-12-26), so the two frames before in every datagram bring them back.
+// Older peers get and send the form above alone; they read no further than
+// the Opus bytes.
+//
 // Heard directly (2026-12-06): a talk aloud reaches those within
 // voice_aloud_reach, and a radio talk those within voice_near (the same cab
 // or section: the helper hears his engineer, not his radio), as a voice in
@@ -58,6 +71,12 @@ struct VoicePlace {
     std::int16_t tile_x{}, tile_z{};
     float x{}, y{}, z{};
     bool operator==(const VoicePlace&) const = default;
+};
+// One of the frames before, said again (revision 6).
+struct VoiceRepeat {
+    std::uint8_t back = 1; // so many frames before the frame it comes with
+    Bytes opus;
+    bool operator==(const VoiceRepeat&) const = default;
 };
 struct VoiceFrame {
     std::uint32_t speaker{};
@@ -83,13 +102,78 @@ struct VoiceFrame {
     // Heard directly, from there (the server's, for this listener).
     std::optional<VoicePlace> place;
     Bytes opus;
+    // Revision 6: the talk's number, the frames before it again; none: the
+    // older form.
+    std::optional<std::uint8_t> talk;
+    std::vector<VoiceRepeat> repeats;
+    // Not on the wire, VoiceCollector's: the first of a talk; out of a repeat.
+    bool begins = false;
+    bool restored = false;
     bool operator==(const VoiceFrame&) const = default;
 };
 inline constexpr std::uint32_t voice_no_distance = 0xFFFFFFFFu;
 // An Opus frame longer than this is refused (24 kbit/s gives about 60 bytes).
 inline constexpr std::size_t voice_largest = 400;
-[[nodiscard]] Bytes encode_voice(const VoiceFrame& frame);
+// The frames before that a datagram has again.
+inline constexpr std::uint16_t voice_repeats = 2;
+// A talk's end by UDP is said so many times: no frame after it has it again.
+inline constexpr int voice_end_copies = 3;
+// `largest`: the repeats that would make the body longer are left out, the
+// oldest first (a datagram's bound; 24 kbit/s is far from it).
+[[nodiscard]] Bytes encode_voice(const VoiceFrame& frame, std::size_t largest = ~std::size_t{0});
 [[nodiscard]] std::optional<VoiceFrame> decode_voice(ByteView body);
+
+// The last frames of a talk, for the datagrams after them: the talker's own
+// and the server's of each speaker it relays.
+class VoiceHistory {
+public:
+    // The frames before this one, at most voice_repeats, the oldest first.
+    [[nodiscard]] std::vector<VoiceRepeat> before(std::uint16_t sequence) const;
+    void keep(std::uint16_t sequence, const Bytes& opus);
+    void clear() { kept_.clear(); }
+
+private:
+    std::vector<std::pair<std::uint16_t, Bytes>> kept_;
+};
+
+// One frame to one peer: by UDP through `datagram` (false: it does not get
+// through), with the frames `before` it when the peer takes them
+// (`repeats`: revision 6), a talk's end voice_end_copies times; else through
+// `stream`, TCP, which loses nothing. An older peer gets the older form.
+void send_voice(VoiceFrame frame, bool repeats, std::vector<VoiceRepeat> before, const std::function<bool(const Bytes&)>& datagram,
+                const std::function<void(const Bytes&)>& stream);
+
+// The talker's side: his talks counted, their last frames kept.
+class VoiceSender {
+public:
+    void send(VoiceFrame frame, bool repeats, const std::function<bool(const Bytes&)>& datagram, const std::function<void(const Bytes&)>& stream);
+
+private:
+    VoiceHistory said_;
+    std::uint8_t talk_ = 0;
+    bool over_ = false; // the last frame ended its talk
+};
+
+// One speaker's talks put together where they come (the server, a
+// listener): each frame once, whether it came by itself, in a repeat or
+// both, by UDP or TCP.
+class VoiceCollector {
+public:
+    // What `frame` brings that has not come before, in the talk's order:
+    // the frames it repeats (VoiceFrame::restored), then itself; the first
+    // of a talk marked (VoiceFrame::begins). Nothing: all of it came
+    // before, or it is a talk's that has ended. `now`: s, any clock.
+    [[nodiscard]] std::vector<VoiceFrame> take(VoiceFrame frame, double now);
+
+private:
+    [[nodiscard]] bool came(std::uint16_t sequence) const noexcept;
+    void mark(std::uint16_t sequence) noexcept;
+    bool any_ = false, ended_ = false;
+    std::optional<std::uint8_t> talk_;
+    std::uint16_t newest_ = 0;
+    std::uint64_t came_ = 0; // bit k: newest_ - k
+    double at_ = 0.0;
+};
 
 // The voice's reach between two players (the server's; the dispatcher has
 // none, voice.cpp): from full at their places to `voice_far_gain` at

@@ -154,12 +154,12 @@ void VoiceRecorder::start(std::filesystem::path folder) {
 
 std::string VoiceRecorder::frame(const std::uint32_t speaker, const std::u16string_view nick, const bool dispatcher, const bool aloud,
                                  const std::uint16_t sequence, const bool last, const net::ByteView opus, const double now,
-                                 const double game_time, const std::uint32_t heard) {
+                                 const double game_time, const std::uint32_t heard, const std::uint8_t talk, const bool restored) {
     if (!on() || failed_) return {};
     auto it = open_.find(speaker);
-    // A talk from 0 again (or from the radio to aloud): the one before ended
+    // Another talk (or from the radio to aloud): the one before ended
     // without its end frame.
-    if (it != open_.end() && ((sequence == 0 && it->second.next != 0) || it->second.aloud != aloud)) {
+    if (it != open_.end() && (it->second.talk != talk || (sequence == 0 && it->second.next != 0) || it->second.aloud != aloud)) {
         finish(speaker);
         it = open_.end();
     }
@@ -175,7 +175,7 @@ std::string VoiceRecorder::frame(const std::uint32_t speaker, const std::u16stri
                            error ? error.message().c_str() : "talks.csv");
             }
             made_ = true;
-            table_ << "\xEF\xBB\xBF" << tr("date;start;end;seconds;game time;speaker;dispatcher;how;heard by;frames lost;file") << "\r\n";
+            table_ << "\xEF\xBB\xBF" << tr("date;start;end;seconds;game time;speaker;dispatcher;how;heard by;frames lost;file;frames restored") << "\r\n";
             table_.flush();
         }
         auto& t = open_[speaker];
@@ -185,6 +185,7 @@ std::string VoiceRecorder::frame(const std::uint32_t speaker, const std::u16stri
         t.started = std::chrono::system_clock::now();
         t.game_started = game_time;
         t.next = sequence;
+        t.talk = talk;
         t.toc = opus[0];
         begin(t, speaker);
         if (!t.file) {
@@ -210,6 +211,7 @@ std::string VoiceRecorder::frame(const std::uint32_t speaker, const std::u16stri
         t.toc = opus[0];
         put(t, net::Bytes(opus.begin(), opus.end()));
         ++t.frames;
+        if (restored) ++t.restored;
     }
     if (last) finish(speaker);
     return {};
@@ -291,7 +293,8 @@ void VoiceRecorder::finish(const std::uint32_t speaker) {
     if (table_) {
         table_ << format_time("%Y-%m-%d", t.started) << ';' << clock_time(t.started) << ';' << clock_time(ended) << ';' << length_text
                << ';' << game_clock(t.game_started) << ';' << field(net::to_utf8(t.nick)) << ';' << (t.dispatcher ? tr("yes") : tr("no"))
-               << ';' << (t.aloud ? tr("aloud") : tr("by radio")) << ';' << t.heard << ';' << t.lost << ';' << field(path_utf8(t.name)) << "\r\n";
+               << ';' << (t.aloud ? tr("aloud") : tr("by radio")) << ';' << t.heard << ';' << t.lost << ';' << field(path_utf8(t.name)) << ';' << t.restored
+               << "\r\n";
         table_.flush();
     }
     ++talks_;

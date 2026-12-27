@@ -1308,13 +1308,13 @@ bool clear_dem_cache(const fs::path& folder, std::string& error) {
 
 // The area on the route
 
-std::optional<TerrainKey> tile_at(const double latitude, const double longitude) {
-    const auto place = formats::msts_route_position(latitude, longitude);
+std::optional<TerrainKey> tile_at(const formats::RouteGeo& geo, const double latitude, const double longitude) {
+    const auto place = geo.route_position(latitude, longitude);
     if (!place) return std::nullopt;
     return TerrainKey{place->tile_x, place->tile_z};
 }
 
-std::vector<TerrainKey> tiles_in_box(const GeoBox& box) {
+std::vector<TerrainKey> tiles_in_box(const formats::RouteGeo& geo, const GeoBox& box) {
     std::set<TerrainKey> found;
     const double middle = (box.north + box.south) * 0.5;
     const double lat_step = 128.0 / metres_a_degree;
@@ -1325,12 +1325,12 @@ std::vector<TerrainKey> tiles_in_box(const GeoBox& box) {
         for (int i = 0; i < columns; ++i) {
             const double lat = rows == 1 ? box.south : box.south + (box.north - box.south) * j / (rows - 1.0);
             const double lon = columns == 1 ? box.west : box.west + (box.east - box.west) * i / (columns - 1.0);
-            if (const auto key = tile_at(lat, lon)) found.insert(*key);
+            if (const auto key = tile_at(geo, lat, lon)) found.insert(*key);
         }
     return {found.begin(), found.end()};
 }
 
-std::optional<GeoBox> box_of_tiles(const std::span<const TerrainKey> tiles, const double margin) {
+std::optional<GeoBox> box_of_tiles(const formats::RouteGeo& geo, const std::span<const TerrainKey> tiles, const double margin) {
     std::optional<GeoBox> box;
     constexpr int steps = 16;
     constexpr double half = formats::route_tile_size * 0.5;
@@ -1345,7 +1345,7 @@ std::optional<GeoBox> box_of_tiles(const std::span<const TerrainKey> tiles, cons
                 case 2: x = -half, z = t; break;
                 default: x = half, z = t; break;
                 }
-                const auto g = formats::msts_geo_point(tx, tz, x, z);
+                const auto g = geo.geo_point(tx, tz, x, z);
                 if (!g) return std::nullopt;
                 if (!box) box = GeoBox{g->latitude, g->latitude, g->longitude, g->longitude};
                 box->north = (std::max)(box->north, g->latitude);
@@ -1422,7 +1422,7 @@ DemResult load_dem(const DemRequest& request, const DemFetch& fetch_given, const
     std::vector<TerrainKey> tiles = request.tiles;
     std::sort(tiles.begin(), tiles.end());
     tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
-    if (tiles.empty() && request.box) tiles = tiles_in_box(*request.box);
+    if (tiles.empty() && request.box) tiles = tiles_in_box(request.geo, *request.box);
     if (tiles.empty()) {
         result.error = tr("Nothing is chosen: click a tile or drag a box.");
         return result;
@@ -1431,9 +1431,14 @@ DemResult load_dem(const DemRequest& request, const DemFetch& fetch_given, const
         result.error = trf("%zu tiles is too many at once: at most %zu.", tiles.size(), dem_most_tiles);
         return result;
     }
-    const auto need = box_of_tiles(tiles, 0.002);
+    const auto need = box_of_tiles(request.geo, tiles, 0.002);
     if (!need) {
-        result.error = tr("The place is off MSTS's map of the world.");
+        result.error = tr("The place is off the project's map.");
+        return result;
+    }
+    // Tiles either side of 180 degrees: the box round them goes the long way.
+    if (need->east - need->west > 180.0) {
+        result.error = tr("Relief is not loaded across the 180th meridian: choose tiles on one side of it.");
         return result;
     }
     std::vector<DemGrid> grids;
@@ -1648,6 +1653,7 @@ DemResult load_dem(const DemRequest& request, const DemFetch& fetch_given, const
 
     auto& s = result.settings;
     s.geographic = true;
+    s.geo = request.geo;
     s.north = north;
     s.south = north - (image.height - 1.0) * lat_step;
     s.west = west;

@@ -3,11 +3,13 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <future>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <glm/common.hpp>
@@ -246,6 +248,7 @@ glm::vec3 atmosphere_radiance(const float altitude, const glm::vec3& view_direct
 #ifdef OPENRTS_HAS_WGPU
 #include <openrts/renderer/depth.hpp>
 #include "shader_code.hpp"
+#include "shader_loops.hpp"
 
 namespace openrts::renderer {
 namespace {
@@ -312,6 +315,9 @@ struct SkyUniform {
     // An overcast's light under it (linear, scaled), what the air shows past
     // the clouds' fade instead of the clear sky's; w: how overcast (0..1).
     float overcast[4]{};
+    // NativeSkyFrame::ground_below: rgb the ground's light (linear, scaled),
+    // w the eye's height over it (m; 0: not shown).
+    float ground[4]{};
 };
 static_assert(sizeof(SkyUniform) <= uniform_stride);
 
@@ -548,9 +554,11 @@ struct NativeSky::Impl {
     // A player's air takes 32 x 16 steps a way, some 50 ways: half a
     // millisecond a frame. It is kept while the air is the same, the sun
     // has turned less than a tenth of a degree and the eye and the clouds'
-    // middle have moved less than 20 m (the Earth's is measured each frame,
-    // as before).
+    // middle have moved less than 20 m. The Earth's, some 25 us, is measured
+    // once any of them has moved at all, but by a hair's breadth at most
+    // every 4 ms: a frame rate past 250 measured the same light again.
     AirLight air_light;
+    std::chrono::steady_clock::time_point air_light_at{};
     bool air_light_kept = false;
     Atmosphere air_light_air;
     glm::vec3 air_light_sun{0.0f};
@@ -773,7 +781,7 @@ NativeSky::NativeSky(const WGPUDevice device, const WGPUTextureFormat target_for
 
     const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = wgsl_name(detail::shader_code("sky/native_sky"))};
     const WGPUShaderModuleDescriptor module_descriptor{.nextInChain = &source.chain};
-    const auto shader = wgpuDeviceCreateShaderModule(device, &module_descriptor);
+    const auto shader = detail::create_own_shader_module(device, &module_descriptor);
 
     // The table: one triangle over it, no depth, single sample. For the
     // Earth's air and for another (fine_air: the player's Atmosphere).
@@ -1047,8 +1055,20 @@ void NativeSky::update(const NativeSkyFrame& input) {
         return m;
     };
     if (medium.earth) {
-        impl.air_light = measure();
-        impl.air_light_kept = false;
+        const auto now = std::chrono::steady_clock::now();
+        const bool same = impl.air_light_kept && impl.air_light_air == air && impl.air_light_sun == to_sun
+                          && impl.air_light_altitude == altitude && impl.air_light_middle == middle;
+        const bool near_by = impl.air_light_kept && impl.air_light_air == air && glm::dot(impl.air_light_sun, to_sun) > 0.99999998f
+                             && std::abs(impl.air_light_altitude - altitude) < 1.0f && std::abs(impl.air_light_middle - middle) < 1.0f;
+        if (!same && (!near_by || now - impl.air_light_at >= std::chrono::milliseconds(4))) {
+            impl.air_light = measure();
+            impl.air_light_kept = true;
+            impl.air_light_air = air;
+            impl.air_light_sun = to_sun;
+            impl.air_light_altitude = altitude;
+            impl.air_light_middle = middle;
+            impl.air_light_at = now;
+        }
     } else if (!impl.air_light_kept || !(impl.air_light_air == air) || glm::dot(impl.air_light_sun, to_sun) < 0.9999985f ||
                std::abs(impl.air_light_altitude - altitude) > 20.0f || std::abs(impl.air_light_middle - middle) > 20.0f) {
         impl.air_light = measure();
@@ -1083,6 +1103,10 @@ void NativeSky::update(const NativeSkyFrame& input) {
     auto ground = ground_sun * 0.2f / 3.14159265f;
     if (overcast > 0.0f) ground += (overcast_light * 0.2f - ground) * overcast;
     const auto below = (ground + above * 0.3f) * 0.5f * (1.0f - 0.65f * storm);
+    // Bare earth: about as a new project's ground with no material, warmer.
+    const auto earth = (ground + above * 0.2f) * (1.0f - 0.65f * storm) * glm::vec3{0.15f, 0.14f, 0.12f} + night_glow * 0.2f;
+    for (int i = 0; i < 3; ++i) f.ground[i] = earth[i];
+    f.ground[3] = (std::max)(input.ground_below, 0.0f);
     // A low sun reaches an overcast deck only through tens of kilometres of
     // it (the march towards the sun sees the first 2.6 km, and lit its thin
     // base red from the side at sunrise): its light on the clouds fades with
@@ -1287,7 +1311,10 @@ void NativeSky::render(const WGPURenderPassEncoder pass, const glm::mat4& projec
     // put and the reflections' blur hides it.
     const float moved = impl.frame.field[2];
     if (slot != frame_slot) impl.frame.field[2] = 0.0f;
+    // The bare ground is the picture's only: the probe's light as the game's.
+    const float bare = std::exchange(impl.frame.ground[3], slot == frame_slot ? impl.frame.ground[3] : 0.0f);
     impl.write_slot(slot);
+    impl.frame.ground[3] = bare;
     impl.frame.field[2] = moved;
     impl.frame.clouds[3] = 0.0f;
     impl.frame.eye[2] = 0.0f;

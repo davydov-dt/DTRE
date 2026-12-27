@@ -97,6 +97,14 @@ What must go with it:
   in impostors far away; the grass keeps out of trunks.
 - MSTS `Forest` objects stay as they are; the brush is for native routes
   and for the openRTS layer over an RTS route.
+- **Built 2026-12-25** (the editor's stage 8, part 1, `editor.md`): the
+  brush (a mix of models with their shares, the density, clearings by
+  noise, the rules by slope and height, the track's clearance, an
+  eraser, a seed) and the lists of instances per tile
+  (`Scatter/<x>_<z>.scatter.json5`, built into `.orc`). For now the
+  instances are drawn as their tile's static placements: instancing of
+  their own with culling, the levels of detail, the impostors and the
+  grass kept out of trunks wait.
 
 ### 5. Trees: modelled or procedural
 
@@ -131,7 +139,8 @@ weights); the question is who makes the shapes.
 4. **Trains' wind.** Grass and bushes beside the track lean as a train
    passes.
 5. **Forests by brush.** The scatter tool, instance lists per tile,
-   GPU instancing with impostors.
+   GPU instancing with impostors. Built 2026-12-25: the tool and the
+   lists (`editor.md`, stage 8); the instancing and the impostors wait.
 6. **The tree generator** (or the modelled trees' pipeline, as decided):
    species, LODs, impostors, seasons, exact wind weights.
 

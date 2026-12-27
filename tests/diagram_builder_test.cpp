@@ -7,7 +7,9 @@
 // neighbours; the layout read back by the consoles' reader; a double slip
 // (английская стрелка) drawn as one symbol, the level piece behind it joined
 // at both its ends, no crossing but its centre; a hump's bowl drawn at the
-// station's scale (each track at least 0.75 of a column to 90 m).
+// station's scale (each track at least 0.75 of a column to 90 m); two tracks
+// side by side on the ground with no empty row between them where a line may
+// step at a switch, and why a row stays where none may.
 //
 // With a game folder (argv[1]): Краснодар-1 on Kuban laid out with no hand
 // edits (every switch and track, both real crossings kept, no bad switch,
@@ -17,6 +19,8 @@
 // the testers found faults (2026-12-21: Ведмидивка, Староминская-Тимашевская,
 // Титаровка, the platforms); on Chernyshevsk no place with tracks and no
 // switch taken for a station («Снятая К/С Лопухи»).
+
+#include "crash_stack.hpp"
 
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
@@ -32,17 +36,9 @@
 #include <cmath>
 #include <cstdio>
 
-#if defined(_WIN32)
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <dbghelp.h>
-#pragma comment(lib, "dbghelp.lib")
-#undef far
-#undef near
-#endif
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -346,7 +342,112 @@ SlipStation slip_station() {
     return st;
 }
 
+// Two mains 5 m apart along their east part and 10 m along their west one, a dead end, 5, between
+// them there, and a crossover by each end. With `with_switches` track 4 leaves II between the two
+// parts and track 3 leaves I there, 12 m off on its other side with an island platform between them:
+// a line may step a row at those switches.
+Maker close_mains(const bool with_switches) {
+    Maker m;
+    const int tI = m.track("I", true), tII = m.track("II", true), t5 = m.track("5");
+    const auto cIw = m.cut(-1200, 0, "Западная"), cIe = m.cut(1300, 0, "Восточная");
+    const auto cIIw = m.cut(-1200, 10, "Западная"), cIIe = m.cut(1300, 5, "Восточная");
+    const auto x1 = m.sw(-1000, 0), x2 = m.sw(-900, 10), s5 = m.sw(-750, 0), x3 = m.sw(1100, 0), x4 = m.sw(1060, 5);
+    m.edge(cIw, 0, x1, 0);
+    m.edge(x1, 2, x2, 2);
+    m.edge(x1, 1, s5, 0);
+    m.edge(cIIw, 0, x2, 1);
+    m.edge(s5, 2, m.end(-250, 5), 0, t5, {{-700, 5}});
+    m.edge(x3, 0, cIe, 0);
+    m.edge(x4, 1, cIIe, 0);
+    m.edge(x4, 2, x3, 2);
+    if (!with_switches) {
+        m.edge(s5, 1, x3, 1, tI);
+        m.edge(x2, 0, x4, 0, tII, {{-40, 10}, {60, 5}});
+        return m;
+    }
+    const int t3 = m.track("3"), t4 = m.track("4");
+    const auto s3w = m.sw(100, 0), s3e = m.sw(900, 0), s4w = m.sw(-100, 10), s4e = m.sw(980, 5);
+    m.edge(s5, 1, s3w, 0);
+    const auto eI = m.edge(s3w, 1, s3e, 1, tI);
+    const auto e3 = m.edge(s3w, 2, s3e, 2, t3, {{160, -12}, {840, -12}});
+    m.edge(s3e, 0, x3, 1);
+    m.edge(x2, 0, s4w, 0);
+    m.edge(s4w, 1, s4e, 1, tII, {{-40, 10}, {60, 5}});
+    m.edge(s4w, 2, s4e, 2, t4, {{-40, 14}, {60, 10}, {920, 10}});
+    m.edge(s4e, 0, x4, 0);
+    for (const auto& [edge, track, text] : {std::tuple{eI, tI, "Платформа 1"}, std::tuple{e3, t3, "Платформа 2"}}) {
+        Slice::Platform p;
+        p.text = text;
+        p.track = track;
+        p.spans.push_back({m.s.edges[edge].tdb, 200.0, 600.0});
+        m.s.platforms.push_back(p);
+    }
+    return m;
+}
+
 void synthetic() {
+    {
+        // Two tracks side by side on the ground with an empty row between them (testers 2026-12-25,
+        // Краснодар-1's throat, 2 and 1: «зачем увеличил междупутье?»): the counter first, on a
+        // layout with II and what is over it a row up.
+        const auto m = through_station();
+        const auto built = diagram::build(m.s, {}, diagram::console_spacing);
+        check(diagram::spacing_gaps(m.s, built.layout, built.source).empty(), "through station: no empty row between near neighbours");
+        const auto rI = track_row(built.layout, "I");
+        auto apart = built.layout;
+        const auto up = [&](double& y) {
+            if (rI && y > *rI + 0.5) y += 1.0;
+        };
+        for (auto& t : apart.tracks) {
+            up(t.a.y);
+            up(t.b.y);
+        }
+        const auto gaps = diagram::spacing_gaps(m.s, apart, built.source);
+        const auto wide = std::find_if(gaps.begin(), gaps.end(), [](const auto& g) { return g.upper == "II" && g.lower == "I"; });
+        check(wide != gaps.end(), "through station, II a row up: the empty row between I and II found (" + std::to_string(gaps.size()) + ")");
+        if (wide != gaps.end())
+            check(wide->rows == 1 && wide->upper_row - wide->lower_row == 2 && std::abs(wide->across - 5.0) < 0.5 && wide->metres > 700.0,
+                  "through station, II a row up: one row, 5 m apart, its metres (" + std::to_string(wide->metres) + ")");
+        // A platform's bar there: the row is its own.
+        apart.platforms.push_back({{-1000.0, *rI + 0.7}, {1000.0, *rI + 1.3}, {}});
+        check(diagram::spacing_gaps(m.s, apart, built.source).empty(), "through station, a platform between I and II: no empty row");
+    }
+    for (const bool console : {true, false}) {
+        // The builder: II and I a row apart past the switches, one of them stepping a row there,
+        // the island between I and 3 as narrow as before, 5 still between them on the west side.
+        const std::string name = console ? "close mains, a console's layout" : "close mains";
+        const auto options = console ? diagram::console_spacing : diagram::BuildOptions{};
+        const auto m = close_mains(true);
+        const auto built = diagram::build(m.s, {}, options);
+        expect_clean(built, name);
+        const auto& g = built.report.near_gaps;
+        std::printf("%s: empty rows between near neighbours %zu (%.0f m), left %zu (%.0f m), moves %zu, steps %zu, drawings %zu; islands' gaps %zu left %zu\n", name.c_str(),
+                    g.wide, g.metres, g.left, g.metres_left, g.moves, g.steps, g.tries, built.report.island_gaps.wide, built.report.island_gaps.left);
+        check(g.wide >= 1 && g.metres > 300.0, name + ": II and I two rows apart before (" + std::to_string(g.metres) + " m)");
+        check(g.result == diagram::Report::NearGaps::Result::kept && g.left == 0 && g.steps >= 1, name + ": closed, a line stepping at a switch");
+        check(diagram::spacing_gaps(m.s, built.layout, built.source).empty(), name + ": no empty row left between near neighbours");
+        const auto rI = track_row(built.layout, "I"), rII = track_row(built.layout, "II"), r3 = track_row(built.layout, "3"), r4 = track_row(built.layout, "4"),
+                   r5 = track_row(built.layout, "5");
+        check(rI && rII && r3 && r4 && r5, name + ": every track numbered");
+        if (rI && rII && r3 && r4 && r5) {
+            check(std::abs(*rII - *rI) < 1.5, name + ": II on the row over I (" + std::to_string(*rI) + ", " + std::to_string(*rII) + ")");
+            check(std::abs(*rI - *r3) < 1.5, name + ": the island between I and 3 a row apart (" + std::to_string(*r3) + ")");
+            check(*r5 > *rI && *r4 > *rII, name + ": 5 over I, 4 over II");
+        }
+        for (const auto& c : diagram::check_platforms(m.s, built))
+            check(c.fault == diagram::PlatformCheck::Fault::none, name + ": its platform drawn on its side (" + diagram::to_string(c.fault) + ")");
+        check(diagram::write_layout(diagram::build(m.s, {}, options).layout) == diagram::write_layout(built.layout), name + ": built twice, the same layout");
+        // With no switch between the two parts neither line can step: the row stays, 5 what keeps it.
+        const auto whole = close_mains(false);
+        auto asked = options;
+        asked.explain = true;
+        const auto kept = diagram::build(whole.s, {}, asked);
+        const auto& left = kept.report.near_gaps.gaps;
+        check(left.size() == 1 && left.front().why == diagram::SpacingGap::Why::between && left.front().by == "5",
+              name + ", no switch there: one empty row left, track 5 between them elsewhere (" + std::to_string(left.size()) + ", " +
+                  (left.empty() ? std::string() : std::to_string(static_cast<int>(left.front().why)) + " " + left.front().by) + ")");
+        check(diagram::write_layout(diagram::build(whole.s, {}, options).layout) == diagram::write_layout(kept.layout), name + ": asking why changes nothing");
+    }
     {
         const auto m = through_station();
         const auto built = diagram::build(m.s);
@@ -1198,7 +1299,8 @@ void content(const std::string& root) {
         kuban_consoles(track, stations);
         {
             // The consoles' layouts of the whole route (signalling/route/route_line.cpp builds them so).
-            std::size_t labels = 0, clashes = 0;
+            std::size_t labels = 0, clashes = 0, gaps = 0, gaps_before = 0;
+            double gap_metres = 0.0, gap_metres_before = 0.0;
             for (const auto& st : stations.stations) {
                 const auto sl = diagram::slice(track, st);
                 if (sl.edges.empty()) continue;
@@ -1209,6 +1311,25 @@ void content(const std::string& root) {
                       "Kuban " + st.name + ", a console's layout: every switch and signal placed");
                 labels += r.whole.labels;
                 clashes += r.whole.overlaps;
+                const auto wide = diagram::spacing_gaps(sl, built.layout, built.source);
+                gaps += wide.size();
+                gaps_before += r.near_gaps.wide;
+                gap_metres_before += r.near_gaps.metres;
+                for (const auto& g : wide) gap_metres += g.metres;
+                if (st.name == "Краснодар-1") {
+                    // Its throat (testers 2026-12-25): 2 past switch 34 and 1 past 38 stand side by
+                    // side to the next switches, no platform between them; a row apart, not two.
+                    const auto* s34 = built.layout.find_switch("34");
+                    const auto* s38 = built.layout.find_switch("38");
+                    check(s34 && s38, "Краснодар-1: switches 34 and 38 drawn");
+                    if (s34 && s38)
+                        for (const auto& g : wide) {
+                            const bool theirs = g.x1 > std::min(s34->at.x, s38->at.x) && ((g.upper == "2" && g.lower == "1") || (g.upper == "1" && g.lower == "2"));
+                            check(!theirs, "Краснодар-1: no empty row between 2 and 1 in the throat past 34 and 38");
+                        }
+                    if (s34 && s38) std::printf("Краснодар-1: switch 34 at %.1f, %.0f, switch 38 at %.1f, %.0f\n", s34->at.x, s34->at.y, s38->at.x, s38->at.y);
+                    check(s34 && s38 && std::abs(s34->at.y - s38->at.y) == 1.0, "Краснодар-1: switches 34 and 38 on rows side by side");
+                }
                 if (st.name == "Брюховецкая") {
                     // The testers' first real station («каша из стрелок и светофоров»).
                     check(r.whole.overlaps == 0 && r.whole.over_lamps == 0 && r.dropped_constraints == 0,
@@ -1219,6 +1340,10 @@ void content(const std::string& root) {
                 }
             }
             std::printf("Kuban, the consoles' layouts: %zu labels, %zu overlapping pairs at their unit\n", labels, clashes);
+            std::printf("Kuban, the consoles' layouts: empty rows between near neighbours %zu (%.0f m), %zu (%.0f m) before the last step\n", gaps, gap_metres,
+                        gaps_before, gap_metres_before);
+            check(gap_metres <= 2500.0 && gap_metres < gap_metres_before,
+                  "Kuban, the consoles' layouts: empty rows between near neighbours over 2.5 km at most (" + std::to_string(gap_metres) + " m)");
             check(clashes <= 6, "Kuban, the consoles' layouts: labels overlap in 6 pairs at most on the whole route (" + std::to_string(clashes) + ")");
         }
         const auto* k1 = stations.find("Краснодар-1");
@@ -1357,63 +1482,10 @@ void content(const std::string& root) {
 
 } // namespace
 
-#if defined(_WIN32)
-LONG WINAPI report_crash(EXCEPTION_POINTERS* e) {
-    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    const auto at = reinterpret_cast<std::uintptr_t>(e->ExceptionRecord->ExceptionAddress);
-    std::fprintf(stderr, "CRASH 0x%08lX at +0x%llX after check %d: %s\n", static_cast<unsigned long>(e->ExceptionRecord->ExceptionCode),
-                 static_cast<unsigned long long>(at - base), checks_done, last_check.c_str());
-    // What it touched, the registers and the code there, for a disassembler.
-    const auto* record = e->ExceptionRecord;
-    if (record->NumberParameters >= 2)
-        std::fprintf(stderr, "  access %llu at 0x%llX\n", static_cast<unsigned long long>(record->ExceptionInformation[0]),
-                     static_cast<unsigned long long>(record->ExceptionInformation[1]));
-    const CONTEXT& r = *e->ContextRecord;
-    std::fprintf(stderr, "  rax %llX rbx %llX rcx %llX rdx %llX rsi %llX rdi %llX rbp %llX rsp %llX\n", r.Rax, r.Rbx, r.Rcx, r.Rdx, r.Rsi,
-                 r.Rdi, r.Rbp, r.Rsp);
-    std::fprintf(stderr, "  r8 %llX r9 %llX r10 %llX r11 %llX r12 %llX r13 %llX r14 %llX r15 %llX\n", r.R8, r.R9, r.R10, r.R11, r.R12,
-                 r.R13, r.R14, r.R15);
-    std::fprintf(stderr, "  code at rip-64:");
-    for (int i = -64; i < 32; ++i) std::fprintf(stderr, "%s%02X", i == 0 ? " | " : " ", static_cast<const unsigned char*>(record->ExceptionAddress)[i]);
-    std::fprintf(stderr, "\n");
-    // Its stack, by the PDB beside the program (tests/CMakeLists.txt gives this test one).
-    const HANDLE process = GetCurrentProcess();
-    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
-    if (SymInitialize(process, nullptr, TRUE)) {
-        CONTEXT context = *e->ContextRecord;
-        STACKFRAME64 frame{};
-        frame.AddrPC.Offset = context.Rip;
-        frame.AddrFrame.Offset = context.Rbp;
-        frame.AddrStack.Offset = context.Rsp;
-        frame.AddrPC.Mode = frame.AddrFrame.Mode = frame.AddrStack.Mode = AddrModeFlat;
-        for (int i = 0; i < 32 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(), &frame, &context, nullptr,
-                                              SymFunctionTableAccess64, SymGetModuleBase64, nullptr); ++i) {
-            alignas(SYMBOL_INFO) char buffer[sizeof(SYMBOL_INFO) + 512] = {};
-            auto* symbol = reinterpret_cast<SYMBOL_INFO*>(buffer);
-            symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
-            symbol->MaxNameLen = 511;
-            DWORD64 into = 0;
-            DWORD column = 0;
-            IMAGEHLP_LINE64 line{};
-            line.SizeOfStruct = sizeof(line);
-            const bool named = SymFromAddr(process, frame.AddrPC.Offset, &into, symbol);
-            const bool lined = SymGetLineFromAddr64(process, frame.AddrPC.Offset, &column, &line);
-            std::fprintf(stderr, "  #%d %s+0x%llX %s:%lu\n", i, named ? symbol->Name : "?", static_cast<unsigned long long>(into),
-                         lined ? line.FileName : "?", lined ? static_cast<unsigned long>(line.LineNumber) : 0ul);
-        }
-    }
-    std::fflush(stderr);
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-#endif
-
 int main(const int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-#if defined(_WIN32)
-    ULONG guarantee = 64 * 1024; // room for the report after a stack overflow
-    SetThreadStackGuarantee(&guarantee);
-    SetUnhandledExceptionFilter(report_crash);
-#endif
+    tests::crash_note = [] { return " after check " + std::to_string(checks_done) + ": " + last_check; };
+    tests::say_where_it_falls();
     ui::set_ui_language(ui::UiLanguage::russian);
     synthetic();
     if (argc > 1) content(argv[1]);

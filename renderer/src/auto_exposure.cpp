@@ -9,6 +9,7 @@
 
 #include <webgpu/wgpu.h> // wgpuDevicePoll
 #include "shader_code.hpp"
+#include "shader_loops.hpp"
 
 namespace openrts::renderer {
 namespace {
@@ -67,7 +68,7 @@ AutoExposure::AutoExposure(const WGPUDevice device) : impl_(std::make_unique<Imp
     impl.device = device;
     const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = text(detail::shader_code("post/auto_exposure"))};
     const WGPUShaderModuleDescriptor shader{.nextInChain = &source.chain};
-    impl.shader = wgpuDeviceCreateShaderModule(device, &shader);
+    impl.shader = detail::create_own_shader_module(device, &shader);
     std::array<WGPUBindGroupLayoutEntry, 4> entries{};
     entries[0].binding = 0;
     entries[0].visibility = WGPUShaderStage_Compute;

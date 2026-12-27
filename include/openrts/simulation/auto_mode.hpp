@@ -61,15 +61,17 @@ private:
     float payload_ = 0.0f;
     bool initialized_ = false;
 };
+// A car's axles by its file: NumWheels / 2 from 8 wheels (a four-axle car's
+// 8), NumWheels below that (files that count the axles: a 95 t car with 4),
+// 4 without it.
+[[nodiscard]] float car_axles(const formats::WagonDefinition& wagon) noexcept;
 
 // A car's tare and its gross mass, kg: Open Rails's WagonEmptyWeight (the
 // tare) and FreightWeightWhenFull (tare + it the gross) when its file gives
 // them; else the tare is its mass, at most 6.5 t an axle, and the gross
 // 23.5 t an axle or its mass if heavier (RTS content has an empty car and
 // a loaded one each a file of its own: the empty one's mass is its tare,
-// the loaded one's its gross). Axles: NumWheels / 2 from 8 wheels (a
-// four-axle car's 8), NumWheels below that (files that count the axles: a
-// 95 t car with 4), 4 without it.
+// the loaded one's its gross). Axles: car_axles.
 struct AutoModeMasses {
     float tare{};
     float gross{};

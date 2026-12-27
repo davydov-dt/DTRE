@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <string_view>
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
+#include <glm/vector_relational.hpp>
 
 namespace openrts::renderer {
 
@@ -93,6 +96,7 @@ glm::vec2 split_sum_brdf(const float n_dot_v_in, const float roughness_in, const
 #include <openrts/renderer/depth.hpp>
 #include <openrts/renderer/gpu_pass_timer.hpp>
 #include "shader_code.hpp"
+#include "shader_loops.hpp"
 
 namespace openrts::renderer {
 namespace {
@@ -105,6 +109,7 @@ struct Params {
     float to_sun[4];    // xyz: towards the sun; w: the ground's reflectance
     float sun[4];       // rgb: the direct sun's light (linear); w: the most a texel gives
     float pass_info[4]; // x: the target's face size, y: its roughness, z: the source's face size, w: the source's mips
+    float face[4];      // x: the first face the prefilter's dispatch writes
 };
 static_assert(sizeof(Params) <= slot_stride);
 
@@ -253,6 +258,12 @@ struct SkyLight::Impl {
     WGPUBindGroup sh_group = nullptr;
     WGPUBindGroup source_group = nullptr;
     bool updated = false;
+    // update(): what the light was last made from, the round's step (0 the
+    // light and the source, each a prefiltered face), and the calls it is
+    // still made whole at each one (the probe showing a change).
+    SkyLightInput made{};
+    std::uint32_t step = 0;
+    std::uint32_t catching_up = 0;
 
     ~Impl() {
         release_probe_groups();
@@ -346,7 +357,7 @@ SkyLight::SkyLight(const WGPUDevice device) : impl_(std::make_unique<Impl>()) {
     if (!experimental_path_possible()) return;
     const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = text(detail::shader_code("sky/sky_light"))};
     const WGPUShaderModuleDescriptor shader{.nextInChain = &source.chain};
-    impl.shader = wgpuDeviceCreateShaderModule(device, &shader);
+    impl.shader = detail::create_own_shader_module(device, &shader);
     impl.sh_layout = make_layout(device, {uniform_entry(), cube_entry(1), sampler_entry(), light_entry()});
     impl.source_layout = make_layout(device, {uniform_entry(), cube_entry(1), sampler_entry(), light_entry(), target_entry()});
     impl.down_layout = make_layout(device, {target_entry(), source_mip_entry()});
@@ -398,6 +409,7 @@ bool SkyLight::ready() const noexcept {
 void SkyLight::update(const WGPUCommandEncoder encoder, const WGPUTextureView probe, const SkyLightInput& input) {
     if (!ready() || !probe) return;
     auto& impl = *impl_;
+    bool due = !impl.updated; // the first light, or another probe's
     if (probe != impl.probe) {
         impl.release_probe_groups();
         impl.sh_group = impl.make_group(impl.sh_layout, {{.binding = 0, .buffer = impl.params, .size = sizeof(Params)},
@@ -410,8 +422,37 @@ void SkyLight::update(const WGPUCommandEncoder encoder, const WGPUTextureView pr
                                                                  {.binding = 3, .buffer = impl.light, .size = sky_light_buffer_size},
                                                                  {.binding = 5, .textureView = impl.source.mips[0]}});
         impl.probe = probe;
+        due = true;
     }
     if (!impl.sh_group || !impl.source_group) return;
+
+    // The probe is drawn a face a frame (SkyRenderer::render_reflection_probe),
+    // the sky changing slowly: the light is made over a round of six calls,
+    // as the probe is. The round's first call makes the SH9 and the source
+    // (the probe as it is then) and prefilters the cube's first face from
+    // it, each of the next five a face more: a sixth of the convolution a
+    // frame (until 2026-12-25 all of it each frame, for one new face of the
+    // probe's six). A change of the sun or the ground within a round, and a
+    // lightning's flash, are followed at once, whole, and for the six frames
+    // the probe takes to show them, as before.
+    // OPENRTS_SKY_LIGHT_ROUNDS=off: whole each frame for a run (a check).
+    static const bool each_frame = [] {
+        const char* value = std::getenv("OPENRTS_SKY_LIGHT_ROUNDS");
+        return value && std::string_view(value) == "off";
+    }();
+    constexpr std::uint32_t faces = 6; // the cube's: a round's calls
+    const glm::vec3 sun_now = glm::max(input.sun, glm::vec3{0.0f});
+    const glm::vec3 sun_made = glm::max(impl.made.sun, glm::vec3{0.0f});
+    const bool changed = glm::length(input.to_sun - impl.made.to_sun) > 0.002f
+                         || glm::any(glm::greaterThan(glm::abs(sun_now - sun_made), 0.02f * glm::max(sun_now, sun_made) + glm::vec3{0.001f}))
+                         || std::abs(input.ground_albedo - impl.made.ground_albedo) > 1e-4f;
+    if (changed || input.flashing) impl.catching_up = faces;
+    const bool whole = due || each_frame || impl.catching_up > 0;
+    if (impl.catching_up > 0) --impl.catching_up;
+    // After a whole light the next round starts anew.
+    const std::uint32_t step = whole ? 0 : impl.step;
+    impl.step = whole ? 0 : (step + 1) % faces;
+    if (step == 0) impl.made = input;
 
     // A slot for each prefiltered mip; the first is the SH's and the source's too.
     std::vector<std::byte> slots(slot_stride * sky_light_mips);
@@ -429,6 +470,7 @@ void SkyLight::update(const WGPUCommandEncoder encoder, const WGPUTextureView pr
         p.pass_info[1] = static_cast<float>(m) / static_cast<float>(sky_light_mips - 1);
         p.pass_info[2] = static_cast<float>(sky_light_face);
         p.pass_info[3] = static_cast<float>(source_mips);
+        p.face[0] = static_cast<float>(step);
         std::memcpy(slots.data() + slot_stride * m, &p, sizeof(p));
     }
     const auto queue = wgpuDeviceGetQueue(impl.device);
@@ -439,25 +481,30 @@ void SkyLight::update(const WGPUCommandEncoder encoder, const WGPUTextureView pr
     const WGPUComputePassDescriptor descriptor{.timestampWrites = timestamps ? &*timestamps : nullptr};
     const auto pass = wgpuCommandEncoderBeginComputePass(encoder, &descriptor);
     const auto groups = [](const std::uint32_t size) { return (size + 7) / 8; };
-    std::uint32_t offset = 0;
-    wgpuComputePassEncoderSetPipeline(pass, impl.sh);
-    wgpuComputePassEncoderSetBindGroup(pass, 0, impl.sh_group, 1, &offset);
-    wgpuComputePassEncoderDispatchWorkgroups(pass, 1, 1, 1);
-    wgpuComputePassEncoderSetPipeline(pass, impl.source_light);
-    wgpuComputePassEncoderSetBindGroup(pass, 0, impl.source_group, 1, &offset);
-    wgpuComputePassEncoderDispatchWorkgroups(pass, groups(sky_light_face), groups(sky_light_face), 6);
-    wgpuComputePassEncoderSetPipeline(pass, impl.downsample);
-    for (std::uint32_t k = 1; k < source_mips; ++k) {
-        const auto size = (std::max)(sky_light_face >> k, 1u);
-        wgpuComputePassEncoderSetBindGroup(pass, 0, impl.down_groups[k - 1], 0, nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass, groups(size), groups(size), 6);
+    if (step == 0) {
+        // The SH9, the source and its mips: the probe as it is now.
+        std::uint32_t offset = 0;
+        wgpuComputePassEncoderSetPipeline(pass, impl.sh);
+        wgpuComputePassEncoderSetBindGroup(pass, 0, impl.sh_group, 1, &offset);
+        wgpuComputePassEncoderDispatchWorkgroups(pass, 1, 1, 1);
+        wgpuComputePassEncoderSetPipeline(pass, impl.source_light);
+        wgpuComputePassEncoderSetBindGroup(pass, 0, impl.source_group, 1, &offset);
+        wgpuComputePassEncoderDispatchWorkgroups(pass, groups(sky_light_face), groups(sky_light_face), 6);
+        wgpuComputePassEncoderSetPipeline(pass, impl.downsample);
+        for (std::uint32_t k = 1; k < source_mips; ++k) {
+            const auto size = (std::max)(sky_light_face >> k, 1u);
+            wgpuComputePassEncoderSetBindGroup(pass, 0, impl.down_groups[k - 1], 0, nullptr);
+            wgpuComputePassEncoderDispatchWorkgroups(pass, groups(size), groups(size), 6);
+        }
     }
+    // The prefiltered cube from the source: all six faces of a whole light,
+    // else the step's one (Params::face).
     wgpuComputePassEncoderSetPipeline(pass, impl.prefilter);
     for (std::uint32_t m = 0; m < sky_light_mips; ++m) {
         const auto size = sky_light_face >> m;
         const auto slot = static_cast<std::uint32_t>(slot_stride * m);
         wgpuComputePassEncoderSetBindGroup(pass, 0, impl.prefilter_groups[m], 1, &slot);
-        wgpuComputePassEncoderDispatchWorkgroups(pass, groups(size), groups(size), 6);
+        wgpuComputePassEncoderDispatchWorkgroups(pass, groups(size), groups(size), whole ? 6 : 1);
     }
     wgpuComputePassEncoderEnd(pass);
     wgpuComputePassEncoderRelease(pass);

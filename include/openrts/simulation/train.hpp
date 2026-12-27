@@ -120,6 +120,18 @@ struct TrainSettings {
     bool physical_air = false;
 };
 
+// A car's own shoes in a train of these settings, none changed in a depot:
+// shoe_of (brake_shoes.hpp), composite on every freight car with the auto
+// mode.
+[[nodiscard]] formats::BrakeShoe car_shoe(const formats::WagonDefinition& car, const TrainSettings& settings) noexcept;
+
+// Under the realistic air, a car's full brake force with `shoe` on it at
+// shoe_reference_speed, N: its ORTSBrakeForce, else MaxBrakeForce, with the
+// limit at most what real stock of `mass` kg with such shoes gives (not for
+// ORTSBrakeForce: the author's own figure). Before its rigging's wear, the
+// brake pressing factor and brake_force_base.
+[[nodiscard]] float shoes_full_force(const formats::WagonDefinition& car, formats::BrakeShoe shoe, float mass, const TrainSettings& settings) noexcept;
+
 struct CarSetup {
     const formats::WagonDefinition* definition = nullptr;
     // The car's identity in its world (car_registry.hpp); none: a car only
@@ -170,6 +182,16 @@ struct EngineDemands {
     // the pipe at the engine to the atmosphere (realistic air: an orifice,
     // the driver's valve still feeding as it stands; else as `emergency`).
     bool epk_vent = false;
+    // Where the handle of the 395 working the pipe stands, for the air of
+    // parts (TrainSettings::physical_air), whose valve keeps its УР by its
+    // own channels: ValvePosition's 0 .. 6, the pressure its feed valve is
+    // set to, and the УР as the controller has it: as it was given
+    // (EngineInputs::equalising), or another value, which sets it anew. -1:
+    // the controller keeps the УР itself (a DLL's valve, the 334, the
+    // САУТ's braking, a УР held). The other air models take no notice.
+    int valve_395 = -1;
+    float valve_395_charging{};
+    float valve_395_reservoir{};
     // The relay may feed the pipe (not in III: ValveOutput::feed).
     bool pipe_feed = true;
     // I: the main reservoir feeds the pipe straight, past the relay
@@ -214,6 +236,12 @@ struct EngineInputs {
     // The driver's valve's УР's own leaks, atm/min at 5 atm, by the brakes'
     // condition (Train::equalising_leak; the realistic air's engines; 0 none).
     float equalising_leak{};
+    // The air of parts: the УР its 395 keeps by its own channels
+    // (EngineDemands::valve_395), atm; < 0: the controller keeps it.
+    float equalising = -1.0f;
+    // The air of parts: the ЭПК's breakaway valve back on its seat, tripped
+    // or not (the pipe down to about 1.5 atm).
+    bool epk_seated = false;
     // Its distributor's ТЦ channel and additional discharge (CarState's).
     float distributor_channel{};
     bool distributor_discharge = false;
@@ -349,6 +377,9 @@ private:
     // The master's full 395: its УР and its own pipe chamber (brake_crane_395.hpp).
     BrakeCrane395 crane_;
     bool crane_initialized_ = false;
+    // The УР it left in the handles last (the air of parts keeps the УР: one
+    // put there by someone else since goes to the valve, not over it).
+    float shown_ = -1.0f;
 };
 
 class Train;

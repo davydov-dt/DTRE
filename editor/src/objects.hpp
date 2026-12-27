@@ -10,18 +10,20 @@
 #include <openrts/editor/host.hpp>
 #include <openrts/editor/world.hpp>
 #include <openrts/mcp/endpoint.hpp>
+#include <openrts/ui/look.hpp>
 
 #include <imgui.h>
 
 #include <glm/glm.hpp>
 
-#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
-#include <thread>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace openrts::project {
@@ -40,6 +42,9 @@ struct ObjectsFrame {
     const Snapping* snap = nullptr;
 };
 
+// A component type's name as the Inspector shows it.
+[[nodiscard]] std::string component_title(std::string_view name);
+
 class ObjectsEditor {
 public:
     ObjectsEditor();
@@ -53,20 +58,37 @@ public:
     // In the Edit panel right after its picture (its button the last item):
     // the gizmo, the clicks and the box, a model dropped from the Assets.
     void draw_in_picture(ImVec2 pos, ImVec2 size, bool hovered);
-    // The Hierarchy and the Inspector (the viewer's own windows' places).
-    void draw_windows();
+    // The Hierarchy and the Inspector (the viewer's own windows' places);
+    // one that shows a car's instead (host.cpp) is left out.
+    void draw_windows(bool tree = true, bool properties = true);
     // The keys (Ctrl+S, Ctrl+Z ...); `picture`: the Edit picture has the keys.
     void shortcuts(bool picture);
     // F: the Edit camera to the chosen objects (true: done).
-    bool focus();
-    // Esc: a gesture dropped, else the choice (true: it took the key).
+    bool focus() { return focus_on(world_.choice()); }
+    // Esc: a gesture dropped, else the choice, else the prefab open closed
+    // (true: it took the key).
     bool escape();
     // What a rectangle of the Edit picture shows (0..1) chosen; `then` with
     // the choice's keys (JSON) once the pick is read.
     void pick_and_choose(float x0, float y0, float x1, float y1, ChooseMode mode, bool box, std::function<void(const std::string&)> then);
 
+    // Prefabs (docs/editor.md, stage 6; prefab_ui.cpp): the chosen objects
+    // made one, its name asked for; one opened at a copy of it (at the
+    // chosen one, or on the ground in the view, with none given).
+    void ask_prefab();
+    bool open_prefab(const std::string& path, const std::optional<ObjectKey>& copy, std::string& error);
+    // The same asked for in the Assets window: why not, said over the picture.
+    bool open_asked(const std::string& path);
+    // Over the Edit picture while one is open: which, and the way out.
+    void prefab_bar(ImVec2 pos, ImVec2 size);
+    // A prefab as it is now, all of it in one picture (the Assets window's).
+    [[nodiscard]] Thumbnail prefab_picture(const std::string& path);
+
     [[nodiscard]] bool active() const noexcept { return world_.active(); }
     [[nodiscard]] World& world() noexcept { return world_; }
+    // All in the scenes of the chosen; with nothing chosen all of the open
+    // prefab, else of the tile the camera is over.
+    void choose_all();
     // For the status bar: what is chosen, the unsaved scenes, or why the
     // objects cannot be edited ("" none of these).
     [[nodiscard]] std::string status() const;
@@ -92,9 +114,7 @@ private:
     ObjectsFrame frame_;
     World world_;
     bool lamps_wired_ = false;
-    // asset_used_by on a texture: the models read in the background.
-    std::atomic<bool> texture_search_{false};
-    std::thread texture_worker_;
+    bool tree_shown_ = true; // the Hierarchy is the map's (draw_windows)
     std::string why_;                  // why it is not active
     const void* tried_content_ = nullptr; // attach tried with this route
     std::string tried_project_;
@@ -109,7 +129,24 @@ private:
     char rename_text_[256]{};
     bool rename_focus_ = false;
     std::optional<ObjectKey> scroll_to_;
+    std::vector<scene::ObjectId> scroll_way_; // those it is under: opened
     std::uint64_t seen_revision_ = 0;
+    // What a menu or a button of the two windows asked for: once they are
+    // drawn (a step may delete what is being drawn).
+    std::function<void()> after_windows_;
+
+    // Prefabs: the name asked for; what the last command could not do, said
+    // at the copy it was for.
+    bool prefab_asked_ = false;
+    char prefab_name_[128]{};
+    std::vector<ObjectKey> prefab_from_; // what it is made of
+    ThumbnailScene prefab_preview_;      // the same for the dialog's picture
+    std::string prefab_preview_name_;
+    int prefab_previews_ = 0;
+    std::string prefab_error_;
+    ObjectKey prefab_error_at_;
+    std::map<std::string, std::string> prefab_pictures_; // each one's picture made last (Bridge::scene_thumbnail's name)
+    double prefab_reading_ = 0.0; // ms this frame spent reading prefabs for them
 
     // The Edit picture.
     std::optional<ImVec2> press_;  // the left button went down here (no gizmo, no Alt)
@@ -118,7 +155,8 @@ private:
     // The gizmo's drag: each object's matrix at its start (scene space).
     std::unique_ptr<Gesture> gesture_;
     bool gizmo_cancelled_ = false; // Esc: ignored till the button is let go
-    // A model dragged from the Assets window: the object made for it.
+    // A model or a prefab dragged from the Assets window: the object made
+    // for it.
     std::optional<ObjectKey> ghost_;
     std::string ghost_file_;
     int ghost_frame_ = -1;
@@ -129,6 +167,9 @@ private:
     [[nodiscard]] glm::vec3 to_scene(const RoutePose& pose) const;
     [[nodiscard]] std::optional<RoutePose> under_cursor() const;
     [[nodiscard]] std::optional<RoutePose> view_centre() const;
+    // The tile the Edit camera is over.
+    [[nodiscard]] std::pair<std::int32_t, std::int32_t> camera_tile() const;
+    bool focus_on(std::span<const ObjectKey> keys);
     void draw_gizmo(ImVec2 pos, ImVec2 size);
     void choose_picked(const PickResult& result, ChooseMode mode, bool box);
     void tree_node(const SceneKey& scene, scene::Object& object, const std::string& filter);
@@ -137,6 +178,26 @@ private:
     void copy_choice();
     void paste(bool at_cursor);
     void begin_rename(const ObjectKey& key);
+    [[nodiscard]] std::string tile_label(const SceneKey& key) const;
+    [[nodiscard]] core::json5::Value key_value(const ObjectKey& key) const;
+    [[nodiscard]] std::optional<ObjectKey> key_of(const core::json5::Value& args);
+    // The prefab an object is a copy of, or a part of, and that copy.
+    [[nodiscard]] std::optional<std::pair<std::string, ObjectKey>> prefab_of(const ObjectKey& key);
+    // What a click on it chooses: a copy whole, then (chosen, and not
+    // `whole`) the part itself; with a prefab open only its objects.
+    [[nodiscard]] std::optional<ObjectKey> picked(const ObjectKey& key, bool whole);
+    // In its line of the Hierarchy.
+    [[nodiscard]] std::string prefab_note(const ObjectKey& key, const scene::Object& object, ui::look::Tone& tone);
+    void open_here(const std::string& path, const ObjectKey& copy);
+    // Its copy nearest to a place, no farther than `within` metres.
+    [[nodiscard]] std::optional<ObjectKey> copy_near(const std::string& path, const RoutePose& place, double within);
+    void prefab_dialog();
+    // The objects and what is under them, as they stand, for one picture.
+    [[nodiscard]] ThumbnailScene picture_of(std::span<const ObjectKey> keys);
+    // The Inspector's part for copies and their parts.
+    void prefab_block(const std::vector<ObjectKey>& keys);
+    // The MCP tool on them (`step`: each call one step of the undo).
+    void add_prefab_tool(mcp::Endpoint& endpoint, std::function<mcp::ToolResult(const std::function<mcp::ToolResult()>& work)> step);
 };
 
 } // namespace openrts::editor

@@ -202,6 +202,9 @@ public:
     // `texture_folders` in order; drawn over the water patches after the
     // terrain, as RTS (0x4A2144) does.
     void set_water(const formats::EnvWater* water, std::vector<core::VirtualPath> texture_folders);
+    // render() lays a see-through layer of that water over the ground in this
+    // view: what stands in the water would show under it if drawn before.
+    [[nodiscard]] bool lays_clear_water(const glm::mat4& view_projection) const;
     // Moves the layers' scrolls and frames on, and where the eye is (the
     // layers that follow the camera).
     void update_water(float elapsed, const glm::vec3& eye);

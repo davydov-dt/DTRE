@@ -515,7 +515,7 @@ void test_inspection() {
     std::set<LinkId> valve_links;
     for (const auto& l : valve.links) valve_links.insert(l.link);
     check(valve.chambers.size() == 6 && valve.pistons.size() == 3, "inspect: the 395's 6 chambers and 3 pistons");
-    check(valve_links.size() == valve.links.size() && valve.links.size() == 16, "inspect: the 395's 16 links, each once");
+    check(valve_links.size() == valve.links.size() && valve.links.size() == 17, "inspect: the 395's 17 links, each once");
     // Every name in the list the translations are checked by.
     std::set<std::string> listed;
     for (const char* name : part_names()) listed.insert(name);

@@ -88,7 +88,7 @@ fn effects_cloud_shadow(world: vec3<f32>) -> f32 {
 // unless it is one of the lamps throwing shadows and something stands
 // between (8 filtered compares on a disc, turned per pixel).
 fn effects_lamp_shadow(index: u32, world: vec3<f32>, normal: vec3<f32>, frag: vec4<f32>) -> f32 {
-    let count = u32(effects.lamp_shadow_params.x);
+    let count = min(u32(effects.lamp_shadow_params.x), 8u);
     for (var s = 0u; s < count; s = s + 1u) {
         if (effects.lamp_shadow_ids[s / 4u][s % 4u] == index + 1u) { return effects_lamp_shadow_slot(s, world, normal, frag); }
     }
@@ -99,7 +99,7 @@ fn effects_lamp_shadow(index: u32, world: vec3<f32>, normal: vec3<f32>, frag: ve
 // Whether lamp `index` throws a shadow at this pixel: a map of its own or
 // a ray of this pixel's (ray_shadow).
 fn effects_lamp_has_shadow(index: u32, frag: vec4<f32>) -> bool {
-    let count = u32(effects.lamp_shadow_params.x);
+    let count = min(u32(effects.lamp_shadow_params.x), 8u);
     for (var s = 0u; s < count; s = s + 1u) {
         if (effects.lamp_shadow_ids[s / 4u][s % 4u] == index + 1u) { return true; }
     }
@@ -109,7 +109,7 @@ fn effects_lamp_has_shadow(index: u32, frag: vec4<f32>) -> bool {
 // The same for a ring's lamp (by its key; rays go to the clustered list's).
 fn effects_lamp_has_shadow_of(light: Light) -> bool {
     let key = light.translation[3].xyz;
-    let count = u32(effects.lamp_shadow_params.x);
+    let count = min(u32(effects.lamp_shadow_params.x), 8u);
     for (var s = 0u; s < count; s = s + 1u) {
         if (distance(effects.lamp_shadow_keys[s].xyz, key) < 0.001) { return true; }
     }
@@ -120,7 +120,7 @@ fn effects_lamp_has_shadow_of(light: Light) -> bool {
 // by its to_light translation, as the light was packed from the same lamp.
 fn effects_lamp_shadow_of(light: Light, world: vec3<f32>, normal: vec3<f32>, frag: vec4<f32>) -> f32 {
     let key = light.translation[3].xyz;
-    let count = u32(effects.lamp_shadow_params.x);
+    let count = min(u32(effects.lamp_shadow_params.x), 8u);
     for (var s = 0u; s < count; s = s + 1u) {
         if (distance(effects.lamp_shadow_keys[s].xyz, key) < 0.001) { return effects_lamp_shadow_slot(s, world, normal, frag); }
     }
@@ -178,7 +178,7 @@ fn effects_shadow(world: vec3<f32>, normal: vec3<f32>, frag: vec4<f32>) -> f32 {
 // turned per pixel; the point pushed off its surface by a texel or more on
 // slopes and with the softness; fades out at the last cascade's end).
 fn effects_cascade_shadow(world: vec3<f32>, normal: vec3<f32>, frag: vec4<f32>) -> f32 {
-    let count = u32(effects.shadow.x);
+    let count = min(u32(effects.shadow.x), 4u);
     if (count == 0u) { return 1.0; }
     let depth = dot(world - effects.eye.xyz, effects.forward.xyz);
     let n = normalize(normal);

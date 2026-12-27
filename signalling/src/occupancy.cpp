@@ -3,6 +3,7 @@
 #include <openrts/signalling/occupancy.hpp>
 
 #include <algorithm>
+#include <cmath>
 
 namespace openrts::signalling {
 
@@ -22,10 +23,15 @@ TrainExtent OccupancyBuilder::extent(const TrainPlace& place) const {
     out.certain = place.certain;
     // Rear to front; `up`: this edge runs the way the train's front looks.
     std::vector<std::pair<std::uint32_t, bool>> edges;
-    const auto add = [&](const std::uint32_t edge, const bool up) {
+    std::vector<std::int64_t> middles; // of each: where the middle of its part under the train is along the line
+    const auto add = [&](const std::uint32_t edge, const bool up, const RouteBinding::Span& p, const double low, const double high) {
         if (edge >= infra_.edges.size()) return;
         if (!edges.empty() && edges.back().first == edge) return;
         edges.emplace_back(edge, up);
+        const double middle = 0.5 * (std::clamp(low, p.from, p.to) + std::clamp(high, p.from, p.to));
+        const double share = p.to > p.from ? (middle - p.from) / (p.to - p.from) : 0.5;
+        const auto a = infra_.nodes[infra_.edges[edge].a].at_mm, b = infra_.nodes[infra_.edges[edge].b].at_mm;
+        middles.push_back(a + std::llround(static_cast<double>(b - a) * (p.forward ? share : 1.0 - share)));
     };
     for (const auto& span : place.spans) {
         const auto it = binding_.pieces.find(span.node);
@@ -37,19 +43,20 @@ TrainExtent OccupancyBuilder::extent(const TrainPlace& place) const {
         if (point) {
             const auto edge = binding_.edge_at(span.node, 0.5 * (span.low + span.high));
             for (const auto& p : parts)
-                if (p.edge == edge) add(edge, p.forward == span.forward);
+                if (p.edge == edge) add(edge, p.forward == span.forward, p, span.low, span.high);
             continue;
         }
         if (span.forward) {
             for (const auto& p : parts)
-                if (covers(p)) add(p.edge, p.forward);
+                if (covers(p)) add(p.edge, p.forward, p, span.low, span.high);
         } else {
             for (auto p = parts.rbegin(); p != parts.rend(); ++p)
-                if (covers(*p)) add(p->edge, !p->forward);
+                if (covers(*p)) add(p->edge, !p->forward, *p, span.low, span.high);
         }
     }
     if (edges.empty()) return out;
     // The head: the end it runs with.
+    out.at_mm = place.rear_first ? middles.front() : middles.back();
     if (!place.rear_first) std::reverse(edges.begin(), edges.end());
     const bool front_up = edges.front().second;
     out.dir = static_cast<std::int8_t>(front_up != place.rear_first ? +1 : -1);

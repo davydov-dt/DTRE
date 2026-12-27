@@ -5,6 +5,7 @@
 // mirror kept by the session's messages, snapshots and the files' versions.
 
 #include <openrts/signalling/canonical.hpp>
+#include <openrts/signalling/chain.hpp>
 #include <openrts/signalling/profile.hpp>
 #include <openrts/signalling/session.hpp>
 #include <openrts/signalling/sim/local_session.hpp>
@@ -12,6 +13,7 @@
 #include <openrts/signalling/sim/room.hpp>
 #include <openrts/signalling/sim/simulator.hpp>
 #include <openrts/signalling/sim/timetable_line.hpp>
+#include <openrts/signalling/wire.hpp>
 #include <openrts/timetables/running.hpp>
 #include <openrts/timetables/timetable.hpp>
 #include <openrts/ui/text.hpp>
@@ -452,8 +454,80 @@ void test_aspects(const std::shared_ptr<const sim::Line>& line) {
         }
     }
     {
+        // Rules 16: the invitation is a lunar-white light, so a mast without that lens has none. The additional
+        // entry signal НД as a real one is (yellow, red, yellow): refused at once with its own reason, nothing
+        // locked; the entry signal Н beside it keeps its invitation; lenses nobody wrote refuse nothing.
+        const auto& in = *line->infra;
+        const auto nd = in.signal("Берёзово:НД");
+        check(nd != SignalId::none && in.at(nd).wrong_track && !in.at(nd).lenses.empty() && invitation_light(in.at(nd)),
+              "the trainer's НД has its lenses, a white one among them");
+        check(invitation_light(in.at(in.signal("Берёзово:Н"))) && invitation_light(in.at(in.signal("Берёзово:НI"))),
+              "an entry signal and an exit signal with the white have the invitation's light");
+        check(!invitation_light(Signal{.lenses = "ЖКЖ"}) && !invitation_light(Signal{.lenses = "ЖЗК"}) && invitation_light(Signal{.lenses = "ЗЖКБ"}) &&
+                  invitation_light(Signal{}),
+              "no white lens: no light; with it, or with no lenses written: the light");
+        RouteEnd nd_end;
+        for (const auto id : in.routes_from(nd))
+            if (in.at(id).kind == RouteKind::train && nd_end.section == SectionId::none) nd_end.section = in.at(id).destination;
+        check(nd_end.section != SectionId::none, "a train route starts at НД");
+        const auto lit = [&](const std::string& lenses) {
+            auto changed = std::make_shared<Infrastructure>(in);
+            changed->signals[ix(nd)].lenses = lenses;
+            changed->finish();
+            check(changed->hash == in.hash, "the lenses are not of the infrastructure's hash");
+            auto other = std::make_shared<sim::Line>(*line);
+            other->infra = changed;
+            return other;
+        };
+        {
+            Rig rig(line);
+            rig.run(5);
+            const auto asked = rig.command(Invitation{nd, nd_end, false});
+            check(asked.outcome == Outcome::needs_confirmation, "НД with the white lens: the invitation is asked as before: " + rig.why(asked));
+        }
+        {
+            Rig rig(lit("ЖКЖ"));
+            rig.run(5);
+            const auto refused = rig.command(Invitation{nd, nd_end, false});
+            check(refused.outcome == Outcome::refused && refused.reasons.size() == 1 && refused.reasons.front().code == ReasonCode::invitation_no_light &&
+                      refused.reasons.front().subject == ref(nd),
+                  "НД with no white lens: the invitation is refused: " + rig.why(refused));
+            check(describe(refused.reasons, rig.in(), &rig.st()).find("НД") != std::string::npos, "the refusal names the signal: " + rig.why(refused));
+            check(rig.st().from_signal(rig.in(), nd) == nullptr && rig.st().signals[ix(nd)].shown == Aspect::red,
+                  "nothing is locked, the signal stays red");
+            check(rig.said(describe(refused.reasons, rig.in(), &rig.st())), "the refusal is a line of the journal with the same reason");
+            // With the reason given and a token too: no way round the window.
+            const auto forced = rig.command(Invitation{nd, nd_end, false}, "неисправность светофора", 12345);
+            check(forced.outcome == Outcome::refused && !forced.reasons.empty() && forced.reasons.front().code == ReasonCode::invitation_no_light,
+                  "nor with a confirmation: " + rig.why(forced));
+            // The button held with no invitation there: as before, nothing to hold.
+            const auto held = rig.command(Invitation{nd, nd_end, true});
+            check(held.outcome == Outcome::refused && !held.reasons.empty() && held.reasons.front().code == ReasonCode::no_route_from,
+                  "a hold with no invitation set is refused as it was: " + rig.why(held));
+            // The entry signal Н keeps its invitation, and the train route from НД is set as before.
+            Invitation entry;
+            entry.signal = rig.signal("Н");
+            entry.end.section = rig.section("3П");
+            const auto asked = rig.command(entry);
+            check(asked.outcome == Outcome::needs_confirmation, "the entry signal Н there is asked as before: " + rig.why(asked));
+            SetRoute train;
+            train.start = nd;
+            train.end = nd_end;
+            train.kind = RouteKind::train;
+            const auto set_ = rig.command(train);
+            check(set_.outcome == Outcome::done, "the train route from НД is set as before: " + rig.why(set_));
+        }
+        {
+            Rig rig(lit(""));
+            rig.run(5);
+            const auto asked = rig.command(Invitation{nd, nd_end, false});
+            check(asked.outcome == Outcome::needs_confirmation, "lenses not written: the invitation is not refused by a guess: " + rig.why(asked));
+        }
+    }
+    {
         // The names of the new aspects are written and read.
-        for (const auto a : {Aspect::yellow_flashing, Aspect::yellow_white, Aspect::green_white, Aspect::two_yellow_white, Aspect::two_yellow_flashing_white}) {
+        for (const auto a : {Aspect::yellow_flashing, Aspect::yellow_white, Aspect::green_white, Aspect::two_yellow_white, Aspect::two_yellow_flashing_white,
+                             Aspect::three_yellow}) {
             check(train_aspect(a), "a train goes by aspect " + name(a));
             check(a == Aspect::yellow_flashing || with_white(a) == a, "the white is not added twice");
         }
@@ -584,6 +658,23 @@ void test_cancel(const std::shared_ptr<const sim::Line>& line) {
     busy.run(120);
     check(busy.st().instance(set.instance) == nullptr, "after 3 minutes it is released");
     check(busy.said("3 мин"), "the journal names the delay");
+
+    // The server's setting without the delay (testers, 2026-12-26): a train near or not, 4 s.
+    scenario.quick_release = true;
+    Rig quick(line, scenario);
+    quick.run(2);
+    set = quick.command(quick.route("Н", "IП"));
+    near_signal = false;
+    for (int i = 0; i < 9000 && !near_signal; ++i) {
+        quick.run(1);
+        near_signal = !approach.empty() && quick.st().sections[ix(approach.front())].occupancy == Occupancy::occupied;
+    }
+    reply = quick.command(CancelRoute{set.instance});
+    check(near_signal && reply.outcome == Outcome::done && quick.shown("Н") == Aspect::red, "without the delay: the cancel is taken, Н closes");
+    quick.run(30);
+    check(quick.st().instance(set.instance) != nullptr, "without the delay: still locked after 3 s");
+    quick.run(15);
+    check(quick.st().instance(set.instance) == nullptr, "without the delay: released after 4 s with the train at the signal");
 }
 
 // --- Responsible commands
@@ -644,6 +735,293 @@ void test_responsible(const std::shared_ptr<const sim::Line>& line) {
     check(reply.outcome == Outcome::done, "and throws: " + aux.why(reply));
     aux.run(15);
     check(aux.st().switches[ix(aux.sw("9"))].position == Position::minus, "switch 9 is in minus after 1 s");
+}
+
+// The testers (2026-12-24, rules 15): a train longer than its receiving track stands with its tail in the
+// throat, its route is not released behind it, and a shunting route onto that track from the other end is
+// refused for the hostile route: that is right. Taken apart by the artificial release, the route was still
+// counted as hostile while any one section of it was left locked, though it held the track no more.
+// Rules 17 (testers, 2026-12-26): a train that has come in and stands short of its track's end holds what
+// is still locked of its route, not the entry signal: a route from the same signal to another track is set
+// as soon as the throat is free, and its aspect and cancel are the new route's.
+void test_used_route_frees_signal(const std::shared_ptr<const sim::Line>& line) {
+    const auto& in = *line->infra;
+    std::size_t pairs = 0, set = 0, already = 0;
+    bool told = false;
+    for (const auto start : in.stations[ix(in.station("Берёзово"))].signals)
+        for (const auto first : in.routes_from(start))
+            for (const auto second : in.routes_from(start)) {
+                const auto& a = in.at(first);
+                const auto& b = in.at(second);
+                if (first == second || a.kind != RouteKind::train || b.kind != RouteKind::train || a.beyond_entry || b.beyond_entry || !a.via.empty() || !b.via.empty()) continue;
+                std::size_t p = 0;
+                while (p < a.sections.size() && p < b.sections.size() && a.sections[p] == b.sections[p]) ++p;
+                // The way they part, and at least one section more of the first before its last.
+                if (p == 0 || p >= b.sections.size() || p + 1 >= a.sections.size()) continue;
+                ++pairs;
+                World world(line->infra, game_settings(), 7);
+                world.set_control(a.station, Control::dsp, 1);
+                Field field;
+                TickOutput out;
+                std::uint64_t next_id = 1;
+                const auto run = [&](int ticks) {
+                    for (int i = 0; i < ticks; ++i) world.tick(field, out);
+                };
+                const auto ask = [&](CommandBody body) {
+                    Command c;
+                    c.id = next_id++;
+                    c.actor = Actor{1, 1, Role::dsp};
+                    c.body = std::move(body);
+                    world.submit(c);
+                    world.tick(field, out);
+                    return out.replies.empty() ? Reply{} : out.replies[0];
+                };
+                const auto request = [&](const RouteId id) {
+                    SetRoute r;
+                    r.start = start;
+                    r.kind = RouteKind::train;
+                    r.route = id;
+                    r.end.section = in.at(id).destination;
+                    return r;
+                };
+                const auto stand_on = [&](const std::vector<SectionId>& sections) {
+                    TrainExtent t;
+                    t.train = static_cast<TrainId>(5);
+                    t.number = "2117";
+                    t.dir = a.dir;
+                    t.standing = true;
+                    for (auto it = a.path.rbegin(); it != a.path.rend(); ++it)
+                        if (std::find(sections.begin(), sections.end(), in.edges[*it].section) != sections.end()) t.edges.push_back(*it);
+                    field.extents = {t};
+                };
+                run(2);
+                const auto one = ask(request(first));
+                if (one.outcome != Outcome::done) continue;
+                run(40);
+                // It runs in, section by section, and stops with its tail just past the parting.
+                for (std::size_t i = 0; i <= p; ++i) {
+                    stand_on(i == 0 ? std::vector{a.sections[0]} : std::vector{a.sections[i], a.sections[i - 1]});
+                    run(2);
+                }
+                const auto held = ask(request(second));
+                check(held.outcome == Outcome::refused && !held.reasons.empty() && held.reasons[0].code != ReasonCode::route_already_set,
+                      a.key + ", then " + b.key + ": with the tail in the throat it is refused for the section, not for the signal: " +
+                          describe(held.reasons, in, &world.state()));
+                stand_on({a.sections[p]});
+                run(2);
+                const auto* used = world.state().instance(one.instance);
+                if (!used || used->phase != Phase::closed_by_train) continue; // the whole of it is released already
+                const auto two = ask(request(second));
+                already += !two.reasons.empty() && two.reasons[0].code == ReasonCode::route_already_set;
+                if (two.outcome != Outcome::done) continue; // the train stands on what the second needs
+                ++set;
+                run(40);
+                const auto* standing = world.state().from_signal(in, start);
+                check(standing && standing->id == two.instance && world.state().instance(one.instance) != nullptr,
+                      b.key + " stands from the signal, " + a.key + " under its train");
+                check(train_aspect(world.state().signals[ix(start)].shown), b.key + ": the signal is open by it");
+                // The reopening is the new route's: the used one is not made whole again under its train.
+                (void)ask(Reopen{start});
+                const auto* old = world.state().instance(one.instance);
+                check(old && old->phase == Phase::closed_by_train && old->progress[0] == 2, a.key + " stays as its train has left it");
+                (void)ask(CancelRoute{two.instance});
+                run(60);
+                check(world.state().instance(two.instance) == nullptr && world.state().instance(one.instance) != nullptr,
+                      "the cancel takes " + b.key + " and leaves the used route");
+                // Asked again while its cancel runs: refused for the sections, not as set already.
+                if (!told) {
+                    told = true;
+                    const auto again = ask(request(second));
+                    run(40);
+                    (void)ask(CancelRoute{again.instance});
+                    const auto meanwhile = ask(request(second));
+                    check(meanwhile.outcome == Outcome::refused && !meanwhile.reasons.empty() && meanwhile.reasons[0].code == ReasonCode::section_locked,
+                          "a route asked while the one from its signal is being cancelled: " + describe(meanwhile.reasons, in, &world.state()));
+                }
+            }
+    std::printf("used routes: %zu pairs from one signal, %zu set past the standing train, %zu refused for the signal\n", pairs, set, already);
+    check(pairs > 0 && set > 0 && already == 0, "a used route keeps no signal shut");
+}
+
+void test_released_route(const std::shared_ptr<const sim::Line>& line) {
+    const auto lock_of = [](const Rig& rig, const std::string& name) { return rig.st().sections[ix(rig.section(name))].locked_by; };
+    const auto occupied = [](const Rig& rig, const std::string& name) {
+        return rig.st().sections[ix(rig.section(name))].occupancy == Occupancy::occupied;
+    };
+    const auto hostile = [](const Reply& reply) {
+        return reply.outcome == Outcome::refused && reply.instance == RouteInstanceId::none && !reply.reasons.empty() &&
+               reply.reasons[0].code == ReasonCode::conflicting_route;
+    };
+    // Both steps of the responsible command and its time delay.
+    const auto release = [](Rig& rig, const std::string& name) {
+        ArtificialRelease ir;
+        ir.sections = {rig.section(name)};
+        auto reply = rig.command(ir);
+        if (reply.outcome == Outcome::needs_confirmation) reply = rig.command(ir, "маршрут не разомкнулся за поездом", reply.confirm_token);
+        check(reply.outcome == Outcome::done, "the artificial release of " + name + " is taken: " + rig.why(reply));
+        rig.run(1810);
+    };
+    {
+        sim::Scenario scenario;
+        scenario.trains.push_back({"2501", 1, +1, 0, "", 1500, 80, {}, false});
+        Rig rig(line, scenario);
+        rig.run(5);
+        const auto set = rig.command(rig.route("Н", "IП"));
+        check(set.outcome == Outcome::done, "Н → IП is set before 2501: " + rig.why(set));
+        bool stands = false;
+        for (int i = 0; i < 15000 && !stands; ++i) {
+            rig.run(1);
+            stands = occupied(rig, "IП") && rig.sim->trains().size() == 1 && rig.sim->trains()[0].speed_mm_s == 0;
+        }
+        check(stands && occupied(rig, "9СП") && occupied(rig, "1СП") && !occupied(rig, "НП"), "2501 stands on track I with its tail in the throat, on 1СП");
+        check(lock_of(rig, "НП") == RouteInstanceId::none && lock_of(rig, "1СП") == set.instance && lock_of(rig, "9СП") == set.instance &&
+                  lock_of(rig, "IП") == set.instance,
+              "its route is released behind it as far as 1СП and stands under it");
+        const auto into = rig.route("М2", "IП", RouteKind::shunting);
+        auto reply = rig.command(into);
+        check(hostile(reply), "with the route locked the shunting М2 → IП from the other end is refused, a hostile route: " + rig.why(reply));
+        // A section of the throat released, the track not: the route is hostile as before.
+        release(rig, "9СП");
+        check(lock_of(rig, "9СП") == RouteInstanceId::none && lock_of(rig, "IП") == set.instance, "9СП is released, track I is still the route's");
+        reply = rig.command(into);
+        check(hostile(reply), "with the track still locked М2 → IП is refused all the same: " + rig.why(reply));
+        // The track as well. 1СП is left, as a piece of the throat was in the testers' snapshot.
+        release(rig, "IП");
+        check(lock_of(rig, "IП") == RouteInstanceId::none && lock_of(rig, "1СП") == set.instance && rig.st().instance(set.instance) != nullptr,
+              "track I is released, 1СП alone is left of the route");
+        const auto move = rig.command(into);
+        check(move.outcome == Outcome::done, "the route holds the track no more: М2 → IП onto the occupied track is set: " + rig.why(move));
+        rig.run(40);
+        check(rig.shown("М2") == Aspect::white, "and М2 is open with the lunar white");
+        check(lock_of(rig, "IП") == move.instance && lock_of(rig, "10СП") == move.instance && lock_of(rig, "1СП") == set.instance,
+              "the track is locked in the shunting route, 1СП in the old one");
+        // What is left of the old route still holds its own: nothing is set over 1СП.
+        reply = rig.command(rig.route("М3", "3П", RouteKind::shunting));
+        check(reply.outcome == Outcome::refused && !reply.reasons.empty() && reply.reasons[0].code == ReasonCode::section_locked,
+              "М3 → 3П over the locked 1СП is refused: " + rig.why(reply));
+        // The move called off, 2501 goes on: 1СП is let go behind it and the old route is over.
+        reply = rig.command(CancelRoute{move.instance});
+        check(reply.outcome == Outcome::done, "М2 → IП is cancelled: " + rig.why(reply));
+        rig.run(700);
+        check(lock_of(rig, "IП") == RouteInstanceId::none, "and lets the track go");
+        reply = rig.command(rig.route("НI", "Пр-I-1"));
+        check(reply.outcome == Outcome::done, "НI → Липовая is set before 2501: " + rig.why(reply));
+        bool over = false;
+        for (int i = 0; i < 6000 && !over; ++i) {
+            rig.run(1);
+            over = rig.st().instance(set.instance) == nullptr;
+        }
+        check(over && lock_of(rig, "1СП") == RouteInstanceId::none, "1СП is released behind 2501 and the old route is over");
+    }
+    {
+        // The signal is open only while its whole way is locked: the artificial release of a section no train
+        // has come to yet closes it at once, and it is not opened again without that section.
+        Rig rig(line);
+        rig.run(2);
+        const auto set = rig.command(rig.route("Н", "3П"));
+        rig.run(30);
+        check(set.outcome == Outcome::done && rig.shown("Н") == Aspect::two_yellow, "Н is open onto track 3 with two yellows");
+        ArtificialRelease ir;
+        ir.sections = {rig.section("9СП")};
+        auto reply = rig.command(ir);
+        check(rig.shown("Н") == Aspect::two_yellow, "asked and not confirmed yet, the release leaves Н open");
+        reply = rig.command(ir, "проверка", reply.confirm_token);
+        check(reply.outcome == Outcome::done, "the release of 9СП is confirmed: " + rig.why(reply));
+        rig.run(1);
+        check(rig.shown("Н") == Aspect::red && rig.said("Сигнал Н закрылся: секция 9СП уже размыкается"), "Н closes as the release begins, not at its end");
+        reply = rig.command(Reopen{rig.signal("Н")});
+        rig.run(5);
+        check(rig.shown("Н") == Aspect::red, "it does not open again while 9СП is being released");
+        rig.run(1810);
+        check(lock_of(rig, "9СП") == RouteInstanceId::none && lock_of(rig, "1СП") == set.instance, "9СП is released, 1СП is still the route's");
+        reply = rig.command(Reopen{rig.signal("Н")});
+        rig.run(5);
+        check(rig.shown("Н") == Aspect::red, "nor after it: 9СП is not locked");
+        reply = rig.command(CancelRoute{set.instance});
+        check(reply.outcome == Outcome::done, "the rest of the route is cancelled: " + rig.why(reply));
+        rig.run(100);
+        reply = rig.command(rig.route("Н", "3П"));
+        rig.run(30);
+        check(reply.outcome == Outcome::done && rig.shown("Н") == Aspect::two_yellow, "and set anew it opens Н: " + rig.why(reply));
+    }
+    {
+        // No train has come by the route yet: with its track released it may still bring one there, so it
+        // stays hostile until it is cancelled.
+        Rig rig(line);
+        rig.run(2);
+        const auto set = rig.command(rig.route("Н", "IП"));
+        check(set.outcome == Outcome::done, "Н → IП is set with no train: " + rig.why(set));
+        rig.run(30);
+        release(rig, "IП");
+        check(lock_of(rig, "IП") == RouteInstanceId::none && lock_of(rig, "9СП") == set.instance, "track I alone is released of it");
+        const auto into = rig.route("М2", "IП", RouteKind::shunting);
+        auto reply = rig.command(into);
+        check(hostile(reply), "М2 → IП is refused while a train may come by Н: " + rig.why(reply));
+        reply = rig.command(CancelRoute{set.instance});
+        check(reply.outcome == Outcome::done, "Н → IП is cancelled: " + rig.why(reply));
+        rig.run(100);
+        reply = rig.command(into);
+        check(reply.outcome == Outcome::done, "and М2 → IП is set: " + rig.why(reply));
+    }
+    {
+        // A shunting route closed by a false occupancy, no move gone by it: its signal may be opened again,
+        // so it stays hostile too.
+        Rig rig(line);
+        rig.run(5);
+        const auto set = rig.command(rig.route("М1", "4П", RouteKind::shunting));
+        check(set.outcome == Outcome::done, "М1 → 4П is set: " + rig.why(set));
+        rig.run(40);
+        rig.sim->act({sim::SimAction::Kind::false_occupancy, "Берёзово:3СП", true});
+        rig.run(3);
+        rig.sim->act({sim::SimAction::Kind::false_occupancy, "Берёзово:3СП", false});
+        rig.run(3);
+        const auto* inst = rig.st().instance(set.instance);
+        check(inst && inst->phase == Phase::closed_by_train, "the false occupancy of 3СП has closed М1");
+        release(rig, "4П");
+        check(lock_of(rig, "4П") == RouteInstanceId::none && lock_of(rig, "5СП") == set.instance, "track 4 alone is released of it");
+        auto reply = rig.command(rig.route("М6", "4П", RouteKind::shunting));
+        check(hostile(reply), "М6 → 4П from the other end is refused: " + rig.why(reply));
+        reply = rig.command(Reopen{rig.signal("М1")});
+        check(reply.outcome == Outcome::done, "for М1 may be opened again: " + rig.why(reply));
+    }
+    {
+        // A shunting move stands before its open signal and the route's first section is released artificially:
+        // not released behind the move, so the signal closes and stays closed, asked during the delay or after it.
+        sim::Scenario scenario;
+        scenario.trains = {{"М5", 3, -1, 0, "Берёзово:5П", 40, 40, {}, false}};
+        Rig rig(line, scenario);
+        rig.sim->act({sim::SimAction::Kind::hold_train, "", true, LampFault::none, {}, "М5"});
+        rig.run(5);
+        SetRoute out;
+        out.start = rig.signal("Ч5");
+        out.end.signal = rig.signal("М3");
+        out.kind = RouteKind::shunting;
+        const auto set = rig.command(out);
+        check(set.outcome == Outcome::done, "Ч5 → за М3 is set before М5: " + rig.why(set));
+        rig.run(60);
+        check(rig.shown("Ч5") == Aspect::white && occupied(rig, "5П"), "Ч5 is open with the lunar white, М5 stands before it");
+        const auto& first = rig.in().at(rig.in().at(rig.st().instance(set.instance)->route).sections.front()).name;
+        ArtificialRelease ir;
+        ir.sections = {rig.section(first)};
+        auto reply = rig.command(ir);
+        if (reply.outcome == Outcome::needs_confirmation) reply = rig.command(ir, "проверка", reply.confirm_token);
+        check(reply.outcome == Outcome::done, "the release of " + first + " is taken: " + rig.why(reply));
+        rig.run(5);
+        check(rig.shown("Ч5") != Aspect::white, "Ч5 closes as the release begins");
+        (void)rig.command(Reopen{rig.signal("Ч5")});
+        rig.run(1810);
+        check(lock_of(rig, first) == RouteInstanceId::none && rig.st().instance(set.instance) != nullptr, first + " is released, the rest is the route's");
+        check(rig.shown("Ч5") != Aspect::white, "asked during the delay, Ч5 does not open when it runs out");
+        (void)rig.command(Reopen{rig.signal("Ч5")});
+        rig.run(60);
+        check(rig.shown("Ч5") != Aspect::white, "nor asked after it: " + first + " is not locked");
+        reply = rig.command(CancelRoute{set.instance});
+        check(reply.outcome == Outcome::done, "no train has come onto the route: it is cancelled: " + rig.why(reply));
+        rig.run(700);
+        const auto again = rig.command(out);
+        rig.run(60);
+        check(again.outcome == Outcome::done && rig.shown("Ч5") == Aspect::white, "cancelled and set anew the route opens Ч5: " + rig.why(again));
+    }
 }
 
 // --- The invitation
@@ -829,6 +1207,11 @@ void test_wrong_track_reception(const std::shared_ptr<const sim::Line>& line) {
     check(reply.outcome == Outcome::done, "Берёзово turns track II: " + rig.why(reply));
     rig.run(70);
     check(rig.st().stretches[ix(stretch)][track].dir == +1, "track II runs to Липовая");
+    // It sends now: the one to turn it back is the other end, and the refusal says so.
+    reply = rig.command(ChangeDirection{stretch, track});
+    check(reply.outcome == Outcome::refused && reply.reasons.size() == 1 && reply.reasons.front().code == ReasonCode::sends_already &&
+              reply.reasons.front().by == ref(rig.in().station("Липовая")),
+          "asked by the station that sends: refused, Липовая changes it: " + rig.why(reply));
     rig.run(30);
     check(reception() == nullptr, "nothing comes by track II yet: no reception at НД");
     reply = rig.command(rig.route("НII", "Пр-II-1"));
@@ -1633,6 +2016,262 @@ void test_shunting_end(const std::shared_ptr<const sim::Line>& line) {
         const auto back = rig.command(rig.route("М4", "5П", RouteKind::shunting));
         check(back.outcome == Outcome::done, "the shunting route М4 → 5П is set: " + rig.why(back));
         check(run_to_stand(rig, outside) && head(rig, *m5(rig)).name == "5П" && !outside, "and by М4 → 5П it comes back onto track 5, to its signal Ч5");
+    }
+}
+
+// --- A shunting move turned back on its way (rules 16)
+
+// The testers (2026-12-26): a move sent past a signal facing it goes back by that signal, and what is left of
+// its route stayed locked until released artificially. The demo station with such a signal in the throat, М8 at
+// the joint of 9СП and 11СП: М5 runs from 5П by Ч5 → за М3 past М8, stands on 9СП and goes back by М8 → 3П.
+void test_turned_back(const std::shared_ptr<const sim::Line>& line) {
+    using K = sim::SimAction::Kind;
+    auto files = *line->files;
+    bool put = false;
+    for (auto& [name, text] : files.texts) {
+        if (name != "berezovo.layout.json5") continue;
+        const auto at = text.find("{name: \"М3\"");
+        if (at == std::string::npos) continue;
+        text.insert(at, "{name: \"М8\", at: [12, -1], dir: +1, kind: \"shunt\"},\n    ");
+        put = true;
+    }
+    const auto with = sim::load_line(std::move(files));
+    check(put && with.ok(), "the line with М8 in the throat is built: " + with.error);
+    if (!with.ok()) return;
+    const auto lock_of = [](const Rig& rig, const char* name) { return rig.st().sections[ix(rig.section(name))].locked_by; };
+    const auto occupied = [](const Rig& rig, const char* name) { return rig.st().sections[ix(rig.section(name))].occupancy != Occupancy::free; };
+    // М5 past М8, held there and turned round; the route it came by.
+    const auto past = [&](Rig& rig) {
+        rig.run(5);
+        SetRoute out;
+        out.start = rig.signal("Ч5");
+        out.end.signal = rig.signal("М3");
+        out.kind = RouteKind::shunting;
+        const auto set = rig.command(out);
+        check(set.outcome == Outcome::done, "Ч5 → за М3 past М8 is set: " + rig.why(set));
+        const auto in_throat = [&] { return occupied(rig, "9СП") && !occupied(rig, "11СП"); };
+        for (int i = 0; i < 12000 && !in_throat(); ++i) rig.run(1);
+        rig.sim->act({K::hold_train, "", true, LampFault::none, {}, "М5"});
+        for (int i = 0; i < 3000 && rig.sim->trains().front().speed_mm_s != 0; ++i) rig.run(1);
+        rig.run(100); // the release behind it
+        check(in_throat() && occupied(rig, "9СП") && !occupied(rig, "1СП"), "М5 stands on 9СП, its tail past М8");
+        check(lock_of(rig, "11СП") == RouteInstanceId::none && lock_of(rig, "9СП") == set.instance && lock_of(rig, "1СП") == set.instance &&
+                  lock_of(rig, "НП") == set.instance,
+              "its route is released behind it and stands under it and before it");
+        rig.sim->act({K::reverse_train, "", true, LampFault::none, {}, "М5"});
+        rig.sim->act({K::hold_train, "", false, LampFault::none, {}, "М5"});
+        rig.run(50);
+        check(rig.st().instance(set.instance) != nullptr && lock_of(rig, "1СП") == set.instance, "turned round it still holds its route");
+        return set.instance;
+    };
+    {
+        Rig rig(with.line, [] {
+            sim::Scenario s;
+            s.trains = {{"М5", 3, -1, 0, "Берёзово:5П", 40, 15, {}, false}};
+            return s;
+        }());
+        const auto came = past(rig);
+        const auto back = rig.command(rig.route("М8", "3П", RouteKind::shunting));
+        check(back.outcome == Outcome::done, "М8 → 3П is set for the way back: " + rig.why(back));
+        bool early = false;
+        for (int i = 0; i < 6000 && occupied(rig, "9СП"); ++i) {
+            rig.run(1);
+            early = early || (occupied(rig, "9СП") && lock_of(rig, "1СП") != came);
+        }
+        check(!early, "nothing is released while the move is still before М8");
+        rig.run(3);
+        check(rig.st().instance(came) == nullptr && lock_of(rig, "9СП") == RouteInstanceId::none && lock_of(rig, "1СП") == RouteInstanceId::none &&
+                  lock_of(rig, "НП") == RouteInstanceId::none,
+              "gone by М8, the move lets the rest of Ч5 → за М3 go: 9СП, 1СП and НП");
+        check(rig.said("ушёл обратно по светофору М8"), "and the journal says so");
+        check(rig.st().instance(back.instance) != nullptr && lock_of(rig, "11СП") == back.instance, "the route it goes by is its own as before");
+        const auto next = rig.command(rig.route("М3", "IП", RouteKind::shunting));
+        check(next.outcome == Outcome::done, "and the throat is free for another route at once: " + rig.why(next));
+    }
+    {
+        // Cars left standing past the signal (here a false occupancy): the route waits for them.
+        Rig rig(with.line, [] {
+            sim::Scenario s;
+            s.trains = {{"М5", 3, -1, 0, "Берёзово:5П", 40, 15, {}, false}};
+            return s;
+        }());
+        const auto came = past(rig);
+        rig.sim->act({K::false_occupancy, "Берёзово:9СП", true});
+        const auto back = rig.command(rig.route("М8", "3П", RouteKind::shunting));
+        check(back.outcome == Outcome::done, "М8 → 3П is set: " + rig.why(back));
+        for (int i = 0; i < 9000 && !(occupied(rig, "3П") && !occupied(rig, "11СП")); ++i) rig.run(1);
+        check(occupied(rig, "3П") && !occupied(rig, "11СП"), "М5 is on track 3");
+        check(rig.st().instance(came) != nullptr && lock_of(rig, "9СП") == came && lock_of(rig, "1СП") == came,
+              "with 9СП occupied the route stays locked");
+    }
+}
+
+// --- Two moves behind one signal, and the driver's order there (rules 15)
+
+// The testers (2026-12-24, Краснодар-1): an engine sent behind М3 stood right behind the signal (rules 7), a
+// second one sent after it stood before it with the signal at its back, on the throat's section, though the
+// section behind М3 is 200 m long; and «Проехать 3 ваг. и встать» did not move the first one on. НП here is
+// 117 m long, М3 at its joint with 1СП.
+void test_room_behind(const std::shared_ptr<const sim::Line>& line) {
+    using K = sim::SimAction::Kind;
+    const auto unit = [](const char* number, const char* track, const int length_m, const int cars = 0) {
+        sim::TrainPlan plan;
+        plan.number = number;
+        plan.kind = 3;
+        plan.dir = -1;
+        plan.where = std::string("Берёзово:") + track;
+        plan.length_m = length_m;
+        plan.speed_kmh = 40;
+        plan.cars = cars;
+        return plan;
+    };
+    const auto train = [](const Rig& rig, const char* number) -> const sim::Train* {
+        for (const auto& t : rig.sim->trains())
+            if (t.number == number) return &t;
+        return nullptr;
+    };
+    const auto head = [&](const Rig& rig, const char* number) {
+        const auto* t = train(rig, number);
+        return t ? t->head_mm : -1;
+    };
+    // It stands with all its length on the section.
+    const auto stands_on = [&](const Rig& rig, const char* number, const char* name) {
+        const auto* t = train(rig, number);
+        return t && t->speed_mm_s == 0 && std::all_of(t->edges.begin(), t->edges.end(), [&](std::uint32_t e) { return rig.in().edges[e].section == rig.section(name); });
+    };
+    const auto word = [](Rig& rig, const K kind, const char* number, const bool on = true) {
+        sim::SimAction a;
+        a.kind = kind;
+        a.number = number;
+        a.on = on;
+        rig.sim->act(a);
+        rig.run(1);
+    };
+    const auto order = [](Rig& rig, const char* number, const int cars) {
+        sim::SimAction a;
+        a.kind = K::order_train;
+        a.number = number;
+        a.cars = cars;
+        rig.sim->act(a);
+        rig.run(1);
+    };
+    const auto wait = [](Rig& rig, const int ticks, const auto& done) {
+        for (int i = 0; i < ticks; ++i) {
+            if (done()) return true;
+            rig.run(1);
+        }
+        return done();
+    };
+    const auto released = [](const Rig& rig) {
+        const auto& s = rig.st().sections[ix(rig.section("1СП"))];
+        return s.occupancy == Occupancy::free && s.locked_by == RouteInstanceId::none;
+    };
+    const auto send = [](Rig& rig, const char* from) {
+        SetRoute r;
+        r.start = rig.signal(from);
+        r.end.signal = rig.signal("М3");
+        r.kind = RouteKind::shunting;
+        const auto reply = rig.command(r);
+        check(reply.outcome == Outcome::done, std::string("the shunting route ") + from + " → за М3 is set: " + rig.why(reply));
+    };
+    for (const bool dynamics : {false, true}) {
+        const std::string how = dynamics ? " (by its own strength)" : "";
+        {
+            // Nobody after it and no order: right behind М3, and it stays there. A second one sent after it: it
+            // runs on by that one's 40 m and 10 m more, and both stand behind М3 with all their length.
+            sim::Scenario scenario;
+            scenario.dynamics = dynamics;
+            scenario.trains = {unit("М5", "5П", 40), unit("М6", "3П", 40)};
+            Rig rig(line, scenario);
+            rig.run(5);
+            send(rig, "Ч5");
+            check(wait(rig, 12000, [&] { return stands_on(rig, "М5", "НП") && released(rig); }), "М5 stands behind М3" + how);
+            rig.run(300);
+            check(stands_on(rig, "М5", "НП") && head(rig, "М5") >= 42500 && head(rig, "М5") <= 43300,
+                  "alone it stands right behind the signal: its head " + std::to_string(head(rig, "М5")) + " mm into НП" + how);
+            check(!rig.said("проезжает дальше"), "and makes room for nobody" + how);
+            send(rig, "Ч3");
+            check(wait(rig, 12000, [&] { return stands_on(rig, "М6", "НП") && stands_on(rig, "М5", "НП") && released(rig); }),
+                  "М6 sent after it stands behind М3 with all its length, its route released" + how);
+            check(rig.said("поезд М5 проезжает дальше, чтобы за ним встал М6"), "the protocol says why М5 has moved" + how);
+            check(head(rig, "М5") >= 92400 && head(rig, "М5") <= 93300, "М5 has left М6's length and 10 m: its head " + std::to_string(head(rig, "М5")) + " mm into НП" + how);
+            check(head(rig, "М6") >= 42400 && head(rig, "М6") <= 43300, "М6 stands right behind М3: its head " + std::to_string(head(rig, "М6")) + " mm into НП" + how);
+            // The second one goes back by М3; the first stays where it is.
+            const auto here = head(rig, "М5");
+            word(rig, K::reverse_train, "М6");
+            const auto back = rig.command(rig.route("М3", "3П", RouteKind::shunting));
+            check(back.outcome == Outcome::done, "the shunting route М3 → 3П is set: " + rig.why(back));
+            check(wait(rig, 12000, [&] { return stands_on(rig, "М6", "3П"); }), "М6 comes back onto track 3 by М3" + how);
+            check(head(rig, "М5") == here && stands_on(rig, "М5", "НП"), "and М5 stays where it stood" + how);
+        }
+        {
+            // Held, the first one makes no room: the second stands before it, the signal behind the first at its
+            // nose, its route locked. The order then runs the first one on, and the second comes in.
+            sim::Scenario scenario;
+            scenario.dynamics = dynamics;
+            scenario.trains = {unit("М5", "5П", 40), unit("М6", "3П", 40)};
+            Rig rig(line, scenario);
+            rig.run(5);
+            send(rig, "Ч5");
+            check(wait(rig, 12000, [&] { return stands_on(rig, "М5", "НП") && released(rig); }), "М5 stands behind М3" + how);
+            word(rig, K::hold_train, "М5");
+            rig.run(20); // by its own strength it rolls its last millimetres
+            const auto from = head(rig, "М5");
+            send(rig, "Ч3");
+            check(wait(rig, 12000, [&] { return rig.said("поезд М6 остановился перед поездом М5"); }), "М6 stops before М5, held" + how);
+            rig.run(50);
+            check(head(rig, "М5") == from && !stands_on(rig, "М6", "НП") && !released(rig), "М5 has not moved, and М6 has no room behind М3: М5 from " + std::to_string(from) + " to " + std::to_string(head(rig, "М5")) + " mm, М6 at " + std::to_string(head(rig, "М6")) + " mm" + how);
+            // A locomotive alone has no cars: 14 m each.
+            order(rig, "М5", 3);
+            check(wait(rig, 1200, [&] { return rig.said("поезд М5 проехал, сколько было сказано, и стоит"); }), "the order runs М5 on past its place behind the signal" + how);
+            const auto run = head(rig, "М5") - from;
+            const auto* m5 = train(rig, "М5");
+            check(m5 && m5->held && m5->order_mm == 0 && run >= 42000 - 300 && run <= 42000, "42 m on, and it stands held (" + std::to_string(run) + " mm)" + how);
+            check(wait(rig, 3000, [&] { return stands_on(rig, "М6", "НП") && released(rig); }), "and М6 stands behind М3 too, its route released" + how);
+            // Told to run farther than its way lets it: to 15 m before the entry signal's joint, the rest of the
+            // order waits; and one given there is answered.
+            check(!rig.said("некуда ехать"), "an order it can run is not said to wait" + how);
+            order(rig, "М5", 3);
+            check(wait(rig, 1200, [&] { return head(rig, "М5") > 100000 && stands_on(rig, "М5", "НП"); }), "the next order runs it on to the end of its way" + how);
+            m5 = train(rig, "М5");
+            check(m5 && head(rig, "М5") <= 102000 && m5->order_mm > 0, "where it stands inside the station, the rest of the order left: its head " + std::to_string(head(rig, "М5")) + " mm into НП" + how);
+            order(rig, "М5", 1);
+            check(rig.said("поезду М5 пока некуда ехать: приказ ждёт"), "with nowhere to run its driver says that the order waits" + how);
+            rig.run(100);
+            check(stands_on(rig, "М5", "НП") && head(rig, "М5") <= 102000, "and it does not run out onto the stretch" + how);
+        }
+        {
+            // An engine with two cars, 16 m each: its own cars are counted.
+            sim::Scenario scenario;
+            scenario.dynamics = dynamics;
+            scenario.trains = {unit("М5", "5П", 52, 2)};
+            Rig rig(line, scenario);
+            rig.run(5);
+            send(rig, "Ч5");
+            check(wait(rig, 12000, [&] { return stands_on(rig, "М5", "НП") && released(rig); }), "М5 with two cars stands behind М3" + how);
+            const auto from = head(rig, "М5");
+            order(rig, "М5", 2);
+            check(wait(rig, 1200, [&] { return rig.said("поезд М5 проехал, сколько было сказано, и стоит"); }), "the order runs the engine with its cars on" + how);
+            const auto run = head(rig, "М5") - from;
+            check(run >= 32000 - 300 && run <= 32000, "two cars of its own on (" + std::to_string(run) + " mm)" + how);
+        }
+    }
+    {
+        // No room for both: the first goes as far as the section lets it, 2 m before the entry signal's joint, and
+        // the second stands 10 m before it, its tail in the throat.
+        sim::Scenario scenario;
+        scenario.trains = {unit("М5", "5П", 40), unit("М6", "3П", 100)};
+        Rig rig(line, scenario);
+        rig.run(5);
+        send(rig, "Ч5");
+        check(wait(rig, 12000, [&] { return stands_on(rig, "М5", "НП") && released(rig); }), "М5 stands behind М3");
+        send(rig, "Ч3");
+        check(wait(rig, 12000, [&] { return rig.said("поезд М6 остановился перед поездом М5"); }), "a long М6 stops before М5");
+        rig.run(600);
+        const auto* m5 = train(rig, "М5");
+        const auto to_joint = m5 ? rig.in().edges[m5->edges.front()].length_mm - m5->head_mm : 0;
+        check(stands_on(rig, "М5", "НП") && to_joint >= 2000 && to_joint < 2500, "М5 has run on to 2 m before the joint (" + std::to_string(to_joint) + " mm)");
+        check(!stands_on(rig, "М6", "НП") && !released(rig), "and М6, longer than what is left, stands with its tail in the throat");
     }
 }
 
@@ -2787,6 +3426,592 @@ void test_yard() {
     std::printf("signalling: the district station: %zu routes, hash %s\n", in.at(station).routes.size(), in.hash.c_str());
 }
 
+// Compound routes (chain.hpp, SetRoute::compound): a station of two parks one after another, with route
+// signals between them (НМ1, НМ3; ЧМ1, ЧМ3) and a scissors of two crossovers in the middle throat, on a
+// single-track line.
+std::shared_ptr<const sim::Line> two_parks_line() {
+    sim::LineFiles files;
+    files.main = "two-parks.json5";
+    files.texts.push_back({"two-parks.json5", R"({
+  name: "Парковая",
+  stations: [{name: "Парковая", km: 0.0, layout: "two-parks.layout.json5", axis: 24}],
+  stretches: [
+    {name: "подход слева", b: "Парковая", block_m: 1200},
+    {name: "подход справа", a: "Парковая", block_m: 1200},
+  ],
+  scenario: {start: "08:00", seed: 1, rules: "game"},
+})"});
+    files.texts.push_back({"two-parks.layout.json5", R"({
+  station: "Парковая",
+  view: [-3, -5, 51, 4],
+  tracks: [
+    {section: "Л-I-2", a: [-2.5, 0], b: [0, 0], stretch: +1},
+    {section: "Л-I-1", a: [0, 0], b: [2.5, 0], stretch: +1},
+    {section: "НП", a: [2.5, 0], b: [5, 0]},
+    {section: "1СП", a: [5, 0], b: [10, 0]},
+    {section: "1СП", a: [7, 0], b: [9, -2]},
+    {section: "1СП", a: [9, -2], b: [10, -2]},
+    {section: "IП", a: [10, 0], b: [20, 0]},
+    {section: "3П", a: [10, -2], b: [20, -2]},
+    {section: "11СП", a: [20, 0], b: [24, 0]},
+    {section: "11СП", a: [21, 0], b: [22, -1]},
+    {section: "13СП", a: [20, -2], b: [24, -2]},
+    {section: "13СП", a: [22, -1], b: [23, -2]},
+    {section: "17СП", a: [24, 0], b: [28, 0]},
+    {section: "17СП", a: [26, -1], b: [27, 0]},
+    {section: "15СП", a: [24, -2], b: [28, -2]},
+    {section: "15СП", a: [25, -2], b: [26, -1]},
+    {section: "IАП", a: [28, 0], b: [38, 0]},
+    {section: "3АП", a: [28, -2], b: [38, -2]},
+    {section: "2СП", a: [38, 0], b: [43, 0]},
+    {section: "2СП", a: [39, -2], b: [41, 0]},
+    {section: "2СП", a: [38, -2], b: [39, -2]},
+    {section: "ЧП", a: [43, 0], b: [45.5, 0]},
+    {section: "Пр-I-1", a: [45.5, 0], b: [48, 0], stretch: +1},
+    {section: "Пр-I-2", a: [48, 0], b: [50.5, 0], stretch: +1},
+  ],
+  switches: [
+    {number: "1", at: [7, 0], stem: [6, 0], plus: [8, 0], minus: [8, -1]},
+    {number: "11", at: [21, 0], stem: [20, 0], plus: [22, 0], minus: [22, -1]},
+    {number: "13", at: [23, -2], stem: [24, -2], plus: [22, -2], minus: [22, -1]},
+    {number: "15", at: [25, -2], stem: [24, -2], plus: [26, -2], minus: [26, -1]},
+    {number: "17", at: [27, 0], stem: [28, 0], plus: [26, 0], minus: [26, -1]},
+    {number: "2", at: [41, 0], stem: [42, 0], plus: [40, 0], minus: [40, -1]},
+  ],
+  signals: [
+    {name: "1", at: [0, 0], dir: +1, kind: "block"},
+    {name: "Н", at: [2.5, 0], dir: +1, kind: "entry"},
+    {name: "ЧI", at: [10, 0], dir: -1, kind: "exit"},
+    {name: "Ч3", at: [10, -2], dir: -1, kind: "exit"},
+    {name: "НМ1", at: [20, 0], dir: +1, kind: "route"},
+    {name: "НМ3", at: [20, -2], dir: +1, kind: "route"},
+    {name: "ЧМ1", at: [28, 0], dir: -1, kind: "route"},
+    {name: "ЧМ3", at: [28, -2], dir: -1, kind: "route"},
+    {name: "НI", at: [38, 0], dir: +1, kind: "exit"},
+    {name: "Н3", at: [38, -2], dir: +1, kind: "exit"},
+    {name: "Ч", at: [45.5, 0], dir: -1, kind: "entry"},
+    {name: "2", at: [48, 0], dir: -1, kind: "block"},
+  ],
+  track_labels: [
+    {text: "I", at: [13, 0], section: "IП"},
+    {text: "3", at: [13, -2], section: "3П"},
+    {text: "IА", at: [31, 0], section: "IАП"},
+    {text: "3А", at: [31, -2], section: "3АП"},
+  ],
+  section_labels: [],
+  platforms: [],
+  stretch_ends: [],
+  direction_marks: [],
+  routes: [],
+})"});
+    auto loaded = sim::load_line(std::move(files));
+    check(loaded.ok(), "the line with two parks loads: " + loaded.error);
+    return loaded.line;
+}
+
+void test_compound(const std::shared_ptr<const sim::Line>& line) {
+    if (!line) return;
+    const std::string at = "Парковая";
+    const auto far = [](const Rig& rig, const std::string& from, const std::string& to) {
+        auto r = rig.route(from, to);
+        r.compound = true;
+        return r;
+    };
+    const auto names = [](const Infrastructure& in, const RouteChain& chain) {
+        std::string text;
+        for (const auto id : chain) text += (text.empty() ? "" : " + ") + in.at(id).name;
+        return text;
+    };
+    const auto with = [&] {
+        sim::Scenario scenario;
+        scenario.controls.push_back({at, Control::dsp, sim::player_user});
+        scenario.compound.push_back(at);
+        return scenario;
+    };
+    const auto occupy = [&](Rig& rig, const std::string& section, bool on) {
+        rig.sim->act({sim::SimAction::Kind::false_occupancy, at + ":" + section, on});
+        rig.run(2);
+    };
+    const auto held = [](const Rig& rig) {
+        std::size_t n = 0;
+        for (const auto& s : rig.st().sections) n += s.locked_by != RouteInstanceId::none ? 1 : 0;
+        for (const auto& s : rig.st().switches) n += s.locked_by != RouteInstanceId::none || s.position == Position::moving ? 1 : 0;
+        return n;
+    };
+    const Actor server{0, 0, Role::server};
+    // The ways: the fewest switches on the minus first, no single route among them.
+    {
+        Rig rig(line, with(), at);
+        const auto& in = rig.in();
+        const auto to = [&](const char* from, const char* section) { return find_chains(in, rig.signal(from), SignalId::none, rig.section(section)); };
+        auto ways = to("Н", "3АП");
+        check(ways.size() == 2 && names(in, ways[0]) == "Н → 3П + НМ3 → 3АП" && names(in, ways[1]) == "Н → IП + НМ1 → 3АП",
+              "Н → 3АП: by track 3 first, then by track I: " + (ways.empty() ? std::string("none") : names(in, ways[0])));
+        ways = to("Н", "Пр-I-1");
+        check(!ways.empty() && names(in, ways[0]) == "Н → IП + НМ1 → IАП + НI → перегон", "Н → the stretch: three routes by the main tracks: " + (ways.empty() ? std::string("none") : names(in, ways[0])));
+        for (const auto& way : ways) check(is_chain(in, way, rig.signal("Н"), SignalId::none, rig.section("Пр-I-1")), "every way found is one: " + names(in, way));
+        check(to("Н", "IП").empty(), "a track one route leads to is no far end");
+        check(to("НI", "Пр-I-1").empty() && far_routes(in, rig.signal("НI")).empty(), "from the last signal nothing goes on");
+        // The same ends by a signal clicked: the one facing the train at the end.
+        check(find_chains(in, rig.signal("Н"), rig.signal("ЧМ3"), SectionId::none) == to("Н", "3АП"), "the end by its signal: the same ways");
+        std::set<std::string> ends;
+        for (const auto id : far_routes(in, rig.signal("Н"))) ends.insert(in.at(id).name);
+        const std::set<std::string> wanted{"НМ1 → IАП", "НМ1 → 3АП", "НМ3 → IАП", "НМ3 → 3АП", "НI → перегон", "Н3 → перегон"};
+        check(ends == wanted, "the far ends from Н: " + std::to_string(ends.size()));
+        if (!ways.empty()) {
+            check(chain_name(in, ways[0]) == "Н → перегон через НМ1, НI", "its name: " + chain_name(in, ways[0]));
+            RouteChain broken{ways[0][0], ways[0][2]};
+            check(!is_chain(in, broken, rig.signal("Н"), SignalId::none, rig.section("Пр-I-1")), "a chain with a gap is none");
+            check(!is_chain(in, ways[0], rig.signal("Н"), SignalId::none, rig.section("3АП")), "nor one to another end");
+        }
+    }
+    // The setting off: everything as before, and a compound route is refused.
+    {
+        Rig rig(line, {}, at);
+        rig.run(2);
+        const auto plain = rig.command(rig.route("Н", "Пр-I-1"));
+        check(plain.outcome == Outcome::refused && plain.reasons.size() == 1 && plain.reasons[0].code == ReasonCode::no_path, "a far end without the setting: no route, as before");
+        const auto asked = rig.command(far(rig, "Н", "Пр-I-1"));
+        check(asked.outcome == Outcome::refused && asked.reasons.size() == 1 && asked.reasons[0].code == ReasonCode::compound_off, "a compound one: " + rig.why(asked));
+        check(rig.st().routes.empty() && held(rig) == 0, "nothing is set");
+        (void)rig.command(rig.route("Н", "IП"));
+        rig.run(20);
+        const auto text = rig.sim->state_text();
+        check(text.find("compound") == std::string::npos && text.find("next:") == std::string::npos, "nothing of it is written in the state");
+        const auto scenario = canonical_text(sim::scenario_value(sim::Scenario{}));
+        check(scenario.find("compound") == std::string::npos, "nor in a scenario");
+        // With the setting a far end given plainly is still no route, a near one is set as before.
+        Rig on(line, with(), at);
+        on.run(2);
+        check(on.command(on.route("Н", "Пр-I-1")).outcome == Outcome::refused, "the setting on: a plain command to a far end is refused as before");
+        const auto near = on.command(on.route("Н", "IП"));
+        const auto* inst = on.st().instance(near.instance);
+        check(near.outcome == Outcome::done && inst && inst->next == RouteInstanceId::none && on.st().routes.size() == 1, "a near one is one route");
+    }
+    // Three routes by one command: locked in one tick, the signals from the far one, Н green at once.
+    for (const bool professional : {false, true}) {
+        auto scenario = with();
+        scenario.professional = professional;
+        Rig rig(line, scenario, at);
+        rig.run(2);
+        // The far throat has a switch to throw, the near ones have none.
+        (void)rig.command(ThrowSwitch{rig.sw("2"), true, false});
+        rig.run(60);
+        const auto ask = far(rig, "Н", "Пр-I-1");
+        const auto preview = rig.sim->world().preview(ask);
+        check(preview.reasons.empty() && names(rig.in(), preview.chain) == "Н → IП + НМ1 → IАП + НI → перегон" && preview.route == preview.chain.front(),
+              "the preview tells the whole way: " + names(rig.in(), preview.chain));
+        const auto set = rig.command(ask);
+        check(set.outcome == Outcome::done, "Н → the stretch is set: " + rig.why(set));
+        const auto ids = rig.st().chain(set.instance);
+        check(ids.size() == 3 && rig.st().routes.size() == 3, "three routes, linked");
+        if (ids.size() != 3) continue;
+        check(rig.in().at(rig.st().instance(ids[0])->route).start == rig.signal("Н") && rig.in().at(rig.st().instance(ids[2])->route).start == rig.signal("НI"),
+              "in the train's order");
+        for (const char* name : {"НП", "1СП", "IП", "11СП", "17СП", "IАП", "2СП", "ЧП"})
+            check(rig.st().sections[ix(rig.section(name))].locked_by != RouteInstanceId::none, std::string(name) + " is locked at once");
+        std::map<std::string, int> opened;
+        Aspect first = Aspect::red;
+        for (int i = 0; i < 100; ++i) {
+            rig.run(1);
+            for (const char* name : {"Н", "НМ1", "НI"})
+                if (rig.shown(name) != Aspect::red && !opened.contains(name)) {
+                    opened[name] = i;
+                    if (name == std::string("Н")) first = rig.shown(name);
+                }
+        }
+        check(opened.size() == 3 && opened["НI"] <= opened["НМ1"] && opened["НМ1"] <= opened["Н"], "the signals open from the far one to the near one");
+        check(first == Aspect::green, "Н shows the green at once, not a yellow first");
+        check(rig.said("Маршрут Н → перегон через НМ1, НI"), "the journal has the whole route in one line");
+        // One cancel of its start: all three.
+        const auto cancelled = rig.command(CancelRoute{set.instance});
+        check(cancelled.outcome == Outcome::done, "the cancel at Н: " + rig.why(cancelled));
+        for (const auto id : ids) check(rig.st().instance(id) && rig.st().instance(id)->phase == Phase::cancelling, "each of the three is being cancelled");
+        for (const char* name : {"Н", "НМ1", "НI"}) check(rig.shown(name) == Aspect::red, std::string(name) + " is closed at once");
+        rig.run(static_cast<int>(rig.sim->world().settings().cancel_free) + 3);
+        check(rig.st().routes.empty() && held(rig) == 0, "after the time delay everything is free");
+    }
+    // The best way is taken: the one that is free.
+    {
+        Rig rig(line, with(), at);
+        rig.run(2);
+        occupy(rig, "3П", true);
+        const auto other = rig.sim->world().preview(far(rig, "Н", "3АП"));
+        check(other.reasons.empty() && names(rig.in(), other.chain) == "Н → IП + НМ1 → 3АП", "track 3 occupied: by track I: " + names(rig.in(), other.chain));
+        // As the console asks: the way it was shown.
+        auto ask = far(rig, "Н", "3АП");
+        ask.chain = other.chain;
+        occupy(rig, "3П", false);
+        const auto set = rig.command(ask);
+        check(set.outcome == Outcome::done && rig.in().at(rig.st().instance(set.instance)->route).name == "Н → IП", "the way confirmed is the way set, a better one free or not");
+        // Two switches of it go: the lit signals wait for them, the near one with the right aspect.
+        Aspect first = Aspect::red;
+        for (int i = 0; i < 60 && first == Aspect::red; ++i) {
+            rig.run(1);
+            first = rig.shown("Н");
+        }
+        // НМ1 is open with two yellows, so Н warns of it with the yellow flashing.
+        check(rig.shown("НМ1") == Aspect::two_yellow && first == Aspect::yellow_flashing, "Н opens knowing НМ1's two yellows");
+    }
+    // All or nothing: the middle occupied, hostile, or its switch without control.
+    {
+        Rig rig(line, with(), at);
+        rig.run(2);
+        auto ask = far(rig, "Н", "Пр-I-1");
+        ask.chain = find_chains(rig.in(), rig.signal("Н"), SignalId::none, rig.section("Пр-I-1")).front();
+        occupy(rig, "IАП", true);
+        auto refused = rig.command(ask);
+        check(refused.outcome == Outcome::refused && rig.st().routes.empty() && held(rig) == 0, "the middle occupied: nothing is set");
+        check(rig.why(refused) == "маршрут НМ1 → IАП: секция IАП занята", "the refusal names the route and why: " + rig.why(refused));
+        // Without the way named, the other tracks take the train round it.
+        const auto round = rig.sim->world().preview(far(rig, "Н", "Пр-I-1"));
+        check(round.reasons.empty() && std::none_of(round.chain.begin(), round.chain.end(),
+                                                    [&](RouteId id) { return rig.in().at(id).destination == rig.section("IАП"); }),
+              "the interlocking's own choice goes round track IА: " + names(rig.in(), round.chain));
+        // The far throat occupied: no way is free, and the best one says why.
+        occupy(rig, "2СП", true);
+        occupy(rig, "IАП", false);
+        refused = rig.command(far(rig, "Н", "Пр-I-1"));
+        check(refused.outcome == Outcome::refused && rig.why(refused) == "маршрут НI → перегон: секция 2СП занята" && rig.st().routes.empty(),
+              "the far throat occupied: " + rig.why(refused));
+        occupy(rig, "2СП", false);
+        // A reception from the other side onto the middle track.
+        const auto hostile = rig.command(rig.route("Ч", "IАП"));
+        check(hostile.outcome == Outcome::done || hostile.reasons.size() > 0, "Ч → IАП is asked");
+        if (hostile.outcome == Outcome::done) {
+            rig.run(30);
+            const auto before = rig.st().routes.size();
+            refused = rig.command(ask);
+            check(refused.outcome == Outcome::refused && rig.st().routes.size() == before && rig.why(refused).find("маршрут НМ1 → IАП: ") != std::string::npos,
+                  "a hostile route over the middle: " + rig.why(refused));
+            check(rig.st().sections[ix(rig.section("НП"))].locked_by == RouteInstanceId::none, "the near route is not locked either");
+        }
+        // The far route set already, by hand: the refusal names it once.
+        {
+            Rig own(line, with(), at);
+            own.run(2);
+            check(own.command(own.route("НI", "Пр-I-1")).outcome == Outcome::done, "НI → the stretch is set by hand");
+            own.run(10);
+            const auto held_by_hand = own.command(far(own, "Н", "Пр-I-1"));
+            check(held_by_hand.outcome == Outcome::refused && own.st().routes.size() == 1 && own.why(held_by_hand) == "маршрут НI → перегон уже задан от сигнала НI",
+                  "the far route set by hand: " + own.why(held_by_hand));
+        }
+        // Shunting and auto working have no compound routes.
+        auto odd = far(rig, "НМ1", "Пр-I-1");
+        odd.auto_working = true;
+        check(rig.command(odd).reasons.front().code == ReasonCode::not_built, "no auto working for it");
+        odd = far(rig, "НМ1", "Пр-I-1");
+        odd.kind = RouteKind::shunting;
+        check(rig.command(odd).reasons.front().code == ReasonCode::not_built, "no shunting one");
+    }
+    // The cancel from a middle signal: that route and the ones after it; the one before stays.
+    {
+        Rig rig(line, with(), at);
+        rig.run(2);
+        const auto set = rig.command(far(rig, "Н", "Пр-I-1"));
+        rig.run(40);
+        const auto ids = rig.st().chain(set.instance);
+        check(ids.size() == 3 && rig.shown("Н") == Aspect::green, "set again");
+        if (ids.size() == 3) {
+            check(describe(CommandBody{CancelRoute{ids[1]}}, rig.in(), rig.st()) == "Отмена маршрута НМ1 → перегон через НI",
+                  "the cancel names what goes: " + describe(CommandBody{CancelRoute{ids[1]}}, rig.in(), rig.st()));
+            (void)rig.command(CancelRoute{ids[1]});
+            check(rig.shown("НМ1") == Aspect::red && rig.shown("НI") == Aspect::red && rig.shown("Н") == Aspect::yellow, "НМ1 and НI are closed, Н warns of it");
+            rig.run(static_cast<int>(rig.sim->world().settings().cancel_free) + 3);
+            const auto* near = rig.st().instance(ids[0]);
+            check(rig.st().routes.size() == 1 && near && near->next == RouteInstanceId::none && near->phase == Phase::open, "the near route stands alone");
+        }
+    }
+    // Under a train: the used one is the train's, the rest is cancelled by its own signal and its own delay.
+    {
+        auto scenario = with();
+        sim::TrainPlan train;
+        train.number = "2001";
+        train.kind = 1;
+        train.dir = +1;
+        train.at_s = 1;
+        train.length_m = 200;
+        train.speed_kmh = 60;
+        scenario.trains.push_back(train);
+        Rig rig(line, scenario, at);
+        rig.run(2);
+        const auto set = rig.command(far(rig, "Н", "Пр-I-1"));
+        const auto ids = rig.st().chain(set.instance);
+        const auto occupied = [&](const char* name) { return rig.st().sections[ix(rig.section(name))].occupancy == Occupancy::occupied; };
+        for (int i = 0; i < 12000 && !occupied("1СП"); ++i) rig.run(1);
+        check(occupied("1СП") && ids.size() == 3, "the train is in the near throat");
+        if (ids.size() == 3) {
+            const auto refused = rig.command(CancelRoute{ids[0]});
+            check(refused.outcome == Outcome::refused && refused.reasons.front().code == ReasonCode::route_in_use, "the route under the train is not cancelled: " + rig.why(refused));
+            for (int i = 0; i < 12000 && !occupied("IП"); ++i) rig.run(1);
+            check(rig.st().instance(ids[1]) && rig.st().instance(ids[1])->phase == Phase::open, "the train before НМ1, НМ1 open");
+            const auto rest = rig.command(CancelRoute{ids[1]});
+            check(rest.outcome == Outcome::done, "the rest is cancelled by НМ1: " + rig.why(rest));
+            const auto* middle = rig.st().instance(ids[1]);
+            const auto* last = rig.st().instance(ids[2]);
+            const auto& settings = rig.sim->world().settings();
+            check(middle && last && middle->timer_until == rig.st().tick + settings.cancel_train && last->timer_until == rig.st().tick + settings.cancel_free,
+                  "each with the time delay of its own approach");
+        }
+    }
+    // The whole way run through: the pieces go one after another, nothing is left.
+    {
+        auto scenario = with();
+        sim::TrainPlan train;
+        train.number = "2003";
+        train.kind = 1;
+        train.dir = +1;
+        train.at_s = 1;
+        train.length_m = 200;
+        train.speed_kmh = 60;
+        scenario.trains.push_back(train);
+        Rig rig(line, scenario, at);
+        rig.run(2);
+        check(rig.command(far(rig, "Н", "Пр-I-1")).outcome == Outcome::done, "set for the train");
+        bool gone = false, linked = true;
+        for (int i = 0; i < 30000 && !gone; ++i) {
+            rig.run(1);
+            for (const auto& inst : rig.st().routes) linked = linked && (inst.next == RouteInstanceId::none || rig.st().instance(inst.next));
+            gone = rig.sim->trains().empty() && rig.sim->waiting().empty();
+        }
+        check(gone && linked, "the train has gone through; no link leads to a route that has ended");
+        check(rig.st().routes.empty() && held(rig) == 0, "everything is released behind it");
+    }
+    // The queue: the server's command waits whole, in one piece, and is set whole.
+    {
+        Rig rig(line, with(), at);
+        rig.run(2);
+        occupy(rig, "2СП", true);
+        auto ask = far(rig, "Н", "Пр-I-1");
+        ask.source = "сервер: поезд № 2001";
+        const auto asked = rig.command(ask, {}, 0, &server);
+        auto ids = rig.st().chain(asked.instance);
+        check(asked.outcome == Outcome::queued && ids.size() == 3 && held(rig) == 0, "the server's compound route waits, nothing of it is locked: " + rig.why(asked));
+        for (const auto id : ids) {
+            const auto* inst = rig.st().instance(id);
+            check(inst && inst->phase == Phase::waiting && inst->source == ask.source && describe(inst->why, rig.in(), &rig.st()) == "маршрут НI → перегон: секция 2СП занята",
+                  "each of its routes waits for the same");
+        }
+        const auto twice = rig.command(ask, {}, 0, &server);
+        check(twice.outcome == Outcome::refused && twice.reasons.back().code == ReasonCode::route_already_queued, "it is not queued twice: " + rig.why(twice));
+        // Taken out of the queue by its first route: all of it.
+        (void)rig.command(CancelRoute{asked.instance}, {}, 0, &server);
+        check(rig.st().routes.empty(), "its first route taken out of the queue takes all of them");
+        const auto again = rig.command(ask, {}, 0, &server);
+        ids = rig.st().chain(again.instance);
+        occupy(rig, "2СП", false);
+        rig.run(1);
+        bool locked = ids.size() == 3;
+        for (const auto id : ids) locked = locked && rig.st().instance(id) && rig.st().instance(id)->phase != Phase::waiting;
+        check(locked, "the throat free: all three are locked together");
+        rig.run(40);
+        check(rig.shown("Н") == Aspect::green, "and Н opens green");
+        // A person's command is not queued (rules 11).
+        Rig own(line, with(), at);
+        own.run(2);
+        occupy(own, "2СП", true);
+        check(own.command(far(own, "Н", "Пр-I-1")).outcome == Outcome::refused && own.st().routes.empty(), "a console's one is refused, not queued");
+    }
+    // A session with it is recorded and played again to its hash; a snapshot in the middle reads back.
+    {
+        Rig rig(line, {}, at);
+        rig.run(3);
+        sim::SimAction on;
+        on.kind = sim::SimAction::Kind::compound;
+        on.object = at;
+        rig.sim->act(on);
+        rig.run(2);
+        check(rig.st().stations[ix(rig.in().station(at))].compound, "the trainer's action sets it");
+        auto ask = far(rig, "Н", "Пр-I-1");
+        ask.chain = rig.sim->world().preview(ask).chain;
+        check(rig.command(ask).outcome == Outcome::done, "a compound route in a recorded session");
+        rig.run(5);
+        const auto value = state_value(rig.st(), rig.in());
+        State back;
+        const auto error = state_from(value, rig.in(), back);
+        check(error.empty() && back == rig.st(), "the state with its links reads back: " + error);
+        rig.run(60);
+        const auto text = sim::write_recording(sim::make_recording(*rig.sim, "compound"), *rig.sim);
+        const auto read = sim::read_recording(text, *line);
+        check(read.ok(), "the recording reads: " + read.error);
+        if (read.ok()) {
+            const auto played = sim::replay(*read.recording, line);
+            check(played.ok() && played.matches, "and plays to its hash");
+        }
+    }
+    // An older console (level 5): the routes one each by itself, no setting, its hash right. One of level 6
+    // (before the three yellows of level 7) has the compound route whole.
+    for (const int level : {5, 6, console_level}) {
+        Rig rig(line, with(), at);
+        sim::SeatOf seat;
+        seat.user = sim::player_user;
+        seat.session = 1;
+        seat.level = level;
+        sim::LocalSession session(*rig.sim, Role::dsp, rig.in().station(at), std::move(seat));
+        Mirror mirror;
+        mirror.infra = line->infra;
+        std::vector<Reply> replies;
+        int digests = 0;
+        const auto run = [&](int ticks) {
+            for (int i = 0; i < ticks; ++i) {
+                session.on_step(rig.sim->step());
+                std::vector<Message> messages;
+                session.poll(messages);
+                for (auto& m : messages) {
+                    if (const auto* s = std::get_if<Snapshot>(&m)) mirror.apply(*s);
+                    else if (const auto* c = std::get_if<Changes>(&m)) check(mirror.apply(*c), "the changes follow one another");
+                    else if (const auto* d = std::get_if<Digest>(&m)) {
+                        ++digests;
+                        check(mirror.check(*d), "the console's copy agrees with the server's hash (level " + std::to_string(level) + ")");
+                    } else if (const auto* r = std::get_if<Reply>(&m)) replies.push_back(*r);
+                }
+            }
+        };
+        run(2);
+        const auto set = rig.sim->submit(server, far(rig, "Н", "Пр-I-1"));
+        (void)set;
+        run(120);
+        const bool today = level >= 6;
+        const bool linked = std::any_of(mirror.state.routes.begin(), mirror.state.routes.end(), [](const RouteInstance& r) { return r.next != RouteInstanceId::none; });
+        check(mirror.valid && mirror.state.routes.size() == 3 && linked == today && mirror.state.stations[0].compound == today && digests > 0,
+              (today ? "a console has the compound route (level " : "an older console has three routes and nothing of the rest (level ") + std::to_string(level) + ")");
+        // Its cancel at Н takes the others with it: the rule is the server's.
+        for (const auto& inst : mirror.state.routes)
+            if (rig.in().at(inst.route).start == rig.signal("Н")) (void)session.send(CancelRoute{inst.id});
+        run(80);
+        check(rig.st().routes.empty() && mirror.valid && mirror.state.routes.empty(), "a cancel at Н from it cancels all three");
+    }
+    // The wire: the command and the preview's answer there and back.
+    {
+        Rig rig(line, with(), at);
+        auto ask = far(rig, "Н", "Пр-I-1");
+        ask.chain = find_chains(rig.in(), ask.start, SignalId::none, ask.end.section).front();
+        Command command, back;
+        command.body = ask;
+        const auto error = command_from(command_value(command, rig.in()), rig.in(), back);
+        const auto* got = std::get_if<SetRoute>(&back.body);
+        check(error.empty() && got && got->compound && got->chain == ask.chain, "the command reads back: " + error);
+        command.body = rig.route("Н", "IП");
+        const auto plain = canonical_text(command_value(command, rig.in()));
+        check(plain.find("compound") == std::string::npos && plain.find("chain") == std::string::npos, "a plain command is written as before");
+        PreviewAnswer answer{7, ask.chain.front(), {Reason{ReasonCode::section_occupied, ref(rig.section("IАП")), {}, -1, true, ask.chain[1]}}, ask.chain};
+        wire::Type type{};
+        std::string text;
+        Message there;
+        check(wire::encode(Message{answer}, rig.in(), type, text), "the answer is a message");
+        const auto wrong = wire::decode(type, text, rig.in(), there);
+        const auto* same = std::get_if<PreviewAnswer>(&there);
+        check(wrong.empty() && same && same->chain == answer.chain && same->reasons == answer.reasons, "and reads back with its way: " + wrong);
+    }
+}
+
+// Rules 18: the three yellows of a reception onto a part of a track, up to the signal that divides it
+// (Infrastructure::three_yellows). On the line with two parks, Н → IП marked: straight, НМ1 at its end.
+void test_three_yellows(const std::shared_ptr<const sim::Line>& plain) {
+    if (!plain) return;
+    const std::string at = "Парковая";
+    auto infra = std::make_shared<Infrastructure>(*plain->infra);
+    infra->three_yellows.push_back({infra->signal(at + ":Н"), infra->section(at + ":IП")});
+    infra->finish();
+    check(infra->hash == plain->infra->hash, "the mark is not in the line's hash: an older console takes the line");
+    auto marked = std::make_shared<sim::Line>(*plain);
+    marked->infra = infra;
+    const std::shared_ptr<const sim::Line> line = marked;
+    for (const auto& r : infra->routes)
+        check(r.three_yellows == (r.kind == RouteKind::train && r.start == infra->signal(at + ":Н") && r.destination == infra->section(at + ":IП")),
+              "the mark is on its routes alone: " + r.name);
+    SignalId pre = SignalId::none;
+    for (std::size_t i = 0; i < infra->signals.size(); ++i)
+        if (infra->signals[i].kind == SignalKind::block && !infra->signals[i].als_only && infra->signals[i].next == infra->signal(at + ":Н")) pre = static_cast<SignalId>(i);
+    check(pre != SignalId::none, "a block signal stands before Н");
+    if (pre == SignalId::none) return;
+    const auto before = [&](const Rig& rig) { return rig.st().signals[ix(pre)].shown; };
+    {
+        // The line without the mark: one yellow, as rules 17 have it.
+        Rig rig(plain, {}, at);
+        rig.run(2);
+        (void)rig.command(rig.route("Н", "IП"));
+        rig.run(60);
+        check(rig.shown("Н") == Aspect::yellow && before(rig) == Aspect::green, "no mark: one yellow straight, the green before it");
+    }
+    {
+        Rig rig(line, {}, at);
+        rig.run(2);
+        const auto set = rig.command(rig.route("Н", "IП"));
+        check(set.outcome == Outcome::done, "Н → IП is set: " + rig.why(set));
+        rig.run(60);
+        check(rig.shown("Н") == Aspect::three_yellow, "up to the closed НМ1: three yellows, the way straight or not");
+        check(before(rig) == Aspect::yellow_flashing, "the signal before it: the yellow flashing");
+        check(rig.said("три жёлтых"), "the journal says so");
+        State back;
+        const auto error = state_from(state_value(rig.st(), rig.in()), rig.in(), back);
+        check(error.empty() && back == rig.st(), "the state with it reads back: " + error);
+        // НМ1 opens: what a straight reception shows; it closes: the three yellows again.
+        const auto on = rig.command(rig.route("НМ1", "IАП"));
+        rig.run(60);
+        check(rig.shown("НМ1") == Aspect::yellow && rig.shown("Н") == Aspect::green && before(rig) == Aspect::green, "НМ1 open: the green on Н, as before");
+        (void)rig.command(CancelRoute{on.instance});
+        rig.run(1);
+        check(rig.shown("НМ1") == Aspect::red && rig.shown("Н") == Aspect::three_yellow, "НМ1 closed: three yellows again");
+    }
+    {
+        Rig rig(line, {}, at);
+        rig.run(2);
+        (void)rig.command(rig.route("Н", "3П"));
+        rig.run(60);
+        check(rig.shown("Н") == Aspect::two_yellow, "onto a track the mark does not name: two yellows, a route signal at its end or not");
+    }
+    // The consoles by their level: before level 7 two yellows, every digest right.
+    check(state_level == 7 && for_level(6, Aspect::three_yellow) == Aspect::two_yellow && for_level(1, Aspect::three_yellow) == Aspect::two_yellow &&
+              for_level(7, Aspect::three_yellow) == Aspect::three_yellow,
+          "the three yellows are words of level 7");
+    for (const int level : {1, 5, 6, console_level}) {
+        Rig rig(line, {}, at);
+        sim::SeatOf seat;
+        seat.user = sim::player_user;
+        seat.session = 1;
+        seat.level = level;
+        sim::LocalSession session(*rig.sim, Role::dsp, rig.in().station(at), std::move(seat));
+        Mirror mirror;
+        mirror.infra = plain->infra; // an older console has the line without the mark
+        int digests = 0;
+        const auto run = [&](int ticks) {
+            for (int i = 0; i < ticks; ++i) {
+                session.on_step(rig.sim->step());
+                std::vector<Message> messages;
+                session.poll(messages);
+                for (auto& m : messages) {
+                    if (const auto* s = std::get_if<Snapshot>(&m)) mirror.apply(*s);
+                    else if (const auto* c = std::get_if<Changes>(&m)) check(mirror.apply(*c), "the changes follow one another");
+                    else if (const auto* d = std::get_if<Digest>(&m)) {
+                        ++digests;
+                        check(mirror.check(*d), "the copy agrees with the server's hash (level " + std::to_string(level) + ")");
+                    }
+                }
+            }
+        };
+        run(2);
+        (void)session.send(rig.route("Н", "IП"));
+        run(120);
+        const auto shown = mirror.state.signals[ix(rig.signal("Н"))].shown;
+        check(mirror.valid && digests > 0 && rig.shown("Н") == Aspect::three_yellow && shown == (level >= 7 ? Aspect::three_yellow : Aspect::two_yellow),
+              level >= 7 ? "this program's console has three yellows" : "an older console has two (level " + std::to_string(level) + ")");
+    }
+    // The lenses its picture needs: a third yellow where the mast's own set has fewer.
+    {
+        auto lit = std::make_shared<Infrastructure>(*infra);
+        const auto id = lit->signal(at + ":Н");
+        const auto lenses = [&](const std::string& own) {
+            lit->signals[ix(id)].lenses = own;
+            return lenses_shown(*lit, id);
+        };
+        check(lenses("ЖЖКЖ") == "ЖЖКЖ" && lenses("ЖЗКЖ") == "ЖЗКЖЖ" && lenses("ЖЗК") == "ЖЗКЖЖ" && lenses("").empty(), "three yellow lenses where the route shows them");
+        lit->three_yellows.clear();
+        lit->finish();
+        check(lenses("ЖЗК") == "ЖЗКЖ" && lenses("ЖЗКЖ") == "ЖЗКЖ", "without the mark two, as before (Н → 3П is over a minus)");
+    }
+}
+
 // Cars (rules 12, format 2): left standing by a train, stood before by a move, coupled to, taken to
 // another track by the headshunt and left there.
 void test_cars() {
@@ -3206,6 +4431,8 @@ int main(int argc, char** argv) {
     test_refusals(loaded.line);
     test_cancel(loaded.line);
     test_responsible(loaded.line);
+    test_released_route(loaded.line);
+    test_used_route_frees_signal(loaded.line);
     test_invitation(loaded.line);
     test_direction(loaded.line);
     test_control(loaded.line);
@@ -3214,10 +4441,14 @@ int main(int argc, char** argv) {
     test_ask_back_for_a_train(loaded.line);
     test_single_track_turns(single_track_line());
     test_shunting_end(loaded.line);
+    test_turned_back(loaded.line);
+    test_room_behind(loaded.line);
     test_dead_end(loaded.line);
     test_reception_rule(loaded.line);
     test_queue_rules(loaded.line);
     test_yard();
+    test_compound(two_parks_line());
+    test_three_yellows(two_parks_line());
     test_cars();
     test_beyond_entry(loaded.line);
     test_timetable_stops(loaded.line);

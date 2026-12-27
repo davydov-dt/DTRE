@@ -81,7 +81,7 @@ fn gtao(@builtin(global_invocation_id) id: vec3<u32>) {
     let falloff_add = falloff_from / falloff_range + 1.0;
     const PI = 3.14159265;
     var visibility = 0.0;
-    for (var slice = 0; slice < slices; slice = slice + 1) {
+    for (var slice = 0; slice < min(slices, 8); slice = slice + 1) {
         let phi = (f32(slice) + noise) * PI / f32(slices);
         let omega = vec2<f32>(cos(phi), -sin(phi)); // screen, y down
         let direction = vec3<f32>(omega.x, -omega.y, 0.0);
@@ -97,7 +97,7 @@ fn gtao(@builtin(global_invocation_id) id: vec3<u32>) {
         let low1 = cos(angle_n - PI * 0.5);
         var horizon0 = low0;
         var horizon1 = low1;
-        for (var step = 0; step < steps; step = step + 1) {
+        for (var step = 0; step < min(steps, 16); step = step + 1) {
             var s = (f32(step) + noise2) / f32(steps);
             s = s * s;
             let offset = omega * max(s * radius_px, f32(step) + 1.0);

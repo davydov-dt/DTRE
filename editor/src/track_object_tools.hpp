@@ -3,7 +3,8 @@
 // The map editor's objects on the track (docs/editor.md stage 5, parts
 // 2-3): the Track objects tool (U) and its window. A click on the track
 // places a signal, a speed post or a kilometre post generator (the
-// window's choice); speed posts and the generator: track_speed_posts.cpp.
+// window's choice); speed posts and the generator: track_speed_posts.cpp;
+// a train path: train_path_tools.hpp; a contact line: catenary_tools.hpp.
 // A signal of the route's
 // sigcfg.dat placed on the track under the cursor, a chosen one dragged
 // along the track, Tab: to the other side, F: turned round; its heads'
@@ -15,6 +16,8 @@
 // the World keeps them on their track when it is edited.
 
 #include "track_tools.hpp"
+#include "train_path_tools.hpp"
+#include "catenary_tools.hpp"
 
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/track/attach.hpp>
@@ -48,7 +51,7 @@ struct SignalPlacing {
 };
 
 // What a click on the track places.
-enum class TrackPlacing : std::uint8_t { signal, speed_post, chainage, platform, siding, level_crossing };
+enum class TrackPlacing : std::uint8_t { signal, speed_post, chainage, platform, siding, level_crossing, train_path, catenary };
 
 // A platform or siding: its name, a platform's station, least wait and
 // passengers, its length from its first end the way it faces.
@@ -146,7 +149,9 @@ public:
     // How a signal goes at a route point: on the nearest track's place, on
     // the point's side of it, facing the trains for which that side is
     // `stand` (right: they see it on their right).
-    [[nodiscard]] std::optional<SignalPlacing> placing_at(const glm::dvec3& point, double reach);
+    // `only`: on that track object alone (between tracks side by side the
+    // nearest is not always the one meant).
+    [[nodiscard]] std::optional<SignalPlacing> placing_at(const glm::dvec3& point, double reach, scene::ObjectId only = 0);
     // A signal of the sigcfg shape placed (one step): its model the shape's
     // file, its sub-objects shown those not optional and the optional ones
     // on by default, a head each SIGNAL_HEAD of them (its type the shape's,
@@ -200,6 +205,14 @@ public:
     // What a chosen speed post says changed (one step); `items_again`: its
     // items on its track and those within spec.abreast metres made again.
     std::string set_speed_post(const ObjectKey& key, const SpeedPostSpec& spec, bool items_again, const std::string& name);
+    // A post's sign as the game writes its number: the digits' texture, the
+    // plates (their places in the model, their turns) and the text's size
+    // (height, advance, raise); those given are set (one step). A new
+    // model's own: the posts placed after it and the generators copy them
+    // from this one.
+    std::string set_speed_post_sign(const ObjectKey& key, const std::optional<std::string>& digit_texture,
+                                    const std::optional<std::vector<track::SpeedPostPlate>>& plates,
+                                    const std::optional<std::array<float, 3>>& text_size, const std::string& name);
     // A speed post's spec as it is.
     [[nodiscard]] std::optional<SpeedPostSpec> speed_post_spec(const ObjectKey& key);
     // A kilometre post generator placed and its posts made (one step): the
@@ -231,6 +244,10 @@ public:
     // (walked along the track; the picture's line).
     [[nodiscard]] std::vector<glm::dvec3> span_line(const scene::Object& object);
 
+    // The train paths, the contact lines.
+    [[nodiscard]] TrainPathTools& train_paths() noexcept { return paths_; }
+    [[nodiscard]] CatenaryTools& contact_lines() noexcept { return lines_; }
+
     // What a click places, and the speed posts' and generators' settings.
     TrackPlacing placing = TrackPlacing::signal;
     std::string post_model;   // a template's model (speed posts and the generators' posts)
@@ -255,8 +272,14 @@ public:
     double step = 1.0;                               // m: dragged along in these (0: freely)
 
 private:
+    friend class TrainPathTools;
+    friend class TrackGroundTools;
+    friend class CatenaryTools;
     TrackTools& track_;
     TrackFrame frame_;
+    TrainPathTools paths_{*this, track_};
+    CatenaryTools lines_{*this, track_};
+    std::optional<ObjectKey> active_; // the choice's active object last seen (a train path, a contact line bring their tool's part)
     std::string attached_;
     const void* attached_route_ = nullptr;
     std::shared_ptr<const formats::SignalConfig> config_;

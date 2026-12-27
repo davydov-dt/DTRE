@@ -42,6 +42,8 @@ struct Hello {
     // A server's line: the other consoles are people's, with names (the
     // trains may still be a trainer's: `simulator`).
     bool people = false;
+    int level = 0; // the server's level of the wire's words (console_level); 0: this program's own, no wire between
+    [[nodiscard]] bool knows(const int words) const noexcept { return level == 0 || level >= words; }
 };
 
 // --- The state
@@ -76,8 +78,11 @@ struct Digest {
 // The game clock: the tick now, and how the simulator's time runs.
 struct Clock {
     Tick tick = 0;
-    int speed = 1; // ×1, ×2, ×5, ×10
+    int speed = 1; // ×1, ×2, ×5, ×10; a real line's: the server's, up to its most
     bool paused = false;
+    // The clock at tick 0 when it is another than told before (Hello::start_s): the server's game time was
+    // set, or runs ahead of the ticks. -1: as it was. An older console passes it by.
+    std::int64_t start_s = -1;
 };
 
 struct Link {
@@ -89,6 +94,7 @@ struct PreviewAnswer {
     std::uint64_t id = 0;
     RouteId route = RouteId::none;
     std::vector<Reason> reasons;
+    std::vector<RouteId> chain; // a compound route's: its routes in the train's order, `route` the first of them
 };
 
 // --- The train graph (ГИД): what a train did, as it happened
@@ -104,9 +110,10 @@ struct GraphEvent {
     StationId station = StationId::none; // where (its axis); none: a line's end
     std::string track;                   // the station track's number
     std::int64_t at_mm = 0;              // along the line
+    std::uint64_t hand = 0;              // put by hand: its GraphMark's id (graph_marks.hpp, with_hand_marks); the server's own events are automatic
 };
 
-// A mark on the graph. Three kinds:
+// A mark on the graph. Written by itself or by any dispatcher:
 //   text      a dispatcher's own words at a point of the graph (a time and a
 //             station or a place of a stretch), of a train's thread when he
 //             put it on one. Kept by the server, shown to every console of the
@@ -119,11 +126,27 @@ struct GraphEvent {
 //             of its kind (`seconds` against `norm`; the norms are the line's
 //             data, sim::Line::running: where the line gives none there is
 //             no such mark).
+// Put by a ДНЦ for his part of the line (level 5):
+//   possession  a track given for works («окно»), from `tick` to `until`, with
+//               his words: a track of a stretch (`where`) or a station's
+//               tracks (`station`, `tracks`; none named: the whole station).
+//               Ended before its time, `until` is that moment and `planned`
+//               the end it had.
+//   warning     a speed restriction («предупреждение»): `speed_kmh` on the
+//               same places, from `at_mm` to `to_mm` along the line, from
+//               `tick` to `until` (0: until it is ended), the reason in
+//               `text`.
+// Put by a ДСП for his station or by a ДНЦ (level 5):
+//   hand        a train's arrival, departure or passing (`event`) at
+//               `station` at `tick`, where the automatic one did not come.
+// All of them are the graph's: they close no track, change nothing in the
+// interlocking and are no part of a recording.
 // A mark comes again whole when it changes; `removed`: it is taken off. A
-// console asks for a new text mark with id 0, and to take one off with its id
-// and `removed`.
+// console asks for a new mark with id 0, to take one off with its id and
+// `removed`, to end a possession or a warning now with its id alone. Who may
+// is graph_marks.hpp's.
 struct GraphMark {
-    enum class Kind : std::uint8_t { text, held, overtime };
+    enum class Kind : std::uint8_t { text, held, overtime, possession, warning, hand };
     std::uint64_t id = 0;
     Kind kind = Kind::text;
     Tick tick = 0;  // the moment it stands at
@@ -140,6 +163,13 @@ struct GraphMark {
     std::string author; // his name
     Tick written = 0;
     bool removed = false;
+    // Level 5: a possession's, a warning's, a hand mark's.
+    ObjectRef where;                 // a stretch's track; none: at `station`
+    std::vector<std::string> tracks; // the station's tracks
+    Tick planned = 0;                // the end it had before it was ended early
+    std::int64_t to_mm = 0;
+    std::uint32_t speed_kmh = 0;
+    GraphEvent::Kind event = GraphEvent::Kind::passed;
     friend bool operator==(const GraphMark&, const GraphMark&) = default;
 };
 inline constexpr std::size_t graph_mark_text_limit = 200; // characters (code points, not bytes: Russian words take two each) of a text mark's words
@@ -265,7 +295,7 @@ public:
     virtual void voice(const VoiceAction& action) = 0;
     // A document to a train's driver; it comes back with its number and then with each new status.
     virtual void send_document(Document document) = 0;
-    // A text mark for the graph (its id 0), or one taken off (its id, `removed`); it comes back as a GraphMark.
+    // A mark for the graph (its id 0), one ended (its id) or taken off (its id, `removed`); it comes back as a GraphMark.
     virtual void mark(GraphMark mark) = 0;
 
     // What has come since the last call, in order.
@@ -282,21 +312,34 @@ public:
 //   2  rules 7: the yellow flashing, the aspects with the lunar white, the
 //      reason invitation_wrong_track;
 //   3  rules 8: the reason invitation_no_block;
-//   4  rules 11: a route instance's `source` (who asked a route of the queue).
+//   4  rules 11: a route instance's `source` (who asked a route of the queue);
+//   5  the graph's marks of the ДНЦ and by hand (GraphMark: possession,
+//      warning, hand). Not sent to an older console: its graph is without them;
+//   6  rules 16: the reason invitation_no_light; compound routes: the station's
+//      setting (StationState::compound), a route's `next`, the route a reason is
+//      about, the reason compound_off. An older console has the routes of a
+//      compound one each by itself, and asks for none;
+//   7  rules 18: the three yellows. An older console has two there;
+//   8  a train's cars and locomotives for its card (train_papers.hpp), asked for by
+//      the console: an older one never asks, nothing of the state is of it.
 // To a console of an older level the server writes the nearest of what that
 // console knows, in the state, in its changes and in the hash it checks its
 // copy against: such a console works as it did, without the new words. (A
 // word it does not know would not read there, and it would ask for the state
-// again without end.) A new word of the wire raises the level.
-inline constexpr int console_level = 4;
-// The level the state's words are all known from (the aspects of level 2, a
-// route's source of level 4): a console of it or above gets the state, its
-// changes and its hash as they are.
-inline constexpr int state_level = 4;
+// again without end.) A new word of the wire raises the level. A server says
+// its own in its answer to a seat (Hello::level): of an older one a console
+// asks nothing it has no words for.
+inline constexpr int console_level = 8;
+// The level the state's words are all known from (the aspects of levels 2 and
+// 7, a route's source of level 4, the compound routes of level 6): a console
+// of it or above gets the state, its changes and its hash as they are.
+inline constexpr int state_level = 7;
 [[nodiscard]] Aspect for_level(int level, Aspect aspect) noexcept;
 void for_level(int level, State& state);
 void for_level(int level, Changes& changes);
 void for_level(int level, std::vector<Reason>& reasons);
+// Has a console of that level the words for this mark?
+[[nodiscard]] bool for_level(int level, const GraphMark& mark) noexcept;
 
 // A console's copy of the state, kept by the messages.
 struct Mirror {

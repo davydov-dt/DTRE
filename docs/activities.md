@@ -42,7 +42,9 @@ enabled, `Permanent`, conditions and outcomes, kept as written).
   (the last car's rear there; RTS UNKNOWN) or its `TrainPlacement`; every
   `STATIC` service's trains, the last car's rear at `PointStart`, the train
   towards `PointHeading` (activity.pdf: "a point setting the train's
-  direction"). Each train and each car keeps its scenario ID (the service
+  direction"); a service placed whole (`ServicePlacement`) gives its two
+  points to its trains without a `TrainPlacement`, one with a `Path` and no
+  points puts them at the path's start. Each train and each car keeps its scenario ID (the service
   and train it started in; a car's ID adds its consist UiD), as RTS's
   14-character wagon IDs `ssss-tttt-nnnn` name them. A train whose stock is
   missing is left out (the log names the car).
@@ -91,7 +93,13 @@ enabled, `Permanent`, conditions and outcomes, kept as written).
 An event is armed while it is enabled, its activation level is above 0
 and its service has a train in play (the player's start service; one an
 `AssignService` gives the train; a traffic service once its train started;
-global events always). Once the trains
+global events always). Of any service, with a train in play or not, fire
+`ActivityStarts`, `OnMenuSelect`, `OnCloseMessageBox`, `ActivateOnTime` and
+`ActivateByTimer` (RTS `0x5C9C08`, `0x5CC91C`, CONFIRMED; an outcome of such
+an event without a `TrainID` is for no train, `0x5C8254`): scenarios keep
+their reports in services of their own, without a consist. openRTS passed
+them over till 2026-12-27, and "Ночная зимняя смена на ЭП2К" stopped after
+its first report. Once the trains
 stand and the loading screen is gone, the `ActivityStarts` events run;
 then every frame each armed event whose condition holds fires. A fired
 event runs its outcomes in order; `Suspend ( t )` pauses it for t s of game
@@ -111,7 +119,7 @@ Conditions run:
 | `PlayerBoardsTrain ( Area )` | the player in the train's cab (`CABIN`, `INTERIOR`, `SALON`; `EXTERIOR` not yet) |
 | `ReachLocation ( Location Radius ReachWith SpeedNotAbove SpeedNotBelow )` | `ReachWith` (activity.pdf; `Reach` read too): `WAGON_ANY` (default), `WAGON_ALL`, `WAGON_FRONT`, `WAGON_BACK`, `WAGON_PLAYER` / `PLAYER_POSITION` (the player's car); a car is in the radius when any of it is, coupler to coupler (the points at signals are the signal's place on the track: a cab past it by its overhang has passed it); speeds in m/s |
 | `CoupleCars ( ConjTrainID )` | the event's train and that one coupled |
-| `ReachReversePoint ( PointID )` | the train reached reverse point `PointID` of its path (from 0; an `AssignService`'s path counts anew): it stood at its end of the leg and went on to the next |
+| `ReachReversePoint ( PointID )` | the train reached reverse point `PointID` of its path (from 0; an `AssignService`'s path counts anew): the whole train stands on the track the point lies on, wherever on it, as RTS takes a player's reverse points (`paths.md`, "Reservations"; before 2026-12-25 within 30 m of the point), and goes on to the next leg |
 | `WagonState` | see below |
 | `OnActivationLevel ( WhenAbove ( a ) WhenBelow ( b ) )` | as its level changes (`SetActivationLevel`, `IncreaseActivationLevel`), above `a` or below `b` (the exams' failures: an event at level 0 set to 1) |
 | `ReachVelocity ( SpeedNotAbove ( v1 ) SpeedNotBelow ( v2 ) )` | the train's speed at or below `v1` (0: standing; 0.01 m/s allowed) or above `v2` |
@@ -160,7 +168,10 @@ others are not read yet (the log names them; the condition waits).
 Outcomes run: `ShowMessage` (a window, `ShowModal` holding the game,
 `Buttons` MB_OK / MB_OKCANCEL / MB_YESNO / MB_YESNOCANCEL, `Expires`),
 `PostMessage` (the F11 window), `ShowHint`, `Suspend`, `SetMainMenu`
-(the F8 menu; −1 none), `ShowActivityMenu`, `EnableEvent`,
+(the F8 menu; −1 none), `ShowActivityMenu`, `ModifyMenuItem ( MenuID
+MenuItemID Visible Enabled )` (1 shown / allowed, 0 hidden / greyed, −1 as
+it is; `0x5C3512`: `Enabled` 0 greys the item, though activity.pdf 41 has it
+the other way round; kept in a saved game), `EnableEvent`,
 `DisableEvent`, `ActivateEvent`, `IncreaseActivationLevel`,
 `SetActivationLevel` (service −1 the global events, −2 the event's),
 `SignalOverride` (the signal object standing at `Position`, all its heads:
@@ -180,7 +191,10 @@ keeps service `s`'s trains not started yet back, `SINGLE` / `SERIAL`
 lets them start at their times), `SetSpeedLimit ( v )` (m/s till the next
 one, not positive none: the driven train's DLL and the speed panel take
 it under the track's limit, traffic keeps under it; it goes with the
-train through `AssignService`), `SuccessfullyCompleteActivity`,
+train through `AssignService`), `StartIgnoringSignals ( NORMAL )` /
+`StopIgnoringSignals` and `StartIgnoringSpeedLimits` /
+`StopIgnoringSpeedLimits` (traffic, 2026-12-25; `docs/traffic.md`),
+`SuccessfullyCompleteActivity`,
 `ActivityFailed`. An outcome's `TrainID`
 names its train (default the event's).
 
@@ -264,6 +278,45 @@ that way: Novokuznetsk's "Скорый поезд 77" after the shunting, Kuban'
     standing ready at a stop, the key once.
   - `--capture-boarding` presses the key at 0.4 of `--capture-at` and
     prints the timetable when the capture ends.
+
+## Faster time (2026-12-25)
+
+As in RTS, by whether a scenario runs (single player; in a network game the
+server's clock is everyone's):
+
+- **In a scenario** Ctrl and + makes the whole game a step faster, Ctrl and -
+  a step slower, from x1 to x48 (held: on and on): with the clock alone ahead
+  the traffic and the timetable would fall apart.
+- **Without one** the same keys wind the clock alone, 2.5 minutes a step: the
+  sun, the light and the weather follow, the trains run as they did. The whole
+  game faster is there in the clock's panel ("The whole game faster").
+
+- **Keys:** Ctrl+Num+ and Ctrl+Num-; Ctrl+= and Ctrl+- on the top row, with
+  openRTS's key layout Ctrl+Shift+= (Ctrl+= is the boarding there).
+- **What goes faster:** the trains with their DLLs and brakes, the traffic,
+  the signals, a stop's boarding, a pickup's loading, a scenario's `Suspend`,
+  the clock with the day and the weather. Each is worked out in the same
+  steps as at x1, only more of them a frame, so a train brakes and couples
+  the same.
+- **What does not:** the engineer's walk, the sounds, a message and a hint on
+  the screen.
+- **On the screen:** the clock in the corner with "x10", shown while time
+  runs faster. The steps get 25 ms of a frame at most; a PC with no time for
+  all of them goes slower than asked, and the clock says how fast:
+  "x48 (x20)". The clock and the trains stay together.
+- A saved game starts at x1.
+- Automated runs: `OPENRTS_TEST_PACE=<n>[@<s>]`; with a sign (`+3@10`) so
+  many presses of the keys.
+
+In RTS (`rts1.exe`, CONFIRMED): the factor is `0x61D608`, 1..48 by 1, the keys
+Ctrl+= and Ctrl+- (`0x4038A1`, `0x4038F8`), not in a network game. The main
+loop runs the trains' step (`0x424488`) that many times with the frame's `dt`
+and moves the clock by `dt` each time (`0x550DF4`, `0x44DCFC`), and turns the
+clock on the screen on (`0x61D55C`). Without a scenario (`0x61D7CC` is 0) the
+loop at `0x44DC43` instead adds 150 s to the clock for every frame = is held and
+takes 150 s for -, 600 s with Shift, the trains not run; it does so only with
+`timeacceleration` set (`0x5E1682`, the flag 2 of `0x61D568`). The scenario's tick (`0x530D4C`) comes once a frame
+with the frame's `dt`; openRTS counts `Suspend` by the game's time instead.
 
 ## Not yet
 

@@ -226,9 +226,16 @@ Each answer goes into `docs/reverse/signals.md` with its confidence.
     dark and the ALSN read К until the train moved on (testers). It stays
     so while the train stands. The player's train (`SignalSystem::set_player`, the
     keyboard-driven one in the viewer) also runs the pass ahead of its other
-    end every step, as RTS does for train types 1 and 4; with a path, that
-    pass runs with `enabled` 0. What the train obeys and passes comes from
-    the end it moves towards.
+    end every step, as RTS does for train types 1 and 4. What the train
+    obeys and passes comes from the end it moves towards.
+  - **A train with a path looks along it** (2026-12-25): its lead is the end
+    the path leads by, whichever it last moved towards, unless it is running
+    the other way now (0.1 m/s or more). The other end has nothing reserved
+    and runs with `enabled` 0. Before, the reserved way was given to the end
+    of the last movement: after a reverse point, or coupled to cars ahead,
+    the signals of the way out stayed at danger until the train had gone
+    half a metre towards them, and a player who waits for the exit signal
+    never moves (testers). A traffic train read the signals behind it.
   - **Free-running:** heads no train approaches run with no chain
     (`next_sig_*` gives STOP). They do not run every step: see
     "Update cost" below.

@@ -523,6 +523,7 @@ dispatch::ObjectPanel panel_for(const dispatch::Console& console, const diagram:
     case diagram::PickKind::switch_: panel.title = ui::trf("Switch %s", pick.key.c_str()); break;
     case diagram::PickKind::section: panel.title = ui::trf("Section %s", pick.key.c_str()); break;
     case diagram::PickKind::train: panel.title = ui::trf("Train %s", pick.key.c_str()); break;
+    case diagram::PickKind::variant: panel.title = ui::trf("Variant button %s", pick.key.c_str()); break;
     }
     panel.note = tr("The mock-up has no data of this object.");
     return panel;

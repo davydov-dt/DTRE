@@ -8,6 +8,7 @@
 #include <iostream>
 
 #include <RmlUi/Core/Vertex.h>
+#include <openrts/renderer/webgpu_context.hpp>
 #include <openrts/renderer/webgpu_texture.hpp>
 
 namespace openrts::viewer {
@@ -507,6 +508,7 @@ std::uint32_t RmlRender::create_target(const std::uint32_t width, const std::uin
             target.release();
             return 0;
         }
+        renderer::clear_new_targets(impl.device, {target.image.level_views[0]});
     }
     std::uint32_t id = 0;
     if (!impl.free_targets.empty()) {

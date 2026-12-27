@@ -28,7 +28,7 @@ fn cs_erode(@builtin(global_invocation_id) id: vec3<u32>) {
     if (any(t >= vec2<i32>(size))) {
         return;
     }
-    let r = i32(c.size.y);
+    let r = min(i32(c.size.y), 5);
     var least = 1e9;
     for (var y = -r; y <= r; y = y + 1) {
         for (var x = -r; x <= r; x = x + 1) {
@@ -46,7 +46,7 @@ fn cs_dilate(@builtin(global_invocation_id) id: vec3<u32>) {
     if (any(t >= vec2<i32>(size))) {
         return;
     }
-    let r = i32(c.size.y);
+    let r = min(i32(c.size.y), 5);
     var most = -1e9;
     for (var y = -r; y <= r; y = y + 1) {
         for (var x = -r; x <= r; x = x + 1) {

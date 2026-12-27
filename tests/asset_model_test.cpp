@@ -313,14 +313,16 @@ void cache_checks() {
 
 // Every shape of an installation: the importer against the shape, the
 // round trip, and the cache gives back what was imported.
-void content_checks(const std::filesystem::path& root) {
+// `part` of `parts`: every parts-th file from the part-th (ctest runs the
+// parts side by side: a new file's first reading waits for the antivirus).
+void content_checks(const std::filesystem::path& root, const std::size_t part, const std::size_t parts) {
     namespace fs = std::filesystem;
     core::Vfs vfs;
     core::mount_installation(vfs, root, core::load_installation_config(root));
     const auto cache = openrts::tests::test_temp_folder("openrts-asset-model-cache");
     fs::remove_all(cache);
     assets::set_model_cache_directory(cache);
-    std::size_t shapes = 0, failed = 0, cached = 0;
+    std::size_t shapes = 0, failed = 0, cached = 0, file = 0;
     for (const char* folder : {"ROUTES/Kuban_RTS/SHAPES", "GLOBAL/SHAPES"}) {
         const auto directory = core::VirtualPath::parse(folder);
         if (!directory || !vfs.is_directory(*directory)) {
@@ -331,7 +333,7 @@ void content_checks(const std::filesystem::path& root) {
             if (entry.directory) continue;
             std::string extension(entry.path.extension());
             std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (extension != ".s") continue;
+            if (extension != ".s" || file++ % parts != part) continue;
             const auto body = formats::load_binary_shape_body(vfs, entry.path);
             if (!body.ok()) continue;
             const auto shape = formats::parse_binary_shape_model(*body.body);
@@ -399,8 +401,8 @@ void texture_checks() {
 
 // Every ACE of Kuban_RTS's and GLOBAL's TEXTURES: the importer gives what
 // the decoder gave, and it survives the container.
-void texture_content_checks(const core::Vfs& vfs) {
-    std::size_t count = 0, bad = 0;
+void texture_content_checks(const core::Vfs& vfs, const std::size_t part, const std::size_t parts) {
+    std::size_t count = 0, bad = 0, file = 0;
     for (const char* folder : {"ROUTES/Kuban_RTS/TEXTURES", "GLOBAL/TEXTURES"}) {
         const auto directory = core::VirtualPath::parse(folder);
         if (!directory || !vfs.is_directory(*directory)) continue;
@@ -408,7 +410,7 @@ void texture_content_checks(const core::Vfs& vfs) {
             if (entry.directory) continue;
             std::string extension(entry.path.extension());
             for (auto& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (extension != ".ace") continue;
+            if (extension != ".ace" || file++ % parts != part) continue;
             const auto before = formats::decode_ace_rgba(vfs, entry.path);
             if (!before.ok()) continue;
             ++count;
@@ -425,16 +427,20 @@ void texture_content_checks(const core::Vfs& vfs) {
 
 } // namespace
 
+// openrts_asset_model_test [<installation> [<part, from 0> <parts>]]
 int main(const int argc, char* argv[]) {
     container_checks();
     small_checks();
     cache_checks();
     texture_checks();
     if (argc > 1) {
-        content_checks(argv[1]);
+        const std::size_t parts = argc > 3 ? std::stoul(argv[3]) : 1, part = argc > 3 ? std::stoul(argv[2]) : 0;
+        check(part < parts, "a part from 0 to the parts less one");
+        if (part >= parts) return 1;
+        content_checks(argv[1], part, parts);
         core::Vfs vfs;
         core::mount_installation(vfs, argv[1], core::load_installation_config(argv[1]));
-        texture_content_checks(vfs);
+        texture_content_checks(vfs, part, parts);
     }
     if (failures) {
         std::cerr << failures << " check(s) failed\n";

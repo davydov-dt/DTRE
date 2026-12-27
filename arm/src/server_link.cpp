@@ -2,14 +2,19 @@
 
 #include "server_link.hpp"
 
+#include <openrts/core/core.hpp>
 #include <openrts/net/connection.hpp>
+#include <openrts/net/datagram.hpp>
 #include <openrts/net/packages.hpp>
 #include <openrts/net/v2/signalling.hpp>
 #include <openrts/net/voice.hpp>
 #include <openrts/ui/text.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <deque>
+#include <iostream>
+#include <map>
 #include <mutex>
 #include <string_view>
 #include <thread>
@@ -26,8 +31,11 @@ struct ServerLink::Shared {
     std::atomic<int> state = static_cast<int>(State::connecting);
     std::mutex mutex;
     std::string error;
-    // The selector's talks that came (the window's thread alone: the wire fills it, the workplace takes it).
+    // The selector's talks that came (the window's thread alone: the wire fills it, the workplace takes it),
+    // each speaker's put together from the datagrams; whether they come and go by UDP.
     std::vector<dispatch::VoicePacket> voice_in;
+    std::map<std::uint32_t, net::VoiceCollector> voices;
+    bool voice_by_udp = false;
 };
 
 namespace {
@@ -38,6 +46,8 @@ std::string refusal_text(const net::LoginResult& result, const std::string& addr
     // A refusal first: the library fills its error text for one too.
     if (result.refusal) {
         using R = net::v2::RefuseReason;
+        if (!result.refusal->needs.empty())
+            return trf("the server takes openRTS %s or newer, this АРМ is %s: update openRTS", result.refusal->needs.c_str(), std::string(core::version()).c_str());
         switch (result.refusal->reason) {
         case R::revision: return tr("the server is of another version of openRTS: no protocol revision in common");
         case R::bad_nick: return tr("the name is empty or longer than 15 characters");
@@ -76,14 +86,26 @@ public:
     [[nodiscard]] bool receive(std::uint32_t& type, std::string& text) override {
         if (queue_.empty()) {
             // What the game sends a console besides (its map's state, the chat, the radio's talks) is not the
-            // АРМ's: left. The selector's talks are.
+            // АРМ's: left. The selector's talks are, and the UDP they may go by.
             for (const auto& package : shared_->connection.receive()) {
+                if (package.id == net::id(net::Package::openrts_udp_offer)) {
+                    if (const auto offer = net::decode_openrts_udp_offer(package.body))
+                        (void)shared_->connection.open_datagrams(offer->token, offer->port);
+                    continue;
+                }
                 if (package.id != net::id(net::Package::openrts_voice)) continue;
                 auto frame = net::decode_voice(package.body);
                 if (!frame || !frame->selector) continue;
                 auto& in = shared_->voice_in;
                 if (in.size() > 500) in.erase(in.begin(), in.begin() + 100); // nobody takes them: the oldest go
-                in.push_back({frame->speaker, frame->sequence, frame->last, std::move(frame->opus)});
+                const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                auto& voice = shared_->voices[frame->speaker];
+                for (auto& one : voice.take(std::move(*frame), now))
+                    in.push_back({one.speaker, one.sequence, one.last, std::move(one.opus), one.begins, one.restored});
+            }
+            if (const bool live = shared_->connection.datagrams_live(); live != shared_->voice_by_udp) {
+                shared_->voice_by_udp = live;
+                std::cout << (live ? tr("net: the voice by UDP") : tr("net: the voice by TCP (no UDP answer)")) << std::endl;
             }
             for (auto& message : shared_->connection.messages()) {
                 if (!net::v2::is_signalling(message.type)) continue;
@@ -105,7 +127,9 @@ private:
 } // namespace
 
 ServerLink::ServerLink(ServerAsk ask) : ask_(std::move(ask)), shared_(std::make_shared<Shared>()) {
-    shared_->connection.set_program("openrts-arm");
+    shared_->connection.set_program("openrts-arm " + core::version_text());
+    // By TCP over a stalled link: words a second old are worth nothing when it moves again.
+    shared_->connection.set_expiry(net::id(net::Package::openrts_voice), 1000);
     // The thread keeps the connection alive until its login ends, whatever happens to the window meanwhile.
     std::thread([shared = shared_, ask = ask_] {
         const auto result = shared->connection.connect(ask.address, net::from_utf8(ask.nick), 10000, true, net::from_utf8(ask.password), net::Protocol::v2);
@@ -151,10 +175,7 @@ void ServerLink::send_voice(const dispatch::VoicePacket& packet) {
     frame.last = packet.last;
     frame.selector = true;
     frame.opus = packet.opus;
-    const auto body = net::encode_voice(frame);
-    auto& connection = shared_->connection;
-    if (connection.datagrams_live() && connection.send_datagram(net::id(net::Package::openrts_voice), body)) return;
-    (void)connection.send(net::id(net::Package::openrts_voice), body);
+    shared_->connection.send_voice(std::move(frame));
 }
 
 std::vector<dispatch::VoicePacket> ServerLink::take_voice() {

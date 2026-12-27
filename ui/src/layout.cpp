@@ -83,6 +83,15 @@ bool wrapped_button(const char* label) {
     return ImGui::Button(lines.c_str());
 }
 
+bool standing_route_row(const char* label, const char* words, const char* id, const bool selected) {
+    std::string text = std::string(label) + " — " + words;
+    if (ImGui::CalcTextSize(text.c_str()).x > ImGui::GetContentRegionAvail().x) text = std::string(label) + "\n    " + words;
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.8f, 1.0f, 1.0f));
+    const bool clicked = ImGui::Selectable((text + "##" + id).c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick);
+    ImGui::PopStyleColor();
+    return clicked;
+}
+
 void wrapped_text(const char* text, const char* text_end) {
     ImGui::PushTextWrapPos(wrap_pos_here());
     ImGui::TextUnformatted(text, text_end);

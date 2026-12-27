@@ -54,6 +54,7 @@ enum class Aspect : std::uint8_t {
     green_white,
     two_yellow_white,
     yellow_flashing_yellow_white,
+    three_yellow, // a reception onto a part of a track, up to the signal that divides it
 };
 
 struct SignalState {
@@ -87,12 +88,32 @@ struct Release {
     std::optional<Point> at; // the timer's place in grid units; none: the section's middle
 };
 
-enum class PickKind : std::uint8_t { signal, switch_, section, train };
+enum class PickKind : std::uint8_t { signal, switch_, section, train, variant };
 
 struct Pick {
     PickKind kind = PickKind::signal;
     std::string key;
     friend bool operator==(const Pick&, const Pick&) = default;
+};
+
+// The control lamp of a stretch's track, an arrow over it (a dispatcher among the testers, 2026-12-25):
+// green while it is free and runs from the station, yellow while it runs to it, red with a train on it
+// whichever way it runs, flashing while the direction changes.
+struct StretchControl {
+    int dir = +1; // on the diagram
+    bool receiving = true;
+    bool busy = false;
+    bool changing = false;
+};
+
+// A variant button («В4», signalling/variants.hpp): a small white dot with its name beside the piece of
+// track its ways run over. One that is not open is not under the mouse: a click there is the track's, as if
+// it were not drawn.
+struct VariantDot {
+    std::string name;
+    std::vector<Point> at; // that piece as the diagram draws it, end to end
+    bool open = false;     // it can be pressed now
+    bool lit = false;      // with the light-blue frame of a route's possible ends
 };
 
 struct LiveState {
@@ -108,14 +129,20 @@ struct LiveState {
     std::map<std::string, Release, std::less<>> release;
     // A stretch's track's direction now ("left"/"right" -> "I"/"II" -> +1/-1).
     std::map<std::string, std::map<std::string, int, std::less<>>, std::less<>> stretch_dir;
+    std::map<std::string, StretchControl, std::less<>> stretch_controls; // by the block it stands over
     std::vector<Pick> selected;
     std::set<std::string, std::less<>> candidate_signals;
     std::set<std::string, std::less<>> candidate_tracks; // sections of possible route ends
     std::vector<Point> foul_joints;                      // out-of-gauge joints: red
+    std::vector<VariantDot> variants;
 
     // Sets the switches of a route (as the interlocking reports them).
     void set_route(const RouteDef& route);
 };
+
+// The control's colour now (`lit`: the flashing's phase), and its arrow round `centre`, `length` px long.
+[[nodiscard]] ImU32 control_colour(const StretchControl& control, bool lit);
+void draw_control_arrow(ImDrawList* list, ImVec2 centre, float length, int dir, ImU32 colour);
 
 enum class Style : std::uint8_t { arm, relay };
 
@@ -170,6 +197,11 @@ struct Geometry {
     std::map<std::string, ImRect, std::less<>> signal_boxes;
     std::map<std::string, ImRect, std::less<>> switch_boxes;
     std::map<std::string, ImRect, std::less<>> train_boxes;
+    std::map<std::string, ImRect, std::less<>> variant_boxes; // the dot with its name
+    std::map<std::string, ImRect, std::less<>> variant_names; // the letters alone, without the dots
+    std::map<std::string, ImRect, std::less<>> variant_dots;  // the dots alone
+    std::map<std::string, std::array<ImVec2, 2>, std::less<>> variant_leaders; // from the track to a dot that needs it
+    std::vector<ImRect> names; // the other names on the diagram and the signals, as drawn: what the buttons keep off
     [[nodiscard]] ImVec2 to_screen(Point p) const noexcept {
         return {origin.x + static_cast<float>(p.x) * unit, origin.y - static_cast<float>(p.y) * unit_y};
     }

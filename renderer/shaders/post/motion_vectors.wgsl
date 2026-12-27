@@ -35,7 +35,7 @@ struct MovingBoxes {
 // player's train's (params.train_motion).
 fn train_then(place: vec4<f32>) -> vec4<f32> {
     let point = vec4<f32>(place.xyz / place.w, 1.0);
-    let count = min(cars.count, arrayLength(&cars.boxes));
+    let count = min(min(cars.count, arrayLength(&cars.boxes)), 256u);
     for (var i = 0u; i < count; i = i + 1u) {
         let local = (cars.boxes[i].to_local * point).xyz;
         if (all(local >= cars.boxes[i].low.xyz) && all(local <= cars.boxes[i].high.xyz)) {

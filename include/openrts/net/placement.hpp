@@ -33,6 +33,9 @@
 //                    for it alone over its file's, one object on the line:
 //                    { mass: 61000, "brakes.max_brake_force": 90000 };
 //                    docs/mods-api.md §6.5; 2026-12-19)
+//   destination <load|unload|none> <auto|hand|nowhere> <key>   (optional, the car
+//                    before: where it goes to be worked, docs/cargo.md
+//                    "Destinations"; "none hand" has no key; 2026-12-25)
 //   end
 // The kind is RTS's (0 STATIC, 1 PLAYER, 2 TRAFFIC, 3 LOOSE), the subtype
 // the console's category (0 other, 1 passenger, 2 freight), the state
@@ -55,6 +58,7 @@ struct PlacementCar {
     Bytes cargo;         // its loads: car_cargo's (0x461C) body past the train and the car, empty: none kept
     std::uint64_t id{};  // its lasting number on the server (protocol v2, "id" line), 0: none kept
     std::string data;    // the fields set for it alone ("data" line), empty: none
+    std::string destination; // where it goes to be worked ("destination" line, industry::destination_line), empty: none kept
     [[nodiscard]] std::uint8_t chocks() const noexcept { return static_cast<std::uint8_t>((flags >> 8) & 3u); }
 };
 

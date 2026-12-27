@@ -34,6 +34,20 @@ flashing lights on Kuban, Chernyshevsk, ДЖД and Kievskij hod
 (`R-rrcros_lighters.s`: 40 frames at 30 fps, placed as `Static`) stood
 dark before (testers 2026-12-03). openRTS: `viewer/src/viewer_scene.cpp`.
 
+RTS does the same (CONFIRMED 2026-12-27: `0x40B1DC` takes the flag,
+`0x4B2B3C` adds the time x the frame rate and wraps at the frame count), but
+**an animation of one frame does not play**: up to one frame `0x4AD23A` takes
+frame 0. openRTS played those too, 30 swings a second, seen as gates opening
+and closing slowly by themselves (the screen's frames against the 30 a
+second): Pavlovsk's depot gates at Danilovo, `rm_vorota2_2.s` with the flag
+(testers 2026-12-27). Of one frame are only gates and doors: `rm_vorota2_2.s`,
+`rm_vorota3_2.s`, `rzduz_door*.s`, `rzduz_animdoor_gr.s` (Pavlovsk 29 objects,
+Chernyshevsk 41, Stepy Priazovya 18, Novokuznetsk 4). They stand at frame 0,
+which is not always the pose without the flag: `rzduz_door*.s` stand open
+with it and shut without. Such gates are plain scenery: no train opens them,
+in RTS or in openRTS; those that a train opens are `LevelCr` objects (below).
+`renderer::rts::looped_frame`, `tests/rts_material_test.cpp`.
+
 **Objects without a model (2026-12-20):** an object whose shape is found
 neither in the route's `SHAPES` nor in `GLOBAL` is not drawn, by RTS or by
 openRTS, and neither says so (testers: objects carried from one route to
@@ -115,9 +129,9 @@ serious anim )` (60, 60, 5 s), and `TrItemId ( 0 n )` for its track items,
   get warned + closed (0, 1, 2) for the cars.
 - **The shape (`0x420E7C`):** nodes whose names start with `gate` swing to
   the closed frame (the last key) and back; nodes named `signal*` swing to and
-  fro while warned. PROBABLE: openRTS takes `LevelCrTiming`'s third value as
-  the gates' swing time and 2 s for a light's swing (RTS scales the node's
-  frame count by them, `0x448578`).
+  fro while warned. A gate swings for `LevelCrTiming`'s third value, a light
+  for 2 s (CONFIRMED 2026-12-27: `0x448578` gives the node the frame rate x
+  that time as its frame count, whatever the shape's own).
 - **The bell:** `crossing.sms` (the route's `SOUND`, else the global one) at
   the crossing, trigger 3 when it closes or warns, 4 when it opens.
 
@@ -139,7 +153,13 @@ openRTS: `simulation/src/crossings.cpp` (the state), `viewer/src/crossing_view.c
   after moving therefore keeps it closed; a train that has not moved since it
   appeared holds it only while standing on it (an activity's standing
   consist, a cut-off group, a train just placed or loaded must not close the
-  crossing ahead for the whole session). The 14 s and 8 s are openRTS's
+  crossing ahead for the whole session). A train heads another way only
+  once it has gone 1 m that way (2026-12-27, both modes): stopped by the
+  train's brake with the engine's own released, its front is thrown back 7 to
+  16 cm at 0.17 to 0.34 m/s, and the crossing it had left closed for the whole
+  stop; nor does a speed trembling about nought swing the gates. The first
+  metre of a train that has not moved yet counts the same. The 14 s and 8 s
+  are openRTS's
   defaults, not RTS's: TsSh-530-11 (9.4) requires the interval from the
   lights to the barrier and the short-loss-of-shunt protection to be measured
   and checked, but leaves their values to the crossing's project. The cars'
@@ -154,8 +174,9 @@ openRTS: `simulation/src/crossings.cpp` (the state), `viewer/src/crossing_view.c
   distance, warned below `LevelCrTiming`'s first value. The gates swing for
   `LevelCrTiming`'s third value. A stopped train marks only the items under it,
   so it opens the crossing ahead, as RTS does; a train that has never moved
-  marks nothing ahead either. Two deliberate differences of openRTS's state
-  model: `closed` also reports `warned` (the route's usual warning time is
+  marks nothing ahead either. Three deliberate differences of openRTS: the
+  first metre another way does not count (above; it stands again below
+  0.02 m/s, moves above 0.05), `closed` also reports `warned` (the route's usual warning time is
   longer than the closing one, so RTS has both anyway), and the road item's
   state follows the mode, so the cars stop differently (below).
 
@@ -164,8 +185,9 @@ openRTS: `simulation/src/crossings.cpp` (the state), `viewer/src/crossing_view.c
   gates, as MSTS and Open Rails do. Pavlovsk uses `LevelCr` for depot gates,
   `rm_vorota2.s` (nodes `Box`, `Box.1`: frame 0 across the track, frame 1
   turned 85 degrees, open); they stood shut while trains went through them.
-  UNKNOWN whether RTS does: rts1.exe has the `gate` it compares names with
-  (UTF-16, `0x1E13FE` in the file), a fallback is not seen.
+  The route's later version names them `GATE1`, `GATE2`. RTS has no such
+  fallback (CONFIRMED 2026-12-27): `0x420E7C` marks only the nodes named
+  `gate*` and `signal*`, and `0x4B2CD6` moves only marked ones.
 - **Turned as placed (fixed 2026-11-09):** the world reader took every
   field of a `LevelCr`, `Forest` or `CarSpawner` into the kind's own branch,
   `QDirection` too, and lost it: every crossing, forest and car spawner
@@ -355,10 +377,15 @@ openRTS: `viewer/src/particle_effects.cpp` (`PrecipitationView`).
   0.3 s, not 8 % a second (`ExhaustSource::drift_time`): a running engine's
   smoke lies back from its stack instead of standing straight up over it.
   The snow off the wheels keeps RTS's fade.
+- openRTS (2026-12-25): a car too far to be drawn sends no smoke (thirty
+  TRAFFIC diesels all along the line took most of a frame). RTS counts the
+  puffs by the frame's time: on a faster computer more of them, each living
+  shorter; that is kept.
 - **Drawn (`0x50E4F8`):** a camera-facing quad, half its size the puff's size x
   the nozzle width, coloured by the exhaust's colour and lit as facing up.
 
-openRTS: `viewer/src/particle_effects.cpp` (`SmokeView`).
+openRTS: `viewer/src/smoke_puffs.cpp` (`SmokePuffs`: the puffs),
+`viewer/src/particle_effects.cpp` (`SmokeView`: drawn).
 
 ## Viewer
 

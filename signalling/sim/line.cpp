@@ -253,6 +253,7 @@ Value scenario_value(const Scenario& s) {
     canon::put(v, "rules", canon::text(s.professional ? "professional" : "game"));
     if (s.dnc_bot) canon::put(v, "dnc", canon::boolean(true));
     if (s.no_beyond_consent) canon::put(v, "beyond_consent", canon::boolean(false));
+    if (s.quick_release) canon::put(v, "release_delay", canon::boolean(false));
     if (s.dynamics) canon::put(v, "dynamics", canon::boolean(true));
     if (!s.profile.empty()) canon::put(v, "profile", canon::text(s.profile));
     Value controls = canon::object();
@@ -263,6 +264,11 @@ Value scenario_value(const Scenario& s) {
         else canon::put(controls, h.station, canon::number(h.user));
     }
     canon::put(v, "controls", std::move(controls));
+    if (!s.compound.empty()) {
+        Value stations = canon::array();
+        for (const auto& station : s.compound) stations.items.push_back(canon::text(station));
+        canon::put(v, "compound", std::move(stations));
+    }
     Value trains = canon::array();
     for (const auto& t : s.trains) trains.items.push_back(train_plan_value(t));
     canon::put(v, "trains", std::move(trains));
@@ -284,6 +290,7 @@ std::string scenario_from(const Value& v, Scenario& s) {
     s.professional = rules == "professional";
     s.dnc_bot = canon::flag(v.find("dnc"));
     if (const Value* consent = v.find("beyond_consent")) s.no_beyond_consent = !canon::flag(consent);
+    if (const Value* delay = v.find("release_delay")) s.quick_release = !canon::flag(delay);
     s.dynamics = canon::flag(v.find("dynamics"));
     s.profile = canon::string(v.find("profile"));
     if (const Value* controls = v.find("controls"); controls && controls->is_object())
@@ -305,6 +312,8 @@ std::string scenario_from(const Value& v, Scenario& s) {
             }
             s.controls.push_back(std::move(h));
         }
+    if (const Value* stations = v.find("compound"); stations && stations->is_array())
+        for (const auto& station : stations->items) s.compound.push_back(canon::string(&station));
     if (const Value* trains = v.find("trains"); trains && trains->is_array())
         for (const auto& item : trains->items) {
             TrainPlan t;

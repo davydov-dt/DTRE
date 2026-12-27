@@ -2,8 +2,7 @@
 
 Status: structure checked on content (`A1tPnt3dBLft.s` and 900 sampled shapes
 from GLOBAL, TRAINSET and Kuban); RTS loading read from `0x43A944`, wagon
-bindings from `0x4F0BC8`. The RTS function that evaluates a frame is not
-traced. Implemented in openRTS: `formats/shape_binary` (parsing, binding by
+bindings from `0x4F0BC8`, a frame's evaluation from `0x4ACEEC`. Implemented in openRTS: `formats/shape_binary` (parsing, binding by
 name), `formats/shape_animation` (evaluation), per-instance frames in the
 renderer, switch blades driven by junctions in the viewer.
 
@@ -92,11 +91,17 @@ parents), and vertices stay bound to one matrix through their vertex state.
     junction is thrown, and the closed blade matches the branch (MainRoute
     straight: right blade closed; right branch: left blade closed).
 
-### UNKNOWN
+### CONFIRMED (the evaluation, `0x4ACEEC`, 2026-12-27)
 
-- **Interpolation:** whether RTS uses slerp or nlerp, and how it clamps or
-  wraps frames between keys (the evaluation function is not found yet).
-  openRTS uses slerp and clamps.
+- **Interpolation:** nlerp: the two keys' quaternions are blended by their
+  components (one negated when their dot product is negative) and the matrix
+  is made with the length divided out. A frame before the first key or after
+  the last takes that key. openRTS uses slerp and clamps the same way.
+- **One frame:** when the node's frame count is 1 or less, the frame is 0
+  whatever its state says (`0x4AD23A`). An `Animate` static of such a shape
+  stands still (docs/world-objects.md).
+- **A frame of a moved node** (its state's kind not 0): the first key + the
+  state's frame / (count - 1) x the keys' span.
 
 ## What drives the frame
 

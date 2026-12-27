@@ -52,7 +52,7 @@ public:
     void render(float* out, std::uint64_t frames);
     // A test's microphone: samples as if it had caught them (48 kHz, mono).
     void feed_microphone(const float* samples, std::size_t count);
-    // The talks heard now (their streams not played out yet).
+    // The talks heard now (a frame of each in the last half a second).
     [[nodiscard]] std::size_t talks() const;
 
 private:

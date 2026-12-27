@@ -48,6 +48,11 @@ const CarComponents* CarRegistry::find_components(const CarId id) const noexcept
     return it != components_.end() ? &it->second : nullptr;
 }
 
+CarComponents* CarRegistry::find_components(const CarId id) noexcept {
+    const auto it = components_.find(id.value);
+    return it != components_.end() ? &it->second : nullptr;
+}
+
 CarId CarRegistry::for_server_uid(const std::uint32_t uid, const std::set<std::uint32_t>& taken) {
     if (const auto it = by_uid_.find(uid); it != by_uid_.end() && alive_.contains(it->second) && !taken.contains(it->second))
         return CarId{it->second};

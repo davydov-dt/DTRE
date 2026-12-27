@@ -11,9 +11,10 @@ namespace {
 constexpr std::uint32_t bell_rate = 44100;
 constexpr double pi = 3.14159265358979323846;
 
-} // namespace
-
-std::shared_ptr<const audio::AudioClip> make_approach_bell(const std::uint32_t seed) {
+// An electric bell's rings, each of `ringing` s of strikes begun every
+// `every` s, the gong dying away after the last one; `pitch` of the small gong's.
+std::shared_ptr<const audio::AudioClip> make_bell(const std::uint32_t seed, const double pitch, const int rings, const double ringing, const double every,
+                                                  const double dying) {
     // The gong's modes (a small steel bell's, not tuned: inharmonic), each a
     // two-pole resonator struck by the hammer: its frequency, loudness and
     // how long it rings (s, to 1/e).
@@ -22,8 +23,8 @@ std::shared_ptr<const audio::AudioClip> make_approach_bell(const std::uint32_t s
         double y1 = 0.0, y2 = 0.0;
     };
     std::array<Mode, 4> modes{{{1460.0, 1.0, 0.35}, {3110.0, 0.55, 0.20}, {4950.0, 0.35, 0.12}, {7240.0, 0.20, 0.07}}};
-    constexpr double ringing = 0.5;  // s of strikes (testers: a bell of 0.5 s)
-    constexpr double length = 0.62;  // with the gong dying away after
+    for (auto& m : modes) m.hz *= pitch;
+    const double length = (rings - 1) * every + ringing + dying;
     constexpr double strike = 1.0 / 22.0;
     const auto n = static_cast<std::size_t>(length * bell_rate);
     std::vector<float> out(n, 0.0f);
@@ -34,10 +35,11 @@ std::shared_ptr<const audio::AudioClip> make_approach_bell(const std::uint32_t s
     };
     // The strikes, a little uneven as an armature's.
     std::vector<std::size_t> strikes;
-    for (double t = 0.0; t < ringing;) {
-        strikes.push_back(static_cast<std::size_t>(t * bell_rate));
-        t += strike * (1.0 + 0.06 * noise());
-    }
+    for (int ring = 0; ring < rings; ++ring)
+        for (double t = 0.0; t < ringing;) {
+            strikes.push_back(static_cast<std::size_t>((ring * every + t) * bell_rate));
+            t += strike * (1.0 + 0.06 * noise());
+        }
     std::size_t next = 0;
     std::size_t since = n; // samples since the last strike
     for (std::size_t i = 0; i < n; ++i) {
@@ -72,6 +74,17 @@ std::shared_ptr<const audio::AudioClip> make_approach_bell(const std::uint32_t s
     clip->frames = out.size();
     clip->samples = std::move(out);
     return clip;
+}
+
+} // namespace
+
+// Half a second of strikes (testers: a bell of 0.5 s).
+std::shared_ptr<const audio::AudioClip> make_approach_bell(const std::uint32_t seed) {
+    return make_bell(seed, 1.0, 1, 0.5, 0.5, 0.12);
+}
+
+std::shared_ptr<const audio::AudioClip> make_home_bell(const std::uint32_t seed) {
+    return make_bell(seed, 0.62, 3, 0.2, 0.42, 0.2);
 }
 
 } // namespace openrts::viewer

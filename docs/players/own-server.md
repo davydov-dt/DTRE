@@ -33,8 +33,8 @@ server's window stops the server.
   local address, for example `192.168.1.10`.
 - **Over the internet:** open (forward) the server's port on your router.
   **TCP 800** is needed; open **UDP 800** too if you switch on "Positions
-  over UDP (experimental)" in the server's window. Give the players your
-  external address or name.
+  over UDP (experimental)" in the server's window: the voice goes by it
+  too. Give the players your external address or name.
 - **Without touching the router:** everyone plays in one virtual network
   (Radmin VPN, ZeroTier and the like) and joins by its address.
 

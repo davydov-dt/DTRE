@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <openrts/formats/cargo.hpp>
@@ -19,8 +20,14 @@ template <typename T>
 class Type;
 } // namespace openrts::reflect
 
+namespace openrts::formats {
+struct ConsistFreight;
+struct WagonDefinition;
+} // namespace openrts::formats
+
 namespace openrts::simulation {
 
+class CarCargo;
 class Train;
 
 // One load on a car: a bulk cargo in an area, or cargo objects.
@@ -33,12 +40,44 @@ struct CarLoad {
     int count = 1;              // objects stacked here
     std::array<float, 3> position{}; // objects: the stack's base centre, in the car
     std::array<float, 3> extent{};   // objects: one object's size
+    // The loaded file's own cargo (openRTS; WagonDefinition::own_load,
+    // docs/cargo.md, "The loaded file's own cargo"): all of it, kg, as the
+    // file has it, `mass` what is left of it; `cargo` 0: not said which. 0:
+    // a load like any other.
+    float whole{};
+    [[nodiscard]] bool own() const noexcept { return whole > 0.0f; }
     // Seen, not kept: how many of the stack's top objects are still on a
     // crane's hook (not drawn in place), and how high over its place the
     // lowest of them hangs, m (the crane's lowering, cargo_view.hpp).
     int arriving{};
     float lift{};
 };
+// Which cargo the loaded cars of a train being put on the track have
+// (docs/cargo.md, "The loaded file's own cargo").
+struct OwnCargoChoice {
+    std::uint16_t kind{}; // a kind's code; 0 not named
+    bool mixed = false;   // each car its own, one of the kinds it takes
+    std::uint32_t cars{}; // the first so many from the head that take it; 0 all
+    [[nodiscard]] bool named() const noexcept { return mixed || kind != 0; }
+};
+// Names the own cargoes of a train's cars, head first (nullptr: a car with
+// none): each one's place in the list if it was named. `train` (its number)
+// and the car's place pick a mixed train's kinds, so the same train gets the
+// same ones. The rest stay as they are.
+std::vector<std::size_t> name_own_cargoes(std::span<CarCargo* const> cars, const formats::CargoKinds& kinds, const OwnCargoChoice& choice, std::uint32_t train);
+
+// OPENRTS_TEST_PLACE (automated captures): a consist being placed, with the
+// cargo of its loaded cars, "<node> <offset> <show|put> <kind's code|mix>
+// <cars> <consist>".
+struct TestPlace {
+    std::uint32_t node{};
+    double offset{};
+    bool put = false;
+    OwnCargoChoice cargo;
+    std::string consist;
+};
+[[nodiscard]] std::optional<TestPlace> read_test_place(const std::string& text);
+
 // For the reflection (car_reflect.cpp): what a load is, not how it is seen
 // (arriving, lift).
 void describe(reflect::Type<CarLoad>& type);
@@ -52,7 +91,19 @@ enum class CargoPlacement : std::uint8_t { center, front, back, manual };
 class CarCargo {
 public:
     CarCargo() = default;
-    CarCargo(const formats::WagonCargoDescription* description, std::array<float, 3> size);
+    // `pair_load`: what its loaded pair carries, kg (WagonDefinition::pair_load).
+    // `own_load`: what the car's own file carries, kg (WagonDefinition::own_load):
+    // it lies on the car from the start, its kind not said, and is the most
+    // the car takes once it is out.
+    CarCargo(const formats::WagonCargoDescription* description, std::array<float, 3> size, float pair_load = 0.0f, float own_load = 0.0f);
+    // The WagonType of a car's file; a loaded one's of a pair (`own_load`: its
+    // WagonDefinition::own_load) by its empty one's name, the installation's
+    // WagonTypes naming the empty ones alone (*Hopper*e.wag). nullptr: none.
+    [[nodiscard]] static const formats::WagonCargoDescription* wagon_type(const formats::CargoDescriptions& descriptions, std::string_view file, float own_load);
+    // The car of a file by its WagonType, its size, its pair's load and its
+    // own. `size`: another than the definition's.
+    [[nodiscard]] static CarCargo of(const formats::CargoDescriptions& descriptions, std::string_view file, const formats::WagonDefinition& definition,
+                                     std::optional<std::array<float, 3>> size = {});
 
     [[nodiscard]] const formats::WagonCargoDescription* description() const noexcept { return description_; }
     [[nodiscard]] bool loadable() const noexcept { return description_ != nullptr; }
@@ -67,12 +118,32 @@ public:
     // How much bulk of `kind` it takes yet, m³ (into `area`, 0 anywhere): its
     // room left, capped by its mass limit (what move_bulk would move).
     [[nodiscard]] float space_for(const formats::CargoKind& kind, int area = 0) const;
-    // How full, 0..100 (RTS's percent, by volume or by mass, the larger).
+    // How full, 0..100 (RTS's percent, by volume or by mass, the larger);
+    // over 100: loaded over its limit (a consist's load, an old save's).
     [[nodiscard]] float fill_percent() const;
-    // The load's mass and its limit (MaximumWeight times the Size box; 0
-    // none).
+    // The load's mass and its limit: MaximumWeight times the Size box; a car
+    // poured into whose WagonType gives none, its loaded pair's load
+    // (openRTS's own, docs/cargo.md, "A car's weight limit"); 0 none.
     [[nodiscard]] float load_mass() const;
     [[nodiscard]] float mass_limit() const;
+    // The loads' mass over what the car's file weighs with: its own cargo is
+    // in the file's mass, so 0 for a loaded file as it came, less than 0
+    // once some of it is out.
+    [[nodiscard]] float mass_over_file() const;
+    // The file's own cargo, whole and left (0 none or out), and what is left
+    // of it as a load (nullptr: none).
+    [[nodiscard]] float own_load() const noexcept { return own_load_; }
+    [[nodiscard]] const CarLoad* own_left() const noexcept;
+    // Its own cargo is out: the car is its empty pair.
+    [[nodiscard]] bool emptied() const noexcept { return own_load_ > 0.0f && !own_left(); }
+    // Says which cargo its own is (nullptr: not said), what is left of it as
+    // it is. False: it has none left, or the car does not take such a kind.
+    bool name_own_load(const formats::CargoKind* kind);
+    // Whether a car with this WagonType takes a kind as its own cargo.
+    [[nodiscard]] bool may_be_own(const formats::CargoKind& kind) const noexcept;
+    // Whether a pickup of these loading types unloads the car's own cargo
+    // while nobody has said which it is: any that works such a car.
+    [[nodiscard]] bool own_unloads_at(std::uint32_t pickup_loading) const noexcept;
     // The area a bulk load falls in at car-local z (with `margin`), 1..n; 0
     // the car as a whole (no areas); nullopt none there.
     [[nodiscard]] std::optional<int> area_at(float z, float margin) const;
@@ -85,12 +156,33 @@ public:
     // in the selected area").
     int place_objects(const formats::CargoObject& object, std::uint16_t cargo, float mass, int count, int area,
                       CargoPlacement placement, bool centred, std::string* why = nullptr);
+    // The consist's own load (a FreightAnim block of the car's entry in the
+    // .con; docs/cargo.md, "Loaded from the start") put on the car as if a
+    // pickup had: a bulk or liquid kind (FreightAnimCargoType) into the areas
+    // a loader pours it in, each its share by its room (or into the one
+    // FreightAnimContainerID names), a cargo object (CargoObjectID) where the
+    // consist places it. The mass and volume are the consist's (one missing:
+    // by the kind's density; an object's own), over the car's limit too: RTS
+    // weighs the car so, and no pickup adds to it. Returns what it loaded as
+    // one load; nullopt: the car is as it was, `why` the reason (English, a
+    // tr() key), "" for a block that names no cargo a pickup works (an object
+    // fastened to the car).
+    std::optional<CarLoad> take_consist_load(const formats::ConsistFreight& freight, const formats::CargoKinds& kinds,
+                                             std::span<const formats::CargoObject> objects, std::string* why = nullptr);
+    // Whether anything of such a load is on the car (the same bulk kind, the
+    // same object).
+    [[nodiscard]] bool carries(const CarLoad& load) const;
     // Takes one load (its index in loads()), or every load of an area (0:
     // all).
     bool unload(std::size_t index);
     void unload_all(int area = 0);
-    // A load as it was saved or relayed.
-    void restore(std::vector<CarLoad> loads) { loads_ = std::move(loads); }
+    // The loads as they are saved and sent: loads(), and for a car emptied
+    // of its file's own cargo that cargo with nothing left of it.
+    [[nodiscard]] std::vector<CarLoad> kept() const;
+    // The loads as they were saved or sent. The file's own cargo among them:
+    // that much of this file's; not a word of it (a save, a program from
+    // before 2026-12-27, a car nobody touched): whole, as the file has it.
+    void restore(std::vector<CarLoad> loads);
     // The loads to change in place (a crane's lowering: CarLoad::arriving
     // and lift only).
     [[nodiscard]] std::vector<CarLoad>& loads_seen() noexcept { return loads_; }
@@ -103,15 +195,24 @@ public:
 private:
     [[nodiscard]] formats::CargoBox area_box(int area) const;
     [[nodiscard]] float box_volume() const noexcept { return size_[0] * size_[1] * size_[2]; }
+    [[nodiscard]] bool poured_into() const noexcept;
+    [[nodiscard]] float own_volume() const;
+    [[nodiscard]] bool bulk(const CarLoad& load) const noexcept;
 
     const formats::WagonCargoDescription* description_ = nullptr;
     std::array<float, 3> size_{}; // width, height, length
+    float pair_load_{};           // kg, 0 none
+    float own_load_{};            // kg, 0 none
     std::vector<CarLoad> loads_;
 };
 // For the reflection (car_reflect.cpp): the loads (loads(), restore()); read
 // only how full, the load's mass and its limit. Its description and size
 // come from the car's definition, its opening is seen only.
 void describe(reflect::Type<CarCargo>& type);
+// The loads' mass over the car's file's (CarCargo::mass_over_file), for one
+// who has the loads as they are sent and the car's definition alone: the
+// server's own run of a train.
+[[nodiscard]] float mass_over_file(const std::vector<CarLoad>& loads, float own_load) noexcept;
 
 // A pickup's state (rts1.exe pickup +65): Num3 cycles off, ready, active;
 // Ctrl+Num3 unloads; done and empty are set by the loading.

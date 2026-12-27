@@ -24,6 +24,7 @@
 #include <openrts/editor/host.hpp>
 #include <openrts/editor/overlays.hpp>
 #include <openrts/formats/msts_geo.hpp>
+#include <openrts/formats/route_geo.hpp>
 #include <openrts/formats/png_file.hpp>
 #include <openrts/mcp/endpoint.hpp>
 #include <openrts/platform/http.hpp>
@@ -309,7 +310,7 @@ void pictures() {
     layer.opacity = 0.5;
     layer.image = red;
     layer.pins = pin_map(pins, error);
-    const auto picture = overlay_picture(0, 0, 1024, std::span(&layer, 1));
+    const auto picture = overlay_picture({}, 0, 0, 1024, std::span(&layer, 1));
     const auto texel = [&](const std::vector<std::uint8_t>& p, const int row, const int column) {
         return &p[(static_cast<std::size_t>(row) * 1024 + column) * 4];
     };
@@ -323,7 +324,7 @@ void pictures() {
     over.image = green;
     over.opacity = 1.0;
     const std::array<OverlayLayer, 2> both{layer, over};
-    const auto stacked = overlay_picture(0, 0, 1024, both);
+    const auto stacked = overlay_picture({}, 0, 0, 1024, both);
     check(texel(stacked, 51, 51)[1] == 255 && texel(stacked, 51, 51)[0] == 0, "the later one over the earlier");
 
     // Map tiles from the cache: blue at the zoom whose tiles cover the tile.
@@ -338,7 +339,7 @@ void pictures() {
         return response;
     }, {}, false);
     const auto here = route_position(place_at(48.5, 35.0));
-    const auto box = terrain_tile_box(here.tile_x, here.tile_z);
+    const auto box = terrain_tile_box({}, here.tile_x, here.tile_z);
     check(box.has_value(), "the tile on the map");
     constexpr int zoom = 12;
     const auto nw = mercator_pixel(box->north, box->west, zoom), se = mercator_pixel(box->south, box->east, zoom);
@@ -349,10 +350,30 @@ void pictures() {
     tiles.cache = &cache;
     tiles.url = osm_tile_url;
     tiles.max_zoom = 15;
-    const auto map = overlay_picture(here.tile_x, here.tile_z, 256, std::span(&tiles, 1));
+    const auto map = overlay_picture({}, here.tile_x, here.tile_z, 256, std::span(&tiles, 1));
     const auto* m = &map[(128 * 256 + 128) * 4];
     check(m[2] == 204 && m[3] == 204 && m[0] == 0, "the map's tiles over the whole tile: " + std::to_string(m[2]) + " " + std::to_string(m[3]));
     fs::remove_all(folder, ec);
+
+    // A project tied by a point of its own: an image by its corners lies on
+    // its metres (100 m either side of tile 0, 0's middle), a texel 2 m.
+    {
+        const formats::RouteGeo own(formats::GeoAnchor{.latitude = 53.76, .longitude = 87.13});
+        const double north = 100.0 / 111290.0, east = 100.0 / 65955.0; // degrees there
+        OverlayLayer flat;
+        flat.image = red;
+        flat.corners = GeoBox{53.76 + north, 53.76 - north, 87.13 - east, 87.13 + east};
+        const auto lies = overlay_picture(own, 0, 0, 1024, std::span(&flat, 1));
+        check(texel(lies, 512, 512)[3] == 255 && texel(lies, 512 - 48, 512 - 48)[3] == 255 && texel(lies, 512 + 47, 512 + 47)[3] == 255
+                  && texel(lies, 512 - 52, 512)[3] == 0 && texel(lies, 512, 512 + 52)[3] == 0 && texel(lies, 512 + 52, 512)[3] == 0,
+              "an image by its corners where the project's own point says");
+        const auto nowhere = overlay_picture({}, 0, 0, 1024, std::span(&flat, 1));
+        check(texel(nowhere, 512, 512)[3] == 0, "on MSTS's map tile 0, 0 has no place");
+        const auto tile_box = terrain_tile_box(own, 0, 0);
+        check(tile_box && std::abs((tile_box->north - tile_box->south) * 111290.0 - 2048.0) < 2.0
+                  && std::abs((tile_box->east - tile_box->west) * 65955.0 - 2048.0) < 3.0,
+              "its tile a square of the ground");
+    }
 
     // Mip levels: averaged, down to 1 x 1.
     std::vector<std::uint8_t> four(4 * 4 * 4, 0);

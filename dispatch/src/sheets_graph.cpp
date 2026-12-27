@@ -279,7 +279,7 @@ unsigned int graph_colour(const std::string_view name) {
     static constexpr Named table[] = {
         {"red", rgb(255, 98, 92)},     {"yellow", rgb(236, 204, 70)}, {"brown", rgb(200, 136, 84)}, {"blue", rgb(92, 132, 255)},
         {"lblue", rgb(110, 202, 255)}, {"green", rgb(98, 214, 122)},  {"plan", rgb(176, 180, 188)}, {"now", rgb(255, 98, 66)},
-        {"alarm", rgb(255, 64, 64)},   {"ghost", rgb(210, 216, 230)},
+        {"alarm", rgb(255, 64, 64)},   {"ghost", rgb(210, 216, 230)}, {"limit", rgb(56, 112, 255)},
     };
     for (const auto& n : table)
         if (n.name == name) return n.colour;
@@ -327,6 +327,47 @@ std::string graph_time_text(const double minutes, const bool with_seconds) {
         std::snprintf(buffer, sizeof buffer, "%02d:%02d:%02d", static_cast<int>(s / 3600), static_cast<int>(s / 60 % 60), static_cast<int>(s % 60));
     else std::snprintf(buffer, sizeof buffer, "%02d:%02d", static_cast<int>(s / 3600), static_cast<int>(s / 60 % 60));
     return buffer;
+}
+
+std::optional<int> typed_clock(const std::string_view text) {
+    // Hours and minutes with anything of ":.,- " between them, or the four (three) digits together.
+    std::string digits[2];
+    int part = 0;
+    for (const char c : text) {
+        if (c >= '0' && c <= '9') digits[part] += c;
+        else if (c == ' ' && digits[part].empty()) continue;
+        else if ((c == ':' || c == '.' || c == ',' || c == '-' || c == ' ') && part == 0) part = 1;
+        else if (c != ' ') return std::nullopt;
+    }
+    if (part == 0 || digits[1].empty()) {
+        if (part == 1 || digits[0].size() < 3 || digits[0].size() > 4) return std::nullopt;
+        digits[1] = digits[0].substr(digits[0].size() - 2);
+        digits[0].resize(digits[0].size() - 2);
+    }
+    if (digits[0].empty() || digits[0].size() > 2 || digits[1].size() != 2) return std::nullopt;
+    const int hours = std::stoi(digits[0]), minutes = std::stoi(digits[1]);
+    if (hours > 24 || minutes > 59 || (hours == 24 && minutes > 0)) return std::nullopt;
+    return (hours % 24) * 60 + minutes;
+}
+
+double clock_near(const int clock, const double near_by) {
+    constexpr double day = 24.0 * 60.0;
+    return clock + std::round((near_by - clock) / day) * day;
+}
+
+double clock_after(const int clock, const double after) {
+    constexpr double day = 24.0 * 60.0;
+    return clock + (std::floor((after - clock) / day) + 1.0) * day;
+}
+
+bool odd_track(const std::string_view name, const int normal_dir) {
+    // I, III, V, 1, 3 are the odd ones; II, IV, 2, 4 the even ones.
+    if (!name.empty() && name.find_first_not_of("IV") == std::string_view::npos) {
+        if (name == "II" || name == "IV" || name == "VI") return false;
+        return true;
+    }
+    if (!name.empty() && name.back() >= '0' && name.back() <= '9') return (name.back() - '0') % 2 != 0;
+    return normal_dir >= 0;
 }
 
 std::string graph_place_text(const GraphView& view, const GraphPoint& point) {
@@ -1177,11 +1218,8 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
     }
 
     // ---- the possessions
-    struct WindowBox {
-        std::size_t index = 0;
-        ImVec2 quad[4];
-    };
-    std::vector<WindowBox> window_boxes;
+    std::vector<GraphShape>& window_boxes = view.shapes;
+    window_boxes.clear();
     for (std::size_t w = 0; w < view.windows.size(); ++w) {
         const auto& window = view.windows[w];
         const bool chosen = view.selected == "window:" + std::to_string(w);
@@ -1245,6 +1283,46 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
             dashed(list, points, chosen ? IM_COL32_WHITE : window_line, chosen ? 3.0f : 2.2f, 8.0f, 5.0f);
             window_boxes.push_back({w, {points[0], points[1], points[2], points[3]}});
         }
+    }
+
+    // ---- the warnings: a blue line from the time each begins to the time it ends (a dispatcher among the
+    // testers, 2026-12-25: «Это линия синего цвета. Начало и конец линии соответствует времени начала и
+    // окончания действия предупреждения»), a pale band behind it where its kilometres are taller than the line
+    view.limit_bands.clear();
+    view.limit_plates.clear();
+    for (std::size_t i = 0; i < view.limits.size(); ++i) {
+        const auto& limit = view.limits[i];
+        const bool chosen = view.selected == "limit:" + std::to_string(i);
+        const float xa = g.x(limit.begin);
+        const float xb = limit.end ? g.x(*limit.end) : g.x1 + 8.0f;
+        if (xb < g.x0 || xa > g.x1) continue;
+        const ImU32 col = graph_colour("limit");
+        const auto band_at = [&](const float ya, const float yb) {
+            const ImRect box{{xa, ya}, {std::max(xb, xa + 2.0f), yb}};
+            const float y = std::floor((ya + yb) / 2) + 0.5f, half = 2.0f;
+            if (yb - ya > 7.0f) list->AddRectFilled(box.Min, box.Max, (col & ~IM_COL32_A_MASK) | (static_cast<ImU32>(56) << IM_COL32_A_SHIFT));
+            if (chosen) list->AddRectFilled({xa - 1.5f, y - half - 1.5f}, {box.Max.x + 1.5f, y + half + 1.5f}, IM_COL32_WHITE);
+            list->AddRectFilled({xa, y - half}, {box.Max.x, y + half}, col);
+            view.limit_bands.emplace_back(i, box);
+        };
+        if (limit.station.empty()) {
+            const float a = g.y_km(limit.km_from), b = g.y_km(limit.km_to);
+            // A few hundred metres are under a pixel on a long line: never thinner than can be seen.
+            const float centre = (a + b) / 2, half = std::max(2.5f, std::abs(b - a) / 2);
+            band_at(centre - half, centre + half);
+            continue;
+        }
+        const int s = g.station(limit.station);
+        if (s < 0) continue;
+        const Band& band = g.bands[static_cast<std::size_t>(s)];
+        const auto& tracks = view.stations[static_cast<std::size_t>(s)].tracks;
+        if (!band.opened || tracks.empty()) {
+            band_at(band.top - 3.5f, band.bottom + 3.5f);
+            continue;
+        }
+        for (std::size_t t = 0; t < tracks.size() && t < band.tracks.size(); ++t)
+            if (limit.tracks.empty() || std::find(limit.tracks.begin(), limit.tracks.end(), tracks[t]) != limit.tracks.end())
+                band_at(band.tracks[t] - 3.5f, band.tracks[t] + 3.5f);
     }
 
     // ---- the threads
@@ -1497,6 +1575,19 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
             list->AddRect(box.Min, box.Max, chosen ? IM_COL32_WHITE : col, rounding, 0, chosen ? 2.0f : 1.0f);
             list->AddText(face.font, face.size, {box.Min.x + 5.0f, std::floor(box.Min.y + (box.GetHeight() - face.size) / 2)}, diagram::mix(col, IM_COL32_WHITE, 0.6f), s.c_str());
         };
+        // The warnings' plates: each over the beginning of its band, or over the window's edge when it began before.
+        for (std::size_t i = 0; i < view.limits.size(); ++i) {
+            const auto band = std::find_if(view.limit_bands.begin(), view.limit_bands.end(), [&](const auto& b) { return b.first == i; });
+            if (band == view.limit_bands.end() || view.limits[i].text.empty()) continue;
+            const ImRect& on = band->second;
+            const float w = width_of(view.limits[i].text) + 10.0f;
+            const ImVec2 a{std::max(on.Min.x, clip_min.x), on.Min.y};
+            const ImVec2 p{std::floor(a.x + 3.0f), std::floor(a.y - 20.0f)};
+            const ImRect box = clear_of({p, {p.x + w, p.y + 18.0f}}, {a.x, on.Max.y});
+            boxed(box, view.limits[i].text, graph_colour("limit"), 3.0f, view.selected == "limit:" + std::to_string(i));
+            view.limit_plates.emplace_back(i, box);
+            sign_boxes.push_back({box, view.signs.size() + i});
+        }
         for (std::size_t i = 0; i < view.signs.size(); ++i) {
             const auto& sign = view.signs[i];
             const ImVec2 a = g.at(sign.at);
@@ -1515,6 +1606,11 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
                 boxed(box, sign.text, col, 3.0f, chosen);
                 sign_boxes.push_back({box, i});
                 sign_boxes.push_back({ImRect{{a.x - 2.0f, y - 5.0f}, {xb + 2.0f, a.y + 1.0f}}, i});
+            } else if (sign.kind == "hand") {
+                if (a.x < clip_min.x - 6.0f || a.x > clip_max.x + 6.0f) continue;
+                list->AddCircleFilled(a, 5.5f, bg, 16);
+                list->AddCircle(a, 5.5f, chosen ? IM_COL32_WHITE : diagram::colour("callout"), 16, 2.2f);
+                sign_boxes.push_back({ImRect{{a.x - 8.0f, a.y - 8.0f}, {a.x + 8.0f, a.y + 8.0f}}, i});
             } else if (sign.kind == "overtime") {
                 if (a.x < clip_min.x - 4.0f || a.x > clip_max.x + 4.0f) continue;
                 const ImU32 col = tone_colour(Tone::warn);
@@ -1593,9 +1689,14 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
     int alarm_under = -1;
     int window_under = -1;
     int sign_under = -1;
+    int limit_under = -1;
     if (over_graph)
         for (const auto& sign : sign_boxes)
-            if (sign.box.Contains(mouse)) sign_under = static_cast<int>(sign.index);
+            if (sign.box.Contains(mouse)) {
+                const bool limit = sign.index >= view.signs.size();
+                sign_under = limit ? -1 : static_cast<int>(sign.index);
+                limit_under = limit ? static_cast<int>(sign.index - view.signs.size()) : -1;
+            }
     if (over_graph) {
         for (std::size_t i = 0; i < alarm_at.size(); ++i)
             if (length(mouse - alarm_at[i]) <= 12.0f) alarm_under = static_cast<int>(i);
@@ -1607,8 +1708,8 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
     if (train_under < 0 && over_graph)
         for (const auto& number : number_boxes)
             if (number.box.Contains(mouse)) train_under = static_cast<int>(number.train);
-    if (name_under >= 0 || alarm_under >= 0 || train_under >= 0 || sign_under >= 0) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    const bool picking = view.edit && over_graph && name_under < 0 && alarm_under < 0 && sign_under < 0;
+    if (name_under >= 0 || alarm_under >= 0 || train_under >= 0 || sign_under >= 0 || limit_under >= 0 || (window_under >= 0 && !view.edit)) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const bool picking = view.edit && over_graph && name_under < 0 && alarm_under < 0 && sign_under < 0 && limit_under < 0;
     if (sign_under >= 0) {
         ImGui::BeginTooltip();
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
@@ -1651,6 +1752,9 @@ void draw_graph(GraphView& view, Context& context, const ImVec2 size) {
             const auto& id = view.signs[static_cast<std::size_t>(sign_under)].id;
             view.selected = "mark:" + id;
             context.actions.push_back("graph.mark:" + id);
+        } else if (limit_under >= 0) {
+            view.selected = "limit:" + std::to_string(limit_under);
+            context.actions.push_back("graph.select:" + view.selected);
         } else if (alarm_under >= 0) {
             view.selected = "alarm:" + std::to_string(alarm_under);
             context.actions.push_back("graph.select:" + view.selected);
@@ -1735,6 +1839,14 @@ void draw_graph_tools(GraphView& view, Context& context) {
     now.disabled = !view.now;
     items.push_back(std::move(now));
 
+    for (const auto& [text, action] : view.buttons) {
+        Item it;
+        it.kind = "button";
+        it.text = text;
+        it.action = action;
+        items.push_back(std::move(it));
+    }
+
     if (!view.hint.empty()) {
         Item right;
         right.kind = "right";
@@ -1809,11 +1921,13 @@ std::vector<LegendItem> legend_items(const GraphView& view) {
         items.push_back({"pos_even", {}, tr("possession: track II")});
         items.push_back({"pos_box", {}, tr("possession: a station's tracks")});
         items.push_back({"pos_st", {}, tr("possession: a folded station")});
+        items.push_back({"limit", {}, tr("a warning: the track and the speed")});
         items.push_back({"ticks", {}, tr("half an hour, 5 min, a minute")});
         items.push_back({"number", {}, tr("the number along the thread")});
         items.push_back({"mark_text", {}, tr("a dispatcher's mark")});
         items.push_back({"mark_held", {}, tr("held before a closed entry signal")});
         items.push_back({"mark_over", {}, tr("running time over the norm")});
+        items.push_back({"mark_hand", {}, tr("a mark by hand")});
     }
     return items;
 }
@@ -1862,6 +1976,12 @@ void legend_symbol_at(ImDrawList* list, const LegendItem& item, const float x, c
         dashed(list, {{x + 2, cy}, {x + 34, cy}}, window_dash, 5.0f, 7.0f, 7.0f);
         list->AddLine({x + 1, cy - 7}, {x + 1, cy + 7}, window_dash, 2.0f);
         list->AddLine({x + 34, cy - 7}, {x + 34, cy + 7}, window_dash, 2.0f);
+    } else if (k == "limit") {
+        const ImU32 blue = graph_colour("limit");
+        list->AddRectFilled({x + 2, y + 16}, {x1 - 1, y + 20}, blue);
+        list->AddRectFilled({x + 2, y + 1}, {x + 26, y + 13}, diagram::mix(blue, bg, 0.84f), 3.0f);
+        list->AddRect({x + 2, y + 1}, {x + 26, y + 13}, blue, 3.0f);
+        text_centred(list, faces.small_bold, {x + 14.0f, y + 7.0f}, diagram::mix(blue, IM_COL32_WHITE, 0.6f), "40");
     } else if (k == "ticks") {
         list->AddLine({x, cy}, {x1, cy}, axis_colour);
         for (int i = 0; i <= 10; ++i) {
@@ -1890,6 +2010,10 @@ void legend_symbol_at(ImDrawList* list, const LegendItem& item, const float x, c
         list->AddLine({x + 8, cy - 1}, {x1 - 8, cy - 1}, red, 3.0f);
         list->AddLine({x + 8, cy - 5}, {x + 8, cy + 5}, red, 2.0f);
         list->AddLine({x1 - 8, cy - 5}, {x1 - 8, cy + 5}, red, 2.0f);
+    } else if (k == "mark_hand") {
+        list->AddLine({x + 2, y + 17}, {x1 - 2, y + 5}, graph_colour("lblue"), 2.6f);
+        list->AddCircleFilled({x + 18, cy}, 5.5f, bg, 16);
+        list->AddCircle({x + 18, cy}, 5.5f, diagram::colour("callout"), 16, 2.2f);
     } else if (k == "mark_over") {
         const ImU32 amber = tone_colour(Tone::warn);
         list->AddRectFilled({x + 4, y + 3}, {x1 - 4, y + 19}, diagram::mix(amber, bg, 0.84f), 8.0f);

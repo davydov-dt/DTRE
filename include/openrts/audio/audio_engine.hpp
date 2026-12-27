@@ -30,6 +30,11 @@ struct AudioEngineOptions {
     bool device = true;
     std::uint32_t channels = 2;       // offline only
     std::uint32_t sample_rate = 48000; // offline only
+    // The rate mixed at, at most (a device's own rate below it is kept).
+    // Every voice is resampled to it, so a device set to 192 kHz had cost
+    // four times what a 48 kHz one does; no sound of RTS is above 48 kHz.
+    // Windows turns the mix into the device's rate, once.
+    std::uint32_t most_rate = 48000;
 };
 
 // Distance (m) up to which positional voices play at full volume; beyond it
@@ -130,6 +135,26 @@ public:
         std::uint64_t frames = 0; // mixed by advance since the start
     };
     [[nodiscard]] OutputLevel output_level() const noexcept;
+    // The device's output as opened (offline engines: none).
+    struct Output {
+        std::string system;            // WASAPI, ...
+        std::uint32_t device_rate = 0; // the device's own, Hz
+        std::uint32_t rate = 0;        // mixed at, Hz
+        std::uint32_t channels = 0;
+        std::uint32_t period = 0;      // frames mixed at once, at `rate`
+        std::uint32_t periods = 0;     // held by the device
+    };
+    [[nodiscard]] std::optional<Output> output() const;
+    // How the output has kept up since the last call: less sound mixed than
+    // time went by is heard as a voice in shreds.
+    struct Load {
+        double seconds = 0.0;    // of time
+        double mixed = 0.0;      // of sound
+        double busy_ms = 0.0;    // a period's mixing, the mean
+        double longest_ms = 0.0; // the longest
+        double period_ms = 0.0;  // what a period plays
+    };
+    [[nodiscard]] Load take_load();
     // The volume the mixer plays a voice at now: its own (set: v^1.5)
     // times its category's (and the ducking), before the master volume;
     // -1 when there is no such voice.
@@ -147,6 +172,8 @@ public:
     // false: no room (more than two seconds behind): the samples are dropped.
     bool push_stream(StreamId stream, const float* samples, std::size_t count);
     void end_stream(StreamId stream, bool ending);
+    // Whether it plays now, not waiting for its `prime`.
+    [[nodiscard]] bool stream_playing(StreamId stream) const;
     void set_stream_volume(StreamId stream, float volume);
     // Its category in the mixer: voice_general until set.
     void set_stream_category(StreamId stream, SoundCategory category);

@@ -778,7 +778,7 @@ formats::TrackCurve bundle_curve(const BundleRun& run, const glm::dvec3& origin)
     }, origin);
 }
 
-FittedAlignment fit_alignment(const std::span<const BundleSample> samples) {
+FittedAlignment fit_alignment(const std::span<const BundleSample> samples, const double join) {
     FittedAlignment out;
     if (samples.size() < 2) return out;
     out.origin = samples.front().position;
@@ -796,6 +796,10 @@ FittedAlignment fit_alignment(const std::span<const BundleSample> samples) {
     const std::size_t n = samples.size();
     glm::dvec2 at = plan(0);
     double heading = samples[0].heading;
+    // Laid tracks turn a little at every joint (a route's pieces, by up to
+    // a milliradian): with `join` an arc runs on over those.
+    const double off_most = join > 0.0 ? (std::min)(join, 0.005) : fit_tolerance;
+    const double off_heading = join > 0.0 ? 1e-3 : fit_heading;
     // The arc from `at` along `heading` through sample b; whether it keeps
     // the samples between within the tolerance and its end heading.
     const auto arc_to = [&](const std::size_t a, const std::size_t b, Arc& arc, const bool forced) {
@@ -806,7 +810,7 @@ FittedAlignment fit_alignment(const std::span<const BundleSample> samples) {
         const bool straight = std::abs(dir.x * chord.y - dir.y * chord.x) < fit_straight && glm::dot(chord, dir) > 0.0;
         const double half = straight ? 0.0 : wrap_angle(heading_of(chord) - heading);
         if (!forced && std::abs(half) > fit_max_turn / 2.0) return false;
-        if (!forced && std::abs(wrap_angle(heading + 2.0 * half - samples[b].heading)) > fit_heading) return false;
+        if (!forced && std::abs(wrap_angle(heading + 2.0 * half - samples[b].heading)) > off_heading) return false;
         if (!forced && !straight && length / (2.0 * std::sin(std::abs(half))) > fit_max_radius) return false;
         double worst = 0.0;
         const double radius = straight ? 0.0 : length / (2.0 * std::sin(std::abs(half)));
@@ -815,18 +819,85 @@ FittedAlignment fit_alignment(const std::span<const BundleSample> samples) {
             const glm::dvec2 q = plan(j);
             const double d = straight ? std::abs(dir.x * (q.y - at.y) - dir.y * (q.x - at.x)) : std::abs(glm::length(q - centre) - radius);
             worst = std::max(worst, d);
-            if (!forced && worst > fit_tolerance) return false;
+            if (!forced && worst > off_most) return false;
         }
         const glm::dvec2 end = straight ? at + glm::dot(chord, dir) * dir : plan(b);
         arc = {at, end, heading, half, straight ? glm::dot(chord, dir) : length, a, b, worst};
         return true;
+    };
+    // Where no arc follows the samples (they turn at a joint): two arcs from
+    // `at` along `heading` to sample b at its own heading, their tangents
+    // equal. One arc through the next sample would leave the heading off by
+    // as much the other way, and so on to the end: a zigzag of half metres.
+    struct Join {
+        Arc first, second;
+        double sharpest = 0.0; // the greater curvature of the two
+        double deviation = 0.0;
+    };
+    const auto curvature_of = [](const Arc& arc) { return 2.0 * std::sin(arc.half) / arc.chord; };
+    const auto off_arc = [&](const Arc& arc, const glm::dvec2& q) {
+        const glm::dvec2 p = q - arc.start;
+        const double k = curvature_of(arc), e = k * glm::dot(p, p) - 2.0 * glm::dot(p, right2(arc.heading));
+        return std::abs(e) / (1.0 + std::sqrt((std::max)(0.0, 1.0 + k * e)));
+    };
+    const auto join_to = [&](const std::size_t a, const std::size_t b) -> std::optional<Join> {
+        const double turn = wrap_angle(samples[b].heading - heading);
+        const glm::dvec2 t1 = ahead2(heading), t2 = ahead2(samples[b].heading), end = plan(b), v = end - at;
+        const double vv = glm::dot(v, v), along = glm::dot(v, t1 + t2), s = std::sin(turn / 2.0);
+        if (vv < 1e-12 || along <= 0.0 || std::abs(turn) > fit_max_turn) return std::nullopt;
+        const double tangent = vv / (along + std::sqrt(along * along + 4.0 * s * s * vv));
+        const glm::dvec2 middle = 0.5 * (at + tangent * t1 + end - tangent * t2);
+        const auto arc = [&](const glm::dvec2& from, const glm::dvec2& to, const double facing) {
+            const glm::dvec2 chord = to - from;
+            Arc out{from, to, facing, wrap_angle(heading_of(chord) - facing), glm::length(chord), a, b, 0.0};
+            if (std::abs(out.half) * 2.0 * fit_max_radius < out.chord) out.half = 0.0;
+            return out;
+        };
+        Join out;
+        out.first = arc(at, middle, heading);
+        out.second = arc(middle, end, wrap_angle(heading + 2.0 * out.first.half));
+        if (out.first.chord < 1e-6 || out.second.chord < 1e-6) return std::nullopt;
+        if (std::abs(out.first.half) > fit_max_turn / 2.0 || std::abs(out.second.half) > fit_max_turn / 2.0) return std::nullopt;
+        out.sharpest = (std::max)(std::abs(curvature_of(out.first)), std::abs(curvature_of(out.second)));
+        const glm::dvec2 across = ahead2(out.second.heading);
+        for (std::size_t j = a + 1; j < b; ++j) {
+            const auto q = plan(j);
+            out.deviation = (std::max)(out.deviation, off_arc(glm::dot(q - middle, across) < 0.0 ? out.first : out.second, q));
+        }
+        return out;
+    };
+    // No sharper than the samples' own curves there by a quarter, or than 2 km.
+    const auto gentle_curvature = [](const double own) { return (std::max)(own * 1.25, 1.0 / 2000.0); };
+    // The nearest sample it reaches gently, else the gentlest within `join`.
+    const auto join_from = [&](const std::size_t a) -> std::optional<Join> {
+        std::optional<Join> best;
+        double own = std::abs(samples[a].curvature);
+        for (std::size_t b = a + 1, counted = a; b < n; b += (std::max)(std::size_t{1}, (b - a) / 6)) {
+            while (counted < b) own = (std::max)(own, std::abs(samples[++counted].curvature));
+            auto trial = join_to(a, b);
+            if (!trial) continue;
+            if (b > a + 1 && trial->deviation > join) break;
+            const bool gentle = trial->sharpest <= gentle_curvature(own);
+            if (!best || trial->sharpest < best->sharpest) best = std::move(trial);
+            if (gentle) return best;
+        }
+        // The line's end too near for it: one arc to it, the end turned as
+        // the samples were before the kink.
+        Arc last;
+        if (arc_to(a, n - 1, last, true) && last.deviation <= join && best && std::abs(curvature_of(last)) < best->sharpest)
+            return Join{last, {}, std::abs(curvature_of(last)), last.deviation};
+        return best;
     };
     std::vector<Arc> arcs;
     std::size_t a = 0;
     while (a + 1 < n) {
         Arc best, trial;
         std::size_t good = a + 1;
-        if (!arc_to(a, good, best, false)) arc_to(a, good, best, true);
+        const bool follows = arc_to(a, good, best, false);
+        if (!follows) {
+            arc_to(a, good, best, true);
+            ++out.breaks;
+        }
         std::size_t bad = n;
         // Doubling, then halving between the last that fits and the first not.
         while (good + 1 < n) {
@@ -848,6 +919,24 @@ FittedAlignment fit_alignment(const std::span<const BundleSample> samples) {
             } else {
                 bad = mid;
             }
+        }
+        if (join > 0.0) {
+            double own = 0.0;
+            for (std::size_t j = a; j <= good; ++j) own = (std::max)(own, std::abs(samples[j].curvature));
+            if (!follows || std::abs(curvature_of(best)) > gentle_curvature(own))
+                if (const auto joined = join_from(a)) {
+                    out.deviation = (std::max)(out.deviation, joined->deviation);
+                    arcs.push_back(joined->first);
+                    a = joined->first.to;
+                    at = joined->first.end;
+                    heading = wrap_angle(heading + 2.0 * joined->first.half);
+                    if (joined->second.chord > 0.0) {
+                        arcs.push_back(joined->second);
+                        at = plan(a);
+                        heading = samples[a].heading;
+                    }
+                    continue;
+                }
         }
         arcs.push_back(best);
         out.deviation = std::max(out.deviation, std::max(best.deviation, glm::length(best.end - plan(good))));

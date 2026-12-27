@@ -903,7 +903,7 @@ void GameMods::draw(bool& open) {
     }
     for (const auto& refused : i.servers_refused) ui::wrapped_hint(refused.c_str());
     if (!i.server && !i.client && !i.servers) {
-        ui::wrapped_hint(tr("No script mods: a mod with a mod.json5 goes in MODS_OPENRTS and in openrts.ini's [Mods] (docs/mods-api.md)."));
+        ui::wrapped_hint(tr("No script mods: put a mod with a mod.json5 in MODS_OPENRTS and switch it on in the start menu (docs/mods-api.md)."));
         draw_train_plugins();
         i.ui.draw_keys();
         ImGui::End();

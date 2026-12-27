@@ -219,6 +219,67 @@ column. `<name>.scene.json5`.
   JSON5 gives the same text. 10^5 objects (29 MB of JSON5, 11 MB built)
   load in about 0.45 s from JSON5 and 0.28 s built (Release, one thread).
 
+## Prefabs (built 2026-12-25)
+
+A scene used as an object of another one: a platform with its lamps and
+benches, a mast with its insulators. The prefab is a scene file of the
+project, `<name>.prefab.json5` in any folder of `Content`. Where it stands
+there is an object with a `Prefab` component, a copy of it:
+
+```json5
+    { id: 500, name: "Platform 2", components: [
+        { type: "Transform", position: [120, 12.4, -33], rotation: [0, 0, 0, 1], scale: [1, 1, 1] },
+        {
+          type: "Prefab",
+          prefab: "Prefabs/platform.prefab.json5",
+          overrides: [
+            { object: 11, component: "Light", field: "range", value: 60 },
+            { object: 12, field: "active", value: false },
+            { object: [22, 11], component: "Model", value: null },
+          ],
+        },
+    ]},
+```
+
+- **Its parts** are made when the scene is read (`expand_prefabs`,
+  `scene/prefab.hpp`): the prefab's objects under the copy, each with a
+  `PrefabPart`, never written into the scene. The prefab changed, every
+  copy follows. A part's id is made of the copy's id and its own in the
+  prefab, so it is the same at every reading.
+- **Overrides:** what this copy has otherwise. `object` is the object's id
+  in the prefab; in a prefab inside it, a list: the ids of the copies on
+  the way, then the object's. With `component` and `field`, one value;
+  without `component`, the object's `name` or `active`; without `field`, a
+  whole component: its fields put it on, `null` takes it off. An entry
+  this build does not know, or with nothing to act on now, is kept as it
+  is.
+- **An override stays** when the prefab comes to have the same value: it
+  goes when the value is set back by hand, or "Revert"ed.
+- **One file, one prefab:** `Prefabs//a.prefab.json5`,
+  `./prefabs/A.prefab.json5` and `Prefabs\a.prefab.json5` are one
+  (`prefab_key`); the editor writes the name as the file has it, with `/`.
+  A name that leaves `Content` or is no UTF-8 is no prefab's.
+- **Nested:** a prefab may hold copies of others. The outer copy's
+  override goes over the inner one's. A prefab inside itself is refused,
+  the way round told: "a > b > a". So are more than 32 prefabs one inside
+  another and more than 100,000 objects in one, those inside counted
+  (`prefab_depth_limit`, `prefab_parts_limit`): no part of such a prefab
+  is made.
+- **Missing or broken:** the copies stay in the file with their
+  overrides; the editor says what is wrong with the prefab, and the build
+  fails for the scenes using it, their last output kept.
+- **The build** puts plain objects in place of the copies
+  (`bake_prefabs`): the game and the server know no prefabs. The bytes of
+  the prefabs a scene uses are part of its key in `Library/build.db`, so a
+  prefab changed builds again the scenes with it and no others.
+- **The parts' UiDs** go from `0x20000000` up, made of their ids
+  (`assets::link_prefab_parts`): the same in the editor and in the built
+  route, never one of the tile's own objects'.
+- A scene without prefabs is read, written and built as before, byte for
+  byte.
+- Not yet: objects on the track (signals, posts, crossings) in a prefab;
+  an override written for an older version of a component is not migrated.
+
 ## The map editor (the first one; the user, 2026-12-04)
 
 - **In the game:** an edit mode of the game itself, the world already
@@ -318,9 +379,6 @@ openRTS route back into an RTS one, or a built route back into a project.
 
 ## Later (proposed)
 
-- **Prefabs:** a scene used as an object in another one (`prefab:
-  "path"`), with overrides by object id and field: a station, a signal with
-  its mast, a car's part.
 - **Network:** a scene sent as its file; edits by several people at once are
   not planned.
 
@@ -329,8 +387,8 @@ openRTS route back into an RTS one, or a built route back into a project.
 The order of work is `editor.md` (2026-12-05): the editor's shell first
 (stage 1), then the `scene` module, the representation of openRTS's own,
 projects, building and the converter (stage 2), objects and terrain
-(stage 3), track (stage 4), the objects on the track (stage 5). Prefabs are
-"Later" there.
+(stage 3), track (stage 4), the objects on the track (stage 5), prefabs
+and the rest of the assets (stage 6).
 
 ## Settled (the user, 2026-12-04 and 2026-12-05)
 

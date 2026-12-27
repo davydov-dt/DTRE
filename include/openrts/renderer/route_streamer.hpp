@@ -30,6 +30,13 @@ struct StreamedInstance {
     // components), in its space; none for most. A lamp alone has no model
     // (an empty source_path).
     std::shared_ptr<const std::vector<formats::ShapeLight>> lights;
+    // openRTS's own road, platform or fence (WorldObjectPlacement::structure):
+    // the ground it covers is wanted too. None for most.
+    std::shared_ptr<const formats::StructureShape> structure;
+    // Its source_path's number among the streamer's (1 .. shape_count(); 0:
+    // an empty path). The instances of a shape share it: what is found by
+    // the path is found once a shape, not once an instance.
+    std::uint32_t shape{};
 };
 
 // A world object the editor changed (docs/editor.md, 3.1), by the tile of
@@ -40,6 +47,21 @@ struct StreamedChange {
     std::int32_t tile_z{};
     std::uint32_t uid{};
     std::optional<formats::WorldObjectPlacement> placement;
+};
+
+// A tile's instances in RouteStreamer::visible_instances().
+struct VisibleTile {
+    std::int32_t tile_x{};
+    std::int32_t tile_z{};
+    // Another one with every change of them (the tile read, an editor's
+    // change), never one there was before.
+    std::uint64_t revision{};
+    std::size_t first{}; // where they begin in the list
+    std::size_t count{};
+    // The same instances, though maybe elsewhere in the list.
+    [[nodiscard]] bool same(const VisibleTile& other) const noexcept {
+        return tile_x == other.tile_x && tile_z == other.tile_z && revision == other.revision;
+    }
 };
 
 struct RouteStreamerStats {
@@ -71,7 +93,8 @@ public:
     void update(const formats::RoutePosition& camera);
     // Moves the scene origin: every instance's translation is computed again
     // from its route position (double precision), so float positions stay
-    // precise near the camera on long routes.
+    // precise near the camera on long routes. The instances stay where they
+    // are in visible_instances(): visible_generation() stays too.
     void set_origin(const formats::RoutePosition& origin);
     // Collects completed worker jobs and schedules model/texture jobs. Models
     // asked for by tiles no longer around the camera and not started yet are
@@ -87,7 +110,8 @@ public:
     // over a tile's edge does not load them again and again): forgotten here,
     // asked for again if a tile that places them comes back. The caller lets
     // them go (ModelLibrary::remove) unless something else uses them.
-    [[nodiscard]] std::vector<core::VirtualPath> take_released_models(std::chrono::steady_clock::duration linger);
+    // `at_most` a call, the rest with the next ones.
+    [[nodiscard]] std::vector<core::VirtualPath> take_released_models(std::chrono::steady_clock::duration linger, std::size_t at_most = SIZE_MAX);
     // Whether the route keeps the model `key` (core::VirtualPath::key()):
     // handed out or on its way, and not let go.
     [[nodiscard]] bool holds_model(const std::string& key) const;
@@ -97,12 +121,16 @@ public:
     // only when that set of tiles changes; the reference stays valid until
     // the next update() or poll().
     [[nodiscard]] const std::vector<StreamedInstance>& visible_instances() const;
+    // The tiles that list was built of, one after another.
+    [[nodiscard]] std::span<const VisibleTile> visible_tiles() const noexcept;
     // Grows each time visible_instances() is built again (another set of tiles).
     [[nodiscard]] std::uint64_t visible_generation() const noexcept;
     // Grows with the generation and with each editor's change made in place
     // (a move: the instance replaced where it stands, its own lights too):
     // lists of the visible instances by what they hold are built again.
     [[nodiscard]] std::uint64_t visible_revision() const noexcept;
+    // The shapes placed by the tiles read so far (StreamedInstance::shape).
+    [[nodiscard]] std::uint32_t shape_count() const noexcept;
     [[nodiscard]] RouteStreamerStats stats() const;
     // The editor's changes to the loaded tiles (a tile read later reads the
     // route's live content, RouteContent::set_live_tile). A move alone moves
@@ -111,6 +139,9 @@ public:
     // The models built of a changed object (a forest, a transfer, a
     // dynamic track): the caller builds them again (ModelLibrary).
     [[nodiscard]] std::vector<core::VirtualPath> take_rebuilt_models();
+    // Where the changes put or took away a piece of a road, a platform or a
+    // fence (StreamedInstance::structure): the forests there keep off it.
+    [[nodiscard]] std::vector<formats::RoutePosition> take_changed_structures();
     // Night, season and weather for the models it loads from now on
     // (ESD_Alternative_Texture; ModelLibrary::set_texture_variant reloads the rest).
     void set_texture_variant(const TextureVariant& variant);

@@ -2,43 +2,30 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <vector>
+
+#include <openrts/core/virtual_path.hpp>
 
 #include "rts_text.hpp"
 
 namespace openrts::formats {
 namespace {
 
+using detail::pressure_atm;
+using detail::psi_to_atm;
 using detail::rts_atof;
 using detail::rts_atoi;
+using detail::rts_companion_name;
 using detail::rts_find;
+using detail::rts_find_own;
 using detail::rts_next;
 using detail::rts_product;
 using detail::rts_quantity;
 using detail::rts_token;
 using detail::TextRange;
-
-// psi to atmospheres as RTS converts brake values (1 / 14.69).
-constexpr double psi_to_atm = 0.06807351940095303158;
-
-// A pressure as MSTS writes it, in atm: psi unless the token names its unit
-// (bar, kPa, inHg; one AirBrakesCompressorRestartPressure of the installation
-// says "7.5bar"). 0 for none or nonsense.
-[[nodiscard]] float pressure_atm(const std::string_view token) {
-    std::size_t length = 0;
-    while (length < token.size() && (std::isdigit(static_cast<unsigned char>(token[length])) || token[length] == '.' || token[length] == '-'))
-        ++length;
-    if (length == 0) return 0.0f;
-    const double number = std::atof(std::string(token.substr(0, length)).c_str());
-    std::string unit(token.substr(length));
-    for (auto& c : unit) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    double atm = number * psi_to_atm;
-    if (unit.starts_with("bar")) atm = number * 0.98692327;
-    else if (unit.starts_with("kpa")) atm = number / 101.325;
-    else if (unit.starts_with("inhg")) atm = number * 0.0334211;
-    return atm > 0.0 ? static_cast<float>(atm) : 0.0f;
-}
 
 // Reads consecutive values of the block `keyword` found in `within`.
 class Values {
@@ -91,27 +78,8 @@ private:
     return values(text, keyword, {0, text.size()}, display);
 }
 
-// The block `keyword` among `within`'s own entries, not inside a block of
-// its (a light's or a coupling's Type is not the wagon's). A companion's
-// block (.rtseng, .rtswag) comes first in the merged text, so its lights'
-// "Type ( 1.0 )" would be found before the .eng's "Type ( Engine )".
 [[nodiscard]] Values own_values(std::string_view text, std::string_view keyword, TextRange within) {
-    std::size_t from = within.begin;
-    int depth = 0;
-    bool quoted = false;
-    while (const auto found = rts_find(text, keyword, {from, within.end})) {
-        // The brackets open between the last match and this one (its own
-        // "(" included: an own entry stands at depth 1).
-        for (; from < found->begin; ++from) {
-            const char c = text[from];
-            if (c == '"') quoted = !quoted;
-            if (quoted) continue;
-            if (c == '(') ++depth;
-            else if (c == ')') --depth;
-        }
-        if (depth == 1) return Values(text, found);
-    }
-    return Values(text, std::nullopt);
+    return Values(text, rts_find_own(text, keyword, within));
 }
 
 [[nodiscard]] bool contains(std::string_view text, std::optional<TextRange> range, std::string_view word) {
@@ -310,6 +278,52 @@ std::vector<TextRange> blocks(std::string_view text, std::string_view keyword, T
         out.push_back(*b);
         from = b->end + 1;
         if (from >= within.end) break;
+    }
+    return out;
+}
+
+// openRTS's own places: x y z (m) yaw pitch roll (degrees), each left out
+// as 0.
+CarPlace read_place(Values v) {
+    CarPlace out;
+    const auto number = [&](const double most) {
+        const double value = v.atof();
+        return std::isfinite(value) ? static_cast<float>(std::clamp(value, -most, most)) : 0.0f;
+    };
+    for (float* value : {&out.x, &out.y, &out.z}) *value = number(1000.0);
+    for (float* value : {&out.yaw, &out.pitch, &out.roll}) *value = number(3600.0);
+    return out;
+}
+
+// The points of the car with names (CarAttach). `bytes`: the file, its
+// letters as written (the names are shown to people).
+std::vector<CarAttach> read_attached(const std::string_view text, const TextRange wagon, const std::string_view bytes) {
+    std::vector<CarAttach> out;
+    std::vector<std::string> named;
+    const auto found = blocks(text, "ortsattach", wagon);
+    if (found.empty()) return out;
+    std::string error;
+    auto original = detail::decode_text(bytes, error);
+    const std::string_view written = original && original->size() == text.size() ? std::string_view(*original) : text;
+    for (const auto& block : found) {
+        if (named.size() >= most_attached) break;
+        const auto word = [&](const std::string_view keyword) {
+            const auto inner = rts_find(text, keyword, block);
+            return inner ? rts_token(written, inner->begin, inner->end) : std::string();
+        };
+        CarAttach one;
+        one.name = rts_token(written, block.begin, block.end);
+        auto name = core::fold_case(one.name);
+        if (name.empty() || std::find(named.begin(), named.end(), name) != named.end()) continue;
+        named.push_back(std::move(name));
+        const auto rest = rts_next(text, block.begin, block.end);
+        if (rest >= block.end) continue; // its name alone: taken away
+        one.place = read_place(Values(text, TextRange{rest, block.end}));
+        one.node = word("node");
+        one.model = word("model");
+        const auto shown = values(text, "shown", block).token();
+        one.shown = shown == "outside" ? CarAttach::Shown::outside : shown == "inside" ? CarAttach::Shown::inside : CarAttach::Shown::always;
+        out.push_back(std::move(one));
     }
     return out;
 }
@@ -629,14 +643,6 @@ void read_exhausts(std::string_view text, TextRange block, EngineDefinition& eng
     return engine;
 }
 
-[[nodiscard]] std::string rts_companion_name(std::string_view path) {
-    // name.eng -> name.rtseng (RTS inserts "rts" before the extension).
-    const auto dot = path.find_last_of('.');
-    const auto slash = path.find_last_of('/');
-    if (dot == std::string_view::npos || (slash != std::string_view::npos && dot < slash)) return {};
-    return std::string(path.substr(0, dot + 1)) + "rts" + std::string(path.substr(dot + 1));
-}
-
 // The content markers in a locomotive's TRAINSET folder (docs/ru/train.md,
 // "Маркеры локомотива"). Their presence is the signal; their content is not
 // read: a marker is a capability of the content, not a setting.
@@ -704,6 +710,8 @@ WagonDefinition parse_wagon(const std::string_view bytes) {
     wagon.shape = values(t, "rtswagonshape").token();
     if (wagon.shape.empty()) wagon.shape = values(t, "wagonshape").token();
     wagon.freight_shape = values(t, "freightanim").token();
+    if (auto place = values(t, "ortsfreightanimplace"); place.found()) wagon.freight_place = read_place(place);
+    wagon.attached = read_attached(t, *block, bytes);
 
     auto size = values(t, "size");
     wagon.width = static_cast<float>(size.atof());
@@ -811,6 +819,56 @@ core::VirtualPath wagon_path(const std::string_view folder, const std::string_vi
     return core::VirtualPath::parse(text).value_or(core::VirtualPath{});
 }
 
+std::string loaded_pair_name(const std::string_view name) {
+    if (name.size() < 2 || (name.back() != 'e' && name.back() != 'E')) return {};
+    std::string pair(name);
+    pair.back() = name.back() == 'e' ? 'f' : 'F';
+    return pair;
+}
+
+std::string empty_pair_name(const std::string_view name) {
+    if (name.size() < 2 || (name.back() != 'f' && name.back() != 'F')) return {};
+    std::string pair(name);
+    pair.back() = name.back() == 'f' ? 'e' : 'E';
+    return pair;
+}
+
+float loaded_pair_load(const float empty_mass, const float loaded_mass) noexcept {
+    // The load of a full freight car by its own mass: 0.7 (a tank for
+    // liquefied gas) to 3.6 (a narrow gauge one) among the installed pairs of
+    // the cars poured into. Less than the first: a car with a little on it (a
+    // refrigerated section's machinery car 0.2, a flat car with a bulldozer
+    // 0.3), not a full one; more than the second: a mistake in a file.
+    constexpr float least = 0.5f, most = 5.0f;
+    const float load = loaded_mass - empty_mass;
+    return empty_mass > 0.0f && load >= empty_mass * least && load <= empty_mass * most ? load : 0.0f;
+}
+
+PairForces pair_forces(const WagonDefinition& file, const bool emptied) {
+    PairForces out{.friction = file.friction, .max_brake_force = file.brakes.max_brake_force, .realistic_brake_force = file.brakes.realistic_brake_force,
+                   .derail_rail_force = file.derail_rail_force};
+    if (!emptied || !file.empty_pair) return out;
+    const auto& empty = *file.empty_pair;
+    if (empty.friction.c1 > 0.0f || empty.friction.c2 > 0.0f) out.friction = empty.friction;
+    if (empty.brakes.max_brake_force > 0.0f) out.max_brake_force = empty.brakes.max_brake_force;
+    if (empty.brakes.realistic_brake_force > 0.0f) out.realistic_brake_force = empty.brakes.realistic_brake_force;
+    if (empty.derail_rail_force > 0.0f) out.derail_rail_force = empty.derail_rail_force;
+    return out;
+}
+
+void put_forces(WagonDefinition& car, const PairForces& forces) {
+    car.friction = forces.friction;
+    car.brakes.max_brake_force = forces.max_brake_force;
+    car.brakes.realistic_brake_force = forces.realistic_brake_force;
+    car.derail_rail_force = forces.derail_rail_force;
+}
+
+bool empty_pair_fits(const WagonDefinition& file) noexcept {
+    if (!file.empty_pair || file.empty_pair->shape.empty()) return false;
+    const auto& empty = *file.empty_pair;
+    return std::abs(empty.length - file.length) <= 0.1f && std::abs(empty.wheel_radius - file.wheel_radius) <= 0.03f && empty.wheels == file.wheels;
+}
+
 namespace {
 
 // Name ( "..." ) of the Engine block, else the Wagon block, in the file's
@@ -832,6 +890,22 @@ namespace {
         }
     }
     return {};
+}
+
+// The names and files of the car's points in the letters `bytes` writes them
+// in: the merged text the car is read from has small ones alone.
+void written_points(std::vector<CarAttach>& points, const std::string_view bytes) {
+    if (points.empty()) return;
+    std::string error;
+    auto text = detail::rts_text(bytes, error);
+    if (!text) return;
+    detail::rts_blank_comments(*text);
+    const auto block = rts_find(*text, "wagon");
+    if (!block) return;
+    const auto same = [](const std::string& a, const std::string& b) { return core::fold_case(a) == core::fold_case(b); };
+    for (const auto& written : read_attached(*text, *block, bytes))
+        for (auto& point : points)
+            if (same(point.name, written.name) && same(point.node, written.node) && same(point.model, written.model)) point.name = written.name, point.node = written.node, point.model = written.model;
 }
 
 } // namespace
@@ -865,8 +939,11 @@ WagonDefinition stand_in_wagon(const float width, const float height, const floa
     return wagon;
 }
 
-WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, const std::string_view name,
-                           const bool engine, const WagonRules& rules) {
+namespace {
+
+// `companion`: openRTS's own, its bytes ("" none).
+WagonDefinition load_wagon_with(const core::Vfs& vfs, const std::string_view folder, const std::string_view name, const bool engine,
+                                const WagonRules& rules, const std::string_view companion_given, const bool pairs = true) {
     const auto path = wagon_path(folder, name, engine);
     std::string error;
     const auto bytes = vfs.read(path, &error);
@@ -874,9 +951,11 @@ WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, 
     auto main = detail::rts_text(*bytes, error);
     if (!main) return {.name = std::string(name), .error = error};
     detail::rts_blank_comments(*main);
+    std::string rts_bytes;
 
     if (const auto companion = core::VirtualPath::parse(rts_companion_name(path.str())); companion && vfs.exists(*companion)) {
         if (const auto companion_bytes = vfs.read(*companion, &error)) {
+            rts_bytes = *companion_bytes;
             if (auto companion_text = detail::rts_text(*companion_bytes, error)) {
                 detail::rts_blank_comments(*companion_text);
                 detail::rts_merge(*main, *companion_text, {"wagon", "engine", "engextended"});
@@ -888,17 +967,15 @@ WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, 
     // openRTS's own companion (a mod's), over RTS's: its values come first.
     bool own_distributor = false, own_compressor = false, own_capacity = false, own_gear = false;
     const bool file_gear = draft_gear_from(values(*main, "ortsdraftgear").token()).has_value();
-    if (const auto own = wagon_override_path(folder, name, engine); vfs.exists(own)) {
-        if (const auto own_bytes = vfs.read(own, &error)) {
-            if (auto own_text = detail::rts_text(*own_bytes, error)) {
-                detail::rts_blank_comments(*own_text);
-                own_distributor = own_text->find("ortsbrakedistributor") != std::string::npos;
-                own_compressor = own_text->find("airbrakesmainmaxairpressure") != std::string::npos ||
-                                 own_text->find("airbrakescompressorrestartpressure") != std::string::npos;
-                own_capacity = own_text->find("ortscompressorcapacity") != std::string::npos;
-                own_gear = own_text->find("ortsdraftgear") != std::string::npos;
-                detail::rts_merge(*main, *own_text, {"wagon", "engine", "engextended"});
-            }
+    if (!companion_given.empty()) {
+        if (auto own_text = detail::rts_text(detail::companion_bytes(companion_given), error)) {
+            detail::rts_blank_comments(*own_text);
+            own_distributor = own_text->find("ortsbrakedistributor") != std::string::npos;
+            own_compressor = own_text->find("airbrakesmainmaxairpressure") != std::string::npos ||
+                             own_text->find("airbrakescompressorrestartpressure") != std::string::npos;
+            own_capacity = own_text->find("ortscompressorcapacity") != std::string::npos;
+            own_gear = own_text->find("ortsdraftgear") != std::string::npos;
+            detail::rts_merge(*main, *own_text, {"wagon", "engine", "engextended"}, true);
         }
     }
     // parse_wagon expects file bytes; the merged text is already decoded.
@@ -914,6 +991,10 @@ WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, 
         wagon.engine->no_epk = markers.no_epk;
         wagon.engine->default_brakes = markers.default_brakes;
     }
+    // The one over the others last.
+    written_points(wagon.attached, *bytes);
+    written_points(wagon.attached, rts_bytes);
+    if (!companion_given.empty()) written_points(wagon.attached, detail::companion_bytes(companion_given));
     // openRTS's stock rules (Luau): the file < the rules < the companion.
     auto& brakes_now = wagon.brakes;
     brakes_now.distributor_in_companion = own_distributor;
@@ -945,7 +1026,37 @@ WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, 
             brakes.distributor_error = brakes.distributor_script + ": " + (script_error.empty() ? "not found" : script_error);
         }
     }
+    // openRTS: what its loaded pair carries, or what the empty one weighs, the
+    // pair's mass read as any car's (it looks for no pair of its own then).
+    if (engine || !pairs) return wagon;
+    const auto pair_read = [&](const std::string& pair) {
+        const auto own = wagon_override_path(folder, pair, false);
+        const auto companion = vfs.exists(own) ? vfs.read(own) : std::nullopt;
+        return load_wagon_with(vfs, folder, pair, false, {}, companion ? std::string_view(*companion) : std::string_view(), false);
+    };
+    if (const auto loaded = loaded_pair_name(name); !loaded.empty() && vfs.exists(wagon_path(folder, loaded, false)))
+        wagon.pair_load = loaded_pair_load(wagon.mass, pair_read(loaded).mass);
+    if (const auto empty = empty_pair_name(name); !empty.empty() && vfs.exists(wagon_path(folder, empty, false))) {
+        auto pair = pair_read(empty);
+        if (pair.mass > 0.0f && pair.mass < wagon.mass) wagon.empty_pair_mass = pair.mass;
+        wagon.own_load = loaded_pair_load(pair.mass, wagon.mass);
+        if (wagon.own_load > 0.0f) wagon.empty_pair = std::make_shared<const WagonDefinition>(std::move(pair));
+    }
     return wagon;
+}
+
+} // namespace
+
+WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, const std::string_view name,
+                           const bool engine, const WagonRules& rules) {
+    const auto own = wagon_override_path(folder, name, engine);
+    const auto companion = vfs.exists(own) ? vfs.read(own) : std::nullopt;
+    return load_wagon_with(vfs, folder, name, engine, rules, companion ? std::string_view(*companion) : std::string_view());
+}
+
+WagonDefinition load_wagon(const core::Vfs& vfs, const std::string_view folder, const std::string_view name,
+                           const bool engine, const WagonRules& rules, const std::string_view companion) {
+    return load_wagon_with(vfs, folder, name, engine, rules, companion);
 }
 
 BrakeShoe brake_shoe_from(const std::string_view name) {
@@ -1119,8 +1230,10 @@ std::string write_lights(const std::vector<LightDefinition>& lights) {
     const auto numbers = [&](const char* name, std::initializer_list<float> values) {
         std::string out = std::string(" ") + name + " (";
         for (const float v : values) {
-            std::snprintf(buffer, sizeof buffer, " %.6g", static_cast<double>(v));
-            out += buffer;
+            // As few digits as bring the same number back.
+            const auto done = std::to_chars(buffer, buffer + sizeof buffer, std::isfinite(v) ? v : 0.0f, std::chars_format::fixed);
+            out += ' ';
+            out.append(buffer, done.ptr);
         }
         return out + " )";
     };
@@ -1162,6 +1275,65 @@ std::string write_lights(const std::vector<LightDefinition>& lights) {
 std::string set_override_lights(const std::string_view text, const std::optional<std::vector<LightDefinition>>& lights) {
     const auto rest = without_light_blocks(text);
     return set_override_line(rest, "\x01", lights ? write_lights(*lights) : std::string{});
+}
+
+namespace {
+
+// RTS writes a beam of the train's last car as if at its front.
+bool turned_round(const LightDefinition& light) noexcept {
+    return light.type != 0 && (light.unit == 3 || light.unit == 5);
+}
+
+} // namespace
+
+CarPlace light_place(const LightDefinition& light, const LightState& state) noexcept {
+    CarPlace out{state.position[0], state.position[1], state.position[2], state.azimuth[1], state.elevation[0], 0.0f};
+    if (turned_round(light)) out.x = 0.0f - out.x, out.z = 0.0f - out.z, out.yaw += 180.0f;
+    out.yaw = whole_turn(out.yaw);
+    return out;
+}
+
+void place_light(const LightDefinition& light, LightState& state, const CarPlace& place) noexcept {
+    const float round = turned_round(light) ? -1.0f : 1.0f;
+    state.position = {round * place.x + 0.0f, place.y, round * place.z + 0.0f}; // (no "-0")
+    state.azimuth[1] = whole_turn(place.yaw + (round < 0.0f ? 180.0f : 0.0f));
+    state.elevation[0] = place.pitch;
+}
+
+std::string attach_name(const std::string_view text) {
+    // A keyword is looked for in quoted words too: "Lamp, mass (t)" would be
+    // the car's mass.
+    std::string out;
+    for (const char c : text)
+        if (c != '"' && (static_cast<unsigned char>(c) > 0x20 || !out.empty())) out += c == '(' ? '[' : c == ')' ? ']' : static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+std::string write_attach(const CarAttach& attach) {
+    // (The files have no way to write a quote inside a quoted word.)
+    const auto quoted = [](const std::string_view word) {
+        std::string out = "\"";
+        for (const char c : word)
+            if (c != '"') out += static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
+        return out + "\"";
+    };
+    std::string out = "ORTSAttach ( " + quoted(attach_name(attach.name));
+    char buffer[64];
+    const auto& p = attach.place;
+    const std::array<float, 6> numbers{p.x, p.y, p.z, p.yaw, p.pitch, p.roll};
+    std::size_t count = numbers.size();
+    while (count > 3 && numbers[count - 1] == 0.0f) --count; // three at least: the name alone takes it away
+    for (std::size_t i = 0; i < count; ++i) {
+        const float value = std::isfinite(numbers[i]) ? numbers[i] + 0.0f : 0.0f;
+        const auto done = std::to_chars(buffer, buffer + sizeof buffer, value, std::chars_format::fixed);
+        out += ' ';
+        out.append(buffer, done.ptr);
+    }
+    if (!attach.node.empty()) out += " Node ( " + quoted(attach.node) + " )";
+    if (!attach.model.empty()) out += " Model ( " + quoted(attach.model) + " )";
+    if (attach.shown != CarAttach::Shown::always) out += attach.shown == CarAttach::Shown::outside ? " Shown ( outside )" : " Shown ( inside )";
+    return out + " )";
 }
 
 std::string set_override_distributor(const std::string_view text, const BrakeDistributor distributor) {
@@ -1235,10 +1407,14 @@ ConsistDefinition parse_consist(const std::string_view bytes, const bool preserv
             f.shape_location = static_cast<std::uint32_t>((std::max)(0, rts_atoi(shape.here())));
             if (auto position = values(t, "freightanimposition", anim); position.found()) {
                 for (auto& v : f.position) v = static_cast<float>(position.atof());
+                f.placed = true;
             }
             if (auto mass = values(t, "freightanimmass", anim); mass.found()) f.mass = static_cast<float>(mass.quantity());
             if (auto volume = values(t, "freightanimvolume", anim); volume.found()) f.volume = static_cast<float>(volume.atof());
             f.cargo_type = values(t, "freightanimcargotype", anim, preserve_case ? o : t).token();
+            f.cargo_object = values(t, "cargoobjectid", anim).token();
+            f.service_object = values(t, "serviceobjectid", anim).token();
+            if (auto area = values(t, "freightanimcontainerid", anim); area.found()) f.area = rts_atoi(area.here());
             if (auto id = values(t, "freightanimcargoid", anim); id.found()) f.cargo_id = rts_atoi(id.here());
             f.raw = std::string(o.substr(anim.begin, anim.end - anim.begin));
             f.remove = rts_find(t, "freightanimremove", anim).has_value();

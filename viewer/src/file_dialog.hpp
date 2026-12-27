@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace openrts::viewer {
 
@@ -13,6 +14,11 @@ namespace openrts::viewer {
 // working directory is left as it was.
 [[nodiscard]] std::optional<std::filesystem::path> open_file_dialog(const std::filesystem::path& folder,
                                                                      std::wstring_view description, std::wstring_view pattern);
+
+// The same for several files; none when cancelled. `folder` empty: where the
+// last one was taken from.
+[[nodiscard]] std::vector<std::filesystem::path> open_files_dialog(const std::filesystem::path& folder, std::wstring_view description,
+                                                                   std::wstring_view pattern);
 
 // The system's folder picker (Windows: the Explorer one; elsewhere nothing),
 // starting in `folder`, titled `title`. Blocks until it closes; nothing when

@@ -163,6 +163,37 @@ struct LabelCount {
     std::vector<std::array<double, 4>> boxes;
 };
 
+// Two tracks side by side on the ground (2.5-8 m apart, within 20° of each other's way) drawn
+// with an empty row between them: over `metres` of them neither a line nor a platform's bar
+// stands on that row (testers 2026-12-25, Краснодар-1's throat, 2 and 1: «зачем увеличил
+// междупутье?»). spacing_gaps finds them on a finished layout, each pair of lines once.
+struct SpacingGap {
+    std::string upper, lower; // the tracks' numbers along it, "" none
+    int upper_row = 0, lower_row = 0;
+    int rows = 0;                // the empty rows between them, the most along it
+    double metres = 0.0;         // of the lower one
+    double across = 0.0;         // metres between them on the ground, the mean
+    double x0 = 0.0, x1 = 0.0;   // columns
+    std::uint32_t upper_edge = no_edge, lower_edge = no_edge; // the slice's edges most of it lies on
+    // What keeps the row there (build with BuildOptions::explain): what the rows would pay with
+    // this pair closed (near_rows.cpp, near_gap_reasons).
+    enum class Why {
+        unknown,   // not asked, or a piece with no row of its own (a throat's short way)
+        between,   // a line stands between them elsewhere along the station (`by`)
+        slip,      // a double slip's X: two rows to the line beside it
+        platform,  // a platform's gap would grow, or its stretch not lie on one row
+        fault,     // closed, its lines crossed, touched or left a switch the same way
+        step,      // a line would step a row at a switch, dearer than the row
+        farther,   // other neighbours would stand farther apart
+        height,    // no room: the lowest or the highest row
+        worse,     // its drawing was no better: NearGaps::result
+        apart,     // on one row or a row apart by the rows: a dead end or a branch placed after them
+    };
+    Why why = Why::unknown;
+    std::string by; // the track or the switches of the line that keeps it
+};
+inline constexpr double shortest_gap = 30.0; // metres: a shorter one is a throat's own step
+
 struct Report {
     std::vector<std::string> lines; // remarks, in the interface's language
     std::size_t switches = 0, switches_placed = 0;
@@ -241,6 +272,27 @@ struct Report {
     // they leave fewer islands over one row and its drawing is no worse than the one
     // platform_gaps left.
     PlatformGaps island_gaps;
+    // The empty rows between near neighbours (near_rows.cpp, close_near_gaps; build.cpp): the
+    // pairs of lines with one on the drawing before (spacing_gaps) and their metres, the same
+    // left; the moves of a row that closed them, the lines' steps at switches, the drawings
+    // tried; and what decided the last one.
+    struct NearGaps {
+        enum class Result {
+            none,          // no such pair, or nothing to move
+            kept,
+            more_faults,   // its drawing has more extra crossings, bad switches or overlaps
+            more_labels,   // a console's: its drawing has more labels over one another in its window
+            lengths_lost,  // its last pass took back what the drawing's kept (Report::last_pass)
+            wider_islands, // more of its islands over one row
+            no_closer,     // no fewer metres of near neighbours with an empty row between them
+        };
+        Result result = Result::none;
+        std::size_t wide = 0, left = 0;
+        double metres = 0.0, metres_left = 0.0;
+        std::size_t moves = 0, steps = 0, tries = 0;
+        std::vector<SpacingGap> gaps; // the ones left, each with why (BuildOptions::explain)
+    };
+    NearGaps near_gaps;
 };
 
 // What each drawn thing stands for: the keys stage 1 joins its sections,
@@ -304,6 +356,7 @@ struct BuildOptions {
     double unit = 0.0;    // px of the drawing's unit the labels have their room at; 0: the overview
     double xscale = 1.0;  // the columns apart, units
     double yscale = 1.22; // the rows apart, units
+    bool explain = false; // the empty rows left between near neighbours, each with why (Report::NearGaps::gaps)
     [[nodiscard]] constexpr bool spaced() const noexcept { return unit > 0.0; }
 };
 // The consoles of a real route (signalling/route/route_line.cpp builds its
@@ -322,6 +375,9 @@ struct LabelView {
 };
 
 [[nodiscard]] BuildResult build(const Slice& slice, std::span<const Edit> edits = {}, const BuildOptions& options = {});
+
+// The empty rows between near neighbours on a layout of the slice (SpacingGap), left to right.
+[[nodiscard]] std::vector<SpacingGap> spacing_gaps(const Slice& slice, const Layout& layout, const LayoutSource& source);
 
 // Each platform of the slice as its layout draws it (dispatchers 2026-12-24, «проверь платформы
 // везде»): its length on its track's level pieces (its metres on each piece's own columns per

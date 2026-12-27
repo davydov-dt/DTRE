@@ -14,6 +14,7 @@
 #include <openrts/simulation/savpe_timetable.hpp>
 #include <openrts/simulation/timetable.hpp>
 #include <openrts/simulation/track_network.hpp>
+#include <openrts/simulation/track_traveller.hpp>
 
 namespace openrts::simulation {
 
@@ -221,6 +222,16 @@ void savpe_mark_halts(std::vector<SavpeStop>& stops, const std::vector<std::stri
     }
 }
 
+namespace {
+
+// A station's platforms on one track with less than this between them are
+// one stop ("Павловск п. 8А" and "8Б" 13 m on; Богурово's 4 and 4А 90 m:
+// the most on the installed routes; two parks of a station lie over 1300 m
+// apart).
+constexpr double platform_gap = 200.0;
+
+} // namespace
+
 std::vector<SavpeStop> savpe_stops(const TrackNetwork& network, const TrainRoute& route) {
     std::vector<SavpeStop> stops;
     const auto& items = network.database().items;
@@ -246,9 +257,10 @@ std::vector<SavpeStop> savpe_stops(const TrackNetwork& network, const TrainRoute
                 stop.km = milepost.base;
             }
         }
-        // A station's several platforms in a row (the route on one of its
-        // tracks, then the next of the same station): one stop.
-        if (!stops.empty() && stops.back().name == stop.name && stops.back().leg == stop.leg && stop.far - stops.back().far < 400.0) {
+        // A station's several platforms in a row: one stop, from the first
+        // one's beginning to the last one's far end.
+        if (!stops.empty() && stops.back().name == stop.name && stops.back().leg == stop.leg && stop.far - stop.length - stops.back().far < platform_gap) {
+            stop.length = (std::max)(stop.length, stop.far - stops.back().far + stops.back().length);
             stops.back() = stop;
             continue;
         }
@@ -280,6 +292,47 @@ std::vector<SavpeStop> savpe_stops(const TrackNetwork& network, const TrainRoute
         }
     }
     return stops;
+}
+
+std::vector<SavpePlatform> savpe_platforms_ahead(const TrackNetwork& network, const TrackLocation& from, const double reach) {
+    // The way there as a leg of a route: its platforms are found as a path's.
+    TrainRoute way;
+    auto& spans = way.legs.emplace_back().spans;
+    std::set<std::pair<std::uint32_t, bool>> been;
+    auto at = from;
+    for (double start = 0.0; start < reach;) {
+        const auto* node = network.node(at.node);
+        if (!node || !been.emplace(at.node, at.forward).second) break;
+        spans.push_back({.node = at.node, .forward = at.forward, .from = at.offset, .to = at.forward ? node->length : 0.0, .start = start});
+        start += spans.back().length();
+        const auto next = node_ahead(network, at.node, at.forward);
+        const auto* onto = next ? network.node(next->node) : nullptr;
+        if (!onto) break;
+        at = {next->node, next->forward ? 0.0 : onto->length, next->forward};
+    }
+    std::vector<SavpePlatform> out;
+    const auto& items = network.database().items;
+    const auto station = [&](const std::uint32_t item) { return items[item].station.empty() ? items[item].name : items[item].station; };
+    std::set<std::uint32_t> whole; // the platforms with both ends found, by either end's item
+    for (const auto& pass : platform_passes(network, way)) {
+        if (pass.far_item >= items.size() || !whole.insert(pass.far_item).second) continue;
+        whole.insert(items[pass.far_item].linked);
+        SavpePlatform found{.station = station(pass.far_item), .far = pass.far, .length = pass.length, .item = pass.far_item};
+        if (!out.empty() && out.back().station == found.station && found.far - found.length - out.back().far < platform_gap)
+            found.length = (std::max)(found.length, found.far - out.back().far + out.back().length);
+        out.push_back(std::move(found));
+    }
+    for (const auto& span : spans) {
+        const double low = (std::min)(span.from, span.to), high = (std::max)(span.from, span.to);
+        for (const auto& entry : network.node(span.node)->items) {
+            if (entry.offset < low || entry.offset > high || entry.item >= items.size() || whole.contains(entry.item)) continue;
+            if (items[entry.item].kind != formats::TrackItemKind::platform) continue;
+            out.push_back({.station = station(entry.item), .far = span.start + std::abs(entry.offset - span.from), .length = -1.0, .item = entry.item});
+        }
+    }
+    std::erase_if(out, [&](const SavpePlatform& p) { return p.far > reach; });
+    std::stable_sort(out.begin(), out.end(), [](const SavpePlatform& a, const SavpePlatform& b) { return a.far < b.far; });
+    return out;
 }
 
 std::vector<SavpeVoiceLine> savpe_voice_lines(const formats::SoundScript& script) {
@@ -616,23 +669,150 @@ void savpe_add_own_voices(SavpeOwnVoices& own, const std::vector<std::string>& f
     }
 }
 
-std::size_t savpe_apply_own_voices(std::vector<SavpeStop>& stops, const SavpeOwnVoices& own) {
+namespace {
+
+// Own voices' files by the stops they name.
+struct NamedFiles {
     // The names' files and the "сл" ones by their keys (a name beginning
     // with "сл", Слюдянка, is in both: its own key, and the rest's).
     std::map<std::string, std::string> names, departures;
-    for (const auto& [stem, path] : own.files) {
-        names.emplace(savpe_name_key(stem), path);
-        const auto folded = core::fold_case(stem);
-        if (folded.starts_with(departure_mark) && folded.size() > departure_mark.size())
-            departures.emplace(savpe_name_key(std::string_view(stem).substr(departure_mark.size())), path);
+    explicit NamedFiles(const SavpeOwnVoices& own) {
+        for (const auto& [stem, path] : own.files) {
+            names.emplace(savpe_name_key(stem), path);
+            const auto folded = core::fold_case(stem);
+            if (folded.starts_with(departure_mark) && folded.size() > departure_mark.size())
+                departures.emplace(savpe_name_key(std::string_view(stem).substr(departure_mark.size())), path);
+        }
     }
+    // A stop's files; the words left out of its name to find each (none: 0;
+    // not found: more than any).
+    struct Found {
+        std::string voice, departure;
+        std::size_t voice_short = SIZE_MAX, departure_short = SIZE_MAX;
+    };
+    [[nodiscard]] Found of(const SavpeStop& stop) const {
+        Found out;
+        const auto keys = stop_keys(stop.name);
+        for (std::size_t k = 0; k < keys.size(); ++k) {
+            if (const auto it = names.find(keys[k]); out.voice.empty() && it != names.end()) {
+                out.voice = it->second;
+                out.voice_short = k;
+            }
+            if (const auto it = departures.find(keys[k]); out.departure.empty() && it != departures.end()) {
+                out.departure = it->second;
+                out.departure_short = k;
+            }
+        }
+        return out;
+    }
+};
+
+// The phrases that are there over the ones before.
+void over_phrases(SavpePhrases& phrases, const SavpePhrases& mine) {
+    for (const auto phrase : {&SavpePhrases::next, &SavpePhrases::doors, &SavpePhrases::welcome, &SavpePhrases::all_stops, &SavpePhrases::terminus,
+                              &SavpePhrases::except, &SavpePhrases::before_terminus, &SavpePhrases::belongings, &SavpePhrases::all_stops_except,
+                              &SavpePhrases::no_stops, &SavpePhrases::with_stops})
+        if (!(mine.*phrase).empty()) phrases.*phrase = mine.*phrase;
+}
+
+std::size_t files_of(const SavpeOwnVoices& own) {
+    std::size_t out = own.files.size();
+    for (const auto* f : {&own.phrases.next, &own.phrases.doors, &own.phrases.welcome, &own.phrases.all_stops, &own.phrases.terminus,
+                          &own.phrases.except, &own.phrases.before_terminus, &own.phrases.belongings, &own.phrases.all_stops_except,
+                          &own.phrases.no_stops, &own.phrases.with_stops})
+        out += f->empty() ? 0 : 1;
+    return out;
+}
+
+// The folders a route's other voices lie in: its own voices' ones.
+std::vector<core::VirtualPath> voice_places(const std::string_view route_folder) {
+    std::vector<core::VirtualPath> out;
+    if (route_folder.empty()) return out;
+    const auto folders = savpe_own_voice_folders(route_folder);
+    // The first is every route's: the folders in it are the routes'.
+    for (std::size_t i = 1; i < folders.size(); ++i)
+        if (const auto path = core::VirtualPath::parse(folders[i])) out.push_back(*path);
+    return out;
+}
+
+// The sound files right in a folder.
+std::vector<std::string> sounds_in(const core::Vfs& vfs, const core::VirtualPath& folder) {
+    std::vector<std::string> out;
+    if (!vfs.is_directory(folder)) return out;
+    for (const auto& entry : vfs.list(folder))
+        if (!entry.directory && sound_file(entry.path.filename())) out.push_back(entry.path.str());
+    return out;
+}
+
+} // namespace
+
+std::vector<std::string> savpe_other_voices(const core::Vfs& vfs, const std::string_view route_folder) {
+    std::map<std::string, std::string> found; // by the name's folded case
+    for (const auto& place : voice_places(route_folder)) {
+        if (!vfs.is_directory(place)) continue;
+        for (const auto& entry : vfs.list(place)) {
+            const std::string name(entry.path.filename());
+            // (A name the timetables' file cannot keep is none.)
+            if (!entry.directory || std::any_of(name.begin(), name.end(), [](const char c) { return static_cast<unsigned char>(c) < 0x20; })) continue;
+            const auto sounds = sounds_in(vfs, entry.path);
+            const bool named = std::any_of(sounds.begin(), sounds.end(), [](const std::string& file) {
+                const auto key = savpe_name_key(file_stem(file));
+                return digits_of(key).size() < key.size();
+            });
+            if (named) found[core::fold_case(name)] = name;
+        }
+    }
+    std::vector<std::string> out;
+    for (auto& [key, name] : found) out.push_back(std::move(name));
+    return out;
+}
+
+SavpeOwnVoices savpe_read_own_voices(const core::Vfs& vfs, const std::string_view route_folder, const std::string_view voice) {
+    SavpeOwnVoices out;
+    if (voice.empty()) {
+        for (const auto& folder : savpe_own_voice_folders(route_folder))
+            if (const auto path = core::VirtualPath::parse(folder)) savpe_add_own_voices(out, sounds_in(vfs, *path));
+        return out;
+    }
+    // A folder's name alone, no way out of the route's.
+    if (voice.find_first_of("/\\") != std::string_view::npos) return out;
+    for (const auto& place : voice_places(route_folder))
+        if (const auto path = place.resolve(voice); path && path->parent() == place) savpe_add_own_voices(out, sounds_in(vfs, *path));
+    return out;
+}
+
+std::size_t savpe_apply_voice(std::vector<SavpeStop>& stops, const SavpeOwnVoices& voice, const SavpeOwnVoices& own, const SavpePhrases& phrases) {
+    const NamedFiles mine(voice), main(own);
     std::size_t given = 0;
     for (auto& stop : stops) {
-        std::string voice, departure;
-        for (const auto& key : stop_keys(stop.name)) {
-            if (const auto it = names.find(key); voice.empty() && it != names.end()) voice = it->second;
-            if (const auto it = departures.find(key); departure.empty() && it != departures.end()) departure = it->second;
+        const auto files = mine.of(stop), before = main.of(stop);
+        const bool named = !files.voice.empty() && files.voice_short <= before.voice_short;
+        const bool leaving = !files.departure.empty() && files.departure_short <= before.departure_short;
+        if (named) {
+            stop.voice = files.voice;
+            stop.arrival.clear();
+            // Its phrases the own ones, not the installed voice's it had.
+            if (!stop.own) {
+                stop.next = own.phrases.next;
+                stop.doors = own.phrases.doors;
+            }
         }
+        if (!voice.phrases.next.empty()) stop.next = voice.phrases.next;
+        if (!voice.phrases.doors.empty()) stop.doors = voice.phrases.doors;
+        if (leaving) stop.approach = {files.departure};
+        else if (named && !(stop.next.empty() && phrases.next.empty()) && !(stop.doors.empty() && phrases.doors.empty())) stop.approach.clear();
+        if (!named && !leaving) continue;
+        stop.own = stop.chosen = true;
+        ++given;
+    }
+    return given;
+}
+
+std::size_t savpe_apply_own_voices(std::vector<SavpeStop>& stops, const SavpeOwnVoices& own) {
+    const NamedFiles files(own);
+    std::size_t given = 0;
+    for (auto& stop : stops) {
+        const auto [voice, departure, voice_short, departure_short] = files.of(stop);
         if (voice.empty() && departure.empty()) continue;
         stop.voice = voice;
         stop.approach.clear();
@@ -674,7 +854,8 @@ std::string savpe_voice_file_name(const std::string_view stop_name) {
 }
 
 SavpeVoicing savpe_voice_stops(std::vector<SavpeStop>& stops, const std::vector<SavpeVoiceLine>& lines,
-                               const std::optional<core::VirtualPath>& script_folder, const core::Vfs& vfs, const std::string_view route_folder) {
+                               const std::optional<core::VirtualPath>& script_folder, const core::Vfs& vfs, const std::string_view route_folder,
+                               const std::string_view voice) {
     SavpeVoicing out;
     // The installed files as the VFS's paths, those there alone (an
     // installation may lack some: the Moscow line's names, testers
@@ -701,36 +882,49 @@ SavpeVoicing savpe_voice_stops(std::vector<SavpeStop>& stops, const std::vector<
     out.line = match_savpe_voices(stops, there);
     if (out.line >= 0) out.phrases = savpe_line_phrases(there[static_cast<std::size_t>(out.line)]);
     // The own voices, over the installed ones.
-    SavpeOwnVoices own;
-    for (const auto& folder : savpe_own_voice_folders(route_folder)) {
-        const auto path = core::VirtualPath::parse(folder);
-        if (!path || !vfs.is_directory(*path)) continue;
-        std::vector<std::string> files;
-        for (const auto& entry : vfs.list(*path))
-            if (!entry.directory) files.push_back(entry.path.str());
-        savpe_add_own_voices(own, files);
+    const auto own = savpe_read_own_voices(vfs, route_folder);
+    out.own_files = files_of(own);
+    savpe_apply_own_voices(stops, own);
+    over_phrases(out.phrases, own.phrases);
+    // The voice chosen for the train, over the main one.
+    if (!voice.empty()) {
+        const auto chosen = savpe_read_own_voices(vfs, route_folder, voice);
+        const auto files = files_of(chosen);
+        out.voice_found = files > 0;
+        out.own_files += files;
+        over_phrases(out.phrases, chosen.phrases);
+        out.voice_stops = savpe_apply_voice(stops, chosen, own, out.phrases);
     }
-    out.own_files = own.files.size();
-    for (const auto* f : {&own.phrases.next, &own.phrases.doors, &own.phrases.welcome, &own.phrases.all_stops, &own.phrases.terminus,
-                          &own.phrases.except, &own.phrases.before_terminus, &own.phrases.belongings, &own.phrases.all_stops_except,
-                          &own.phrases.no_stops, &own.phrases.with_stops})
-        out.own_files += f->empty() ? 0 : 1;
-    out.own = savpe_apply_own_voices(stops, own);
-    const auto over = [](std::string& phrase, const std::string& mine) {
-        if (!mine.empty()) phrase = mine;
-    };
-    over(out.phrases.next, own.phrases.next);
-    over(out.phrases.doors, own.phrases.doors);
-    over(out.phrases.welcome, own.phrases.welcome);
-    over(out.phrases.all_stops, own.phrases.all_stops);
-    over(out.phrases.terminus, own.phrases.terminus);
-    over(out.phrases.except, own.phrases.except);
-    over(out.phrases.before_terminus, own.phrases.before_terminus);
-    over(out.phrases.belongings, own.phrases.belongings);
-    over(out.phrases.all_stops_except, own.phrases.all_stops_except);
-    over(out.phrases.no_stops, own.phrases.no_stops);
-    over(out.phrases.with_stops, own.phrases.with_stops);
-    for (const auto& stop : stops) out.installed += stop.voiced() && !stop.own ? 1 : 0;
+    for (const auto& stop : stops) {
+        out.own += stop.own ? 1 : 0;
+        out.installed += stop.voiced() && !stop.own ? 1 : 0;
+    }
+    return out;
+}
+
+std::vector<SavpeVoiceChoice> savpe_voice_choices(std::vector<SavpeStop> stops, const std::vector<SavpeVoiceLine>& lines,
+                                                  const std::optional<core::VirtualPath>& script_folder, const core::Vfs& vfs,
+                                                  const std::string_view route_folder) {
+    // Without the voices they may have.
+    for (auto& s : stops) {
+        s.voice.clear();
+        s.approach.clear();
+        s.arrival.clear();
+        s.next.clear();
+        s.doors.clear();
+        s.own = s.chosen = false;
+    }
+    std::vector<SavpeVoiceChoice> out(1);
+    for (auto& name : savpe_other_voices(vfs, route_folder)) out.push_back({.name = std::move(name)});
+    for (auto& choice : out) {
+        auto voiced = stops;
+        const auto voicing = savpe_voice_stops(voiced, lines, script_folder, vfs, route_folder, choice.name);
+        for (const auto& s : voiced) choice.says.push_back(choice.name.empty() ? s.voiced() : s.chosen);
+        // The last is no one's ordinary next stop here, so one more after it.
+        voiced.push_back({});
+        const SavpeDevice device(voiced, {}, voicing.phrases);
+        for (std::size_t i = 0; i + 1 < voiced.size(); ++i) choice.fixed.push_back(!device.departure_files(i).empty() && !device.doors_can_lead(i));
+    }
     return out;
 }
 
@@ -935,6 +1129,11 @@ void savpe_apply_recording(std::vector<SavpeStop>& stops, const SavpeTrainRecord
 SavpeDevice::SavpeDevice(std::vector<SavpeStop> stops, std::vector<double> along, SavpePhrases phrases)
     : stops_(std::move(stops)), along_(std::move(along)), phrases_(std::move(phrases)) {
     along_.resize(stops_.size(), 0.0);
+    path_along_ = along_;
+    for (const auto& stop : stops_) {
+        path_length_.push_back(stop.length);
+        platform_.push_back(stop.item);
+    }
     arrived_.assign(stops_.size(), 0);
     departed_.assign(stops_.size(), 0);
     stood_.assign(stops_.size(), 0);
@@ -1025,15 +1224,32 @@ std::vector<std::string> SavpeDevice::welcome_files() const {
     return out;
 }
 
+bool SavpeDevice::doors_can_lead(const std::size_t next) const noexcept {
+    if (next + 1 >= stops_.size()) return false;
+    const auto& stop = stops_[next];
+    if (stop.voice.empty() || (stop.doors.empty() && phrases_.doors.empty())) return false;
+    // Its whole recording gives way to all three parts only.
+    return stop.approach.empty() || !stop.next.empty() || !phrases_.next.empty();
+}
+
 std::vector<std::string> SavpeDevice::departure_files(const std::size_t next) const {
     if (next >= stops_.size()) return {};
     const auto& stop = stops_[next];
+    const auto& n = stop.next.empty() ? phrases_.next : stop.next;
+    const auto& d = stop.doors.empty() ? phrases_.doors : stop.doors;
+    std::vector<std::string> out;
+    if (doors_first_ && doors_can_lead(next)) {
+        out.push_back(d);
+        if (!n.empty()) out.push_back(n);
+        out.push_back(stop.voice);
+        return out;
+    }
     if (!stop.approach.empty()) return stop.approach;
     if (stop.voice.empty()) return {};
-    std::vector<std::string> out;
-    if (const auto& n = stop.next.empty() ? phrases_.next : stop.next; !n.empty()) out.push_back(n);
+    if (!n.empty()) out.push_back(n);
     out.push_back(stop.voice);
-    if (const auto& d = stop.doors.empty() ? phrases_.doors : stop.doors; !d.empty()) out.push_back(d);
+    if (next + 1 == stops_.size() && !phrases_.terminus.empty()) out.push_back(phrases_.terminus); // testers 2026-12-25
+    if (!d.empty()) out.push_back(d);
     return out;
 }
 
@@ -1042,8 +1258,13 @@ std::vector<std::string> SavpeDevice::arrival_files(const std::size_t i) const {
     const auto& stop = stops_[i];
     if (stop.voice.empty()) return stop.arrival;
     if (i + 1 == stops_.size()) {
-        // The last: "перед конечной", its name, "конечная", "вещи" (each but the name optional).
         std::vector<std::string> out;
+        if (foretold_) { // the rest was said ahead (terminus_files)
+            out.push_back(stop.voice);
+            if (!phrases_.terminus.empty()) out.push_back(phrases_.terminus);
+            return out;
+        }
+        // The last: "перед конечной", its name, "конечная", "вещи" (each but the name optional).
         for (const auto* f : {&phrases_.before_terminus, &stop.voice, &phrases_.terminus, &phrases_.belongings})
             if (!f->empty()) out.push_back(*f);
         return out;
@@ -1057,6 +1278,13 @@ std::vector<std::string> SavpeDevice::arrival_files(const std::size_t i) const {
             out.push_back(following.voice);
         }
     }
+    return out;
+}
+
+std::vector<std::string> SavpeDevice::terminus_files() const {
+    if (stops_.empty() || stops_.back().voice.empty() || phrases_.before_terminus.empty()) return {};
+    std::vector<std::string> out{phrases_.before_terminus, stops_.back().voice};
+    if (!phrases_.belongings.empty()) out.push_back(phrases_.belongings);
     return out;
 }
 
@@ -1094,6 +1322,26 @@ void SavpeDevice::set_power(const bool on) noexcept {
     std::fill(told_.begin(), told_.end(), std::uint8_t{0});
     standing_at_.reset();
     standing_ = 0.0f;
+}
+
+std::optional<double> savpe_leading_end(const RouteLeg& leg, const std::optional<TrackLocation>& front, const std::optional<TrackLocation>& rear,
+                                        const double length, const std::size_t hint, std::size_t* const span, bool* const front_leads) {
+    std::size_t on = hint;
+    std::optional<double> at_front, at_rear;
+    if (front) at_front = leg.locate(front->node, front->offset, hint, &on);
+    if (rear) at_rear = leg.locate(rear->node, rear->offset, hint, at_front ? nullptr : &on);
+    if (!at_front && !at_rear) return std::nullopt;
+    if (span) *span = on;
+    if (at_front && at_rear) {
+        if (front_leads) *front_leads = *at_front >= *at_rear;
+        return (std::max)(*at_front, *at_rear);
+    }
+    // The other end is ahead when the train's front points along the leg and
+    // it is the front, or against it and it is the rear.
+    const bool along = (at_front ? front : rear)->forward == leg.spans[on].forward;
+    if (front_leads) *front_leads = along;
+    const double here = at_front ? *at_front : *at_rear;
+    return along == at_front.has_value() ? here : here + length;
 }
 
 void SavpeReckoning::on_path(const double along, const double moved) noexcept {
@@ -1142,16 +1390,93 @@ double SavpeDevice::beyond(const std::size_t i) const noexcept {
     return std::clamp(next_from - along_[i], passed_least, passed_beyond);
 }
 
+double SavpeDevice::arrival_at(const std::size_t i) const noexcept {
+    const double latest = along_[i] - arrival_before;
+    double from = (std::min)(latest, along_[i] - static_cast<double>(stops_[i].length));
+    if (i > 0) from = (std::max)(from, (std::min)(latest, along_[i - 1] + beyond(i - 1)));
+    if (foretold_at_ && i + 1 == stops_.size()) from = (std::max)(from, (std::min)(latest, *foretold_at_ + terminus_gap));
+    return from;
+}
+
 void SavpeDevice::follow_silently(const double at) {
     const std::size_t n = stops_.size();
     for (std::size_t i = 0; i < n; ++i) {
-        if (along_[i] - arrival_before <= at) arrived_[i] = 1;
+        if (arrival_at(i) <= at) arrived_[i] = 1;
         if (i + 1 < n && along_[i] + beyond(i) < at) {
             arrived_[i] = 1;
             departed_[i + 1] = 1;
             moved_ = true;
         }
     }
+}
+
+std::vector<int> SavpeDevice::carry_on(const SavpeDevice& before) {
+    powered_ = before.powered_;
+    keyed_ = before.keyed_;
+    started_ = before.started_;
+    welcomed_ = before.welcomed_;
+    moved_ = before.moved_;
+    choice_ = before.choice_;
+    paused_ = before.paused_;
+    clock_ = before.clock_;
+    std::vector<int> were(stops_.size(), -1);
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < stops_.size(); ++i) {
+        for (std::size_t k = next; k < before.stops_.size(); ++k) {
+            const auto& a = stops_[i];
+            const auto& b = before.stops_[k];
+            if (a.item != b.item || a.name != b.name) continue;
+            were[i] = static_cast<int>(k);
+            next = k + 1;
+            arrived_[i] = before.arrived_[k];
+            departed_[i] = before.departed_[k];
+            stood_[i] = before.stood_[k];
+            told_[i] = before.told_[k];
+            if (before.standing_at_ == k) {
+                standing_at_ = i;
+                standing_ = before.standing_;
+            }
+            break;
+        }
+    }
+    if (!were.empty() && were.back() >= 0 && were.back() + 1 == static_cast<int>(before.stops_.size())) {
+        foretold_ = before.foretold_;
+        if (before.foretold_at_) foretold_at_ = path_along_.back() - (before.path_along_.back() - *before.foretold_at_);
+    }
+    return were;
+}
+
+std::vector<std::size_t> SavpeDevice::set_platforms(const std::vector<SavpePlatform>& ahead, const double place, const std::size_t leg) {
+    std::vector<std::size_t> changed;
+    for (std::size_t i = 0; i < stops_.size(); ++i) {
+        auto& stop = stops_[i];
+        const double expected = path_along_[i] - place;
+        if (stop.leg != leg || along_[i] < place) continue;
+        const SavpePlatform* found = nullptr;
+        for (const auto& p : ahead) {
+            if (expected > platform_near) break;
+            // One end alone: the platform it is at, known since it came to it.
+            if (p.station != stop.station_name || (p.length < 0.0 && p.item != platform_[i])) continue;
+            const double aside = std::abs(p.far - expected);
+            if (aside <= platform_aside && (!found || aside < std::abs(found->far - expected))) found = &p;
+        }
+        const auto was = platform_[i];
+        // Its head at the platform's very end: that platform still.
+        if ((!found || found->item != was) && along_[i] - place < 5.0) continue;
+        if (!found || (found->item == stop.item && std::abs(found->far - expected) < 1.0)) {
+            along_[i] = path_along_[i];
+            stop.length = path_length_[i];
+            platform_[i] = stop.item;
+        } else {
+            along_[i] = place + found->far;
+            // The same as before: its length was seen from farther off (the
+            // ones before it in its row may be passed by now).
+            if (found->length > stop.length || found->item != was) stop.length = (std::max)(found->length, 0.0);
+            platform_[i] = found->item;
+        }
+        if (platform_[i] != was) changed.push_back(i);
+    }
+    return changed;
 }
 
 std::vector<SavpeAnnouncement> SavpeDevice::go() {
@@ -1200,7 +1525,7 @@ std::vector<SavpeAnnouncement> SavpeDevice::update(const std::optional<double> a
     // board); the stop it stands at is reached, its departure still to come.
     if (!place_) {
         for (std::size_t i = 0; i < n; ++i) {
-            if (along_[i] - arrival_before <= at) arrived_[i] = 1;
+            if (arrival_at(i) <= at) arrived_[i] = 1;
             if (i == 0 || along_[i - 1] + beyond(i - 1) < at) departed_[i] = 1;
         }
     }
@@ -1227,9 +1552,9 @@ std::vector<SavpeAnnouncement> SavpeDevice::update(const std::optional<double> a
     }
     const auto zone = [&](const std::size_t i) { return at_stop(i, at); };
     const float v = std::abs(speed);
-    // Arriving: some 200 m before the platform's far end, moving.
+    // Arriving (arrival_at), moving.
     for (std::size_t i = 0; i < n; ++i) {
-        if (arrived_[i] || at < along_[i] - arrival_before) continue;
+        if (arrived_[i] || at < arrival_at(i)) continue;
         arrived_[i] = 1;
         if (at <= along_[i] + beyond(i) && v > standing_speed) {
             say(SavpeAnnouncement::Kind::arrival, i, arrival_files(i));
@@ -1239,9 +1564,12 @@ std::vector<SavpeAnnouncement> SavpeDevice::update(const std::optional<double> a
     // Standing at a stop: the welcome at the first one (the train's start),
     // the next stop some 15 s on.
     std::optional<std::size_t> here;
+    // Standing right before a platform, whatever for, it is not at it yet: its
+    // arrival is still to be said (by its place alone, no signal looked at).
+    const auto come = [&](const std::size_t i) { return i == 0 || arrived_[i] || at >= along_[i] - static_cast<double>(stops_[i].length); };
     if (v < standing_speed)
         for (std::size_t i = 0; i < n; ++i)
-            if (zone(i)) here = i;
+            if (zone(i) && come(i)) here = i;
     if (here && here == standing_at_) {
         standing_ += dt;
     } else {
@@ -1279,6 +1607,18 @@ std::vector<SavpeAnnouncement> SavpeDevice::update(const std::optional<double> a
         if (keyed_ && stood_[i]) continue;
         told_[i + 1] = 1;
         say(SavpeAnnouncement::Kind::departure, i + 1, departure_files(i + 1));
+    }
+    // The last stop told of ahead, the stop before it behind.
+    if (const std::size_t last = n - 1; !foretold_ && !arrived_[last] && v > standing_speed) {
+        const double before = along_[last] - static_cast<double>(stops_[last].length) - terminus_before;
+        const double from = (std::max)(before, last > 0 ? along_[last - 1] + beyond(last - 1) : 0.0);
+        if (at > from && at <= arrival_at(last) - terminus_gap) {
+            if (auto files = terminus_files(); !files.empty()) {
+                foretold_ = true;
+                foretold_at_ = at;
+                say(SavpeAnnouncement::Kind::terminus, last, std::move(files));
+            }
+        }
     }
     return out;
 }

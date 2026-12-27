@@ -327,7 +327,17 @@ wrote in the previous frame.
 
 ### Reading the outputs
 
-**CONFIRMED (`0x424488`, right after the dispatch):**
+**CONFIRMED (`0x424488`, right after the dispatch, in the same pass over the
+cars):** what is listed here is read for a car before the next car's `Run`.
+What a master's `Run` writes into the outputs of a slave ahead of it counts
+only if that slave's next `Run` leaves it. DLLs rely on this: a master may
+clear its slaves' forces, each slave working its own out in its own `Run`.
+Until 2026-12-25 openRTS read every car after the last `Run`: with such a
+DLL, driven from the rear cab, the sections ahead of the master pulled
+nothing (testers: a three-section ВЛ80С after the change of cab). The host
+now keeps a car's forces, brake demands, air and fuel rates and sanding as
+its `Run` returns (`dllhost/src/host.cpp`, `read_run`). Tests:
+`openrts.dllhost`, `openrts.content.dll_vl80s_rear_cab`.
 - **Sanding** (`Engine::Sanding`): `LocoFlags |= 0x100`, adhesion × the ENG's
   sanding factor; `SandLeft` counts down; after sanding stops the effect lasts
   over the locomotive's length of travel (`LastSanding`).
@@ -385,6 +395,16 @@ wrote in the previous frame.
   keyboard (`StepRequest::keyboard`: its window not focused or minimised,
   or text typed in a field). Before 2026-11-30 the ЭР9П's horn blew with
   the game minimised.
+- **Files the DLLs name themselves.** Some open the installation's files by
+  a path from RTS's program folder, RTS's current directory: the
+  autopilot's lists of lines `../USAVPP_ROUTES/*.MUR`, the КЛУБ's train data
+  and the on-board recorder's tapes in `../RTS_TAPES`, the КЛУБ's station
+  names `../TRAINS/TRAINSET/mdd_Libraries/Brakes/ChangeStanc.bto`. The host
+  runs in that folder (`dll_working_folder`: the folder of `rts1.exe` beside
+  the installation's `TRAINS`, else `RTS`, else `TRAINS`), so they read and
+  write there, as under RTS. Until 2026-12-27 it ran in the game's own
+  folder: the ЭП20's autopilot found no lines, its library crashed at the
+  "1" of its menu and was switched off.
 - **Links and programs the DLLs open.** Some call SHELL32's
   `ShellExecuteA` / `W` (a web page, an online radio stream). The host
   points those imports at its own too: nothing is opened in the host; what
@@ -556,7 +576,8 @@ types 1, 2 and 4).** For each locomotive with a bound DLL (`LocoFlags &
 - The same call sequence: bind and `Init` on entering (with the `State` bits
   above), grouping by cables with `CanWorkWith`, `ChangeLoco` / `LostMaster`
   on regrouping, per step the pre-call resets, `Run` in car order with the
-  flip, the auxiliary ordering, then the output reading above;
+  flip and the auxiliary ordering, each car's outputs read right after its
+  own `Run` (above);
   `SpeedLimit` / `ALSN` from the signal pass; `CanSwitch` on input,
   `Switched` when a switch arrives.
 - **Step (openRTS choice):** openRTS runs everything on a fixed 0.05 s step
@@ -615,11 +636,19 @@ without compliance and RTS refuses it too.
   - This is how one cab shape with two desks works (the VL60's
     `cabin.sd`: switches 0.. at one end, 100.. at the other, the same
     `AssignKey` at each, all `CHECKDISTANCEONPRESS` with `Radius` 2..4): a
-    key works the desk the driver is at. openRTS measures from his eye in
-    cab coordinates to the `.sd` `Position` as it is, as a click's pick
-    does (`0x528EA0`); PROBABLE that RTS takes the same point for a key.
-    Before 2026-11-08 a key worked every switch bound to it, both desks
-    at once.
+    key works the desk the driver is at. For a key RTS measures from the
+    engineer's own place in cab coordinates (`0x61D370`, his feet: seated,
+    his seat lowered by `Height` - `Height1`), not from the camera; a
+    click's pick measures from the camera (`0x528EA0`). openRTS measures
+    from his eye to the `.sd` `Position` as it is, and with the camera
+    outside (F3, the free camera, which RTS has not) from the eye he has at
+    his desk: where he sits or stands, or the desk he was at last, the
+    leading one at the start. Before 2026-11-08 a key worked every switch
+    bound to it, both desks at once; until 2026-12-26 it still did with the
+    camera outside (the EP20's H lit both ends, and G in the cab put out
+    one). `OPENRTS_TEST_CAB_KEYS=H@8,G@12` presses cab keys in an automated
+    run and logs their switches' states (with `OPENRTS_TEST_CAR_VIEW=5`,
+    from the F3 view).
 - **CONFIRMED `ParentObject ( id )`** of a cab object goes to
   `Activator +34` (the loaders at `0x516695`, `0x517291`, `0x517B9C`,
   `0x51894F`; -1 none). The cab update (`0x52586C`) gives a switch with

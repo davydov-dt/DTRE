@@ -548,18 +548,7 @@ namespace {
 
 double overlap_of(const double a0, const double a1, const double b0, const double b1) { return std::min(a1, b1) - std::max(a0, b0); }
 
-// Each platform on the rows as they stand (place_platforms, close_platform_gaps): its
-// track's line (its unit's row), its side (platform_sides; a side not known: two such on
-// lines a row apart and overlapping along the station face each other, any other faces
-// the side with no line a row off along it, else the outer side), the rows to the next
-// line that way (0: none; the nearest units overlapping its stretch along s by 10 m or a
-// third of it) and those units.
-struct PlatformFacing {
-    bool valid = false;
-    int row = 0, side = 0;
-    int rows = 0;
-    std::vector<int> faces;
-};
+} // namespace
 
 std::vector<PlatformFacing> platform_facing(const Work& w) {
     const std::size_t P = w.platform_places.size();
@@ -627,8 +616,6 @@ bool island_at(const Work& w, const std::vector<PlatformFacing>& f, const std::s
     }
     return false;
 }
-
-} // namespace
 
 std::size_t wide_islands(const Work& w) {
     const auto f = platform_facing(w);
@@ -904,6 +891,23 @@ std::optional<Work> close_platform_gaps(const Work& from, PlatformGapMoves& move
     return w;
 }
 
+void name_unit(const Work& w, Unit& u) {
+    u.track = -1;
+    u.main = false;
+    double best = 0.0;
+    for (const auto ri : u.runs) {
+        const auto& r = w.runs[ri];
+        if (r.track < 0) continue;
+        const bool main = w.slice->tracks[static_cast<std::size_t>(r.track)].main;
+        const double score = r.length + (main ? 1e6 : 0.0);
+        if (score > best) {
+            best = score;
+            u.track = r.track;
+            u.main = main;
+        }
+    }
+}
+
 void assign_rows(Work& w) {
     // Units: bodies in line through a switch's plus (stem to plus, plus to
     // stem), through short runs up to 160 m, the line's curve kept.
@@ -1031,21 +1035,7 @@ void assign_rows(Work& w) {
         u.length += r.length;
         r.unit = it->second;
     }
-    const auto& tracks = w.slice->tracks;
-    for (auto& u : w.units) {
-        double best = 0.0;
-        for (const auto ri : u.runs) {
-            const auto& r = w.runs[ri];
-            if (r.track < 0) continue;
-            const bool main = tracks[static_cast<std::size_t>(r.track)].main;
-            const double score = r.length + (main ? 1e6 : 0.0);
-            if (score > best) {
-                best = score;
-                u.track = r.track;
-                u.main = main;
-            }
-        }
-    }
+    for (auto& u : w.units) name_unit(w, u);
     // The tails and curves not joined (soft_joins): their units, and their lines'.
     w.soft_links.clear();
     w.soft_link_runs.clear();

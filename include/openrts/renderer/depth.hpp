@@ -19,6 +19,8 @@ inline constexpr WGPUTextureFormat depth_format = WGPUTextureFormat_Depth32Float
 inline constexpr float depth_clear_value = 0.0f;
 // "Nearer or equal" (GL_LEQUAL in RTS) under reversed Z.
 inline constexpr WGPUCompareFunction depth_nearer_or_equal = WGPUCompareFunction_GreaterEqual;
+// "Nearer": what is drawn already stays at the same depth.
+inline constexpr WGPUCompareFunction depth_nearer = WGPUCompareFunction_Greater;
 
 // Multisampling of the scene targets, chosen once before any renderer or
 // pipeline is created (the viewer's --msaa): 1, 2, 4 or 8, as the device
@@ -154,6 +156,15 @@ inline float& headlight_reach() {
 // light painted in, which the lamps then light again). Read each frame.
 inline bool& night_textures() {
     static bool on = true;
+    return on;
+}
+
+// The experimental path's way with them: over the day's textures, only what
+// shines in them given (renderer/night_glow.hpp), the walls lit as the rest;
+// off: instead of the day's and unlit, all of the shape, as RTS. Read each
+// frame, with night_textures() on.
+inline bool& night_over_day() {
+    static bool on = false;
     return on;
 }
 

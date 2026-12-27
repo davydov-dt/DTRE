@@ -11,6 +11,7 @@
 #include <openrts/editor/dem.hpp>
 #include <openrts/editor/host.hpp>
 #include <openrts/editor/terrain_edit.hpp>
+#include <openrts/editor/unsaved.hpp>
 #include <openrts/editor/world.hpp>
 #include <openrts/mcp/endpoint.hpp>
 
@@ -54,6 +55,8 @@ struct TerrainFrame {
     // The project saved, built and its route opened again (the editor
     // starts again): the first ground made too far from the view.
     std::function<bool(std::string&)> save_build_open;
+    // What the Fill tool planted on a tile (it is in no scene).
+    std::function<std::size_t(std::int32_t tile_x, std::int32_t tile_z)> planted;
 };
 
 // The Ground window's modes: the brushes; "Add ground" (tiles made where
@@ -67,6 +70,7 @@ struct TileContents {
     bool ground = false;
     std::size_t objects = 0; // its scene's objects, and the track scene's others (signals, posts) standing on it
     bool track = false;      // track runs over it (the track scene's, else the built route's database)
+    std::size_t planted = 0; // the Fill tool's trees on it
 };
 
 // A stroke's or an import's end: how many objects followed the ground,
@@ -95,6 +99,7 @@ public:
     void draw_in_picture(ImVec2 pos, ImVec2 size, bool hovered);
     // The Ground window (shown with the tool, or opened).
     void draw_window();
+    void open_window() { window_open_ = true; }
     // [ and ]: the radius; `picture`: the Edit picture has the keys.
     void shortcuts(bool picture);
     // Esc: a stroke dropped, a preview cancelled (true: it took the key).
@@ -113,6 +118,12 @@ public:
     [[nodiscard]] std::size_t unsaved() const;
     // The changed tiles' sources written into the project's Terrain folder.
     bool save(std::string& error);
+    // What save() would write, for the autosave ("terrain", by the tile), and
+    // a tile of it as its files (editor/unsaved.hpp); a copy's tiles put back
+    // as they were, not saved. Not while stroking() or previewing().
+    void unsaved_parts(std::vector<UnsavedPart>& out) const;
+    [[nodiscard]] project::AutosaveStore::Make unsaved_files(const UnsavedPart& part, Until until);
+    bool restore(const project::AutosaveCopy& copy, std::string& error);
     // For the status bar ("" nothing to say).
     [[nodiscard]] std::string status() const;
 
@@ -130,9 +141,24 @@ public:
     bool press(const BrushSettings& brush, const RoutePoint& at);
     void drag(const RoutePoint& at, double seconds);
     void release();
+    // Dropped: the ground as it was before it.
+    void cancel_stroke();
     // A whole stroke along route points (MCP, the tests): one step of the
     // undo named `name`.
     StrokeResult stroke(const BrushSettings& brush, std::span<const RoutePoint> points, bool keep_objects, const std::string& name);
+    // Samples given their heights (the ground brought to a track): one step
+    // named `name`. `stays`: an object that stands as it is though the
+    // ground under it changes (a platform by the track).
+    StrokeResult put_ground(std::span<const GroundSample> samples, bool keep_objects,
+                            const std::function<bool(const ObjectKey& key, const RoutePoint& at)>& stays, const std::string& name);
+    // Samples shown as a tool's unfinished work (the ground under a road
+    // being drawn), instead of those shown before; then kept as a part of
+    // the world's open step (which the tool ends), the objects standing on
+    // it with it, or dropped.
+    void try_ground(std::span<const GroundSample> samples);
+    [[nodiscard]] bool trying() const noexcept { return static_cast<bool>(tried_); }
+    void drop_ground();
+    StrokeResult keep_ground(const std::function<bool(const ObjectKey& key, const RoutePoint& at)>& stays);
     // A heightmap: shown as it would be (preview), then applied (one step)
     // or cancelled.
     bool preview_heightmap(const HeightmapSettings& settings, bool make_tiles, std::string& error);
@@ -140,6 +166,21 @@ public:
     bool preview_image(const HeightmapSettings& settings, HeightmapImage image, bool make_tiles, std::string& error);
     StrokeResult apply_heightmap(bool keep_objects);
     void cancel_heightmap();
+
+    // Where the project is on the globe (docs/editor.md, stage 7), for all
+    // its geodata: what its route scene says (assets::RouteAnchor); without
+    // that the place chosen on the map and not written yet; else MSTS's map.
+    [[nodiscard]] formats::RouteGeo route_geo() const;
+    // It has no place yet, and the first one chosen on the map is its start
+    // tile's: a project made here (not of an RTS route) whose tiles all lie
+    // off MSTS's map, as a new one's at 0, 0 do.
+    [[nodiscard]] bool place_open();
+    // The project tied to a point (none: MSTS's map), one step of the undo.
+    // The ground already there stays on its tiles.
+    bool set_anchor(const std::optional<formats::GeoAnchor>& anchor, std::string& error);
+    // Its place for MCP and the editor's state: map own, msts, or none yet;
+    // written: said in the route scene (MSTS's without it: by default).
+    [[nodiscard]] core::json5::Value geodata_place();
 
     // Relief from geodata (docs/editor.md, stage 7): the elevation data of
     // the tiles (or the box) loaded on a thread of its own, shown as a
@@ -160,6 +201,13 @@ public:
     // The map window (opened by the Ground window's button).
     void draw_geodata_map();
     void open_geodata_map();
+    // Esc with the keys in the map's window: closed as by its cross.
+    bool geodata_map_escape();
+    // A click on the map (`add`: with Ctrl, one more tile) and a box dragged
+    // over it; the tiles chosen.
+    void geodata_choose(const formats::GeoPoint& at, bool add);
+    void geodata_choose_box(const GeoBox& box);
+    [[nodiscard]] const std::vector<TerrainKey>& geodata_chosen() const;
     // No ground in the project's own files at all (a new project).
     [[nodiscard]] bool project_without_ground() const;
     [[nodiscard]] bool previewing() const noexcept { return static_cast<bool>(import_); }
@@ -173,6 +221,10 @@ public:
     // The window's mode (the brushes, adding ground, removing a tile).
     [[nodiscard]] TerrainMode mode() const noexcept { return mode_; }
     void set_mode(TerrainMode mode);
+    // The tool's line in the picture, by the mode ("": the brushes').
+    [[nodiscard]] std::string tool_line() const;
+    // Neither the camera's tile nor any beside it has ground.
+    [[nodiscard]] bool no_ground_near();
     // Whether a tile has ground: the editor's tiles as they are, else the
     // project's Terrain sources and the route's MSTS tiles.
     [[nodiscard]] bool has_ground(std::int32_t tile_x, std::int32_t tile_z);
@@ -212,6 +264,12 @@ public:
     [[nodiscard]] static std::size_t tile_memory();
 
     [[nodiscard]] TerrainTiles& tiles() noexcept { return tiles_; }
+    // Files of the project moved (docs/editor.md, "Moving assets"): the
+    // materials and textures of the tiles in memory and of the brush under
+    // their new names, a tile that was saved staying so (its file was
+    // rewritten the same way). `names`: the new name of each of a tile's
+    // references (nullopt: it stays); null: the brush's.
+    void rename_files(const std::function<std::vector<std::optional<std::string>>(const TerrainKey* tile, const std::vector<project::Reference>& references)>& names);
     [[nodiscard]] BrushSettings& brush() noexcept { return brush_; }
     bool keep_objects = true;
     // "Add ground": the new ground's height where no ground is beside it (a
@@ -229,12 +287,20 @@ private:
     std::shared_ptr<const core::Vfs> msts_vfs_;
     std::unique_ptr<assets::HeightField> msts_field_;
     std::vector<TerrainUpdate> updates_;
+    // The tile unsaved_files() is copying.
+    struct SlowCopy {
+        TerrainKey key;
+        std::uint64_t version = 0;
+        std::shared_ptr<assets::TerrainTile> tile;
+    };
+    std::optional<SlowCopy> slow_copy_;
     bool has_mouse_ = false;
     bool window_open_ = false;
     Tool last_tool_ = Tool::select;
 
     // The stroke under way (the mouse's), its first point's place.
     std::unique_ptr<TerrainEdit> edit_;
+    std::unique_ptr<TerrainEdit> tried_; // try_ground's
     std::optional<RoutePoint> stroke_start_;
     // The ground under the cursor (last frame).
     std::optional<formats::RoutePosition> cursor_;
@@ -299,7 +365,17 @@ private:
     void geodata_advanced_ui();
     void geodata_in_picture(ImVec2 pos, ImVec2 size, bool hovered);
     void geodata_poll();
-    void geodata_choose_box(const GeoBox& box);
+    void geodata_forget();
+    void geodata_see_ground();
+    void geodata_anchor_ui();
+    void geodata_edit_anchor();
+    bool geodata_tie(const formats::GeoPoint& at);
+    // The place written in the route scene (nullopt: none is).
+    [[nodiscard]] std::optional<formats::RouteGeo> written_geo() const;
+    // What the map window goes by: that, else the click's, else MSTS's map.
+    [[nodiscard]] formats::RouteGeo map_geo() const;
+    // The tile the route starts on.
+    [[nodiscard]] TerrainKey start_tile() const;
     void geodata_open_there();
     void geodata_show_place();
     [[nodiscard]] core::json5::Value geodata_settings() const;
@@ -317,10 +393,11 @@ private:
     void take_changes(TerrainEdit& edit);
     void push_change(const TerrainChange& change);
     // An edit's end: its step on the undo with the objects that followed the ground.
-    StrokeResult finish(std::unique_ptr<TerrainEdit> edit, bool keep_objects, const std::string& name);
+    using Stays = std::function<bool(const ObjectKey& key, const RoutePoint& at)>;
+    // (`commit` false: the world's step goes on.)
+    StrokeResult finish(std::unique_ptr<TerrainEdit> edit, bool keep_objects, const std::string& name, const Stays& stays = {}, bool commit = true);
     void apply_patches(const std::vector<std::string>& patches);
     void end_stroke();
-    void cancel_stroke();
     void brush_settings_ui();
     void import_ui();
     [[nodiscard]] std::string tile_line();

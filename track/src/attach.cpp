@@ -67,6 +67,7 @@ TrackPathLine piece_path_line(const TrackPieceDefinition& piece, const std::uint
         const auto d = rotation * glm::dvec3{std::sin(at.heading), 0.0, std::cos(at.heading)};
         out.heading = std::atan2(d.x, d.z);
         out.grade = d.y / (std::max)(std::hypot(d.x, d.z), 1e-9);
+        out.curvature = path_curvature(p, std::clamp(s, 0.0, length));
         return out;
     };
     return line;

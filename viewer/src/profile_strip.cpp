@@ -37,6 +37,23 @@ ImU32 grade_colour(const double grade, const int alpha) {
     if (grade < -1.0) return mix(110, 205, 120, 60, 140, 235, (-grade - 1.0) / 9.0, alpha);
     return IM_COL32(205, 205, 205, alpha);
 }
+
+// The signs of a neutral insert, blue diamonds: «Отключить ток» (the broken
+// loop: two dots over a bar) and «Включить ток» (the whole loop).
+void draw_current_sign(ImDrawList* draw, const ImVec2 at, const float r, const bool on) {
+    const auto diamond = [&](const float k, const ImU32 colour) {
+        draw->AddQuadFilled(ImVec2(at.x, at.y - k), ImVec2(at.x + k, at.y), ImVec2(at.x, at.y + k), ImVec2(at.x - k, at.y), colour);
+    };
+    diamond(r, IM_COL32(15, 15, 15, 255));
+    diamond(r - (std::max)(1.5f, r * 0.12f), IM_COL32(0, 174, 239, 255));
+    const ImU32 white = IM_COL32(255, 255, 255, 255);
+    const float half = r * 0.13f, side = r * 0.29f; // half the loop's thickness, its middle line off the centre
+    draw->AddRectFilled(ImVec2(at.x - side - half, at.y + side - half), ImVec2(at.x + side + half, at.y + side + half), white);
+    for (const float x : {at.x - side, at.x + side}) {
+        if (on) draw->AddRectFilled(ImVec2(x - half, at.y - side - half), ImVec2(x + half, at.y + side), white);
+        else draw->AddCircleFilled(ImVec2(x, at.y - side), half * 1.3f, white);
+    }
+}
 #endif
 
 // "-0,4": one decimal, the comma.
@@ -97,7 +114,7 @@ void ProfileStrip::draw(const ProfileView& view) {
         const float pad = font * 0.6f;
         const float x0 = origin.x + pad, x1 = origin.x + display.x - pad;
         const float row0 = origin.y + pad * 0.4f;     // the grade, the stations, the span
-        const float row1 = row0 + font * 1.25f;       // the speed limits
+        const float row1 = row0 + font * 1.25f;       // the speed limits, the neutral inserts
         const float top = row1 + font * 1.6f;         // the profile's area
         const float bottom = origin.y + height - font * 2.7f; // the grades' row under it, then the kilometres'
         const double left = this->left(), right = this->right();
@@ -216,19 +233,81 @@ void ProfileStrip::draw(const ProfileView& view) {
                 }
             }
         }
-        // The speed limits: their speed in a box over the profile.
-        float limit_end = -1e9f;
-        for (const auto& mark : view.marks) {
-            if (mark.kind != ProfileMark::Kind::limit || mark.distance < left || mark.distance > right) continue;
-            const float x = x_of(mark.distance);
-            const auto size = ImGui::CalcTextSize(mark.text.c_str());
-            if (x - size.x * 0.5f - 3.0f < limit_end + 2.0f || x + size.x * 0.5f + 3.0f > x1) continue;
-            const ImVec2 a(x - size.x * 0.5f - 3.0f, row1), b(x + size.x * 0.5f + 3.0f, row1 + size.y + 2.0f);
-            draw->AddRectFilled(a, b, IM_COL32(255, 255, 255, 235), 3.0f);
-            draw->AddRect(a, b, hud::red_colour, 3.0f, 0, 2.0f);
-            draw->AddText(ImVec2(a.x + 3.0f, a.y + 1.0f), IM_COL32(20, 20, 20, 255), mark.text.c_str());
-            draw->AddLine(ImVec2(x, b.y), ImVec2(x, top - font * 0.2f), IM_COL32(210, 40, 40, 160), 1.0f);
-            limit_end = b.x;
+        // The second row, over the profile: the speed limits, their speed in a
+        // box, and the neutral inserts, a sign at each end with a blue line
+        // between them. Where a sign has no room (a limit there, or the other
+        // sign on a far span) it stands aside, the start's to the left and the
+        // end's to the right; its thin line keeps to the place itself.
+        {
+            struct Box {
+                ImVec2 a, b;
+                const ProfileMark* mark;
+            };
+            std::vector<Box> limits;
+            for (const auto& mark : view.marks) {
+                if (mark.kind != ProfileMark::Kind::limit || mark.distance < left || mark.distance > right) continue;
+                const float x = x_of(mark.distance);
+                const auto size = ImGui::CalcTextSize(mark.text.c_str());
+                const ImVec2 a(x - size.x * 0.5f - 3.0f, row1), b(x + size.x * 0.5f + 3.0f, row1 + size.y + 2.0f);
+                if ((!limits.empty() && a.x < limits.back().b.x + 2.0f) || b.x > x1) continue;
+                limits.push_back({a, b, &mark});
+            }
+            constexpr ImU32 blue = IM_COL32(0, 174, 239, 255);
+            const float r = font * 0.85f, y = row1 + font * 0.65f;
+            struct Sign {
+                float x;
+                double distance;
+                bool on;
+            };
+            std::vector<Sign> signs;
+            // From `x` on towards `way` (-1, 1) to where nothing stands.
+            const auto place = [&](float x, const float way, const double distance, const bool on) {
+                for (bool moved = true; moved;) {
+                    moved = false;
+                    const auto past = [&](const float from, const float to) {
+                        if (x + r + 2.0f <= from || x - r - 2.0f >= to) return;
+                        x = way < 0.0f ? from - r - 2.0f : to + r + 2.0f;
+                        moved = true;
+                    };
+                    for (const auto& box : limits) past(box.a.x, box.b.x);
+                    for (const auto& sign : signs) past(sign.x - r + 1.5f, sign.x + r - 1.5f);
+                }
+                signs.push_back({x, distance, on});
+                return x;
+            };
+            draw->PushClipRect(ImVec2(x0, origin.y), ImVec2(x1, bottom), true);
+            bool open = false;    // an insert's start was before this mark
+            float started = x0;   // where its sign stands
+            for (const auto& mark : view.marks) {
+                if (mark.kind == ProfileMark::Kind::neutral_start) {
+                    open = true;
+                    started = x_of(mark.distance);
+                    if (mark.distance >= left && mark.distance <= right) started = place(started, -1.0f, mark.distance, false);
+                } else if (mark.kind == ProfileMark::Kind::neutral_end) {
+                    // One whose start is behind what the strip looked at: from the edge.
+                    float ended = x_of(mark.distance);
+                    if (mark.distance >= left && mark.distance <= right) ended = place(ended, 1.0f, mark.distance, true);
+                    draw->AddLine(ImVec2((std::max)(open ? started : x0, x0), y), ImVec2((std::min)(ended, x1), y), blue, 2.0f);
+                    open = false;
+                }
+            }
+            if (open) draw->AddLine(ImVec2((std::max)(started, x0), y), ImVec2(x1, y), blue, 2.0f);
+            for (const auto& sign : signs) {
+                const float x = x_of(sign.distance);
+                draw->AddLine(ImVec2(sign.x, y + r), ImVec2(x, top), blue, 1.0f);
+                draw->AddLine(ImVec2(x, top), ImVec2(x, line_y(sign.distance)), IM_COL32(0, 174, 239, 160), 1.0f);
+            }
+            draw->PopClipRect();
+            for (const auto& box : limits) {
+                const float x = x_of(box.mark->distance);
+                draw->AddRectFilled(box.a, box.b, IM_COL32(255, 255, 255, 235), 3.0f);
+                draw->AddRect(box.a, box.b, hud::red_colour, 3.0f, 0, 2.0f);
+                draw->AddText(ImVec2(box.a.x + 3.0f, box.a.y + 1.0f), IM_COL32(20, 20, 20, 255), box.mark->text.c_str());
+                draw->AddLine(ImVec2(x, box.b.y), ImVec2(x, top - font * 0.2f), IM_COL32(210, 40, 40, 160), 1.0f);
+            }
+            draw->PushClipRect(ImVec2(x0, origin.y), ImVec2(x1, bottom), true);
+            for (const auto& sign : signs) draw_current_sign(draw, ImVec2(sign.x, y), r, sign.on);
+            draw->PopClipRect();
         }
         // The first row: the grade under the train, the stations, the span.
         const std::string grade = trf("Grade = %s ‰", grade_text(profile.grade(-(std::max)(view.train_length, 1.0), 0.0)).c_str());

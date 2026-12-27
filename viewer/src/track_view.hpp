@@ -36,6 +36,7 @@ public:
     // Animation frame for a world instance whose shape is a TDB junction's
     // switch: MainRoute at frame 0, the other branch at frame 1.
     [[nodiscard]] std::optional<float> switch_frame(const renderer::StreamedInstance& instance);
+    [[nodiscard]] bool is_switch(const renderer::StreamedInstance& instance) const;
     void draw_overlay() const;
     void set_origin(const formats::RoutePosition& origin);
     // Labels of the junctions within `range` of `eye`: id, set branch, and
@@ -55,7 +56,11 @@ private:
 
     std::unique_ptr<simulation::TrackNetwork> network_;
     formats::RoutePosition origin_;
+    // The whole route's track every 5 m (Novokuznetsk: 437 000 vertices), made
+    // when it is drawn: it was made and sent to the card at each move of the
+    // scene's origin (every km), seen or not.
     std::unique_ptr<renderer::DebugLineRenderer> lines_;
+    bool lines_stale_ = true;
     // The track diagram (yellow lines): off unless shown before (T, remembered).
     bool visible_ = false;
     std::string message_;

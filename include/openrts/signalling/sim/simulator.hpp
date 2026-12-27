@@ -54,6 +54,7 @@ struct SimAction {
         couple_train,    // number; on: it runs up to the cars standing before it and couples to them
         order_train,     // number; cars: it runs so many cars' lengths on its way and stands held (0: the order
                          // is called off)
+        compound,        // object: a station; on: its routes may be set to a far signal at once (StationState::compound)
     };
     Kind kind = Kind::false_occupancy;
     std::string object;
@@ -204,18 +205,20 @@ public:
     // the marks, which a console's session reads on from where it got to.
     // graph_log(): the events since the start; when it grows past its limit
     // the oldest go, and graph_dropped() says how many have gone.
-    // mark_log(): every mark as it was written, changed and taken off;
+    // mark_log(): every mark as it was written, changed and taken off (the
+    // oldest go as the events do, marks_dropped() says how many have gone);
     // marks(): those that stand now.
     [[nodiscard]] const std::vector<GraphEvent>& graph_log() const;
     [[nodiscard]] std::uint64_t graph_dropped() const;
     [[nodiscard]] const std::vector<GraphMark>& mark_log() const;
+    [[nodiscard]] std::uint64_t marks_dropped() const;
     [[nodiscard]] const std::vector<GraphMark>& marks() const;
-    static constexpr std::size_t text_marks_limit = 500;
-    // A console's text mark (id 0), or a mark taken off (its id, `removed`):
-    // done at once, whether the time runs or stands. A mark is taken off by
-    // its author, by a ДНЦ whose stations it is at, by the server. `seat`: a
-    // ДСП's station, written with the mark. The answer is why not (empty: done).
-    [[nodiscard]] std::string mark(GraphMark mark, const Actor& from, std::string author, StationId seat = StationId::none);
+    // A console's mark (id 0), one ended now (its id) or taken off (its id,
+    // `removed`): done at once, whether the time runs or stands; who may is
+    // graph_marks.hpp's. Its line of the journal comes with the next step.
+    // `seat`: a ДСП's station, written with the mark. The answer is why not
+    // (empty: done).
+    [[nodiscard]] std::string mark(const GraphMark& mark, const Actor& from, const std::string& author, StationId seat = StationId::none);
     // A real route's line (Line::route): the trains are not the simulator's.
     // From then on a step takes the field given (the extents, the switches'
     // faults and throws), moves no train of its own, keeps no input (there is

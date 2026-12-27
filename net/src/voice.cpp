@@ -1,9 +1,12 @@
 #include <openrts/net/voice.hpp>
 
+#include <openrts/net/datagram.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <locale>
 #include <sstream>
+#include <utility>
 
 namespace openrts::net {
 
@@ -45,7 +48,7 @@ std::optional<ChatMessage> decode_chat(const ByteView body) {
     return m;
 }
 
-Bytes encode_voice(const VoiceFrame& frame) {
+Bytes encode_voice(const VoiceFrame& frame, const std::size_t largest) {
     WireWriter w;
     w.u32(frame.speaker);
     w.u16(frame.sequence);
@@ -65,6 +68,24 @@ Bytes encode_voice(const VoiceFrame& frame) {
     const auto size = (std::min)(frame.opus.size(), voice_largest);
     w.u16(static_cast<std::uint16_t>(size));
     w.bytes(ByteView(frame.opus.data(), size));
+    if (!frame.talk) return w.take();
+    w.u8(*frame.talk);
+    // The repeats that fit, the newest first to be kept; written the oldest
+    // first, as the talk had them.
+    std::vector<const VoiceRepeat*> kept;
+    std::size_t length = w.data().size() + 1;
+    for (auto it = frame.repeats.rbegin(); it != frame.repeats.rend() && kept.size() < 255; ++it) {
+        if (it->back == 0 || it->opus.empty() || it->opus.size() > voice_largest) continue;
+        if (length + 3 + it->opus.size() > largest) break;
+        length += 3 + it->opus.size();
+        kept.push_back(&*it);
+    }
+    w.u8(static_cast<std::uint8_t>(kept.size()));
+    for (auto it = kept.rbegin(); it != kept.rend(); ++it) {
+        w.u8((*it)->back);
+        w.u16(static_cast<std::uint16_t>((*it)->opus.size()));
+        w.bytes(ByteView((*it)->opus.data(), (*it)->opus.size()));
+    }
     return w.take();
 }
 
@@ -96,7 +117,145 @@ std::optional<VoiceFrame> decode_voice(const ByteView body) {
     f.dispatcher = (flags & 2) != 0;
     f.aloud = (flags & 4) != 0;
     f.selector = (flags & 16) != 0;
+    if (r.at_end()) return f; // an older openRTS's
+    f.talk = r.u8();
+    const auto count = r.u8();
+    for (std::uint8_t i = 0; i < count && r.ok(); ++i) {
+        VoiceRepeat repeat;
+        repeat.back = r.u8();
+        const auto length = r.u16();
+        if (!r.ok() || length > voice_largest) return std::nullopt;
+        const auto bytes = r.bytes(length);
+        if (!r.ok()) return std::nullopt;
+        repeat.opus.assign(bytes.begin(), bytes.end());
+        if (repeat.back != 0 && !repeat.opus.empty()) f.repeats.push_back(std::move(repeat));
+    }
+    if (!r.ok()) return std::nullopt;
     return f;
+}
+
+std::vector<VoiceRepeat> VoiceHistory::before(const std::uint16_t sequence) const {
+    std::vector<VoiceRepeat> out;
+    for (std::uint16_t back = voice_repeats; back > 0; --back) {
+        const auto it = std::find_if(kept_.begin(), kept_.end(), [&](const auto& k) { return k.first == static_cast<std::uint16_t>(sequence - back); });
+        if (it != kept_.end()) out.push_back({.back = static_cast<std::uint8_t>(back), .opus = it->second});
+    }
+    return out;
+}
+
+void VoiceHistory::keep(const std::uint16_t sequence, const Bytes& opus) {
+    if (opus.empty()) return;
+    kept_.emplace_back(sequence, opus);
+    // A few more than the repeats: one that came late takes no newer one's place.
+    if (kept_.size() > 2u * voice_repeats) kept_.erase(kept_.begin());
+}
+
+void send_voice(VoiceFrame frame, const bool repeats, std::vector<VoiceRepeat> before, const std::function<bool(const Bytes&)>& datagram,
+                const std::function<void(const Bytes&)>& stream) {
+    if (!repeats) frame.talk.reset();
+    frame.repeats = std::move(before);
+    const auto body = encode_voice(frame, datagram_body_largest);
+    if (datagram(body)) {
+        if (repeats && frame.last)
+            for (int i = 1; i < voice_end_copies; ++i) (void)datagram(body);
+        return;
+    }
+    frame.repeats.clear();
+    stream(encode_voice(frame));
+}
+
+void VoiceSender::send(VoiceFrame frame, const bool repeats, const std::function<bool(const Bytes&)>& datagram,
+                       const std::function<void(const Bytes&)>& stream) {
+    if (over_ || frame.sequence == 0) {
+        ++talk_;
+        said_.clear();
+    }
+    over_ = frame.last;
+    frame.talk = talk_;
+    auto before = said_.before(frame.sequence);
+    said_.keep(frame.sequence, frame.opus);
+    send_voice(std::move(frame), repeats, std::move(before), datagram, stream);
+}
+
+namespace {
+
+// A talk's number other than the last one's for so long: whatever it is, a
+// new talk (the speaker came back and counts afresh).
+constexpr double talk_forgotten = 2.0;
+// Without the talks' numbers (an older openRTS): a frame so many back, back
+// at all after so long a silence, or the first one over again is a new
+// talk's, the end of the one before lost.
+constexpr int talk_restarted = 50;
+constexpr double talk_paused = 0.5;
+
+} // namespace
+
+bool VoiceCollector::came(const std::uint16_t sequence) const noexcept {
+    const auto back = static_cast<std::int16_t>(newest_ - sequence);
+    return back >= 0 && (back >= 64 || (came_ >> back & 1u) != 0);
+}
+
+void VoiceCollector::mark(const std::uint16_t sequence) noexcept {
+    const auto back = static_cast<std::int16_t>(newest_ - sequence);
+    if (back >= 0) {
+        if (back < 64) came_ |= std::uint64_t{1} << back;
+        return;
+    }
+    came_ = -back >= 64 ? 0 : came_ << -back;
+    came_ |= 1;
+    newest_ = sequence;
+}
+
+std::vector<VoiceFrame> VoiceCollector::take(VoiceFrame frame, const double now) {
+    std::vector<VoiceFrame> out;
+    const int ahead = static_cast<std::int16_t>(frame.sequence - newest_);
+    bool begins = !any_, again = false;
+    if (any_ && frame.talk && talk_) {
+        if (const auto later = static_cast<std::int8_t>(*frame.talk - *talk_); later != 0) {
+            if (later < 0 && now - at_ < talk_forgotten) return out; // a late one of the talk before
+            begins = true;
+        } else if (ended_) {
+            // Ended for this listener alone (out of the speaker's reach), it
+            // goes on when he is back in it; else its end said again.
+            if (ahead <= 0) return out;
+            begins = again = true;
+        }
+    } else if (any_) {
+        begins = ended_ || frame.talk.has_value() != talk_.has_value() || ahead <= -talk_restarted ||
+                 (ahead < 0 && now - at_ > talk_paused) || (frame.sequence == 0 && came(0));
+    }
+    // The end alone, of a talk of which nothing came.
+    if (begins && frame.opus.empty() && frame.repeats.empty()) return out;
+    if (begins) {
+        any_ = true;
+        ended_ = false;
+        talk_ = frame.talk;
+        if (!again) {
+            newest_ = static_cast<std::uint16_t>(frame.sequence - voice_repeats - 1);
+            came_ = 0;
+        }
+    }
+    auto repeats = std::exchange(frame.repeats, {});
+    std::sort(repeats.begin(), repeats.end(), [](const VoiceRepeat& a, const VoiceRepeat& b) { return a.back > b.back; });
+    for (auto& repeat : repeats) {
+        const auto sequence = static_cast<std::uint16_t>(frame.sequence - repeat.back);
+        if (repeat.opus.empty() || came(sequence)) continue;
+        mark(sequence);
+        auto& one = out.emplace_back(frame);
+        one.sequence = sequence;
+        one.last = false;
+        one.restored = true;
+        one.opus = std::move(repeat.opus);
+    }
+    if ((frame.last || !frame.opus.empty()) && !came(frame.sequence)) {
+        mark(frame.sequence);
+        if (frame.last) ended_ = true;
+        out.push_back(std::move(frame));
+    }
+    if (out.empty()) return out;
+    at_ = now;
+    out.front().begins = begins;
+    return out;
 }
 
 std::optional<VoiceLevel> voice_level(const double distance) {

@@ -14,6 +14,7 @@
 
 #include <openrts/assets/model_loader.hpp>
 #include <openrts/assets/assets.hpp>
+#include <openrts/assets/route_content.hpp>
 #include <openrts/renderer/renderer.hpp>
 
 #include "log_console.hpp"
@@ -500,6 +501,11 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             options.vr_scale = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
             continue;
         }
+        if (flags[i] == "--editor-play" && has_value) {
+            // The map editor opened again on its new track goes on into Play.
+            options.editor_play = std::string(flags[++i]);
+            continue;
+        }
         if (flags[i] == "--view" && has_value) {
             ++i;
         } else if (flags[i] == "--root" && has_value) {
@@ -858,6 +864,16 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
         openrts::renderer::cab_depth_first() = false;
         std::cout << "cab's depth first: off for the whole run" << std::endl;
     }
+    // The ground before the models for the whole run (after them by default; the A/B).
+    if (const char* ground = std::getenv("OPENRTS_GROUND_AFTER_MODELS"); ground && std::string_view(ground) == "off") {
+        openrts::renderer::ground_after_models() = false;
+        std::cout << "ground after the models: off for the whole run" << std::endl;
+    }
+    // The models' short shader off for the whole run (on by default; the A/B).
+    if (const char* plain = std::getenv("OPENRTS_PLAIN_SHADERS"); plain && std::string_view(plain) == "off") {
+        openrts::renderer::plain_shaders() = false;
+        std::cout << "models' short shader: off for the whole run" << std::endl;
+    }
 
     // The full benchmark: the same on every computer (docs/benchmark.md),
     // MSAA 4x and HDR whatever was given.
@@ -954,7 +970,6 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
         }
     }
     vfs->build_index();
-    use_device_data(*vfs, std::cout);
     // A server names its route as rts_server.exe does: the .trk's RouteID in
     // lower case. A route a mod gives (its .trk from MODS_OPENRTS, docs/vfs.md
     // "A route as a mod") of that name or RouteID first (since 2026-12-11: a
@@ -1013,7 +1028,15 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
                               : trf("content: ROUTES/%s mounted onto %s failed: %s", mount.name.c_str(), target->path.str().c_str(),
                                     mount.error.c_str()))
                       << '\n';
+        // A built route's own trains (its project's consists and cars' data)
+        // over TRAINS. Not in the editor: there they are the open project's,
+        // saved or not, and the game's cars are shown beside them as they are.
+        if (!options.editor) {
+            if (const auto trains = openrts::assets::mount_route_trains(*vfs, target->path); trains.mount)
+                std::cout << trf("content: the route's own trains: %zu consists, the data of %zu cars", trains.consists, trains.cars) << '\n';
+        }
     }
+    use_device_data(*vfs, std::cout);
     const auto stats = vfs->stats();
     std::cout << trf("content: %s -> %s (%zu sources, %zu files)", openrts::core::path_text(target->root).c_str(), target->path.str().c_str(), stats.sources,
                      stats.files)
@@ -1227,7 +1250,7 @@ void start_editor_again(const openrts::viewer::EditorRestart& again, const std::
 #ifdef _WIN32
     std::vector<std::string> args{"--editor", "--route", again.route};
     for (std::size_t i = 0; i < flags.size(); ++i) {
-        if ((flags[i] == "--project" || flags[i] == "--route") && i + 1 < flags.size()) {
+        if ((flags[i] == "--project" || flags[i] == "--route" || flags[i] == "--editor-play") && i + 1 < flags.size()) {
             ++i;
             continue;
         }
@@ -1235,6 +1258,7 @@ void start_editor_again(const openrts::viewer::EditorRestart& again, const std::
         args.emplace_back(flags[i]);
     }
     args.insert(args.end(), {"--project", again.project});
+    if (!again.play.empty()) args.insert(args.end(), {"--editor-play", again.play});
     std::wstring exe(32768, L'\0');
     exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
     std::wstring line = command_argument(exe);

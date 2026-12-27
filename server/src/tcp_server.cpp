@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -353,6 +354,29 @@ struct TcpServer::Impl {
     ConnectionId next_id = 1;
     std::atomic<std::uint64_t> bytes_in = 0, bytes_out = 0, packages_in = 0;
     std::atomic<int> protocol = 1;
+    // KindTraffic, by its way, whether a message, and its kind.
+    mutable std::mutex kinds_mutex;
+    std::unordered_map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> kinds;
+    void count(const KindTraffic::Way way, const bool message, std::uint32_t kind, const std::size_t bytes) {
+        // The types this openRTS does not know are one kind: a client may
+        // send any number, and the counts are kept while the server runs.
+        if (message && net::v2::message_name(kind).empty()) kind = KindTraffic::other;
+        const std::uint32_t key = (static_cast<std::uint32_t>(way) << 28) | (message ? 1u << 27 : 0u) | (kind & 0x07FFFFFFu);
+        std::lock_guard lock(kinds_mutex);
+        auto& k = kinds[key];
+        ++k.first;
+        k.second += bytes;
+    }
+    // A protocol v2 frame's bytes on the wire: its size, its type, its fields.
+    [[nodiscard]] static std::size_t frame_bytes(const std::uint32_t type, const std::size_t body) {
+        const auto varint = [](std::uint64_t v) {
+            std::size_t n = 1;
+            for (; v >= 0x80; v >>= 7) ++n;
+            return n;
+        };
+        const auto inner = varint(type) + body;
+        return varint(inner) + inner;
+    }
     // TLS openings: when one was last told, how many since not told.
     double tls_told_at = -1.0e9;
     unsigned tls_untold = 0;
@@ -365,12 +389,12 @@ struct TcpServer::Impl {
 
     // The positions by UDP (net/datagram.hpp): one socket on the TCP
     // port's number; each offered connection's token, its player's address
-    // as its hello came from and when.
+    // as its hello came from, and whether it gets through both ways.
     struct Peer {
         std::uint64_t token{};
         sockaddr_storage address{};
         socklen_t size = 0;
-        double heard = -1.0e9;
+        net::DatagramPath path;
         std::shared_ptr<Connection> connection; // its traffic counted there
     };
     Socket udp = no_socket;
@@ -399,7 +423,7 @@ struct TcpServer::Impl {
                     connection = id;
                     peer.address = from;
                     peer.size = size;
-                    peer.heard = steady_seconds();
+                    peer.path.came(*datagram, steady_seconds());
                     if (peer.connection) {
                         peer.connection->in_bytes.fetch_add(static_cast<std::uint64_t>(got), std::memory_order_relaxed);
                         peer.connection->in_packets.fetch_add(1, std::memory_order_relaxed);
@@ -424,6 +448,7 @@ struct TcpServer::Impl {
             NetEvent event{.kind = NetEvent::Kind::package, .connection = connection, .id = package};
             event.body.assign(frame.begin() + 6, frame.end());
             event.datagram = true;
+            count(KindTraffic::Way::in_udp, false, package, static_cast<std::size_t>(got));
             push(std::move(event));
         }
     }
@@ -495,6 +520,7 @@ struct TcpServer::Impl {
             bytes_in += length;
             connection->in_bytes.fetch_add(length, std::memory_order_relaxed);
             connection->in_packets.fetch_add(1, std::memory_order_relaxed);
+            count(KindTraffic::Way::in_tcp, false, package, length);
             // Protocol v2's preamble (net/v2/frames.hpp): answered with the
             // same, then v2 frames both ways. In protocol 1 it goes to the
             // game as any first package that is not a login (0x4704).
@@ -616,13 +642,17 @@ struct TcpServer::Impl {
                     event.body.assign(legacy->body.begin(), legacy->body.end());
                     event.stamp_train = legacy->stamp.train;
                     event.stamp_version = legacy->stamp.version;
+                    count(KindTraffic::Way::in_tcp, false, legacy->id, frame_bytes(frame->type, frame->body.size()));
                     push(std::move(event));
                     continue;
                 }
+                count(KindTraffic::Way::in_tcp, true, frame->type, frame_bytes(frame->type, frame->body.size()));
                 if (frame->type == static_cast<std::uint32_t>(MessageType::ping)) {
                     if (const auto ping = net::v2::decode_ping(frame->body)) {
                         const net::v2::Pong pong{.sequence = ping->sequence, .sent_us = ping->sent_us, .answered_us = steady_microseconds()};
-                        enqueue(*connection, net::v2::frame_of(MessageType::pong, pong));
+                        auto answer = net::v2::frame_of(MessageType::pong, pong);
+                        count(KindTraffic::Way::out_tcp, true, static_cast<std::uint32_t>(MessageType::pong), answer.size());
+                        enqueue(*connection, std::move(answer));
                     }
                     // Handed on too: the game sees the TCP alive by it.
                     push({.kind = NetEvent::Kind::message, .connection = id, .type = frame->type, .body = std::move(frame->body)});
@@ -802,13 +832,14 @@ bool TcpServer::send_datagram(const ConnectionId to, const net::Bytes& bytes) {
     if (impl.udp == no_socket) return false;
     std::lock_guard lock(impl.udp_mutex);
     const auto it = impl.peers.find(to);
-    if (it == impl.peers.end() || steady_seconds() - it->second.heard > net::datagram_silence) return false;
+    if (it == impl.peers.end() || !it->second.path.open(steady_seconds())) return false;
     const auto datagram = net::make_datagram(net::DatagramKind::package, it->second.token, bytes);
     if (datagram.size() > net::datagram_largest) return false;
     const bool sent = ::sendto(impl.udp, reinterpret_cast<const char*>(datagram.data()), static_cast<int>(datagram.size()), 0,
                                reinterpret_cast<const sockaddr*>(&it->second.address), it->second.size) == static_cast<int>(datagram.size());
     if (sent) {
         impl.bytes_out += datagram.size();
+        if (bytes.size() >= 2) impl.count(KindTraffic::Way::out_udp, false, static_cast<std::uint16_t>(bytes[0] | (bytes[1] << 8)), datagram.size());
         if (const auto& c = it->second.connection) {
             c->out_bytes.fetch_add(datagram.size(), std::memory_order_relaxed);
             c->out_packets.fetch_add(1, std::memory_order_relaxed);
@@ -847,6 +878,34 @@ std::vector<ConnectionTraffic> TcpServer::traffic() const {
                        .packets_out = c->out_packets.load(std::memory_order_relaxed)});
     }
     return out;
+}
+
+std::vector<KindTraffic> TcpServer::kinds() const {
+    auto& impl = *impl_;
+    std::vector<KindTraffic> out;
+    {
+        std::lock_guard lock(impl.kinds_mutex);
+        out.reserve(impl.kinds.size());
+        for (const auto& [key, k] : impl.kinds) {
+            out.push_back({.way = static_cast<KindTraffic::Way>(key >> 28),
+                           .message = (key & (1u << 27)) != 0,
+                           .kind = key & 0x07FFFFFFu,
+                           .count = k.first,
+                           .bytes = k.second});
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const KindTraffic& a, const KindTraffic& b) {
+        if (a.way != b.way) return a.way < b.way;
+        if (a.bytes != b.bytes) return a.bytes > b.bytes;
+        if (a.message != b.message) return b.message;
+        return a.kind < b.kind;
+    });
+    return out;
+}
+
+void TcpServer::reset_kinds() {
+    std::lock_guard lock(impl_->kinds_mutex);
+    impl_->kinds.clear();
 }
 
 std::uint16_t TcpServer::datagram_port() const {
@@ -919,8 +978,19 @@ void TcpServer::send(const ConnectionId to, net::Bytes bytes) {
             const auto whole = net::ByteView(bytes).subspan(f.offset, f.body.size() + 6);
             const net::Bytes rts(whole.begin(), whole.end());
             items.push_back({net::v2::frame_of(net::v2::MessageType::legacy, net::v2::Legacy{.id = f.id, .body = f.body}), superseding_key(rts)});
+            impl_->count(KindTraffic::Way::out_tcp, false, f.id, items.back().bytes.size());
         }
     } else {
+        // By its packages; what is none (the RTS login reply, a code
+        // alone): by its first two bytes.
+        const auto frames = net::split_frames(bytes);
+        std::size_t counted = 0;
+        for (const auto& f : frames.frames) {
+            impl_->count(KindTraffic::Way::out_tcp, false, f.id, f.body.size() + 6);
+            counted += f.body.size() + 6;
+        }
+        if (counted < bytes.size() && bytes.size() - counted >= 2)
+            impl_->count(KindTraffic::Way::out_tcp, false, static_cast<std::uint16_t>(bytes[counted] | (bytes[counted + 1] << 8)), bytes.size() - counted);
         const auto key = superseding_key(bytes);
         items.push_back({std::move(bytes), key});
     }
@@ -968,6 +1038,7 @@ void TcpServer::send_message(const ConnectionId to, const std::uint32_t type, ne
     {
         std::lock_guard lock(connection->mutex);
         if (connection->closing || !connection->v2) return;
+        impl_->count(KindTraffic::Way::out_tcp, true, type, frame.size());
         if (key != 0) {
             for (auto it = connection->queue.begin(); it != connection->queue.end(); ++it) {
                 if (it->key == key) {

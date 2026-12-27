@@ -37,6 +37,8 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <glm/vec3.hpp>
@@ -54,9 +56,14 @@ struct TrackFrame {
     // The project's track limits set and project.json5 written (the
     // Problems window's); false with the error.
     std::function<bool(const project::TrackLimits&, std::string&)> set_track_limits;
+    // The ground's height at a route point, metres (a drawn track's profile).
+    std::function<std::optional<double>(double x, double z)> ground_height;
     // The installation and the built route (the build's check reads
     // GLOBAL's tsection.dat there).
     std::filesystem::path installation, output;
+    // A platform of the track built, or what is built of it changed: the
+    // Fill window's "Platform" with it.
+    std::function<void(const ObjectKey&)> build_platform;
 };
 
 enum class TrackMode : std::uint8_t {
@@ -84,6 +91,7 @@ struct TrackLaid {
     std::optional<ObjectKey> object;
     std::size_t joints = 0; // the joints made with the track there
     std::vector<track::AlignmentIssue> issues;
+    std::optional<track::DrawnAlignment::AlongGround> along_ground; // a drawn one's profile
     std::vector<track::FormulaError> formula_errors;
     std::string error;
 };
@@ -101,8 +109,10 @@ public:
     // In the Edit panel after the picture: laying and drawing (the Track tool).
     void draw_in_picture(ImVec2 pos, ImVec2 size, bool hovered);
     // The Track window (shown with the tool, or opened), and the Problems
-    // window when open.
+    // window when open. `ground_ui`: its part "The ground to the track"
+    // (track_ground_tools.hpp).
     void draw_window();
+    std::function<void()> ground_ui;
     void open_window() { window_open_ = true; }
     void open_problems() { problems_.open_window(); }
     void open_track_map() { map_window_.open_window(); }
@@ -113,11 +123,16 @@ public:
     // [ and ]: a free piece turned; Backspace: the last point taken back;
     // Enter: the drawing finished (`picture`: the Edit picture has the keys).
     void shortcuts(bool picture);
+    // Ctrl+Z: the drawing's last point taken back; `again` (Ctrl+Y): put
+    // again. True: a drawing is under way, the key is its own.
+    bool line_key(bool again);
     // Esc: a drawing dropped (true: it took the key).
     bool escape();
     [[nodiscard]] bool has_mouse() const noexcept { return has_mouse_; }
     // For the status bar ("" nothing to say).
     [[nodiscard]] std::string status() const;
+    // More of the window, under its modes' buttons (the aids: track_aids.hpp).
+    std::function<void()> more_ui;
 
     // The settings kept between runs (the editor's settings file).
     [[nodiscard]] core::json5::Value settings_json() const;
@@ -193,6 +208,7 @@ public:
     TrackMode mode = TrackMode::piece;
     track::MagnetSettings magnet;
     track::DrawSettings drawing;
+    bool along_ground = true;          // a drawn track's profile along the ground (else straight between its ends)
     double grid = 0.0;                 // m: drawn points on a grid of this step (0: none)
     double heading = 0.0;              // radians: a free piece's (and a free formula's)
     std::optional<std::uint32_t> chosen_shape;
@@ -234,10 +250,15 @@ private:
     std::optional<track::TurnoutParameters> turnout_read_;
     std::string last_result_;
 
-    // The drawing under way: from a connector (or its first point), its points.
+    // The drawing under way: from a connector (or its first point), its
+    // points. With another tool it waits.
     bool drawing_ = false;
     std::optional<track::MagnetTarget> from_;
     std::vector<glm::dvec3> points_;
+    std::vector<std::pair<std::optional<track::MagnetTarget>, std::vector<glm::dvec3>>> taken_; // as it was before each point taken back
+    // The connector it starts from as it is now: moved with its track, or no
+    // more free, then its place is the first point.
+    void follow_from(std::span<const track::MagnetTarget> targets);
     // The cursor's place (route metres) and the target the magnet has there.
     std::optional<glm::dvec3> cursor_;
     std::string preview_line_;
@@ -278,6 +299,8 @@ private:
     void load_library();
     [[nodiscard]] track::PieceSource piece_source();
     std::size_t join_free(const ObjectKey& key, std::span<const std::uint32_t> skip = {});
+    // `drawing`, with the ground when the profile goes along it.
+    [[nodiscard]] track::DrawSettings draw_settings() const;
     void finish_drawing(const std::optional<track::MagnetTarget>& to);
     void cancel_drawing();
     void piece_in_picture(ImVec2 pos, ImVec2 size, bool hovered, double metres_per_pixel);
@@ -298,6 +321,9 @@ private:
     void grades_from_neighbours(scene::Object& object);
     [[nodiscard]] std::optional<ImVec2> on_screen(const glm::dvec3& route, ImVec2 pos, ImVec2 size) const;
     void library_ui();
+    void drawing_ui();
+    // What is set once: folded under "More".
+    void more_settings_ui();
     void turnout_ui();
     void add_turnout_tools(mcp::Endpoint& endpoint);
 };

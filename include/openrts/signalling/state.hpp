@@ -10,6 +10,7 @@
 #include <openrts/signalling/infrastructure.hpp>
 #include <openrts/signalling/reasons.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -63,6 +64,8 @@ enum class Aspect : std::uint8_t {
     green_white,               // ... two or more
     two_yellow_white,          // ... from a main track over a switch's minus
     two_yellow_flashing_white, // ... the same, two or more blocks free
+    // Rules 18:
+    three_yellow, // a reception onto a part of a track, up to the closed signal that divides it (Route::three_yellows)
 };
 
 // The aspect with the lunar white beside it: a departure onto the wrong track (a red stays red).
@@ -87,7 +90,8 @@ enum class Aspect : std::uint8_t {
     case Aspect::yellow_white:
     case Aspect::green_white:
     case Aspect::two_yellow_white:
-    case Aspect::two_yellow_flashing_white: return true;
+    case Aspect::two_yellow_flashing_white:
+    case Aspect::three_yellow: return true;
     default: return false;
     }
 }
@@ -125,6 +129,7 @@ struct StationState {
     std::uint32_t directive_user = 0; // the ДСП it gives the station to, or takes it from
     bool directive_by_server = false; // no ДНЦ for the station: the server gave it
     bool dnc = true;                  // a ДНЦ answers for the station (else the server gives the directives itself)
+    bool compound = false;            // the station's setting: a route may be set to a far signal at once (SetRoute::compound)
     friend bool operator==(const StationState&, const StationState&) = default;
 };
 
@@ -161,11 +166,16 @@ struct RouteInstance {
     bool needs_reopen = false; // closed by a lost condition: opens again only by a command
     Tick beat_at = 0;          // an invitation's last hold
     bool lit = false;          // the invitation is lit now
-    std::vector<std::uint8_t> progress; // per section: 0, 1 the train entered it, 2 released
+    std::vector<std::uint8_t> progress; // per section: 0, 1 the train entered it, 2 released, 3 released artificially with no train come to it
+    // A train has come onto it: some section of it was entered, not only released by hand.
+    [[nodiscard]] bool entered() const {
+        return std::any_of(progress.begin(), progress.end(), [](const std::uint8_t p) { return p == 1 || p == 2; });
+    }
     bool beyond_entered = false;
     bool consent_wanted = false; // «Выезд за входной»: it waits for a consent
     std::uint8_t consent_missing = 0; // ... whose: 1 the ДНЦ's, 2 the neighbouring station's ДСП's
     Tick permitted_at = 0;       // ... and when it was permitted
+    RouteInstanceId next = RouteInstanceId::none; // of a compound route: the route after it, while that one lives
     friend bool operator==(const RouteInstance&, const RouteInstance&) = default;
 };
 
@@ -198,7 +208,15 @@ struct State {
 
     [[nodiscard]] const RouteInstance* instance(RouteInstanceId id) const;
     [[nodiscard]] RouteInstance* instance(RouteInstanceId id);
-    // The locked instance set from a signal (not one waiting); null when none.
+    // A compound route from one of its routes on, that one first; a route set alone: itself.
+    [[nodiscard]] std::vector<RouteInstanceId> chain(RouteInstanceId from) const;
+    // The routes a cancel of one takes: itself and, of a compound route, those after it that no train has
+    // come to and that are not being cancelled already.
+    [[nodiscard]] std::vector<RouteInstanceId> cancelled_with(RouteInstanceId id) const;
+    // The route before one in a compound route; null: it is the first, or set alone.
+    [[nodiscard]] const RouteInstance* before(RouteInstanceId id) const;
+    // The locked instance set from a signal (not one waiting); null when none. One a train has used may
+    // still hold its last sections while the next one from the signal stands: the next one then.
     [[nodiscard]] const RouteInstance* from_signal(const Infrastructure& infra, SignalId signal) const;
     [[nodiscard]] const TrainMark* train_in(SectionId section) const;
     [[nodiscard]] std::uint32_t responsible_count(StationId station) const;

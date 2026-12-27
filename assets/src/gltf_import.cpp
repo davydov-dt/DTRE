@@ -1,5 +1,4 @@
 #include <openrts/assets/gltf_import.hpp>
-#include <openrts/formats/png_file.hpp>
 
 #define CGLTF_IMPLEMENTATION
 #if defined(_MSC_VER)
@@ -12,24 +11,27 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <map>
 #include <memory>
+#include <optional>
+
+#include "affine.hpp"
+#include "model_builder.hpp"
 
 namespace openrts::assets {
 
 namespace {
 
-constexpr float frames_per_second = 30.0f;
+using detail::Affine;
 
-std::string lower(std::string_view text) {
-    std::string out(text);
-    std::transform(out.begin(), out.end(), out.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return out;
-}
+constexpr double frames_per_second = 30.0;
+
+// Past these a file is taken for a damaged one: its parts to draw, its keys.
+constexpr std::size_t most_draws = 500'000, most_keys = 5'000'000;
 
 // cgltf's files through the caller's reader (the VFS, the project's folder).
 cgltf_result read_file(const cgltf_memory_options*, const cgltf_file_options* file, const char* path, cgltf_size* size, void** data) {
@@ -37,6 +39,8 @@ cgltf_result read_file(const cgltf_memory_options*, const cgltf_file_options* fi
     if (!reader || !*reader) return cgltf_result_file_not_found;
     const auto bytes = (*reader)(path);
     if (!bytes) return cgltf_result_file_not_found;
+    // `*size`: what the glTF says it holds, and what is read of it.
+    if (bytes->size() < *size) return cgltf_result_data_too_short;
     void* copy = std::malloc(bytes->empty() ? 1 : bytes->size());
     if (!copy) return cgltf_result_out_of_memory;
     if (!bytes->empty()) std::memcpy(copy, bytes->data(), bytes->size());
@@ -76,53 +80,243 @@ std::optional<std::string> base64(std::string_view text) {
     return out;
 }
 
-std::string extension_of_mime(std::string_view mime) {
-    if (mime.find("jpeg") != std::string_view::npos || mime.find("jpg") != std::string_view::npos) return ".jpg";
-    return ".png";
-}
-
-// A node's name ending in `_LOD<n>` (any case): n.
-std::optional<int> lod_of(std::string_view name) {
-    const auto low = lower(name);
-    const auto at = low.rfind("_lod");
-    if (at == std::string::npos || at + 4 >= low.size()) return std::nullopt;
-    int n = 0;
-    for (std::size_t i = at + 4; i < low.size(); ++i) {
-        if (!std::isdigit(static_cast<unsigned char>(low[i]))) return std::nullopt;
-        n = n * 10 + (low[i] - '0');
-        if (n > 15) return std::nullopt;
-    }
-    return n;
-}
-
-using Matrix = std::array<float, 16>; // column-major, as glTF's
-
-Matrix multiply(const Matrix& a, const Matrix& b) {
-    Matrix out{};
-    for (int c = 0; c < 4; ++c)
-        for (int r = 0; r < 4; ++r) {
-            float sum = 0.0f;
-            for (int k = 0; k < 4; ++k) sum += a[k * 4 + r] * b[c * 4 + k];
-            out[c * 4 + r] = sum;
+// A string of the file with its JSON escapes undone, which cgltf leaves:
+// Blender writes every letter past ASCII as one.
+std::string unescaped(const char* text) {
+    std::string out;
+    if (!text) return out;
+    const auto unit = [](const char* at) { // \uXXXX: its number, -1 none
+        int value = 0;
+        for (int i = 0; i < 4; ++i) {
+            const int digit = cgltf_unhex(at[i]);
+            if (digit < 0) return -1;
+            value = value * 16 + digit;
         }
+        return value;
+    };
+    for (const char* at = text; *at; ++at) {
+        if (*at != '\\' || !at[1]) {
+            out += *at;
+            continue;
+        }
+        switch (*++at) {
+        case 'b': out += '\b'; break;
+        case 'f': out += '\f'; break;
+        case 'n': out += '\n'; break;
+        case 'r': out += '\r'; break;
+        case 't': out += '\t'; break;
+        case 'u': {
+            auto code = unit(at + 1);
+            if (code < 0) break;
+            at += 4;
+            if (code >= 0xD800 && code < 0xDC00 && at[1] == '\\' && at[2] == 'u') {
+                if (const auto low = unit(at + 3); low >= 0xDC00 && low < 0xE000) {
+                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    at += 6;
+                }
+            }
+            if (code >= 0xD800 && code < 0xE000) code = 0xFFFD; // half a pair
+            if (code < 0x80) {
+                if (code) out += static_cast<char>(code);
+            } else if (code < 0x800) {
+                out += static_cast<char>(0xC0 | code >> 6);
+                out += static_cast<char>(0x80 | (code & 0x3F));
+            } else if (code < 0x10000) {
+                out += static_cast<char>(0xE0 | code >> 12);
+                out += static_cast<char>(0x80 | (code >> 6 & 0x3F));
+                out += static_cast<char>(0x80 | (code & 0x3F));
+            } else {
+                out += static_cast<char>(0xF0 | code >> 18);
+                out += static_cast<char>(0x80 | (code >> 12 & 0x3F));
+                out += static_cast<char>(0x80 | (code >> 6 & 0x3F));
+                out += static_cast<char>(0x80 | (code & 0x3F));
+            }
+            break;
+        }
+        default: out += *at; break; // a quote, a slash
+        }
+    }
     return out;
 }
 
-std::array<float, 3> transform_point(const Matrix& m, const float (&p)[3]) {
-    return {m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
-            m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]};
+std::string text_or(const char* text, std::string other) {
+    const auto own = unescaped(text);
+    return own.empty() ? std::move(other) : detail::as_utf8(own);
 }
 
-// Linear to sRGB, a byte.
-std::uint8_t srgb_byte(const float linear) {
-    const float v = std::clamp(linear, 0.0f, 1.0f);
-    const float s = v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
-    return static_cast<std::uint8_t>(std::lround(s * 255.0f));
+// The extensions a file may require: drawn, or drawn well enough without
+// (a surface's finer looks, an image's other kinds, which are said).
+bool can_draw(const std::string_view extension) {
+    for (const std::string_view known : {"KHR_texture_transform", "KHR_mesh_quantization", "KHR_texture_basisu", "EXT_texture_webp", "KHR_lights_punctual",
+                                         "KHR_xmp_json_ld"})
+        if (extension == known) return true;
+    return extension.starts_with("KHR_materials_");
 }
 
-std::uint32_t pack_colour(const float (&c)[4]) {
-    const auto byte = [](const float v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
-    return byte(c[3]) << 24 | byte(c[0]) << 16 | byte(c[1]) << 8 | byte(c[2]);
+// --- the numbers ------------------------------------------------------------
+
+// `count` elements lie in the view, each `stride` after the last: cgltf
+// reads without looking.
+bool fits(const cgltf_buffer_view* view, const cgltf_size offset, const cgltf_size stride, const cgltf_size element, const cgltf_size count) {
+    if (count == 0) return true;
+    if (!view || !view->buffer || !view->buffer->data || view->offset > view->buffer->size || view->size > view->buffer->size - view->offset) return false;
+    if (element == 0 || offset > view->size || element > view->size - offset) return false;
+    return count == 1 || (stride > 0 && count - 1 <= (view->size - offset - element) / stride);
+}
+
+// The most elements an accessor may have, and one with no bytes behind it (a
+// sparse one's zeros).
+constexpr cgltf_size most_elements = cgltf_size{1} << 25, most_zeros = cgltf_size{1} << 21;
+
+// Whether an accessor's bytes, its sparse ones too, lie in their buffers.
+bool sound(const cgltf_accessor& a) {
+    const auto element = cgltf_calc_size(a.type, a.component_type);
+    if (element == 0 || a.count > most_elements * 4) return false;
+    if (a.buffer_view ? !fits(a.buffer_view, a.offset, a.stride, element, a.count) : a.count > most_zeros) return false;
+    if (!a.is_sparse) return true;
+    const auto& s = a.sparse;
+    const auto index = cgltf_component_size(s.indices_component_type);
+    return s.count <= a.count && fits(s.indices_buffer_view, s.indices_byte_offset, index, index, s.count)
+        && fits(s.values_buffer_view, s.values_byte_offset, element, element, s.count);
+}
+
+// An accessor's numbers, all of its elements one after another (`each`: how
+// many of an element); empty when it is not there, has another number of
+// them than `wanted` or lies out of its buffer.
+std::vector<float> numbers(const cgltf_accessor* a, const std::initializer_list<cgltf_size> wanted, cgltf_size& each) {
+    each = a ? cgltf_num_components(a->type) : 0;
+    if (!a || a->count == 0 || a->count > most_elements || std::find(wanted.begin(), wanted.end(), each) == wanted.end()) return {};
+    if (!sound(*a) || (!a->buffer_view && !a->is_sparse)) return {};
+    const auto element = cgltf_calc_size(a->type, a->component_type);
+    std::vector<float> out(a->count * each, 0.0f);
+    if (a->buffer_view) {
+        const auto* from = cgltf_buffer_view_data(a->buffer_view) + a->offset;
+        for (cgltf_size i = 0; i < a->count; ++i)
+            if (!cgltf_element_read_float(from + i * a->stride, a->type, a->component_type, a->normalized, out.data() + i * each, each)) return {};
+    }
+    if (a->is_sparse) {
+        const auto& s = a->sparse;
+        const auto index = cgltf_component_size(s.indices_component_type);
+        if (s.count) {
+            const auto* where = cgltf_buffer_view_data(s.indices_buffer_view) + s.indices_byte_offset;
+            const auto* from = cgltf_buffer_view_data(s.values_buffer_view) + s.values_byte_offset;
+            for (cgltf_size i = 0; i < s.count; ++i) {
+                const auto at = cgltf_component_read_index(where + i * index, s.indices_component_type);
+                if (at >= a->count) return {};
+                if (!cgltf_element_read_float(from + i * element, a->type, a->component_type, a->normalized, out.data() + at * each, each)) return {};
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<float> numbers(const cgltf_accessor* a, const cgltf_size wanted) {
+    cgltf_size each = 0;
+    return numbers(a, {wanted}, each);
+}
+
+// The last accessor read for one use: primitives often share theirs.
+struct Numbers {
+    const cgltf_accessor* of = nullptr;
+    cgltf_size each = 0;
+    std::vector<float> values;
+
+    const std::vector<float>& read(const cgltf_accessor* a, const std::initializer_list<cgltf_size> wanted) {
+        if (a != of) {
+            values = numbers(a, wanted, each);
+            of = a;
+        }
+        return values;
+    }
+};
+
+// --- the animations -----------------------------------------------------------
+
+// What a sampler gives over time: `each` numbers of a key.
+struct Track {
+    std::vector<float> times, values;
+    cgltf_size each = 0;
+    cgltf_interpolation_type kind = cgltf_interpolation_type_linear;
+
+    [[nodiscard]] bool empty() const { return times.empty(); }
+    [[nodiscard]] std::array<double, 4> key(const std::size_t i, const std::size_t part) const {
+        std::array<double, 4> out{0.0, 0.0, 0.0, 0.0};
+        const auto at = (kind == cgltf_interpolation_type_cubic_spline ? i * 3 + part : i) * each;
+        for (std::size_t k = 0; k < each; ++k) out[k] = values[at + k];
+        return out;
+    }
+    [[nodiscard]] std::array<double, 4> at(const double time) const {
+        const auto next = static_cast<std::size_t>(std::upper_bound(times.begin(), times.end(), static_cast<float>(time)) - times.begin());
+        std::array<double, 4> out;
+        if (next == 0 || next == times.size() || kind == cgltf_interpolation_type_step) {
+            out = key(next == 0 ? 0 : next - 1, 1);
+        } else {
+            const auto before = next - 1;
+            const double length = double{times[next]} - times[before];
+            const double t = length > 0.0 ? (time - times[before]) / length : 0.0;
+            const auto a = key(before, 1);
+            auto b = key(next, 1);
+            if (kind == cgltf_interpolation_type_cubic_spline) {
+                const auto leaving = key(before, 2), coming = key(next, 0);
+                const double t2 = t * t, t3 = t2 * t;
+                for (std::size_t k = 0; k < 4; ++k)
+                    out[k] = (2 * t3 - 3 * t2 + 1) * a[k] + length * (t3 - 2 * t2 + t) * leaving[k] + (-2 * t3 + 3 * t2) * b[k] + length * (t3 - t2) * coming[k];
+            } else {
+                double wa = 1.0 - t, wb = t;
+                if (each == 4) { // a turn, the short way round
+                    double cosine = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+                    if (cosine < 0.0) {
+                        cosine = -cosine;
+                        for (auto& x : b) x = -x;
+                    }
+                    if (cosine < 0.9995) {
+                        const double angle = std::acos(cosine), sine = std::sin(angle);
+                        wa = std::sin((1.0 - t) * angle) / sine;
+                        wb = std::sin(t * angle) / sine;
+                    }
+                }
+                for (std::size_t k = 0; k < 4; ++k) out[k] = wa * a[k] + wb * b[k];
+            }
+        }
+        if (each == 4) {
+            const double size = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2] + out[3] * out[3]);
+            if (!(size > 1e-9)) return {0.0, 0.0, 0.0, 1.0};
+            for (auto& x : out) x /= size;
+        }
+        return out;
+    }
+    // The frames it needs, each with its own time: openRTS goes straight
+    // from key to key, so a step is held until the frame before the next
+    // and a curve taken frame by frame.
+    void frames(std::map<std::uint32_t, double>& into) const {
+        const auto frame = [](const double time) { return static_cast<std::uint32_t>(std::lround(time * frames_per_second)); };
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            if (i > 0 && kind == cgltf_interpolation_type_step && frame(times[i]) > frame(times[i - 1]) + 1)
+                into.emplace(frame(times[i]) - 1, (std::max)(double{times[i - 1]}, (frame(times[i]) - 1) / frames_per_second));
+            if (i > 0 && kind == cgltf_interpolation_type_cubic_spline)
+                for (auto between = frame(times[i - 1]) + 1; between < frame(times[i]); ++between) into.emplace(between, between / frames_per_second);
+            into[frame(times[i])] = times[i];
+        }
+    }
+};
+
+Track track_of(const cgltf_animation_sampler& sampler, const cgltf_size each) {
+    Track out;
+    out.each = each;
+    out.kind = sampler.interpolation;
+    if (sampler.interpolation != cgltf_interpolation_type_linear && sampler.interpolation != cgltf_interpolation_type_step
+        && sampler.interpolation != cgltf_interpolation_type_cubic_spline)
+        return {};
+    out.times = numbers(sampler.input, 1);
+    out.values = numbers(sampler.output, each);
+    const std::size_t parts = out.kind == cgltf_interpolation_type_cubic_spline ? 3 : 1;
+    if (out.times.empty() || out.values.size() < out.times.size() * parts * each) return {};
+    // Times going on, within a day; numbers that are numbers.
+    for (std::size_t i = 0; i < out.times.size(); ++i)
+        if (!(out.times[i] >= 0.0f && out.times[i] < 86400.0f) || (i > 0 && out.times[i] < out.times[i - 1])) return {};
+    for (const float v : out.values)
+        if (!std::isfinite(v)) return {};
+    return out;
 }
 
 } // namespace
@@ -133,240 +327,334 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
     m.origin.importer = "gltf";
     m.origin.importer_version = gltf_importer_version;
 
+    // Its buffers' files, noted as they are read (ModelImport::files).
+    const GltfFileReader reader = [&](const std::string_view file) {
+        auto found = read ? read(file) : std::nullopt;
+        out.files.push_back({.name = std::string(file), .found = found.has_value(), .read = true});
+        return found;
+    };
     cgltf_options parse_options{};
     parse_options.file.read = &read_file;
     parse_options.file.release = &release_file;
-    parse_options.file.user_data = const_cast<GltfFileReader*>(&read);
+    parse_options.file.user_data = const_cast<GltfFileReader*>(&reader);
     cgltf_data* parsed = nullptr;
     if (const auto result = cgltf_parse(&parse_options, bytes.data(), bytes.size(), &parsed); result != cgltf_result_success) {
-        m.error = "not a glTF file openRTS reads (cgltf: " + std::to_string(static_cast<int>(result)) + ")";
+        detail::fail(out, result == cgltf_result_data_too_short ? ImportText::cut_short
+                              : result == cgltf_result_out_of_memory ? ImportText::too_big
+                                                                     : ImportText::not_gltf);
         return out;
     }
     const std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(parsed, &cgltf_free);
     // Extensions it cannot draw without: the file is not taken.
     for (cgltf_size i = 0; i < data->extensions_required_count; ++i) {
-        const std::string extension = data->extensions_required[i];
-        if (extension != "KHR_materials_emissive_strength" && extension != "KHR_texture_transform" && extension != "KHR_materials_unlit") {
-            m.error = "it needs the glTF extension " + extension + ", which openRTS does not read";
-            return out;
-        }
-    }
-    const std::string file_name(name);
-    if (const auto result = cgltf_load_buffers(&parse_options, data.get(), file_name.c_str()); result != cgltf_result_success) {
-        m.error = "its buffers cannot be read (a .bin missing?)";
+        const std::string extension = data->extensions_required[i] ? data->extensions_required[i] : "";
+        if (can_draw(extension)) continue;
+        const bool packed = extension == "KHR_draco_mesh_compression" || extension == "EXT_meshopt_compression" || extension == "KHR_meshopt_compression";
+        detail::fail(out, packed ? ImportText::needs_unpacked : ImportText::needs_extension, {extension});
         return out;
     }
-    if (cgltf_validate(data.get()) != cgltf_result_success) out.warnings.push_back("the file does not validate; read as far as it goes");
+    const std::string file_name(name);
+    for (cgltf_size i = 0; i < data->buffers_count; ++i)
+        if (data->buffers[i].uri) cgltf_decode_string(data->buffers[i].uri);
+    if (const auto result = cgltf_load_buffers(&parse_options, data.get(), file_name.c_str()); result != cgltf_result_success) {
+        std::string missing;
+        for (cgltf_size i = 0; i < data->buffers_count && missing.empty(); ++i)
+            if (!data->buffers[i].data && data->buffers[i].uri) missing = std::string(detail::file_part(data->buffers[i].uri));
+        if (result == cgltf_result_file_not_found && !missing.empty()) detail::fail(out, ImportText::file_missing, {missing});
+        else detail::fail(out, ImportText::cut_short);
+        return out;
+    }
+    // cgltf counts through the indices itself: only when they are all there.
+    if (!std::all_of(data->accessors, data->accessors + data->accessors_count, sound) || cgltf_validate(data.get()) != cgltf_result_success)
+        say(out.warnings, ImportText::breaks_rules);
 
-    const float scale = options.scale;
-    const bool mirror = options.mirror_z;
-    // glTF's right-handed axes to MSTS's: S·M·S with S = diag(1, 1, -1).
-    const auto convert = [&](Matrix l) {
-        if (mirror)
-            for (int c = 0; c < 4; ++c)
-                for (int r = 0; r < 4; ++r)
-                    if ((c == 2) != (r == 2)) l[c * 4 + r] = -l[c * 4 + r];
-        l[12] *= scale;
-        l[13] *= scale;
-        l[14] *= scale;
-        return l;
-    };
+    // glTF's axes and metres to MSTS's: x to the right, y up, z away from
+    // the front; a file that breaks the rule and has z up told by the settings.
+    out.unit = options.unit > 0.0f ? options.unit : 1.0f;
+    out.up = options.up == UpAxis::z ? UpAxis::z : UpAxis::y;
+    const double scale = options.unit > 0.0f ? double{options.unit} * options.scale : double{options.scale};
+    Affine axes;
+    axes.m[0][0] = scale;
+    if (out.up == UpAxis::z) {
+        axes.m[1][1] = 0.0;
+        axes.m[1][2] = scale;
+        axes.m[2][2] = 0.0;
+        axes.m[2][1] = options.mirror_z ? scale : -scale;
+    } else {
+        axes.m[1][1] = scale;
+        axes.m[2][2] = options.mirror_z ? -scale : scale;
+    }
+    const auto axes_back = inverse(axes);
+    if (!axes_back) {
+        detail::fail(out, ImportText::damaged);
+        return out;
+    }
 
     // The default scene's nodes, parents before children.
     const cgltf_scene* scene = data->scene ? data->scene : (data->scenes_count ? &data->scenes[0] : nullptr);
     std::vector<const cgltf_node*> order;
     std::map<const cgltf_node*, std::int32_t> index_of;
-    const auto visit = [&](const auto& self, const cgltf_node* node, const std::int32_t parent) -> void {
-        if (index_of.contains(node) || order.size() > 65535) return;
+    std::vector<std::pair<const cgltf_node*, std::int32_t>> waiting; // the last first
+    if (scene) {
+        for (cgltf_size i = scene->nodes_count; i-- > 0;) waiting.emplace_back(scene->nodes[i], -1);
+    } else {
+        for (cgltf_size i = data->nodes_count; i-- > 0;)
+            if (!data->nodes[i].parent) waiting.emplace_back(&data->nodes[i], -1);
+    }
+    while (!waiting.empty() && order.size() <= 65535) {
+        const auto [node, parent] = waiting.back();
+        waiting.pop_back();
         const auto index = static_cast<std::int32_t>(order.size());
-        index_of[node] = index;
+        if (!node || !index_of.emplace(node, index).second) continue;
         order.push_back(node);
         m.parents.push_back(parent);
-        for (cgltf_size c = 0; c < node->children_count; ++c) self(self, node->children[c], index);
-    };
-    if (scene) {
-        for (cgltf_size i = 0; i < scene->nodes_count; ++i) visit(visit, scene->nodes[i], -1);
-    } else {
-        for (cgltf_size i = 0; i < data->nodes_count; ++i)
-            if (!data->nodes[i].parent) visit(visit, &data->nodes[i], -1);
+        for (cgltf_size c = node->children_count; c-- > 0;) waiting.emplace_back(node->children[c], index);
     }
-    std::vector<Matrix> world(order.size());
+    const auto local_of = [](const cgltf_node& node) {
+        cgltf_float l[16];
+        cgltf_node_transform_local(&node, l);
+        Affine local;
+        for (std::size_t c = 0; c < 4; ++c)
+            for (std::size_t r = 0; r < 3; ++r) local.m[r][c] = l[c * 4 + r];
+        return local.finite() ? local : Affine{};
+    };
+    // A node's own space (`world`: the file's scene from it) and the one it
+    // gets here, `frame`, the model from it. Its matrix as the file has it,
+    // where that only turns and moves; a stretch, a slant or a mirroring
+    // goes into its vertices (`into`: its new space from its old), as
+    // openRTS turns a node without them. A wheel's stands along the model's
+    // axes: it is turned about x, whichever way its author laid it.
+    std::vector<Affine> world(order.size()), frame(order.size()), into(order.size());
+    std::vector<char> own(order.size(), 1); // its matrix as in the file
     std::vector<int> level(order.size(), 0);
     m.nodes.resize(order.size());
     for (std::size_t i = 0; i < order.size(); ++i) {
         const auto* node = order[i];
-        Matrix local{};
-        cgltf_node_transform_local(node, local.data());
-        local = convert(local);
-        auto& stored = m.nodes[i];
-        // MSTS's rows (row vectors) are the columns.
-        for (int c = 0; c < 4; ++c)
-            for (int r = 0; r < 3; ++r) stored.values[c * 3 + r] = local[c * 4 + r];
-        stored.name = node->name ? node->name : "node" + std::to_string(i);
         const auto parent = m.parents[i];
-        world[i] = parent >= 0 ? multiply(world[static_cast<std::size_t>(parent)], local) : local;
-        if (const auto lod = lod_of(stored.name)) level[i] = *lod;
-        else if (parent >= 0) level[i] = level[static_cast<std::size_t>(parent)];
-        if (node->skin) out.warnings.push_back(stored.name + ": skinning is left out (drawn as bound)");
+        const auto above = static_cast<std::size_t>((std::max)(parent, 0));
+        const auto local = local_of(*node);
+        auto& stored = m.nodes[i];
+        stored.name = text_or(node->name, "node" + std::to_string(i));
+        world[i] = parent >= 0 ? world[above] * local : local;
+        frame[i] = axes * world[i] * *axes_back;
+        if (!frame[i].finite()) frame[i] = world[i] = Affine{};
+        into[i] = axes;
+        bool stretched = false;
+        auto rigid = frame[i];
+        const bool flat = !make_rigid(rigid, stretched);
+        bool slanted = flat || stretched;
+        for (std::size_t r = 0; r < 3; ++r)
+            for (std::size_t c = 0; c < 3; ++c) slanted = slanted || std::abs(rigid.m[r][c] - frame[i].m[r][c]) > 1e-3;
+        const bool wheel = detail::lower_ascii(stored.name).starts_with("wheels");
+        if (slanted || wheel) {
+            if (flat || wheel)
+                for (std::size_t r = 0; r < 3; ++r)
+                    for (std::size_t c = 0; c < 3; ++c) rigid.m[r][c] = r == c ? 1.0 : 0.0;
+            const bool straight = !slanted && [&] {
+                for (std::size_t r = 0; r < 3; ++r)
+                    for (std::size_t c = 0; c < 3; ++c)
+                        if (std::abs(rigid.m[r][c] - frame[i].m[r][c]) > 1e-6) return false;
+                return true;
+            }();
+            if (!straight) {
+                if (const auto back = inverse(rigid)) {
+                    frame[i] = rigid;
+                    into[i] = *back * axes * world[i];
+                    own[i] = 0;
+                }
+            }
+        }
+        Affine placed_here = axes * local * *axes_back;
+        if (!own[i] || (parent >= 0 && !own[above])) placed_here = parent >= 0 ? inverse(frame[above]).value_or(Affine{}) * frame[i] : frame[i];
+        // MSTS's rows (row vectors) are the columns; no -0.
+        for (std::size_t c = 0; c < 4; ++c)
+            for (std::size_t r = 0; r < 3; ++r) stored.values[c * 3 + r] = static_cast<float>(placed_here.m[r][c]) + 0.0f;
+        if (const auto lod = detail::level_of_name(stored.name)) level[i] = *lod;
+        else if (parent >= 0) level[i] = level[above];
+        if (node->skin) say(out.warnings, ImportText::skeleton_left_out);
     }
     if (m.nodes.empty()) {
-        m.nodes.push_back({.values = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, .name = "MAIN"});
-        m.parents.push_back(-1);
-        world.push_back({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
-        level.push_back(0);
+        detail::fail(out, ImportText::no_faces);
+        return out;
     }
 
     // The images: a file beside the model by its URI, or one it carries.
+    detail::ImageFinder images(out, name, read, options);
     std::map<const cgltf_image*, std::string> image_names;
-    const auto image_name = [&](const cgltf_texture_view& view) -> std::optional<std::string> {
-        if (!view.texture) return std::nullopt;
-        const cgltf_image* image = view.texture->image;
+    const auto image_name = [&](const cgltf_texture_view& view) -> std::string {
+        if (!view.texture) return {};
+        const auto* image = view.texture->image;
         if (!image) {
-            out.warnings.push_back("a texture without a PNG or JPEG image (KHR_texture_basisu?) is left out");
-            return std::nullopt;
+            // KTX2 or WebP alone.
+            const auto* other = view.texture->basisu_image ? view.texture->basisu_image : view.texture->webp_image;
+            if (!other) return {};
+            const auto uri = unescaped(other->uri);
+            const auto file = uri.starts_with("data:") ? std::string_view{} : detail::file_part(uri);
+            say(out.warnings, ImportText::texture_kind, {!file.empty() ? std::string(file) : text_or(other->name, view.texture->basisu_image ? "KTX2" : "WebP")});
+            return {};
         }
-        if (view.texcoord > 1) out.warnings.push_back("a texture on uv set " + std::to_string(view.texcoord) + " is drawn on the first");
-        if (view.has_transform) out.warnings.push_back("a texture transform (KHR_texture_transform) is left out");
         if (const auto it = image_names.find(image); it != image_names.end()) return it->second;
+        const auto uri = unescaped(image->uri);
+        const std::string shown = text_or(image->name, "image" + std::to_string(cgltf_image_index(data.get(), image)));
         std::string result;
-        const std::string uri = image->uri ? image->uri : "";
-        if (!uri.empty() && uri.rfind("data:", 0) != 0) {
+        if (!uri.empty() && !uri.starts_with("data:")) {
             std::string decoded = uri;
             decoded.resize(cgltf_decode_uri(decoded.data()));
-            result = decoded;
+            result = images.find(decoded);
         } else {
-            std::string bytes_of;
-            std::string mime = image->mime_type ? image->mime_type : "";
+            std::string carried, kind = image->mime_type ? image->mime_type : "";
             if (!uri.empty()) {
                 const auto comma = uri.find(',');
                 if (comma != std::string::npos && uri.substr(0, comma).find(";base64") != std::string::npos) {
-                    if (mime.empty()) mime = uri.substr(5, uri.find(';') - 5);
-                    if (auto decoded = base64(std::string_view(uri).substr(comma + 1))) bytes_of = std::move(*decoded);
+                    if (kind.empty()) kind = uri.substr(5, uri.find(';') - 5);
+                    if (auto decoded = base64(std::string_view(uri).substr(comma + 1))) carried = std::move(*decoded);
                 }
-            } else if (image->buffer_view) {
-                if (const auto* start = cgltf_buffer_view_data(image->buffer_view))
-                    bytes_of.assign(reinterpret_cast<const char*>(start), image->buffer_view->size);
+            } else if (const auto* from = image->buffer_view; from && from->size > 0 && fits(from, 0, 1, 1, from->size)) {
+                carried.assign(reinterpret_cast<const char*>(cgltf_buffer_view_data(from)), from->size);
             }
-            if (bytes_of.empty()) {
-                out.warnings.push_back("an image could not be read");
-                return std::nullopt;
-            }
-            const auto slash = file_name.find_last_of("/\\");
-            const std::string base = slash == std::string::npos ? file_name : file_name.substr(slash + 1);
-            const auto ext = extension_of_mime(mime);
-            result = base + ".image" + std::to_string(out.embedded.size()) + ext;
-            out.embedded.push_back({.name = result, .bytes = std::move(bytes_of), .extension = ext});
+            if (carried.empty()) say(out.warnings, ImportText::texture_unread, {shown});
+            else result = images.carry(std::move(carried), kind.find("jp") != std::string::npos ? ".jpg" : ".png", shown);
         }
         image_names.emplace(image, result);
         return result;
     };
     std::map<std::string, std::uint32_t> drawn_images;
     const auto drawn_image = [&](const std::string& image) {
-        if (const auto it = drawn_images.find(image); it != drawn_images.end()) return it->second;
-        const auto index = static_cast<std::uint32_t>(m.images.size());
-        m.images.push_back(image);
-        drawn_images.emplace(image, index);
-        return index;
-    };
-    // A material without a base colour texture: a small image of its colour
-    // (openRTS's RTS path draws a primitive without a texture black, as RTS).
-    std::map<std::uint32_t, std::string> colour_images;
-    const auto colour_image = [&](const float (&factor)[4]) {
-        const std::array<std::uint8_t, 4> rgba{srgb_byte(factor[0]), srgb_byte(factor[1]), srgb_byte(factor[2]),
-                                               static_cast<std::uint8_t>(std::lround(std::clamp(factor[3], 0.0f, 1.0f) * 255.0f))};
-        const auto packed = static_cast<std::uint32_t>(rgba[0]) << 24 | static_cast<std::uint32_t>(rgba[1]) << 16 | static_cast<std::uint32_t>(rgba[2]) << 8 | rgba[3];
-        if (const auto it = colour_images.find(packed); it != colour_images.end()) return it->second;
-        std::vector<std::uint8_t> pixels;
-        for (int i = 0; i < 16; ++i) pixels.insert(pixels.end(), rgba.begin(), rgba.end());
-        const auto slash = file_name.find_last_of("/\\");
-        const std::string base = slash == std::string::npos ? file_name : file_name.substr(slash + 1);
-        auto result = base + ".colour" + std::to_string(colour_images.size()) + ".png";
-        out.embedded.push_back({.name = result, .bytes = formats::encode_png(4, 4, pixels), .extension = ".png"});
-        colour_images.emplace(packed, result);
-        return result;
-    };
-    const auto map_of = [&](const cgltf_texture_view& view) -> std::optional<formats::MaterialMap> {
-        // Its UV set: TEXCOORD_1 the second (MaterialMap::uv).
-        if (const auto image = image_name(view))
-            return formats::MaterialMap{.path = *image, .from = {}, .uv = static_cast<std::uint8_t>(view.texcoord == 1 ? 1 : 0)};
-        return std::nullopt;
+        const auto [it, fresh] = drawn_images.emplace(image, static_cast<std::uint32_t>(m.images.size()));
+        if (fresh) m.images.push_back(image);
+        return it->second;
     };
 
+    // Where a material's textures lie: the file's uv set and its shift, turn
+    // and stretch (KHR_texture_transform). A vertex has two places, so two
+    // ways of laying them at most, the base colour's the first.
+    struct Laid {
+        cgltf_int set = 0;
+        std::array<float, 6> by{1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f}; // u = by[0]·u + by[1]·v + by[2], v the next three
+        bool operator==(const Laid&) const = default;
+    };
+    std::map<const cgltf_material*, std::vector<Laid>> laid;
+    const auto place_of = [&](const cgltf_material* source, const cgltf_texture_view& view) -> std::uint8_t {
+        Laid wanted{.set = view.texcoord};
+        if (view.has_transform) {
+            const auto& t = view.transform;
+            if (t.has_texcoord) wanted.set = t.texcoord;
+            const float c = std::cos(t.rotation), s = std::sin(t.rotation);
+            const std::array<float, 6> by{c * t.scale[0], s * t.scale[1], t.offset[0], -s * t.scale[0], c * t.scale[1], t.offset[1]};
+            if (std::all_of(by.begin(), by.end(), [](const float x) { return std::isfinite(x); })) wanted.by = by;
+        }
+        auto& places = laid[source];
+        if (const auto it = std::find(places.begin(), places.end(), wanted); it != places.end()) return static_cast<std::uint8_t>(it - places.begin());
+        if (places.size() < 2) {
+            places.push_back(wanted);
+            return static_cast<std::uint8_t>(places.size() - 1);
+        }
+        say(out.warnings, ImportText::texture_uv_transform, {text_or(source->name, "material")});
+        return 0;
+    };
     // The materials: one per glTF material and node (MSTS's primitive
     // states hang on a matrix; the material files select by it).
     std::map<std::pair<const cgltf_material*, std::int32_t>, std::uint32_t> material_of;
     const auto material = [&](const cgltf_material* source, const std::int32_t node) -> std::uint32_t {
         const auto key = std::pair{source, node};
         if (const auto it = material_of.find(key); it != material_of.end()) return it->second;
+        const auto map_of = [&](const cgltf_texture_view& view) -> std::optional<formats::MaterialMap> {
+            auto image = image_name(view);
+            if (image.empty()) return std::nullopt;
+            const auto uv = place_of(source, view);
+            return formats::MaterialMap{.path = std::move(image), .from = {}, .uv = uv};
+        };
         Material made;
-        made.name = source && source->name ? source->name : (source ? "material" : "default");
+        made.name = source ? text_or(source->name, "material") : "default";
         made.vertex_state = true;
         made.node = node;
         made.light_material = -5;
+        made.shader = "TexDiff";
+        made.texture_count = 1;
+        // A material without a base colour texture: a small image of its
+        // colour (openRTS's RTS path draws a primitive without a texture
+        // black, as RTS), the factor not again.
+        const auto draw_with = [&](const std::string& image) {
+            made.textures.push_back({.image = drawn_image(image), .filter = "MipLinear", .mip_bias = 0.0f});
+        };
         formats::MaterialPatch patch;
+        // A number of the file's within its range; one that is none (nan) is what the format takes without it.
+        const auto within = [](const float x, const float low, const float high, const float otherwise) { return std::isfinite(x) ? std::clamp(x, low, high) : otherwise; };
         if (source) {
-            const bool blend = source->alpha_mode == cgltf_alpha_mode_blend;
-            made.shader = blend ? "BlendATexDiff" : "TexDiff";
-            if (source->alpha_mode == cgltf_alpha_mode_mask) made.alpha_test = 1;
+            // Glass seen through by its transmission, not its alpha: openRTS
+            // blends it, a quarter of it staying.
+            const bool glass = source->has_transmission && source->transmission.transmission_factor > 0.01f && source->alpha_mode == cgltf_alpha_mode_opaque;
+            const float seen = glass ? 1.0f - 0.75f * within(source->transmission.transmission_factor, 0.0f, 1.0f, 1.0f) : 1.0f;
+            const bool blend = source->alpha_mode == cgltf_alpha_mode_blend || glass;
+            const bool mask = source->alpha_mode == cgltf_alpha_mode_mask;
+            if (blend) made.shader = "BlendATexDiff";
+            if (mask) made.alpha_test = 1;
             if (source->unlit) made.light_material = -8; // full bright
-            if (source->has_pbr_metallic_roughness) {
-                const auto& pbr = source->pbr_metallic_roughness;
-                if (const auto image = image_name(pbr.base_color_texture)) {
-                    if (pbr.base_color_texture.texcoord == 1) out.warnings.push_back(made.name + ": its base colour on uv set 1 is drawn on the first");
-                    made.textures.push_back({.image = drawn_image(*image), .filter = "MipLinear", .mip_bias = 0.0f});
-                    made.texture_count = 1;
-                    patch.base_color_factor = std::array{pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2], pbr.base_color_factor[3]};
-                } else {
-                    // Its colour in the image, the factor not again.
-                    made.textures.push_back({.image = drawn_image(colour_image(pbr.base_color_factor)), .filter = "MipLinear", .mip_bias = 0.0f});
-                    made.texture_count = 1;
+            // The older way of saying it has a colour too, its gloss.
+            const bool older = !source->has_pbr_metallic_roughness && source->has_pbr_specular_glossiness;
+            const auto& pbr = source->pbr_metallic_roughness;
+            const auto& gloss = source->pbr_specular_glossiness;
+            const auto& texture = older ? gloss.diffuse_texture : pbr.base_color_texture;
+            std::array<float, 4> factor{1.0f, 1.0f, 1.0f, 1.0f};
+            if (older || source->has_pbr_metallic_roughness)
+                for (std::size_t i = 0; i < 4; ++i) {
+                    const float x = older ? gloss.diffuse_factor[i] : pbr.base_color_factor[i];
+                    factor[i] = std::isfinite(x) ? x : 1.0f;
                 }
-                patch.roughness = pbr.roughness_factor;
-                patch.metallic = pbr.metallic_factor;
-                if (auto orm = map_of(pbr.metallic_roughness_texture)) {
-                    patch.orm = std::move(orm);
-                    patch.layout = formats::OrmLayout::orm;
-                    // Its red is glTF's occlusion only when the occlusion
-                    // texture is the same image; else none from it.
-                    const bool same = source->occlusion_texture.texture && pbr.metallic_roughness_texture.texture
-                        && source->occlusion_texture.texture->image == pbr.metallic_roughness_texture.texture->image;
-                    if (same) patch.ao_strength = source->occlusion_texture.scale;
-                    else if (auto ao = map_of(source->occlusion_texture)) {
-                        patch.ao_map = std::move(ao);
-                        patch.ao_strength = source->occlusion_texture.scale;
-                    } else {
-                        patch.ao_strength = 0.0f;
-                    }
-                } else if (auto ao = map_of(source->occlusion_texture)) {
-                    patch.ao_map = std::move(ao);
-                    patch.ao_strength = source->occlusion_texture.scale;
-                }
+            factor[3] *= seen;
+            if (const auto image = image_name(texture); !image.empty()) {
+                static_cast<void>(place_of(source, texture)); // the first: always read so
+                draw_with(image);
+                patch.base_color_factor = factor;
             } else {
-                out.warnings.push_back(made.name + ": not a metallic-roughness material; drawn plain");
-                static constexpr float white[4]{1.0f, 1.0f, 1.0f, 1.0f};
-                made.textures.push_back({.image = drawn_image(colour_image(white)), .filter = "MipLinear", .mip_bias = 0.0f});
-                made.texture_count = 1;
+                draw_with(images.colour(factor));
+            }
+            if (older) {
+                patch.roughness = within(1.0f - gloss.glossiness_factor, 0.0f, 1.0f, 0.0f);
+                patch.metallic = 0.0f;
+            } else if (source->has_pbr_metallic_roughness) {
+                patch.roughness = within(pbr.roughness_factor, 0.0f, 1.0f, 1.0f);
+                patch.metallic = within(pbr.metallic_factor, 0.0f, 1.0f, 1.0f);
+                // Metal and fully rough, no map: glTF's own numbers where a
+                // file says nothing of either. Such a metal scatters light
+                // as a matte surface of its colour does, and openRTS's
+                // metals only reflect the sky (black in the shade of a route
+                // without one): matte.
+                if (*patch.metallic == 1.0f && *patch.roughness == 1.0f && !pbr.metallic_roughness_texture.texture) patch.metallic = 0.0f;
+            }
+            const auto& occlusion = source->occlusion_texture;
+            if (auto orm = older ? std::nullopt : map_of(pbr.metallic_roughness_texture)) {
+                patch.orm = std::move(orm);
+                patch.layout = formats::OrmLayout::orm;
+                // Its red is glTF's occlusion only when the occlusion
+                // texture is the same image; else none from it.
+                if (occlusion.texture && occlusion.texture->image == pbr.metallic_roughness_texture.texture->image) patch.ao_strength = within(occlusion.scale, 0.0f, 1.0f, 1.0f);
+                else if (auto ao = map_of(occlusion)) {
+                    patch.ao_map = std::move(ao);
+                    patch.ao_strength = within(occlusion.scale, 0.0f, 1.0f, 1.0f);
+                } else {
+                    patch.ao_strength = 0.0f;
+                }
+            } else if (auto ao = map_of(occlusion)) {
+                patch.ao_map = std::move(ao);
+                patch.ao_strength = within(occlusion.scale, 0.0f, 1.0f, 1.0f);
             }
             if (auto normal = map_of(source->normal_texture)) {
                 patch.normal = std::move(normal);
                 patch.normal_y = formats::NormalY::up;
-                patch.normal_strength = std::clamp(source->normal_texture.scale, 0.0f, 2.0f);
+                patch.normal_strength = within(source->normal_texture.scale, 0.0f, 2.0f, 1.0f);
             }
             if (auto emissive = map_of(source->emissive_texture)) patch.emissive = std::move(emissive);
-            if (source->emissive_factor[0] > 0.0f || source->emissive_factor[1] > 0.0f || source->emissive_factor[2] > 0.0f || patch.emissive)
-                patch.emissive_factor = std::array{source->emissive_factor[0], source->emissive_factor[1], source->emissive_factor[2]};
-            if (source->has_emissive_strength) patch.emissive_strength = std::clamp(source->emissive_strength.emissive_strength, 0.0f, 100.0f);
-            patch.alpha_mode = source->alpha_mode == cgltf_alpha_mode_blend   ? formats::AlphaMode::blend
-                               : source->alpha_mode == cgltf_alpha_mode_mask ? formats::AlphaMode::mask
-                                                                              : formats::AlphaMode::opaque;
-            if (source->alpha_mode == cgltf_alpha_mode_mask) patch.alpha_cutoff = source->alpha_cutoff;
-            if (source->double_sided) patch.double_sided = true;
+            const auto& glow = source->emissive_factor;
+            if (std::isfinite(glow[0]) && std::isfinite(glow[1]) && std::isfinite(glow[2]) && (glow[0] > 0.0f || glow[1] > 0.0f || glow[2] > 0.0f || patch.emissive))
+                patch.emissive_factor = std::array{glow[0], glow[1], glow[2]};
+            if (source->has_emissive_strength) patch.emissive_strength = within(source->emissive_strength.emissive_strength, 0.0f, 100.0f, 1.0f);
+            patch.alpha_mode = blend ? formats::AlphaMode::blend : mask ? formats::AlphaMode::mask : formats::AlphaMode::opaque;
+            if (mask) patch.alpha_cutoff = within(source->alpha_cutoff, 0.0f, 1.0f, 0.5f);
+            if (source->double_sided || options.two_sided) patch.double_sided = true;
         } else {
-            // glTF's default material: white.
-            made.shader = "TexDiff";
-            static constexpr float white[4]{1.0f, 1.0f, 1.0f, 1.0f};
-            made.textures.push_back({.image = drawn_image(colour_image(white)), .filter = "MipLinear", .mip_bias = 0.0f});
-            made.texture_count = 1;
+            draw_with(images.colour({1.0f, 1.0f, 1.0f, 1.0f})); // glTF's default material: white
+            if (options.two_sided) patch.double_sided = true;
         }
         const auto index = static_cast<std::uint32_t>(m.materials.size());
         m.materials.push_back(std::move(made));
@@ -375,243 +663,452 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
         return index;
     };
 
-    // The meshes, each primitive's triangles once (a mesh on several nodes
-    // drawn from the same indices).
+    // The meshes, each primitive's triangles once for every way it is laid
+    // into a node (a mesh on several nodes drawn from the same indices).
     struct Range {
-        std::uint32_t first = 0, count = 0;      // its indices
+        std::uint32_t first = 0, count = 0;           // its indices
         std::uint32_t back_first = 0, back_count = 0; // a double-sided one's back
+        std::array<float, 3> low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f}; // in its node's space
     };
-    std::map<const cgltf_primitive*, Range> ranges;
-    bool warned_type = false, warned_targets = false, warned_uv1 = false;
-    const auto primitive_range = [&](const cgltf_primitive& primitive) -> std::optional<Range> {
-        if (const auto it = ranges.find(&primitive); it != ranges.end()) return it->second;
+    struct RangeKey {
+        const cgltf_primitive* primitive = nullptr;
+        const cgltf_node* skinned = nullptr;
+        std::array<double, 12> into{};
+        auto operator<=>(const RangeKey&) const = default;
+    };
+    std::map<RangeKey, Range> ranges;
+    std::size_t work = 0, broken_faces = 0, broken_vertices = 0, packed = 0;
+    bool too_detailed = false;
+    Numbers read_positions, read_normals, read_uv, read_uv2, read_colours, read_joints, read_weights;
+    const auto primitive_range = [&](const cgltf_primitive& primitive, const std::size_t node) -> const Range& {
+        const auto* skin = order[node]->skin;
+        RangeKey key{.primitive = &primitive, .skinned = skin ? order[node] : nullptr};
+        std::memcpy(key.into.data(), into[node].m, sizeof(into[node].m));
+        if (const auto it = ranges.find(key); it != ranges.end()) return it->second;
+        auto& range = ranges[key];
+        if (primitive.targets_count) say(out.warnings, ImportText::shape_keys_left_out);
+        const auto attribute = [&](const cgltf_attribute_type type, const cgltf_int index) -> const cgltf_accessor* {
+            for (cgltf_size a = 0; a < primitive.attributes_count; ++a)
+                if (primitive.attributes[a].type == type && primitive.attributes[a].index == index) return primitive.attributes[a].data;
+            return nullptr;
+        };
+        const auto* position = attribute(cgltf_attribute_type_position, 0);
+        const auto& positions = read_positions.read(position, {3});
+        if (positions.empty()) {
+            if (primitive.has_draco_mesh_compression) ++packed;
+            else if (position && position->count) ++broken_faces;
+            return range;
+        }
+        const auto count = positions.size() / 3;
+        const auto numbers_of = [&](Numbers& cache, const cgltf_accessor* accessor, const std::initializer_list<cgltf_size> wanted) -> const std::vector<float>* {
+            if (!accessor || accessor->count != position->count) return nullptr;
+            const auto& values = cache.read(accessor, wanted);
+            return values.empty() ? nullptr : &values;
+        };
+        const auto* normals = numbers_of(read_normals, attribute(cgltf_attribute_type_normal, 0), {3});
+        const auto* colours = numbers_of(read_colours, attribute(cgltf_attribute_type_color, 0), {3, 4});
+        // Where the textures lie; the second place is the file's second set
+        // for a material that asks for one way only.
+        const auto it = laid.find(primitive.material);
+        const auto places = it == laid.end() || it->second.empty() ? std::vector<Laid>{Laid{}} : it->second;
+        const auto* uv = numbers_of(read_uv, attribute(cgltf_attribute_type_texcoord, places[0].set), {2});
+        const auto second = places.size() > 1 ? places[1] : Laid{.set = 1};
+        const auto* uv2 = numbers_of(read_uv2, attribute(cgltf_attribute_type_texcoord, second.set), {2});
+
+        std::vector<std::uint32_t> list;
+        if (primitive.indices) {
+            const auto& a = *primitive.indices;
+            if (a.type != cgltf_type_scalar || a.is_sparse || !a.buffer_view || !sound(a)) {
+                ++broken_faces;
+                return range;
+            }
+            list.resize(a.count);
+            for (cgltf_size i = 0; i < a.count; ++i) list[i] = static_cast<std::uint32_t>((std::min)(cgltf_accessor_read_index(&a, i), cgltf_size{0xFFFFFFFFu}));
+        } else {
+            list.resize(count);
+            for (std::size_t i = 0; i < count; ++i) list[i] = static_cast<std::uint32_t>(i);
+        }
+        // Strips and fans as triangles, in glTF's order.
         if (primitive.type != cgltf_primitive_type_triangles) {
-            if (!warned_type) out.warnings.push_back("points, lines and strips are left out (triangles only)");
-            warned_type = true;
-            return std::nullopt;
+            std::vector<std::uint32_t> triangles;
+            for (std::size_t i = 0; i + 2 < list.size(); ++i) {
+                const bool fan = primitive.type == cgltf_primitive_type_triangle_fan;
+                const auto a = fan ? list[i + 1] : list[i], b = fan ? list[i + 2] : list[i + 1 + i % 2], c = fan ? list[0] : list[i + 2 - i % 2];
+                if (a != b && b != c && a != c) triangles.insert(triangles.end(), {a, b, c});
+            }
+            list = std::move(triangles);
         }
-        if (primitive.targets_count && !warned_targets) {
-            out.warnings.push_back("morph targets are left out");
-            warned_targets = true;
+        list.resize(list.size() / 3 * 3);
+        work += count + list.size();
+        if (m.indices.size() / 3 + list.size() / 3 > detail::most_triangles || work > 40 * detail::most_triangles) {
+            too_detailed = true;
+            return range;
         }
-        const cgltf_accessor *position = nullptr, *normal = nullptr, *uv = nullptr, *uv2 = nullptr, *colour = nullptr;
-        for (cgltf_size a = 0; a < primitive.attributes_count; ++a) {
-            const auto& attribute = primitive.attributes[a];
-            if (attribute.type == cgltf_attribute_type_position) position = attribute.data;
-            else if (attribute.type == cgltf_attribute_type_normal) normal = attribute.data;
-            else if (attribute.type == cgltf_attribute_type_texcoord && attribute.index == 0) uv = attribute.data;
-            else if (attribute.type == cgltf_attribute_type_texcoord && attribute.index == 1) uv2 = attribute.data;
-            else if (attribute.type == cgltf_attribute_type_texcoord && !warned_uv1) {
-                out.warnings.push_back("uv sets past the second are left out");
-                warned_uv1 = true;
-            } else if (attribute.type == cgltf_attribute_type_color && attribute.index == 0) colour = attribute.data;
+
+        // The vertices in their node's space. A skinned mesh stands where its
+        // bones hold it, whatever its node.
+        const auto& by = into[node];
+        std::vector<Affine> bones;
+        const std::vector<float>*joints = nullptr, *weights = nullptr;
+        if (skin) {
+            joints = numbers_of(read_joints, attribute(cgltf_attribute_type_joints, 0), {4});
+            weights = numbers_of(read_weights, attribute(cgltf_attribute_type_weights, 0), {4});
+            if (joints && weights) {
+                const auto to_node = inverse(frame[node]).value_or(Affine{}) * axes;
+                const auto bind = numbers(skin->inverse_bind_matrices, 16);
+                for (cgltf_size j = 0; j < skin->joints_count; ++j) {
+                    const auto place = index_of.find(skin->joints[j]);
+                    auto bone = place != index_of.end() ? world[static_cast<std::size_t>(place->second)] : Affine{};
+                    if (bind.size() >= (j + 1) * 16) {
+                        Affine undone;
+                        for (std::size_t c = 0; c < 4; ++c)
+                            for (std::size_t r = 0; r < 3; ++r) undone.m[r][c] = bind[j * 16 + c * 4 + r];
+                        bone = bone * undone;
+                    }
+                    bones.push_back(to_node * bone);
+                }
+            }
         }
-        if (!position || position->count == 0) return std::nullopt;
-        if (uv2) m.second_uv = true;
+        const auto laid_at = [&](const std::size_t v) {
+            if (bones.empty()) return by;
+            Affine sum;
+            for (auto& row : sum.m)
+                for (auto& x : row) x = 0.0;
+            double whole = 0.0;
+            for (std::size_t k = 0; k < 4; ++k) {
+                const double weight = (*weights)[v * 4 + k];
+                const double joint = (*joints)[v * 4 + k];
+                if (!(weight > 0.0) || !(joint >= 0.0 && joint < static_cast<double>(bones.size()))) continue;
+                whole += weight;
+                for (std::size_t r = 0; r < 3; ++r)
+                    for (std::size_t c = 0; c < 4; ++c) sum.m[r][c] += weight * bones[static_cast<std::size_t>(joint)].m[r][c];
+            }
+            if (!(whole > 1e-6)) return by;
+            for (auto& row : sum.m)
+                for (auto& x : row) x /= whole;
+            return sum;
+        };
+        const auto turned = [](const Affine& a) { // how its normals go
+            auto c = cofactors(a);
+            if (determinant(a) < 0.0)
+                for (auto& row : c.m)
+                    for (auto& x : row) x = -x;
+            return c;
+        };
+        const auto normals_by = turned(by);
+        const bool flipped = determinant(bones.empty() ? by : bones.front()) < 0.0;
+        // Where each vertex a triangle asks for stands: one that is nowhere (a
+        // damaged number) takes its triangles with it. Then only the vertices
+        // the triangles use, in the file's order.
+        enum : char { unasked, stands, nowhere };
+        std::vector<char> state(count, unasked);
+        std::vector<std::array<float, 3>> stand(count);
+        const auto standing = [&](const std::uint32_t v) {
+            if (state[v] == unasked) {
+                const auto at = laid_at(v) * std::array<double, 3>{positions[v * std::size_t{3}], positions[v * std::size_t{3} + 1], positions[v * std::size_t{3} + 2]};
+                bool whole = true;
+                for (std::size_t c = 0; c < 3; ++c) whole = whole && std::abs(at[c]) < 1e7;
+                state[v] = whole ? stands : nowhere;
+                if (whole)
+                    for (std::size_t c = 0; c < 3; ++c) stand[v][c] = static_cast<float>(at[c]) + 0.0f;
+                else
+                    ++broken_vertices;
+            }
+            return state[v] == stands;
+        };
+        std::vector<std::uint32_t> number(count, 0);
+        for (std::size_t t = 0; t < list.size(); t += 3) {
+            bool good = true;
+            for (std::size_t k = 0; k < 3; ++k) good = good && list[t + k] < count;
+            if (!good) ++broken_faces;
+            for (std::size_t k = 0; k < 3; ++k) good = good && standing(list[t + k]);
+            if (!good) {
+                list[t] = list[t + 1] = list[t + 2] = 0xFFFFFFFFu;
+                continue;
+            }
+            for (std::size_t k = 0; k < 3; ++k) number[list[t + k]] = 1;
+        }
         const auto base = static_cast<std::uint32_t>(m.vertices.size());
-        const auto count = position->count;
-        if (count > (1u << 24)) return std::nullopt;
-        m.vertices.resize(base + count);
-        for (cgltf_size v = 0; v < count; ++v) {
-            auto& vertex = m.vertices[base + v];
-            float p[3]{};
-            cgltf_accessor_read_float(position, v, p, 3);
-            vertex.position[0] = p[0] * scale;
-            vertex.position[1] = p[1] * scale;
-            vertex.position[2] = (mirror ? -p[2] : p[2]) * scale;
-            if (normal) {
-                float n[3]{};
-                cgltf_accessor_read_float(normal, v, n, 3);
-                vertex.normal[0] = n[0];
-                vertex.normal[1] = n[1];
-                vertex.normal[2] = mirror ? -n[2] : n[2];
+        std::uint32_t used = 0;
+        for (std::size_t v = 0; v < count; ++v) {
+            if (!number[v]) continue;
+            number[v] = used++;
+            Vertex vertex{};
+            for (std::size_t c = 0; c < 3; ++c) {
+                vertex.position[c] = stand[v][c];
+                range.low[c] = (std::min)(range.low[c], vertex.position[c]);
+                range.high[c] = (std::max)(range.high[c], vertex.position[c]);
             }
-            if (uv) {
-                float t[2]{};
-                cgltf_accessor_read_float(uv, v, t, 2);
-                vertex.uv[0] = t[0];
-                vertex.uv[1] = t[1];
+            if (normals) {
+                const auto turn = bones.empty() ? normals_by : turned(laid_at(v));
+                const auto* n = normals->data() + v * 3;
+                std::array<double, 3> to{};
+                for (std::size_t r = 0; r < 3; ++r) to[r] = turn.m[r][0] * n[0] + turn.m[r][1] * n[1] + turn.m[r][2] * n[2];
+                const double length = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+                const bool good = length > 0.0 && std::isfinite(length);
+                for (std::size_t c = 0; c < 3; ++c) vertex.normal[c] = good ? static_cast<float>(to[c] / length) + 0.0f : c == 1 ? 1.0f : 0.0f;
             }
-            // The second set (material maps with uv 1), else the first's.
-            if (uv2) {
-                float t[2]{};
-                cgltf_accessor_read_float(uv2, v, t, 2);
-                vertex.uv2[0] = t[0];
-                vertex.uv2[1] = t[1];
+            const auto lay = [&](const std::vector<float>* from, const Laid& how, float (&into_uv)[2]) {
+                if (!from) return false;
+                const float u = (*from)[v * 2], w = (*from)[v * 2 + 1];
+                const float x = how.by[0] * u + how.by[1] * w + how.by[2], y = how.by[3] * u + how.by[4] * w + how.by[5];
+                into_uv[0] = std::isfinite(x) ? x : 0.0f;
+                into_uv[1] = std::isfinite(y) ? y : 0.0f;
+                return true;
+            };
+            lay(uv, places[0], vertex.uv);
+            if (lay(uv2, second, vertex.uv2)) {
+                m.second_uv = true;
             } else {
                 vertex.uv2[0] = vertex.uv[0];
                 vertex.uv2[1] = vertex.uv[1];
             }
-            float c[4]{1.0f, 1.0f, 1.0f, 1.0f};
-            if (colour) cgltf_accessor_read_float(colour, v, c, cgltf_num_components(colour->type));
-            vertex.colour1 = pack_colour(c);
+            std::array<float, 4> c{1.0f, 1.0f, 1.0f, 1.0f};
+            if (colours)
+                for (std::size_t k = 0; k < read_colours.each; ++k) {
+                    const float x = (*colours)[v * read_colours.each + k];
+                    c[k] = std::isfinite(x) ? x : 1.0f;
+                }
+            vertex.colour1 = detail::pack_colour(c);
             vertex.colour2 = 0;
+            m.vertices.push_back(vertex);
         }
-        std::vector<std::uint32_t> triangles;
-        if (primitive.indices) {
-            triangles.resize(primitive.indices->count);
-            for (cgltf_size i = 0; i < primitive.indices->count; ++i) triangles[i] = static_cast<std::uint32_t>(cgltf_accessor_read_index(primitive.indices, i));
-        } else {
-            triangles.resize(count);
-            for (cgltf_size i = 0; i < count; ++i) triangles[i] = static_cast<std::uint32_t>(i);
-        }
-        triangles.resize(triangles.size() / 3 * 3);
-        for (auto& index : triangles)
-            if (index >= count) index = 0;
-        // No normals: each vertex the sum of its triangles' (area weighted).
-        if (!normal) {
-            for (std::size_t t = 0; t + 2 < triangles.size(); t += 3) {
-                const auto& a = m.vertices[base + triangles[t]].position;
-                const auto& b = m.vertices[base + triangles[t + 1]].position;
-                const auto& c = m.vertices[base + triangles[t + 2]].position;
-                const float u[3]{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, w[3]{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
-                // In glTF's winding; mirrored, the cross product turns over.
-                float n[3]{u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
-                if (mirror)
-                    for (auto& x : n) x = -x;
-                for (int k = 0; k < 3; ++k)
-                    for (int j = 0; j < 3; ++j) m.vertices[base + triangles[t + k]].normal[j] += n[j];
-            }
-            for (std::uint32_t v = 0; v < count; ++v) {
-                auto& n = m.vertices[base + v].normal;
-                const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-                if (length > 0.0f)
-                    for (auto& x : n) x /= length;
-                else
-                    n[1] = 1.0f;
-            }
-        }
-        Range range;
         range.first = static_cast<std::uint32_t>(m.indices.size());
-        for (std::size_t t = 0; t + 2 < triangles.size(); t += 3) {
+        for (std::size_t t = 0; t < list.size(); t += 3) {
+            if (list[t] == 0xFFFFFFFFu) continue;
             // Mirrored: the winding reversed, so the front stays the front.
-            m.indices.push_back(base + triangles[t]);
-            m.indices.push_back(base + triangles[t + (mirror ? 2 : 1)]);
-            m.indices.push_back(base + triangles[t + (mirror ? 1 : 2)]);
+            const auto a = base + number[list[t]], b = base + number[list[t + (flipped ? 2 : 1)]], c = base + number[list[t + (flipped ? 1 : 2)]];
+            m.indices.insert(m.indices.end(), {a, b, c});
         }
         range.count = static_cast<std::uint32_t>(m.indices.size()) - range.first;
+        // No normals: each vertex the sum of its triangles' (area weighted).
+        if (!normals) {
+            for (std::uint32_t i = range.first; i + 2 < range.first + range.count; i += 3) {
+                const auto& a = m.vertices[m.indices[i]].position;
+                const auto& b = m.vertices[m.indices[i + 1]].position;
+                const auto& c = m.vertices[m.indices[i + 2]].position;
+                const float u[3]{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, w[3]{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+                float n[3]{u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
+                for (std::uint32_t k = 0; k < 3; ++k)
+                    for (std::size_t j = 0; j < 3; ++j) m.vertices[m.indices[i + k]].normal[j] += n[j];
+            }
+            for (std::uint32_t v = base; v < base + used; ++v) {
+                auto& n = m.vertices[v].normal;
+                const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (length > 0.0f && std::isfinite(length))
+                    for (auto& x : n) x /= length;
+                else {
+                    n[0] = n[2] = 0.0f;
+                    n[1] = 1.0f;
+                }
+            }
+        }
         // A double-sided material: its back, its own vertices facing it.
-        if (primitive.material && primitive.material->double_sided) {
+        if (options.two_sided || (primitive.material && primitive.material->double_sided)) {
             const auto back = static_cast<std::uint32_t>(m.vertices.size());
-            for (std::uint32_t v = 0; v < count; ++v) {
+            for (std::uint32_t v = 0; v < used; ++v) {
                 auto vertex = m.vertices[base + v];
                 for (auto& x : vertex.normal) x = -x;
                 m.vertices.push_back(vertex);
             }
             range.back_first = static_cast<std::uint32_t>(m.indices.size());
             for (std::uint32_t i = range.first; i < range.first + range.count; i += 3) {
-                m.indices.push_back(m.indices[i] - base + back);
-                m.indices.push_back(m.indices[i + 2] - base + back);
-                m.indices.push_back(m.indices[i + 1] - base + back);
+                const std::array<std::uint32_t, 3> face{m.indices[i], m.indices[i + 2], m.indices[i + 1]};
+                for (const auto index : face) m.indices.push_back(index - base + back);
             }
             range.back_count = static_cast<std::uint32_t>(m.indices.size()) - range.back_first;
         }
-        ranges.emplace(&primitive, range);
         return range;
     };
 
     std::array<float, 3> low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f};
-    std::uint8_t top_level = 0;
-    for (std::size_t i = 0; i < order.size(); ++i) {
+    std::vector<char> drawn(order.size(), 0);
+    std::size_t measured = 0;
+    for (std::size_t i = 0; i < order.size() && !too_detailed; ++i) {
         const auto* node = order[i];
         if (!node->mesh) continue;
         const auto node_index = static_cast<std::int32_t>(i);
         for (cgltf_size p = 0; p < node->mesh->primitives_count; ++p) {
             const auto& primitive = node->mesh->primitives[p];
-            const auto range = primitive_range(primitive);
-            if (!range || range->count == 0) continue;
+            if (primitive.type != cgltf_primitive_type_triangles && primitive.type != cgltf_primitive_type_triangle_strip && primitive.type != cgltf_primitive_type_triangle_fan) {
+                say(out.warnings, ImportText::lines_left_out);
+                continue;
+            }
+            // Its material first: it says where the textures lie.
             const auto material_index = material(primitive.material, node_index);
+            const auto& range = primitive_range(primitive, i);
+            if (range.count == 0) continue;
+            if (m.draws.size() > most_draws) {
+                too_detailed = true;
+                break;
+            }
             const auto lod = static_cast<std::uint8_t>(level[i]);
-            top_level = (std::max)(top_level, lod);
-            m.draws.push_back({.first_index = range->first, .index_count = range->count, .material = material_index, .node = node_index, .level = lod});
-            if (range->back_count)
-                m.draws.push_back({.first_index = range->back_first, .index_count = range->back_count, .material = material_index, .node = node_index, .level = lod});
-            // The bounds in the model's space (the node's place in it).
-            for (std::uint32_t k = range->first; k < range->first + range->count; ++k) {
-                const auto at = transform_point(world[i], m.vertices[m.indices[k]].position);
-                for (int c = 0; c < 3; ++c) {
-                    low[c] = (std::min)(low[c], at[c]);
-                    high[c] = (std::max)(high[c], at[c]);
+            drawn[i] = 1;
+            m.draws.push_back({.first_index = range.first, .index_count = range.count, .material = material_index, .node = node_index, .level = lod});
+            if (range.back_count)
+                m.draws.push_back({.first_index = range.back_first, .index_count = range.back_count, .material = material_index, .node = node_index, .level = lod});
+            // The bounds in the model's space (the node's place in it): by its
+            // vertices, by its box's corners when a mesh stands many times.
+            const auto widen = [&](const std::array<double, 3>& at) {
+                const auto placed = frame[i] * at;
+                for (std::size_t c = 0; c < 3; ++c) {
+                    low[c] = (std::min)(low[c], static_cast<float>(placed[c]));
+                    high[c] = (std::max)(high[c], static_cast<float>(placed[c]));
                 }
+            };
+            measured += range.count;
+            if (measured <= 60'000'000) {
+                for (std::uint32_t k = range.first; k < range.first + range.count; ++k) {
+                    const auto& at = m.vertices[m.indices[k]].position;
+                    widen({at[0], at[1], at[2]});
+                }
+            } else {
+                for (std::size_t corner = 0; corner < 8; ++corner)
+                    widen({corner & 1 ? range.high[0] : range.low[0], corner & 2 ? range.high[1] : range.low[1], corner & 4 ? range.high[2] : range.low[2]});
             }
         }
     }
+    if (too_detailed) {
+        detail::fail(out, ImportText::too_detailed, {">" + std::to_string(detail::most_triangles), std::to_string(detail::most_triangles)});
+        return out;
+    }
+    if (broken_vertices) say(out.warnings, ImportText::broken_vertices, {std::to_string(broken_vertices)});
+    if (broken_faces) say(out.warnings, ImportText::broken_faces, {std::to_string(broken_faces)});
     if (m.draws.empty()) {
-        low = {0.0f, 0.0f, 0.0f};
-        high = {0.0f, 0.0f, 0.0f};
-        out.warnings.push_back("no triangles to draw");
+        if (packed) detail::fail(out, ImportText::needs_unpacked, {"KHR_draco_mesh_compression"});
+        else detail::fail(out, broken_faces || broken_vertices ? ImportText::damaged : ImportText::no_faces);
+        return out;
     }
     m.bounds_low = low;
     m.bounds_high = high;
+    detail::set_levels(m, options.lod_distances, {});
 
-    // The distance levels: the settings', else 100 m times 4 to the n, the
-    // last never cut off.
-    if (top_level > 0) {
-        for (int l = 0; l <= top_level; ++l) {
-            if (static_cast<std::size_t>(l) < options.lod_distances.size()) m.level_distances.push_back(options.lod_distances[static_cast<std::size_t>(l)]);
-            else if (l == top_level) m.level_distances.push_back(100000.0f);
-            else m.level_distances.push_back(100.0f * std::pow(4.0f, static_cast<float>(l)));
-        }
-    }
-
-    // The animations: translation and rotation keys at 30 frames a second.
-    bool warned_scale = false;
-    for (cgltf_size a = 0; a < data->animations_count; ++a) {
+    // The animations: moves and turns at 30 frames a second. A node's place
+    // is its parent's old space, its own movement and its rest undone:
+    // into[parent] · L(t) · into[node]⁻¹. Bones move nothing here.
+    std::vector<char> moves_something(drawn), bone(order.size(), 0);
+    for (std::size_t i = order.size(); i-- > 0;)
+        if (moves_something[i] && m.parents[i] >= 0) moves_something[static_cast<std::size_t>(m.parents[i])] = 1;
+    for (cgltf_size s = 0; s < data->skins_count; ++s)
+        for (cgltf_size j = 0; j < data->skins[s].joints_count; ++j)
+            if (const auto it = index_of.find(data->skins[s].joints[j]); it != index_of.end()) bone[static_cast<std::size_t>(it->second)] = 1;
+    std::size_t keys = 0;
+    for (cgltf_size a = 0; a < data->animations_count && keys < most_keys; ++a) {
         const auto& source = data->animations[a];
-        Animation animation;
-        animation.frame_rate = static_cast<std::uint32_t>(frames_per_second);
-        std::map<std::int32_t, std::size_t> node_entry;
-        std::uint32_t last_frame = 0;
+        struct Moved {
+            std::int32_t node = 0;
+            Track move, turn, size;
+        };
+        std::vector<Moved> moved;
         for (cgltf_size c = 0; c < source.channels_count; ++c) {
             const auto& channel = source.channels[c];
             if (!channel.target_node || !channel.sampler) continue;
+            if (channel.target_path == cgltf_animation_path_type_weights) say(out.warnings, ImportText::shape_keys_left_out);
+            if (channel.target_path != cgltf_animation_path_type_translation && channel.target_path != cgltf_animation_path_type_rotation
+                && channel.target_path != cgltf_animation_path_type_scale)
+                continue;
             const auto found = index_of.find(channel.target_node);
             if (found == index_of.end()) continue;
-            if (channel.target_path == cgltf_animation_path_type_scale || channel.target_path == cgltf_animation_path_type_weights) {
-                if (!warned_scale) out.warnings.push_back("scale and morph weight animations are left out");
-                warned_scale = true;
-                continue;
+            const auto at = static_cast<std::size_t>(found->second);
+            if (bone[at] && !moves_something[at]) continue;
+            auto it = std::find_if(moved.begin(), moved.end(), [&](const Moved& one) { return one.node == found->second; });
+            if (it == moved.end()) it = moved.insert(moved.end(), Moved{.node = found->second});
+            if (channel.target_path == cgltf_animation_path_type_translation) it->move = track_of(*channel.sampler, 3);
+            else if (channel.target_path == cgltf_animation_path_type_rotation) it->turn = track_of(*channel.sampler, 4);
+            else it->size = track_of(*channel.sampler, 3);
+        }
+        Animation animation;
+        animation.frame_rate = static_cast<std::uint32_t>(frames_per_second);
+        // Blender starts at its frame 1: the first key is the start.
+        std::uint32_t first = 0xFFFFFFFFu, last = 0;
+        std::vector<std::map<std::uint32_t, double>> frames(moved.size());
+        for (std::size_t i = 0; i < moved.size(); ++i) {
+            for (const auto* track : {&moved[i].move, &moved[i].turn, &moved[i].size})
+                if (keys < most_keys) track->frames(frames[i]);
+            keys += frames[i].size();
+            if (!frames[i].empty()) first = (std::min)(first, frames[i].begin()->first);
+        }
+        for (std::size_t i = 0; i < moved.size(); ++i) {
+            const auto& one = moved[i];
+            const auto at = static_cast<std::size_t>(one.node);
+            const auto rest = inverse(into[at]);
+            if (!rest) continue;
+            const auto& above = m.parents[at] >= 0 ? into[static_cast<std::size_t>(m.parents[at])] : axes;
+            // The still parts of its movement: its own, a matrix's taken apart.
+            const auto& node = *order[at];
+            const auto local = local_of(node);
+            std::array<double, 3> move{local.m[0][3], local.m[1][3], local.m[2][3]}, size{1.0, 1.0, 1.0};
+            std::array<double, 4> turn{0.0, 0.0, 0.0, 1.0};
+            if (node.has_matrix) {
+                for (std::size_t c = 0; c < 3; ++c) size[c] = std::sqrt(local.m[0][c] * local.m[0][c] + local.m[1][c] * local.m[1][c] + local.m[2][c] * local.m[2][c]);
+                bool stretched = false;
+                if (const auto q = turn_of(local, stretched)) turn = *q;
+            } else {
+                for (std::size_t c = 0; c < 3 && node.has_scale; ++c) size[c] = node.scale[c];
+                for (std::size_t c = 0; c < 4 && node.has_rotation; ++c) turn[c] = node.rotation[c];
             }
-            if (channel.target_path != cgltf_animation_path_type_translation && channel.target_path != cgltf_animation_path_type_rotation) continue;
-            const auto node = found->second;
-            auto [entry, fresh] = node_entry.emplace(node, animation.nodes.size());
-            if (fresh) {
-                animation.nodes.push_back({.name = m.nodes[static_cast<std::size_t>(node)].name, .matrix_index = node});
-            }
-            auto& target = animation.nodes[entry->second];
-            const auto* input = channel.sampler->input;
-            const auto* output = channel.sampler->output;
-            const bool cubic = channel.sampler->interpolation == cgltf_interpolation_type_cubic_spline;
-            const cgltf_size per_key = cubic ? 3 : 1;
-            for (cgltf_size k = 0; k < input->count; ++k) {
-                float time = 0.0f;
-                cgltf_accessor_read_float(input, k, &time, 1);
-                const auto frame = static_cast<std::uint32_t>(std::lround((std::max)(time, 0.0f) * frames_per_second));
-                last_frame = (std::max)(last_frame, frame);
-                const cgltf_size value_index = k * per_key + (cubic ? 1 : 0);
-                if (channel.target_path == cgltf_animation_path_type_translation) {
-                    float t[3]{};
-                    cgltf_accessor_read_float(output, value_index, t, 3);
-                    formats::ShapePositionKey key{.frame = frame, .value = {t[0] * scale, t[1] * scale, (mirror ? -t[2] : t[2]) * scale}};
-                    if (!target.positions.empty() && target.positions.back().frame == frame) target.positions.back() = key;
-                    else target.positions.push_back(key);
-                } else {
-                    float q[4]{0.0f, 0.0f, 0.0f, 1.0f};
-                    cgltf_accessor_read_float(output, value_index, q, 4);
-                    // MSTS keeps the rotation's conjugate (formats::set_rotation
-                    // writes its matrix as the rows); mirrored: (-x, -y, z, w)
-                    // first, so (x, y, -z, w).
-                    formats::ShapeRotationKey key{.frame = frame,
-                                                  .value = {mirror ? q[0] : -q[0], mirror ? q[1] : -q[1], -q[2], q[3]}};
-                    if (!target.rotations.empty() && target.rotations.back().frame == frame) target.rotations.back() = key;
-                    else target.rotations.push_back(key);
+            formats::ShapeAnimationNode made{.name = m.nodes[at].name, .matrix_index = one.node};
+            const auto& still = m.nodes[at].values;
+            const auto close = [](const double x, const double y) { return std::abs(x - y) <= 1e-4; };
+            bool moves = false, turns = false, scaled = false;
+            for (const auto& [frame_number, time] : frames[i]) {
+                if (!one.move.empty()) {
+                    const auto v = one.move.at(time);
+                    move = {v[0], v[1], v[2]};
                 }
+                if (!one.turn.empty()) turn = one.turn.at(time);
+                if (!one.size.empty()) {
+                    const auto v = one.size.at(time);
+                    size = {v[0], v[1], v[2]};
+                }
+                const auto now = above * detail::placed(move, turn, size) * *rest;
+                const auto q = now.finite() ? turn_of(now, scaled) : std::nullopt;
+                if (!q) {
+                    scaled = true; // shrunk to nothing
+                    continue;
+                }
+                const auto number = frame_number - first;
+                for (std::size_t c = 0; c < 3; ++c) moves = moves || !close(now.m[c][3], still[9 + c]);
+                // The turn against its rest: MSTS's rows are the columns.
+                for (std::size_t r = 0; r < 3 && !turns; ++r)
+                    for (std::size_t c = 0; c < 3; ++c) turns = turns || std::abs(now.m[r][c] - still[c * 3 + r]) > 1e-4;
+                made.positions.push_back({.frame = number, .value = {static_cast<float>(now.m[0][3]) + 0.0f, static_cast<float>(now.m[1][3]) + 0.0f, static_cast<float>(now.m[2][3]) + 0.0f}});
+                // MSTS keeps a turn's conjugate (formats::set_rotation).
+                made.rotations.push_back({.frame = number, .value = {static_cast<float>(-(*q)[0]) + 0.0f, static_cast<float>(-(*q)[1]) + 0.0f, static_cast<float>(-(*q)[2]) + 0.0f,
+                                                                     static_cast<float>((*q)[3])}});
+                last = (std::max)(last, number);
             }
+            if (scaled) say(out.warnings, ImportText::scale_keys_left_out);
+            if (!moves) made.positions.clear();
+            if (!turns) made.rotations.clear();
+            if (!moves && !turns) continue;
+            animation.nodes.push_back(std::move(made));
         }
         if (animation.nodes.empty()) continue;
-        animation.frame_count = last_frame + 1;
+        animation.frame_count = last + 1;
         m.animations.push_back(std::move(animation));
     }
+    detail::complete_model(out, options);
+    return out;
+}
+
+GltfFiles gltf_files(const std::string_view bytes) {
+    GltfFiles out;
+    const cgltf_options parse_options{};
+    cgltf_data* parsed = nullptr;
+    if (cgltf_parse(&parse_options, bytes.data(), bytes.size(), &parsed) != cgltf_result_success) return out;
+    const std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(parsed, &cgltf_free);
+    const auto add = [&](const char* uri) {
+        auto written = unescaped(uri);
+        if (written.empty() || written.starts_with("data:")) return;
+        written.resize(cgltf_decode_uri(written.data()));
+        const auto file = model_file_name(written);
+        auto& list = file ? out.files : out.refused;
+        auto name = file ? *file : detail::as_utf8(written);
+        if (std::find(list.begin(), list.end(), name) == list.end()) list.push_back(std::move(name));
+    };
+    for (cgltf_size i = 0; i < data->buffers_count; ++i) add(data->buffers[i].uri);
+    for (cgltf_size i = 0; i < data->images_count; ++i) add(data->images[i].uri);
     return out;
 }
 

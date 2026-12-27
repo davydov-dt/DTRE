@@ -59,8 +59,9 @@ struct ModelLamp final : ComponentOf<ModelLamp> {
     std::int32_t shadow_priority = 1;
 };
 
-// Made by the editor of something else (a model's lamp): left out of the
-// scene's file and of copies.
+// Made by the editor of something else (a model's lamp; a part of a
+// prefab's copy, scene/prefab.hpp): left out of the scene's file and of
+// copies.
 [[nodiscard]] bool derived(const Object& object);
 
 // A lamp: a cone along the object's +Z or a sphere, always lit; drawn as
@@ -97,7 +98,7 @@ struct EditorState final : ComponentOf<EditorState> {
 // Takes them off every object (true: there were some).
 bool strip_editor_only(Scene& scene);
 
-// Transform, Model, Light, MstsLink, EditorState.
+// Transform, Model, Light, MstsLink, EditorState, Prefab (scene/prefab.hpp).
 void register_scene_components(Registry& registry);
 
 } // namespace openrts::scene

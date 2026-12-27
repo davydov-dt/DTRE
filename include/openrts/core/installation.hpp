@@ -27,6 +27,8 @@ struct InstallationConfig {
 };
 
 [[nodiscard]] InstallationConfig load_installation_config(const std::filesystem::path& root);
+// The same from the file's text (mod_list.hpp changes its [Mods]).
+[[nodiscard]] InstallationConfig parse_installation_config(std::string_view text);
 
 // Mounts an installation in the order of docs/vfs.md: openRTS's own packs
 // (the ZIPs in PACKS beside the program, own_packs_directory()), PACKS/base,
@@ -40,6 +42,9 @@ void mount_installation(Vfs& vfs, const std::filesystem::path& root, const Insta
 // built while the launcher or the game ran): mounted as mount_installation
 // does, the index rebuilt when there were any. Returns how many.
 std::size_t mount_new_built_routes(Vfs& vfs, const std::filesystem::path& root);
+// The routes mounted from ROUTES_OPENRTS as they are now (built again
+// since; for a VFS that does not watch its files). True: some changed.
+bool reread_built_routes(Vfs& vfs, const std::filesystem::path& root);
 
 // The routes an installation offers, as the game's start menu finds them:
 // the ROUTES folders the VFS shows (on disk, in PACKS, in the mods of
@@ -50,6 +55,15 @@ std::size_t mount_new_built_routes(Vfs& vfs, const std::filesystem::path& root);
 [[nodiscard]] std::vector<std::string> installation_routes(const Vfs& vfs, std::string_view extension = ".trk");
 // The same, with the installation mounted for it.
 [[nodiscard]] std::vector<std::string> installation_routes(const std::filesystem::path& root, std::string_view extension = ".trk");
+
+// The routes' names as a list shows them: a name two routes have (Novokuznetsk
+// installed twice) gets its route's folder, "Novokuznetsk (Novokuznetsk_2)".
+// `folders`: the routes' folders, in the same order.
+void tell_routes_apart(std::vector<std::string>& names, const std::vector<std::string>& folders);
+
+// openrts.ini's bytes as UTF-8: one Notepad saved as ANSI is cp1251 (a
+// Cyrillic mod's name in it was not found). UTF-16 stays as it is, unread.
+[[nodiscard]] std::string installation_text(std::string bytes);
 
 // The folder the running program is in.
 [[nodiscard]] std::filesystem::path program_directory();

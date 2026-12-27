@@ -30,6 +30,8 @@ struct RemoteLink::Impl {
     std::vector<wire::Person> people;
     TrainerState trainer;
     std::vector<LineTrain> trains;
+    std::optional<DestinationOffer> destinations;
+    std::vector<TrainPapers> papers; // not yet taken
     bool seat_pending = false;
     std::string seat_refusal;
     wire::Seated seat;
@@ -62,6 +64,7 @@ public:
         hello_.simulator = seated.simulator;
         hello_.voice = seated.voice;
         hello_.people = true;
+        hello_.level = seated.level;
         up_ = link.wire->up();
     }
 
@@ -110,6 +113,7 @@ public:
             seen_ = changes->seq;
         } else if (const auto* clock = std::get_if<Clock>(&message)) {
             tick_ = clock->tick;
+            if (clock->start_s >= 0) hello_.start_s = clock->start_s;
         }
         queue_.push_back(std::move(message));
     }
@@ -186,6 +190,18 @@ void RemoteLink::pump() {
         case T::trains:
             if (!trains_from(text, in, m.trains).empty()) ++m.counts.broken;
             break;
+        case T::destinations: {
+            DestinationOffer offer;
+            if (destination_offer_from(text, offer).empty()) m.destinations = std::move(offer);
+            else ++m.counts.broken;
+            break;
+        }
+        case T::papers: {
+            TrainPapers papers;
+            if (papers_from(text, papers).empty()) m.papers.push_back(std::move(papers));
+            else ++m.counts.broken;
+            break;
+        }
         case T::saved: {
             Saved saved;
             if (saved_from(text, saved).empty()) m.saved = std::move(saved);
@@ -269,6 +285,22 @@ const std::vector<LineTrain>& RemoteLink::trains() const {
 
 void RemoteLink::give_number(const NumberAsk& ask) {
     impl_->send(wire::Type::train_number, number_ask_text(ask));
+}
+
+void RemoteLink::ask_destinations(const DestinationAsk& ask) {
+    impl_->send(wire::Type::destinations, destination_ask_text(ask));
+}
+
+const std::optional<DestinationOffer>& RemoteLink::destinations() const {
+    return impl_->destinations;
+}
+
+void RemoteLink::ask_papers(const PapersAsk& ask) {
+    impl_->send(wire::Type::papers, papers_ask_text(ask));
+}
+
+std::vector<TrainPapers> RemoteLink::take_papers() {
+    return std::exchange(impl_->papers, {});
 }
 
 void RemoteLink::ask_seat(const wire::SeatAsk& ask) {

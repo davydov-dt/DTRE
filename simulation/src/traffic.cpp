@@ -361,8 +361,9 @@ void platform_stop_orders(const Train& train, const Dispatcher& dispatcher, cons
     const auto* progress = dispatcher.progress(id);
     const auto* route = dispatcher.route(id);
     if (!progress || !route || !progress->on_route || progress->finished) return;
-    if (state.route != route) {
+    if (state.route != route || state.route_made != route->made) {
         state.route = route;
+        state.route_made = route->made;
         state.passes = platform_passes(*train.network(), *route);
         state.next = 0;
         state.wait_left = -1.0f;

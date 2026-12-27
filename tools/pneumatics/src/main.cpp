@@ -21,9 +21,20 @@
 //     installation's TRAINS/OPENRTS/PNEUMATICS files over the built-in
 //     values (a changed one marked *); --json5 writes them as a file to
 //     start one's own from; --changed only those that differ.
+//   openrts-pneumatics catalogue [ids] [--realistic] [--markdown] [--values file] [--before file] [--threads N]
+//     the catalogue of references (docs/pneumatics.md, "The catalogue of
+//     references"): every norm's, book's and tester's figure the brakes
+//     must come to, what the pneumatics of parts comes to, and what it does
+//     not yet. `ids`: only those starting so (395.,push.). --realistic runs
+//     the realistic air (the trains only); --values keeps the figures in a
+//     file, --before shows such a file's beside; --markdown prints a table.
 //
-// The stock is synthetic (as the train tests'): what is compared is the
-// air, not a content's numbers.
+// compare, bench and catalogue take --data <file>: a device data file (JSON5,
+// as TRAINS/OPENRTS/PNEUMATICS's) over the built-in values: what a number
+// changes, and what it costs, is seen without a rebuild.
+//
+// The stock is synthetic (stock.hpp): what is compared is the air, not a
+// content's numbers.
 
 #include <algorithm>
 #include <array>
@@ -47,6 +58,9 @@
 #include <openrts/simulation/pneumatic_devices.hpp>
 #include <openrts/simulation/train.hpp>
 
+#include "catalogue.hpp"
+#include "stock.hpp"
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -59,55 +73,15 @@ namespace {
 using namespace openrts;
 using Handle = simulation::DriverHandles::BrakeHandle;
 
-const std::string common = R"(
-    WheelRadius ( 0.475m )
-    NumWheels ( 4 )
-    Coupling ( Type ( Automatic ) Spring ( Stiffness ( 1e6 1e6 ) Damping ( 1e6 1e6 ) Break ( 1e7 1e7 ) r0 ( 0.1m 0.1m ) ) )
-    Friction ( 1000 1 0 0 1 )
-    Adheasion ( 0.2 0.3 2 0 )
-    BrakeEquipmentType ( "Triple_valve, Auxilary_reservoir" )
-    BrakeSystemType ( "Air_single_pipe" )
-    MaxBrakeForce ( 100kN )
-    TripleValveRatio ( 2.5 )
-    MaxReleaseRate ( 20 )
-    MaxApplicationRate ( 30 )
-    MaxAuxilaryChargingRate ( 2 )
-    BrakeCylinderPressureForMaxBrakeBrakeForce ( 55 )
-    DerailBufferForce ( 732kN )
-)";
-
-// The engine; with the ЭПТ, its line powered from it (BrakeSystemType with EP).
-std::string with_ep(std::string brakes) {
-    brakes.replace(brakes.find("\"Air_single_pipe\""), 17, "\"Air_single_pipe, EP\"");
-    return brakes;
-}
-std::string engine_text(const bool ep) {
-    return "Wagon ( loco\n Type ( Engine )\n Mass ( 184t )\n Size ( 3m 4m 33m )\n" + (ep ? with_ep(common) : common) + R"()
-Engine ( loco
-    Type ( Electric )
-    MaxPower ( 6000kW )
-    MaxForce ( 600kN )
-    MaxVelocity ( 110km/h )
-    AirBrakesMainResVolume ( 60 )
-    EngineControllers ( Throttle ( 0 1 0.1 0 NumNotches ( 10 ) ) )
-))";
-}
-
-// A loaded gondola: 14 m over its couplers, 94 t.
-const std::string wagon_text = "Wagon ( car\n Type ( Freight )\n Mass ( 94t )\n Size ( 3m 4m 13.92m )\n" + common + ")";
-
-// A passenger car, 24.5 m, 58 t: ВР 292; with the ЭПТ wired, ЭВР 305.
-std::string passenger_text(const bool ep) {
-    return "Wagon ( car\n Type ( Carriage )\n Mass ( 58t )\n Size ( 3m 4m 24.5m )\n" + (ep ? with_ep(common) : common) + ")";
-}
-
 struct Stock {
     std::string name = "freight"; // freight, passenger, ep
     formats::WagonDefinition engine;
     formats::WagonDefinition wagon;
     explicit Stock(std::string kind = "freight")
-        : name(std::move(kind)), engine(formats::parse_wagon(engine_text(name == "ep"))),
-          wagon(formats::parse_wagon(name == "freight" ? wagon_text : passenger_text(name == "ep"))) {}
+        : name(std::move(kind)), engine(tool::engine_definition({.ep = name == "ep"})),
+          // A loaded gondola, or a passenger car: with the ЭПТ wired, ЭВР 305.
+          wagon(tool::wagon_definition(name == "freight" ? tool::WagonStock{}
+                                                         : tool::WagonStock{.freight = false, .mass = 58.0, .length = 24.5, .ep = name == "ep"})) {}
     [[nodiscard]] bool valid() const { return name == "freight" || name == "passenger" || name == "ep"; }
     // For the pages: "N loaded cars with ВР 483".
     [[nodiscard]] std::string cars_text(const std::size_t n) const {
@@ -574,6 +548,76 @@ int bench(const std::vector<std::string>& args) {
     return 0;
 }
 
+// ---- catalogue --------------------------------------------------------------------
+
+std::string read_text(const std::string& file) {
+    std::ifstream in(core::utf8_path(file), std::ios::binary);
+    if (!in) throw std::runtime_error("no file " + file);
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+// A device data file's mistakes.
+void report(const std::vector<simulation::DeviceDataIssue>& issues) {
+    for (const auto& issue : issues) {
+        const char* what = issue.kind == simulation::DeviceDataIssue::Kind::syntax       ? ""
+                           : issue.kind == simulation::DeviceDataIssue::Kind::unknown    ? "unknown parameter "
+                           : issue.kind == simulation::DeviceDataIssue::Kind::not_number ? "needs a number: "
+                                                                                          : "needs its members in { }: ";
+        std::cerr << issue.file << ", line " << issue.line << ", column " << issue.column << ": " << what << issue.detail << '\n';
+    }
+}
+
+// `--data <file>` taken out of `args`: the devices with that file's values.
+void use_data(std::vector<std::string>& args) {
+    const auto at = std::find(args.begin(), args.end(), "--data");
+    if (at == args.end() || at + 1 == args.end()) return;
+    const std::string file = *(at + 1);
+    args.erase(at, at + 2);
+    auto set = std::make_shared<pneumatics::DeviceSet>();
+    std::vector<simulation::DeviceDataIssue> issues;
+    simulation::apply_device_data(read_text(file), file, *set, issues);
+    report(issues);
+    std::cerr << file << ": " << simulation::changed_device_data(*set).size() << " values differ from the built-in ones\n";
+    simulation::set_device_data(std::move(set));
+}
+
+int catalogue(const std::vector<std::string>& args) {
+    tool::CatalogueOptions options;
+    bool markdown = false;
+    std::string values, before;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const bool has = i + 1 < args.size();
+        if (args[i] == "--realistic") options.realistic = true;
+        else if (args[i] == "--markdown") markdown = true;
+        else if (args[i] == "--values" && has) values = args[++i];
+        else if (args[i] == "--before" && has) before = args[++i];
+        else if (args[i] == "--threads" && has) options.threads = static_cast<unsigned>(std::clamp(std::atoi(args[++i].c_str()), 1, 64));
+        else if (!args[i].starts_with("-") && options.filter.empty()) options.filter = args[i];
+        else {
+            std::cerr << "catalogue: unknown argument " << args[i] << '\n';
+            return 2;
+        }
+    }
+    const auto old = before.empty() ? std::vector<tool::CatalogueValue>{} : tool::read_catalogue_values(read_text(before));
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto rows = tool::run_catalogue(options);
+    if (rows.empty()) {
+        std::cerr << "catalogue: no references under " << options.filter << '\n';
+        return 1;
+    }
+    std::cout << (markdown ? tool::catalogue_markdown(rows, old) : tool::catalogue_text(rows, old));
+    std::cerr << num(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 1) << " s\n";
+    if (!values.empty()) {
+        std::ofstream out(core::utf8_path(values), std::ios::binary);
+        out << tool::catalogue_values(rows);
+        if (!out) throw std::runtime_error("not written: " + values);
+    }
+    // The realistic air has no list of known differences: only shown.
+    return options.realistic || std::all_of(rows.begin(), rows.end(), [](const tool::CatalogueRow& r) { return r.good(); }) ? 0 : 1;
+}
+
 // ---- describe ---------------------------------------------------------------------
 
 int describe(const std::vector<std::string>& args) {
@@ -591,13 +635,7 @@ int describe(const std::vector<std::string>& args) {
         core::mount_installation(vfs, root, core::load_installation_config(root));
         vfs.build_index();
         auto load = simulation::load_device_data(vfs);
-        for (const auto& issue : load.issues) {
-            const char* what = issue.kind == simulation::DeviceDataIssue::Kind::syntax       ? ""
-                               : issue.kind == simulation::DeviceDataIssue::Kind::unknown    ? "unknown parameter "
-                               : issue.kind == simulation::DeviceDataIssue::Kind::not_number ? "needs a number: "
-                                                                                              : "needs its members in { }: ";
-            std::cerr << issue.file << ", line " << issue.line << ", column " << issue.column << ": " << what << issue.detail << '\n';
-        }
+        report(load.issues);
         std::cerr << (load.files.empty() ? std::string("no files in TRAINS/OPENRTS/PNEUMATICS") : "read: " + [&] {
             std::string s;
             for (const auto& f : load.files) s += (s.empty() ? "" : ", ") + f;
@@ -639,15 +677,19 @@ int main(int raw_argc, char** raw_argv) {
     const auto usage = [] {
         std::cerr << "usage: openrts-pneumatics compare [--scenario service|step|overcharge|emergency|charge|ep|all] [--cars N] [--stock freight|passenger|ep] [--out folder]\n"
                      "       openrts-pneumatics bench [--trains T] [--cars N] [--seconds S] [--stock freight|passenger|ep]\n"
-                     "       openrts-pneumatics describe [prefix] [--root <installation>] [--json5] [--changed]\n";
+                     "       openrts-pneumatics describe [prefix] [--root <installation>] [--json5] [--changed]\n"
+                     "       openrts-pneumatics catalogue [ids] [--realistic] [--markdown] [--values file] [--before file] [--threads N]\n"
+                     "       compare, bench and catalogue also take --data <a device data file>\n";
         return 2;
     };
     if (args.size() < 2) return usage();
-    const std::vector<std::string> rest(args.begin() + 2, args.end());
+    std::vector<std::string> rest(args.begin() + 2, args.end());
     try {
+        if (args[1] != "describe") use_data(rest);
         if (args[1] == "compare") return compare(rest);
         if (args[1] == "bench") return bench(rest);
         if (args[1] == "describe") return describe(rest);
+        if (args[1] == "catalogue") return catalogue(rest);
     } catch (const std::exception& e) {
         std::cerr << "openrts-pneumatics: " << e.what() << '\n';
         return 1;

@@ -57,6 +57,9 @@ struct TrainExtent {
     bool standing = false;
     std::vector<std::uint32_t> edges; // the head's first
     bool certain = true;              // false: its sections become unknown
+    // Along the line (Node::at_mm): the middle of what it covers of its head's edge. Of the trains in one
+    // section the one further right has more. For the consoles; the World does not look at it.
+    std::int64_t at_mm = 0;
 };
 
 // What the field reports this tick besides the trains.
@@ -111,6 +114,7 @@ public:
     struct Preview {
         RouteId route = RouteId::none;
         std::vector<Reason> reasons;
+        std::vector<RouteId> chain; // a compound route's: its routes, `route` the first of them
     };
     [[nodiscard]] Preview preview(const SetRoute& request) const;
     // The routes from a signal of a kind (what the console lights as possible ends).
@@ -123,6 +127,8 @@ public:
     void set_dnc_present(bool present);
     void set_dnc(StationId station, bool present);
     void set_control(StationId station, Control control, std::uint32_t user);
+    // The station's setting: may a route be set to a far signal at once (SetRoute::compound)?
+    void set_compound(StationId station, bool on);
     // Where a switch's points lie when the world starts on a track that has
     // them already (the game's): no throw, no journal.
     void set_switch(SwitchId sw, bool minus);

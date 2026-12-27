@@ -61,12 +61,14 @@ fn denoise_world_at(p: vec2<i32>, d: f32) -> vec3<f32> {
     return transpose(r) * (view_point - effects.view[3].xyz);
 }
 
-// The variance at `q`: x the sky seen's, y the light's brightness's.
+// The variance at `q`: x the sky seen's, y the light's brightness's (from the
+// moments of a frame's rays: that of the frames' average, so many times less).
 fn variance_at(q: vec2<i32>) -> vec2<f32> {
     let a = textureLoad(filtered, q, 0, 0);
     if (first) {
-        let light = dot(textureLoad(filtered, q, 1, 0).rgb, luma);
-        return max(vec2<f32>(a.b - a.g * a.g, a.a - light * light), vec2<f32>(0.0));
+        let b = textureLoad(filtered, q, 1, 0);
+        let light = dot(b.rgb, luma);
+        return max(vec2<f32>(a.b - a.g * a.g, a.a - light * light), vec2<f32>(0.0)) / max(b.a, 1.0);
     }
     return a.ba;
 }
@@ -191,7 +193,7 @@ fn ray_sky_denoise(@builtin(global_invocation_id) id: vec3<u32>) {
             let light_q = dot(b.rgb, luma);
             // variance_at(q) from the texels read (the first pass: from the
             // moments).
-            let variance_q = select(a.ba, max(vec2<f32>(a.b - a.g * a.g, a.a - light_q * light_q), vec2<f32>(0.0)), first);
+            let variance_q = select(a.ba, max(vec2<f32>(a.b - a.g * a.g, a.a - light_q * light_q), vec2<f32>(0.0)) / max(b.a, 1.0), first);
             let ws = geometry * exp(-abs(a.g - seen) / (4.0 * deviation.x + 0.002));
             let wl = geometry * exp(-abs(light_q - light) / (4.0 * deviation.y + 0.0005 + 0.01 * abs(light)));
             seen_sum = seen_sum + a.g * ws;

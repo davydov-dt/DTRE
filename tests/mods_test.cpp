@@ -209,6 +209,16 @@ void test_catalog(const fs::path& root) {
     for (const auto& m : ordered.mods) ids.push_back(m.manifest.id);
     check(ids == std::vector<std::string>{"beta", "alpha", "zipped"}, "a dependency first");
 
+    // The start menu's list: everything there, on or not.
+    write(root / "openrts.ini", "[Mods]\n1 = zipped.zip\n2 = gone\n3 = alpha\n4 = PLAIN\n");
+    const auto installed = mods::installed_mods(root);
+    std::vector<std::string> shown;
+    for (const auto& m : installed) shown.push_back(m.file + (m.on ? "+" : "") + (m.there ? "" : "?") + (m.script ? "s" : "") + (m.problem.empty() ? "" : "!"));
+    std::string all;
+    for (const auto& m : shown) all += " " + m;
+    check(shown == std::vector<std::string>{"zipped.zip+s", "gone+?", "alpha+s", "PLAIN+", "betas", "wrong_ids!"}, "the installed mods: on, in order; the rest by name:" + all);
+    check(installed.size() == 6 && installed[0].name == "zipped" && installed[0].version == "1.0.0", "a zipped mod's name and version");
+
     const auto server = mods::server_mods(root, {"zipped", "alpha", "nowhere", "Bad Id"});
     check(server.mods.size() == 2 && server.problems.size() == 2, "the server's list: found and not found");
     const auto missing = mods::load_order(server);

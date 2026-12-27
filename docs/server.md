@@ -35,13 +35,16 @@ openrts-server --route Kuban_RTS --root D:\Games\MDDRTS --port 800 --season summ
 | `--season`, `--weather` | `spring`..`winter` or 0..3; `clear`, `snow`, `rain` or 0..2, `storm` or 3: openRTS's thunderstorm (rain to RTS players, docs/weather.md) |
 | `--time HH:MM` | the time of day at the start (12:00) |
 | `--no-admit` | take no new players |
+| `--old-versions` | openRTS and the dispatchers' АРМ older than this server are let in too; without it they are refused and told which version to have (2026-12-27; `net.md`, "Which versions are let in") |
 | `--max-players <n>` | places: a new player beyond so many connected is refused (`0x4702`, as with `--no-admit`); one coming back under his nick and the dispatcher's consoles are not counted against it; 0 (the default): no limit |
 | `--autosave <minutes>` | every train on the track saved as the placement `autosave` so often and at the stop (2 by default, 0 never); at the start the last run's kept as `autosave-previous` (Placements) |
 | `--discord-join`, `--public-address <host:port>` | openRTS players' Discord profiles get "Join" with that address (none given: the one each player connected to); net.md, "Joining from Discord" |
 | `--server-runs-trains` | the server runs the trains it gives openRTS players. Off by default again since 2026-12-23 (on in v0.74.0–v0.76.1: the trains' DLLs run on the server gave many bugs; the window's checkbox is off at every start, not remembered): each openRTS player's game runs the train given to him (`--client-runs-trains` still accepted). With it (their physics and DLLs here, the players their engineers at the controls; the train menu's "Runs it: its player's openRTS" gives the train to the player at its controls at once, 2026-12-13; car-architecture.md, step 5 part 6; the window's "The server runs the players' trains", the console's `serverruns on\|off`; a dispatcher's console sees the player at such a train's controls as its driver, one of its owners first, and giving it to him again changes nothing, 2026-12-12) |
 | `--no-derail` | no train the server runs comes off the rails (2026-12-20): its own and the players' it runs, its TRAFFIC, nobody's cars; not on a curve too fast, not at a hard hit, not past the end of the track (the train stops there). For routes whose speed limits do not match their curves (the routes converted from ZDSim). The server decides it for its trains: the players' own setting is single player's only (train.md, "Derailment"). The start form's "Сход с рельсов" the same, remembered; the console's `derail on\|off` at any time; one line in the journal at the start says which. Known limit: with `--client-runs-trains` a train a player's openRTS runs derails as before (the protocol carries no such setting) |
+| `--no-release-delay` | a route given up with a train at its signal is let go in seconds, not in 3 min (1 min a shunting one) (2026-12-26, testers): the interlocking's cancel and artificial release (4 s) and the server's own routes, whose junctions stay held only while the train is going: those it cannot stop short of and those up to the next signal. The start form's "Отмена маршрута перед поездом — с выдержкой времени" the same, remembered |
+| `--tick-threads <n>\|auto` | how many threads step the trains the server runs (2026-12-25, protocol v2's step 4, net-protocol-v2.md): each train's exchange with its DLL host and its physics are a job on a pool of worker threads, the server's own thread one of them. `1` (the default): one train after another on the server's thread, as before; `auto`: the computer's cores less one; a number up to 64. The game is the same whatever the number: what the trains queue in their step (switches, events) is applied after all of them in a fixed order. With one of the diagnostic `OPENRTS_*_TRACE` variables of the trains' step set the server keeps to one thread. The console's `threads` at any time, `ticks` for the steps' times |
 | `--no-fast-positions` | the players send their trains' positions as RTS, every 1.5 s, not 10 times a second (net.md, "Fast positions"; the window's "Fast train positions", the console's `fastpos on\|off` at any time) |
-| `--udp-positions` | experimental: those positions by UDP on the same port number where it gets through, else TCP (net.md, "Positions by UDP"; the window's "Positions by UDP (experimental)", the console's `udppos on\|off`) |
+| `--udp-positions` | experimental: those positions by UDP on the same port number where it gets through, else TCP (net.md, "Positions by UDP"; the window's "Positions by UDP (experimental)", the console's `udppos on\|off`). The voice goes so too, a dispatcher's console's as well from protocol revision 6 (2026-12-27, net.md, "Voice at a poor link") |
 | `--no-voice` | no voice between openRTS players and dispatchers, the text chat alone (net.md, "Chat and voice"; the window's "Voice between players and dispatchers", the console's `voice on\|off` at any time) |
 | `--record-voice` | each talk kept, with the times of the talks ("Voice records" below; the window's "Record the voice") |
 | `--packet-dump [file]` | every package in and out written from the start, for taking a game apart ("The packet dump" below; the window's "Packet dump", the console's `packets on\|off`) |
@@ -61,7 +64,7 @@ openrts-server --route Kuban_RTS --root D:\Games\MDDRTS --port 800 --season summ
 | `--command "<line>"` | a console line run at the start (repeatable) |
 | `--run <s>` | stop after so many seconds (tests); runs at the console |
 | `--no-window` | run at the console, without the window (`--route` needed) |
-| `--capture <file.ppm>`, `--capture-at <s>` | the window's picture `s` seconds after the server started (3 by default), then it closes (a check) |
+| `--capture <file.ppm>`, `--capture-at <s>` | the window's picture `s` seconds after the server started (3 by default), then it closes (a check; the window itself is not shown) |
 | `--crash-test access\|exception\|thread\|stack\|abort` | crashes so on purpose at the start: a check of the crash report ("The journal and crash reports" below); `window`: the window's frame fails 3 s after the start, the server goes on ("The window") |
 
 The start menu starts it too ("Сетевая игра", "Свой сервер": "Открыть
@@ -217,7 +220,10 @@ wgpu-native, which tells the refusal by the frame's status;
   `--mod`; 2026-12-18) with "Перезагружать скриптовый мод, когда меняются
   его файлы" (on; off as `--no-mod-watch`), "Сход с рельсов" (on; off as
   `--no-derail`, 2026-12-20: no train the server runs comes off the rails;
-  the line under it says what each choice does), and the server's folder. The arguments fill it in. Started without `--route`, it
+  the line under it says what each choice does), "Отмена маршрута перед
+  поездом — с выдержкой времени" (on; off as `--no-release-delay`),
+  "Пускать старые версии" (off; on as `--old-versions`), and
+  the server's folder. The arguments fill it in. Started without `--route`, it
   is as it was last started (`server_window.ini` in the server's folder,
   the password too), but for the folder, port and password the command
   line gives.
@@ -248,7 +254,10 @@ wgpu-native, which tells the refusal by the frame's status;
     automatic block, close, back to its default;
   - the track: "Поставить поезд" (the consist picked in "Поезда" first,
     then any found by part of its name), a route for the selected train
-    to here (from its head, or its rear when the place is behind it).
+    to here (from its head, or its rear when the place is behind it),
+    "Точка появления поездов" ("Points where trains appear");
+  - such a point: "Поставить поезд сейчас", on or off, "Развернуть", its
+    settings, "Убрать точку".
 - **Placing a train** is seen first: the consist stands on the map
   outlined, its first car orange with a big arrow the way it faces, red
   where it does not fit or runs into a train; a bar over the map says
@@ -276,6 +285,16 @@ wgpu-native, which tells the refusal by the frame's status;
     on from its end: to the next station and further. "Все маршруты
     станции" lists any of a station's routes; at the bottom every train's
     queue.
+    A route that stands set already is in blue with who set it (2026-12-27,
+    testers): "задан с АРМ" (from the interlocking's consoles), "задан с
+    карты" (a dispatcher's route without a train), "уже задан поезду" (the
+    train's own). With such routes ahead of the train "Продолжать от
+    заданных маршрутов" is on: they stand first in the list, one after
+    another, and the rest goes on from the last one's end. A click on one
+    queues it and those before it; "Задать" queues them all and the route
+    picked. Nothing is set twice: what stands stays as it is. Unticked, the
+    list is from the train as without them. A route behind another driven
+    train is marked, not gone on from: that train takes it.
   - "Сигналы": every signal of a type to manual / open / automatic block,
     the type shown as a train signal, restore the defaults, set as the
     defaults, save the route database (into the server's folder).
@@ -285,6 +304,9 @@ wgpu-native, which tells the refusal by the frame's status;
     second), MB in and out in all; the table scrolls sideways when the
     window is narrow. A packet: an RTS package or a v2 frame read, a
     batch written to the socket, a UDP datagram.
+  - "Появление поездов" (2026-12-25): the points where freight trains
+    appear, each with what it has and what holds it, the chosen one's
+    settings and the limit of all ("Points where trains appear").
   - "Моды" (2026-12-18): the script mods, each with its state, time a
     tick, memory, timers, handlers, errors and last lines, and the buttons
     "Приостановить мод", "Снова запустить мод", "Перезагрузить мод",
@@ -353,6 +375,8 @@ and stopped from its menu ("Traffic").
 | `name <train> [text]`, `notes <train> [text]` | its name (the console's map shows it after the number) and its notes, one line here (the console's train form takes several); `0x461A` to everyone and in the snapshot; no text: cleared |
 | `say <nick\|*> <text>` | a message (`0x4611`) |
 | `packets [on [<name>] \| off]` | the packet dump: on (into `packet_dumps`, a name or the date), off, or whether it writes ("The packet dump") |
+| `packets counts [reset]` | what went out and came in since the start or the last reset, by kind of package and of protocol v2 message: how many, a second, the bytes, their share, bytes each; TCP and UDP apart; `reset`: counted anew from now (net.md, "What the server sends"; 2026-12-25) |
+| `lean on\|off` | the server's sending without what repeats unchanged (on from the start; net.md, "What the server sends"), or all of it as before 2026-12-25 |
 | `chat <text>` | a line in the openRTS players' and dispatchers' chat from the server (`0x45DF`, net.md, "Chat and voice"); the chat's lines to everyone are in the log |
 | `voice on\|off` | the voice between openRTS players and dispatchers relayed or not; the players are told at once |
 | `pause`, `resume` | `0x4616`; nothing goes out while paused, as RTS |
@@ -365,7 +389,7 @@ and stopped from its menu ("Traffic").
 | `signals [text]` | the signals' names and how many stand under each |
 | `stations [text]` | the stations of the route database's station routes, with how many routes each |
 | `routes <station> [text]` | a station's routes: ID, name, from, to, flags, whether its way is laid |
-| `next <train> [back]` | the station routes the train can take next, as "Собрать маршрут": from its last segment's end, else its head (back: the other way); ID, station, name, "[П]" and the track's length, main track, onto a wrong track, how far; with `back` or `rear` when they need it |
+| `next <train> [back]` | the station routes the train can take next, as "Собрать маршрут": from its last segment's end, else its head (back: the other way); ID, station, name, "[П]" and the track's length, main track, onto a wrong track, how far, set already and by whom; with `back` or `rear` when they need it; then those set already one after another ahead of the train |
 | `segment <train> <route ID> [back] [hold] [rear] [priority N]` | a segment of the train's route, the station route by its ID (back: from its end; hold: the train's next segment waits; rear: the train runs it rear first): checked and queued, set when its turn comes ("Station routes" below) |
 | `segment cancel <id>` | cancelled: the train's route goes back to its previous segment's end |
 | `segments` | the queue: id, train, station route, state, junctions set |
@@ -382,10 +406,23 @@ and stopped from its menu ("Traffic").
 | `runby <train> server\|client` | who runs it (docs/car-architecture.md, step 5 part 6): the server (its physics here, its DLLs in the 32-bit host beside the server, its places sent to everyone as an owner's openRTS sends them) or its player's client; for now a train no player has |
 | `hand <train> <switch> <state>` | a switch of the cab of a train the server runs to a state (its DLL's CanSwitch / Switched) |
 | `cut <train> <car>` | cut before car `car` (from 0): the cars from it on are a train of their own, kind and owner as the train's; `0x460E` to everyone, the owner too |
+| `destination [<train>]` | the route's places where cars are loaded and unloaded, with their numbers; for a train where its cars go and the places that suit them (`cargo.md`, "Destinations") |
+| `destination <train> [car <n>] <place>\|none\|auto` | the train's cars, or the one (from 1), sent to a place by its number, nowhere, or as the server chooses |
+| `spawn` | the points where freight trains appear ("Points where trains appear"): how many of its trains each has, what holds it; the trains of all and their limit |
+| `spawn add <node> <offset> <forward\|back> [name]` | a point put: its trains' front there, facing along the node or against it; its first train comes after 60 s |
+| `spawn <point> now` | one train more, whatever the point keeps, and when it is switched off; what comes of it is in the journal |
+| `spawn <point> on\|off\|remove` | its trains come by themselves or not; the point removed, its trains stay |
+| `spawn <point> keep <trains>`, `every <s>` | so many of its trains on the track (1 to 20); how often it looks (10 s and more) |
+| `spawn <point> consists <text>\|any`, `place <number>\|any` | the cars only from consists with the text in their name or folder; the cars only for one place of the route (its number in `destination`) |
+| `spawn <point> name <text>`, `move <node> <offset> <forward\|back>` | its name; the point elsewhere |
+| `spawn limit <trains>` | the most trains of all the points together (10; 1 to 100) |
 | `helper <nick> <train\|off>` | the player is the helper (помощник машиниста) on the train's cab, or no more (openRTS players: "Helpers" below) |
 | `derail on\|off` | cars of the trains the server runs come off the rails (on by default) or never (`--no-derail`), from their next step; a car off the rails stays off |
+| `threads [<n>\|auto]` | how many threads step the trains the server runs (`--tick-threads`), from their next step; alone: the number now |
+| `ticks [reset]` | how long the steps of the trains the server runs took since the start or the last `reset`: the steps (each 0.05 s of the game), the trains in the last one, the threads, a step's mean and longest time in ms and of the mean its parts (the DLLs': what they are told and the exchanges with their hosts; the world's step: meetings, traffic, physics, switches), and the late ticks (a step more than 150 ms after the one before). `OPENRTS_SERVER_TICK_TRACE=<seconds>` in the environment writes the same into the journal so often and counts anew each time (`ticks` then shows what came since the last line) |
 | `junction <id> <branch>` under a train | refused (2026-12-21): "junction N is under train …: a switch is not thrown under a train". The server checks every placed train over the junction, not only the track's occupancy, which missed trains nobody drives (standing cars, nobody's, ones the server runs) and let a dispatcher throw a switch under them; a player's hand throw is refused the same way, with a line in the journal |
 | `kick <nick>`, `admit on\|off`, `quit` | |
+| `oldversions on\|off` | openRTS and the АРМ older than this server let in, or not (those who log in from now on; as `--old-versions`) |
 
 ## The dispatcher's console (in the game)
 
@@ -420,7 +457,7 @@ openRTS itself is the console (the user's choice, 2026-11-09):
 - **Setting a route on the server's map (2026-11-26):** a train's menu,
   "Set a route" (or "Edit the route" for one the map set) turns the map
   into a route mode, the panel greyed under what is asked: a right click on
-  the track sets the end, then points to pass in order (or moves the end);
+  the track sets the end, then points to pass (or moves the end);
   on a junction, the branch to take (or any); anywhere, the order ("Train
   order", "Shunting order", "By the invitation signal", since 2026-12-03
   chosen first: the way shown is the order's), "Turn the direction" (from
@@ -428,7 +465,11 @@ openRTS itself is the console (the user's choice, 2026-11-09):
   the invitation signal), or cancel (Esc too). The way it would take is
   drawn as it is asked (blue; white for shunting, pale blue by the
   invitation signal): the shortest way through the points by the chosen
-  branches, never through another train's track
+  branches, whatever order they were marked in (since 2026-12-27: a point
+  marked past a station, then one on its side track, had no way, or one of
+  hundreds of km through a loop and back; the map numbers them as the way
+  passes them, up to ten are put in order: `simulation::order_points`),
+  never through another train's track
   (`GameServer::preview_route`), nothing set until confirmed. Confirmed
   (`set_requested_route`), its junctions are thrown and held till the rear
   passes them; a train order opens its manual signals facing the train; a
@@ -564,7 +605,23 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     shunting order, its signals held at STOP_AND_PROCEED (RTS content's
     white invitation, `docs/reverse/multiplayer-protocol.md`), the train's
     signal mode left normal, each closed as the head passes it; its
-    approach locking is a train route's (3 minutes);
+    approach locking is a train route's (3 minutes). Since 2026-12-25
+    (testers: the invitation was given at an additional entry signal,
+    yellow, red, yellow, which has no light for it) the order is refused
+    when a train signal it would hold has no white lens ("signal ЧД has
+    no invitation light"): among the lamps of its mast's head types none
+    is white and of a lens's size, no smaller than half the head's
+    largest red, yellow, green or blue lamp, so a route indicator's
+    small lamps are not taken for one (`simulation::invitation_lamps`).
+    A head of white lamps alone standing apart from the mast, a signal
+    of its own within 10 m along the track and facing the same way
+    (the routes' `T_Head_I`), is the mast's lens too.
+    So on the maps, in the console's `route <train> invite` and `route from
+    invite` and over the wire; nothing is thrown or held, and the order
+    does not wait. A signal's "Open by the invitation signal..." on both
+    maps is grey there, "no invitation light" on its row. A signal that
+    works by itself or holds an aspect the dispatcher pinned is not the
+    order's to hold and is not asked;
   - cars in an earlier section: refused whatever the order ("train N stands
     on the way, M m ahead").
 
@@ -616,6 +673,14 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     longer found so (looked for once a second: it stopped short).
   - Both maps draw them by their order (green, white, pale blue) with their
     number at the start of what is still held; `route free` lists them.
+    With the interlocking on the route its own routes are among them (those
+    a ДСП set from his console, the automation's, one whose train has gone
+    on; not the trains' ways, drawn as before), with the station's name for
+    the number, 10000 and up; the cancel of one is the interlocking's
+    (2026-12-26: a route set from the АРМ was on no dispatcher's map).
+    The train it says is the one that runs it, else the one whose own route
+    was laid over it: a segment queued for a route set from the АРМ takes it
+    (2026-12-27; before, `route free` said "no train yet").
     Over the wire: `openrts_console_free_routes` `0x45E1` and the start in
     `console_route`'s flag 16 (`docs/net.md`).
 - **The approach bell (2026-12-10, testers):** the console rings a bell
@@ -634,9 +699,13 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     ahead of it is the one that was second. The same train at the same
     section rings once in 2 minutes (a train standing at a signal, its
     place jittering across it).
-  - The bell is made by the console (`viewer/src/console_bell.cpp`, an
+  - There are two sounds (2026-12-26, asked by the testers on 2026-12-09):
+    a train on its way to the signal in front of the home signal is one ring
+    of half a second; past it, on its way to the home signal, three short,
+    lower rings. The console makes them (`viewer/src/console_bell.cpp`, an
     electric bell's hammer some 22 times a second); a mod's
-    `SOUND/OPENRTS/CONSOLE/approach_bell.wav` replaces it. The console's
+    `SOUND/OPENRTS/CONSOLE/approach_bell.wav` and `approach_bell_home.wav`
+    replace them. The console's
     "Log and commands" has it on or off (off by default since 2026-12-11,
     remembered; the notices below stay on).
     Over the wire: `openrts_console_approach` `0x45DC` (`docs/net.md`).
@@ -697,7 +766,8 @@ openRTS itself is the console (the user's choice, 2026-11-09):
   stand; the dispatcher throws them till the line runs where the train
   should go, then right-clicks it: "Конец маршрута здесь" sends that
   length (`0x4619`) and nothing else, as RTS's console. "Маршрут для
-  выбранного поезда сюда" (the shortest way, with points to pass) stays.
+  выбранного поезда сюда" (the shortest way, with points to pass, marked in
+  any order) stays.
 - **Switches as RTS sets them** (2026-11-21): a switch stays where it was
   set. A player's train that runs through one (trailing, from the other
   branch) or leaves one behind (back to `MainRoute`, or the next train's
@@ -735,7 +805,9 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     main tracks first in green, onto a wrong track last in lilac, "[П]" and
     the track's length, how far; "держать следующий", the priority, "Задать"
     or a double click queues it (the `segment` line); every train's queue.
-    The picked route is not drawn on the map yet;
+    Routes that stand set already as in the server window: in blue, first,
+    a click queues them (a server before 2026-12-27 does not tell them: the
+    list as it was). The picked route is not drawn on the map yet;
   - "Сигналы": every signal of a type (the route's types, read here) to
     manual / open / automatic block, shown as a train signal or not, back
     to the defaults, set as the defaults, the route database saved (on the
@@ -753,7 +825,15 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     "Put a consist here", and in the server window's "Новый поезд" and its
     map. `0x45F3` carries the name, kind and state after the cars (an older
     console's place has none: STATIC, cold). A TRAFFIC train is driven by
-    the server ("Traffic");
+    the server ("Traffic"). After them, to a server of protocol v2
+    revision 5 (2026-12-25), each car's loads: the consist's FreightAnim
+    blocks that name a cargo (the kind or the object, the mass, the volume,
+    the area, the place), by which the server loads the car as from a
+    consist of its own (`cargo.md`, "Loaded from the start"), and the loads
+    a placement kept for the car. An older server drops a place with
+    anything after its notes, so to it the console sends the place as
+    before, and the cars come empty; an older console's place has no
+    loads;
   - a train's menu on the map (the console's and the server window's):
     "Номер и название", changed in place;
   - Track control in the console: the camera does not follow the trains
@@ -796,7 +876,9 @@ openRTS itself is the console (the user's choice, 2026-11-09):
     train, the way, whether it is on the server's track, rear first, the
     segment it follows (id, name), then the routes (ID, from its end, main
     track, onto a wrong track, a platform, the track's length, how far,
-    station, name), as `GameServer::next_routes` ranks them.
+    station, name), as `GameServer::next_routes` ranks them. Before it, when
+    any of them stands set already, `0x45D7` `openrts_console_standing`
+    (`docs/net.md`).
 - A hand switch a player throws on foot (`track.md`) goes to the server
   as `0x4642`, as `rts1.exe` sends it; the server's answer is what
   stands. A player has no other way to throw a junction in a network
@@ -1069,6 +1151,34 @@ draw it.
 - A route (`route`, the console's `0x4619`) opens its manual signals facing
   the train, but not those whose aspect the dispatcher picked; its end or
   cancellation closes the ones still open.
+- **A repeater follows its signal (2026-12-25).** A manual unit with no
+  train or shunting head (a repeater, a distance signal) is run on with
+  `enabled` 0 whenever the signal ahead of it changes or a junction is
+  thrown, unless an aspect is held on it (the console's "close", an aspect
+  set by hand). Its script does not read `enabled` and gives what the next
+  train signal shows; run once at its closing, it kept that. A train's
+  head closed the repeater while the exit signal was still open, the route
+  ended, the exit went red and its repeater stayed green (testers
+  2026-12-12, Uspensk's Богурово, a train received on track 1). So a
+  repeater also lights when the dispatcher opens its signal alone. Here
+  openRTS leaves `rts_server.exe`'s way, which runs no manual unit; a
+  manual train signal still holds what its one run gave.
+- **A closed shunting signal is never white (2026-12-26).** The scripts of
+  the white and blue ones (`T_Small_WBW`, `T_Head_WBW`, `T_Tunnel_WB` and
+  their like) do not read `enabled`: they give RESTRICTING, the white,
+  wherever the switches lead to a signal at red. So on Kuban such a signal
+  lit by itself with the switches thrown and stayed white after its route
+  was cancelled (testers). A manual unit whose lenses make it a shunting
+  signal (a white one with a red or a blue, no yellow or green) now shows
+  its closing aspect there: STOP_AND_PROCEED, or STOP where the type has no
+  other. Held white by a route or a dispatcher, or open, it is as before.
+  `rts_server.exe` shows what the script gave at the one run.
+- **The shunting white goes to a white lens (2026-12-26).** RESTRICTING held
+  on a mast of several heads lights the one of the way the switches are set
+  (below, the heads' links), but first of those that draw it by a white
+  lens, when the mast has one. Some of Kuban's exit heads have an aspect
+  RESTRICTING named "White" that lights their red lens, and one of them was
+  picked: the console said white, the mast was red (testers).
 - `0x460C`'s field `+96` is the head's `enabled`, so it carries the unit's
   mode (0 manual, 1 open, 2 automatic block), as the RTS server sends it.
 - **Consoles** (Legacy, `0x4500`; taken when `ServerOptions::consoles` is
@@ -1348,6 +1458,75 @@ RTS's ДСП works a traffic train:
   stops, timetables; step 7); a TRAFFIC train drives no DLLs (a body moved
   by the server, as Track control's traffic).
 
+## Points where trains appear (2026-12-25)
+
+The server's host puts points on the track; at each, freight trains appear
+by themselves or by his word, made of what is installed. Without a point
+nothing appears: there are none until he puts one.
+
+- **A point:** a place of the track and a way (the front of its trains
+  stands there), a name, on or off, how many trains it keeps (1), how often
+  it looks (60 s), which consists the cars are from (any) and for which
+  place of the route (any). Put on the window's map or by `spawn add`,
+  changed in the "Появление поездов" tab or by `spawn`. Its first look is a
+  whole interval after it is put, moved, or the server starts.
+- **Kept** in `<data>/server/<route>/spawn_points.json5`, written at every
+  change. A file that does not read is put aside as
+  `spawn_points.json5.broken`, the journal says so, the server runs on
+  without points. A point off the route's track is left out and counted.
+- **The cars** (`server/src/freight_maker.cpp`): of the installed freight
+  consists, one chosen at random; of its cars only those some industry of
+  the route works (`cargo.md`, "Destinations") and the track leads to from
+  the point. Consists with five such cars or more come first. Each car goes
+  to the place that suits it best, of equal ones to where fewer cars go
+  already, then to the nearer one; it has that destination in the step the
+  train appears.
+- **The engine:** of the installed consists of engines alone, all of one
+  kind (50 t or more, not a passenger one). An electric one only where it
+  runs on every current along the way to where most of the cars go, and
+  the wire hangs where the train stands and on that way, but for gaps up to 300 m and
+  the last 3 km; on a route whose line gives no current by its files, any
+  electric one; else a diesel. It pulls the cars loaded (2.5 of its own
+  mass where a car's file gives no limit): 11 N a kN of the train within
+  its force and a quarter of its weight, 500 W a tonne. Not
+  more than 2.5 times stronger than the weakest that does, one of up to
+  121 km/h before a faster one. Where the engine or the track (10 m to
+  spare) takes fewer cars, the rest are left out.
+- **Where a train is put** (`GameServer::check_place`): whole on the
+  track, neither over nor within 50 m of a junction that is locked, on a
+  route or lies for another track, 50 m from standing trains, 300 m and a minute's way from running ones, on nobody's
+  route, a train's, a free one or the interlocking's. Taken: the point
+  waits for its next look and says what is in the way.
+- **The train** is STATIC and nobody's: it stands and waits for a driver,
+  who takes it as any other. Its number is the first free one of
+  2001–2998, even or odd by the direction as the signals ahead name it
+  (Ч even, Н odd, the automatic block's by their numbers), any where they
+  do not tell.
+- **How many it has:** its trains on the track by their ids; one put
+  elsewhere, lifted and put again, put back by a placement in the
+  server's next run, or taken into another train by its cars' lasting
+  numbers and files (half of them or more); the numbers the points know
+  are given to no new car. A train that has
+  arrived counts until the host removes it: the server removes none.
+- **Limits:** all the points' trains together (10), at most one train a
+  step; none while the game is paused or the server is late (five late
+  steps in a minute). The train is made up on a thread of its own, its
+  car files read one a step. Where nothing suits, the journal says why
+  once and the point looks again in 10 minutes, at once when it is
+  changed or asked.
+- **Whose:** the server's host's, in the window and at its console. A
+  dispatcher's console may list the points (`spawn`), not change them.
+- **Not yet:** the server does not drive these trains. TRAFFIC goes the
+  way the junctions lie and `lay_free_route_to` holds one way whole to its
+  end, without reversing: a train to a quarry would hold the line for
+  tens of kilometres. It needs routes in pieces from station to station,
+  meetings on a single track, the choice of a track to arrive on,
+  reversing and the uncoupling of cars by where they go.
+- **Empty or loaded** the cars come as their consist has them: the
+  installation's consists name no loads, but the loaded cars' files carry
+  one of their own (`cargo.md`, "The loaded file's own cargo", 2026-12-27):
+  such a consist goes to be unloaded, one of empty cars to be loaded.
+
 ## Industry statistics (2026-12-09)
 
 For an event that works the industry, the server counts what each player
@@ -1358,7 +1537,9 @@ did with the cargo (`include/openrts/server/industry_stats.hpp`):
   `cargo.md`). What grew on a car he loaded, what shrank he unloaded; an
   empty car he began to fill is a car loaded, one he emptied a car
   unloaded. The pickups have no stock (RTS's are endless), so "loaded" is
-  what went into the cars.
+  what went into the cars. A loaded file's own cargo (`cargo.md`, "The
+  loaded file's own cargo") counts so too, as "cargo not named" until it is
+  named.
 - **Moved:** the loaded cars a player's train ran 200 m or more, each
   loading once (a car loaded again counts again), and the loads'
   **tonne-kilometres** and the loaded cars' kilometres. The run is the
@@ -1396,13 +1577,16 @@ the folder made at the first talk:
   browser, Audacity play it. Its tags: `ARTIST` the speaker, `DATE` its
   start, `OPENRTS_GAME_TIME` the game's time then, `OPENRTS_DISPATCHER`,
   `OPENRTS_ALOUD` (aloud, not on the radio).
-  A frame lost on the way (UDP) is written as a lost one, Opus conceals it
-  on playing, so the talk keeps its length; one that comes late is dropped;
+  A frame lost on the way (UDP) and not brought back by the datagrams after
+  it is written as a lost one, Opus conceals it on playing, so the talk
+  keeps its length; one that comes late is dropped;
 - `talks.csv` (UTF-8, `;` between the fields, as Excel takes it): a line
   for each talk ended: the date, its start and end to the millisecond, its
   length in seconds, the game's time at its start, the speaker, a
   dispatcher or not, how (by radio or aloud), the most who heard it at
-  once, the frames lost, its file. A talk whose end frame was lost ends a
+  once, the frames lost, its file, the frames restored (brought back by the
+  repeats, not among the lost; 2026-12-27, the last column, so the ones
+  before it stand where they stood). A talk whose end frame was lost ends a
   second after its last one; one going from the radio to aloud is two.
 
 The players are told: the server's hello says it
@@ -1539,8 +1723,14 @@ the server changes. It cannot be given together with `--signalling-line`
   (rules 11). The consoles' queue names who put each waiting route
   («Поставил»): «сервер: поезд № 2001», «игрок … с карты (поезд №
   2001)», «карта сервера», «консоль сервера», «мод …»; the station's
-  ДСП (or the ДНЦ who controls it) may take it out of the queue. A cancel is the interlocking's, with its 3 min (1 min a shunting
-  route) when a train is on the approach. `junction <node> <branch>` asks
+  ДСП (or the ДНЦ who controls it) may take it out of the queue. A cancel
+  is the interlocking's, with its 3 min (1 min a shunting route) when a
+  train is on the approach (`--no-release-delay`: 4 s). A train that has
+  run its way or left it by another one, or given a new one, leaves
+  nothing locked: the routes it has not come to are cancelled, unless
+  another train's way shares one. A train that rolls back from where its
+  way was laid keeps it (testers, 2026-12-26: such routes stood locked,
+  nobody's, till a dispatcher cancelled each at the station). `junction <node> <branch>` asks
   the interlocking for its switch and is refused with the reason where a
   route holds it. A reception by the invitation signal is given at a
   dispatcher's console, not by these commands. The server still keeps
@@ -1555,10 +1745,15 @@ the server changes. It cannot be given together with `--signalling-line`
 - **The time** is the server's game time (its speed, its pause).
 - **The console**: `signalling` (the state, the step's time), `signalling
   stations`, `trains`, `routes <station> [<signal>]`, `route <station>
-  <signal> <end> [shunt]`, `cancel <station> <signal>`, `switch <station>
+  <signal> <end> [shunt] [В1 …]` (the variant buttons, for another way than
+  the main one), `cancel <station> <signal>`, `switch <station>
   <number> plus|minus`, `seats`, `free <name>`, `auto <station>|all
-  on|off`, `snapshot` (into `<data>/signalling/`). A station by its name,
-  its beginning or its number in `signalling stations`.
+  on|off`, `far <station>|all on|off`, `snapshot` (into
+  `<data>/signalling/`). A station by its name, its beginning or its
+  number in `signalling stations`. `far` lets a route be set at the
+  station past its first train signal to a far one at once, from a
+  dispatcher's console or by `signalling route` (off by default and after
+  a restart; native-signalling-implementation.md, "Compound routes").
 - **The journal** has «централизация: …» lines: every route, switch,
   signal and alarm of the interlocking.
 - **The dispatchers' consoles** (`openrts-arm --connect`, or the game
@@ -1572,6 +1767,10 @@ the server changes. It cannot be given together with `--signalling-line`
     «Тренажёр» was: the server's time (a console does not run it), the
     trains with who drives each and where it is, the seats. Faults are
     only what happens in the game; nothing is switched on from a console;
+    the windows of a train's card show its cars one by one, by
+    destination and by cargo, and what its locomotives have run in the
+    session, and a dispatcher writes there what the game does not know
+    (native-signalling-implementation.md, «The cars' windows»);
   - **a station nobody holds keeps what was set**: its routes stay, no
     automation sets new ones (`signalling auto <station>|all on` turns
     the through routes' automation on for the stations nobody holds; it
@@ -1607,7 +1806,13 @@ the server changes. It cannot be given together with `--signalling-line`
   too: the threads of the players' and the server's trains (arrival,
   departure, passing, found from the track sections each train
   occupies), the dispatchers' own marks («Правка мышью» in the graph's
-  tools) and the mark of a train held before a closed entry signal. The
+  tools), the mark of a train held before a closed entry signal, the
+  ДНЦ's possessions («окна») and speed restriction warnings, and a
+  train's arrival, departure or passing put by hand where the automatic
+  mark did not come (possessions and warnings: the ДНЦ of that section
+  only; a mark by hand: the station's ДСП or the ДНЦ; native-signalling-
+  implementation.md). They close no track and change nothing in the
+  interlocking; a console of v0.78.0 or older does not get them. The
   server keeps the events and the marks while it runs and gives them to
   a console that takes its seat later; a restart begins the graph anew.
   A running time over its norm is marked where the line's file gives the
@@ -1658,6 +1863,8 @@ line from the route and its files for the consoles).
 | `server/src/tcp_server.cpp` | TCP: an accepting thread, a reader and a sender per connection; RTS's limits (a login of 64 bytes, packages of `0x3C00`) |
 | `server/src/console.cpp` | the commands |
 | `server/src/industry_stats.cpp` | the industry's statistics: loading, unloading, the loaded cars' runs; JSON and CSV |
+| `server/src/freight_maker.cpp` | a freight train made of what is installed for a place of the route: the cars by its industries, the engine by the line and the load |
+| `server/src/spawn_points.cpp` | the points where trains appear: their file, their trains counted, the trains put, the `spawn` command |
 | `server/src/session.cpp` | a running server: the route loaded, the port open, the game, console lines; the program and the window run one |
 | `server/src/server_window.cpp` | the window: the start form and the console on the map (built when ImGui, GLFW and WebGPU are; `wgpu_native.dll` is loaded only when the window opens) |
 | `trackmap/src/track_map.cpp` | the route's map, shared with the viewer's Track control: track, junctions, signals, places, stations, trains, lines and marks of its owner, picking, tooltips |
@@ -1672,6 +1879,19 @@ line from the route and its files for the consoles).
   `tests/server_test.cpp` through the server: Alice's `0x461C` loads 60 t,
   Bob's positions at 10 m/s for 30 s make 300 m and 18 tonne-km, a
   standing train none, Bob's unloading, the `industry` command.
+- `tests/spawn_points_test.cpp`: on a made-up station and stock the
+  engine by the line (no wire, one current, sections, two currents on the
+  way, a gap, a section switched off), only the cars that suit with their
+  destinations, the host's choice of consists and place, the room and the
+  load; a train on its free track with its number and destinations in one
+  step, one kept and no more, the track taken, a train put again counted
+  by its cars, the server's next run not taking other cars for them, the limit, the pause, a late server, "nothing suits" told
+  once; `check_place` by junctions, standing and running trains and
+  routes; the file back and forth, broken, newer, with values out of
+  bounds; the `spawn` command. With an installation
+  (`openrts.content.spawn_points`): Kuban, electrified, and Uspensk,
+  without a wire: trains for a fifth of the long tracks, every engine
+  by the line, every car with a way to its place.
 - `tests/server_test.cpp` `traffic()`: a TRAFFIC train stands till RTS's
   `0x4505`, sends its place every 0.5 s and its motion while it moves,
   stops 10 m short of the track's end over the junction as it lies,
@@ -1764,7 +1984,10 @@ line from the route and its files for the consoles).
     console with the ED9M placed and its segment set.
   - `tests/signal_test.cpp` (`test_dispatched`): units on a synthetic
     track, `enabled` = the mode, automatic block reading the unit ahead,
-    an aspect the type lacks, a train closing the open signal it reaches.
+    an aspect the type lacks, a train closing the open signal it reaches;
+    (`test_manual_repeater`) a manual repeater following the signal
+    ahead, closed by a train's head too, a manual train signal and a
+    held aspect not.
 - By hand, 2026-11-09: two openRTS clients on `openrts-server` with Kuban.
   Each got an ED9M at a path's start, the world (555 junctions, 1951 heads), the
   other's train in its place, its lights, sounds and look.

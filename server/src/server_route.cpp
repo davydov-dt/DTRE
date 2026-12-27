@@ -19,6 +19,8 @@
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/formats/signal_script.hpp>
 #include <openrts/net/wire.hpp>
+#include <openrts/net/world.hpp>
+#include <openrts/simulation/cargo.hpp>
 #include <openrts/simulation/pneumatic_devices.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -34,18 +36,25 @@ namespace {
 
 const formats::TrackDatabase& database_of(const simulation::TrackNetwork& network) { return network.database(); }
 
-// Every world Signal of the route (the shapes' heads come with them).
-std::vector<formats::WorldObjectPlacement> world_signals(const core::Vfs& vfs, const core::VirtualPath& route) {
-    std::vector<formats::WorldObjectPlacement> signals;
+// What the server needs of the route's world, in one walk over its tiles.
+struct RouteWorld {
+    std::vector<formats::WorldObjectPlacement> signals; // every Signal (the shapes' heads come with them)
+    std::vector<assets::RoutePickup> pickups;
+};
+RouteWorld route_world(const core::Vfs& vfs, const core::VirtualPath& route) {
+    RouteWorld world;
     // Through the route's content: a built route's tiles are scenes.
     const auto content = assets::RouteContent::open(vfs, route);
+    assets::PickupWalk pickups(vfs, route);
     for (const auto& [_, file] : content->world_tiles()) {
         const auto tile = content->read_world_tile(file);
         for (const auto& object : tile.objects) {
-            if (object.kind == formats::WorldObjectKind::signal) signals.push_back(object);
+            if (object.kind == formats::WorldObjectKind::signal) world.signals.push_back(object);
         }
+        pickups.add(tile);
     }
-    return signals;
+    world.pickups = pickups.take();
+    return world;
 }
 
 } // namespace
@@ -61,10 +70,15 @@ void ServerRoute::start_consist_summaries() {
         // Its own cars (the shared ones are the commands' thread's), read
         // without the stock scripts (a Luau state is one thread's), let go
         // when done.
-        std::map<std::string, std::unique_ptr<formats::WagonDefinition>> wagons;
+        struct Read {
+            std::unique_ptr<formats::WagonDefinition> definition;
+            std::optional<std::uint32_t> vehicle; // its place in `vehicles`
+        };
+        std::map<std::string, Read> wagons;
         const auto files = consist_files();
         summaries_total_ = files.size();
         std::vector<ConsistSummary> out;
+        std::vector<Vehicle> vehicles;
         for (const auto& file : files) {
             if (summaries_stop_) return;
             ++summaries_read_;
@@ -75,7 +89,8 @@ void ServerRoute::start_consist_summaries() {
             std::size_t cars = 0;
             for (const auto& entry : consist.entries) {
                 const auto key = lower(entry.folder + "\\" + entry.name + (entry.engine ? ".eng" : ".wag"));
-                auto& d = wagons[key];
+                auto& read = wagons[key];
+                auto& d = read.definition;
                 if (!d) d = std::make_unique<formats::WagonDefinition>(formats::load_wagon(vfs_, entry.folder, entry.name, entry.engine));
                 if (!d->ok()) {
                     installed = false; // its cars not installed
@@ -92,6 +107,31 @@ void ServerRoute::start_consist_summaries() {
                 }
                 s.passenger = s.passenger || formats::carries_passengers(*d);
                 s.freight = s.freight || d->kind == formats::WagonKind::freight;
+                if (!read.vehicle) {
+                    read.vehicle = static_cast<std::uint32_t>(vehicles.size());
+                    Vehicle v{.folder = entry.folder,
+                              .name = entry.name,
+                              .engine = entry.engine,
+                              .passenger = formats::carries_passengers(*d),
+                              .mass = d->mass / 1000.0f,
+                              .width = d->width,
+                              .height = d->height,
+                              .length = d->length,
+                              .pair_load = d->pair_load,
+                              .own_load = d->own_load};
+                    if (d->engine) {
+                        v.kind = d->engine->kind;
+                        v.power = d->engine->max_power;
+                        v.force = d->engine->max_force;
+                        v.top_speed = d->engine->max_velocity;
+                        v.lines = d->engine->line_voltages;
+                    }
+                    vehicles.push_back(std::move(v));
+                }
+                s.cars.push_back(*read.vehicle);
+                s.loaded = s.loaded || std::any_of(entry.freight.begin(), entry.freight.end(), [](const formats::ConsistFreight& f) {
+                               return !f.cargo_type.empty() || !f.cargo_object.empty();
+                           });
             }
             if (!installed || s.length <= 0.0) continue;
             s.locomotive = engines_only && cars <= 4 && s.length <= 70.0;
@@ -99,6 +139,7 @@ void ServerRoute::start_consist_summaries() {
             out.push_back(std::move(s));
         }
         summaries_ = std::move(out);
+        vehicles_ = std::move(vehicles);
         summaries_ready_ = true;
     });
 }
@@ -149,7 +190,6 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
     r.data_ = data;
     core::mount_installation(r.vfs_, root, core::load_installation_config(root));
     r.vfs_.build_index();
-    use_device_data(r.vfs_, std::cerr);
     // The route folder as written, found case-blind.
     std::string folder = route;
     if (const auto routes = core::VirtualPath::parse("ROUTES")) {
@@ -164,9 +204,14 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
     }
     r.route_ = *path;
     r.folder_ = folder;
+    // The trains a built route carries, as the game has them (viewer's main).
+    if (const auto trains = assets::mount_route_trains(r.vfs_, r.route_); trains.mount)
+        r.notes_.push_back(trf("the route's own trains: %zu consists, the data of %zu cars", trains.consists, trains.cars));
+    use_device_data(r.vfs_, std::cerr);
 
     const auto definition = formats::load_route_definition(r.vfs_, r.route_);
     r.route_id_ = definition.route_id.empty() ? folder : definition.route_id;
+    r.geo_ = formats::RouteGeo(definition.geo_anchor);
 
     std::string network_error;
     r.network_ = simulation::TrackNetwork::load(r.vfs_, r.route_, &network_error);
@@ -183,6 +228,8 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
     if (!electrification.error.empty()) r.notes_.push_back(trf("electrification: %s", electrification.error.c_str()));
     if (electrification.has_types && electrification.has_database)
         r.electrification_ = std::make_unique<simulation::Electrification>(electrification, *r.network_);
+    else
+        r.line_ = std::make_unique<simulation::Electrification>(electrification, *r.network_);
     // The hump's retarders (.objectindex): the server's trains feel them,
     // the dispatchers set them.
     if (const auto retarders = simulation::load_retarders(r.vfs_, r.route_, *r.network_); !retarders.error.empty()) {
@@ -190,6 +237,8 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
     } else if (retarders.retarders) {
         r.notes_.push_back(trf("track retarders: %zu, their points %zu (not on the track %zu)", retarders.retarders, retarders.points, retarders.unplaced));
     }
+
+    auto world = route_world(r.vfs_, r.route_);
 
     // The signals with their scripts; without them the server still runs
     // (the heads keep what the clients show by themselves).
@@ -202,7 +251,7 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
         r.signal_config_ = std::make_shared<formats::SignalConfig>(config);
         r.signal_scripts_ = std::make_shared<formats::SignalScriptFile>(std::move(scripts));
         r.signals_ = std::make_unique<simulation::SignalSystem>(*r.network_, r.signal_config_, r.signal_scripts_,
-                                                                world_signals(r.vfs_, r.route_));
+                                                                std::move(world.signals));
     } else {
         r.notes_.push_back(trf("sigcfg: %s; the server runs without signals", config.error.c_str()));
     }
@@ -228,6 +277,9 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
         if (!r.route_database_.ok()) r.notes_.push_back(trf("route database: %s", r.route_database_.error.c_str()));
     }
     const auto& route_database = r.route_database_;
+    r.industries_ = industry::load_route_industries(r.vfs_, r.route_, *r.network_, route_database, world.pickups);
+    if (const auto places = r.industries_->industries.all().size(); places != 0)
+        r.notes_.push_back(trf("%zu places where cars are loaded and unloaded (%zu pickups)", places, world.pickups.size()));
     r.station_routes_ = StationRoutes::build(*r.network_, route_database);
     if (!route_database.routes.empty()) {
         const auto& c = r.station_routes_.counts();
@@ -473,6 +525,69 @@ ConsistTrain ServerRoute::consist_of(const std::vector<std::string>& names, cons
     return cars(entries, top, number);
 }
 
+net::Bytes ServerRoute::consist_cargo(const formats::ConsistEntry& entry, const formats::WagonDefinition& definition) {
+    const bool named = std::any_of(entry.freight.begin(), entry.freight.end(),
+                                   [](const formats::ConsistFreight& f) { return !f.cargo_type.empty() || !f.cargo_object.empty(); });
+    if (!named) return {};
+    const auto& files = cargo_files();
+    auto cargo = simulation::CarCargo::of(files.descriptions, entry.name + (entry.engine ? ".eng" : ".wag"), definition);
+    for (const auto& f : entry.freight) (void)cargo.take_consist_load(f, files.kinds, files.objects);
+    return net::placement_cargo(cargo.kept());
+}
+
+const ServerRoute::CargoFiles& ServerRoute::cargo_files() {
+    if (!cargo_) {
+        cargo_ = std::make_unique<CargoFiles>(CargoFiles{.kinds = formats::load_cargo_kinds(vfs_),
+                                                         .descriptions = formats::load_cargo_descriptions(vfs_),
+                                                         .objects = formats::load_cargo_objects(vfs_, route_)});
+    }
+    return *cargo_;
+}
+
+namespace {
+
+// A record's car as its cargo is worked: its file's name past the folder.
+simulation::CarCargo record_cargo(const formats::CargoDescriptions& types, const net::TrainCar& record, const formats::WagonDefinition& definition) {
+    const auto file = net::to_utf8(record.file);
+    return simulation::CarCargo::of(types, std::string_view(file).substr(file.find_last_of("\\/") + 1), definition);
+}
+
+} // namespace
+
+std::vector<const formats::CargoKind*> ServerRoute::own_cargo_kinds(const ConsistTrain& train) {
+    std::vector<const formats::CargoKind*> out;
+    if (std::none_of(train.cars.begin(), train.cars.end(), [](const auto& car) { return car.definition && car.definition->own_load > 0.0f; })) return out;
+    const auto& files = cargo_files();
+    std::uint32_t loading = 0;
+    for (std::size_t i = 0; i < train.cars.size() && i < train.records.size(); ++i) {
+        if (!train.cars[i].definition) continue;
+        const auto cargo = record_cargo(files.descriptions, train.records[i], *train.cars[i].definition);
+        if (cargo.own_left()) loading |= cargo.loading();
+    }
+    for (const auto& kind : files.kinds.all())
+        if (kind.loading & loading) out.push_back(&kind);
+    return out;
+}
+
+void ServerRoute::name_own_cargo(const std::vector<simulation::CarSetup>& cars, const std::vector<net::TrainCar>& records, std::vector<net::Bytes>& cargo,
+                                 const simulation::OwnCargoChoice& choice, const std::uint32_t number) {
+    if (!choice.named()) return;
+    const auto& files = cargo_files();
+    std::vector<simulation::CarCargo> loads(cars.size());
+    std::vector<simulation::CarCargo*> own(cars.size(), nullptr);
+    for (std::size_t i = 0; i < cars.size() && i < records.size(); ++i) {
+        if (!cars[i].definition || cars[i].definition->own_load <= 0.0f) continue;
+        loads[i] = record_cargo(files.descriptions, records[i], *cars[i].definition);
+        if (i < cargo.size())
+            if (auto kept = net::placement_loads(cargo[i])) loads[i].restore(std::move(*kept));
+        own[i] = &loads[i];
+    }
+    for (const auto i : simulation::name_own_cargoes(own, files.kinds, choice, number)) {
+        if (cargo.size() < cars.size()) cargo.resize(cars.size());
+        cargo[i] = net::placement_cargo(loads[i].kept());
+    }
+}
+
 ConsistTrain ServerRoute::cars(const std::vector<formats::ConsistEntry>& entries, const float max_velocity, const std::uint32_t number) {
     ConsistTrain out;
     for (std::size_t i = 0; i < entries.size(); ++i) {
@@ -513,6 +628,7 @@ ConsistTrain ServerRoute::cars(const std::vector<formats::ConsistEntry>& entries
         car.handbrake = handbrake;
         car.max_handbrake = definition->brakes.max_handbrake_force;
         out.records.push_back(std::move(car));
+        out.cargo.push_back(consist_cargo(entry, *definition));
         if (out.top_speed <= 0.0f && definition->engine && definition->engine->max_velocity > 0.0f) out.top_speed = definition->engine->max_velocity;
     }
     if (max_velocity > 0.0f) out.top_speed = max_velocity;

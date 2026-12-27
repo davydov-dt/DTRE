@@ -197,7 +197,7 @@ fn rain_on_glass(world: vec3<f32>, n_world: vec3<f32>, colour: vec4<f32>, is_ble
     // see-through: a blended desk's plastic is opaque where it is drawn
     // (the ЭП20's desk panels around its gauges got drops, testers
     // 2026-11-29); glass lets the view through.
-    if (!is_blended || extent < 0.25 || colour.a > 0.9 || (frame.rain.x <= 0.0 && frame.frost.x <= 0.0) ||
+    if (plain || !is_blended || extent < 0.25 || colour.a > 0.9 || (frame.rain.x <= 0.0 && frame.frost.x <= 0.0) ||
         frame.room_lower.w < 0.5) {
         return colour;
     }
@@ -377,7 +377,7 @@ struct Draw {
     lod_bias: f32,
     surface: vec4<f32>, // roughness, metallic, a dielectric's F0, specular factor (SurfaceMaterial)
     base_color: vec4<f32>, // openRTS's material: the base colour's factor (linear)
-    emissive: vec4<f32>,   // rgb the emission (linear), w 1: an emissive map
+    emissive: vec4<f32>,   // rgb the emission (linear), w 1: an emissive map, 2: the night's picture (night_glow; x its walls' level)
     maps: vec4<f32>,       // x the occlusion map's strength, y the normal map's, z 1: an ORM map, w 1: a normal map
     height: vec4<f32>,     // x the height map's depth (m), y 1: a height map, z the map's level the surface lies at
     extent: vec4<f32>,     // x the primitive's second largest extent (m), y 1: a snow map
@@ -432,6 +432,12 @@ override hdr_output: bool = false;
 // Blended (glass): not in the camera's depth pre-pass, so the screen's
 // ambient occlusion there belongs to what lies behind it.
 override blended: bool = false;
+// An ordinary primitive in an ordinary frame (PipelineKey::plain): none of
+// openRTS's material maps or mask layers, no portal, no script mod's colours,
+// no rain on it, no debug view. Their code is left out of its pipeline: a
+// graphics card gives every pixel the registers of the whole shader, run or
+// not (docs/shaders.md, "What a pixel pays for").
+override plain: bool = false;
 
 // Alpha-to-coverage for an alpha test at `cutoff` (Golus, "Anti-aliased
 // Alpha Test"): the edge spread over one pixel (`width`: fwidth of the
@@ -453,7 +459,7 @@ fn instance_alpha_cut(flags: i32) -> u32 {
 // A script mod's tint of the drawn instance (1: none), from its alpha_cut.
 fn mod_tint(input_cut: u32) -> vec3<f32> {
     let slot = (input_cut >> 8u) & 0xFFu;
-    if (slot == 0u || slot > 64u) {
+    if (plain || slot == 0u || slot > 64u) {
         return vec3<f32>(1.0);
     }
     let m = frame.mod_materials[slot - 1u];
@@ -463,7 +469,7 @@ fn mod_tint(input_cut: u32) -> vec3<f32> {
 // ... and its emission in linear light (0: none).
 fn mod_emission(input_cut: u32) -> vec3<f32> {
     let slot = (input_cut >> 8u) & 0xFFu;
-    if (slot == 0u || slot > 64u) {
+    if (plain || slot == 0u || slot > 64u) {
         return vec3<f32>(0.0);
     }
     let m = frame.mod_materials[slot - 1u];
@@ -580,14 +586,16 @@ fn with_snow(texel: vec4<f32>, uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>
 // Whether the draw's map `bit` (Draw::layer_data.w bits 8-13) is read by the
 // second UV set.
 fn on_second_uv(bit: u32) -> bool {
-    return (draw.layer_data.w & (1u << bit)) != 0u;
+    return !plain && (draw.layer_data.w & (1u << bit)) != 0u;
 }
 fn mask_layer_count() -> u32 {
-    return draw.layer_data.w & 15u;
+    return select(draw.layer_data.w & 15u, 0u, plain);
 }
 // Each layer's weight where `mask` (the mask's texel) says: its channel
-// times its strength, at most 1.
-fn mask_weights(mask: vec4<f32>) -> vec4<f32> {
+// times its strength, at most 1. The layers themselves are read from the
+// buffer (`slot`: the primitive's), not from the copy in `draw`: an array
+// indexed by a variable takes all its sixteen registers for the whole shader.
+fn mask_weights(mask: vec4<f32>, slot: u32) -> vec4<f32> {
     var weights = vec4<f32>(0.0);
     let count = mask_layer_count();
     for (var i = 0u; i < 4u; i = i + 1u) {
@@ -595,19 +603,20 @@ fn mask_weights(mask: vec4<f32>) -> vec4<f32> {
             break;
         }
         let channel = (draw.layer_data.z >> (8u * i)) & 3u;
-        weights[i] = clamp(mask[channel] * draw.layers[i].w, 0.0, 1.0);
+        weights[i] = clamp(mask[channel] * draws[slot].layers[i].w, 0.0, 1.0);
     }
     return weights;
 }
 // The base colour (linear) with the layers' colours laid over it in order.
-fn mask_colour(base: vec3<f32>, weights: vec4<f32>) -> vec3<f32> {
+fn mask_colour(base: vec3<f32>, weights: vec4<f32>, slot: u32) -> vec3<f32> {
     var colour = base;
     for (var i = 0u; i < mask_layer_count(); i = i + 1u) {
         let flags = (draw.layer_data.z >> (8u * i)) & 255u;
         if ((flags & 4u) == 0u) {
             continue;
         }
-        let laid = select(draw.layers[i].xyz, colour * draw.layers[i].xyz, (flags & 32u) != 0u);
+        let layer = draws[slot].layers[i].xyz;
+        let laid = select(layer, colour * layer, (flags & 32u) != 0u);
         colour = mix(colour, laid, weights[i]);
     }
     return colour;
@@ -809,7 +818,7 @@ fn in_door_opening(p: mat4x4<f32>, d: vec4<f32>, world: vec3<f32>) -> bool {
 // cuts, not in the opening short of its near door (his own car's outside:
 // its half of the gangway, not its end door).
 fn portal_keeps(code: i32, world: vec3<f32>) -> bool {
-    if (code == 0) {
+    if (plain || code == 0) {
         return true;
     }
     if (code > 8) {

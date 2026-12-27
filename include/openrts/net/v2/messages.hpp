@@ -36,7 +36,24 @@ namespace openrts::net::v2 {
 // The same unreleased revision (2026-12-21): a player in a train told by
 // his place in its car (PlayerPlace), the others drawing him on their own
 // copy of the car; to an older peer nothing (the world place as before).
-inline constexpr std::uint32_t revision = 4;
+// Revision 5 (2026-12-25): a consist put on the track by its cars
+// (console_place, 0x45F3) carries each car's loads after its notes; a server
+// of an older revision takes nothing after them, so the client sends them
+// only to one that agreed on revision 5. The same unreleased revision: where
+// the cars go to be loaded and unloaded (CarDestinations); an older client is
+// not told it, and a message it does not know it leaves. And
+// what the server said again and again made smaller (the event of
+// 2026-12-19 by its packet dumps: a quarter of what it sent was the other
+// players' places, 84 of their 134 bytes the name each time; 8 % the
+// switches told round and round, a package each): the switches told again
+// go several in one message (Junctions), another player's place without
+// his name once he was told it (PlayerAt); the client's connection hands
+// both on as the packages they stand for, an older peer gets those.
+// Revision 6 (2026-12-27): the voice at a poor link (net/voice.hpp): a frame
+// has its talk's number and by UDP the two frames before it again, and a
+// dispatcher's console has its voice by UDP too; an older peer gets the
+// voice as before.
+inline constexpr std::uint32_t revision = 6;
 inline constexpr std::uint32_t oldest_revision = 1;
 // The revision from which the server alone couples and cuts trains.
 inline constexpr std::uint32_t structure_by_server_revision = 2;
@@ -48,6 +65,17 @@ inline constexpr std::uint32_t mods_revision = 3;
 inline constexpr std::uint32_t train_sound_revision = 4;
 // The revision from which a player's place in a train's car crosses (PlayerPlace).
 inline constexpr std::uint32_t player_place_revision = 4;
+// The revision from which console_place carries its cars' loads (net/play.hpp).
+inline constexpr std::uint32_t place_loads_revision = 5;
+// The revision from which the cars' destinations are told (CarDestinations).
+inline constexpr std::uint32_t car_destinations_revision = 5;
+// The revision from which the switches told again cross several in one
+// (Junctions) and another player's place without his name (PlayerAt).
+inline constexpr std::uint32_t compact_revision = 5;
+// The revision from which a voice frame has its talk's number and, by UDP,
+// the frames before it again, and a dispatcher's console is offered UDP for
+// its voice (net/voice.hpp).
+inline constexpr std::uint32_t voice_repeats_revision = 6;
 
 enum class MessageType : std::uint32_t {
     hello = 1,   // client -> server, first
@@ -87,6 +115,12 @@ enum class MessageType : std::uint32_t {
     train_sound = 36,       // both ways
     // Revision 4: a player's place in the car of a train he rides in.
     player_place = 37,      // both ways
+    // Revision 5: the switches as the server has them, several in one.
+    junctions = 38,         // server -> client
+    // Revision 5: another player's place, his name left out.
+    player_at = 39,         // server -> client
+    // Revision 5: where the cars go to be loaded and unloaded.
+    car_destinations = 40,  // server -> client
 };
 
 [[nodiscard]] std::string_view message_name(std::uint32_t type) noexcept;
@@ -96,7 +130,7 @@ enum class Role : std::uint8_t { player = 0, console = 1 };
 struct Hello {
     std::uint32_t oldest = oldest_revision;
     std::uint32_t newest = revision;
-    std::string program; // "openRTS 0.72.0": for the journal
+    std::string program; // "openRTS 0.72.0": for the journal and the server's check (older_program)
     std::string nick;    // UTF-8, 1 to 15 characters
     Role role = Role::player;
     std::string password; // a dispatcher console from another computer
@@ -137,7 +171,16 @@ struct Refuse {
     RefuseReason reason = RefuseReason::other;
     std::string text; // the server's words for its journal
     std::uint32_t oldest = 0, newest = 0; // the server's revisions
+    // The openRTS version the server asks for ("0.80.0"), with the reason
+    // `revision`: the program is older, whatever revisions it speaks. An
+    // openRTS that does not know the field says "another version" (2026-12-27).
+    std::string needs;
 };
+
+// Whether a hello's program is an openRTS older than `version` ("0.80.0"): by the number in its name
+// ("openRTS 0.79.0 (nightly f1a6b90)", "openrts-arm 0.79.0"). An openRTS that names none is taken
+// for 0.79.0, the last whose АРМ did not. Another's program is never older.
+[[nodiscard]] bool older_program(std::string_view program, std::string_view version);
 
 enum class ByeReason : std::uint32_t {
     other = 0,
@@ -445,6 +488,62 @@ struct PlayerPlace {
     float heading{};       // where he faces in it (rad about its up axis, 0 its +z)
 };
 
+// Where the cars go to be worked next (docs/cargo.md, "Destinations";
+// revision 5): the server's choice, or the host's and the dispatchers'. The
+// whole of it to a joiner after the world, with the route's places by
+// number; then the cars whose destination changed. A car is told by its
+// lasting number, so it keeps its own through couplings and cuts; one never
+// told goes nowhere.
+struct WorkPlace {
+    std::uint32_t id{};  // CarDestination::place
+    std::string name;    // «Краснодар-2»
+    std::string tracks;  // «18», «1–4»; empty: no number
+    std::string purpose; // «выгр. зерна», as the route's label says; empty: none
+};
+
+struct CarDestination {
+    CarId car{};
+    std::uint8_t action{}; // 0 nowhere, 1 to be loaded, 2 to be unloaded
+    bool by_hand = false;  // with 0: left out by the host or a dispatcher
+    std::uint32_t place{}; // 0 none
+};
+
+struct CarDestinations {
+    bool whole = false; // all of it: forget what was told before
+    std::vector<WorkPlace> places; // with `whole`
+    std::vector<CarDestination> cars;
+};
+
+// The switches as the server has them, several in one (revision 5): what
+// it tells again round and round (40 every 0.25 s, so a client that missed
+// one or moved one itself has it back within seconds), until then a
+// `junction` package (0x460A) each. A client's connection hands them on as
+// those packages (receive()).
+struct JunctionAt {
+    std::uint32_t index{};  // the TDB node less one, as 0x460A has it
+    std::uint32_t branch{}; // the branch selected
+    std::uint8_t lock{};
+    bool operator==(const JunctionAt&) const = default;
+};
+
+struct Junctions {
+    std::vector<JunctionAt> junctions;
+};
+
+// Another player's place (the relayed `player_pos`, 0x462D) without his
+// name (revision 5): the server sends a player the whole package the first
+// time it tells him of that player (and whenever it tells an older peer),
+// this after it. The place is the package's 40 bytes after the user (the
+// train he is in, the camera's tile, place and view, as the client sent
+// them); the client's connection puts the name it has from the package
+// back and hands it on as that package (receive()), one whose name it
+// never had dropped.
+inline constexpr std::size_t player_at_bytes = 40;
+struct PlayerAt {
+    std::uint32_t user{};
+    std::array<std::uint8_t, player_at_bytes> place{};
+};
+
 [[nodiscard]] Bytes encode(const Hello& m);
 [[nodiscard]] Bytes encode(const Welcome& m);
 [[nodiscard]] Bytes encode(const Refuse& m);
@@ -472,6 +571,9 @@ struct PlayerPlace {
 [[nodiscard]] Bytes encode(const FormClosed& m);
 [[nodiscard]] Bytes encode(const TrainSound& m);
 [[nodiscard]] Bytes encode(const PlayerPlace& m);
+[[nodiscard]] Bytes encode(const CarDestinations& m);
+[[nodiscard]] Bytes encode(const Junctions& m);
+[[nodiscard]] Bytes encode(const PlayerAt& m);
 
 [[nodiscard]] std::optional<Hello> decode_hello(ByteView body);
 [[nodiscard]] std::optional<Welcome> decode_welcome(ByteView body);
@@ -502,6 +604,11 @@ struct PlayerPlace {
 [[nodiscard]] std::optional<TrainSound> decode_train_sound(ByteView body);
 // None for a place that is not finite (a broken peer).
 [[nodiscard]] std::optional<PlayerPlace> decode_player_place(ByteView body);
+[[nodiscard]] std::optional<CarDestinations> decode_car_destinations(ByteView body);
+// None when its lists are not as long as each other.
+[[nodiscard]] std::optional<Junctions> decode_junctions(ByteView body);
+// None when its place is not player_at_bytes long.
+[[nodiscard]] std::optional<PlayerAt> decode_player_at(ByteView body);
 
 // A whole frame of a message (frames.hpp).
 template <class M>

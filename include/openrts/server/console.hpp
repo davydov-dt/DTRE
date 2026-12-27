@@ -18,6 +18,12 @@
 // (roadmap step 6, stage 5).
 namespace openrts::server {
 
+// The cars made a train, its subtype from them: passenger cars make it
+// "Пассажирский", else freight cars "Грузовой", else "Прочий"; a number of
+// a passenger or freight range decides first (category_by_number, testers
+// 2026-12-21).
+[[nodiscard]] NewTrain made_train(ConsistTrain made, std::uint32_t number);
+
 // A train from a consist, standing with its rear at a path's start; `slot`
 // n > 0 puts it n of its lengths and 30 m each further back (the next place
 // when one stands there).

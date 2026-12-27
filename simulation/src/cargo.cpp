@@ -1,3 +1,4 @@
+#include <openrts/formats/rolling_stock.hpp>
 #include <openrts/simulation/cargo.hpp>
 #include <openrts/simulation/train.hpp>
 
@@ -5,8 +6,11 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <numeric>
+#include <sstream>
+#include <string_view>
 
 namespace openrts::simulation {
 
@@ -20,10 +24,140 @@ constexpr float standing_speed = 0.05f;
     return load.object.empty();
 }
 
+constexpr std::uint32_t poured = formats::cargo_pile | formats::cargo_liquid | formats::cargo_gas;
+
+// Two ids of the cargo files, any case.
+[[nodiscard]] bool same_id(const std::string_view a, const std::string_view b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const char x, const char y) {
+               return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+           });
+}
+
 } // namespace
 
-CarCargo::CarCargo(const formats::WagonCargoDescription* description, std::array<float, 3> size)
-    : description_(description), size_(size) {}
+CarCargo::CarCargo(const formats::WagonCargoDescription* description, std::array<float, 3> size, const float pair_load, const float own_load)
+    : description_(description), size_(size), pair_load_((std::max)(pair_load, 0.0f)), own_load_(description ? (std::max)(own_load, 0.0f) : 0.0f) {
+    // Emptied, it is loaded as its empty one is: up to the pair's load.
+    if (own_load_ > 0.0f) pair_load_ = own_load_;
+    restore({});
+}
+
+const formats::WagonCargoDescription* CarCargo::wagon_type(const formats::CargoDescriptions& descriptions, const std::string_view file, const float own_load) {
+    if (const auto* own = descriptions.find(file)) return own;
+    const auto dot = file.rfind('.');
+    if (own_load <= 0.0f || dot == std::string_view::npos) return nullptr;
+    const auto empty = formats::empty_pair_name(file.substr(0, dot));
+    return empty.empty() ? nullptr : descriptions.find(empty + std::string(file.substr(dot)));
+}
+
+CarCargo CarCargo::of(const formats::CargoDescriptions& descriptions, const std::string_view file, const formats::WagonDefinition& definition,
+                      const std::optional<std::array<float, 3>> size) {
+    return {wagon_type(descriptions, file, definition.own_load), size.value_or(std::array<float, 3>{definition.width, definition.height, definition.length}),
+            definition.pair_load, definition.own_load};
+}
+
+bool CarCargo::poured_into() const noexcept {
+    return (loading() & poured) != 0;
+}
+
+// What a loader pours, a trestle and a rack empty. The file's own cargo:
+// that of a car poured into; a flat car's, a covered one's is a crane's.
+bool CarCargo::bulk(const CarLoad& load) const noexcept {
+    return bulk_load(load) && (!load.own() || poured_into());
+}
+
+const CarLoad* CarCargo::own_left() const noexcept {
+    const auto it = std::find_if(loads_.begin(), loads_.end(), [](const CarLoad& l) { return l.own(); });
+    return it == loads_.end() ? nullptr : &*it;
+}
+
+bool CarCargo::may_be_own(const formats::CargoKind& kind) const noexcept {
+    return (loading() & kind.loading) != 0;
+}
+
+bool CarCargo::own_unloads_at(const std::uint32_t pickup_loading) const noexcept {
+    return (loading() & pickup_loading) != 0;
+}
+
+bool CarCargo::name_own_load(const formats::CargoKind* kind) {
+    const auto it = std::find_if(loads_.begin(), loads_.end(), [](const CarLoad& l) { return l.own(); });
+    if (it == loads_.end() || (kind && !may_be_own(*kind))) return false;
+    it->cargo = kind ? kind->code : std::uint16_t{};
+    // Its volume by the kind's density, no more than the car has room for.
+    const float space = room();
+    float volume = kind && kind->density > 0.0f ? own_load_ / kind->density : own_volume();
+    if (space > 0.0f) volume = (std::min)(volume, space);
+    it->volume = volume * (it->mass / it->whole);
+    return true;
+}
+
+std::vector<std::size_t> name_own_cargoes(const std::span<CarCargo* const> cars, const formats::CargoKinds& kinds, const OwnCargoChoice& choice,
+                                          const std::uint32_t train) {
+    std::vector<std::size_t> named;
+    if (!choice.named()) return named;
+    const auto* one = choice.mixed ? nullptr : kinds.find(choice.kind);
+    if (!choice.mixed && !one) return named;
+    std::vector<const formats::CargoKind*> takes;
+    for (std::size_t i = 0; i < cars.size() && (choice.cars == 0 || named.size() < choice.cars); ++i) {
+        if (!cars[i] || !cars[i]->own_left()) continue;
+        const auto* kind = one;
+        if (choice.mixed) {
+            takes.clear();
+            for (const auto& k : kinds.all())
+                if (cars[i]->may_be_own(k)) takes.push_back(&k);
+            if (takes.empty()) continue;
+            // splitmix64's finisher over the train and the car's place.
+            std::uint64_t x = (std::uint64_t{train} << 32 | static_cast<std::uint32_t>(i)) + 0x9E3779B97F4A7C15ull;
+            x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+            x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+            x ^= x >> 31;
+            kind = takes[static_cast<std::size_t>(x % takes.size())];
+        }
+        if (cars[i]->name_own_load(kind)) named.push_back(i);
+    }
+    return named;
+}
+
+std::optional<TestPlace> read_test_place(const std::string& text) {
+    TestPlace out;
+    std::istringstream in(text);
+    std::string what, cargo;
+    if (!(in >> out.node >> out.offset >> what >> cargo >> out.cargo.cars) || !std::getline(in >> std::ws, out.consist)) return std::nullopt;
+    out.put = what == "put";
+    out.cargo.mixed = cargo == "mix";
+    if (!out.cargo.mixed) out.cargo.kind = static_cast<std::uint16_t>(std::strtoul(cargo.c_str(), nullptr, 10));
+    return out;
+}
+
+// The whole of it, not said which cargo: the car full; a car whose
+// WagonType gives no room, as water.
+float CarCargo::own_volume() const {
+    const float space = room();
+    return space > 0.0f ? space : own_load_ / 1000.0f;
+}
+
+std::vector<CarLoad> CarCargo::kept() const {
+    auto out = loads_;
+    if (emptied()) out.push_back({.whole = own_load_});
+    return out;
+}
+
+void CarCargo::restore(std::vector<CarLoad> loads) {
+    std::optional<CarLoad> own;
+    std::erase_if(loads, [&](const CarLoad& load) {
+        if (!load.own()) return false;
+        if (!own) own = load;
+        return true;
+    });
+    loads_ = std::move(loads);
+    if (own_load_ <= 0.0f) return;
+    const float left = own ? std::clamp(own->mass / own->whole, 0.0f, 1.0f) : 1.0f;
+    if (!(left > 0.0f)) return;
+    CarLoad load{.cargo = own ? own->cargo : std::uint16_t{}, .mass = left >= 1.0f ? own_load_ : own_load_ * left, .whole = own_load_};
+    load.volume = own && own->volume > 0.0f ? own->volume * (own_load_ / own->whole) : own_volume() * left;
+    // The first: a pickup takes from the last, what was poured on top of it.
+    loads_.insert(loads_.begin(), std::move(load));
+}
 
 std::uint32_t CarCargo::loading() const noexcept {
     if (!description_) return 0;
@@ -57,7 +191,7 @@ float CarCargo::room(int area) const {
 float CarCargo::bulk_volume(int area) const {
     float sum = 0.0f;
     for (const auto& load : loads_) {
-        if (area == 0 || load.area == area) sum += load.volume;
+        if ((area == 0 || load.area == area) && (!load.own() || bulk(load))) sum += load.volume;
     }
     return sum;
 }
@@ -68,8 +202,32 @@ float CarCargo::load_mass() const {
     return sum;
 }
 
+float mass_over_file(const std::vector<CarLoad>& loads, const float own_load) noexcept {
+    float sum = 0.0f;
+    for (const auto& load : loads) {
+        if (!load.own()) sum += load.mass;
+        else if (own_load > 0.0f && load.mass < load.whole) sum -= own_load * (1.0f - (std::max)(load.mass, 0.0f) / load.whole);
+    }
+    return sum;
+}
+
+float CarCargo::mass_over_file() const {
+    return simulation::mass_over_file(kept(), own_load_);
+}
+
 float CarCargo::mass_limit() const {
-    return description_ && description_->maximum_weight > 0.0f ? description_->maximum_weight * box_volume() : 0.0f;
+    if (!description_) return 0.0f;
+    // Its file's own cargo in it: that is what it carries full, whatever its
+    // WagonType bears (the installation's ballast hoppers: 63 t of 40; its
+    // others 47 t of 75, full all the same).
+    if (own_left()) return own_load_;
+    if (description_->maximum_weight > 0.0f) return description_->maximum_weight * box_volume();
+    // openRTS's own (RTS: no limit): the volume alone is a part of the Size
+    // box, frame and bogies in it, and a tank of 67 t took 112 t of water
+    // (testers, 2026-12-26). Only a car poured into: a crane's pieces have
+    // masses of their own, and a loaded pair of a flat or a covered car is
+    // one cargo of many, not the most it bears.
+    return poured_into() ? pair_load_ : 0.0f;
 }
 
 float CarCargo::fill_percent() const {
@@ -111,7 +269,7 @@ float CarCargo::move_bulk(const formats::CargoKind& kind, float volume, int area
         volume = (std::min)(volume, space_for(kind, area));
         if (volume <= 0.0f) return 0.0f;
         auto it = std::find_if(loads_.begin(), loads_.end(),
-                               [&](const CarLoad& l) { return bulk_load(l) && l.cargo == kind.code && l.area == area; });
+                               [&](const CarLoad& l) { return bulk_load(l) && !l.own() && l.cargo == kind.code && l.area == area; });
         if (it == loads_.end()) {
             loads_.push_back({.cargo = kind.code, .area = area});
             it = std::prev(loads_.end());
@@ -124,7 +282,7 @@ float CarCargo::move_bulk(const formats::CargoKind& kind, float volume, int area
     float wanted = -volume;
     float taken = 0.0f;
     for (auto it = loads_.rbegin(); it != loads_.rend() && wanted > 0.0f;) {
-        if (!bulk_load(*it) || (area >= 1 && it->area != area) || it->volume <= 0.0f) {
+        if (!bulk(*it) || (area >= 1 && it->area != area) || it->volume <= 0.0f) {
             ++it;
             continue;
         }
@@ -147,6 +305,11 @@ int CarCargo::place_objects(const formats::CargoObject& object, std::uint16_t ca
                             CargoPlacement placement, bool centred, std::string* why) {
     if (!description_) {
         if (why) *why = "Failed to place cargo in the selected area";
+        return 0;
+    }
+    // Its file's own cargo lies there yet, drawn by the car's shape.
+    if (own_left()) {
+        if (why) *why = "The car is loaded: unload it first";
         return 0;
     }
     // Area 0 with areas: the first that takes this loading type.
@@ -253,6 +416,122 @@ int CarCargo::place_objects(const formats::CargoObject& object, std::uint16_t ca
     return placed;
 }
 
+std::optional<CarLoad> CarCargo::take_consist_load(const formats::ConsistFreight& freight, const formats::CargoKinds& kinds,
+                                                   const std::span<const formats::CargoObject> objects, std::string* why) {
+    const auto refuse = [&](const char* reason) {
+        if (why) *why = reason;
+        return std::nullopt;
+    };
+    constexpr const char* no_loading = "the car has no loading description (RTSCargo.dat)";
+    constexpr const char* not_taken = "This car does not take this cargo";
+    if (freight.remove) return refuse("");
+    const auto* kind = freight.cargo_type.empty() ? nullptr : kinds.find(std::string_view(freight.cargo_type));
+    const auto known_area = [&](const int area) {
+        return description_ && area >= 1 && static_cast<std::size_t>(area) <= description_->areas.size();
+    };
+
+    if (!freight.cargo_object.empty()) {
+        const auto object = std::find_if(objects.begin(), objects.end(),
+                                         [&](const formats::CargoObject& o) { return same_id(o.id, freight.cargo_object); });
+        if (object == objects.end()) return refuse("no such cargo object (RTSObjects.dat)");
+        if (!description_) return refuse(no_loading);
+        if (object->loading != 0 && !(loading() & object->loading)) return refuse(not_taken);
+        if (!kind && !object->cargo.empty()) kind = kinds.find(std::string_view(object->cargo));
+        const auto code = kind ? kind->code : std::uint16_t{};
+        const float mass = freight.mass > 0.0f ? freight.mass : object->mass;
+        const int area = known_area(freight.area) ? freight.area : 0;
+        if (!freight.placed) {
+            // No place given: where a crane would put it.
+            if (place_objects(*object, code, mass, 1, area, CargoPlacement::center, true, why) == 0) return std::nullopt;
+            return CarLoad{.cargo = code, .object = object->id, .area = area, .mass = mass};
+        }
+        // FreightAnimPosition is the shape's origin in the car; a load's
+        // place the middle of its Size box's bottom.
+        const auto e = object->extent();
+        CarLoad load{.cargo = code,
+                     .object = object->id,
+                     .area = area,
+                     .volume = freight.volume > 0.0f ? freight.volume : e[0] * e[1] * e[2],
+                     .mass = mass,
+                     .position = freight.position,
+                     .extent = e};
+        if (object->size) {
+            load.position[0] += (object->size->low[0] + object->size->high[0]) * 0.5f;
+            load.position[1] += object->size->low[1];
+            load.position[2] += (object->size->low[2] + object->size->high[2]) * 0.5f;
+        }
+        // The area it stands in, so that a crane sees its place taken.
+        for (std::size_t i = 0; i < description_->areas.size() && load.area == 0; ++i) {
+            const auto& box = description_->areas[i].box;
+            const bool across = load.position[0] >= box.low[0] && load.position[0] <= box.high[0];
+            const bool along = load.position[2] >= box.low[2] && load.position[2] <= box.high[2];
+            if (across && along) load.area = static_cast<int>(i + 1);
+        }
+        loads_.push_back(load);
+        return load;
+    }
+
+    if (freight.cargo_type.empty()) return refuse("");
+    if (!kind) return refuse("no such kind of cargo");
+    // Mail, luggage, metal: no pickup pours them, they come as objects.
+    if (!(kind->loading & (formats::cargo_pile | formats::cargo_liquid | formats::cargo_gas))) return refuse("");
+    if (!description_) return refuse(no_loading);
+    if (!(loading() & kind->loading)) return refuse(not_taken); // the pickups' own test (Pickup::step)
+    float mass = (std::max)(freight.mass, 0.0f);
+    float volume = (std::max)(freight.volume, 0.0f);
+    if (kind->density > 0.0f) {
+        if (mass <= 0.0f) mass = volume * kind->density;
+        if (volume <= 0.0f) volume = mass / kind->density;
+    }
+    if (mass <= 0.0f || volume <= 0.0f) return refuse("neither its mass nor its volume is given");
+
+    // The areas a loader pours it in: each one that takes it, but for one
+    // whose middle lies in another before it (a dump car's body, then the box
+    // round the whole car): a pickup over it fills the first (area_at).
+    std::vector<int> into;
+    const auto& areas = description_->areas;
+    const auto takes = [&](const int area) {
+        const auto bits = areas[static_cast<std::size_t>(area - 1)].loading;
+        return bits == 0 || (bits & kind->loading) != 0;
+    };
+    if (areas.empty()) {
+        into.push_back(0); // a hopper, a tank: the car as a whole
+    } else if (known_area(freight.area) && takes(freight.area)) {
+        into.push_back(freight.area);
+    } else {
+        for (int area = 1; area <= static_cast<int>(areas.size()); ++area) {
+            if (!takes(area)) continue;
+            const auto& box = areas[static_cast<std::size_t>(area - 1)].box;
+            const float middle = (box.low[2] + box.high[2]) * 0.5f;
+            const bool covered = std::any_of(into.begin(), into.end(), [&](const int before) {
+                const auto& other = areas[static_cast<std::size_t>(before - 1)].box;
+                return middle >= other.low[2] && middle <= other.high[2];
+            });
+            if (!covered) into.push_back(area);
+        }
+        if (into.empty()) return refuse(not_taken);
+    }
+    float whole = 0.0f;
+    if (into.size() > 1)
+        for (const int area : into) whole += room(area);
+    for (const int area : into) {
+        const float share = into.size() == 1 ? 1.0f : whole > 0.0f ? room(area) / whole : 1.0f / static_cast<float>(into.size());
+        auto it = std::find_if(loads_.begin(), loads_.end(),
+                               [&](const CarLoad& l) { return bulk_load(l) && !l.own() && l.cargo == kind->code && l.area == area; });
+        if (it == loads_.end()) it = loads_.insert(loads_.end(), CarLoad{.cargo = kind->code, .area = area});
+        it->volume += volume * share;
+        it->mass += mass * share;
+    }
+    return CarLoad{.cargo = kind->code, .area = into.size() == 1 ? into.front() : 0, .volume = volume, .mass = mass};
+}
+
+bool CarCargo::carries(const CarLoad& load) const {
+    return std::any_of(loads_.begin(), loads_.end(), [&](const CarLoad& l) {
+        if (l.own()) return false;
+        return bulk_load(load) ? bulk_load(l) && l.cargo == load.cargo : l.object == load.object;
+    });
+}
+
 bool CarCargo::unload(std::size_t index) {
     if (index >= loads_.size()) return false;
     loads_.erase(loads_.begin() + static_cast<std::ptrdiff_t>(index));
@@ -283,13 +562,8 @@ Pickup::Pickup(formats::PickupDescription description, const formats::CargoKinds
     // Its id any case: CargoTable's is lower case, openRTS's own kinds keep
     // theirs as openRTSCargo.dat writes it (ASH). Until 2026-11-30 such a
     // pickup's stock went unread (unlimited).
-    const auto same = [](const std::string& a, const std::string& b) {
-        return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const char x, const char y) {
-                   return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
-               });
-    };
     for (const auto& item : description_.table) {
-        if (cargo_ && item.object.empty() && same(item.cargo, cargo_->id) && item.mass >= 0.0f) stock_ = item.mass;
+        if (cargo_ && item.object.empty() && same_id(item.cargo, cargo_->id) && item.mass >= 0.0f) stock_ = item.mass;
     }
 }
 
@@ -475,6 +749,10 @@ PickupStep Pickup::step(float dt, std::span<PickupCar> cars) {
         if (unloads()) {
             look.service = Service::dump;
             look.suitable = car.cargo && car.cargo->loadable();
+            // The file's own cargo nobody has named: what a trestle takes out
+            // of such a car (not a tank car's).
+            if (const auto* own = look.suitable ? car.cargo->own_left() : nullptr; own && own->cargo == 0)
+                look.suitable = car.cargo->own_unloads_at(formats::cargo_pile | formats::cargo_dump);
             if (look.suitable) {
                 const auto* d = car.cargo->description();
                 const float limit = d->dump_max_velocity >= 0.0f ? (std::max)(d->dump_max_velocity, standing_speed) : top;

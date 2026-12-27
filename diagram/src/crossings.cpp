@@ -27,6 +27,11 @@ double orient(const P a, const P b, const P c) { return (b.x - a.x) * (c.y - a.y
 enum class Contact { none, cross, touch };
 
 Contact contact(const P a, const P b, const P c, const P d, const double eps) {
+    // Two segments well apart along either way neither cross nor touch.
+    constexpr double apart = 1e-6;
+    if (std::max(a.x, b.x) + apart < std::min(c.x, d.x) || std::max(c.x, d.x) + apart < std::min(a.x, b.x) || std::max(a.y, b.y) + apart < std::min(c.y, d.y) ||
+        std::max(c.y, d.y) + apart < std::min(a.y, b.y))
+        return Contact::none;
     const double o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
     const auto sgn = [&](const double v) { return v > eps ? 1 : v < -eps ? -1 : 0; };
     const int s1 = sgn(o1), s2 = sgn(o2), s3 = sgn(o3), s4 = sgn(o4);
@@ -137,7 +142,7 @@ std::set<std::pair<std::uint32_t, std::uint32_t>> real_crossing_edges(const Work
     return pairs;
 }
 
-void count_crossings(const Work& w, Report& report) {
+void count_crossings(const Work& w, Report& report, DrawnFaults* faults) {
     // On site: the plan's lines, worked out once a build (Work::real_edge_pairs: the plan's
     // long lines, segment by segment, took most of a station's time when every count of a
     // drawing worked them out again).
@@ -172,10 +177,13 @@ void count_crossings(const Work& w, Report& report) {
     for (const auto& p : schematic) {
         if (real.contains(p)) ++report.kept_crossings;
         else ++report.extra_crossings;
+        if (faults && !real.contains(p)) faults->lines.insert(p);
     }
     // A double slip's two curves meet at its centre, drawn so.
     std::erase_if(touching, [&](const auto& p) { return w.edges[p.first].slip_curve && w.edges[p.second].slip_curve; });
-    report.overlaps = by_run(touching).size();
+    const auto lying = by_run(touching);
+    report.overlaps = lying.size();
+    if (faults) faults->lines.insert(lying.begin(), lying.end());
     // Where (for checks): each pair of lines once, by their ends, and a point of one on the other.
     report.overlap_places.clear();
     if (!touching.empty()) {
@@ -246,6 +254,7 @@ void count_crossings(const Work& w, Report& report) {
         if (same(p, m) || same(s, p) || same(s, m)) {
             ++bad;
             report.bad_switch_numbers.push_back(n.number);
+            if (faults) faults->switches.insert(v);
         }
     }
     report.bad_switches = bad;

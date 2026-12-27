@@ -31,6 +31,7 @@ enum class SectionId : std::uint32_t { none = 0xFFFFFFFFu };
 enum class SwitchId : std::uint32_t { none = 0xFFFFFFFFu };
 enum class SignalId : std::uint32_t { none = 0xFFFFFFFFu };
 enum class RouteId : std::uint32_t { none = 0xFFFFFFFFu };
+enum class VariantId : std::uint32_t { none = 0xFFFFFFFFu };
 enum class StationId : std::uint16_t { none = 0xFFFFu };
 enum class StretchId : std::uint16_t { none = 0xFFFFu };
 enum class TrainId : std::uint64_t { none = 0 };
@@ -122,7 +123,7 @@ struct SwitchSetting {
 
 struct Route {
     std::string key;  // "Берёзово:Н-3П"
-    std::string name; // "Н → 3П"
+    std::string name; // "Н → 3П"; a way that is not the main one between its ends, with its buttons: "Н → 3П через В2"
     RouteKind kind = RouteKind::train;
     RouteClass cls = RouteClass::reception;
     StationId station = StationId::none;
@@ -153,6 +154,8 @@ struct Route {
     [[nodiscard]] bool locks_destination() const {
         return kind == RouteKind::shunting && destination != SectionId::none && !track_end && !beyond_entry;
     }
+    // Is a signal or a section (the other none) its end, as a dispatcher picks it?
+    [[nodiscard]] bool ends_at(SignalId signal, SectionId section) const;
     // ... and that section's edges past the route's own, in the move's order, for the route's band on
     // a diagram: to the track's far end, the buffer of a dead end. Found by finish(), not written
     // and not in the hash.
@@ -168,6 +171,23 @@ struct Route {
     // station's and no signal's routes (routes_from), and are not in the infrastructure's hash:
     // what was there before them keeps its numbers and its hash.
     bool beyond_entry = false;
+    // The variant buttons (VariantPoint) the route runs over, in the train's order; those of them that
+    // tell it from every better way between its ends: none on the main one. Found by finish(), as `tail`.
+    std::vector<VariantId> buttons;
+    std::vector<VariantId> via;
+    // Its signal shows three yellows while the one at its end is closed (Infrastructure::three_yellows, which
+    // finish() sets it from).
+    bool three_yellows = false;
+};
+
+// A variant button (вариантная кнопка, «В4») on a station's diagram: a dispatcher picks it between a
+// route's start and its end for a way that is not the main one (variants.hpp). It stands on a piece of
+// track that way runs over and a better one does not. Found by finish() from the routes: not written, not
+// sent and not in the hash.
+struct VariantPoint {
+    std::string name;
+    StationId station = StationId::none;
+    std::uint32_t edge = no_edge;
 };
 
 struct Track {
@@ -228,6 +248,13 @@ struct CrossingPass {
     std::vector<SectionId> sections;
 };
 
+// A reception onto a part of a track, up to the signal that divides the track (маршрутно-разделительный):
+// `signal` shows three yellows for it (rules 18; docs/native-signalling.md, "Route-dividing signals").
+struct DividedReception {
+    SignalId signal = SignalId::none;
+    SectionId part = SectionId::none; // where it ends
+};
+
 struct Infrastructure {
     std::vector<Node> nodes;
     std::vector<Edge> edges;
@@ -239,6 +266,10 @@ struct Infrastructure {
     std::vector<Stretch> stretches;
     std::vector<Crossing> crossings;
     std::string hash; // of everything above; a recording and a login check it
+    // The receptions with three yellows. Not in the hash: a console before rules 18 does not read them, and its
+    // login would be refused; it is shown two yellows instead (session.hpp, level 7).
+    std::vector<DividedReception> three_yellows;
+    std::vector<VariantPoint> variants; // by station, each station's from В1; from the routes, not in the hash
 
     [[nodiscard]] const Section& at(SectionId id) const { return sections[ix(id)]; }
     [[nodiscard]] const Switch& at(SwitchId id) const { return switches[ix(id)]; }
@@ -299,7 +330,14 @@ private:
 // The lenses a signal's picture needs, top to bottom: its own, and a second yellow below the red where
 // some route of it shows two yellows and its own set has one (РУ-56-2018, p. 13: the exit signals of
 // main tracks have two yellow lenses, a side track's has one). Without it «два жёлтых, верхний
-// мигающий» is drawn as one yellow flashing, which no exit signal shows.
+// мигающий» is drawn as one yellow flashing, which no exit signal shows. So with a third yellow where
+// some route of it shows three.
 [[nodiscard]] std::string lenses_shown(const Infrastructure& in, SignalId signal);
+
+// The signal has a light for the invitation (rules 16): a lunar-white lens on its mast, an entry
+// signal's own one or the white of an exit or a route signal's shunting indication, which flashes for
+// it. An additional entry signal from the wrong track often has none (yellow, red, yellow). Lenses not
+// written (a line that gives none): taken as there, nothing is refused by a guess.
+[[nodiscard]] bool invitation_light(const Signal& signal);
 
 } // namespace openrts::signalling

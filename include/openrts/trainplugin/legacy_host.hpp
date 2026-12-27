@@ -20,9 +20,11 @@ class LegacyHost {
 public:
     // Starts the host (`executable`, or openrts-dllhost32.exe next to the
     // running program) and checks the protocol. nullptr with `error` set
-    // when it cannot run.
+    // when it cannot run. `working_folder`: the DLLs' current directory
+    // (dll_working_folder); empty, or not there: the game's.
     [[nodiscard]] static std::unique_ptr<LegacyHost> start(std::string* error,
-                                                           const std::filesystem::path& executable = {});
+                                                           const std::filesystem::path& executable = {},
+                                                           const std::filesystem::path& working_folder = {});
     // openrts-dllhost32.exe next to the running program, or with `bits64`
     // openrts-dllhost64.exe.
     [[nodiscard]] static std::filesystem::path default_executable(bool bits64 = false);

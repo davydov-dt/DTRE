@@ -11,6 +11,7 @@
 #include <openrts/formats/route_world.hpp>
 
 #include "forest_clearance_internal.hpp"
+#include <openrts/renderer/grass_blockers.hpp>
 #include "terrain_heights.hpp"
 
 namespace openrts::renderer {
@@ -82,6 +83,7 @@ ForestShape build_forest_shape(const core::Vfs& vfs, const core::VirtualPath& pa
 
     const auto& q = object->rotation;
     const glm::quat rotation{q[3], -q[0], -q[1], -q[2]}; // as placement_transform
+    const auto placement_rotation = [](const formats::WorldObjectPlacement& p) { return glm::quat{p.rotation[3], -p.rotation[0], -p.rotation[1], -p.rotation[2]}; };
     TerrainHeights terrain(vfs, route.resolve(std::string_view("TILES")).value_or(route));
     // openRTS's clearance (forest_clearance.hpp): a tree whose crown would
     // come nearer than the distance to a track's or road's edge is left out;
@@ -90,6 +92,29 @@ ForestShape build_forest_shape(const core::Vfs& vfs, const core::VirtualPath& pa
     const double crown_reach = clearance.axes ? static_cast<double>(clearance.distance) + half_tree : 0.0;
     const double tile_origin_x = static_cast<double>(tile.tile_x) * 2048.0 + object->position.x;
     const double tile_origin_z = static_cast<double>(tile.tile_z) * 2048.0 + object->position.z;
+    // No tree on openRTS's own roads, platforms and fences, whatever the
+    // option: no route of RTS's has one.
+    GrassBlockers taken;
+    {
+        const double reach = std::hypot(half_width, half_depth) + half_tree;
+        const auto tile_of = [](const double v) { return static_cast<std::int32_t>(std::floor((v + 1024.0) / 2048.0)); };
+        const auto content = assets::RouteContent::for_world_file(vfs, *world_file);
+        for (auto z = tile_of(tile_origin_z - reach); z <= tile_of(tile_origin_z + reach); ++z)
+            for (auto x = tile_of(tile_origin_x - reach); x <= tile_of(tile_origin_x + reach); ++x) {
+                const auto there = x == tile.tile_x && z == tile.tile_z ? shared_tile : content->world_tile(x, z);
+                if (!there || !there->ok()) continue;
+                for (const auto& other : there->objects) {
+                    if (!other.structure) continue;
+                    const auto turn = placement_rotation(other);
+                    const double ox = other.position.tile_x * 2048.0 + other.position.x, oz = other.position.tile_z * 2048.0 + other.position.z;
+                    for (const auto& box : other.structure->footprint) {
+                        const auto centre = turn * glm::vec3{box.centre[0], 0.0f, box.centre[1]};
+                        const auto along = turn * glm::vec3{box.along[0], 0.0f, box.along[1]};
+                        taken.add(ox + centre.x, oz + centre.z, along.x, along.z, box.half_length + half_tree, box.half_width + half_tree);
+                    }
+                }
+            }
+    }
     std::uint64_t cleared = 0;
     auto& model = result.model;
     model.vertices.reserve(static_cast<std::size_t>(count) * 8);
@@ -108,8 +133,9 @@ ForestShape build_forest_shape(const core::Vfs& vfs, const core::VirtualPath& pa
         const float local_x = static_cast<float>(static_cast<double>(x) - half_width);
         const float local_z = static_cast<float>(static_cast<double>(z) - half_depth);
         const glm::vec3 offset = rotation * glm::vec3{local_x, 0.0f, local_z};
-        if (clearance.axes
-            && clearance.axes->nearest(tile_origin_x + offset.x, tile_origin_z + offset.z, crown_reach + 1.0) < crown_reach) {
+        if ((clearance.axes
+             && clearance.axes->nearest(tile_origin_x + offset.x, tile_origin_z + offset.z, crown_reach + 1.0) < crown_reach)
+            || (taken.size() > 0 && taken.covers(tile_origin_x + offset.x, tile_origin_z + offset.z, 0.0))) {
             ++cleared;
             ++i;
             const double sign = (i & 1u) != 0 ? -1.0 : 1.0;

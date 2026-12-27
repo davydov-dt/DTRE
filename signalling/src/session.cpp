@@ -30,6 +30,7 @@ Changes make_changes(const State& state, const ChangeLog& log, Tick prev) {
 }
 
 Aspect for_level(const int level, const Aspect aspect) noexcept {
+    if (aspect == Aspect::three_yellow) return level >= 7 ? aspect : Aspect::two_yellow; // the same speed past it
     if (level >= 2) return aspect;
     switch (aspect) {
     case Aspect::yellow_flashing: return Aspect::green; // what rules 1 to 6 showed there
@@ -41,11 +42,20 @@ Aspect for_level(const int level, const Aspect aspect) noexcept {
     }
 }
 
+// A route of a compound one as a console below level 6 has it: a route by itself.
+static void unchained(RouteInstance& r) {
+    r.next = RouteInstanceId::none;
+    r.why.route = RouteId::none;
+}
+
 void for_level(const int level, State& state) {
     if (level >= state_level) return;
     for (auto& s : state.signals) s.shown = for_level(level, s.shown);
     if (level < 4)
         for (auto& r : state.routes) r.source.clear();
+    if (level >= 6) return;
+    for (auto& s : state.stations) s.compound = false;
+    for (auto& r : state.routes) unchained(r);
 }
 
 void for_level(const int level, Changes& changes) {
@@ -53,14 +63,26 @@ void for_level(const int level, Changes& changes) {
     for (auto& [id, s] : changes.signals) s.shown = for_level(level, s.shown);
     if (level < 4)
         for (auto& r : changes.routes) r.source.clear();
+    if (level >= 6) return;
+    for (auto& [id, s] : changes.stations) s.compound = false;
+    for (auto& r : changes.routes) unchained(r);
 }
 
 void for_level(const int level, std::vector<Reason>& reasons) {
-    if (level >= console_level) return;
+    if (level >= 6) return;
     // "This is not possible here": the nearest an older console can say.
-    for (auto& r : reasons)
-        if ((level < 2 && r.code == ReasonCode::invitation_wrong_track) || (level < 3 && r.code == ReasonCode::invitation_no_block))
+    for (auto& r : reasons) {
+        // What was said before there was a word for it: not your station (the other one's command).
+        if (r.code == ReasonCode::sends_already) r = Reason{ReasonCode::not_your_station, r.by, r.by, -1, false};
+        r.route = RouteId::none;
+        if ((level < 2 && r.code == ReasonCode::invitation_wrong_track) || (level < 3 && r.code == ReasonCode::invitation_no_block) ||
+            (level < 6 && (r.code == ReasonCode::invitation_no_light || r.code == ReasonCode::compound_off)))
             r = Reason{ReasonCode::not_built, {}, {}, -1, false};
+    }
+}
+
+bool for_level(const int level, const GraphMark& mark) noexcept {
+    return level >= 5 || mark.kind <= GraphMark::Kind::overtime;
 }
 
 void Mirror::apply(const Snapshot& snapshot) {

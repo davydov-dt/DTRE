@@ -59,7 +59,13 @@ to `arm-records/recording-<date>-<time>.json5` beside the program:
   `number`, how many `cars` and from which `side`, +1 the right end on a
   diagram, −1 the left one — `couple`, a train's `number` and `on`, and
   `order`, a train's `number` and how many `cars` it runs on before it
-  stands, 0 to call the order off).
+  stands, 0 to call the order off; since 2026-12-25 `compound`, a
+  `station` and `on`: the station's setting «Набор маршрута до дальнего
+  светофора»). A `set_route` of such a route has `compound: true` and
+  `chain`, the keys of its routes in the train's order; a scenario may
+  name the stations that start with the setting on, `compound: [...]`.
+  All of it is left out where it is not used, so the format's number
+  stayed 3; a program older than this refuses such an action with a line.
 - `end` is the tick the recording stops at, the hash of the state there
   and the state itself (to show what differs when it does).
 
@@ -213,7 +219,35 @@ Both files have two numbers.
   automation's request 5 minutes (under rules 11 to 13 it asked again a
   minute later); on a track both ways run on (a whole line's single
   track) the train that has waited longer goes first once the track is
-  free.
+  free; 15 (2026-12-25) — a shunting move that stands right behind the
+  signal facing back runs on for the shunting move coming in after it, as
+  far as that one needs to stand behind the signal too, where under rules
+  7 to 14 it stayed and the second stood across the signal; and an
+  `order` runs a move past that place, to the way's own end, where under
+  rules 7 to 14 the order stood and nothing moved. In the interlocking,
+  with the same number: a route a train has used, its track taken out of
+  it by the artificial release, is no longer hostile to a route onto that
+  track from the other end, where under rules 1 to 14 it was while any
+  section of it was left locked; 16 (2026-12-25) — the invitation is
+  asked only at a signal whose mast has a lunar-white lens (an entry
+  signal's own invitation light, the white of an exit or a route signal's
+  shunting indication), and is refused at one without it, an additional
+  entry signal's yellow, red, yellow, with «на светофоре … нет
+  пригласительного огня», where under rules 1 to 15 the route was locked
+  and the console said the light was lit. A signal with no lenses written
+  is asked as before. A recording with an invitation at a signal without
+  the lens opens with the note about its rules and plays to another end:
+  the command is refused and nothing is locked; 17 (2026-12-26) — a
+  route its train has used, or one being cancelled, no longer holds its
+  signal, only the sections and switches it still has locked: another
+  route may be set from the signal once what it runs over is free, where
+  under rules 1 to 16 it was refused as already set; 18 (2026-12-26) — a
+  reception onto a part of a track, up to the closed signal that divides
+  it, shows three yellows and the signal before it the yellow flashing,
+  where under rules 1 to 17 it showed two yellows (one, straight). A
+  recording made on a real route with such a reception (Krasnodar-1's
+  parts Б, Павловск-I) opens with the note about its rules and ends with
+  that aspect in its state.
 
 ## Recordings as tests
 
@@ -391,6 +425,51 @@ The other recordings the program writes (01, 02, 03, 05, 06) were not
 written again: their scripts make files that differ from the ones kept
 (03 one input less, 06 another end) by changes older than these rules,
 so they stay as they were made and were only blessed.
+
+### Rules 15 and these recordings
+
+Rules 15 change the trainer's shunting moves: one with another
+coming in after it behind the same signal, and one given an order past
+its place there. No recording here has either: each has at most one
+shunting unit, М5, and none has an `order`. They change the hostile
+routes too, once a receiving track is released artificially: the one
+artificial release of the set, in `03-invitation.json5`, is of a section
+of the throat, 9СП. Nor is there one under an open signal, which rules 15
+close at once. So they end in their states
+of rules 14, hash for hash, and were not written again: the seven of the
+program keep `rules: 14`, the testers' hour its 11. The rule's own checks
+are `test_room_behind` and `test_released_route` in
+`tests/signalling_test.cpp`.
+
+### Rules 16 and these recordings
+
+Rules 16 refuse the invitation at a signal whose mast has no lunar-white
+lens. The one signal the recordings ask the invitation at, Берёзово's
+entry signal Н in `03-invitation.json5`, has that lens, as every train
+signal of the trainer's line has. So the recordings end in their states
+of rules 15, hash for hash, and were not written again: the seven of the
+program keep `rules: 14`, the testers' hour its 11. The rule's own check is in
+`tests/signalling_test.cpp` (the trainer's НД with its lenses changed to
+yellow, red, yellow), the wire's in `test_invitation_light` of
+`tests/signalling_net_test.cpp`. The other rule of 16, the rest of a
+shunting route released once its move has turned back and gone, changes
+none of them either: no move of theirs turns back on its way.
+
+### Rules 17 and these recordings
+
+Rules 17 free a signal for another route while the last one from it is
+still under its train. No recording asks for a route so: they end in their
+states of rules 16, hash for hash, and were not written again. The rule's
+own check is `test_used_route_frees_signal` in `tests/signalling_test.cpp`.
+
+### Rules 18 and these recordings
+
+Rules 18 change the aspect of a reception its route's database marks with
+three yellows. The made-up line of these recordings has no route database
+and no divided track, so nothing of theirs changes: they end in their
+states of rules 17 and keep their files. The rule's own check is
+`test_three_yellows` in `tests/signalling_test.cpp`,
+`tests/signalling_net_test.cpp` and `tests/signalling_route_test.cpp`.
 
 ## Pictures of a moment
 

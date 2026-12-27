@@ -87,6 +87,14 @@ private:
 // local z (metres north of the tile's centre): MSTS's world as Goode's
 // homolosine projection.
 [[nodiscard]] double route_latitude(std::int32_t tile_z, double z = 0.0);
+// The tile row openRTS's own sun (a route with no environment) goes by: the
+// route's while it is on that map; off it, or by a pole, 50° north's. A new
+// route of the map editor begins at tile 0, which is the south pole: its
+// sun stayed 10° up all day.
+[[nodiscard]] std::int32_t own_sky_row(std::int32_t tile_z);
+// The tile row a latitude has on that map: the sun of a route that lies on
+// the globe by a point of its own (formats/route_geo.hpp).
+[[nodiscard]] std::int32_t latitude_row(double latitude);
 
 // Pure parts, exposed for tests.
 [[nodiscard]] SatelliteState evaluate_satellite(const formats::SkySatellite& satellite,

@@ -227,6 +227,88 @@ int main() {
     world.undo().undo();
     check(world.find(*a) && world.find(*a)->get<scene::Model>(), "undone: back with its model");
 
+    // The order among the parent's too: a group made of some, some
+    // deleted, one moved in the hierarchy, undone and done again.
+    {
+        std::vector<editor::ObjectKey> row;
+        for (int i = 0; i < 6; ++i)
+            if (const auto made_one = world.create_model("SHAPES/a.s", {.tile_x = 5, .tile_z = 5, .position = {10.0 * i, 0.0, 0.0}}, std::to_string(i), error))
+                row.push_back(*made_one);
+        check(row.size() == 6, "a row of six: " + error);
+        const auto order = [&] {
+            std::string names;
+            for (const auto& key : row)
+                if (const auto* any = world.find(key)) {
+                    for (const auto* root : any->scene().roots()) names += root->name + (root->children().empty() ? "" : "(" + std::to_string(root->children().size()) + ")") + " ";
+                    break;
+                }
+            return names;
+        };
+        const auto both_ways = [&](const std::string& what) {
+            const auto done = order();
+            world.undo().undo();
+            check(order() == "0 1 2 3 4 5 ", what + ", undone: " + order());
+            world.undo().redo();
+            check(order() == done, what + ", done again: " + order() + "for " + done);
+            world.undo().undo();
+            check(order() == "0 1 2 3 4 5 ", what + ", undone again: " + order());
+        };
+        check(order() == "0 1 2 3 4 5 ", "in the order they were made: " + order());
+        check(world.group(std::vector{row[0], row[1], row[3]}, "G").has_value(), "three of them a group");
+        both_ways("a group");
+        world.destroy(std::vector{row[4], row[1], row[2]});
+        both_ways("three deleted");
+        check(world.set_parent(row[4], std::nullopt, 1), "one put second");
+        both_ways("one moved up");
+        check(world.set_parent(row[0], row[5], 0), "one under another");
+        both_ways("one under another");
+        for (std::size_t i = 0; i < row.size(); ++i) world.undo().undo();
+        (void)world.take_changes();
+    }
+
+    // The names: a track's length where it was given none, or an old one
+    // named by its undo step, in either language; a group's count.
+    {
+        const auto track_key = editor::SceneKey::track_scene();
+        const auto track = world.make_object(track_key, "");
+        check(track.has_value(), "a track made");
+        if (track) {
+            auto* object = world.find(*track);
+            object->add<track::TrackAlignment>().points = {{.position = {0.0, 0.0}}, {.position = {300.0, 400.0}}};
+            const auto length = ui::trf("Track, %.0f m", 500.0);
+            check(editor::World::label(*object) == length, "named by its length: " + editor::World::label(*object));
+            for (const char* name : {"Draw track", "Нарисовать путь", "Track beside", "Путь рядом", "formula"}) {
+                object->name = name;
+                check(editor::World::own_name(*object).empty() && editor::World::label(*object) == length, std::string("a step's name is none: ") + name);
+            }
+            check(editor::World::track_label(object, 0) == length, "an item's line names no path of a drawn track");
+            object->name = "Draw track 2";
+            check(editor::World::own_name(*object) == "Draw track 2" && editor::World::label(*object) == "Draw track 2", "a name given stays");
+            object->get<track::TrackAlignment>()->points.back().position = {600.0, 800.0};
+            object->name.clear();
+            check(editor::World::label(*object) == ui::trf("Track, %.0f m", 1000.0), "its length again when it changed: " + editor::World::label(*object));
+            world.cancel();
+        }
+        check(!editor::World::track_label(nullptr, 3).empty(), "a track that is gone");
+        const editor::RoutePose at{.tile_x = 6, .tile_z = 6};
+        const auto one = world.create_model("SHAPES/a.s", at, "one", error), two = world.create_model("SHAPES/a.s", at, "two", error);
+        const auto group = one && two ? world.group(std::vector{*one, *two}) : std::nullopt;
+        check(group && world.find(*group)->name.empty() && editor::World::label(*world.find(*group)) == ui::trf("Group, objects: %zu", std::size_t{2}),
+              "a group with no name");
+        if (group) {
+            auto* object = world.find(*group);
+            object->name = "Сгруппировать";
+            check(editor::World::own_name(*object).empty(), "a group named by its step has none");
+            object->name.clear();
+            world.choose_none();
+            world.choose_all(editor::SceneKey::tile(6, 6));
+            check(world.choice().size() == 3, "all of a tile chosen: " + std::to_string(world.choice().size()));
+            world.choose_none();
+            for (int i = 0; i < 3; ++i) world.undo().undo();
+        }
+        (void)world.take_changes();
+    }
+
     // Saved: the changed scenes written, read back by the next World.
     check(!world.unsaved().empty(), "unsaved scenes");
     check(world.save(error), "saved: " + error);
@@ -366,6 +448,22 @@ int main() {
             check(!failed && read.find("SHAPES/c.s") != std::string::npos, "object_read: its model");
             call_tool(endpoint, "object_create", R"({"model":"SHAPES/c.s","tile_x":0,"tile_z":0,"x":1})", &failed);
             check(failed, "object_create without z refused");
+            // Lists and structures, whole, as object_read shows them.
+            const auto set = call_tool(endpoint, "object_set",
+                                       R"({"tile_x":0,"tile_z":0,"id":)" + std::to_string(key.id)
+                                           + R"(,"add_component":"MstsSpeedPost","component":"MstsSpeedPost","fields":{"digit_texture":"digits.ace",)"
+                                             R"("signs":[{"x":1,"y":2,"z":3,"turn":0.5},{"x":-1}],"text_size":[0.3,0.2,0],"none":1}})",
+                                       &failed);
+            const auto* post = objects.world().find(key)->get<assets::MstsSpeedPost>();
+            check(!failed && post && post->digit_texture == "digits.ace" && post->signs.size() == 2 && post->signs[0].y == 2.0f && post->signs[1].x == -1.0f
+                      && post->text_size[0] == 0.3f && set.find("no member none") != std::string::npos,
+                  "object_set: a list of structures, an array of numbers: " + set);
+            const auto wrong = call_tool(endpoint, "object_set",
+                                         R"({"tile_x":0,"tile_z":0,"id":)" + std::to_string(key.id) + R"(,"component":"MstsSpeedPost","fields":{"signs":7}})", &failed);
+            check(!failed && wrong.find("signs") != std::string::npos && objects.world().find(key)->get<assets::MstsSpeedPost>()->signs.size() == 2,
+                  "a number where a list goes: said, the list as it was: " + wrong);
+            call_tool(endpoint, "objects_history", R"({"action":"undo"})", &failed);
+            check(objects.world().find(key) && !objects.world().find(key)->get<assets::MstsSpeedPost>(), "and undone, one step");
             call_tool(endpoint, "objects_history", R"({"action":"undo"})", &failed);
             check(!failed && objects.world().find(key) == nullptr, "objects_history undo: gone");
             call_tool(endpoint, "objects_history", R"({"action":"redo"})", &failed);

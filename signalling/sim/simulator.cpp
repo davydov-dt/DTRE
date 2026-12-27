@@ -18,6 +18,7 @@
 #include "graph_watch.hpp"
 
 #include <openrts/signalling/canonical.hpp>
+#include <openrts/signalling/graph_marks.hpp>
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
@@ -77,6 +78,7 @@ constexpr ActionName action_names[] = {
     {SimAction::Kind::bot_request, "bot_request"},         {SimAction::Kind::set_control, "set_control"},
     {SimAction::Kind::rules, "rules"},                     {SimAction::Kind::uncouple_train, "uncouple"},
     {SimAction::Kind::couple_train, "couple"},             {SimAction::Kind::order_train, "order"},
+    {SimAction::Kind::compound, "compound"},
 };
 
 const char* lamp_name(LampFault f) {
@@ -142,6 +144,10 @@ Value action_value(const SimAction& a) {
     case K::order_train:
         canon::put(v, "number", canon::text(a.number));
         canon::put(v, "cars", canon::number(a.cars));
+        break;
+    case K::compound:
+        canon::put(v, "station", canon::text(a.object));
+        canon::put(v, "on", canon::boolean(a.on));
         break;
     }
     return v;
@@ -224,6 +230,10 @@ std::string action_from(const Value& v, SimAction& a) {
         a.number = canon::string(v.find("number"));
         a.cars = static_cast<std::int32_t>(std::clamp<std::int64_t>(canon::integer(v.find("cars")), 0, 200));
         break;
+    case K::compound:
+        a.object = canon::string(v.find("station"));
+        a.on = canon::flag(v.find("on"), true);
+        break;
     }
     return {};
 }
@@ -284,6 +294,8 @@ std::string describe(const SimAction& a) {
     case K::order_train:
         return a.cars > 0 ? trf("train %s: run %d car(s) on and stand", a.number.c_str(), static_cast<int>(a.cars))
                           : trf("train %s: the order is called off", a.number.c_str());
+    case K::compound:
+        return a.on ? trf("station %s: routes to a far signal are on", name.c_str()) : trf("station %s: routes to a far signal are off", name.c_str());
     }
     return {};
 }
@@ -359,8 +371,10 @@ struct Simulator::Impl {
     std::vector<GraphEvent> graph_log;
     std::uint64_t graph_dropped = 0;
     std::vector<GraphMark> mark_log;
+    std::uint64_t marks_dropped = 0;
     std::vector<GraphMark> marks;
     std::uint64_t next_mark = 1;
+    std::vector<JournalEntry> mark_notes; // the journal's lines about the marks, for the next step
 
     // The receiving tracks, by the way their trains run (bit 0: dir +1, bit 1: dir -1): where a
     // train route of reception ends, a track with a train signal at its far end. A timetable's
@@ -490,6 +504,7 @@ struct Simulator::Impl {
         SignalId behind = SignalId::none; // the stop is the one behind this shunting signal (rules 7)
         std::int64_t body = nowhere;      // to another train or to cars on its way, when they are before that stop
         TrainId body_train = TrainId::none;
+        TrainId room_for = TrainId::none; // behind that signal already, it runs on for this one to come in after it (rules 15)
     };
 
     // --- Other trains and cars on the way (rules 12)
@@ -547,6 +562,7 @@ struct Simulator::Impl {
         if (l.stop == nowhere || dist < l.stop) {
             l.stop = std::max<std::int64_t>(0, dist - (t.coupling ? 0 : body_gap));
             l.behind = SignalId::none;
+            l.room_for = TrainId::none;
         }
         return l;
     }
@@ -568,6 +584,51 @@ struct Simulator::Impl {
         if (!section_of(edge).track.empty()) return SignalId::none;
         const auto sig = in.signal_at(entry_node, -dir);
         return sig != SignalId::none && in.at(sig).kind == SignalKind::shunt ? sig : SignalId::none;
+    }
+
+    // The room a move standing behind that signal leaves between its tail and the signal (rules 15): the
+    // shunting moves on their way in after it, each with its length and the 10 m a train stands before
+    // another. They are looked for back along the track from its tail, over the joints a shunting move may
+    // pass toward it now: those that stand behind it already, and the one a route has been set for. The last
+    // of them is named for the protocol. Cars, a train turned round or one that runs by the train signals
+    // come in after nobody, and nothing comes in past them.
+    [[nodiscard]] std::pair<std::int64_t, TrainId> room_behind(const Train& t) const {
+        std::pair<std::int64_t, TrainId> room{0, TrainId::none};
+        std::uint32_t e = t.edges.back();
+        std::int64_t tail = span(t, t.edges.size() - 1).lo; // along e the way it runs: what lies behind it is before that
+        std::int64_t back = 0;
+        for (int steps = 0; steps < 64 && back < look_ahead_mm; ++steps) {
+            const Train* after = nullptr;
+            std::int64_t nose = -1;
+            for (const auto& o : trains) {
+                if (o.id == t.id) continue;
+                for (std::size_t i = 0; i < o.edges.size(); ++i) {
+                    if (o.edges[i] != e) continue;
+                    const auto s = span(o, i);
+                    const std::int64_t front = o.dir == t.dir ? s.hi : length(e) - s.lo;
+                    if (s.hi > s.lo && front <= tail && front > nose) {
+                        nose = front;
+                        after = &o;
+                    }
+                }
+            }
+            if (after) {
+                if (after->dir != t.dir || !after->loco || !after->shunting) break;
+                room.first += after->length_mm + body_gap;
+                room.second = after->id;
+                e = after->edges.back();
+                tail = span(*after, after->edges.size() - 1).lo;
+                continue;
+            }
+            const auto node = in.far_node(e, -t.dir);
+            const auto prev = next_edge(node, -t.dir);
+            if (prev == no_edge || next_edge(node, t.dir) != e || !shunting_way(prev, e)) break;
+            if (const auto sig = in.signal_at(node, t.dir); sig != SignalId::none && stops(t, sig)) break;
+            back += length(e);
+            e = prev;
+            tail = length(e);
+        }
+        return room;
     }
 
     [[nodiscard]] Look signals_ahead(const Train& t) const {
@@ -608,12 +669,19 @@ struct Simulator::Impl {
             // turned round and brought back by that signal. The testers (2026-12-19): М5 sent behind М3
             // ran on along НП to the entry signal, was stopped by hand («Стоять») as soon as its mark
             // stood on НП, its tail 3 m short of М3, and no route from М3 could be set. Rules 6 took it
-            // to 15 m before the section's far joint.
-            if (t.shunting && (closed || next == no_edge || !shunting_way(e, next))) {
+            // to 15 m before the section's far joint. That place is where it stands with no word to its driver
+            // and nobody after it (rules 15, the testers of 2026-12-24: a second engine sent behind М3 stood
+            // across it, and the first one took no order to run on): a move that comes in after it is left its
+            // room, and the driver's order runs on past that place, as far as the way itself lets it.
+            const bool told = t.order_mm > 0 && !t.held;
+            if (t.shunting && !told && (closed || next == no_edge || !shunting_way(e, next))) {
                 if (const auto behind = back_signal(entry, t.dir, e); behind != SignalId::none) {
                     const auto least = closed ? signal_margin : next == no_edge ? end_margin : joint_margin;
-                    l.stop = std::max<std::int64_t>(0, dist - std::max<std::int64_t>(least, dist - begun - t.length_mm - tail_clear));
+                    // Held it stands where it is: it makes room for nobody.
+                    const auto [room, after] = t.held ? std::pair<std::int64_t, TrainId>{0, TrainId::none} : room_behind(t);
+                    l.stop = std::max<std::int64_t>(0, dist - std::max<std::int64_t>(least, dist - begun - t.length_mm - tail_clear - room));
                     l.behind = behind;
+                    if (in.edges[t.edges.front()].section == in.edges[e].section) l.room_for = after;
                     return l;
                 }
             }
@@ -856,6 +924,11 @@ struct Simulator::Impl {
             graph(GraphEvent::Kind::passed, t, station, axis, section_of(t.edges.front()).track);
         }
         const bool moving = t.speed_mm_s > 0;
+        if (!was_moving && moving && ahead.room_for != TrainId::none) {
+            const auto newcomer = std::find_if(trains.begin(), trains.end(), [&](const Train& o) { return o.id == ahead.room_for; });
+            if (newcomer != trains.end())
+                note(JournalKind::event, station_of(t), trf("train %s runs on to leave room for train %s", t.number.c_str(), newcomer->number.c_str()));
+        }
         // The driver's order: so far and no farther, then it stands held.
         if (t.order_mm > 0) {
             t.order_mm = static_cast<std::int32_t>(std::max<std::int64_t>(0, t.order_mm - (asked - lost)));
@@ -1247,7 +1320,12 @@ struct Simulator::Impl {
                 const auto c = consist(*t);
                 t->order_mm = (c.cars > 0 ? c.cars_mm / c.cars : car_mm) * std::min<std::int32_t>(a.cars, 200);
                 t->held = false;
-                break;
+                note(kind, station, describe(a));
+                // Nowhere to go now (a closed signal, the end of its way, a train or cars): the order stands till
+                // the way opens, and its driver says so.
+                if (const auto way = bodies_ahead(*t); way.stop != nowhere && way.stop <= 2 * touch)
+                    note(JournalKind::event, station, trf("train %s has nowhere to run yet: the order waits", t->number.c_str()));
+                return;
             }
             if (a.kind == K::uncouple_train) {
                 station = station_of(*t);
@@ -1309,6 +1387,13 @@ struct Simulator::Impl {
             break;
         }
         case K::rules: world.set_rules(a.on); break;
+        case K::compound: {
+            const auto id = in.station(a.object);
+            if (id == StationId::none) return missing();
+            station = id;
+            world.set_compound(id, a.on);
+            break;
+        }
         }
         // A real line: a station nobody holds keeps what was set, the automation is the server's to switch on.
         if (outside && a.kind == K::set_control && a.control == Control::nobody)
@@ -1685,8 +1770,7 @@ struct Simulator::Impl {
             for (const auto& inst : st.routes) {
                 const auto& r = in.at(inst.route);
                 if (r.cls != RouteClass::departure || r.station != g.station || r.stretch != behind.stretch || r.stretch_track != behind.stretch_track) continue;
-                const bool used = !inst.progress.empty() && inst.progress[0] != 0;
-                if (!inst.auto_working || used || inst.timer_until != 0 || inst.by.role != actor.role || inst.by.user != actor.user) continue;
+                if (!inst.auto_working || inst.entered() || inst.timer_until != 0 || inst.by.role != actor.role || inst.by.user != actor.user) continue;
                 if (inst.phase == Phase::waiting || inst.phase == Phase::beyond) continue;
                 bot(actor, CancelRoute{inst.id});
             }
@@ -1776,7 +1860,8 @@ struct Simulator::Impl {
 
     void step() {
         out = {};
-        notes.clear();
+        notes = std::move(mark_notes);
+        mark_notes.clear();
         leaving.clear();
         const auto now = world.state().tick;
         std::uint32_t n = 0;
@@ -1848,6 +1933,12 @@ struct Simulator::Impl {
     // A mark as it is now: into the log, and among those that stand.
     void keep(const GraphMark& m) {
         mark_log.push_back(m);
+        constexpr std::size_t limit = 20000;
+        if (mark_log.size() > limit) {
+            const std::size_t gone = limit / 2;
+            mark_log.erase(mark_log.begin(), mark_log.begin() + static_cast<std::ptrdiff_t>(gone));
+            marks_dropped += gone;
+        }
         const auto it = std::find_if(marks.begin(), marks.end(), [&](const GraphMark& other) { return other.id == m.id; });
         if (m.removed) {
             if (it != marks.end()) marks.erase(it);
@@ -1869,67 +1960,26 @@ struct Simulator::Impl {
             graph_dropped += gone;
         }
         for (const auto& m : out.marks) keep(m);
+        // An automatic event that came after all: the mark by hand in its place goes.
+        if (!out.graph.empty() && std::any_of(marks.begin(), marks.end(), [](const GraphMark& m) { return m.kind == GraphMark::Kind::hand; }))
+            (void)written(automatic_came(book(), out.graph));
     }
 
-    [[nodiscard]] std::string mark(GraphMark m, const Actor& from, std::string author, const StationId seat) {
-        const auto& stations = in.stations;
-        // The station a mark is at or the nearest to it: whose ДНЦ may take it off.
-        const auto home = [&](const GraphMark& of) {
-            if (of.station != StationId::none) return of.station;
-            StationId best = StationId::none;
-            for (std::size_t i = 0; i < stations.size(); ++i)
-                if (best == StationId::none || std::abs(stations[i].at_mm - of.at_mm) < std::abs(stations[ix(best)].at_mm - of.at_mm))
-                    best = static_cast<StationId>(i);
-            return best;
-        };
-        if (m.removed) {
-            const auto it = std::find_if(marks.begin(), marks.end(), [&](const GraphMark& other) { return other.id == m.id; });
-            if (it == marks.end()) return {}; // taken off already
-            const bool author_s = it->kind == GraphMark::Kind::text && it->from.user == from.user && it->from.role == from.role;
-            const bool by_dnc = from.role == Role::dnc && from.answers_for(home(*it));
-            if (!author_s && !by_dnc && from.role != Role::admin && from.role != Role::server)
-                return tr("a mark on the graph is taken off by the one who wrote it or by the DNC");
-            GraphMark gone = *it;
-            gone.removed = true;
-            keep(gone);
-            return {};
+    // What a dispatcher asks of the graph (graph_marks.hpp): done at once, its line of the journal goes
+    // with the next step's.
+    [[nodiscard]] std::string mark(const GraphMark& m, const Actor& from, const std::string& author, const StationId seat) {
+        return written(ask_mark(book(), m, from, author, seat));
+    }
+
+    [[nodiscard]] GraphBook book() const { return {in, world.state(), marks, graph_log, start_s}; }
+
+    std::string written(MarkAnswer answer) {
+        for (auto& m : answer.written) {
+            if (m.id == 0) m.id = next_mark++;
+            keep(m);
         }
-        if (m.station != StationId::none && ix(m.station) >= stations.size()) return tr("a mark on the graph: no such station");
-        // The words: one line, no control characters, cut at a whole character.
-        std::string text;
-        for (const char c : m.text) text += static_cast<unsigned char>(c) < 0x20 || c == 0x7f ? ' ' : c;
-        while (!text.empty() && text.back() == ' ') text.pop_back();
-        text.erase(0, text.find_first_not_of(' ') == std::string::npos ? text.size() : text.find_first_not_of(' '));
-        {
-            std::size_t characters = 0, cut = 0;
-            while (cut < text.size() && characters < graph_mark_text_limit) {
-                ++cut;
-                while (cut < text.size() && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) ++cut;
-                ++characters;
-            }
-            text.resize(cut);
-        }
-        if (text.empty()) return tr("a mark on the graph has no text");
-        const auto texts = static_cast<std::size_t>(std::count_if(marks.begin(), marks.end(), [](const GraphMark& other) { return other.kind == GraphMark::Kind::text; }));
-        if (texts >= Simulator::text_marks_limit)
-            return trf("the graph has %d text marks already: take off those that are not needed", static_cast<int>(Simulator::text_marks_limit));
-        GraphMark made;
-        made.id = next_mark++;
-        made.kind = GraphMark::Kind::text;
-        made.tick = m.tick;
-        made.train = m.train;
-        made.number = m.number.substr(0, 16);
-        made.station = m.station;
-        made.track = m.station != StationId::none ? m.track.substr(0, 16) : std::string();
-        made.at_mm = m.station != StationId::none ? stations[ix(m.station)].at_mm : m.at_mm;
-        made.text = std::move(text);
-        made.from = from;
-        made.from.districts.clear(); // of a ДСП: his station, for «ДСП Берёзово» beside the mark
-        if (from.role == Role::dsp && seat != StationId::none) made.from.districts.push_back(seat);
-        made.author = std::move(author);
-        made.written = world.state().tick;
-        keep(made);
-        return {};
+        for (auto& e : answer.journal) mark_notes.push_back(std::move(e));
+        return std::move(answer.refused);
     }
 
     // --- The canonical form
@@ -2247,6 +2297,8 @@ namespace {
 Settings rules_of(const Scenario& scenario) {
     auto settings = scenario.professional ? professional_settings() : game_settings();
     settings.beyond_consent = !scenario.no_beyond_consent;
+    if (scenario.quick_release)
+        settings.cancel_train = settings.cancel_shunting = settings.release_train = settings.release_shunting = settings.cancel_free;
     return settings;
 }
 } // namespace
@@ -2264,6 +2316,8 @@ Simulator::Simulator(std::shared_ptr<const Line> line, const Scenario& scenario)
         const auto station = m.in.station(hold.station);
         if (station != StationId::none) m.world.set_control(station, hold.control, hold.control == Control::dsp ? hold.user : 0);
     }
+    for (const auto& name : scenario.compound)
+        if (const auto station = m.in.station(name); station != StationId::none) m.world.set_compound(station, true);
     m.waiting = scenario.trains;
     m.plans = scenario.trains;
     m.tasks = scenario.tasks;
@@ -2388,9 +2442,10 @@ const StepOutput& Simulator::last() const {
 const std::vector<GraphEvent>& Simulator::graph_log() const { return impl_->graph_log; }
 std::uint64_t Simulator::graph_dropped() const { return impl_->graph_dropped; }
 const std::vector<GraphMark>& Simulator::mark_log() const { return impl_->mark_log; }
+std::uint64_t Simulator::marks_dropped() const { return impl_->marks_dropped; }
 const std::vector<GraphMark>& Simulator::marks() const { return impl_->marks; }
-std::string Simulator::mark(GraphMark mark, const Actor& from, std::string author, const StationId seat) {
-    return impl_->mark(std::move(mark), from, std::move(author), seat);
+std::string Simulator::mark(const GraphMark& mark, const Actor& from, const std::string& author, const StationId seat) {
+    return impl_->mark(mark, from, author, seat);
 }
 
 void Simulator::set_outside() {

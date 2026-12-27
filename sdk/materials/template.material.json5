@@ -29,4 +29,8 @@
   // height_scale: 0.01,      // the relief's depth, metres (rivets 0.003, ribs and seams 0.01)
   // height_reference: 1,     // the map's level the model's surface lies at: 1 cut-in relief, the sheet's grey when it stands out
   // base_color: "body.png",  // instead of the texture itself (a repainted colour)
+
+  // The texture's alpha (without these as RTS's shape has it).
+  // alpha_mode: "mask",      // "opaque" solid | "mask" cut out | "blend" see-through (glass)
+  // alpha_cutoff: 0.3,       // 0..1: a cut-out keeps the texels whose alpha is over it
 }

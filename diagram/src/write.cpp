@@ -130,7 +130,19 @@ std::string write_layout(const Layout& layout, const LayoutSource* source, const
     o += "  ],\n  direction_marks: [\n";
     for (const auto& m : layout.direction_marks)
         o += "    {stretch: " + str(m.stretch) + ", track: " + str(m.track) + ", at: " + pt(m.at) + ", normal: " + (m.normal_dir > 0 ? "+1" : "-1") + "},\n";
-    o += "  ],\n  routes: [],\n}\n";
+    o += "  ],\n";
+    // The tracks with no wire over them: keys an older console passes over.
+    if (layout.wire != WireCover::unknown)
+        o += std::string("  wire: \"") + (layout.wire == WireCover::whole ? "whole" : layout.wire == WireCover::parts ? "parts" : "none") + "\",\n";
+    if (!layout.bare.empty()) {
+        o += "  bare: [";
+        for (std::size_t i = 0; i < layout.bare.size(); ++i) {
+            const auto& b = layout.bare[i];
+            o += (i ? ", [" : "[") + num(b.a.x) + ", " + num(b.a.y) + ", " + num(b.b.x) + ", " + num(b.b.y) + "]";
+        }
+        o += "],\n";
+    }
+    o += "  routes: [],\n}\n";
     return o;
 }
 

@@ -174,6 +174,14 @@ struct ShapeWheel {
 // the shape has no WHEELS* node.
 [[nodiscard]] std::vector<ShapeWheel> shape_wheels(const ShapeModel& model);
 
+// Whether a WHEELS* node may stand on the rails: a wheel of a railway's size
+// is drawn there (a tread of over 15 cm, or planes over 30 cm high), or
+// nothing is (then it is taken for one). A passenger car's generator drive
+// is a WHEELS* node too, a pulley of 10 cm hanging under the axles: the
+// axles of `tsrPass_Pavlovsk-kupe1` stood 10 cm over the rails by it
+// (testers 2026-12-27).
+[[nodiscard]] bool rail_wheel(const ShapeWheel& wheel) noexcept;
+
 // The radius a car is put on the rails with (its tread on the rail head):
 // the file's WheelRadius (`given`) unless the drawn wheel's tread is off it
 // by over `margin` either way, or WheelRadius is none: then the tread. A

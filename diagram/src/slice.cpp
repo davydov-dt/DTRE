@@ -376,18 +376,16 @@ int odd_even(const std::string_view name) {
 std::array<double, 2> point_at_s(const Work& w, const Edge& e, const double s) {
     const double sa = w.nodes[e.a].s, sb = w.nodes[e.b].s;
     const double f = std::abs(sb - sa) > 1e-9 ? std::clamp((s - sa) / (sb - sa), 0.0, 1.0) : 0.5;
-    // along(line, cumulative(line), f * length), its sums in the same order, so
-    // the same bits, with no list kept.
+    // along(line, cumulative(line), f * length), the sums kept with the edge (Edge::sums).
     const auto& line = e.line;
     if (line.empty()) return {0.0, 0.0};
     if (line.size() == 1) return line.front();
-    const auto piece = [&](const std::size_t i) { return std::hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]); };
-    double total = 0.0;
-    for (std::size_t i = 1; i < line.size(); ++i) total = total + piece(i);
+    const auto& sums = *e.sums;
+    const double total = sums.back();
     const double d = std::clamp(f * total, 0.0, total);
     double before = 0.0;
     for (std::size_t i = 1; i < line.size(); ++i) {
-        const double after = before + piece(i);
+        const double after = sums[i];
         if (d <= after || i + 1 == line.size()) {
             const double l = after - before;
             const double g = l > 0.0 ? (d - before) / l : 0.0;
@@ -462,6 +460,7 @@ void prepare(Work& w) {
             e.b = to;
             e.length = at - prev_at;
             e.line = sub_line(se.line, c, prev_at * scale, at * scale);
+            e.sums = std::make_shared<const std::vector<double>>(cumulative(e.line));
             e.slice_edge = ei;
             e.from = prev_at;
             e.to = at;

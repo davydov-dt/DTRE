@@ -74,7 +74,10 @@
 #include "air_inspector.hpp"
 #include "brake_settings_ui.hpp"
 #include "camera.hpp"
+#include "cab_api.hpp"
+#include "cab_hands.hpp"
 #include "cab_view.hpp"
+#include "car_works.hpp"
 #include "pantograph_arcs.hpp"
 #include "train_extra_sounds.hpp"
 #include "engineer.hpp"
@@ -82,6 +85,7 @@
 #include "legacy_cab.hpp"
 #include "particle_effects.hpp"
 #include "profile_strip.hpp"
+#include "saved_traffic.hpp"
 #include "savpe_maker.hpp"
 #include "savpe_voice.hpp"
 #include <openrts/simulation/savpe_panel.hpp>
@@ -90,6 +94,8 @@
 namespace openrts::viewer {
 
 class CargoSystem;
+class Desks;
+
 class CargoCatalog; // cargo_view.hpp
 class TrainDisplays; // train_displays.hpp
 
@@ -136,6 +142,22 @@ public:
     [[nodiscard]] const formats::TrainPath* find_path(std::string_view name) const;
     // Puts the train on this path as soon as its shapes are loaded.
     void select_path(const formats::TrainPath& path);
+    // Puts the loaded train on the rails nearest `place`: its front there,
+    // moved on where its cars have no room behind it; running the way
+    // `heading` looks (radians from north towards east), none: the way with
+    // more track ahead.
+    [[nodiscard]] std::string place_near(const formats::RoutePosition& place, std::optional<double> heading);
+    // Where the train stands once its shapes are loaded: on a path that is
+    // none of the route's (the map editor's Play), else by a place.
+    struct StartAt {
+        std::optional<formats::TrainPath> path;
+        formats::RoutePosition place;
+        std::optional<double> heading;
+    };
+    // (No consist loaded: as soon as one is.)
+    void request_start(StartAt at);
+    // The same on the route's first path; a route with none: by its start.
+    void request_start();
     [[nodiscard]] bool loaded() const noexcept;
     [[nodiscard]] bool placed() const noexcept;
     // For the start's loading screen: `settled` once the train is on the
@@ -311,8 +333,10 @@ public:
     // Whether something else keeps a shape the trains no longer need (the
     // route's, for a static car in the world): left in the library then.
     void set_shape_keeper(std::function<bool(const std::string&)> keeper) { shape_keeper_ = std::move(keeper); }
-    // Every diesel exhaust of every train this frame (SmokeView).
-    void collect_exhausts(std::vector<ExhaustSource>& out) const;
+    // The diesel exhausts of the trains this frame (SmokeView) and their
+    // smouldering wooden shoes: those of the cars drawn, within
+    // `draw_distance` of `eye` along the ground (0: every one).
+    void collect_exhausts(std::vector<ExhaustSource>& out, const glm::vec3& eye, float draw_distance) const;
     // The lying snow blown up from under the bogies of running cars
     // (openRTS): `cover` the snow lying (0..1), `level` 1 little, 2 normal;
     // cars beyond `reach` metres from `eye` none (the frame rate).
@@ -326,7 +350,7 @@ public:
     [[nodiscard]] std::optional<simulation::TrackTraveller> ahead() const;
     [[nodiscard]] glm::vec3 head_position() const;
     // RTS's config.ini (engineer.Height, engineer.velocity, ...): it is not in the VFS.
-    void set_rts_config(std::string text) { rts_config_ = std::move(text); }
+    void set_rts_config(std::string text);
     // The installation (MODS_OPENRTS, openrts.ini): the car menu keeps a
     // car type's distributor in a mod there.
     void set_install_root(std::filesystem::path root) { install_root_ = std::move(root); }
@@ -370,6 +394,13 @@ public:
         if (!out || id >= out->switches.size()) return std::nullopt;
         return std::pair{out->switches[id].state, out->switches[id].set_state};
     }
+    // The player's own control desk (desks.hpp): its controls kept where its
+    // handles stand, each update, while there is something to do; null: none.
+    void set_desks(Desks* desks) noexcept { desks_ = desks; }
+    // The cab the desk works now, as the last update left it (null: none).
+    [[nodiscard]] CabHands* cab_hands() const noexcept { return hands_.get(); }
+    // That cab's instruments, for the player's other programs (cab_api.hpp).
+    [[nodiscard]] CabPanel cab_panel() const;
     // Car `car` of the driven train: shape space to world (no body sway).
     [[nodiscard]] std::optional<glm::mat4> car_transform(std::size_t car) const;
     // The car the player rides in (in its cab or salon, seated or standing,
@@ -392,6 +423,14 @@ public:
     // scene's, null without them; the game's time of day they show.
     void set_displays(TrainDisplays* displays) noexcept { displays_ = displays; }
     void set_display_clock(const double time_of_day) noexcept { display_clock_ = time_of_day; }
+
+    // The game's time so many times as fast (Ctrl++, RTS's 0x550DF4): that
+    // many times the frame's steps are run in each update, as many as fit
+    // into pace_budget. time_ahead(): the seconds run in the last update
+    // beyond the frame's; ran(): there was a train to run.
+    void set_pace(const int pace) noexcept { pace_ = (std::max)(pace, 1); }
+    [[nodiscard]] double time_ahead() const noexcept { return time_ahead_; }
+    [[nodiscard]] bool ran() const noexcept { return ran_; }
 
     // Track control (docs/paths.md): every train, paths, roles.
     [[nodiscard]] std::vector<Summary> summaries() const;
@@ -506,6 +545,9 @@ public:
     void activity_block_point(std::uint32_t service, std::int32_t point, bool enabled, double distance);
     void activity_modify_velocity(ActivityId train, float speed, float acceleration, float deceleration);
     void activity_wait_here(ActivityId train, double time);
+    // Start / StopIgnoringSignals, Start / StopIgnoringSpeedLimits (nothing:
+    // unchanged).
+    void activity_ignore(ActivityId train, std::optional<bool> signals, std::optional<bool> speed_limits);
     // The cars of a scenario's train now (0: none in play).
     [[nodiscard]] std::size_t activity_car_count(ActivityId train) const;
     // UncoupleCars: a scenario's train cut in two since the last call: the
@@ -997,6 +1039,15 @@ public:
     void helper_set_switch(std::uint32_t id, std::uint32_t state) {
         if (helper_cab_) helper_cab_->set_switch(id, state);
     }
+    // His hand steps switch `id` of the cab he is at up or down (+1 / -1),
+    // as its keys do (tests).
+    void helper_step_switch(std::uint32_t id, int direction) {
+        if (helper_cab_) helper_cab_->click(id, direction, false);
+    }
+    // The round trip to the server, s (0: not known): how long the engineer
+    // of a train the server runs sees his hand's switch where he put it
+    // before the server's cab is taken again (helper_hold).
+    void set_helper_link(float round_trip) noexcept { helper_link_ = round_trip; }
     // The engineer's side: a helper's hand on car `car` of the driven train;
     // what came of it, for the log.
     std::string helper_hand(const HelperHand& hand);
@@ -1067,7 +1118,14 @@ public:
         std::vector<double> fronts;  // metres from the front of car 0
         std::vector<bool> engines;
         double length{};             // the whole train, as Train::length()
+        // The cargoes the loaded files' own may be on any of its cars
+        // (docs/cargo.md): the kind's code, its name; a consist's only.
+        std::vector<std::pair<std::uint16_t, std::string>> own_cargoes;
     };
+    // Says which cargo (a kind's code, 0 nothing said) the loaded files' own
+    // is, in a place to be sent to a server: on each car that takes such a
+    // kind, the loads the consist gives it kept.
+    void name_own_cargo(net::ConsolePlace& place, const simulation::OwnCargoChoice& choice) const;
     [[nodiscard]] std::string consist_layout(std::string_view consist, ConsistLayout& layout) const;
     // A placement's train laid out so (a train lifted off the track, put
     // again from Track control: 2026-12-12).
@@ -1119,6 +1177,12 @@ public:
     [[nodiscard]] simulation::CarCargo* car_cargo(std::size_t unit, std::size_t car);
     // A car's cargo by its key (the mods' car:Get("Cargo"), stage 6); null: none.
     [[nodiscard]] const simulation::CarCargo* cargo_of(std::uint32_t key) const;
+    // Where the cars go to be loaded and unloaded (car_works.hpp), by car
+    // key: single player's chosen here once the route's pickups are found
+    // (SignalView's walk), a network game's as the server tells them.
+    void find_car_works(std::shared_ptr<const formats::RouteDatabase> database, std::vector<assets::RoutePickup> pickups);
+    [[nodiscard]] CarWorks& car_works() noexcept { return car_works_; }
+    [[nodiscard]] const CarWorks& car_works() const noexcept { return car_works_; }
     // The script mods' posed nodes of a car (Visual:Node), added to its
     // outside's before it is drawn: the car by its simulation id.
     using ModNodes = std::function<void(std::uint64_t car, const renderer::RenderModel& model, std::vector<renderer::NodeAdjustment>& out)>;
@@ -1238,7 +1302,22 @@ public:
     // none: the Train window's).
     [[nodiscard]] std::string spawn(std::string_view consist, const simulation::TrackLocation& where, Role role,
                                     std::optional<simulation::TrainCategory> category = std::nullopt,
-                                    std::optional<int> start_state = std::nullopt, std::uint8_t chocks = 0);
+                                    std::optional<int> start_state = std::nullopt, std::uint8_t chocks = 0,
+                                    const simulation::OwnCargoChoice& own_cargo = {});
+    // The consist editor's "Show on the track" (docs/consist-editor.md): a
+    // consist put down as spawn() does, to stand asleep and cold: it never
+    // becomes the player's and no DLL of its cars is run. `id`: the train
+    // made, `length`: its cars' lengths together, m, `head` and `tail`: its
+    // two ends on the track. remove_train() takes it off.
+    [[nodiscard]] std::string put_asleep(std::string_view consist, const simulation::TrackLocation& where, std::uint64_t& id, double& length,
+                                         simulation::TrackPoint& head, simulation::TrackPoint& tail);
+    // The editor's data of cars (docs/car-editor.md): companions by their
+    // paths in the game's files, read in place of those there by every car
+    // made from now on ("" none); and whether a car of the trains here was
+    // made with other ones. `route`: the open project's built one, whose
+    // models the cars' points name (empty: the route here).
+    void set_car_companions(const std::map<std::string, std::string>& companions, const core::VirtualPath& route = {});
+    [[nodiscard]] bool cars_outdated() const;
     // Saves train `id`'s path as <user_path_folder>/<name>.pat (never into the route).
     [[nodiscard]] std::string save_path(std::uint64_t id, const std::string& name);
     // The camera follows train `id` (0: the driven train).
@@ -1476,12 +1555,11 @@ private:
         std::string path;   // a route path's file it followed (else its service's)
         std::size_t leg{}, mark{};
         bool has_route = false;
-        bool scenario_traffic = false, remove_at_end = true, force_removal = false;
-        std::optional<std::int32_t> remove_time;
-        double wait_here = 0.0;
-        float wait_left = -1.0f;
+        ScenarioTraffic scenario;
+        std::optional<std::string> speeds; // the scenario's as they stood (saved_traffic.hpp)
         // Cargo loaded at pickups, by car (cargo_view.hpp).
         std::vector<std::pair<std::size_t, simulation::CarLoad>> cargo;
+        std::vector<std::pair<std::size_t, std::string>> destinations; // by car: CarWorks::line
     };
     std::vector<SavedTrain> pending_game_;
     // Placements: the picked cars by train id (their keys); the preview of a
@@ -1630,6 +1708,7 @@ private:
     [[nodiscard]] std::vector<simulation::RouteBlock> activity_blocks(const formats::ActivityService& service, ActivityId train,
                                                                       const simulation::TrainRoute& route) const;
     void start_traffic(TrafficPlan& plan);
+    [[nodiscard]] simulation::TrafficSettings scenario_traffic_settings(const formats::ActivityTrain& train) const;
     // Once a frame: traffic due starts, block points release by their
     // times and trains, traffic at its end (or remove time) goes.
     void update_traffic();
@@ -1682,6 +1761,7 @@ private:
     std::shared_ptr<const core::Vfs> vfs_;
     core::VirtualPath route_;
     formats::RoutePosition origin_;
+    formats::RoutePosition route_start_; // the .trk's: the first origin
     // The ground under a point (ground_height), made on its first use; the
     // map editor's tiles over the route's.
     mutable std::unique_ptr<assets::HeightField> ground_;
@@ -1708,6 +1788,7 @@ private:
     // leg its pieces were given its current.
     struct RouteSupplied {
         const simulation::TrainRoute* route = nullptr;
+        std::uint64_t made = 0; // its number (TrainRoute::made)
         std::size_t leg{};
         double to{};
     };
@@ -1748,6 +1829,7 @@ private:
     bool car_info_overall_ = false;
     bool car_info_shown_once_ = false; // --capture-car-info opened it
     std::size_t car_page_ = 0;
+    float car_table_width_ = 0.0f; // the page's widest row, as last drawn: the window scrolls to its end
     static constexpr std::size_t car_page_size = 15;
     bool limits_panel_ = false;
     bool stations_panel_ = false;
@@ -1899,8 +1981,12 @@ private:
     // `sway` off: on its springs at rest (the cab the player is in: RTS sways
     // the camera instead, 0x424488).
     [[nodiscard]] std::optional<BodyPose> body_pose(const Unit& unit, std::size_t i, bool sway = true) const;
-    // `eye` (scene) in the coordinates of the cab the engineer is in, if he is.
+    // Where the cab's keys are worked from, in the cab's coordinates: `eye`
+    // (the camera, scene) while he looks from the cab, else his place in it
+    // (Engineer::eye_in; the car view, the free camera). None: no 3-D cab.
     [[nodiscard]] std::optional<glm::vec3> eye_in_cab(const glm::vec3& eye) const;
+    // The first chair of the driven cab's leading desk (0 without one).
+    [[nodiscard]] std::size_t leading_chair() const;
     // The body's offset on its springs in the scene (times the sway slider).
     // A car's body on its springs, between the last two steps (render time).
     [[nodiscard]] BodyOffset body_sway(const Unit& unit, std::size_t i) const;
@@ -2107,6 +2193,7 @@ private:
     std::array<bool, 2> doors_open_{};    // [0] right (GlobalID 1), [1] left (GlobalID 2)
     // The native plugin of the driven train (attach_native).
     std::shared_ptr<trainplugin::NativeLocomotive> native_;
+    std::vector<std::uint32_t> native_touched_; // by switch: moved by the mouse and the keys (NativeHands)
     std::size_t native_car_ = SIZE_MAX;
     dllhost::CarOutput native_output_;    // its cab as the 3-D cab draws it
     struct NativeBinding {
@@ -2138,6 +2225,23 @@ private:
     std::uint64_t helper_own_ = 0;                             // his own driven train before, to drive again after
     std::map<std::size_t, dllhost::CarOutput> helper_outputs_; // the engineer's cabs, by car
     std::map<std::size_t, dllhost::CarOutput> helper_shown_;   // as drawn: switch frames and gauges eased towards them
+    // The hand shown at once (docs/net-protocol-v2.md, step 3; 2026-12-25):
+    // a switch the engineer of a train the server runs moved is where his
+    // hand put it (`state`), its node moving there as the DLL host moves it
+    // (the .sd's AnimTime), from `since` until the server's cab shows it
+    // there or `until` is past (its DLL refused, or something else moved
+    // it): then the server's again. `theirs`: the server's SetState as last
+    // heard, put back when the hand's is given up. By car and switch.
+    struct HelperPredicted {
+        std::uint32_t state{}, theirs{};
+        double since{}, until{};
+    };
+    std::map<std::pair<std::size_t, std::uint32_t>, HelperPredicted> helper_predicted_;
+    float helper_link_ = 0.0f; // set_helper_link
+    [[nodiscard]] bool helper_predicts() const noexcept;
+    [[nodiscard]] float helper_hold() const noexcept;
+    [[nodiscard]] const formats::CabSwitch* helper_switch_spec(std::size_t car, std::uint32_t id) const;
+    void helper_hand_shown(std::size_t car, std::uint32_t id, std::uint32_t state);
     std::unique_ptr<LegacyCab> helper_cab_;                    // the helper's hands on them
     bool helper_enter_pending_ = false;                        // into the engineer's cab once it loads
     std::vector<HelperHand> helper_hands_;
@@ -2182,9 +2286,20 @@ private:
     // or the Train window's button), sent to the others in a network game.
     void start_end_cock_test(std::uint64_t train, std::size_t car, bool front);
     void draw_end_cock_test(const simulation::Train& train, std::size_t driven);
+    // Where the cars go to be worked: looked over each second.
+    CarWorks car_works_;
+    void tend_car_works(float elapsed);
+    [[nodiscard]] static std::vector<industry::Destinations::Car> work_cars(const Unit& unit);
+    std::vector<std::pair<std::uint32_t, std::string>> preview_destinations_; // a placement's, by car key: given when it is put down
     // The car menu's "Cargo information" (RTS 0x502680: a message for 30 s).
     std::string cargo_text_;
     float cargo_time_{};
+    std::uint32_t cargo_car_{};         // whose
+    bool cargo_choice_open_ = false;    // the list of places over it
+    std::vector<CarWorks::Choice> cargo_choices_; // as that list opened
+    bool cargo_whole_train_ = false;    // the place chosen for every car of its train
+    void draw_cargo_destination();      // in that window: where it goes, another place by hand
+    [[nodiscard]] std::vector<std::string> cars_going_lines(const Unit& unit) const; // by place, the most cars first
     [[nodiscard]] CabView* engineer_cab() noexcept { return engineer_car_ == cab_car_ ? cab_.get() : visit_cab_.get(); }
     [[nodiscard]] const CabView* engineer_cab() const noexcept {
         return engineer_car_ == cab_car_ ? cab_.get() : visit_cab_.get();
@@ -2194,10 +2309,20 @@ private:
     void pass_to_next_car(std::size_t door);
     bool engineer_configured_ = false;
     std::string rts_config_; // RTS's config.ini text (set_rts_config)
+    // Its numbers asked for every frame, read from it once.
+    float rts_key_delay_ = 0.6f;      // KeyDelay, s
+    float rts_lamp_limit_ = 64.0f;    // Shader.NumLightsInt
+    float rts_engineer_mass_ = 90.0f; // engineer.Mass, kg
     std::filesystem::path install_root_; // set_install_root
     // openRTS's stock rules in Luau (TRAINS/OPENRTS/STOCK), read once.
     mutable std::shared_ptr<simulation::StockRules> stock_rules_;
     [[nodiscard]] formats::WagonRules stock_rules() const;
+    // A car's file as every car here is made from it: with the stock rules
+    // and the editor's companion, if it has one.
+    [[nodiscard]] formats::WagonDefinition read_wagon(const std::string& folder, const std::string& name, bool engine) const;
+    [[nodiscard]] const std::string* editor_companion(const std::string& folder, const std::string& name, bool engine) const;
+    std::map<std::string, std::string> editor_companions_; // set_car_companions, by the paths' keys
+    core::VirtualPath editor_route_;
     // The car menu's distributor for car `car`'s type: kept in the edits mod
     // (formats::wagon_override_path) and given to every car of that type now.
     void choose_distributor(const Car& car, formats::BrakeDistributor distributor);
@@ -2250,9 +2375,17 @@ private:
     // the ground among them, 0x4322F0): read from each shape's .sd once.
     std::unordered_map<std::string, std::shared_ptr<const std::vector<formats::WalkBox>>> walk_boxes_; // by shape path
     std::vector<PlacedBoxes> walk_boxes_near_;
+    // The library's models of the objects gather_walk_world goes over, each
+    // shape's looked up once a call (StreamedInstance::shape): an object's own
+    // lookup hashes its path, thousands of them every frame on his feet.
+    std::vector<renderer::RenderModel*> walk_models_;
+    std::vector<char> walk_models_known_;
     // On a car's outside (Engineer::Mode::on_car): that car, by its key.
     std::optional<std::uint32_t> outside_car_;
     double accumulator_{};
+    int pace_ = 1;
+    double time_ahead_ = 0.0;
+    bool ran_ = false;
     std::uint64_t steps_{}; // steps taken (step_time)
     bool follow_ = true;
     bool free_after_look_ = false; // look_once_then_free
@@ -2283,13 +2416,17 @@ private:
     // openRTS's САВПЭ (docs/savpe.md, stage 2) on the driven train with an
     // installed САВПЭ left unloaded (own_savpe_) or kept for its ИТП
     // (LegacyCab::savpe_beside): its announcements.
+    // For coaches behind a locomotive without a САВПЭ: their timetable alone.
     void update_savpe(float elapsed, audio::AudioEngine* sound);
+    // The driven train is coaches behind a locomotive (tape::hauled_passenger).
+    [[nodiscard]] bool hauled_passenger() const;
     std::unique_ptr<SavpeVoice> savpe_;
     std::uint64_t savpe_no_route_told_{}; // the train "no path: no stops" was told for
     bool savpe_place_lost_ = false;       // "the train's place on its path not known" told, not yet found again
     // Off its path's track: its place counted on, found beside it (update_savpe).
     simulation::SavpeReckoning savpe_reckoning_;
     float savpe_beside_wait_ = 0.0f; // s till a place beside it is looked for again
+    float savpe_platforms_wait_ = 0.0f; // s till the platforms ahead are (SavpeVoice::find_platforms)
     simulation::MilepostState savpe_milepost_; // the САВПЭ's own picket coordinate (without the DLLs')
     std::uint64_t savpe_milepost_train_{};     // the train it is for
     // The route of the path the driven train was put on (place_on_path):
@@ -2304,6 +2441,14 @@ private:
     // driven train, from the cab's switches (their states' edges), drawn
     // over the unloaded Usavp.dll's (cab_state).
     void update_savpe_panel(float elapsed);
+    // A cab whose informer has no screen of its own (LegacyConsist::
+    // has_informer): the timetable taken by the number entered on the КЛУБ;
+    // without one it says nothing.
+    void update_informer();
+    [[nodiscard]] std::size_t informer_car() const; // the cab it is in: the driven one
+    bool informer_ = false;             // the driven cab has one
+    std::uint64_t informer_train_ = 0;  // the train informer_number_ is of
+    simulation::InformerNumber informer_number_;
     std::optional<simulation::SavpePanel> savpe_panel_;
     simulation::SavpeControls savpe_controls_;
     std::size_t savpe_car_ = SIZE_MAX;
@@ -2487,6 +2632,7 @@ private:
     int consist_choice_ = -1;
     std::string pending_load_;
     bool pending_path_ = false;
+    std::optional<StartAt> start_at_; // with pending_path_: there, not on the chosen path (till one is chosen)
     std::optional<std::size_t> pending_uncouple_; // uncouple the driven train before this car
     std::optional<bool> pending_couple_;          // couple the driven train at its front (true) or rear
     // The open car menu: a coupling (the joint at a car's end) or a bogie.
@@ -2508,6 +2654,8 @@ private:
     };
     std::optional<CarMenu> car_menu_;
     const CargoCatalog* cargo_catalog_ = nullptr;
+    // Cars whose consist's cargo no pickup works, told in the log already.
+    mutable std::set<std::string> consist_cargo_told_;
     std::set<std::pair<std::uint64_t, std::size_t>> cargo_dirty_; // cars whose loads changed here, by train id
     double cargo_sent_at_ = -1.0;
     // Cargo models the cars' loads need (submit asks, update loads them).
@@ -2556,6 +2704,28 @@ private:
     std::size_t merge_units(const simulation::Train* survivor, const simulation::Train* absorbed, bool absorbed_ahead,
                             bool absorbed_turned, bool announce = true);
     std::string message_;
+    // The player's own control desk and the cab it works (step_desk).
+    void step_desk(float dt, bool live, const std::optional<glm::vec3>& eye);
+    // The cab now, made again when it is another (its driving car, its DLLs, its plugin).
+    void refresh_hands(bool live, const std::optional<glm::vec3>& eye);
+    [[nodiscard]] bool hands_alive() const;
+    void read_cab(CabReadout& out) const;
+    // The car of those hands; of a locomotive without a cab, the driven one.
+    [[nodiscard]] std::size_t cab_car_or_driven() const;
+    // Forward in the reverser's terms: +1, or -1 in a cab that faces the train's rear.
+    [[nodiscard]] int cab_forward() const;
+    Desks* desks_ = nullptr;
+    struct HandsOf {
+        enum class Kind : std::uint8_t { none, dll, helper, plugin, keys } kind = Kind::none;
+        std::uint32_t serial = 0; // LegacyCab::serial
+        const void* of = nullptr;
+        std::size_t car = SIZE_MAX;
+        bool own_brakes = false;
+        bool operator==(const HandsOf&) const = default;
+    };
+    HandsOf hands_of_;
+    std::weak_ptr<const void> hands_owner_; // the plugin's or the handles'
+    std::unique_ptr<CabHands> hands_;
     ModNodes mod_nodes_; // set_mod_nodes
     ModColours mod_colours_; // set_mod_colours
 };

@@ -36,10 +36,36 @@ RouteInstance* State::instance(RouteInstanceId id) {
     return nullptr;
 }
 
-const RouteInstance* State::from_signal(const Infrastructure& infra, SignalId signal) const {
+std::vector<RouteInstanceId> State::chain(RouteInstanceId from) const {
+    std::vector<RouteInstanceId> found;
+    for (const auto* inst = instance(from); inst && std::find(found.begin(), found.end(), inst->id) == found.end(); inst = instance(inst->next))
+        found.push_back(inst->id);
+    return found;
+}
+
+std::vector<RouteInstanceId> State::cancelled_with(RouteInstanceId id) const {
+    auto found = chain(id);
+    std::erase_if(found, [&](const RouteInstanceId other) {
+        const auto& inst = *instance(other);
+        return other != id && (inst.phase == Phase::cancelling || inst.phase == Phase::closed_by_train || inst.entered());
+    });
+    return found;
+}
+
+const RouteInstance* State::before(RouteInstanceId id) const {
     for (const auto& r : routes)
-        if (r.phase != Phase::waiting && r.phase != Phase::beyond && infra.at(r.route).start == signal) return &r;
+        if (id != RouteInstanceId::none && r.next == id) return &r;
     return nullptr;
+}
+
+const RouteInstance* State::from_signal(const Infrastructure& infra, SignalId signal) const {
+    const RouteInstance* used = nullptr;
+    for (const auto& r : routes) {
+        if (r.phase == Phase::waiting || r.phase == Phase::beyond || infra.at(r.route).start != signal) continue;
+        if (r.phase != Phase::closed_by_train) return &r;
+        if (!used) used = &r;
+    }
+    return used;
 }
 
 const TrainMark* State::train_in(SectionId section) const {
@@ -309,7 +335,34 @@ void World::Impl::release(RouteInstance& instance, std::size_t index) {
 
 void World::Impl::unlock_all(RouteInstance& instance) {
     for (std::size_t i = 0; i < instance.progress.size(); ++i)
-        if (instance.progress[i] != 2) release(instance, i);
+        if (instance.progress[i] < 2) release(instance, i);
+}
+
+// A shunting move that goes on past a signal facing it, stands and comes back by that signal
+// ("угловой заезд"; testers 2026-12-26) never comes to the rest of its route. The interlocking lets the
+// rest go once the move has gone: every section it came to is free again, and it left by a route set from
+// a signal of those sections facing the other way, its tail past that signal. Gone any other way (by a
+// hand signal), or with cars left standing there, the route waits as before.
+SignalId World::Impl::turned_back_by(const RouteInstance& inst) const {
+    const auto& r = in.at(inst.route);
+    if (r.kind != RouteKind::shunting || r.beyond_entry || inst.phase != Phase::closed_by_train) return SignalId::none;
+    std::vector<SectionId> came;
+    for (std::size_t i = 0; i < r.sections.size(); ++i) {
+        if (inst.progress[i] != 1) continue;
+        if (st.sections[ix(r.sections[i])].occupancy != Occupancy::free) return SignalId::none;
+        came.push_back(r.sections[i]);
+    }
+    if (came.empty()) return SignalId::none;
+    const auto dir = in.at(r.start).dir;
+    for (const auto& other : st.routes) {
+        if (other.phase != Phase::closed_by_train || other.invitation || other.id == inst.id) continue;
+        const auto& back = in.at(other.route);
+        const auto& signal = in.at(back.start);
+        if (signal.dir == dir || !contains(came, signal.behind) || other.progress.empty()) continue;
+        if (other.progress.front() != 1 && other.progress.front() != 2) continue;
+        return back.start;
+    }
+    return SignalId::none;
 }
 
 // 0: it lives; 1: used and to be set again (auto working); 2: over.
@@ -356,7 +409,7 @@ bool World::Impl::step_instance(RouteInstance& inst) {
         inst.beyond_entered = true;
         changed = true;
     }
-    const bool entered = n > 0 && inst.progress[0] != 0;
+    const bool entered = inst.entered();
     const bool was_used = inst.phase == Phase::closed_by_train;
     if (inst.phase == Phase::cancelling) {
         if (entered && !inst.invitation) {
@@ -386,7 +439,7 @@ bool World::Impl::step_instance(RouteInstance& inst) {
     // Sectional release, two-stage: a section frees once the train has
     // occupied it and the next one, and then left it; in the route's order.
     for (std::size_t i = 0; i < n; ++i) {
-        if (inst.progress[i] == 2) continue;
+        if (inst.progress[i] >= 2) continue;
         if (inst.progress[i] == 0) break;
         const bool last = i + 1 == n;
         bool go = false;
@@ -400,7 +453,14 @@ bool World::Impl::step_instance(RouteInstance& inst) {
         release(inst, i);
         changed = true;
     }
-    if (n > 0 && r.beyond_entry && std::all_of(inst.progress.begin(), inst.progress.end(), [](std::uint8_t p) { return p == 2; })) {
+    if (const auto back = turned_back_by(inst); back != SignalId::none) {
+        unlock_all(inst);
+        say(JournalKind::event, r.station,
+            trf("Route %s: the move has gone back by signal %s, the rest of the route is released", r.name.c_str(), in.at(back).name.c_str()));
+        inst.auto_working = false;
+        return true;
+    }
+    if (n > 0 && r.beyond_entry && std::all_of(inst.progress.begin(), inst.progress.end(), [](std::uint8_t p) { return p >= 2; })) {
         // «Выезд за входной»: the move is out, its way is free behind it; the permission stands.
         inst.phase = Phase::beyond;
         inst.signal_open = false;
@@ -417,7 +477,7 @@ bool World::Impl::step_instance(RouteInstance& inst) {
                     in.at(r.start).name.c_str(), in.at(r.end_signal).name.c_str()));
         return false;
     }
-    if (n > 0 && std::all_of(inst.progress.begin(), inst.progress.end(), [](std::uint8_t p) { return p == 2; })) {
+    if (n > 0 && std::all_of(inst.progress.begin(), inst.progress.end(), [](std::uint8_t p) { return p >= 2; })) {
         if (was_used || inst.phase == Phase::closed_by_train) say(JournalKind::event, r.station, trf("Route %s is used and released", r.name.c_str()));
         else {
             say(JournalKind::event, r.station, trf("Route %s is released", r.name.c_str()));
@@ -450,7 +510,9 @@ void World::Impl::progress() {
             const auto& r = in.at(owner->route);
             for (std::size_t k = 0; k < r.sections.size(); ++k)
                 if (r.sections[k] == id) {
+                    const bool came = owner->progress[k] != 0;
                     release(*owner, k);
+                    if (!came) owner->progress[k] = 3;
                     owner->auto_working = false;
                     touch(*owner);
                     released = true;
@@ -492,6 +554,7 @@ void World::Impl::progress() {
         if (ended_how(inst) == 1) again.push_back(Again{inst.route, inst.by, inst.series});
     }
     for (const auto id : ended) {
+        unlink(id, st.instance(id)->next);
         std::erase_if(st.routes, [&](const RouteInstance& r) { return r.id == id; });
         log.routes.push_back(id);
     }
@@ -519,6 +582,26 @@ bool World::Impl::may_open(const RouteInstance& inst, Reason& why) const {
         why = Reason{ReasonCode::switch_no_control, ref(w.sw), {}, -1, false};
         return false;
     }
+    // The whole way before the train is locked by this route: a section the artificial release has taken out
+    // of it, or is taking out, closes the signal (rules 15). Behind a shunting move the sections go by themselves.
+    bool passed = r.kind == RouteKind::shunting;
+    for (std::size_t k = 0; k < r.sections.size() && k < inst.progress.size(); ++k) {
+        const auto sec = r.sections[k];
+        if (inst.progress[k] >= 2) {
+            if (passed && inst.progress[k] == 2) continue;
+            why = Reason{ReasonCode::not_locked, ref(sec), {}, -1, false};
+            return false;
+        }
+        passed = false;
+        if (st.sections[ix(sec)].release_at == 0) continue;
+        why = Reason{ReasonCode::release_running, ref(sec), {}, -1, false};
+        return false;
+    }
+    if (r.locks_destination())
+        if (const auto& track = st.sections[ix(r.destination)]; track.locked_by == inst.id && track.release_at != 0) {
+            why = Reason{ReasonCode::release_running, ref(r.destination), {}, -1, false};
+            return false;
+        }
     const bool in_use = !inst.progress.empty() && inst.progress[0] != 0;
     if (r.kind == RouteKind::train) {
         for (const auto sec : r.sections)
@@ -554,6 +637,26 @@ bool World::Impl::may_open(const RouteInstance& inst, Reason& why) const {
     return true;
 }
 
+bool World::Impl::waits_for_next(const RouteInstance& inst) const {
+    if (inst.next == RouteInstanceId::none) return false;
+    for (const auto id : st.chain(inst.next)) {
+        const auto& next = *st.instance(id);
+        if (next.phase != Phase::throwing) continue;
+        // Points that have lost their control are not waited for: the signal opens as the next one closed lets it.
+        for (const auto& w : in.at(next.route).switches)
+            if (st.switches[ix(w.sw)].position == Position::moving) return true;
+    }
+    return false;
+}
+
+void World::Impl::unlink(const RouteInstanceId id, const RouteInstanceId next) {
+    for (auto& inst : st.routes)
+        if (inst.next == id) {
+            inst.next = next;
+            touch(inst);
+        }
+}
+
 bool World::Impl::permits(SignalId id) const {
     if (id == SignalId::none) return true;
     const auto& s = in.at(id);
@@ -583,7 +686,8 @@ bool World::Impl::reduced(SignalId id) const {
     const auto* inst = st.from_signal(in, id);
     if (!inst || !inst->signal_open || inst->lit) return false;
     // An exit signal of a side track has no second yellow (two_yellows).
-    return two_yellows(in, in.at(inst->route));
+    const auto& r = in.at(inst->route);
+    return two_yellows(in, r) || (r.three_yellows && !permits(r.next_signal));
 }
 
 bool two_yellows(const Infrastructure& in, const Route& r) {
@@ -596,15 +700,21 @@ std::string lenses_shown(const Infrastructure& in, const SignalId signal) {
     const auto& s = in.at(signal);
     std::string lenses = s.lenses;
     const std::string yellow = "Ж", red = "К";
-    const auto first = lenses.find(yellow);
-    if (lenses.empty() || (first != std::string::npos && lenses.find(yellow, first + yellow.size()) != std::string::npos)) return lenses;
-    bool two = false;
-    for (const auto id : in.routes_from(signal)) two = two || two_yellows(in, in.at(id));
-    if (!two) return lenses;
+    std::size_t has = 0;
+    for (auto at = lenses.find(yellow); at != std::string::npos; at = lenses.find(yellow, at + yellow.size())) ++has;
+    if (lenses.empty() || has >= 3) return lenses;
+    std::size_t needed = 1;
+    for (const auto id : in.routes_from(signal)) {
+        const auto& r = in.at(id);
+        if (r.three_yellows) needed = 3;
+        else if (needed < 2 && two_yellows(in, r)) needed = 2;
+    }
     const auto at = lenses.find(red);
-    lenses.insert(at == std::string::npos ? lenses.size() : at + red.size(), yellow);
+    for (auto n = std::max<std::size_t>(has, 1); n < needed; ++n) lenses.insert(at == std::string::npos ? lenses.size() : at + red.size(), yellow);
     return lenses;
 }
+
+bool invitation_light(const Signal& signal) { return signal.lenses.empty() || signal.lenses.find("Б") != std::string::npos; }
 
 // A departure onto the wrong track: of a stretch with two tracks or more (a single track has none).
 bool World::Impl::wrong_way(const Route& r) const {
@@ -674,9 +784,11 @@ Aspect World::Impl::aspect(SignalId id) const {
                 // track has one yellow and the green for that too (pp. 13, 21). Straight: the yellow,
                 // the green, and the yellow flashing when the next signal is open with two yellows
                 // (p. 13). A departure onto the wrong track, run there by the cab signal: the same
-                // with the lunar white (3.2.4, p. 7; pp. 14, 21, 66).
+                // with the lunar white (3.2.4, p. 7; pp. 14, 21, 66). Onto a part of a track up to the
+                // closed signal that divides it: three yellows (docs/native-signalling.md).
                 const bool next_open = permits(r.next_signal);
-                if (two_yellows(in, r)) a = next_open ? Aspect::two_yellow_flashing : Aspect::two_yellow;
+                if (r.three_yellows && !next_open) a = Aspect::three_yellow;
+                else if (two_yellows(in, r)) a = next_open ? Aspect::two_yellow_flashing : Aspect::two_yellow;
                 else if (!next_open) a = Aspect::yellow;
                 else a = reduced(r.next_signal) ? Aspect::yellow_flashing : Aspect::green;
                 if (by_cab_signal(r)) a = with_white(a);
@@ -691,6 +803,7 @@ static const char* aspect_words(Aspect a) {
     switch (a) {
     case Aspect::yellow: return tr("one yellow");
     case Aspect::two_yellow: return tr("two yellows");
+    case Aspect::three_yellow: return tr("three yellows");
     case Aspect::two_yellow_flashing: return tr("two yellows, the upper one flashing");
     case Aspect::green: return tr("green (a signal's light)");
     case Aspect::white: return tr("lunar white");
@@ -728,7 +841,7 @@ void World::Impl::signals() {
         Reason why;
         const bool can = may_open(inst, why);
         if (can && (!inst.needs_reopen || inst.auto_working)) {
-            if (!inst.signal_open) {
+            if (!inst.signal_open && !waits_for_next(inst)) {
                 inst.signal_open = true;
                 inst.opened = true;
                 inst.needs_reopen = false;
@@ -810,6 +923,11 @@ void World::tick(const Field& field, TickOutput& out) {
 
 World::Preview World::preview(const SetRoute& request) const {
     Preview p;
+    if (request.compound) {
+        p.chain = impl_->find_chain(request, p.reasons);
+        if (!p.chain.empty()) p.route = p.chain.front();
+        return p;
+    }
     const auto* route = impl_->find_route(request);
     if (!route) {
         // A request that names nothing (off a wire) gets a reason about no object.
@@ -869,6 +987,13 @@ void World::set_control(StationId station, Control control, std::uint32_t user) 
     if (s.control == control && s.user == user) return;
     s.control = control;
     s.user = user;
+    impl_->touch(station);
+}
+
+void World::set_compound(const StationId station, const bool on) {
+    auto& s = impl_->st.stations[ix(station)];
+    if (s.compound == on) return;
+    s.compound = on;
     impl_->touch(station);
 }
 

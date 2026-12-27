@@ -20,6 +20,7 @@
 #include <glm/vec3.hpp>
 
 #include <openrts/core/vfs.hpp>
+#include <openrts/editor/unsaved.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/material.hpp>
 #include <openrts/formats/rolling_stock.hpp>
@@ -104,6 +105,9 @@ public:
         }
     }
     [[nodiscard]] bool objects_mode() const noexcept { return objects_mode_; }
+    // The editor draws a car in the Hierarchy's or the Inspector's place
+    // (docs/car-editor.md): this one's are left out of it.
+    void set_claimed(const bool tree, const bool properties) noexcept { tree_claimed_ = tree, properties_claimed_ = properties; }
     // The chosen object's name ("" when nothing is chosen).
     [[nodiscard]] std::string chosen_name(const InspectorWorld& world) const;
     // The editor's F: the camera to the chosen object, as a double click
@@ -114,6 +118,11 @@ public:
     // A click in the scene: the nearest object (world or train car) the ray
     // from `eye` along `direction` meets, by its shape's box.
     void pick(const glm::vec3& eye, const glm::vec3& direction, const InspectorWorld& world);
+    // The car of `train` the ray meets, and how far along the ray: the
+    // nearest thing it meets, or (`through`) the first of the train's cars
+    // by its box whatever stands before it.
+    [[nodiscard]] std::optional<std::pair<std::size_t, float>> pick_car(const glm::vec3& eye, const glm::vec3& direction, const InspectorWorld& world,
+                                                                        std::uint64_t train, bool through) const;
     // The two windows (ImGui).
     void draw(const InspectorWorld& world);
     // The chosen object's box, for the scene's helper lines.
@@ -121,6 +130,16 @@ public:
     // The choice as text: open or not, what is chosen, its shape and
     // primitive states (--capture-inspect).
     [[nodiscard]] std::string report(const InspectorWorld& world) const;
+    // A shape whose materials were changed here and not saved: its file ("":
+    // none); all of them saved to the mod, as their buttons do ("" done, else
+    // why not).
+    [[nodiscard]] std::string unsaved_model() const;
+    std::string save_models(const InspectorWorld& world);
+    // The same, each shape's file as it would be written, for the editor's
+    // autosave; one put back, not saved (false: newer changes of that shape
+    // are here, or it does not read).
+    [[nodiscard]] std::vector<editor::ModelEdit> edits(const InspectorWorld& world) const;
+    bool put_back(const InspectorWorld& world, const editor::ModelEdit& edit);
     // The world object's lamp the lamps' editor holds on (to set it by day,
     // paused too): its tile, UiD and lamp.
     struct HeldLamp {
@@ -161,6 +180,8 @@ private:
         std::uint64_t train{};
         std::size_t car{};
     };
+    // What the ray meets first and how far along it.
+    [[nodiscard]] std::optional<std::pair<float, Selection>> nearest(const glm::vec3& eye, const glm::vec3& direction, const InspectorWorld& world) const;
     // The chosen object as it is now: its shape, its transform, a name.
     struct Resolved {
         core::VirtualPath shape;
@@ -204,6 +225,7 @@ private:
     bool editor_ = false;       // docked in the map editor
     bool editor_picks_ = false; // its Edit tab: a click chooses
     bool objects_mode_ = false; // the editor's live world: only the Model window
+    bool tree_claimed_ = false, properties_claimed_ = false; // set_claimed
     bool editor_edit_ = false;  // its Edit tab shown
     int editor_gizmo_ = -1;     // the lamp gizmo its tool asks (1 move, 0 turn, -1 none)
     char filter_[96]{};
@@ -213,16 +235,23 @@ private:
     std::optional<std::pair<glm::vec3, glm::vec3>> fly_to_;
     // The override being edited, of `edited_shape_`; `dirty_`: not saved.
     std::string edited_shape_;
+    std::optional<core::VirtualPath> edited_path_;
     formats::ShapeOverride edited_;
     bool dirty_ = false;
+    bool look_dirty_ = false; // its materials' part of it (the lamps' is lamp_dirty_)
     std::string status_;
     // The shape's material entries being edited (PBR stage 4), of
     // `material_shape_`; the part chosen; `material_dirty_`: not saved.
     std::string material_shape_;
+    std::optional<core::VirtualPath> material_path_;
     formats::ShapeMaterialFile material_;
     std::uint32_t material_part_ = 0;
     bool material_dirty_ = false;
     std::string material_status_;
+    // Changed and not saved when another shape was chosen: theirs again once
+    // they are, asked about with the rest when the editor closes.
+    std::vector<std::pair<core::VirtualPath, formats::ShapeOverride>> looks_left_;
+    std::vector<std::pair<core::VirtualPath, formats::ShapeMaterialFile>> materials_left_;
     // The lamps' editor: the chosen lamp and State, of the selection
     // `lamp_of_`; held on; `lamp_dirty_`: not saved.
     std::string lamp_of_;

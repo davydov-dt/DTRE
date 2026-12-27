@@ -94,6 +94,17 @@ struct Meta {
     // It shapes the thing as it is made (a car's length, its model, its
     // axles): set only while the thing is made, read at any time.
     bool spawn = false;
+    // For an inspector that sorts a long list of fields (a car's): what the
+    // field stands under ("Brakes"; none: as the structure it is in), and
+    // whether it is one of the few shown at once, the rest under "More".
+    std::string_view group;
+    bool essential = false;
+    // Words parted by '|', each with its Russian as the label: a list's
+    // items' in their order; a choice's values' in the order they are given,
+    // or a small whole number's from 0; a whole number's bits' from the lowest.
+    std::string_view items;
+    std::string_view names;
+    std::string_view bits;
 };
 
 // Who may call a method or hear an event (docs/mods-api.md, the Side column).

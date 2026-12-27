@@ -35,6 +35,8 @@ constexpr TextPair texts[] = {
     {"shape: %s ready", "модель: %s готова"},
     {"shape: loading %s and its textures", "модель: загрузка %s с её текстурами"},
     {"forest clearance: %zu pieces of track and road, %lld ms", "просеки в лесу: участков путей и дорог %zu, %lld мс"},
+    {"environment: the route has none of its own, openRTS's sun and sky are used",
+     "окружение: у маршрута нет своего, взяты солнце и небо openRTS"},
     {"train: %s", "поезд: %s"},
     {"train: no path '%s' on the route", "поезд: на маршруте нет пути '%s'"},
     {"route streaming: 3x3 tiles, async world/shape/ACE jobs", "подгрузка маршрута: 3x3 тайла, мир, модели и ACE грузятся в фоне"},

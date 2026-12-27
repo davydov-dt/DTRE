@@ -6,6 +6,8 @@
 #include <openrts/formats/bmp_tga.hpp>
 #include <openrts/formats/png_file.hpp>
 
+#include "carried_images.hpp"
+
 namespace openrts::assets {
 
 namespace {
@@ -71,14 +73,21 @@ Texture load_texture(const core::Vfs& vfs, const core::VirtualPath& path) {
         }
     }
     std::string error;
-    const auto bytes = vfs.read(path, &error);
+    auto bytes = vfs.read(path, &error);
+    auto kind = lower(path.extension());
+    if (!bytes) {
+        // One a model that is not built carries.
+        if (auto carried = detail::carried_image(vfs, path)) {
+            bytes = std::move(carried->bytes);
+            kind = carried->extension;
+        }
+    }
     if (!bytes) {
         Texture failed;
         failed.error = error.empty() ? "cannot read " + path.str() : error;
         return failed;
     }
     // PNG, BMP, TGA, JPEG by their names; anything else is read as ACE, as before.
-    const auto kind = lower(path.extension());
     auto texture = kind == ".png" || kind == ".bmp" || kind == ".tga" || kind == ".jpg" || kind == ".jpeg" ? import_image(*bytes, kind) : import_ace(*bytes);
     texture.origin.source = path.key();
     return texture;

@@ -136,6 +136,9 @@ struct AirInputs {
     std::vector<bool> joined;
     // TrainSettings::freight_auto_mode.
     bool auto_mode = false;
+    // Train::equalising_leak, atm/min at 5 atm: the physical air's, whose
+    // 395 keeps its УР itself (else the controllers take it off).
+    float equalising_leak{};
 };
 
 // An engine's main reservoir, m³: the stock rules' main_reservoir_volume,

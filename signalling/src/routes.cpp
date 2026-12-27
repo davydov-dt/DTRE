@@ -448,10 +448,7 @@ struct Finder {
             counts.variants += kept - 1;
             for (std::size_t n = 0; n < kept; ++n) {
                 auto route = std::move(found[members[n]]);
-                if (n > 0) {
-                    route.name += " (вариант " + std::to_string(n + 1) + ")";
-                    route.key += " в" + std::to_string(n + 1);
-                }
+                if (n > 0) route.key += " в" + std::to_string(n + 1); // its name says its button (variants.hpp)
                 in.routes.push_back(std::move(route));
                 ends.push_back(end_nodes[members[n]]);
             }

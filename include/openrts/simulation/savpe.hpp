@@ -46,6 +46,7 @@ struct SavpeStop {
     std::string next;                  // "следующая" in the voice that says its name (empty: the device's)
     std::string doors;                 // "двери закрываются" in that voice (empty: the device's)
     bool own = false;                  // its voice is a player's own file
+    bool chosen = false;               // of the voice chosen for the train (savpe_apply_voice)
     [[nodiscard]] bool voiced() const noexcept { return !voice.empty() || !approach.empty() || !arrival.empty(); }
 };
 
@@ -231,6 +232,28 @@ void savpe_add_own_voices(SavpeOwnVoices& own, const std::vector<std::string>& f
 // "следующая" and "двери закрываются"; the installed voices it had are
 // dropped. The number of stops given one.
 std::size_t savpe_apply_own_voices(std::vector<SavpeStop>& stops, const SavpeOwnVoices& own);
+
+// The route's other voices (testers 2026-12-27, chosen for a train in the
+// timetable maker): the folders right inside its own voices' ones
+// (ROUTES/<route>/SOUND/SAVPE, SOUND/OPENRTS/SAVPE/<route>; not inside the
+// folder for every route: those are the routes'), by whatever name their
+// author gave them. A folder is a voice when a sound file right in it is
+// named by a word: one of numbers alone ("1.wav") is a train's recordings,
+// one without sounds something of the author's. The same name in several
+// places (a mod's too) is one voice. By name.
+[[nodiscard]] std::vector<std::string> savpe_other_voices(const core::Vfs& vfs, std::string_view route_folder);
+// The files of the route's own voices: its main ones (`voice` empty), or
+// those of another voice alone (empty when there is no such folder; its
+// name in any case).
+[[nodiscard]] SavpeOwnVoices savpe_read_own_voices(const core::Vfs& vfs, std::string_view route_folder, std::string_view voice = {});
+// Another voice over the ones the stops have, `own` the main ones': a file
+// it has is said, what it lacks stays the main's (a name's file, a whole
+// "сл" one, "следующая" and "двери закрываются"). Not over a stop's file
+// that names it more fully. A stop named by it is announced of parts when
+// there are the phrases for it, not by the main voice's whole recording.
+// `phrases`: the common ones, the voice's over the main's. The number of
+// stops it says.
+std::size_t savpe_apply_voice(std::vector<SavpeStop>& stops, const SavpeOwnVoices& voice, const SavpeOwnVoices& own, const SavpePhrases& phrases);
 // The file a stop's own voice is looked for under: its name without a
 // halt's mark in front and what a file's name cannot have, ".wav" ("о.п.
 // Новая" "Новая.wav").
@@ -246,9 +269,25 @@ struct SavpeVoicing {
     std::size_t own = 0;        // stops voiced by own files
     std::size_t own_files = 0;  // own voice files found for the route
     SavpePhrases phrases;       // the common phrases: own over the line's
+    bool voice_found = false;     // the voice asked for is there (savpe_other_voices)
+    std::size_t voice_stops = 0;  // stops said by it (of `own`)
 };
+// `voice`: another voice of the route over the main one (empty: none; not
+// there: the main one alone).
 SavpeVoicing savpe_voice_stops(std::vector<SavpeStop>& stops, const std::vector<SavpeVoiceLine>& lines,
-                               const std::optional<core::VirtualPath>& script_folder, const core::Vfs& vfs, std::string_view route_folder);
+                               const std::optional<core::VirtualPath>& script_folder, const core::Vfs& vfs, std::string_view route_folder,
+                               std::string_view voice = {});
+
+// The route's voices as they say a path's stops, for the timetable maker:
+// the main one first (its name empty), then the others by name.
+struct SavpeVoiceChoice {
+    std::string name;
+    std::vector<std::uint8_t> says;  // per stop: said by this voice (the main one: said at all)
+    std::vector<std::uint8_t> fixed; // per stop: leaving for it is told with no separate phrases to turn (SavpeDevice::doors_can_lead)
+};
+[[nodiscard]] std::vector<SavpeVoiceChoice> savpe_voice_choices(std::vector<SavpeStop> stops, const std::vector<SavpeVoiceLine>& lines,
+                                                                const std::optional<core::VirtualPath>& script_folder, const core::Vfs& vfs,
+                                                                std::string_view route_folder);
 
 // A train's own announcements in the installed САВПЭ's script (testers
 // 2026-12-21: most lines have whole recordings alone, a folder a train,
@@ -302,6 +341,19 @@ struct SavpeRecordingFit {
 // (leaving: the stop's approach; arriving: its arrival), the others they had dropped.
 void savpe_apply_recording(std::vector<SavpeStop>& stops, const SavpeTrainRecording& recording, const SavpeRecordingFit& fit);
 
+// A platform ahead of the train as it goes, whatever its path says.
+struct SavpePlatform {
+    std::string station; // SavpeStop::station_name
+    double far{};        // m ahead of the leading end to its far end
+    double length{};     // m, from the beginning of the first in its row; < 0: only one end of it is ahead (the train is at it, or it lies past the reach)
+    std::uint32_t item = 0xFFFFFFFFu; // that end's TDB item
+};
+// The platforms within `reach` m of `from` (the leading end, its direction
+// the train's way), through the switches as they lie (node_ahead), in order.
+// Of a station's platforms in a row (savpe_stops has them as one) each is
+// given: the stop is the one whose far end is nearest the path's.
+[[nodiscard]] std::vector<SavpePlatform> savpe_platforms_ahead(const TrackNetwork& network, const TrackLocation& from, double reach);
+
 // Stage 2: the device (docs/savpe.md). It goes by the train's place on its
 // route all along (the testers' choice for a simulator: no path sensor, no
 // "Пуск" clearing it): the stops are the route's, the place is the train's
@@ -311,7 +363,8 @@ struct SavpeAnnouncement {
     enum class Kind : std::uint8_t {
         welcome,   // at the first stop: "добро пожаловать, поезд следует до" the last, "со всеми остановками"
         departure, // standing ~15 s at a stop (or past it): "следующая" B, "двери закрываются"
-        arrival,   // ~200 m before a platform's far end: its name, "следующая" B, or "конечная"
+        arrival,   // at the platform's beginning (SavpeDevice::arrival_at): its name, "следующая" B, or "конечная"
+        terminus,  // ~1000 m before the last one's platform: "перед конечной", its name, "вещи"
     };
     Kind kind = Kind::arrival;
     std::size_t stop{};             // the stop named: the next one leaving, the one reached arriving, the last welcoming
@@ -321,7 +374,21 @@ struct SavpeAnnouncement {
 class SavpeDevice {
 public:
     // When it speaks (docs/savpe.md, stage 2).
+    // The arrival (arrival_at): as the leading end comes to the platform,
+    // and arrival_before before its far end at the latest. A short train
+    // stops at a long platform's beginning (testers 2026-12-26:
+    // Тимашевская-1's are 310-550 m, Прокопьевск's 584; it never came within
+    // 200 m of the end, nothing was said). Not sooner: a slow train is long
+    // in coming (testers 2026-12-26, of 100 m before it). By the place
+    // alone: no signal has a part in it.
     static constexpr double arrival_before = 200.0;  // m before the platform's far end
+    // The last stop told of ahead (testers 2026-12-25): so far before its
+    // platform's beginning (testers 2026-12-26: as the arrival; until then
+    // its far end, so a long platform's was told of nearer), or once the stop
+    // before is behind; with less than terminus_gap to the arrival's place it
+    // is said with the arrival, in one.
+    static constexpr double terminus_before = 1000.0;
+    static constexpr double terminus_gap = 200.0;
     static constexpr float departure_after = 15.0f;  // s standing at a stop
     static constexpr double departure_lead = 15.0;   // s before the timetable's departure
     static constexpr float welcome_after = 3.0f;     // s standing at the first stop
@@ -390,18 +457,47 @@ public:
     [[nodiscard]] bool welcomed() const noexcept { return welcomed_; }
     // ПУСК pressed since the power came (a device without the key: always).
     [[nodiscard]] bool started() const noexcept { return !keyed_ || started_; }
+    // Its train's path changed (edited on the way): it goes on where
+    // `before` was, its ПУСК pressed, its welcome said, ТЕСТ's pause, the
+    // time stood; a stop both have (one platform, in the same order) keeps
+    // what was said of it. Given for each stop here: which of `before`'s it
+    // is (-1: a new one).
+    std::vector<int> carry_on(const SavpeDevice& before);
     // The path's stops its timetable leaves out (savpe_left_out): the
     // welcome's "со всеми остановками, кроме" them.
     void set_left_out(std::vector<SavpeStop> stops) { left_out_ = std::move(stops); }
     // An express (SavpeTimetable::express): its welcome "с остановками".
     void set_express(bool express) noexcept { express_ = express; }
+    // "Двери закрываются" before the next stop (SavpeTimetable::doors_first).
+    void set_doors_first(bool doors_first) noexcept { doors_first_ = doors_first; }
+    // Leaving for stop `next` can have the doors first: it is made of
+    // parts, and is no last stop's.
+    [[nodiscard]] bool doors_can_lead(std::size_t next) const noexcept;
     [[nodiscard]] const std::vector<SavpeStop>& left_out() const noexcept { return left_out_; }
+
+    // The platforms where the train is really going (testers 2026-12-26: a
+    // train taken on another track of the station had the way to the path's
+    // platform, ending 200 m on): the stops of leg `leg` ahead of `place`
+    // (the leading end, where `ahead` was looked from) and within
+    // platform_near of it take their station's platform there: its far end
+    // and its length. The path's again when the train's way has none. The
+    // stops whose platform is another one than before.
+    static constexpr double platform_near = 2000.0;  // m to the path's platform
+    static constexpr double platform_aside = 800.0;  // m between its far end and the other's: not farther
+    static constexpr double platform_reach = platform_near + platform_aside; // savpe_platforms_ahead's
+    std::vector<std::size_t> set_platforms(const std::vector<SavpePlatform>& ahead, double place, std::size_t leg);
+    // Stop i's platform (its far end's TDB item) is not its path's.
+    [[nodiscard]] bool other_platform(std::size_t i) const noexcept { return i < platform_.size() && platform_[i] != stops_[i].item; }
 
     // Off the route: metres along from the train's coordinate (km) by the
     // stops' own (between the two around it, or on from the nearest pair).
     [[nodiscard]] std::optional<double> along_by_km(float km) const;
     // How far past stop i's far end it is still at it (passed_beyond).
     [[nodiscard]] double beyond(std::size_t i) const noexcept;
+    // Where stop i's arrival is said, metres along the route: at its
+    // platform's beginning, arrival_before before its far end at the latest,
+    // not while still at the stop before.
+    [[nodiscard]] double arrival_at(std::size_t i) const noexcept;
 
     [[nodiscard]] const std::vector<SavpeStop>& stops() const noexcept { return stops_; }
     [[nodiscard]] const std::vector<double>& along() const noexcept { return along_; }
@@ -412,16 +508,28 @@ public:
     // + "двери закрываются"; arriving: its name + "следующая" + the next
     // one's (or "конечная"), else its whole phrase. "Следующая" and "двери
     // закрываются" in the voice that says the name where it has them.
+    // The doors first (set_doors_first): "двери закрываются" + "следующая" +
+    // its name, of parts wherever there are the parts; a recording whole
+    // stays as it is, and so do the welcome and all of the last stop's
+    // (testers 2026-12-27).
+    // Leaving for the last stop: "конечная" before the doors. The last stop
+    // ahead (terminus_files, own voices with "перед конечной" only): that,
+    // its name, "вещи"; its arrival is then the name and "конечная", and all
+    // four when it was not told of ahead.
     [[nodiscard]] std::vector<std::string> welcome_files() const;
     [[nodiscard]] std::vector<std::string> departure_files(std::size_t next) const;
     [[nodiscard]] std::vector<std::string> arrival_files(std::size_t stop) const;
+    [[nodiscard]] std::vector<std::string> terminus_files() const;
 
 private:
     std::vector<SavpeStop> stops_;
     std::vector<double> along_;
+    std::vector<double> path_along_, path_length_; // by the path's own platforms (set_platforms)
+    std::vector<std::uint32_t> platform_;          // the platform each stop has now, SavpeStop::item its path's
     SavpePhrases phrases_;
     std::vector<SavpeStop> left_out_;    // the timetable's stops passed: "кроме" them
     bool express_ = false;
+    bool doors_first_ = false;
     std::vector<std::uint8_t> arrived_;  // arrival said
     std::vector<std::uint8_t> departed_; // the departure towards it said
     std::vector<std::uint8_t> stood_;    // the train stood at it
@@ -431,6 +539,8 @@ private:
     float standing_ = 0.0f;
     bool welcomed_ = false;
     bool moved_ = false; // gone on from a stop: no more welcome
+    bool foretold_ = false; // the last stop told of ahead
+    std::optional<double> foretold_at_; // there, metres along
     bool powered_ = true;
     bool keyed_ = false;
     bool started_ = false; // keyed: the first ПУСК since the power came
@@ -447,6 +557,19 @@ private:
     // far end; the first one from start_reach more before it).
     [[nodiscard]] bool at_stop(std::size_t i, double at) const noexcept;
 };
+
+// The train's leading end in metres along a leg of its route, by its two
+// ends (each its place and the way the train's front points there; none: not
+// placed). One end alone on the leg: the other has left it (the train taken
+// on another track of a station) or has not come to it yet. It leads when it
+// lies farther along: then the train's length past the end that is there.
+// It was the rear's place (testers 2026-12-26, Тимашевская-1: the train went
+// back by its length on the screen, and the last stop was never announced).
+// None: neither end on the leg. `hint`, `span`: RouteLeg::locate's;
+// `front_leads` receives which end it is.
+[[nodiscard]] std::optional<double> savpe_leading_end(const RouteLeg& leg, const std::optional<TrackLocation>& front,
+                                                      const std::optional<TrackLocation>& rear, double length, std::size_t hint = 0,
+                                                      std::size_t* span = nullptr, bool* front_leads = nullptr);
 
 // A place of its route found beside the train (route_crossings): its
 // metres along, how far from the end it was looked for at, which end.

@@ -609,13 +609,14 @@ int wheel_survey(const core::Vfs& vfs, const std::vector<std::string>& args) {
                     const auto model = formats::parse_binary_shape_model(*body.body);
                     wheels = formats::shape_wheels(model);
                     // The axle node as TrainView picks it: the first node of
-                    // each WHEELS* name, the lowest of them; its wheel first.
+                    // each WHEELS* name that is a wheel, the lowest of them; its wheel first.
                     std::vector<std::string> names;
                     std::size_t axle = model.matrices.size();
                     for (std::size_t m = 0; m < model.matrices.size() && !wheels.empty(); ++m) {
                         const auto lowered = core::fold_case(model.matrices[m].name);
                         if (!lowered.starts_with("wheels") || std::find(names.begin(), names.end(), lowered) != names.end()) continue;
                         names.push_back(lowered);
+                        if (!formats::rail_wheel(wheels[m])) continue;
                         if (axle == model.matrices.size() || wheels[m].axle < wheels[axle].axle) axle = m;
                     }
                     if (axle < wheels.size()) {

@@ -36,6 +36,7 @@ struct OverlayFrame {
     const Bridge* bridge = nullptr;
     const project::Project* project = nullptr;
     bool shown = true; // the Show menu's "Map overlays"
+    formats::RouteGeo geo; // where the route is on the globe
 };
 
 class OverlayTools {
@@ -75,6 +76,7 @@ private:
     struct Snapshot {
         std::vector<Overlay> overlays; // shown, by order
         std::filesystem::path root;    // the project's folder
+        formats::RouteGeo geo;
         std::uint64_t version = 0;
     };
     struct Image {
@@ -103,6 +105,7 @@ private:
     bool window_open_ = false;
     std::uint32_t picture_size_ = 1024;
     std::optional<Tile> centre_;
+    formats::RouteGeo geo_; // what the pictures are worked out by
     double last_read_ = 0.0;
     double last_want_ = -1.0;
 

@@ -122,6 +122,56 @@ void read_components(Object& object, const json5::Value& components, const Regis
 
 } // namespace
 
+namespace {
+
+// An object as save_scene writes it, `last` of them or not (JSON has no
+// comma after the last one).
+void write_object(std::string& out, const Object& of, const bool strict, const bool last) {
+    const json5::WriteOptions write{.strict = strict};
+    const auto key = [&](const std::string_view name) { return json5::key(name, strict) + ": "; };
+    // JSON5: a comma after every item (diffs that read); JSON: between them.
+    const auto comma = [&](const std::size_t i, const std::size_t count) {
+        return !strict || i + 1 < count ? "," : "";
+    };
+    const auto object = object_item(of);
+    out += "    { ";
+    const json5::Value* components = nullptr;
+    for (const auto& [name, value] : object.members) {
+        if (name == "components") {
+            components = &value;
+            continue;
+        }
+        out += key(name) + json5::write(value, write) + ", ";
+    }
+    out += key("components") + "[\n";
+    for (std::size_t c = 0; c < components->items.size(); ++c) {
+        const auto& component = components->items[c];
+        const auto line = json5::write(component, write);
+        if (line.size() + 8 <= line_limit || component.members.size() < 2) {
+            out += "        " + line + comma(c, components->items.size()) + "\n";
+            continue;
+        }
+        out += "        {\n";
+        const auto* type = component.find("type");
+        const bool copy = type && type->is_string() && type->string == "Prefab";
+        for (std::size_t m = 0; m < component.members.size(); ++m) {
+            const auto& [name, value] = component.members[m];
+            if (copy && name == "overrides" && value.is_array()) {
+                out += "          " + key(name) + "[\n";
+                for (std::size_t n = 0; n < value.items.size(); ++n)
+                    out += "            " + json5::write(value.items[n], write) + comma(n, value.items.size()) + "\n";
+                out += std::string("          ]") + comma(m, component.members.size()) + "\n";
+                continue;
+            }
+            out += "          " + key(name) + json5::write(value, write) + comma(m, component.members.size()) + "\n";
+        }
+        out += std::string("        }") + comma(c, components->items.size()) + "\n";
+    }
+    out += std::string("    ]}") + (strict && last ? "" : ",") + "\n";
+}
+
+} // namespace
+
 json5::Value scene_to_json5(const Scene& scene) {
     json5::Value objects;
     objects.kind = json5::Kind::array;
@@ -138,53 +188,34 @@ json5::Value scene_to_json5(const Scene& scene) {
 }
 
 std::string save_scene(const Scene& scene, const SaveOptions& options) {
-    const bool strict = options.strict;
-    const json5::WriteOptions write{.strict = strict};
-    const auto key = [&](const std::string_view name) { return json5::key(name, strict) + ": "; };
-    // JSON5: a comma after every item (diffs that read); JSON: between them.
-    const auto comma = [&](const std::size_t i, const std::size_t count) {
-        return !strict || i + 1 < count ? "," : "";
-    };
-    const auto tree = scene_to_json5(scene);
-    const auto& objects = tree.find("objects")->items;
+    std::vector<const Object*> objects;
+    for (const Object* object : scene.ordered())
+        if (!derived(*object)) objects.push_back(object);
+    std::string out = scene_text_head(options);
+    for (std::size_t i = 0; i < objects.size(); ++i) write_object(out, *objects[i], options.strict, i + 1 == objects.size());
+    out += scene_text_foot(options);
+    return out;
+}
 
+std::string scene_text_head(const SaveOptions& options) {
+    const auto key = [&](const std::string_view name) { return json5::key(name, options.strict) + ": "; };
     std::string out;
-    if (!strict) out += "// openRTS scene\n";
+    if (!options.strict) out += "// openRTS scene\n";
     out += "{\n";
     out += "  " + key("format") + json5::quote(format_name) + ",\n";
     out += "  " + key("version") + std::to_string(scene_format_version) + ",\n";
     out += "  " + key("objects") + "[\n";
-    for (std::size_t i = 0; i < objects.size(); ++i) {
-        const auto& object = objects[i];
-        out += "    { ";
-        const json5::Value* components = nullptr;
-        for (const auto& [name, value] : object.members) {
-            if (name == "components") {
-                components = &value;
-                continue;
-            }
-            out += key(name) + json5::write(value, write) + ", ";
-        }
-        out += key("components") + "[\n";
-        for (std::size_t c = 0; c < components->items.size(); ++c) {
-            const auto& component = components->items[c];
-            const auto line = json5::write(component, write);
-            if (line.size() + 8 <= line_limit || component.members.size() < 2) {
-                out += "        " + line + comma(c, components->items.size()) + "\n";
-                continue;
-            }
-            out += "        {\n";
-            for (std::size_t m = 0; m < component.members.size(); ++m) {
-                const auto& [name, value] = component.members[m];
-                out += "          " + key(name) + json5::write(value, write) + comma(m, component.members.size()) + "\n";
-            }
-            out += std::string("        }") + comma(c, components->items.size()) + "\n";
-        }
-        out += std::string("    ]}") + comma(i, objects.size()) + "\n";
-    }
-    out += std::string("  ]") + (strict ? "" : ",") + "\n";
-    out += "}\n";
     return out;
+}
+
+std::string scene_text_object(const Object& object) {
+    std::string out;
+    if (!derived(object)) write_object(out, object, false, false);
+    return out;
+}
+
+std::string scene_text_foot(const SaveOptions& options) {
+    return std::string("  ]") + (options.strict ? "" : ",") + "\n}\n";
 }
 
 LoadResult scene_from_json5(const json5::Value& tree, const Registry& registry) {
@@ -269,8 +300,6 @@ json5::Value object_to_json5(const Object& object) {
 }
 
 Object* object_from_json5(Scene& scene, const json5::Value& state, const Registry& registry, std::vector<std::string>* warnings) {
-    std::vector<std::string> ignored;
-    auto& said = warnings ? *warnings : ignored;
     const auto* id_value = state.is_object() ? state.find("id") : nullptr;
     ObjectId id = 0;
     if (!id_value || !object_id(*id_value, id)) return nullptr;
@@ -288,22 +317,28 @@ Object* object_from_json5(Scene& scene, const json5::Value& state, const Registr
     } else if (object->parent() != parent || (index != static_cast<std::size_t>(-1) && object->index() != index)) {
         scene.set_parent(*object, parent, index);
     }
+    object_state_from_json5(*object, state, registry, warnings);
+    return object;
+}
+
+void object_state_from_json5(Object& object, const json5::Value& state, const Registry& registry, std::vector<std::string>* warnings) {
+    std::vector<std::string> ignored;
+    auto& said = warnings ? *warnings : ignored;
     const auto* name = state.find("name");
-    object->name = name && name->is_string() ? name->string : std::string();
+    object.name = name && name->is_string() ? name->string : std::string();
     const auto* active = state.find("active");
-    object->active = !(active && active->is_boolean() && !active->boolean);
+    object.active = !(active && active->is_boolean() && !active->boolean);
     // Its components as the state has them: the others off, the Transform
     // back to its defaults first (a member missing keeps what it has).
     std::vector<const Component*> gone;
-    for (const auto& component : object->components())
-        if (component.get() != &object->transform()) gone.push_back(component.get());
-    for (const auto* component : gone) object->remove(*component);
-    object->transform().position = glm::dvec3(0.0);
-    object->transform().rotation = glm::identity<glm::quat>();
-    object->transform().scale = glm::vec3(1.0f);
-    object->transform().unknown.clear();
-    if (const auto* components = state.find("components")) read_components(*object, *components, registry, said);
-    return object;
+    for (const auto& component : object.components())
+        if (component.get() != &object.transform()) gone.push_back(component.get());
+    for (const auto* component : gone) object.remove(*component);
+    object.transform().position = glm::dvec3(0.0);
+    object.transform().rotation = glm::identity<glm::quat>();
+    object.transform().scale = glm::vec3(1.0f);
+    object.transform().unknown.clear();
+    if (const auto* components = state.find("components")) read_components(object, *components, registry, said);
 }
 
 json5::Value objects_to_json5(const std::span<const Object* const> roots) {

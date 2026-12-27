@@ -10,6 +10,7 @@
 #include <openrts/formats/route_database.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
+#include <openrts/ui/station_route_text.hpp>
 #include <openrts/ui/weather_controls.hpp>
 
 #include "viewer_state.hpp"
@@ -44,6 +45,15 @@ std::optional<net::ConsolePlace> consist_place(const core::Vfs& vfs, const std::
         place.cars.push_back({.folder = net::from_utf8(entry.folder), .name = net::from_utf8(entry.name), .engine = entry.engine,
                               .flipped = entry.flipped, .cold = entry.cold, .handbrake = entry.handbrake ? *entry.handbrake : -1.0f,
                               .chocks = entry.place_drag});
+        // Its FreightAnim blocks that name a cargo: the server loads the car
+        // by them as by a consist of its own (docs/cargo.md, "Loaded from the
+        // start"). The rest (objects fastened to the car) the server needs not.
+        for (const auto& f : entry.freight) {
+            if (f.remove || (f.cargo_type.empty() && f.cargo_object.empty())) continue;
+            if (place.cars.back().freight.size() >= net::console_freight_most) break;
+            place.cars.back().freight.push_back({.cargo_type = f.cargo_type, .cargo_object = f.cargo_object, .mass = f.mass, .volume = f.volume,
+                                                 .area = f.area, .placed = f.placed, .position = f.position});
+        }
     }
     if (place.cars.empty()) {
         error = "the consist has no cars";
@@ -118,6 +128,33 @@ void new_train_chocks(int& chocks) {
     const char* labels[] = {tr("no chocks"), tr("chocks under the head"), tr("chocks under the tail"), tr("chocks under both ends")};
     ImGui::SetNextItemWidth(190.0f);
     ImGui::Combo("##new_chocks", &chocks, labels, 4);
+}
+
+void new_train_cargo(simulation::OwnCargoChoice& choice, const std::vector<std::pair<std::uint16_t, std::string>>& cargoes) {
+    if (cargoes.empty()) return;
+    const auto found = std::find_if(cargoes.begin(), cargoes.end(), [&](const auto& c) { return c.first == choice.kind; });
+    const std::string chosen = choice.mixed ? std::string(tr("a mix")) : found != cargoes.end() ? found->second : std::string(tr("not named"));
+    // The field beside the list, or under it in a narrow panel.
+    const float room = ImGui::GetContentRegionAvail().x;
+    const float width = (std::min)(330.0f, room);
+    const float field = 60.0f + ImGui::CalcTextSize(tr("cars")).x + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetNextItemWidth(width);
+    if (ImGui::BeginCombo("##new_cargo", trf("cars' cargo: %s", chosen.c_str()).c_str())) {
+        if (ImGui::Selectable(tr("not named"), !choice.named())) choice = {.cars = choice.cars};
+        if (ImGui::Selectable(tr("a mix"), choice.mixed)) choice = {.mixed = true, .cars = choice.cars};
+        for (const auto& [kind, name] : cargoes)
+            if (ImGui::Selectable((name + "##cargo" + std::to_string(kind)).c_str(), !choice.mixed && choice.kind == kind)) choice = {.kind = kind, .cars = choice.cars};
+        ImGui::EndCombo();
+    }
+    // On the first so many of them from the head; empty or 0: on all.
+    char cars[8]{};
+    if (choice.cars) std::snprintf(cars, sizeof cars, "%u", static_cast<unsigned>(choice.cars));
+    if (width + field <= room) ImGui::SameLine();
+    ImGui::BeginDisabled(!choice.named());
+    ImGui::SetNextItemWidth(60.0f);
+    if (ImGui::InputTextWithHint((std::string(tr("cars")) + "##new_cargo_cars").c_str(), tr("all"), cars, sizeof cars, ImGuiInputTextFlags_CharsDecimal))
+        choice.cars = static_cast<std::uint32_t>(std::clamp(std::atoi(cars), 0, 9999));
+    ImGui::EndDisabled();
 }
 
 void new_train_kind_and_state(int& kind, int& state) {
@@ -776,6 +813,17 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
                 }
             }
             // A new train.
+            // OPENRTS_TEST_PLACE (automated captures; track_control.cpp): its consist chosen.
+            if (static bool asked = false; const char* text = std::exchange(asked, true) ? nullptr : std::getenv("OPENRTS_TEST_PLACE")) {
+                if (const auto test = simulation::read_test_place(text)) {
+                    for (const auto& path : trains.consist_list())
+                        if (consist_name(path) == test->consist) consist_ = own_cargo_of_ = path;
+                    TrainView::ConsistLayout layout;
+                    if (!consist_.empty() && trains.consist_layout(consist_, layout).empty()) own_cargoes_ = std::move(layout.own_cargoes);
+                    own_cargo_ = test->cargo;
+                    ImGui::SetNextItemOpen(true);
+                }
+            }
             if (ImGui::CollapsingHeader(tr("New train"))) {
                 ImGui::SetNextItemWidth(-FLT_MIN);
                 ImGui::InputTextWithHint("##consist_filter", tr("filter the consists"), consist_filter_, sizeof consist_filter_);
@@ -806,6 +854,14 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
                 new_train_kind_and_state(new_kind_, new_state_);
                 ImGui::SameLine();
                 new_train_chocks(new_chocks_);
+                if (consist_ != own_cargo_of_) {
+                    own_cargo_of_ = consist_;
+                    own_cargo_ = {};
+                    TrainView::ConsistLayout layout;
+                    own_cargoes_.clear();
+                    if (!consist_.empty() && trains.consist_layout(consist_, layout).empty()) own_cargoes_ = std::move(layout.own_cargoes);
+                }
+                new_train_cargo(own_cargo_, own_cargoes_);
                 ImGui::BeginDisabled(consist_.empty() || path_.empty());
                 if (ImGui::Button(tr("Put it on the track"))) {
                     // By its cars: the consist is ours, the server needs only the cars.
@@ -817,6 +873,7 @@ void ConsolePanel::draw(NetSession& net, TrainView& trains, TrackControl* map, c
                         place->kind = static_cast<std::uint16_t>(new_train_kind(new_kind_));
                         place->state = static_cast<std::uint8_t>(new_state_);
                         put_chocks(*place, static_cast<std::uint8_t>(new_chocks_));
+                        trains.name_own_cargo(*place, own_cargo_);
                         net.send_place(*place);
                     } else {
                         net.note(consist_name(consist_) + ": " + error);
@@ -1294,7 +1351,7 @@ void ConsolePanel::dispatching(NetSession& net, TrainView& trains, TrackControl*
 }
 
 void ConsolePanel::route_setting(NetSession& net, const net::ConsoleState& state) {
-    static constexpr const char* states[] = {"waiting", "set", "set part of the way", "the train on it", "left"};
+    static constexpr const char* states[] = {"waiting", "set", "set part of the way", "the train on it", "the train has left it"};
     const auto state_text = [](const net::ConsoleSegment& g) {
         return std::string(tr(g.state < 5 ? states[g.state] : "?")) + ", " + std::to_string(g.thrown) + "/" + std::to_string(g.junctions);
     };
@@ -1355,9 +1412,15 @@ void ConsolePanel::route_setting(NetSession& net, const net::ConsoleState& state
         ImGui::SeparatorText(tr("Routes it can take"));
         const auto& next = net.next_routes();
         const bool current = next && next->train == selected_train_ && next->back == back_;
+        // The routes that stand set already ahead of the train (from the АРМ,
+        // on another dispatcher's map): the list goes on from the last one's
+        // end, one click gives them to the train (2026-12-27).
+        const bool any_standing = current && !next->chain.empty();
+        const bool go_on = any_standing && from_standing_;
         if (current && next->found) {
             const auto after = net::to_utf8(next->after_name);
-            const auto from = next->after != 0 ? (back_ ? trf("From the end of %s, back (it reverses there)", after.c_str()) : trf("From the end of %s", after.c_str()))
+            const auto from = go_on ? trf("From the end of %s", net::to_utf8(next->chain.back().name).c_str())
+                              : next->after != 0 ? (back_ ? trf("From the end of %s, back (it reverses there)", after.c_str()) : trf("From the end of %s", after.c_str()))
                                                 : std::string(back_ ? tr("From the train's rear (it goes rear first)") : tr("From the train's head"));
             ImGui::TextUnformatted(from.c_str());
         }
@@ -1367,17 +1430,46 @@ void ConsolePanel::route_setting(NetSession& net, const net::ConsoleState& state
             picked_.reset();
             next_asked_ = -10.0;
         }
+        if (any_standing && ui::wrapped_checkbox(tr("Go on from the routes set already"), &from_standing_)) picked_.reset();
         ImGui::TextDisabled("%s", tr("green: main track; lilac: onto a wrong track; [П] a platform, then the track's length"));
+        if (any_standing) ImGui::TextDisabled("%s", tr("blue: set already, a click gives it to the train"));
         std::string picked_name;
+        // The second click of a double one: the list under it is another by then.
+        const bool quiet = now - queued_at_ < 0.6;
+        const auto name_of = [](const net::ConsoleRouteChoice& c) {
+            return net::to_utf8(c.station) + ": " + net::to_utf8(c.name) + (c.reverse ? tr(" (from its end)") : "");
+        };
         if (!current) {
             ImGui::TextDisabled("%s", tr("asking the server..."));
         } else if (!next->found) {
             ImGui::TextDisabled("%s", tr("the train is not on the server's track"));
         } else if (ImGui::BeginListBox("##available", ImVec2(-FLT_MIN, (std::max)(ImGui::GetContentRegionAvail().y - 150.0f, 170.0f)))) {
-            if (next->routes.empty()) ImGui::TextDisabled("%s", tr("none from here this way"));
-            for (const auto& c : next->routes) {
-                std::string label = net::to_utf8(c.station) + ": " + net::to_utf8(c.name);
-                if (c.reverse) label += tr(" (from its end)");
+            for (std::size_t k = 0; go_on && k < next->chain.size(); ++k) {
+                const auto& c = next->chain[k];
+                if (ui::standing_route_row(name_of(c).c_str(), ui::standing_route_words(c.standing), ("chain" + std::to_string(k)).c_str()) && !quiet)
+                    queue_routes(net, *next, k + 1, false);
+            }
+            const auto& offered = go_on ? next->onward : next->routes;
+            if (offered.empty()) ImGui::TextDisabled("%s", tr("none from here this way"));
+            for (const auto& c : offered) {
+                std::string label = name_of(c);
+                if (c.standing != 0) {
+                    // The first one ahead of the train: a click gives it to it. Another (behind another
+                    // train): as any route.
+                    const bool first = !go_on && any_standing && next->chain.front().route == c.route && next->chain.front().reverse == c.reverse;
+                    const bool is = picked_ && picked_->first == c.route && picked_->second == c.reverse;
+                    if (is) picked_name = net::to_utf8(c.name);
+                    if (!ui::standing_route_row(label.c_str(), ui::standing_route_words(c.standing), ("next" + std::to_string(c.route) + (c.reverse ? "r" : "")).c_str(), is) || quiet)
+                        continue;
+                    if (first) {
+                        queue_routes(net, *next, 1, false);
+                    } else {
+                        picked_ = std::pair{c.route, c.reverse};
+                        picked_name = net::to_utf8(c.name);
+                        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) queue_routes(net, *next, go_on ? next->chain.size() : 0, true);
+                    }
+                    continue;
+                }
                 if (c.platform) label += " [П]";
                 if (c.track_length > 0.0f) label += ' ' + trf("%.0f m", c.track_length);
                 if (c.distance > 50.0f) label += "  " + trf("in %.1f km", c.distance / 1000.0f);
@@ -1387,14 +1479,16 @@ void ConsolePanel::route_setting(NetSession& net, const net::ConsoleState& state
                 const bool colored = c.wrong_way || c.main_track;
                 if (c.wrong_way) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.8f, 0.55f, 1.0f, 1.0f));
                 else if (c.main_track) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.95f, 0.45f, 1.0f));
-                if (ImGui::Selectable(label.c_str(), is, ImGuiSelectableFlags_AllowDoubleClick)) {
+                if (ImGui::Selectable(label.c_str(), is, ImGuiSelectableFlags_AllowDoubleClick) && !quiet) {
                     picked_ = std::pair{c.route, c.reverse};
                     picked_name = net::to_utf8(c.name);
-                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) set_picked(net, *next);
+                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) queue_routes(net, *next, go_on ? next->chain.size() : 0, true);
                 }
                 if (colored) ImGui::PopStyleColor();
             }
             ImGui::EndListBox();
+            // Offered no more from the end of those set already.
+            if (go_on && picked_name.empty()) picked_.reset();
         }
         ImGui::Checkbox(tr("hold the next"), &hold_);
         ui::same_line_if_fits(110.0f + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(tr("priority")).x);
@@ -1402,8 +1496,10 @@ void ConsolePanel::route_setting(NetSession& net, const net::ConsoleState& state
         ImGui::InputInt(tr("priority"), &priority_);
         priority_ = (std::max)(priority_, 0);
         ImGui::BeginDisabled(!picked_ || !current);
-        const auto set_label = picked_ && !picked_name.empty() ? trf("Set: %s", picked_name.c_str()) : std::string(tr("Set the route picked"));
-        if (ImGui::Button(set_label.c_str()) && current) set_picked(net, *next);
+        const auto set_label = !picked_ || picked_name.empty() ? std::string(tr("Set the route picked"))
+                               : go_on                         ? trf("Set: %s (and those set before it: %zu)", picked_name.c_str(), next->chain.size())
+                                                               : trf("Set: %s", picked_name.c_str());
+        if (ui::wrapped_button((set_label + "##set_route").c_str()) && current) queue_routes(net, *next, go_on ? next->chain.size() : 0, true);
         ImGui::EndDisabled();
         if (!picked_) ImGui::TextDisabled("%s", tr("pick a route in the list (a double click sets it)"));
     }
@@ -1411,7 +1507,7 @@ void ConsolePanel::route_setting(NetSession& net, const net::ConsoleState& state
 
 // Every train's queue (rts_server.exe's lower list).
 void ConsolePanel::all_queues(NetSession& net, const net::ConsoleState& state) {
-    static constexpr const char* states[] = {"waiting", "set", "set part of the way", "the train on it", "left"};
+    static constexpr const char* states[] = {"waiting", "set", "set part of the way", "the train on it", "the train has left it"};
     const auto state_text = [](const net::ConsoleSegment& g) {
         return std::string(tr(g.state < 5 ? states[g.state] : "?")) + ", " + std::to_string(g.thrown) + "/" + std::to_string(g.junctions);
     };
@@ -1450,19 +1546,24 @@ void ConsolePanel::all_queues(NetSession& net, const net::ConsoleState& state) {
     }
 }
 
-// The route picked, queued as the server's "segment" line: from its end,
-// holding the next, rear first when the train runs so from there, its
-// priority.
-void ConsolePanel::set_picked(NetSession& net, const net::ConsoleNext& next) {
-    if (!picked_ || !selected_train_) return;
-    std::string line = "segment " + std::to_string(selected_train_) + " " + std::to_string(picked_->first);
-    if (picked_->second) line += " back";
-    if (hold_) line += " hold";
-    if (next.rear_first) line += " rear";
-    if (priority_ > 0) line += " priority " + std::to_string(priority_);
-    net.send_command(line);
+// Queued as the server's "segment" lines: each from its end, rear first when
+// the train runs so from there, its priority; the last holding the next.
+void ConsolePanel::queue_routes(NetSession& net, const net::ConsoleNext& next, const std::size_t standing, const bool picked) {
+    if (!selected_train_) return;
+    std::vector<std::pair<std::uint32_t, bool>> routes;
+    for (std::size_t k = 0; k < standing && k < next.chain.size(); ++k) routes.emplace_back(next.chain[k].route, next.chain[k].reverse);
+    if (picked && picked_) routes.push_back(*picked_);
+    for (std::size_t k = 0; k < routes.size(); ++k) {
+        std::string line = "segment " + std::to_string(selected_train_) + " " + std::to_string(routes[k].first);
+        if (routes[k].second) line += " back";
+        if (hold_ && k + 1 == routes.size()) line += " hold";
+        if (next.rear_first) line += " rear";
+        if (priority_ > 0) line += " priority " + std::to_string(priority_);
+        net.send_command(line);
+    }
     picked_.reset();
     next_asked_ = -10.0;
+    queued_at_ = ImGui::GetTime();
 }
 
 void ConsolePanel::weather(NetSession& net) {

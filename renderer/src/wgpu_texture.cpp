@@ -17,6 +17,13 @@ namespace {
 
 std::atomic<std::uint64_t> live_bytes{0};
 
+// The rows of a level written at once: a megabyte of them. wgpu copies the
+// bytes of a wgpuQueueWriteTexture with its queue locked, and the frame's own
+// writes wait for it: a loading thread's level of 16 MB held it for all of its.
+[[nodiscard]] std::uint32_t rows_at_once(const std::uint32_t row_bytes) {
+    return (std::max)((1u << 20) / (std::max)(row_bytes, 1u), 1u);
+}
+
 struct MadeTexture {
     WGPUTexture texture = nullptr;
     std::string error;
@@ -141,20 +148,24 @@ WgpuTextureUploadResult upload_rgba8_texture(
             }
             upload_data = padded_rows.data();
         }
-        const WGPUTexelCopyTextureInfo destination{
-            .texture = texture,
-            .mipLevel = static_cast<std::uint32_t>(k),
-            .origin = {.x = 0, .y = 0, .z = 0},
-            .aspect = WGPUTextureAspect_All,
-        };
-        const WGPUTexelCopyBufferLayout layout{
-            .offset = 0,
-            .bytesPerRow = upload_row_bytes,
-            .rowsPerImage = height,
-        };
-        const WGPUExtent3D size{.width = width, .height = height, .depthOrArrayLayers = 1};
-        wgpuQueueWriteTexture(queue, &destination, upload_data, static_cast<std::size_t>(upload_row_bytes) * height, &layout,
-                              &size);
+        const auto step = rows_at_once(upload_row_bytes);
+        for (std::uint32_t y = 0; y < height; y += step) {
+            const auto rows = (std::min)(step, height - y);
+            const WGPUTexelCopyTextureInfo destination{
+                .texture = texture,
+                .mipLevel = static_cast<std::uint32_t>(k),
+                .origin = {.x = 0, .y = y, .z = 0},
+                .aspect = WGPUTextureAspect_All,
+            };
+            const WGPUTexelCopyBufferLayout layout{
+                .offset = 0,
+                .bytesPerRow = upload_row_bytes,
+                .rowsPerImage = rows,
+            };
+            const WGPUExtent3D size{.width = width, .height = rows, .depthOrArrayLayers = 1};
+            wgpuQueueWriteTexture(queue, &destination, upload_data + static_cast<std::size_t>(y) * upload_row_bytes,
+                                  static_cast<std::size_t>(upload_row_bytes) * rows, &layout, &size);
+        }
     }
     wgpuQueueRelease(queue);
     return {.texture = WgpuTexture(texture, bytes)};
@@ -208,15 +219,21 @@ WgpuTextureUploadResult upload_block_texture(const WGPUDevice device, const std:
         // A level's copy covers its whole blocks (its physical size).
         const auto bx = blocks_of((std::max)(width >> k, 1u));
         const auto by = blocks_of((std::max)(height >> k, 1u));
-        const WGPUTexelCopyTextureInfo destination{
-            .texture = texture,
-            .mipLevel = static_cast<std::uint32_t>(k),
-            .origin = {.x = 0, .y = 0, .z = 0},
-            .aspect = WGPUTextureAspect_All,
-        };
-        const WGPUTexelCopyBufferLayout layout{.offset = 0, .bytesPerRow = bx * block_bytes, .rowsPerImage = by};
-        const WGPUExtent3D size{.width = bx * 4, .height = by * 4, .depthOrArrayLayers = 1};
-        wgpuQueueWriteTexture(queue, &destination, levels[k].data(), levels[k].size(), &layout, &size);
+        const auto row_bytes = bx * block_bytes;
+        const auto step = rows_at_once(row_bytes);
+        for (std::uint32_t y = 0; y < by; y += step) {
+            const auto rows = (std::min)(step, by - y);
+            const WGPUTexelCopyTextureInfo destination{
+                .texture = texture,
+                .mipLevel = static_cast<std::uint32_t>(k),
+                .origin = {.x = 0, .y = y * 4, .z = 0},
+                .aspect = WGPUTextureAspect_All,
+            };
+            const WGPUTexelCopyBufferLayout layout{.offset = 0, .bytesPerRow = row_bytes, .rowsPerImage = rows};
+            const WGPUExtent3D size{.width = bx * 4, .height = rows * 4, .depthOrArrayLayers = 1};
+            wgpuQueueWriteTexture(queue, &destination, levels[k].data() + static_cast<std::size_t>(y) * row_bytes,
+                                  static_cast<std::size_t>(row_bytes) * rows, &layout, &size);
+        }
     }
     wgpuQueueRelease(queue);
     return {.texture = WgpuTexture(texture, bytes)};

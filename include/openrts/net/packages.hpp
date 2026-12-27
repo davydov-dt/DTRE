@@ -138,7 +138,7 @@ enum class Package : std::uint16_t {
     openrts_weather_effects = 0x45D8,
     // server -> a player of a user-hosted room: the dispatcher powers it
     // gives him (net::OpenrtsHostRights): the host's or an assistant host's.
-    openrts_host_rights = 0x45D7,
+    openrts_host_rights = 0x47FC,
     openrts_train_state = 0x45FB, // owner <-> server: a train's own state (air, switches, DLLs), in parts (net::TrainStatePart)
     openrts_doors = 0x45FC,       // owner -> server -> openRTS players and consoles: the passenger doors open (net::OpenrtsDoors)
     openrts_cab_doors = 0x45FD,   // engineer / helper -> server -> the others on the train: a cab's doors (net::OpenrtsCabDoors)
@@ -201,6 +201,11 @@ enum class Package : std::uint16_t {
     // 2026-12-12). An older openRTS leaves it; the server then takes the
     // last it has.
     openrts_state_ask = 0x45D9,
+    // server -> console, just before its console_next_reply: which of the
+    // station routes in it stand set already, those standing one after
+    // another ahead of the train and the routes on from there
+    // (net::encode_console_standing, 2026-12-27).
+    openrts_console_standing = 0x45D7,
     // Between openRTS's server and openRTS players (docs/net.md, "Players
     // and helpers"); a player sends them only after the server's hello.
     openrts_hello = 0x45F4,   // player -> server after the snapshot, the server's answer back: both are openRTS

@@ -20,6 +20,18 @@ entries (Pavlovsk 1125, Kuban 644, Novokuznetsk 1342; Chernyshevsk and
 Stepy Priazovya declare one more than they hold); openRTS reads the
 entries, not the number.
 
+A route built from an openRTS project gets both files from the contact
+lines of its track scene (`docs/editor.md`, stage 5, part 9;
+`project/catenary_power.hpp`): each stretch that carries a current is an
+electrosection with a substation of its own, 27.5 kV 50 Hz or 3.3 kV
+direct, no drop along it (no `FeederPos`); its `Catenary` pieces run from
+the first mast to the last, the rest of the nodes has no wire. The
+`.trk`'s `Electrified` is not needed for it.
+
+The dispatcher's console hatches the tracks with no wire blue on the
+station diagrams, by the same data (`signalling/route_wire.hpp`,
+docs/native-signalling-implementation.md, "The diagram").
+
 ## The line under an engine
 
 `simulation::Electrification::at(node, offset, point, engine)`, in the order
@@ -141,7 +153,9 @@ it; a snap as it strikes and, while it burns, a hissing buzz (pulsing at
 
 ## Not done
 
-- Drawing the wires from the catenary types (RTS draws them itself).
+- Drawing the wires from the catenary types (RTS draws them itself). The
+  wires of the map editor's contact lines are geometry of the built
+  route.
 - The activity's `SetTrainElectricity`, the dispatcher console's power
   controls (roadmap step 6).
 

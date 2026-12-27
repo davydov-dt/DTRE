@@ -30,6 +30,7 @@
 #include <imgui.h>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
+#include <openrts/ui/look.hpp>
 #endif
 
 namespace openrts::viewer {
@@ -166,8 +167,8 @@ std::optional<Inspector::Resolved> Inspector::resolve(const InspectorWorld& worl
     return std::nullopt;
 }
 
-void Inspector::pick(const glm::vec3& eye, const glm::vec3& direction, const InspectorWorld& world) {
-    if (!world.library) return;
+std::optional<std::pair<float, Inspector::Selection>> Inspector::nearest(const glm::vec3& eye, const glm::vec3& direction, const InspectorWorld& world) const {
+    if (!world.library) return std::nullopt;
     // By the meshes, not the boxes (2026-12-08: a catenary's box, one big
     // cube round its wires, took the clicks meant for what is behind): the
     // boxes the ray goes through, nearest first, each model's triangles
@@ -214,7 +215,30 @@ void Inspector::pick(const glm::vec3& eye, const glm::vec3& direction, const Ins
         const auto t = candidate.model->made_for_editor() ? candidate.model->ray_hit(origin, way) : std::optional<float>{candidate.enter};
         if (t && (!best || *t < best->first)) best = std::pair{*t, candidate.selection};
     }
-    if (best) select(best->second);
+    return best;
+}
+
+void Inspector::pick(const glm::vec3& eye, const glm::vec3& direction, const InspectorWorld& world) {
+    if (const auto met = nearest(eye, direction, world)) select(met->second);
+}
+
+std::optional<std::pair<std::size_t, float>> Inspector::pick_car(const glm::vec3& eye, const glm::vec3& direction, const InspectorWorld& world,
+                                                                 const std::uint64_t train, const bool through) const {
+    if (!world.library || !world.trains) return std::nullopt;
+    if (!through) {
+        const auto met = nearest(eye, direction, world);
+        if (!met || met->second.kind != Selection::Kind::car || met->second.train != train) return std::nullopt;
+        return std::pair{met->second.car, met->first};
+    }
+    // Its cars alone, by their boxes: the nearest one's.
+    std::optional<std::pair<std::size_t, float>> best;
+    for (const auto& car : world.trains->inspected_cars(train)) {
+        const auto* model = car.transform && !car.shape.empty() ? world.library->find(car.shape) : nullptr;
+        if (!model) continue;
+        const auto hit = ray_box(eye, direction, *car.transform, model->bounds());
+        if (hit && (!best || hit->enter < best->second)) best = std::pair{car.index, hit->enter};
+    }
+    return best;
 }
 
 void Inspector::add_selection_lines(const InspectorWorld& world, std::vector<renderer::WideLine>& lines) const {
@@ -273,11 +297,98 @@ void Inspector::fly_to(const InspectorWorld& world) {
     fly_to_ = std::pair{centre + glm::normalize(glm::vec3{1.0f, 0.55f, 1.0f}) * reach, centre};
 }
 
+namespace {
+
+// What was left of a shape, no longer left.
+template <typename File>
+[[nodiscard]] std::optional<File> take_left(std::vector<std::pair<core::VirtualPath, File>>& left, const core::VirtualPath& shape) {
+    const auto it = std::find_if(left.begin(), left.end(), [&](const auto& one) { return one.first.key() == shape.key(); });
+    if (it == left.end()) return std::nullopt;
+    std::optional<File> file(std::move(it->second));
+    left.erase(it);
+    return file;
+}
+
+} // namespace
+
+std::string Inspector::unsaved_model() const {
+    if (material_dirty_ && material_path_) return material_path_->str();
+    if (look_dirty_ && edited_path_) return edited_path_->str();
+    if (!materials_left_.empty()) return materials_left_.front().first.str();
+    return looks_left_.empty() ? std::string() : looks_left_.front().first.str();
+}
+
+std::string Inspector::save_models(const InspectorWorld& world) {
+    // The shapes left first, each made the one being edited.
+    while (!materials_left_.empty() || (material_dirty_ && material_path_)) {
+        const auto shape = material_dirty_ && material_path_ ? *material_path_ : materials_left_.front().first;
+        (void)material_file(world, shape);
+        save_material(world, shape);
+        if (material_dirty_) return material_status_;
+    }
+    while (!looks_left_.empty() || (look_dirty_ && edited_path_)) {
+        const auto shape = look_dirty_ && edited_path_ ? *edited_path_ : looks_left_.front().first;
+        (void)edited(world, shape);
+        save_edit(world, shape);
+        if (look_dirty_) return status_;
+    }
+    return {};
+}
+
+std::vector<editor::ModelEdit> Inspector::edits(const InspectorWorld& world) const {
+    std::vector<editor::ModelEdit> out;
+    std::string mod = trim(mod_);
+    if (mod.empty()) mod = default_mod;
+    const auto add = [&](const core::VirtualPath& shape, const bool material, std::string bytes) {
+        const auto file = material ? renderer::shape_material_path(shape) : renderer::shape_override_path(shape);
+        out.push_back({.shape = shape.str(), .material = material, .file = world.root / "MODS_OPENRTS" / from_utf8(mod) / from_utf8(file.str()), .bytes = std::move(bytes)});
+    };
+    const auto material = [&](const core::VirtualPath& shape, const formats::ShapeMaterialFile& data) {
+        add(shape, true, data.empty() ? std::string() : formats::write_shape_material(data));
+    };
+    const auto look = [&](const core::VirtualPath& shape, const formats::ShapeOverride& data) {
+        add(shape, false, data.empty() ? std::string() : formats::write_shape_override(data));
+    };
+    if (material_dirty_ && material_path_) material(*material_path_, material_);
+    if (look_dirty_ && edited_path_) look(*edited_path_, edited_);
+    for (const auto& [shape, data] : materials_left_) material(shape, data);
+    for (const auto& [shape, data] : looks_left_) look(shape, data);
+    return out;
+}
+
+bool Inspector::put_back(const InspectorWorld& world, const editor::ModelEdit& edit) {
+    const auto shape = core::VirtualPath::parse(edit.shape);
+    if (!shape) return false;
+    for (const auto& now : edits(world))
+        if (now.material == edit.material && core::fold_case(now.shape) == core::fold_case(edit.shape)) return false;
+    if (edit.material) {
+        formats::ShapeMaterialFile data;
+        if (!edit.bytes.empty()) data = formats::parse_shape_material(edit.bytes, renderer::shape_material_path(*shape).str());
+        if (!data.ok()) return false;
+        // Left as another shape's edits are when the next one is chosen.
+        if (material_shape_ == shape->key()) material_shape_.clear();
+        renderer::hold_shape_material(*shape, data);
+        if (world.library) world.library->notify_changes({renderer::shape_material_path(*shape)});
+        materials_left_.emplace_back(*shape, std::move(data));
+    } else {
+        formats::ShapeOverride data;
+        if (!edit.bytes.empty()) data = formats::parse_shape_override(edit.bytes);
+        if (edited_shape_ == shape->key()) edited_shape_.clear();
+        renderer::hold_shape_override(*shape, data);
+        if (world.library) world.library->notify_changes({renderer::shape_override_path(*shape)});
+        looks_left_.emplace_back(*shape, std::move(data));
+    }
+    return true;
+}
+
 formats::ShapeOverride& Inspector::edited(const InspectorWorld& world, const core::VirtualPath& shape) {
     if (edited_shape_ != shape.key()) {
+        if (look_dirty_ && edited_path_ && !edited_shape_.empty()) looks_left_.emplace_back(*edited_path_, std::move(edited_));
+        auto left = take_left(looks_left_, shape);
         edited_shape_ = shape.key();
-        edited_ = world.vfs ? renderer::find_shape_override(*world.vfs, shape) : formats::ShapeOverride{};
-        dirty_ = false;
+        edited_path_ = shape;
+        dirty_ = look_dirty_ = left.has_value();
+        edited_ = left ? std::move(*left) : world.vfs ? renderer::find_shape_override(*world.vfs, shape) : formats::ShapeOverride{};
         status_.clear();
     }
     return edited_;
@@ -312,19 +423,22 @@ void Inspector::save_edit(const InspectorWorld& world, const core::VirtualPath& 
     }
     const bool added = list_mod(world.root, mod);
     remember("inspector_mod", mod);
-    dirty_ = false;
+    dirty_ = look_dirty_ = false;
     status_ = edited_.empty() ? trf("Removed: %s", utf8(relative).c_str()) : trf("Saved: %s", utf8(relative).c_str());
     if (added) status_ += std::string("\n") + tr("The mod was added to openrts.ini: it is mounted from the next start (here the change is on already).");
 }
 
 formats::ShapeMaterialFile& Inspector::material_file(const InspectorWorld& world, const core::VirtualPath& shape) {
     if (material_shape_ != shape.key()) {
+        if (material_dirty_ && material_path_ && !material_shape_.empty()) materials_left_.emplace_back(*material_path_, std::move(material_));
+        auto left = take_left(materials_left_, shape);
         material_shape_ = shape.key();
-        material_ = world.vfs ? renderer::find_shape_material(*world.vfs, shape) : formats::ShapeMaterialFile{};
+        material_path_ = shape;
+        material_ = left ? std::move(*left) : world.vfs ? renderer::find_shape_material(*world.vfs, shape) : formats::ShapeMaterialFile{};
         material_.error.clear();
         material_.warnings.clear();
         material_part_ = 0;
-        material_dirty_ = false;
+        material_dirty_ = left.has_value();
         material_status_.clear();
     }
     return material_;
@@ -368,8 +482,9 @@ void Inspector::draw(const InspectorWorld& world) {
 #ifdef OPENRTS_HAS_IMGUI
     apply_lamp_requests(world);
     if (!open_) return;
-    if (!objects_mode_) draw_tree(world);
-    if (open_) draw_properties(world);
+    if (!objects_mode_ && !tree_claimed_) draw_tree(world);
+    // (In the live world its properties are the Model window, not that place.)
+    if (open_ && (objects_mode_ || !properties_claimed_)) draw_properties(world);
 #else
     (void)world;
 #endif
@@ -384,22 +499,32 @@ void Inspector::draw_tree(const InspectorWorld& world) {
 #ifdef OPENRTS_HAS_IMGUI
     ImGui::SetNextWindowPos({16.0f, 96.0f}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize({380.0f, 560.0f}, ImGuiCond_FirstUseEver);
+    // In the map editor: its Hierarchy, docked, never closed, in its look.
+    const ui::look::Scope editor_look(editor_);
+    if (editor_) ui::dockable_next_window();
     hud::push_window_style(20.0f, 16.0f, true);
     ImGui::SetNextWindowBgAlpha(0.96f);
-    const std::string title = std::string(tr("Inspector: the map's objects")) + "###inspector_tree";
-    if (!ImGui::Begin(title.c_str(), &open_, ImGuiWindowFlags_NoCollapse)) {
+    const std::string title = std::string(editor_ ? tr("Hierarchy") : tr("Inspector: the map's objects")) + "###inspector_tree";
+    if (!ImGui::Begin(title.c_str(), editor_ ? nullptr : &open_, ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
         hud::pop_window_style();
         return;
     }
     hud::push_window_font();
-    ImGui::Checkbox(tr("Choose with a click in the world"), &picking_);
+    if (editor_) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", editor_picks_ ? tr("A click in the world chooses (the Edit tab)") : tr("In the Play tab clicks work the game"));
+        ImGui::PopTextWrapPos();
+    } else {
+        ImGui::Checkbox(tr("Choose with a click in the world"), &picking_);
+    }
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputTextWithHint("##inspector_filter", tr("Filter by name"), filter_, sizeof filter_);
     const std::string filter = lower(trim(filter_));
     const auto shown = [&](const std::string& name) { return filter.empty() || lower(name).find(filter) != std::string::npos; };
     ImGui::Separator();
-    ImGui::BeginChild("##inspector_tree_list");
+    // In the editor's narrow column a long name scrolls sideways.
+    ImGui::BeginChild("##inspector_tree_list", {}, ImGuiChildFlags_None, editor_ ? ImGuiWindowFlags_HorizontalScrollbar : ImGuiWindowFlags_None);
     // The world: the tiles around the camera, their objects by kind and name.
     if (world.instances) {
         std::map<std::pair<std::int32_t, std::int32_t>, std::vector<const renderer::StreamedInstance*>> tiles;
@@ -488,11 +613,12 @@ void Inspector::draw_properties(const InspectorWorld& world) {
 #ifdef OPENRTS_HAS_IMGUI
     ImGui::SetNextWindowPos({412.0f, 96.0f}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize({520.0f, 560.0f}, ImGuiCond_FirstUseEver);
+    const ui::look::Scope editor_look(editor_);
     if (editor_) ui::dockable_next_window();
     hud::push_window_style(20.0f, 16.0f, true);
     ImGui::SetNextWindowBgAlpha(0.96f);
     // The editor's live world: the Model window beside its own Inspector.
-    const std::string title = objects_mode_ ? std::string(tr("Model: lamps and materials")) + "###inspector_model"
+    const std::string title = objects_mode_ ? std::string(tr("Model")) + "###inspector_model"
                                             : std::string(editor_ ? tr("Inspector") : tr("Inspector: properties")) + "###inspector_properties";
     // A narrow window (the editor's dock): the text wraps, the button rows
     // break; what cannot (a wide table) scrolls sideways.
@@ -546,7 +672,7 @@ void Inspector::draw_properties(const InspectorWorld& world) {
                 ImGui::TextUnformatted(tr("Collision"));
                 ImGui::TableSetColumnIndex(1);
                 bool collides = world.trains->object_collides(instance->world_tile_x, instance->world_tile_z, instance->uid);
-                if (ui::wrapped_checkbox(tr("on: the engineer on foot and a sliding car stop at it (off: through it, till the game is closed)"), &collides))
+                if (ui::wrapped_checkbox(tr("a walker and a sliding car stop at it"), &collides))
                     world.trains->set_object_collides(instance->world_tile_x, instance->world_tile_z, instance->uid, collides);
             }
         } else if (selection_.kind == Selection::Kind::car && world.trains) {
@@ -560,10 +686,8 @@ void Inspector::draw_properties(const InspectorWorld& world) {
                 row(tr("Train, car"), text);
                 row(tr("Kind"), car.engine ? tr("locomotive (.eng)") : tr("car (.wag)"));
                 row(tr("File"), car.file);
-                std::snprintf(text, sizeof text, "%.1f t", car.mass / 1000.0f);
-                row(tr("Mass"), text);
-                std::snprintf(text, sizeof text, "%.2f x %.2f x %.2f m", car.width, car.height, car.length);
-                row(tr("Size (W x H x L)"), text);
+                row(tr("Mass"), trf("%.1f t", car.mass / 1000.0f));
+                row(tr("Size (W x H x L)"), trf("%.2f x %.2f x %.2f m", car.width, car.height, car.length));
                 if (!car.library.empty()) row(tr("DLL"), car.library);
             }
         }
@@ -578,13 +702,12 @@ void Inspector::draw_properties(const InspectorWorld& world) {
         }
         if (model) {
             const auto b = model->bounds();
-            std::snprintf(text, sizeof text, "%.2f x %.2f x %.2f m", b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z);
-            row(tr("Box (X x Y x Z)"), text);
+            row(tr("Box (X x Y x Z)"), trf("%.2f x %.2f x %.2f m", b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z));
             std::string levels = std::to_string((std::max)(model->level_distances().size(), std::size_t{1}));
             if (!model->level_distances().empty()) {
                 levels += ":";
                 for (const auto distance : model->level_distances()) levels += " " + std::to_string(static_cast<int>(distance));
-                levels += " m";
+                levels += std::string(" ") + tr("m");
             }
             row(tr("Distance levels"), levels);
         } else {
@@ -616,11 +739,11 @@ void Inspector::draw_materials(const InspectorWorld& world, const core::VirtualP
     bool night = !over.night_textures || *over.night_textures;
     if (ui::wrapped_checkbox(tr("Its night textures at night (TEXTURES\\NIGHT)"), &night)) {
         over.night_textures = night ? std::nullopt : std::optional<bool>{false};
-        dirty_ = true;
+        dirty_ = look_dirty_ = true;
         apply_edit(world, shape);
     }
-    ImGui::TextDisabled("%s", tr("Off: the day's textures at night too, for a shape whose night ones look lit up (only this shape, kept in a mod)."));
-    ImGui::TextWrapped("%s", tr("FullBright materials ignore the sun and the lamps; ticked, one is lit as an ordinary material (only this shape, kept in a mod)."));
+    ImGui::TextDisabled("%s", tr("Off: the day's textures at night too."));
+    ImGui::TextWrapped("%s", tr("FullBright shines by itself; ticked, it is lit as an ordinary material."));
     // The parts (primitive states) with the same texture, shader and light
     // are one row with their count: a shape of a hundred animated pieces
     // (Novokuznetsk's mdd_ScBB1.s, 301 parts of 4 textures) read as 301
@@ -690,7 +813,7 @@ void Inspector::draw_materials(const InspectorWorld& world, const core::VirtualP
             if (ImGui::Checkbox(id.c_str(), &lit)) {
                 for (const auto index : group.indices)
                     over.set_light_material(index, primitive.image, lit ? std::optional<std::int32_t>{-5} : std::nullopt);
-                dirty_ = true;
+                dirty_ = look_dirty_ = true;
                 apply_edit(world, shape);
             }
         }
@@ -707,6 +830,7 @@ void Inspector::draw_materials(const InspectorWorld& world, const core::VirtualP
         renderer::hold_shape_override(shape, std::nullopt);
         if (world.library) world.library->notify_changes({renderer::shape_override_path(shape)});
         edited_shape_.clear();
+        look_dirty_ = false;
     }
     ImGui::EndDisabled();
     if (dirty_) {
@@ -728,9 +852,7 @@ void Inspector::draw_pbr_material(const InspectorWorld& world, const core::Virtu
         ImGui::TextDisabled("%s", tr("The shape is not loaded."));
         return;
     }
-    ImGui::TextWrapped("%s", tr("A part's material for the physically based light: RTS's, then the texture's file (beside it, <texture>.material.json5), "
-                                "then the shape's (<shape>.material.json5). The numbers here are written to the shape's file in the mod "
-                                "(docs/pbr-materials.md)."));
+    ImGui::TextWrapped("%s", tr("The numbers are written to the shape's file in the mod."));
     for (const auto& message : model->material_messages()) ImGui::TextColored({1.0f, 0.75f, 0.3f, 1.0f}, "%s", message.c_str());
     auto& file = material_file(world, shape);
     const auto& primitives = model->primitives();
@@ -862,6 +984,7 @@ void Inspector::draw_pbr_material(const InspectorWorld& world, const core::Virtu
         renderer::hold_shape_material(shape, std::nullopt);
         if (world.library) world.library->notify_changes({renderer::shape_material_path(shape)});
         material_shape_.clear();
+        material_dirty_ = false;
     }
     ImGui::EndDisabled();
     if (material_dirty_) {

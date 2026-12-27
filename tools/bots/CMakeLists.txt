@@ -3,4 +3,5 @@
 add_executable(openrts_bots src/main.cpp)
 set_target_properties(openrts_bots PROPERTIES OUTPUT_NAME openrts-bots)
 openrts_configure_target(openrts_bots)
-target_link_libraries(openrts_bots PRIVATE openrts_net openrts_core)
+# openrts_simulation: the route's track for the bots' cameras (--camera).
+target_link_libraries(openrts_bots PRIVATE openrts_net openrts_simulation openrts_core)

@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -28,6 +29,7 @@
 #include <vector>
 
 #include <openrts/assets/terrain_tile.hpp>
+#include <openrts/formats/route_geo.hpp>
 #include <openrts/formats/route_world.hpp>
 
 namespace openrts::editor {
@@ -84,6 +86,12 @@ struct BrushSettings {
 // What a dab of raise does at the centre at full strength: metres (it
 // scales with the radius: 2.5 % of it).
 [[nodiscard]] double raise_per_dab(const BrushSettings& brush) noexcept;
+// A sample of the route's grid (its column east, its row north) and a height for it.
+struct GroundSample {
+    std::int64_t column = 0;
+    std::int64_t row = 0;
+    double height = 0.0;
+};
 // The brushes whose dabs pile up while the button is held still (the
 // heights' ones), and how often: by time, not by frames (the same at 30 and
 // 240 frames a second; raise at full strength: a quarter of the radius a
@@ -143,10 +151,25 @@ public:
     // The files there a removed tile's (to the trash at the next save),
     // ground in memory there or not.
     [[nodiscard]] bool files_removed(std::int32_t tile_x, std::int32_t tile_z) const;
+    // Its files are there and were not read (held by another program,
+    // broken): left as they are, never written over nor deleted, and no
+    // tile made in its place, till it is forgotten.
+    void keep_files(std::int32_t tile_x, std::int32_t tile_z) { kept_.insert({tile_x, tile_z}); }
+    [[nodiscard]] bool files_kept(std::int32_t tile_x, std::int32_t tile_z) const { return kept_.contains({tile_x, tile_z}); }
+    [[nodiscard]] std::set<TerrainKey> all_kept() const { return kept_; }
     // In memory already: whether it has ground (nullopt: not asked yet).
     [[nodiscard]] std::optional<bool> held(std::int32_t tile_x, std::int32_t tile_z) const;
     void mark_changed(std::int32_t tile_x, std::int32_t tile_z, bool changed = true);
+    // What a tile holds has a number of its own: as it was read, after each
+    // edit; the undo's patches carry them. Back at the number saved (or
+    // read) the tile is not changed any longer.
+    [[nodiscard]] std::uint64_t state(std::int32_t tile_x, std::int32_t tile_z) const;
+    std::uint64_t new_state(std::int32_t tile_x, std::int32_t tile_z); // an edit's end
+    void set_state(std::int32_t tile_x, std::int32_t tile_z, std::uint64_t state); // an undo, a redo
     [[nodiscard]] bool is_changed(std::int32_t tile_x, std::int32_t tile_z) const;
+    // Another number whenever some tile holds something else: what was
+    // worked out of the ground is worked out anew.
+    [[nodiscard]] std::uint64_t edits() const noexcept { return edits_; }
     [[nodiscard]] std::vector<TerrainKey> keys() const; // the tiles in memory
     [[nodiscard]] std::vector<TerrainKey> unsaved() const;
     // Each changed tile's sources written into `folder` (<x>_<z>.terrain.json5
@@ -159,9 +182,22 @@ public:
     // first. An undone made tile's sources deleted.
     bool save(const std::filesystem::path& folder, std::string& error, const std::filesystem::path& msts_tiles = {},
               const std::filesystem::path& project = {});
+    // The files a save takes away with a tile there is no ground of any
+    // longer (a cleared one's MSTS files in `msts_tiles` too).
+    [[nodiscard]] std::vector<std::filesystem::path> files_going(const TerrainKey& key, const std::filesystem::path& folder,
+                                                                 const std::filesystem::path& msts_tiles) const;
     // The trash's item a save here made for the tile: forgotten (put back
-    // or deleted from the Ground window).
+    // or deleted from the Ground window); its folder; one another run of the
+    // editor made.
     void forget_trashed(const TerrainKey& key) { trashed_.erase(key); }
+    [[nodiscard]] std::filesystem::path trashed(const TerrainKey& key) const;
+    void remember_trashed(const TerrainKey& key, std::filesystem::path folder) { trashed_[key] = std::move(folder); }
+    // Waits for its files to come back from the trash (put_back()).
+    [[nodiscard]] bool to_come_back(const TerrainKey& key) const;
+    // Another number whenever this tile holds something else (0: not in
+    // memory); names given anew in it, nothing else changed: renamed().
+    [[nodiscard]] std::uint64_t version(const TerrainKey& key) const;
+    void renamed(const TerrainKey& key);
     // Everything forgotten (asked again), the trash's items too; a tile not
     // changed forgotten (its files changed elsewhere).
     void clear();
@@ -181,9 +217,15 @@ private:
         bool changed = false;
         bool cleared = false;  // the files there a removed tile's
         bool put_back = false; // a removed tile put back: its files back from the trash
+        std::uint64_t state = 0, saved = 0; // what it holds; what its files do
+        std::uint64_t version = 0;          // version()
     };
+    std::uint64_t states_ = 0, versions_ = 0;
+    Entry& entry(const TerrainKey& key); // made with a number of its own
     std::map<TerrainKey, Entry> tiles_;
+    std::uint64_t edits_ = 0;
     std::map<TerrainKey, std::filesystem::path> trashed_; // the trash's item a save made for each
+    std::set<TerrainKey> kept_;                           // files there, not read
     Source source_;
 };
 
@@ -261,8 +303,9 @@ struct HeightmapSettings {
     // Where it lies: by the route's coordinates (its north-west pixel at
     // `corner`, `spacing` metres between pixels), or (geographic) by its
     // corners' latitude and longitude (degrees; the edge pixels' centres on
-    // them), MSTS's map (formats/msts_geo.hpp).
+    // them), on the route as it lies on the globe (`geo`).
     bool geographic = false;
+    formats::RouteGeo geo;
     RoutePoint corner;
     double spacing = 2.0;
     double north = 0.0, south = 0.0, west = 0.0, east = 0.0;
@@ -299,7 +342,7 @@ struct HeightmapImage {
 // top-left one's centre, the edges held.
 [[nodiscard]] double sample_bicubic(const HeightmapImage& image, double px, double py) noexcept;
 // Where a route point falls in the image (pixels from its top-left
-// pixel's centre); nullopt off MSTS's map.
+// pixel's centre); nullopt off the route's map.
 [[nodiscard]] std::optional<std::pair<double, double>> heightmap_pixel(const HeightmapSettings& settings, const HeightmapImage& image,
                                                                       const RoutePoint& point);
 // The route's rectangle it covers (metres from tile (0, 0)'s centre): west,
@@ -340,6 +383,10 @@ public:
     // its area that have no ground. False with `error` (too many tiles).
     bool heightmap(const HeightmapSettings& settings, const HeightmapImage& image, const HeightmapImage* mask, const MakeTile& make,
                    std::string& error);
+
+    // Samples given heights of their own (the ground brought to a track,
+    // track_ground.hpp); those no tile holds are left out. How many were put.
+    std::size_t put_samples(std::span<const GroundSample> given);
 
     // "Add ground" (docs/editor.md 3.3): a tile made at each of `keys` that
     // has no ground (those with ground left as they are), stitched to the

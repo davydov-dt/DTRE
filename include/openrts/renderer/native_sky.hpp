@@ -82,6 +82,9 @@ struct NativeSkyFrame {
     // A thunderstorm (0..1): the layer lower and twice as thick, its base
     // darker (little light from below gets in under a storm).
     float storm = 0.0f;
+    // Ground shown under the horizon where nothing is drawn, the eye this
+    // high over it (m); 0: none, the horizon's haze there (the game's).
+    float ground_below = 0.0f;
     // A lightning flash lighting the clouds round it (lightning.hpp): its
     // place from the eye (m: x east, z north; y above sea), the strike (0:
     // none; while it is the same the clouds' glow round it builds up over

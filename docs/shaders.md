@@ -54,6 +54,42 @@ the sky and nothing else.
 Not yet: picking an edit up while the program runs (the pipelines made
 again).
 
+## Every loop has an end (2026-12-25)
+
+wgpu puts a count of 2^64 turns into every loop of a shader, so that the
+driver's compiler never meets a loop without an end: that is undefined
+behaviour, and the compiler may drop other checks on the strength of it. The
+count does not save the card from a hang (2^64 turns are one), and it costs
+time in every turn.
+
+The program's own modules go without it (`create_own_shader_module`,
+`renderer/src/shader_loops.hpp`), one by one, each only where the text shows
+that every loop in it ends. `shader_loops` reads the WGSL: a loop is proven
+when it is a `for` that counts its own variable up by a constant, to a limit
+with a constant over it (a number, a `const`, `min(…, 8u)`, `clamp(…, 24.0)`),
+and its body leaves the variable alone. So a limit that comes from a buffer is
+written `min(u32(effects.shadow.x), 4u)`, with the number the program itself
+keeps to. A limit that may go round past the ends of its type is none:
+`min(count, 8u) - 1u` is 4294967295 for a count of nought
+(`max(min(count, 8u), 1u) - 1u` is proven).
+
+The count stays in:
+
+- a module with a loop not proven: `while`, `loop`, a limit from a buffer or an
+  `override` as it is. Every module that asks the card for a ray is such
+  (`while (rayQueryProceed(…))`); a ray effect's blur may well not be;
+- every shader read from a folder (`--shader-dir`);
+- the mods' shaders, which never go this way;
+- everything, with `OPENRTS_LOOP_GUARD=1` in the environment (to compare, or
+  when a card's driver is in doubt), and with a wgpu-native that cannot leave it
+  out (`WGPU_OPENRTS_SHADER_MODULE_CHECKS` in its `wgpu.h`).
+
+The checks of buffer and array bounds stay everywhere.
+
+`openrts.shader_loops` fails on a loop not proven anywhere but in the ray
+effects' files (`effects/ray_*`, `effects/radiance_*`), whose modules then keep
+the count; `openrts_shader_loops_test --table` prints every loop with its limit.
+
 ## The move (2026-11-23)
 
 The 39 strings were moved out word for word (a script), each with the
@@ -97,3 +133,84 @@ hundredth of that. `model/depth`'s `vs_depth` does the same with
 `DepthFrame.reference` (the camera's pass: the eye, to the bit as the main
 pass; the shadows': 0, as before). A cab by day differs from before in 2 %
 of its pixels by a unit or two.
+
+## What a pixel pays for (2026-12-25)
+
+A graphics card gives a pixel the registers of the whole shader: a branch
+not taken runs nothing, but what it would need is held all the same, and its
+code lies between the parts that run. The models' shader serves every
+primitive, so a cab without one map of openRTS's paid for all of them.
+
+On the old Radeons (GCN: the RX 400 and 500, the R9, the Vega) that goes by
+steps. A unit of the card has 256 registers for each of its 64 lanes, given
+by fours, for the pixels' groups of 64 and the vertices' alike:
+
+- A pixel shader of at most 128 runs two groups on a unit at a time, a
+  bigger one a single group, with nothing to do while that waits for a
+  texture.
+- The vertices' groups run ahead and wait for the pixels before them, their
+  registers held: AMD's driver lets at least 28 of them wait on the 36 units
+  of each quarter of an RX 580 (`lateAllocVsLimit` in PAL, its open driver
+  library). A pixel shader that does not fit beside a vertex shader has only
+  the units where no vertices wait.
+
+So a pixel shader and its vertex shader stay within 256 together, better
+with at most 128 for the pixels. The models' took 168 and 92 from v0.77.0
+on, 260 together, though a pixel ran only 4 % more instructions. That is the
+likely cause of the cab being 2.4 times slower on an RX 580 than in v0.75.1
+(testers): worked out, not seen on the card ([the RX 580
+again](benchmark.md#the-rx-580-again-v0751-and-v0780-2026-12-25)).
+
+So the models' shader has a short variant (`override plain` in
+`model/interface`; `PipelineKey::plain` and `Impl::plain_for` in
+`model_renderer.cpp`), for a primitive with none of openRTS's material maps,
+no portal and no script mod's colours, in a frame without a debug view, its
+glass without rain or snow on it: nearly all of RTS's content. It leaves out
+the relief, the snow, the packed (ORM), normal, emission and mask maps, the
+second UV set, the portals, the mods' colours, the drops and the debug
+views; the picture is the same. The log's line of a second's times counts
+them (`N primitives (M plain)`); `OPENRTS_PLAIN_SHADERS=off` draws
+everything by the whole shader.
+
+Adding to `shade_model`:
+
+- What an ordinary primitive does not have goes under `!plain`, and into
+  `plain_for` (or `SceneEffects::ordinary`) when a primitive (or a frame)
+  can have it.
+- A value read early and used after the lamps lives through them. Two UV
+  sets with their gradients, kept for the emission map that was read last,
+  took 7 to 9 registers of every pixel: it is read before the light now.
+- An array of `draw` (the pixel's own copy) indexed by a variable takes all
+  its registers for the whole shader: the mask's layers took 16. Such an
+  array is read from the buffer, `draws[slot]`.
+
+What the RX 580's driver (26.12.1) makes of it, opaque / cut-out / glass:
+
+| | registers, a pixel | registers, a vertex | code, KB | texture reads in it |
+|---|---|---|---|---|
+| v0.75.1 | 140 / 143 / 148 | 86 | 27.3 / 28.1 / 49.3 | 17 (opaque) |
+| v0.76.1 | 165 / 166 / 170 | 86 | 30.1 / 30.8 / 51.1 | 20 |
+| v0.77.0, v0.78.0 | 165 / 166 / 170 | 90 | 30.1 / 30.8 / 51.1 | 20 |
+| now, the whole shader | 128 / 128 / 143 | 90 | 29.9 / 30.7 / 50.9 | 20 |
+| now, the short one | 128 / 128 / 128 | 89 | 22.0 / 22.7 / 20.0 | 9 |
+| the ground's (`terrain/terrain`) | 120 | 23 | 35.1 | 16 |
+
+The vertices' four more in v0.77.0 are the position's `@invariant`.
+
+Seen without the card: AMD's Vulkan driver for Windows (`amdvlk64.dll`)
+compiles for a chip that is not in the PC with `AMDVLK_NULL_GPU` in the
+environment (`POLARIS10:gfx803` for the RX 580), and `VK_AMD_shader_info`
+gives a pipeline's registers, the size of its code and its disassembly. The
+SPIR-V is naga's from the module put together as above, the pipeline's
+constants filled in.
+
+Two tests keep it so:
+
+- `openrts.pixel_cost` reads the WGSL as a compiler would (the constants
+  filled in, the branches that never run left out, the calls followed),
+  without a graphics card, and counts the texture reads and the code of the
+  short and the whole shader. Over its limits it fails: raise them only
+  after a look at what a driver makes of the change.
+- `openrts.plain_shader` draws one scene (every light material, a cab,
+  glass, a cut-out, a wire, lamps, openRTS's maps) by both shaders, compares
+  the pixels and counts who takes the short one.

@@ -98,8 +98,9 @@ namespace {
 template <std::size_t N> using Names = std::array<std::string_view, N>;
 constexpr Names<3> occupancy_names{"free", "occupied", "unknown"};
 constexpr Names<4> position_names{"plus", "minus", "moving", "lost"};
-constexpr Names<14> aspect_names{"red",   "yellow",     "two_yellow", "two_yellow_flashing", "green",        "white",       "blue",
-                                 "invitation", "off", "yellow_flashing", "yellow_white", "green_white", "two_yellow_white", "two_yellow_flashing_white"};
+constexpr Names<15> aspect_names{"red",   "yellow",     "two_yellow", "two_yellow_flashing", "green",        "white",       "blue",
+                                 "invitation", "off", "yellow_flashing", "yellow_white", "green_white", "two_yellow_white", "two_yellow_flashing_white",
+                                 "three_yellow"};
 constexpr Names<3> lamp_names{"none", "permissive", "red"};
 constexpr Names<3> control_names{"nobody", "dc", "dsp"};
 constexpr Names<12> phase_names{"requested", "waiting", "locked_preliminary", "locked_full", "throwing", "open",
@@ -108,7 +109,7 @@ constexpr Names<5> role_names{"dsp", "dnc", "admin", "automation", "server"};
 
 constexpr const Names<3>& names_of(Occupancy) { return occupancy_names; }
 constexpr const Names<4>& names_of(Position) { return position_names; }
-constexpr const Names<14>& names_of(Aspect) { return aspect_names; }
+constexpr const Names<15>& names_of(Aspect) { return aspect_names; }
 constexpr const Names<3>& names_of(LampFault) { return lamp_names; }
 constexpr const Names<3>& names_of(Control) { return control_names; }
 constexpr const Names<12>& names_of(Phase) { return phase_names; }
@@ -117,14 +118,14 @@ constexpr const Names<5>& names_of(Role) { return role_names; }
 constexpr Names<5> outcome_names{"done", "queued", "waiting", "refused", "needs_confirmation"};
 constexpr Names<6> journal_names{"event", "command", "refusal", "alarm", "responsible", "bell"};
 constexpr Names<5> graph_names{"appeared", "arrived", "departed", "passed", "left"};
-constexpr Names<3> graph_mark_names{"text", "held", "overtime"};
+constexpr Names<6> graph_mark_names{"text", "held", "overtime", "possession", "warning", "hand"};
 constexpr Names<3> call_names{"none", "ringing", "talking"};
 constexpr Names<3> document_names{"sent", "delivered", "confirmed"};
 constexpr Names<9> voice_names{"join_channel", "leave_channel", "call", "call_all", "cancel", "answer", "decline", "hang_up", "talk"};
 constexpr const Names<5>& names_of(Outcome) { return outcome_names; }
 constexpr const Names<6>& names_of(JournalKind) { return journal_names; }
 constexpr const Names<5>& names_of(GraphEvent::Kind) { return graph_names; }
-constexpr const Names<3>& names_of(GraphMark::Kind) { return graph_mark_names; }
+constexpr const Names<6>& names_of(GraphMark::Kind) { return graph_mark_names; }
 constexpr const Names<3>& names_of(CallState) { return call_names; }
 constexpr const Names<3>& names_of(DocumentStatus) { return document_names; }
 constexpr const Names<9>& names_of(VoiceAction::Kind) { return voice_names; }
@@ -381,6 +382,7 @@ template <class Ar> void fields(Ar& ar, Reason& r) {
     ar("by", r.by);
     ar("eta", r.eta_ticks, std::int64_t{-1});
     ar("waits", r.waits);
+    ar("route", r.route, RouteId::none);
 }
 template <class Ar> void fields(Ar& ar, SectionState& s) {
     ar("rev", s.rev);
@@ -422,6 +424,7 @@ template <class Ar> void fields(Ar& ar, StationState& s) {
     ar("directive_user", s.directive_user);
     ar("by_server", s.directive_by_server);
     ar("dnc", s.dnc, true);
+    ar("compound", s.compound);
 }
 template <class Ar> void fields(Ar& ar, RouteInstance& r) {
     ar("id", r.id);
@@ -446,6 +449,7 @@ template <class Ar> void fields(Ar& ar, RouteInstance& r) {
     ar("consent_wanted", r.consent_wanted);
     ar("consent_missing", r.consent_missing);
     ar("permitted_at", r.permitted_at);
+    ar("next", r.next);
 }
 template <class Ar> void fields(Ar& ar, TrainMark& t) {
     ar("id", t.id);
@@ -682,6 +686,8 @@ Value command_value(const Command& command, const Infrastructure& in) {
             if (b.auto_working) canon::put(v, "auto", canon::boolean(true));
             if (b.route != RouteId::none) canon::put(v, "route", enc(c, b.route));
             if (!b.source.empty()) canon::put(v, "source", canon::text(b.source));
+            if (b.compound) canon::put(v, "compound", canon::boolean(true));
+            if (!b.chain.empty()) canon::put(v, "chain", enc(c, b.chain));
         }
         void operator()(const CancelRoute& b) const {
             canon::put(v, "cmd", canon::text("cancel_route"));
@@ -799,6 +805,8 @@ std::string command_from(const Value& v, const Infrastructure& in, Command& comm
         b.auto_working = canon::flag(v.find("auto"));
         get("route", b.route);
         b.source = canon::string(v.find("source"));
+        b.compound = canon::flag(v.find("compound"));
+        get("chain", b.chain);
         command.body = b;
     } else if (cmd == "cancel_route") {
         CancelRoute b;
@@ -1000,6 +1008,12 @@ template <class Ar> void fields(Ar& ar, GraphMark& m) {
     ar("author", m.author);
     ar("written", m.written);
     ar("removed", m.removed);
+    ar("where", m.where);
+    ar("tracks", m.tracks);
+    ar("planned", m.planned);
+    ar("to_mm", m.to_mm);
+    ar("speed_kmh", m.speed_kmh);
+    ar("event", m.event, GraphEvent::Kind::passed);
 }
 template <class Ar> void fields(Ar& ar, VoiceParty& p) {
     ar("station", p.station);
@@ -1048,6 +1062,7 @@ template <class Ar> void fields(Ar& ar, Clock& k) {
     ar("tick", k.tick);
     ar("speed", k.speed, 1);
     ar("paused", k.paused);
+    ar("start_s", k.start_s, std::int64_t{-1});
 }
 template <class Ar> void fields(Ar& ar, wire::Person& p) {
     ar("user", p.user);
@@ -1246,11 +1261,11 @@ void read_names(const Value& v, const char* key, std::vector<std::string>& names
 namespace wire {
 
 std::string_view type_name(const std::uint32_t type) noexcept {
-    constexpr std::array<std::string_view, 30> names{
+    constexpr std::array<std::string_view, 32> names{
         "sig_line", "sig_people", "sig_seated", "sig_snapshot", "sig_changes", "sig_digest", "sig_reply", "sig_journal", "sig_clock",
         "sig_preview", "sig_graph", "sig_voice", "sig_voice_note", "sig_document", "sig_trainer", "sig_saved", "sig_join", "sig_seat",
         "sig_command", "sig_preview_ask", "sig_resync", "sig_voice_action", "sig_send_document", "sig_act", "sig_set_clock", "sig_save",
-        "sig_trains", "sig_train_number", "sig_mark", "sig_mark_ask"};
+        "sig_trains", "sig_train_number", "sig_mark", "sig_mark_ask", "sig_destinations", "sig_papers"};
     if (type < first_type || type - first_type >= names.size()) return "sig_unknown";
     return names[type - first_type];
 }
@@ -1298,6 +1313,7 @@ bool encode(const Message& message, const Infrastructure& infra, Type& type, std
             canon::put(v, "id", canon::number(static_cast<double>(m.id)));
             canon::put(v, "route", enc(c, m.route));
             if (!m.reasons.empty()) canon::put(v, "reasons", enc(c, m.reasons));
+            if (!m.chain.empty()) canon::put(v, "chain", enc(c, m.chain));
             return true;
         }
         bool operator()(const GraphEvent& m) const {
@@ -1380,6 +1396,7 @@ std::string decode(const Type type, const std::string_view text, const Infrastru
         m.id = static_cast<std::uint64_t>(canon::integer(v.find("id")));
         if (const Value* r = v.find("route")) dec(c, *r, m.route);
         if (const Value* r = v.find("reasons")) dec(c, *r, m.reasons);
+        if (const Value* r = v.find("chain")) dec(c, *r, m.chain);
         out = std::move(m);
         break;
     }
@@ -1560,6 +1577,7 @@ std::string seated_text(const Seated& s, const Infrastructure& infra) {
         canon::put(v, "start_s", canon::number(static_cast<double>(s.start_s)));
         canon::put(v, "simulator", canon::boolean(s.simulator));
         canon::put(v, "voice", canon::boolean(s.voice));
+        canon::put(v, "level", canon::number(static_cast<double>(s.level)));
     }
     return core::json5::write(v);
 }
@@ -1580,6 +1598,8 @@ std::string seated_from(const std::string_view text, const Infrastructure& infra
     out.start_s = canon::integer(v.find("start_s"));
     out.simulator = canon::flag(v.find("simulator"));
     out.voice = canon::flag(v.find("voice"));
+    // A server that does not say it is of the builds before level 5.
+    out.level = static_cast<int>(std::clamp<std::int64_t>(canon::integer(v.find("level"), 4), 1, 1000));
     return c.error;
 }
 

@@ -62,8 +62,8 @@ std::uint64_t LocalSession::send(CommandBody body, std::string reason, std::uint
 
 void LocalSession::preview(std::uint64_t id, const SetRoute& request) {
     if (!up_) return;
-    const auto p = sim_.world().preview(request);
-    queue_.push_back(PreviewAnswer{id, p.route, p.reasons});
+    auto p = sim_.world().preview(request);
+    queue_.push_back(PreviewAnswer{id, p.route, std::move(p.reasons), std::move(p.chain)});
 }
 
 void LocalSession::resync() {
@@ -156,21 +156,25 @@ void LocalSession::tell_graph() {
     const auto& events = sim_.graph_log();
     const auto dropped = sim_.graph_dropped();
     const auto& log = sim_.mark_log();
+    const auto marks_dropped = sim_.marks_dropped();
     if (!graph_told_) {
         graph_told_ = true;
         graph_seen_ = dropped;
-        for (const auto& m : sim_.marks()) queue_.push_back(m);
-        marks_seen_ = log.size();
+        for (const auto& m : sim_.marks())
+            if (for_level(level_, m)) queue_.push_back(m);
+        marks_seen_ = marks_dropped + log.size();
     }
     for (auto i = static_cast<std::size_t>(std::max(graph_seen_, dropped) - dropped); i < events.size(); ++i) queue_.push_back(events[i]);
     graph_seen_ = dropped + events.size();
-    for (; marks_seen_ < log.size(); ++marks_seen_) queue_.push_back(log[marks_seen_]);
+    for (auto i = static_cast<std::size_t>(std::max(marks_seen_, marks_dropped) - marks_dropped); i < log.size(); ++i)
+        if (for_level(level_, log[i])) queue_.push_back(log[i]);
+    marks_seen_ = marks_dropped + log.size();
 }
 
 void LocalSession::mark(GraphMark mark) {
     if (!up_) return;
     const std::string name = people_ != nullptr ? hello_.your_name : std::string();
-    if (auto why = sim_.mark(std::move(mark), hello_.you, name, hello_.station); !why.empty()) {
+    if (auto why = sim_.mark(mark, hello_.you, name, hello_.station); !why.empty()) {
         JournalEntry e;
         e.tick = sim_.tick();
         e.kind = JournalKind::refusal;
@@ -185,7 +189,9 @@ void LocalSession::poll(std::vector<Message>& out) {
     if (up_) tell_graph();
     for (auto& m : queue_) out.push_back(std::move(m));
     queue_.clear();
-    out.push_back(Clock{sim_.tick(), speed_, paused_});
+    // The clock's origin may move (Simulator::set_start_s): this session's hello goes with it.
+    hello_.start_s = sim_.start_s();
+    out.push_back(Clock{sim_.tick(), speed_, paused_, hello_.start_s});
 }
 
 // --- The selector

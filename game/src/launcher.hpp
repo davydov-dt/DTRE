@@ -91,7 +91,8 @@ public:
     [[nodiscard]] std::string command() const;
     [[nodiscard]] std::string network_command() const;
     [[nodiscard]] std::string summary() const;
-    // Opens a tab by its key: single, network, settings.
+    // Opens a tab by its key: single, network, settings, graphics, mods,
+    // benchmark, info.
     void show_tab(std::string_view key);
     // The start's window and renderer choices (MSAA, shading path, HDR,
     // window mode, sound) before run_window_viewer creates them.

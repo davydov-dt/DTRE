@@ -13,6 +13,7 @@ void UndoStack::push(Step step) {
 
 bool UndoStack::undo() {
     if (done_.empty()) return false;
+    if (done_.back().try_undo && !done_.back().try_undo()) return false;
     auto step = std::move(done_.back());
     done_.pop_back();
     if (step.undo) step.undo();
@@ -23,6 +24,7 @@ bool UndoStack::undo() {
 
 bool UndoStack::redo() {
     if (undone_.empty()) return false;
+    if (undone_.back().try_redo && !undone_.back().try_redo()) return false;
     auto step = std::move(undone_.back());
     undone_.pop_back();
     if (step.redo) step.redo();

@@ -10,11 +10,13 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <openrts/net/v2/clock.hpp>
 #include <openrts/net/v2/frames.hpp>
 #include <openrts/net/v2/messages.hpp>
+#include <openrts/net/voice.hpp>
 #include <openrts/net/wire.hpp>
 
 // A TCP connection to an RTS server as a player (docs/net.md;
@@ -140,7 +142,8 @@ public:
     // Why the connection ended on our side (none: the server closed it, or
     // it is open): the server silent too long, or the TCP silent while UDP
     // still came from it (its pongs stopped coming for tcp_stall_ms with the
-    // datagrams alive: TCP stuck in its retries, a new connection is quicker).
+    // datagrams alive: TCP stuck in its retries, a new connection is quicker;
+    // not a dispatcher's console, which has its voice alone by UDP).
     enum class Drop : std::uint8_t { none, silence, tcp_stalled };
     [[nodiscard]] Drop drop() const noexcept { return drop_; }
     // A server silent this long is given up (ms; 45 s, or the server's own
@@ -166,13 +169,18 @@ public:
     [[nodiscard]] std::optional<WorldTaken> world_taken() const;
 
     // openRTS's positions by UDP (net/datagram.hpp, experimental): a UDP
-    // socket to the server's host on `port`, saying hello with `token` once
-    // a second; the packages it brings come with receive()'s.
+    // socket to the server's host on `port`, saying hello with `token` twice
+    // a second and whether the server's datagrams come; the packages it
+    // brings come with receive()'s.
     bool open_datagrams(std::uint64_t token, std::uint16_t port);
     // One package by UDP while the server answers (false: not open or
     // silent for 3 s: send it by TCP).
     bool send_datagram(std::uint16_t id, ByteView body);
     [[nodiscard]] bool datagrams_live() const noexcept;
+    // A frame of our talk (net/voice.hpp; one thread's): by UDP while the
+    // server answers there, with the frames before it to a server that takes
+    // them (revision 6), else by TCP.
+    void send_voice(VoiceFrame frame);
 
 private:
     void read_loop();
@@ -200,7 +208,9 @@ private:
     bool out_failed_ = false; // the socket refused a write
     bool out_idle_ = true;    // nothing queued nor being written
     std::thread writer_;
+    VoiceSender voice_;
     std::string host_; // the server's, as connected to
+    bool console_ = false; // logged in as a dispatcher's console
     std::uintptr_t udp_;
     std::uint64_t token_{};
     std::atomic<bool> udp_running_ = false;
@@ -230,11 +240,15 @@ private:
     std::atomic<Drop> drop_ = Drop::none;
     std::uint32_t newest_revision_ = v2::revision;
     std::optional<v2::Bye> bye_;
-    std::string program_ = "openRTS";
+    std::string program_; // empty: "openRTS <its version>"
     std::string server_program_; // the welcome's (server_program())
     // Revision 3: the server's clock (under queue_mutex_), the last world.
     v2::ServerClock clock_;
     std::optional<WorldTaken> world_;
+    // Revision 5: each player's name as his last whole player_pos had it
+    // (the bytes after his place), put back into the places that come without it
+    // (v2::PlayerAt); the reader's own.
+    std::unordered_map<std::uint32_t, Bytes> player_names_;
 };
 
 // Splits "host:port"; the port defaults to 800 (RTS's).

@@ -130,6 +130,10 @@ public:
     using Post = std::function<void(std::function<void()>)>;
     void set_post(Post post) { post_ = std::move(post); }
     void set_timeout(std::chrono::milliseconds timeout) noexcept { timeout_ = timeout; }
+    // Asked before each call, on the thread it runs on, for what to do
+    // should the call throw: what it began is to be cancelled.
+    using Guard = std::function<std::function<void()>()>;
+    void set_guard(Guard guard) { guard_ = std::move(guard); }
 
     // One request, on any thread (a tool's call waits for the main thread).
     [[nodiscard]] HttpResponse handle(const HttpRequest& request);
@@ -145,6 +149,7 @@ private:
     std::uint16_t port_ = 0;
     bool read_only_ = false;
     Post post_;
+    Guard guard_;
     std::chrono::milliseconds timeout_{60000};
 };
 

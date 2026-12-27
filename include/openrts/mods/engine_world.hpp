@@ -17,6 +17,7 @@
 #include <string_view>
 #include <vector>
 
+#include <openrts/formats/route_geo.hpp>
 #include <openrts/mods/world_data.hpp>
 #include <openrts/simulation/track_geometry.hpp>
 
@@ -56,7 +57,7 @@ namespace openrts::mods::engine {
 // A car's mod components as its definition has them (§6.4): the stock
 // rules' (level 1), then its file's ORTSComponents (level 2).
 [[nodiscard]] std::vector<CarComponentSpec> car_components(const formats::WagonDefinition& definition);
-// Latitude and longitude on MSTS's map.
-[[nodiscard]] std::optional<std::pair<double, double>> lat_lon(const Point& p);
+// Latitude and longitude, by where the route is on the globe.
+[[nodiscard]] std::optional<std::pair<double, double>> lat_lon(const Point& p, const formats::RouteGeo& route);
 
 } // namespace openrts::mods::engine

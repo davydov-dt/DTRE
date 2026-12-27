@@ -18,8 +18,10 @@ MODS_OPENRTS/HD_Kuban_Textures/ROUTES/Kuban_RTS/TEXTURES/brick.ace
 The game sees this texture instead of the original, and the original
 itself does not change.
 
-**Switching it on.** A mod works only when it is listed in the file
-`openrts.ini` at the installation's root, in the `[Mods]` section:
+**Switching it on.** Start menu → "Mods": tick the mod. It works from the
+game's next start. The same can be done by hand: the menu keeps the list in
+the file `openrts.ini` at the installation's root, in the `[Mods]` section
+(the rest of the file it leaves as it is):
 
 ```ini
 [Mods]
@@ -28,8 +30,7 @@ itself does not change.
 ```
 
 The lower the line, the stronger the mod: when two mods change one file,
-the lower one wins. There is no mod switch in the game yet: the list is
-edited in this file.
+the lower one wins. In the menu, "Up" and "Down" move a mod.
 
 > The `RTS/MODS` folder is RTS's own plugin folder; it has nothing to do
 > with openRTS's mods.
@@ -41,7 +42,7 @@ language and can add new things to the game: its own windows and
 captions, objects in the world (say, a barrier that closes before a
 train), lights, sounds, keys, automation for the dispatcher, logic of
 cars. A script mod is known by the file `mod.json5` in its folder. It is
-switched on the same way, with a line in `[Mods]`.
+switched on the same way, in the start menu's "Mods" tab.
 
 Script mods are a new part of openRTS. They come in the release after
 v0.74.2.
@@ -68,7 +69,7 @@ kept and not downloaded again until the mod changes.
 ## Making your own mod
 
 - A content mod: put the files in `MODS_OPENRTS/<name>/` at the same
-  paths as in the installation, and add a line to `[Mods]`.
+  paths as in the installation, and switch it on in the start menu.
 - A script mod: start with the [scripting API](../api/index.md): the
   first mod step by step, and examples.
 

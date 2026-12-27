@@ -151,7 +151,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     for (const auto& s : built.sources)
-        if (s.state == openrts::project::SourceState::State::failed) std::cerr << "failed: " << s.source << ": " << s.message << "\n";
+        if (s.state == openrts::project::SourceState::State::failed) std::cerr << "failed: " << openrts::project::shown_name(s.source) << ": " << s.message << "\n";
     std::cout << utf8(built.output) << ": " << built.built << " built, " << built.skipped << " unchanged, " << built.failed << " failed\n";
     return built.failed ? 2 : 0;
 }

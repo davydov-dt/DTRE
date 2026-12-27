@@ -19,8 +19,9 @@ namespace openrts::server {
 // its speaker, and a table of the talks (talks.csv) with their times: the
 // date, start and end by this computer's clock to the millisecond, the
 // game's time, the speaker, a dispatcher or not, by radio or aloud, how
-// many heard it, the frames lost. A frame lost on the way is written as a lost one (Opus
-// conceals it), so the talk keeps its length.
+// many heard it, the frames lost, the frames the datagrams after them
+// brought back (not among the lost). A frame lost on the way is written as
+// a lost one (Opus conceals it), so the talk keeps its length.
 class VoiceRecorder {
 public:
     VoiceRecorder() = default;
@@ -35,10 +36,12 @@ public:
 
     // One frame of `speaker`'s talk (net::VoiceFrame's fields); `now` the
     // server's seconds, `game_time` the day's in the game, `heard` how many
-    // got this frame. Returns a line for the log when the folder could not
-    // be made (once), else empty.
+    // got this frame; `talk` the talk's number (another: another talk),
+    // `restored` the frame came out of a repeat (net::VoiceCollector's
+    // frames, each once). Returns a line for the log when the folder could
+    // not be made (once), else empty.
     std::string frame(std::uint32_t speaker, std::u16string_view nick, bool dispatcher, bool aloud, std::uint16_t sequence, bool last,
-                      net::ByteView opus, double now, double game_time, std::uint32_t heard);
+                      net::ByteView opus, double now, double game_time, std::uint32_t heard, std::uint8_t talk = 0, bool restored = false);
     // Talks whose frames stopped a second ago ended (their end frame lost).
     void tick(double now);
     // Every talk ended (the server stops).
@@ -57,10 +60,11 @@ private:
         std::uint64_t granule = 0; // the samples written (48 kHz)
         std::vector<net::Bytes> pending;
         std::uint16_t next = 0;
+        std::uint8_t talk = 0;
         std::uint8_t toc = 0;
         std::chrono::system_clock::time_point started;
         double game_started = 0.0, last_at = 0.0;
-        std::uint32_t frames = 0, lost = 0, heard = 0;
+        std::uint32_t frames = 0, lost = 0, restored = 0, heard = 0;
     };
     void begin(Talk& t, std::uint32_t speaker);
     void put(Talk& t, net::Bytes packet);

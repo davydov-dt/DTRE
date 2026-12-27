@@ -396,7 +396,8 @@ AceDecodeResult decode_structured_ace_rgba(const std::string_view bytes) {
     if (!range_fits(channels_offset, channels_size, payload.size()))
         return {.error = "Truncated ACE channel definitions."};
 
-    struct Channel { std::uint8_t bits; std::uint64_t type; };
+    // `component`: the texel's byte it gives.
+    struct Channel { std::uint8_t bits; std::size_t component; };
     std::vector<Channel> channels;
     channels.reserve(header.channel_count);
     bool has_red = false;
@@ -413,7 +414,10 @@ AceDecodeResult decode_structured_ace_rgba(const std::string_view bytes) {
         has_red |= type == red_channel;
         has_green |= type == green_channel;
         has_blue |= type == blue_channel;
-        channels.push_back({static_cast<std::uint8_t>(bits), type});
+        channels.push_back({static_cast<std::uint8_t>(bits), type == red_channel     ? std::size_t{0}
+                                                             : type == green_channel ? std::size_t{1}
+                                                             : type == blue_channel  ? std::size_t{2}
+                                                                                     : std::size_t{3}});
     }
     if (!has_red || !has_green || !has_blue)
         return {.error = "Structured ACE has no complete RGB channels."};
@@ -490,16 +494,13 @@ AceDecodeResult decode_structured_ace_rgba(const std::string_view bytes) {
                 const auto plane_size = channel.bits == 8 ? static_cast<std::size_t>(width)
                                                            : (static_cast<std::size_t>(width) + 7) / 8;
                 if (!range_fits(cursor, plane_size, payload.size())) return {.error = "Truncated ACE channel plane."};
-                for (std::uint32_t x = 0; x < width; ++x) {
-                    const auto value = channel.bits == 8
-                        ? static_cast<std::uint8_t>(payload[cursor + x])
-                        : static_cast<std::uint8_t>(((static_cast<unsigned char>(payload[cursor + x / 8])
-                             >> (7 - (x % 8))) & 1) * 255);
-                    const auto rgba = (static_cast<std::size_t>(y) * width + x) * 4;
-                    if (channel.type == red_channel) pixels[rgba] = value;
-                    else if (channel.type == green_channel) pixels[rgba + 1] = value;
-                    else if (channel.type == blue_channel) pixels[rgba + 2] = value;
-                    else if (channel.type == alpha_channel || channel.type == mask_channel) pixels[rgba + 3] = value;
+                // A plane at a time: its kind asked once, not at each texel.
+                const auto* plane = reinterpret_cast<const std::uint8_t*>(payload.data()) + cursor;
+                auto* out = pixels.data() + static_cast<std::size_t>(y) * width * 4 + channel.component;
+                if (channel.bits == 8) {
+                    for (std::uint32_t x = 0; x < width; ++x, out += 4) *out = plane[x];
+                } else {
+                    for (std::uint32_t x = 0; x < width; ++x, out += 4) *out = ((plane[x / 8] >> (7 - x % 8)) & 1) != 0 ? 255 : 0;
                 }
                 cursor += plane_size;
             }

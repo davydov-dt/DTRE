@@ -2,10 +2,12 @@
 
 #ifdef OPENRTS_HAS_WGPU
 #include <openrts/renderer/depth.hpp>
+#include <openrts/renderer/screen_quads.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 
 #include <glm/matrix.hpp>
 #include "shader_code.hpp"
@@ -45,16 +47,36 @@ struct FrameUniform {
 
 } // namespace
 
+bool paint_texture(const Rgba8ImageView& image) noexcept {
+    if (!image.pixels) return false;
+    const auto& pixels = *image.pixels;
+    std::uint64_t shown = 0, light = 0;
+    for (std::size_t i = 0; i + 3 < pixels.size(); i += 4) {
+        const std::uint64_t alpha = pixels[i + 3];
+        shown += alpha;
+        light += alpha * (std::max)({pixels[i], pixels[i + 1], pixels[i + 2]});
+    }
+    return shown > 0 && light * 10 < shown * 255; // under a tenth of full brightness
+}
+
 struct GlowSpriteRenderer::Impl {
     struct Texture {
         WgpuTexture texture;
         WGPUTextureView view = nullptr;
         WGPUBindGroup group = nullptr;
+        // Paint (paint_texture): once more, premultiplied, its mipmaps made
+        // from that, as the cab's screens have their characters. The file's
+        // clear texels are white and its own mipmaps mix them into the
+        // letters' edges: a light rim round each.
+        WgpuTexture paint;
+        WGPUTextureView paint_view = nullptr;
+        WGPUBindGroup paint_group = nullptr;
     };
     WGPUDevice device = nullptr;
     WGPUBindGroupLayout layout = nullptr;
     WGPURenderPipeline pipeline = nullptr;      // GlowBlend::added
     WGPURenderPipeline over_pipeline = nullptr; // GlowBlend::over
+    WGPURenderPipeline paint_pipeline = nullptr; // paint among lights added
     WGPURenderPipeline bloom_pipeline = nullptr; // render_bloom: single-sample HDR, added
     WGPUBuffer uniform = nullptr;
     WGPUSampler sampler = nullptr;
@@ -62,9 +84,13 @@ struct GlowSpriteRenderer::Impl {
     WGPUBuffer instances = nullptr;
     std::uint64_t capacity = 0;
     float size_factor = 65.0f / 45.0f;
-    std::vector<GlowSprite> sprites;
-    // Per texture: first sprite and count, after sorting.
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges;
+    // The sprites of one texture, one after another: a draw each.
+    struct Range {
+        std::uint32_t texture{};
+        std::uint32_t first{};
+        std::uint32_t count{};
+    };
+    std::vector<Range> ranges;
 
     // The frame's uniform (the same for the scene's and the bloom's pass).
     void write_frame(const glm::mat4& projection, const glm::mat4& view, const float viewport_height) const {
@@ -90,6 +116,8 @@ struct GlowSpriteRenderer::Impl {
         for (auto& texture : textures) {
             if (texture.group) wgpuBindGroupRelease(texture.group);
             if (texture.view) wgpuTextureViewRelease(texture.view);
+            if (texture.paint_group) wgpuBindGroupRelease(texture.paint_group);
+            if (texture.paint_view) wgpuTextureViewRelease(texture.paint_view);
         }
         if (instances) wgpuBufferRelease(instances);
         if (sampler) wgpuSamplerRelease(sampler);
@@ -97,26 +125,51 @@ struct GlowSpriteRenderer::Impl {
         if (pipeline) wgpuRenderPipelineRelease(pipeline);
         if (bloom_pipeline) wgpuRenderPipelineRelease(bloom_pipeline);
         if (over_pipeline) wgpuRenderPipelineRelease(over_pipeline);
+        if (paint_pipeline) wgpuRenderPipelineRelease(paint_pipeline);
         if (layout) wgpuBindGroupLayoutRelease(layout);
     }
 
-    std::uint32_t add(const Rgba8ImageView image) {
-        auto upload = upload_rgba8_texture(device, image, "light sprite");
-        if (!upload.ok()) return 0;
-        Texture texture{.texture = std::move(upload.texture)};
-        texture.view = wgpuTextureCreateView(texture.texture.get(), nullptr);
+    [[nodiscard]] WGPUBindGroup texture_group(const WGPUTextureView view) const {
         std::array<WGPUBindGroupEntry, 3> entries{};
         entries[0].binding = 0;
         entries[0].buffer = uniform;
         entries[0].size = sizeof(FrameUniform);
         entries[1].binding = 1;
-        entries[1].textureView = texture.view;
+        entries[1].textureView = view;
         entries[2].binding = 2;
         entries[2].sampler = sampler;
         const WGPUBindGroupDescriptor descriptor{.layout = layout, .entryCount = entries.size(), .entries = entries.data()};
-        texture.group = wgpuDeviceCreateBindGroup(device, &descriptor);
+        return wgpuDeviceCreateBindGroup(device, &descriptor);
+    }
+
+    std::uint32_t add(const Rgba8ImageView image, const bool light) {
+        auto upload = upload_rgba8_texture(device, image, "light sprite");
+        if (!upload.ok()) return 0;
+        Texture texture{.texture = std::move(upload.texture)};
+        texture.view = wgpuTextureCreateView(texture.texture.get(), nullptr);
+        texture.group = texture_group(texture.view);
+        if (light && paint_texture(image)) {
+            auto levels = premultiplied_linear_levels(image.width, image.height, *image.pixels);
+            if (!levels.empty()) {
+                const std::vector<std::vector<std::uint8_t>> mips(std::make_move_iterator(levels.begin() + 1),
+                                                                  std::make_move_iterator(levels.end()));
+                auto paint = upload_rgba8_texture(device, {.width = image.width, .height = image.height, .pixels = &levels[0], .mips = &mips},
+                                                  "light sprite (paint)", WGPUTextureFormat_RGBA8UnormSrgb);
+                if (paint.ok()) {
+                    texture.paint = std::move(paint.texture);
+                    texture.paint_view = wgpuTextureCreateView(texture.paint.get(), nullptr);
+                    texture.paint_group = texture_group(texture.paint_view);
+                }
+            }
+        }
         textures.push_back(std::move(texture));
         return static_cast<std::uint32_t>(textures.size() - 1);
+    }
+
+    // One range's sprites, whatever the pipeline set.
+    void draw(const WGPURenderPassEncoder pass, const WGPUBindGroup group, const Range& range) const {
+        wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, nullptr);
+        wgpuRenderPassEncoderDraw(pass, 6, range.count, 0, range.first);
     }
 };
 
@@ -201,10 +254,15 @@ GlowSpriteRenderer::GlowSpriteRenderer(const WGPUDevice device, const WGPUTextur
         .color = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha},
         .alpha = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_One},
     };
-    for (const auto* blend : {&additive, &over}) {
-        const WGPUColorTargetState target{.format = target_format, .blend = blend, .writeMask = WGPUColorWriteMask_All};
-        const WGPUFragmentState fragment{
-            .module = shader, .entryPoint = wgsl_name(blend == &additive ? "fs_main" : "fs_over"), .targetCount = 1, .targets = &target};
+    struct Kind {
+        WGPURenderPipeline Impl::*pipeline;
+        const char* entry;
+        const WGPUBlendState* blend;
+    };
+    for (const auto& kind : {Kind{&Impl::pipeline, "fs_main", &additive}, Kind{&Impl::over_pipeline, "fs_over", &over},
+                             Kind{&Impl::paint_pipeline, "fs_paint", &over}}) {
+        const WGPUColorTargetState target{.format = target_format, .blend = kind.blend, .writeMask = WGPUColorWriteMask_All};
+        const WGPUFragmentState fragment{.module = shader, .entryPoint = wgsl_name(kind.entry), .targetCount = 1, .targets = &target};
         const WGPURenderPipelineDescriptor descriptor{
             .layout = pipeline_layout,
             .vertex = {.module = shader, .entryPoint = wgsl_name("vs_main"), .bufferCount = 1, .buffers = &vertex_layout},
@@ -213,7 +271,7 @@ GlowSpriteRenderer::GlowSpriteRenderer(const WGPUDevice device, const WGPUTextur
             .multisample = scene_multisample(),
             .fragment = &fragment,
         };
-        (blend == &additive ? impl.pipeline : impl.over_pipeline) = wgpuDeviceCreateRenderPipeline(device, &descriptor);
+        impl.*kind.pipeline = wgpuDeviceCreateRenderPipeline(device, &descriptor);
     }
     {
         // The bloom's source (BloomRenderer::begin_sources): one sample,
@@ -235,33 +293,44 @@ GlowSpriteRenderer::GlowSpriteRenderer(const WGPUDevice device, const WGPUTextur
 
     // Texture 0: the built-in round glow.
     const auto pixels = round_glow(64);
-    impl.add({.width = 64, .height = 64, .pixels = &pixels});
+    impl.add({.width = 64, .height = 64, .pixels = &pixels}, false);
 }
 
 GlowSpriteRenderer::~GlowSpriteRenderer() = default;
 
 bool GlowSpriteRenderer::ready() const noexcept {
-    return impl_->pipeline && impl_->over_pipeline && !impl_->textures.empty();
+    return impl_->pipeline && impl_->over_pipeline && impl_->paint_pipeline && !impl_->textures.empty();
 }
 
-std::uint32_t GlowSpriteRenderer::add_texture(const Rgba8ImageView image) {
-    return impl_->add(image);
+std::uint32_t GlowSpriteRenderer::add_texture(const Rgba8ImageView image, const bool light) {
+    return impl_->add(image, light);
 }
 
 void GlowSpriteRenderer::set_sprites(std::vector<GlowSprite> sprites) {
+    put_sprites(sprites);
+}
+
+void GlowSpriteRenderer::put_sprites(const std::span<GlowSprite> sprites) {
     auto& impl = *impl_;
     for (auto& sprite : sprites) {
         if (sprite.texture >= impl.textures.size()) sprite.texture = 0;
     }
-    std::stable_sort(sprites.begin(), sprites.end(), [](const GlowSprite& a, const GlowSprite& b) { return a.texture < b.texture; });
+    // By texture, the paint last: a route board's lit strip, first used after
+    // its letters, was laid over them (in the .eng the strip's light stands
+    // before theirs).
+    const auto before = [&](const GlowSprite& a, const GlowSprite& b) {
+        const bool paint_a = impl.textures[a.texture].paint_group != nullptr, paint_b = impl.textures[b.texture].paint_group != nullptr;
+        return paint_a != paint_b ? paint_b : a.texture < b.texture;
+    };
+    if (!std::is_sorted(sprites.begin(), sprites.end(), before)) std::stable_sort(sprites.begin(), sprites.end(), before);
     impl.ranges.clear();
     for (std::uint32_t i = 0; i < sprites.size(); ++i) {
-        if (impl.ranges.empty() || sprites[impl.ranges.back().first].texture != sprites[i].texture) impl.ranges.emplace_back(i, 0);
-        ++impl.ranges.back().second;
+        if (impl.ranges.empty() || impl.ranges.back().texture != sprites[i].texture)
+            impl.ranges.push_back({.texture = sprites[i].texture, .first = i});
+        ++impl.ranges.back().count;
     }
-    impl.sprites = std::move(sprites);
-    if (impl.sprites.empty()) return;
-    const auto bytes = static_cast<std::uint64_t>(impl.sprites.size()) * sizeof(GlowSprite);
+    if (sprites.empty()) return;
+    const auto bytes = static_cast<std::uint64_t>(sprites.size_bytes());
     if (bytes > impl.capacity) {
         if (impl.instances) wgpuBufferRelease(impl.instances);
         impl.capacity = bytes * 2;
@@ -269,7 +338,7 @@ void GlowSpriteRenderer::set_sprites(std::vector<GlowSprite> sprites) {
         impl.instances = wgpuDeviceCreateBuffer(impl.device, &descriptor);
     }
     if (const auto queue = wgpuDeviceGetQueue(impl.device)) {
-        wgpuQueueWriteBuffer(queue, impl.instances, 0, impl.sprites.data(), bytes);
+        wgpuQueueWriteBuffer(queue, impl.instances, 0, sprites.data(), bytes);
         wgpuQueueRelease(queue);
     }
 }
@@ -277,26 +346,31 @@ void GlowSpriteRenderer::set_sprites(std::vector<GlowSprite> sprites) {
 void GlowSpriteRenderer::render(const WGPURenderPassEncoder pass, const glm::mat4& projection, const glm::mat4& view,
                                 const float viewport_height, const GlowBlend blend) {
     auto& impl = *impl_;
-    if (!ready() || impl.sprites.empty()) return;
+    if (!ready() || impl.ranges.empty()) return;
     impl.write_frame(projection, view, viewport_height);
     wgpuRenderPassEncoderSetPipeline(pass, blend == GlowBlend::over ? impl.over_pipeline : impl.pipeline);
     wgpuRenderPassEncoderSetVertexBuffer(pass, 0, impl.instances, 0, WGPU_WHOLE_SIZE);
-    for (const auto& [first, count] : impl.ranges) {
-        wgpuRenderPassEncoderSetBindGroup(pass, 0, impl.textures[impl.sprites[first].texture].group, 0, nullptr);
-        wgpuRenderPassEncoderDraw(pass, 6, count, 0, first);
+    bool painting = false;
+    for (const auto& range : impl.ranges) {
+        const auto& texture = impl.textures[range.texture];
+        const bool paint = blend == GlowBlend::added && texture.paint_group;
+        if (paint && !painting) wgpuRenderPassEncoderSetPipeline(pass, impl.paint_pipeline); // the last ranges
+        painting = paint;
+        impl.draw(pass, paint ? texture.paint_group : texture.group, range);
     }
 }
 
 void GlowSpriteRenderer::render_bloom(const WGPURenderPassEncoder pass, const glm::mat4& projection, const glm::mat4& view,
                                       const float viewport_height) {
     auto& impl = *impl_;
-    if (!impl.bloom_pipeline || !ready() || impl.sprites.empty()) return;
+    if (!impl.bloom_pipeline || !ready() || impl.ranges.empty()) return;
     impl.write_frame(projection, view, viewport_height);
     wgpuRenderPassEncoderSetPipeline(pass, impl.bloom_pipeline);
     wgpuRenderPassEncoderSetVertexBuffer(pass, 0, impl.instances, 0, WGPU_WHOLE_SIZE);
-    for (const auto& [first, count] : impl.ranges) {
-        wgpuRenderPassEncoderSetBindGroup(pass, 0, impl.textures[impl.sprites[first].texture].group, 0, nullptr);
-        wgpuRenderPassEncoderDraw(pass, 6, count, 0, first);
+    for (const auto& range : impl.ranges) {
+        const auto& texture = impl.textures[range.texture];
+        if (texture.paint_group) break; // the last ranges: they give no light
+        impl.draw(pass, texture.group, range);
     }
 }
 

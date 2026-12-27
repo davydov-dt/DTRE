@@ -67,6 +67,24 @@ inline bool& cab_depth_first() {
     static bool on = true;
     return on;
 }
+// The ground drawn after the solid models and the cut-outs' depth in the main
+// pass, not before them (ModelRenderer::render, `after_solids`): what they
+// hide of it is not shaded; the picture is the same. The new renderer's way
+// since 2026-12-25 (docs/profiling.md), on; OPENRTS_GROUND_AFTER_MODELS=off
+// for a whole run.
+inline bool& ground_after_models() {
+    static bool on = true;
+    return on;
+}
+// The models' short shader (`plain` in shaders/model/interface.wgsl) for the
+// primitives without openRTS's material maps in an ordinary frame
+// (ModelRenderer): the new renderer's way since 2026-12-25 (testers: the cab
+// 2.4 times slower than in v0.75.1 on Radeon RX 580, docs/benchmark.md), on;
+// OPENRTS_PLAIN_SHADERS=off for a whole run. Read when the renderer is made.
+inline bool& plain_shaders() {
+    static bool on = true;
+    return on;
+}
 // The fragments the main pass shades counted by its groups (pipeline
 // statistics queries; set before the device is made: the feature is asked
 // for then).

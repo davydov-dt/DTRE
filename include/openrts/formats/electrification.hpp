@@ -109,6 +109,9 @@ struct ElectroDatabase {
 
 [[nodiscard]] ElectricTypes parse_electric_types(std::string_view bytes);
 [[nodiscard]] ElectroDatabase parse_electro_database(std::string_view bytes);
+// The files' bytes (UTF-16, as RTS has them): what the two above read back.
+[[nodiscard]] std::string write_electric_types(const ElectricTypes& types);
+[[nodiscard]] std::string write_electro_database(const ElectroDatabase& database);
 
 struct RouteElectrification {
     bool electrified = false;     // .trk Electrified

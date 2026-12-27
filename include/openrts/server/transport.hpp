@@ -93,6 +93,22 @@ struct ConnectionTraffic {
     std::uint64_t packets_in{}, packets_out{};
 };
 
+// What went through the server's sockets by kind, since it began to listen
+// or the counts were last reset (2026-12-25: what the server's sending is
+// made of; the console's `packets counts`): an RTS package by its id (one in
+// a protocol v2 connection's envelope too), a protocol v2 message of its
+// own by its type; by TCP and by UDP, out and in apart. The bytes are the
+// wire's (the envelope or the datagram's head counted), as queued: what a
+// newer package of its key took the place of in a queue is counted too.
+struct KindTraffic {
+    enum class Way : std::uint8_t { out_tcp, out_udp, in_tcp, in_udp };
+    Way way = Way::out_tcp;
+    bool message = false; // a protocol v2 message of its own: `kind` is its type
+    std::uint32_t kind{}; // the package's id, or the message's type (other: one this openRTS does not know)
+    static constexpr std::uint32_t other = 0x07FFFFFF;
+    std::uint64_t count{}, bytes{};
+};
+
 // RTS's limits on what a user sends (rts_server.exe `0x4436C8`): a login of
 // at most 64 bytes, then packages of at most 0x3C00 bytes; a longer one ends
 // the connection.
@@ -144,6 +160,10 @@ public:
     [[nodiscard]] TcpStats stats() const;
     // Every open connection's traffic (ConnectionTraffic).
     [[nodiscard]] std::vector<ConnectionTraffic> traffic() const;
+    // What went through by kind (KindTraffic), the largest in bytes first
+    // within each way; counted anew from reset_kinds().
+    [[nodiscard]] std::vector<KindTraffic> kinds() const;
+    void reset_kinds();
     // Closes everything and waits for the threads.
     void stop();
 

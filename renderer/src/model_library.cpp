@@ -52,8 +52,22 @@ RenderModel make_timed(ModelRenderer& renderer, StreamedModelAsset asset) {
     return model;
 }
 
+// What is wrong with a model's files; empty: nothing.
+std::string fault_of(const StreamedModelAsset& asset) {
+    if (asset.ok()) return {};
+    return asset.error.empty() ? asset.model.error : asset.error;
+}
+
+// A model made again on the loading thread, to take the loaded one's place.
+struct MadeAgain {
+    core::VirtualPath source;
+    std::string fault; // fault_of its asset
+    RenderModel model; // none: it could not be made
+};
+
 struct ReloadBatch {
-    std::vector<StreamedModelAsset> assets;
+    std::vector<StreamedModelAsset> assets; // to be made by apply()
+    std::vector<MadeAgain> made;
     std::unordered_set<std::string> changed_keys;
 };
 
@@ -64,14 +78,16 @@ std::atomic<std::size_t> size_reloads_left{0};
 // texture's RGBA8 levels and the blocks kept beside them.
 std::uint64_t image_bytes(const StreamedModelAsset& asset) {
     std::uint64_t bytes = 0;
-    for (const auto& texture : asset.textures) {
-        if (!texture.image) continue;
+    const auto add = [&](const StreamedTextureAsset& texture) {
+        if (!texture.image) return;
         const auto& image = *texture.image;
         bytes += image.pixels.size();
         for (const auto& level : image.mips) bytes += level.size();
         for (const auto& level : image.bc1) bytes += level.size();
         for (const auto& level : image.blocks) bytes += level.size();
-    }
+    };
+    for (const auto& texture : asset.textures) add(texture);
+    for (const auto& night : asset.night) add(night.texture);
     return bytes;
 }
 
@@ -240,12 +256,37 @@ struct ModelLibrary::Impl {
         batch_models = affected.size();
 
         statistics.reloading = true;
-        job = std::async(std::launch::async, [vfs = vfs, directories = texture_directories, variant = variant,
+        // No file changed (the night's textures, the season's, another size,
+        // the experimental path's data): nothing for apply() to upload first,
+        // so the models are made here too. Made there, 32 in one frame, they
+        // stopped the game for 0.2 s as night fell (Novokuznetsk, 2026-12-25).
+        const bool make = changed.empty() && models_made_off_thread();
+        job = std::async(std::launch::async, [vfs = vfs, directories = texture_directories, variant = variant, &renderer = renderer, make,
+                                              cabs = make ? cab_views : std::unordered_set<std::string>{},
                                               affected = std::move(affected), changed = std::move(changed)] {
-            const core::LoadSlot load_slot; // the loading threads' budget
             ReloadBatch batch{.changed_keys = changed};
             TextureDecodeCache cache; // a texture shared by many models is decoded once
-            for (const auto& shape : affected) batch.assets.push_back(load_model_asset(*vfs, shape, directories, &cache, variant));
+            if (!make) {
+                const core::LoadSlot load_slot; // the loading threads' budget
+                for (const auto& shape : affected) batch.assets.push_back(load_model_asset(*vfs, shape, directories, &cache, variant));
+                return batch;
+            }
+            for (const auto& shape : affected) {
+                auto asset = [&] {
+                    const core::LoadSlot load_slot;
+                    return load_model_asset(*vfs, shape, directories, &cache, variant);
+                }();
+                if (cabs.contains(asset.source_path.key())) asset.cab_view = true;
+                auto& each = batch.made.emplace_back(MadeAgain{.source = asset.source_path, .fault = fault_of(asset)});
+                if (!each.fault.empty()) continue;
+                const core::LoadSlot load_slot{core::LoadSlot::Work::gpu};
+                try {
+                    each.model = make_timed(renderer, std::move(asset));
+                } catch (const std::exception& e) {
+                    // As a streamed one's (update()): a want of memory, the one before kept.
+                    if (dynamic_cast<const std::bad_alloc*>(&e)) mark_video_memory_short();
+                }
+            }
             return batch;
         });
     }
@@ -262,35 +303,45 @@ struct ModelLibrary::Impl {
         std::vector<std::shared_ptr<const void>> pinned; // new textures until models hold them
         std::unordered_set<std::string> uploaded;
         for (const auto& asset : batch.assets) {
-            for (const auto& texture : asset.textures) {
-                if (!texture.source_path || !batch.changed_keys.contains(texture.source_path->key())) continue;
-                if (!uploaded.insert(texture.source_path->key()).second) continue;
+            const auto upload = [&](const StreamedTextureAsset& texture) {
+                if (!texture.source_path || !batch.changed_keys.contains(texture.source_path->key())) return;
+                if (!uploaded.insert(texture.source_path->key()).second) return;
                 if (!texture.image) {
                     statistics.errors.push_back(ui::trf("%s: %s (previous kept)", texture.source_path->str().c_str(), texture.error.c_str()));
-                    continue;
+                    return;
                 }
                 if (auto handle = renderer.replace_texture(*texture.source_path, *texture.image)) {
                     pinned.push_back(std::move(handle));
                     ++statistics.reloaded_textures;
                 }
-            }
+            };
+            for (const auto& texture : asset.textures) upload(texture);
+            for (const auto& night : asset.night) upload(night.texture);
         }
 
         std::vector<std::pair<std::string, RenderModel>> next;
+        const auto take = [&](const core::VirtualPath& path, const std::string& fault, RenderModel&& model) {
+            if (!fault.empty()) {
+                statistics.errors.push_back(ui::trf("%s: %s (previous kept)", path.str().c_str(), fault.c_str()));
+            } else if (!model) {
+                statistics.errors.push_back(ui::trf("%s: GPU model creation failed (previous kept)", path.str().c_str()));
+            } else {
+                next.emplace_back(path.key(), std::move(model));
+            }
+        };
+        for (auto& each : batch.made) {
+            if (!removed.contains(each.source.key())) {
+                take(each.source, each.fault, std::move(each.model));
+            } else if (each.model) {
+                renderer.retire(std::move(each.model));
+            }
+        }
         for (auto& asset : batch.assets) {
             const auto path = asset.source_path;
             if (removed.contains(path.key())) continue;
             if (cab_views.contains(path.key())) asset.cab_view = true;
-            if (!asset.ok()) {
-                statistics.errors.push_back(ui::trf("%s: %s (previous kept)", path.str().c_str(), asset.error.c_str()));
-                continue;
-            }
-            auto model = renderer.create_model(std::move(asset));
-            if (!model) {
-                statistics.errors.push_back(ui::trf("%s: GPU model creation failed (previous kept)", path.str().c_str()));
-                continue;
-            }
-            next.emplace_back(path.key(), std::move(model));
+            const auto fault = fault_of(asset);
+            take(path, fault, fault.empty() ? renderer.create_model(std::move(asset)) : RenderModel{});
         }
 
         for (auto& [key, model] : next) {
@@ -425,6 +476,7 @@ void ModelLibrary::reload_textures() {
 void ModelLibrary::update(const std::size_t uploads) {
     auto& impl = *impl_;
     using namespace std::chrono_literals;
+    let_go_recent_images();
     // The experimental path chosen for the first time (F10, the settings):
     // every model made for the RTS path alone made again, in batches, with
     // its maps and ray data.

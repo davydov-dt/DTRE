@@ -22,6 +22,7 @@ namespace {
 
 constexpr int most_steps_a_call = 40;  // the time slows down rather than skip
 constexpr Tick trains_period = 10;     // the trainer's trains go out once a second
+constexpr int fastest = 10;            // the most a console may ask of a line the room itself steps
 
 Value parse(const std::string_view text, const char* what, std::string& error) {
     auto parsed = core::json5::parse(text);
@@ -206,6 +207,16 @@ std::string trainer_from(const std::string_view text, const Infrastructure& in, 
 
 // --- A real line's trains
 
+namespace {
+
+// 1 to be loaded, 2 to be unloaded; anything else: nowhere.
+[[nodiscard]] std::uint8_t work_action(const Value* v) {
+    const auto action = canon::integer(v);
+    return static_cast<std::uint8_t>(action == 1 || action == 2 ? action : 0);
+}
+
+} // namespace
+
 std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructure& in) {
     Value v = canon::object();
     Value list = canon::array();
@@ -227,6 +238,18 @@ std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructu
                      canon::number(t.cars),
                      canon::number(t.engines),
                      canon::text(t.loco)};
+        // Where its cars go, when some do: an older console stops before it. And its place after them,
+        // the list empty when they go nowhere.
+        if (!t.works.empty() || t.at_mm) {
+            Value works = canon::array();
+            for (const auto& w : t.works) {
+                Value one = canon::array();
+                one.items = {canon::number(w.action), canon::text(w.name), canon::text(w.tracks), canon::number(w.cars), canon::boolean(w.by_hand)};
+                works.items.push_back(std::move(one));
+            }
+            row.items.push_back(std::move(works));
+        }
+        if (t.at_mm) row.items.push_back(canon::number(static_cast<double>(*t.at_mm)));
         list.items.push_back(std::move(row));
     }
     canon::put(v, "trains", std::move(list));
@@ -260,6 +283,16 @@ std::string trains_from(const std::string_view text, const Infrastructure& in, s
                 t.engines = count(13);
                 t.loco = canon::string(&row.items[14]);
             }
+            if (row.items.size() >= 16 && row.items[15].is_array())
+                for (const auto& one : row.items[15].items) {
+                    if (!one.is_array() || one.items.size() < 5) continue;
+                    t.works.push_back({.action = work_action(&one.items[0]),
+                                       .name = canon::string(&one.items[1]),
+                                       .tracks = canon::string(&one.items[2]),
+                                       .cars = static_cast<std::int32_t>(std::clamp<std::int64_t>(canon::integer(&one.items[3]), 0, 100000)),
+                                       .by_hand = canon::flag(&one.items[4])});
+                }
+            if (row.items.size() >= 17 && row.items[16].is_number()) t.at_mm = canon::integer(&row.items[16]);
             trains.push_back(std::move(t));
         }
     out = std::move(trains);
@@ -279,6 +312,72 @@ std::string number_ask_from(const std::string_view text, NumberAsk& out) {
     if (!error.empty()) return error;
     out.train = static_cast<std::uint64_t>(canon::integer(v.find("train")));
     out.number = canon::string(v.find("number"));
+    return {};
+}
+
+std::string destination_ask_text(const DestinationAsk& ask) {
+    constexpr const char* words[] = {"places", "send", "none", "auto"};
+    Value v = canon::object();
+    canon::put(v, "train", canon::number(static_cast<double>(ask.train)));
+    canon::put(v, "what", canon::text(words[static_cast<std::size_t>(ask.what) & 3u]));
+    if (ask.what == DestinationAsk::What::send) {
+        canon::put(v, "place", canon::text(ask.place));
+        canon::put(v, "action", canon::number(ask.action));
+    }
+    return core::json5::write(v);
+}
+
+std::string destination_ask_from(const std::string_view text, DestinationAsk& out) {
+    std::string error;
+    const Value v = parse(text, "sig_destinations", error);
+    if (!error.empty()) return error;
+    out = {.train = static_cast<std::uint64_t>(canon::integer(v.find("train")))};
+    const auto what = canon::string(v.find("what"));
+    if (what == "send") out.what = DestinationAsk::What::send;
+    else if (what == "none") out.what = DestinationAsk::What::nowhere;
+    else if (what == "auto") out.what = DestinationAsk::What::by_itself;
+    else if (what != "places") return "sig_destinations: what is asked?";
+    out.place = canon::string(v.find("place"));
+    out.action = work_action(v.find("action"));
+    if (out.what == DestinationAsk::What::send && out.action == 0) return "sig_destinations: to be loaded or unloaded there?";
+    return {};
+}
+
+std::string destination_offer_text(const DestinationOffer& offer) {
+    Value v = canon::object();
+    canon::put(v, "train", canon::number(static_cast<double>(offer.train)));
+    Value places = canon::array();
+    for (const auto& p : offer.places) {
+        Value row = canon::array();
+        row.items = {canon::text(p.key),       canon::text(p.name),   canon::text(p.tracks),       canon::text(p.purpose), canon::number(p.action),
+                     canon::boolean(p.other_cargo), canon::number(p.km), canon::number(p.cars), canon::number(p.going)};
+        places.items.push_back(std::move(row));
+    }
+    canon::put(v, "places", std::move(places));
+    if (!offer.error.empty()) canon::put(v, "error", canon::text(offer.error));
+    return core::json5::write(v);
+}
+
+std::string destination_offer_from(const std::string_view text, DestinationOffer& out) {
+    std::string error;
+    const Value v = parse(text, "sig_destinations", error);
+    if (!error.empty()) return error;
+    DestinationOffer offer{.train = static_cast<std::uint64_t>(canon::integer(v.find("train"))), .error = canon::string(v.find("error"))};
+    if (const Value* places = v.find("places"); places && places->is_array())
+        for (const auto& row : places->items) {
+            if (!row.is_array() || row.items.size() < 9) continue;
+            const auto count = [&](const std::size_t i) { return static_cast<std::int32_t>(std::clamp<std::int64_t>(canon::integer(&row.items[i]), 0, 100000)); };
+            offer.places.push_back({.key = canon::string(&row.items[0]),
+                                    .name = canon::string(&row.items[1]),
+                                    .tracks = canon::string(&row.items[2]),
+                                    .purpose = canon::string(&row.items[3]),
+                                    .action = work_action(&row.items[4]),
+                                    .other_cargo = canon::flag(&row.items[5]),
+                                    .km = row.items[6].is_number() ? row.items[6].number : 0.0,
+                                    .cars = count(7),
+                                    .going = count(8)});
+        }
+    out = std::move(offer);
     return {};
 }
 
@@ -371,6 +470,7 @@ struct Room::Impl {
         std::unique_ptr<LocalSession> session;
         std::map<std::uint64_t, std::uint64_t> asks; // the simulator's number of a command: the console's own
         std::optional<Clock> clock;                  // the last one sent
+        std::int64_t start_s = 0;                    // the clock at tick 0 as it was told last
         // The flow's limit (room.hpp).
         double allowance = flow_burst;        // messages it may send now
         std::uint32_t left = 0;               // left since the journal's last line about it
@@ -395,6 +495,8 @@ struct Room::Impl {
     bool real_known = false;
     Tick real_sent_at = 0;
     std::vector<NumberGiven> numbers;
+    std::vector<DestinationAsked> destination_asks;
+    std::vector<PapersAsked> papers_asks;
 
     Impl(Room& r, std::shared_ptr<const Line> l, Options o) : room(r), line(std::move(l)), options(o) { fresh(); }
 
@@ -568,7 +670,7 @@ struct Room::Impl {
         answer.station = hello.station;
         for (const auto s : m.sections) answer.sections.push_back(line->sections[s].name);
         answer.settings = hello.settings;
-        answer.start_s = hello.start_s;
+        answer.start_s = m.start_s = hello.start_s;
         answer.simulator = true;
         answer.voice = options.voice;
         send(m, wire::Type::seated, wire::seated_text(answer, in()));
@@ -663,6 +765,9 @@ struct Room::Impl {
             else a.user = 0;
             break;
         }
+        case K::compound:
+            if (in().station(a.object) == StationId::none) return tr("no such station on the line");
+            break;
         default: break;
         }
         return {};
@@ -708,6 +813,31 @@ struct Room::Impl {
             numbers.push_back({m.user, m.name, std::move(ask)});
             return;
         }
+        if (kind == T::destinations) {
+            DestinationAsk ask;
+            if (!options.outside || !destination_ask_from(text, ask).empty()) return;
+            // The game's cars: a dispatcher's to send, a ДСП's or a ДНЦ's
+            // seat; a console that only looks on sends none.
+            if (!m.seated) {
+                say(trf("signalling: %s: the cars' destinations are for a DSP or a DNC to set", m.name.c_str()));
+                return;
+            }
+            destination_asks.push_back({m.user, m.name, std::move(ask)});
+            return;
+        }
+        if (kind == T::papers) {
+            PapersAsk ask;
+            if (!options.outside || !papers_ask_from(text, ask).empty()) return;
+            if (ask.writes() && !m.seated) {
+                say(trf("signalling: %s: a train's cars are for a DSP or a DNC to write of", m.name.c_str()));
+                return;
+            }
+            // One answer to what is asked again before it came.
+            if (!ask.writes())
+                std::erase_if(papers_asks, [&](const PapersAsked& a) { return a.user == m.user && a.ask.what == ask.what && a.ask.train == ask.train; });
+            papers_asks.push_back({m.user, m.name, std::move(ask)});
+            return;
+        }
         if (kind == T::act || kind == T::set_clock) {
             if (!options.trainer) {
                 say(trf("signalling: %s: the trainer's menu is closed to the consoles", m.name.c_str()));
@@ -716,7 +846,7 @@ struct Room::Impl {
             if (kind == T::set_clock) {
                 wire::ClockAsk ask;
                 if (!wire::clock_ask_from(text, ask).empty()) return;
-                speed = std::clamp(ask.speed, 1, 10);
+                speed = std::clamp(ask.speed, 1, fastest);
                 paused = ask.paused;
                 steps += std::clamp(ask.steps, 0, 600);
                 return;
@@ -783,8 +913,12 @@ struct Room::Impl {
                     if (it == m->asks.end()) continue; // not asked through this seat
                     reply->command = it->second;
                     m->asks.erase(it); // a command has one reply
-                } else if (const auto* clock = std::get_if<Clock>(&message)) {
-                    if (m->clock && m->clock->tick == clock->tick && m->clock->speed == clock->speed && m->clock->paused == clock->paused) continue;
+                } else if (auto* clock = std::get_if<Clock>(&message)) {
+                    // The clock at tick 0 goes only when it is another.
+                    if (clock->start_s == m->start_s) clock->start_s = -1;
+                    else m->start_s = clock->start_s;
+                    if (clock->start_s < 0 && m->clock && m->clock->tick == clock->tick && m->clock->speed == clock->speed && m->clock->paused == clock->paused)
+                        continue;
                     m->clock = *clock;
                 }
                 wire::Type type{};
@@ -805,6 +939,7 @@ struct Room::Impl {
                     t.speed_kmh = 0;
                     t.section = SectionId::none;
                     t.dir = 0;
+                    t.at_mm.reset();
                 }
                 return list;
             };
@@ -922,7 +1057,7 @@ void Room::receive(const std::uint32_t user, const std::uint32_t type, const std
 void Room::advance(const double seconds) {
     auto& m = *impl_;
     // The flow's limit goes by the line's time at its speed, and on while the line stands.
-    m.refill(std::clamp(seconds, 0.0, 0.5) * m.speed);
+    m.refill(std::clamp(seconds, 0.0, 0.5) * std::min(m.speed, fastest));
     if (!m.paused) m.carry += std::clamp(seconds, 0.0, 0.5) * m.speed * ticks_per_second;
     const int whole = std::min(static_cast<int>(m.carry), most_steps_a_call);
     m.carry -= whole;
@@ -945,7 +1080,8 @@ bool Room::step_wanted() const noexcept {
 }
 
 void Room::set_clock(const int speed, const bool paused) {
-    impl_->speed = std::clamp(speed, 1, 10);
+    // A line stepped by its host only tells the consoles how fast the host's time goes.
+    impl_->speed = impl_->options.outside ? std::max(speed, 1) : std::clamp(speed, 1, fastest);
     impl_->paused = paused;
 }
 
@@ -978,6 +1114,22 @@ void Room::set_trains(std::vector<LineTrain> trains) {
 
 std::vector<Room::NumberGiven> Room::take_numbers() {
     return std::exchange(impl_->numbers, {});
+}
+
+std::vector<Room::DestinationAsked> Room::take_destination_asks() {
+    return std::exchange(impl_->destination_asks, {});
+}
+
+void Room::offer(const std::uint32_t user, const DestinationOffer& offer) {
+    if (auto* m = impl_->find(user); m && m->joined) impl_->send(*m, wire::Type::destinations, destination_offer_text(offer));
+}
+
+std::vector<Room::PapersAsked> Room::take_papers_asks() {
+    return std::exchange(impl_->papers_asks, {});
+}
+
+void Room::tell(const std::uint32_t user, const TrainPapers& papers) {
+    if (auto* m = impl_->find(user); m && m->joined) impl_->send(*m, wire::Type::papers, papers_text(papers));
 }
 
 bool Room::free_seat(const std::uint32_t user) {

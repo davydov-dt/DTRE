@@ -27,6 +27,21 @@ struct RoutePosition {
     double z{};
 };
 
+// A route point tied to its place on the globe (route_geo.hpp): the route's
+// map lies round it, undistorted near it. A route without one lies on
+// MSTS's map of the world (msts_geo.hpp).
+struct GeoAnchor {
+    std::int32_t tile_x{};
+    std::int32_t tile_z{};
+    double x{}; // metres from the tile's centre, east and north
+    double z{};
+    double latitude{}; // degrees (WGS 84), + north
+    double longitude{}; // + east
+    static constexpr double most_latitude = 85.0;
+    [[nodiscard]] bool valid() const noexcept;
+    bool operator==(const GeoAnchor&) const = default;
+};
+
 // One entry of the .trk Environment block, e.g. SummerClear -> sun.env.
 struct RouteEnvironment {
     std::string condition;
@@ -55,6 +70,9 @@ struct RouteDefinition {
     // converter's shared ZDS_General: the game's library converted once;
     // routes that do not mount it never see it). RTS skips the token.
     std::vector<std::string> mounted_routes;
+    // ORTSGeoAnchor ( tile_x tile_z x z latitude longitude ), openRTS's own:
+    // where the route is on the globe. None: MSTS's map. RTS skips the token.
+    std::optional<GeoAnchor> geo_anchor;
     std::string error;
     [[nodiscard]] bool ok() const noexcept { return error.empty(); }
 };
@@ -111,6 +129,75 @@ struct TrackCurveSample {
 };
 struct TrackCurve {
     std::vector<TrackCurveSample> samples;
+    std::uint64_t hash{};
+};
+
+// openRTS's own: the overhead contact line over a stretch of track, and its
+// masts (the editor's track scene, track/catenary.hpp): round bars along
+// their points, in the object's space (the route's axes from its place;
+// such an object is not turned). A bar's radius runs evenly from its first
+// point to its last. `hash` tells one from another (the model made once).
+enum class CatenaryStuff : std::uint8_t { contact, messenger, dropper, concrete, steel, insulator };
+struct CatenaryBar {
+    CatenaryStuff stuff{};
+    float radius_from{}, radius_to{}; // m
+    std::uint32_t first{}, count{};   // of CatenaryShape::points
+};
+struct CatenaryShape {
+    std::vector<std::array<float, 3>> points;
+    std::vector<CatenaryBar> bars;
+    std::uint64_t hash{};
+};
+
+// openRTS's own: a road, a platform or a fence of the editor's track scene
+// (track/road.hpp): a mesh made of it, in the object's space, its parts by
+// what they are made of and by the distance they are seen from (`level` 0
+// the nearest; `level_distances` how far each is drawn). A vertex's `uv` is
+// metres over the surface (the picture's scale is the renderer's), `across`
+// its place in the wear over the whole surface: 0..1 across it, one 64 m
+// along. A part with a `material` (from 1: of `materials`, files of the
+// route) is drawn with it. `footprint`: the ground it covers, boxes in
+// plan. `hash` tells one from another (the model made once).
+enum class StructureStuff : std::uint8_t {
+    asphalt, slabs, gravel, dirt, // a road's own surface
+    shoulder,                     // beside it, and its slopes
+    paint,                        // white lines
+    concrete, planks,             // a level crossing's deck
+    platform_asphalt, platform_slabs, paving, // a platform's top
+    edging,                       // its coping, its steps
+    yellow, tactile,              // the line and the strip along its edge
+    wall, steel,                  // under it, its railing
+    fence_panel, fence_mesh,      // a fence's concrete, its wires (one sees through them)
+    sheet_green, sheet_brown, sheet_grey // its corrugated sheets
+};
+struct StructureVertex {
+    std::array<float, 3> position{};
+    std::array<float, 3> normal{};
+    std::array<float, 2> uv{};
+    std::array<float, 2> across{};
+};
+struct StructurePart {
+    StructureStuff stuff{};
+    std::uint8_t level{};
+    std::uint8_t material{}; // 0: the stuff's own look
+    std::uint32_t first{}, count{}; // of StructureShape::indices
+};
+struct StructureMaterial {
+    std::string file; // from the route's folder
+    float metres = 4.0f; // its picture covers
+};
+struct StructureBox {
+    std::array<float, 2> centre{}; // x, z
+    std::array<float, 2> along{0.0f, 1.0f};
+    float half_length{}, half_width{};
+};
+struct StructureShape {
+    std::vector<StructureVertex> vertices;
+    std::vector<std::uint32_t> indices;
+    std::vector<StructurePart> parts;
+    std::vector<StructureMaterial> materials;
+    std::vector<float> level_distances; // m
+    std::vector<StructureBox> footprint;
     std::uint64_t hash{};
 };
 
@@ -182,6 +269,11 @@ struct WorldObjectPlacement {
     // A Dyntrack of openRTS's own: laid along this curve instead of the
     // sections (never in a .w; the editor's live world).
     std::shared_ptr<const TrackCurve> track_curve;
+    // A Gantry of openRTS's own: this contact line, no shape file (never in
+    // a .w either).
+    std::shared_ptr<const CatenaryShape> catenary;
+    // openRTS's own: a road's, a platform's or a fence's mesh (StructureShape).
+    std::shared_ptr<const StructureShape> structure;
     // The object's fields openRTS does not read (VDbId, StaticDetailLevel,
     // ...), as the file has them: kept by the converter's scenes.
     std::vector<std::string> other_fields;

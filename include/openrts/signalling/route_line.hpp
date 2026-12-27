@@ -15,6 +15,7 @@
 #include <openrts/diagram/builder.hpp>
 #include <openrts/signalling/derive_stations.hpp>
 #include <openrts/signalling/route_infrastructure.hpp>
+#include <openrts/signalling/route_wire.hpp>
 
 #include <map>
 #include <memory>
@@ -25,10 +26,13 @@
 #include <vector>
 
 namespace openrts::simulation {
+class Electrification;
 class TrackNetwork;
 }
 namespace openrts::formats {
 struct RouteDatabase;
+struct SignalConfig;
+struct TrackDatabase;
 }
 
 namespace openrts::signalling {
@@ -46,6 +50,7 @@ struct RouteLine {
     RouteNames names;
     std::shared_ptr<const Infrastructure> infra;
     RouteBinding binding;
+    RouteWire wire; // where its tracks have no overhead wire (build_route_line's `line`)
     RouteReport report;
     double derive_ms = 0.0, diagrams_ms = 0.0, build_ms = 0.0;
 };
@@ -82,10 +87,27 @@ struct ConsoleFiles {
 // A station's diagram under the interlocking's names (`station`: the
 // derivation's index).
 [[nodiscard]] diagram::Layout console_layout(const RouteLine& line, std::size_t station, ConsoleFiles* counts = nullptr);
+// Where a drawn station's tracks have no wire (diagram::Layout::bare), by the places its pieces have
+// on the track; a stretch's arrow past the border as the track is at the border.
+[[nodiscard]] std::vector<diagram::BareLine> bare_lines(const diagram::BuildResult& built, const RouteWire& wire);
 // Where each edge of the graph lies on that diagram, from its a to its b (a route's band on a console).
 [[nodiscard]] std::map<std::uint32_t, std::vector<diagram::Point>> console_shapes(const RouteLine& line, std::size_t station);
 [[nodiscard]] ConsoleFiles console_files(const RouteLine& line, std::string_view name, std::string_view route, const RouteSearch& search);
+// The white lenses the heads' type names do not say. A train signal's lenses are read from its heads'
+// type names (derive_stations.hpp), and a name does not always say the white one (T_Head_YR_Gx_N has a
+// white lens under its green): where the mast (the types of the signal's TDB items) has a white lens by
+// its lamps (simulation::invitation_lamps) and its letters have none, «Б» is added to them, so the
+// diagram draws the lens and the invitation is asked there (rules 16). The lens may also stand apart, a
+// signal of white lamps alone on the same piece, facing the same way, within
+// simulation::invitation_head_reach of the mast (T_Head_I beside the masts of some routes;
+// simulation::white_lens_apart): it is the mast's too. A signal with no letters read, and one that is
+// no train signal by them, is left as it is.
+void add_white_lenses(RouteTrack& track, const formats::TrackDatabase& tdb, const formats::SignalConfig& config);
+// `lamps`: the route's sigcfg, where the caller has it: the track's signals get their white lenses by it
+// (add_white_lenses). Without it the letters are the names' alone. `wire`: the route's electrification
+// (its files' part of it is read: where there is no wire); without it the diagrams say nothing of the wire.
 [[nodiscard]] RouteLineResult build_route_line(const simulation::TrackNetwork& network, const formats::RouteDatabase& database,
-                                               std::span<const diagram::Edit> edits = {}, const RouteBuildOptions& options = {});
+                                               std::span<const diagram::Edit> edits = {}, const RouteBuildOptions& options = {},
+                                               const formats::SignalConfig* lamps = nullptr, const simulation::Electrification* wire = nullptr);
 
 } // namespace openrts::signalling

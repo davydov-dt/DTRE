@@ -57,11 +57,17 @@ constexpr const char* slow_service = "VA: ER to the air (hole 22)";
 constexpr const char* service = "V: ER to the air (choke 8)";
 constexpr const char* emergency_pipe = "VI: pipe to the air";
 constexpr const char* emergency_chamber = "VI: EC to the air";
+constexpr const char* emergency_reservoir = "VI: ER to the air (hole 9)";
 constexpr const char* supply = "relay's supply valve";
 constexpr const char* relay_exhaust = "relay's exhaust valve";
 constexpr const char* feed_port = "feed valve";
 constexpr const char* stabiliser_port = "stabiliser's valve";
 constexpr const char* stabiliser_hole = "stabiliser's hole C2";
+// Its way from the main reservoirs and to the brake pipe.
+constexpr const char* way_main = "FP: feed pipe at the driver's valve";
+constexpr const char* way_pipe = "VP: brake pipe at the driver's valve";
+constexpr const char* way_inlet = "blocking device and pipes: main reservoir to the valve";
+constexpr const char* way_outlet = "blocking device and pipes: the valve to the brake pipe";
 
 // The 292 (Krylov's numbers, fig. 122); its М, ЗК and КДР named as the 483's.
 constexpr const char* chamber_40 = "C40: chamber 40 over the accelerator";
@@ -114,21 +120,29 @@ constexpr const char* exhaust_305 = "305's relay: BC to the air";
 constexpr const char* from_relay = "switching valve: the 305's side";
 constexpr const char* from_292 = "switching valve: the 292's side";
 
+// The ЭПК 150 (Krylov, fig. 190).
+constexpr const char* epk_chamber = "EPK: over the EPK's breakaway valve";
+constexpr const char* epk_breakaway = "EPK's breakaway valve 3";
+constexpr const char* epk_hole = "EPK's hole M";
+constexpr const char* epk_valve = "EPK's valve 7";
+constexpr const char* epk_exhaust = "EPK exhaust";
+
 constexpr const char* names[] = {
     part::brake_pipe, part::pipe_ahead, part::pipe_behind, part::auxiliary, part::cylinder, part::main_reservoir, part::atmosphere,
     part::other_volume, part::cylinder_piston, part::pipe_line, part::hose_ahead, part::hose_behind, part::front_end, part::back_end,
-    part::stop_valve, part::release_valve, part::release_valve_292, part::epk, part::accelerator, part::independent,
+    part::stop_valve, part::release_valve, part::release_valve_292, part::accelerator, part::independent,
     magistral, spool, working, extra, cavity, cuff, ports, diaphragm, valve_29, softness, main_piston, equalising, branch, plunger, holes_27,
     valve_29_port, hole_32, valve_10, holes_25, cuff_lip, hole_21, hole_40, hole_41, exhaust, brake_valve, brake_ports, stem_hole,
     extra_channel, hole_44,
     reservoir, chamber, feed, stabiliser, bleed, lap, relay, feed_valve, stabiliser_valve, hole_g, release_pipe, release_chamber,
-    running_chamber, running_stabiliser, lap_chamber, lap_check, slow_service, service, emergency_pipe, emergency_chamber, supply,
-    relay_exhaust, feed_port, stabiliser_port, stabiliser_hole,
+    running_chamber, running_stabiliser, lap_chamber, lap_check, slow_service, service, emergency_pipe, emergency_chamber, emergency_reservoir, supply,
+    relay_exhaust, feed_port, stabiliser_port, stabiliser_hole, way_main, way_pipe, way_inlet, way_outlet,
     chamber_40, holes_node, cutoff_node, service_node, extra_way, vent_node, emergency_node, plug_out, recess_node, piston_292, main_spool,
     accelerator_piston, breakaway, holes_5_ring, holes_5_band, hole_6, hole_22, hole_9, recess_11, vent_recess, hole_15, extra_vent,
     service_cutoff, service_ports, service_end, emergency_ports, hole_34, hole_35, hole_31, recess_29, holes_24_25, throttle_41,
     channel_42, recess_32, hole_37, hole_36, recess_17,
     relay_node, side_292, diaphragm_305, shuttle, brake_valve_305, lap_valve_305, feed_305, exhaust_305, from_relay, from_292,
+    epk_chamber, epk_breakaway, epk_hole, epk_valve, epk_exhaust,
 };
 
 } // namespace
@@ -154,7 +168,13 @@ void name_parts(const DriverValve395& v, NamedParts& out) {
                       {hole_g, v.hole_g}, {running_stabiliser, v.running_stabiliser}, {stabiliser_port, v.stabiliser_port},
                       {stabiliser_hole, v.stabiliser_hole}, {release_pipe, v.release_pipe}, {release_chamber, v.release_chamber},
                       {lap_chamber, v.lap_chamber}, {lap_check, v.lap_check}, {slow_service, v.slow_service}, {service, v.service},
-                      {emergency_pipe, v.emergency_pipe}, {emergency_chamber, v.emergency_chamber}});
+                      {emergency_pipe, v.emergency_pipe}, {emergency_chamber, v.emergency_chamber},
+                      {emergency_reservoir, v.emergency_reservoir}});
+}
+
+void name_parts(const ValveWay& w, NamedParts& out) {
+    out.chambers.insert(out.chambers.end(), {{way_main, w.main}, {way_pipe, w.pipe}});
+    out.links.insert(out.links.end(), {{way_inlet, w.inlet}, {way_outlet, w.outlet}});
 }
 
 void name_parts(const Distributor292& d, NamedParts& out) {
@@ -179,6 +199,12 @@ void name_parts(const Evr305& e, NamedParts& out) {
     out.pistons.insert(out.pistons.end(), {{diaphragm_305, e.diaphragm}, {shuttle, e.shuttle}});
     out.links.insert(out.links.end(), {{brake_valve_305, e.brake_valve}, {lap_valve_305, e.lap_valve}, {feed_305, e.feed},
                                        {exhaust_305, e.exhaust}, {from_relay, e.from_relay}, {from_292, e.from_292}});
+}
+
+void name_parts(const Epk150& e, NamedParts& out) {
+    out.chambers.push_back({epk_chamber, e.chamber});
+    out.pistons.push_back({epk_breakaway, e.breakaway});
+    out.links.insert(out.links.end(), {{epk_exhaust, e.exhaust}, {epk_hole, e.hole}, {epk_valve, e.valve}});
 }
 
 std::span<const char* const> part_names() { return {std::begin(names), std::end(names)}; }

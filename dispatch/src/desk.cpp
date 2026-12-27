@@ -5,6 +5,7 @@
 #include <openrts/dispatch/sounds.hpp>
 
 #include <openrts/signalling/reasons.hpp>
+#include <openrts/signalling/variants.hpp>
 #include <openrts/ui/layout.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -15,6 +16,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <span>
+#include <tuple>
+#include <utility>
 #include <variant>
 
 #include <imgui.h>
@@ -52,6 +56,7 @@ diagram::Aspect aspect_of(const sg::Aspect a) {
     case sg::Aspect::green_white: return diagram::Aspect::green_white;
     case sg::Aspect::two_yellow_white: return diagram::Aspect::two_yellow_white;
     case sg::Aspect::two_yellow_flashing_white: return diagram::Aspect::yellow_flashing_yellow_white;
+    case sg::Aspect::three_yellow: return diagram::Aspect::three_yellow;
     }
     return diagram::Aspect::red;
 }
@@ -72,6 +77,7 @@ const char* aspect_text(const sg::Aspect a) {
     case sg::Aspect::green_white: return tr("green and the lunar white");
     case sg::Aspect::two_yellow_white: return tr("two yellows and the lunar white");
     case sg::Aspect::two_yellow_flashing_white: return tr("two yellows, the upper one flashing, and the lunar white");
+    case sg::Aspect::three_yellow: return tr("three yellows");
     }
     return "";
 }
@@ -160,9 +166,10 @@ std::string beyond_title(const sg::Infrastructure& in, const sg::Route& r) {
     return trf("Out past %s: %s", entry.name.c_str(), start.c_str());
 }
 
-const sg::Route* find_route(const sg::Infrastructure& in, const sg::SignalId start, const sg::RouteEnd& end, const sg::RouteKind kind) {
+const sg::Route* find_route(const sg::Infrastructure& in, const sg::SignalId start, const sg::RouteEnd& end, const sg::RouteKind kind,
+                            const std::span<const sg::VariantId> through = {}) {
     // The interlocking's own search (a move toward a stretch is picked by the shunting signal it ends behind).
-    return in.find_route(start, end.signal, end.section, kind);
+    return sg::find_route(in, start, through, end.signal, end.section, kind);
 }
 
 bool any_route_from(const sg::Infrastructure& in, const sg::SignalId start, const sg::RouteKind kind) {
@@ -233,9 +240,46 @@ Desk::Desk(Client& client, const sg::StationId station, const diagram::Layout& l
         const auto id = client.infra().signal(key(g.name));
         if (id != sg::SignalId::none) g.lenses = sg::lenses_shown(client.infra(), id);
     }
+    const auto& in = client.infra();
+    const auto stub_of = [&](const std::string& name) {
+        Stub s;
+        s.name = name;
+        s.section = in.section(key(name));
+        if (s.section != sg::SectionId::none) {
+            s.stretch = in.at(s.section).stretch;
+            s.track = in.at(s.section).stretch_track;
+        }
+        return s;
+    };
+    for (const auto& p : layout_.pieces) {
+        if (p.stretch_dir == 0 || std::any_of(stubs_.begin(), stubs_.end(), [&](const Stub& s) { return s.name == p.section; })) continue;
+        auto stub = stub_of(p.section);
+        // "Ч-2" of a stretch with one block: the track its nearer arrow, "Ч-1", stands on.
+        if (const auto dash = p.section.rfind('-'); stub.stretch == sg::StretchId::none && dash != std::string::npos) {
+            const auto nearer = stub_of(p.section.substr(0, dash) + "-1");
+            stub.stretch = nearer.stretch;
+            stub.track = nearer.track;
+        }
+        stubs_.push_back(std::move(stub));
+    }
+    for (auto& s : stubs_) {
+        const auto dash = s.name.rfind('-');
+        const auto base = s.name.substr(0, dash);
+        s.farther = dash == std::string::npos || std::none_of(stubs_.begin(), stubs_.end(), [&](const Stub& o) {
+            return o.name.size() == s.name.size() && o.name.starts_with(base + "-") && o.name > s.name;
+        });
+    }
     console.live = true;
     console.yscale = 1.22f;
     console.station_tabs = {{trf("Station %s", client.infra().at(station).name.c_str()), "station"}};
+}
+
+const std::string* Desk::drawn_as(const sg::SectionId section) const {
+    const auto& info = client_.infra().at(section);
+    if (info.station == station_) return layout_.section_middle(info.name) ? &info.name : nullptr;
+    for (const auto& s : stubs_)
+        if (s.section == section) return &s.name;
+    return nullptr;
 }
 
 std::string Desk::key(const std::string_view name) const {
@@ -360,6 +404,11 @@ void Desk::answer(const Sent& sent, const sg::Reply& reply) {
             if (r.subject.kind != sg::ObjectRef::none) n.objects.push_back(r.subject);
             if (r.by.kind != sg::ObjectRef::none) n.objects.push_back(r.by);
         }
+        if (const auto* asked = std::get_if<sg::SetRoute>(&sent.body); asked && !asked->compound) {
+            n.route = asked->route;
+            if (n.route == sg::RouteId::none)
+                if (const auto* r = find_route(in, asked->start, asked->end, asked->kind)) n.route = static_cast<sg::RouteId>(r - in.routes.data());
+        }
         notice_ = std::move(n);
         show_blockers_ = false;
         if (std::holds_alternative<sg::Invitation>(sent.body) && std::get<sg::Invitation>(sent.body).held && hold_) hold_->pressed = false;
@@ -397,7 +446,21 @@ void Desk::update() {
         if (p.id == pending_.preview) {
             pending_.reasons = p.reasons;
             pending_.previewed = true;
+            // A compound route: the way found is the one shown, and the one asked for by the confirmation.
+            pending_.chain = p.chain;
+            if (pending_.command)
+                if (auto* route = std::get_if<sg::SetRoute>(&*pending_.command); route && route->compound) route->chain = p.chain;
+        } else {
+            for (auto& [route, round] : rounds_) {
+                const auto it = std::find_if(round.previews.begin(), round.previews.end(), [&](const auto& asked) { return asked.first == p.id; });
+                if (it == round.previews.end()) continue;
+                if (p.reasons.empty()) round.coming.push_back(it->second);
+                round.previews.erase(it);
+                if (round.previews.empty()) round.free = std::exchange(round.coming, {});
+                break;
+            }
         }
+    std::erase_if(rounds_, [&](const auto& r) { return r.second.shown + 10.0 < time_; });
     if (hold_) {
         const auto* inst = instance_from(hold_->signal, false);
         if (inst && inst->lit) {
@@ -416,6 +479,7 @@ void Desk::update() {
     if (!client_.link) {
         // Nothing sent before the link was lost will be answered.
         sent_.clear();
+        rounds_.clear();
         if (hold_) hold_->pressed = false;
     }
 }
@@ -452,13 +516,158 @@ void Desk::ready(sg::CommandBody body, const sg::RouteId route) {
     }
 }
 
+bool Desk::compound() const {
+    return directive_ == Directive::train_route && client_.state().stations[ix(station_)].compound;
+}
+
+sg::RouteChain Desk::far_way(const sg::RouteEnd& end) {
+    const auto& in = client_.infra();
+    const auto& st = client_.state();
+    if (end.signal == sg::SignalId::none && end.section == sg::SectionId::none) return {};
+    if (far_.to_start != pending_.start || !(far_.to == end) || far_.to_through != pending_.through) {
+        far_.to_start = pending_.start;
+        far_.to = end;
+        far_.to_through = pending_.through;
+        far_.ways = sg::find_chains(in, pending_.start, end.signal, end.section, 64, {}, pending_.through);
+    }
+    if (far_.ways.empty()) return {};
+    // While the mouse only stands on the end: by what the console sees. The interlocking picks once it is clicked.
+    const auto free = [&](const sg::RouteId id) {
+        const auto& r = in.at(id);
+        return std::all_of(r.sections.begin(), r.sections.end(), [&](const sg::SectionId s) {
+                   const auto& section = st.sections[ix(s)];
+                   return section.occupancy == sg::Occupancy::free && section.locked_by == sg::RouteInstanceId::none && !section.blocked && !section.closed;
+               }) &&
+               std::all_of(r.switches.begin(), r.switches.end(), [&](const sg::SwitchSetting& w) {
+                   const auto& s = st.switches[ix(w.sw)];
+                   return s.minus == w.minus || (s.locked_by == sg::RouteInstanceId::none && !s.blocked && !s.local);
+               });
+    };
+    for (const auto& way : far_.ways)
+        if (std::all_of(way.begin(), way.end(), free)) return way;
+    return far_.ways.front();
+}
+
+sg::VariantId Desk::variant(const std::string_view name) const {
+    const auto& list = client_.infra().variants;
+    for (std::size_t i = 0; i < list.size(); ++i)
+        if (list[i].station == station_ && list[i].name == name) return static_cast<sg::VariantId>(i);
+    return sg::VariantId::none;
+}
+
+const std::vector<sg::VariantId>& Desk::variants_open() {
+    static const std::vector<sg::VariantId> none;
+    if (pending_.start == sg::SignalId::none || (directive_ != Directive::train_route && directive_ != Directive::shunting_route)) return none;
+    const auto& in = client_.infra();
+    const auto kind = directive_ == Directive::shunting_route ? sg::RouteKind::shunting : sg::RouteKind::train;
+    // A compound route's way to an end the interlocking finds itself, a free one first.
+    const bool far = compound() && pending_.end == sg::RouteEnd{};
+    if (open_.start == pending_.start && open_.kind == kind && open_.compound == far && open_.through == pending_.through && open_.end == pending_.end)
+        return open_.list;
+    open_ = {pending_.start, kind, far, pending_.through, pending_.end, {}};
+    open_.list = sg::variants_ahead(in, pending_.start, kind, pending_.through, pending_.end.signal, pending_.end.section);
+    if (far) // past the first signal too
+        for (const auto button : sg::far_variants(in, pending_.start, pending_.through))
+            if (std::find(open_.list.begin(), open_.list.end(), button) == open_.list.end()) open_.list.push_back(button);
+    return open_.list;
+}
+
+std::string Desk::start_name() const {
+    const auto& in = client_.infra();
+    const auto& name = in.at(pending_.start).name;
+    return pending_.through.empty() ? name : trf("%s via %s", name.c_str(), sg::variant_names(in, pending_.through).c_str());
+}
+
+void Desk::press(const sg::VariantId button) {
+    const auto before = pending_.through;
+    if (const auto at = std::find(pending_.through.begin(), pending_.through.end(), button); at != pending_.through.end()) pending_.through.erase(at);
+    else pending_.through.push_back(button);
+    // The end is picked already: the same end, the other way.
+    if (pending_.command && !lead(pending_.end)) {
+        pending_.through = before;
+        lead(pending_.end);
+    }
+}
+
+bool Desk::lead(const sg::RouteEnd& end) {
+    const auto& in = client_.infra();
+    const auto kind = directive_ == Directive::shunting_route ? sg::RouteKind::shunting : sg::RouteKind::train;
+    sg::SetRoute ask{pending_.start, end, kind, true, false};
+    if (const auto* r = find_route(in, pending_.start, end, kind, pending_.through)) {
+        const auto id = static_cast<sg::RouteId>(r - in.routes.data());
+        if (r != find_route(in, pending_.start, end, kind)) ask.route = id; // not the main way: named by its number
+        pending_.end = end;
+        pending_.chain.clear();
+        ready(std::move(ask), id);
+        return true;
+    }
+    // Past the first signal: the routes to it and on, set together. The interlocking finds the way; over the
+    // buttons pressed it is the console's.
+    if (!compound()) return false;
+    auto way = far_way(end);
+    if (way.empty()) return false;
+    ask.compound = true;
+    if (!pending_.through.empty()) ask.chain = std::move(way);
+    pending_.end = end;
+    pending_.chain.clear();
+    ready(std::move(ask));
+    return true;
+}
+
+std::string Desk::way_round(const sg::RouteId route) {
+    const auto& in = client_.infra();
+    if (route == sg::RouteId::none || !commands() || !client_.link) return {};
+    const auto ways = sg::other_ways(in, route);
+    if (ways.empty()) return {};
+    auto& round = rounds_[route];
+    round.shown = time_;
+    if (round.asked < 0.0 || time_ > round.asked + (round.previews.empty() ? 2.0 : 10.0)) {
+        round.asked = time_;
+        round.previews.clear();
+        round.coming.clear();
+        for (const auto id : ways) {
+            const auto& r = in.at(id);
+            sg::SetRoute ask{r.start, sg::end_of(r), r.kind, true, false};
+            ask.route = id;
+            round.previews.push_back({++previews_, id});
+            client_.session.preview(previews_, ask);
+        }
+    }
+    for (const auto id : ways) {
+        if (std::find(round.free.begin(), round.free.end(), id) == round.free.end()) continue;
+        const auto& r = in.at(id);
+        return r.via.empty() ? std::string(tr("the main way is free")) : trf("there is a way through %s", sg::variant_names(in, r.via).c_str());
+    }
+    return {};
+}
+
+void Desk::no_invitation_light(const sg::SignalId signal) {
+    notice_ = Notice{tr("No invitation light:"), trf("signal %s has no lunar-white lens", client_.infra().at(signal).name.c_str()), Tone::warn, {},
+                     time_ + 8.0};
+}
+
 void Desk::click(const diagram::Pick& pick) {
-    selected_ = pick;
+    if (pick.kind != diagram::PickKind::variant) selected_ = pick;
     if (notice_ && notice_->until == 0.0) notice_.reset();
     show_blockers_ = false;
     if (!commands() || !client_.link) return;
     const auto& in = client_.infra();
     const auto& st = client_.state();
+    if (pick.kind == diagram::PickKind::variant) {
+        // Under the mouse only when it can be pressed; a script may name any.
+        const auto button = variant(pick.key);
+        const bool route = directive_ == Directive::train_route || directive_ == Directive::shunting_route;
+        if (button == sg::VariantId::none || !route || pending_.start == sg::SignalId::none) return;
+        const auto& open = variants_open();
+        const auto& pressed = pending_.through;
+        if (std::find(open.begin(), open.end(), button) == open.end() && std::find(pressed.begin(), pressed.end(), button) == pressed.end()) {
+            notice_ = Notice{tr("No such route:"), trf("from %s there is no other way through %s", start_name().c_str(), pick.key.c_str()), Tone::warn, {}, time_ + 5.0};
+            return;
+        }
+        notice_.reset();
+        press(button);
+        return;
+    }
     const auto section = pick.kind == diagram::PickKind::section ? in.section(key(pick.key)) : sg::SectionId::none;
     const auto signal = pick.kind == diagram::PickKind::signal ? in.signal(key(pick.key)) : sg::SignalId::none;
     const auto sw = pick.kind == diagram::PickKind::switch_ ? in.sw(key(pick.key)) : sg::SwitchId::none;
@@ -476,10 +685,18 @@ void Desk::click(const diagram::Pick& pick) {
             sg::RouteEnd end;
             end.signal = signal;
             end.section = section;
-            if (const auto* r = find_route(in, pending_.start, end, kind)) {
-                const auto id = static_cast<sg::RouteId>(r - in.routes.data());
-                if (directive_ == Directive::invitation) ready(sg::Invitation{pending_.start, end, false}, id);
-                else ready(sg::SetRoute{pending_.start, end, kind, true, false}, id);
+            if (directive_ == Directive::invitation) {
+                // Its command names no way: the main one.
+                if (const auto* r = find_route(in, pending_.start, end, kind)) {
+                    ready(sg::Invitation{pending_.start, end, false}, static_cast<sg::RouteId>(r - in.routes.data()));
+                    return;
+                }
+            } else if (lead(end)) {
+                return;
+            }
+            // That end has a way, but not over the button pressed.
+            if (!pending_.through.empty() && (find_route(in, pending_.start, end, kind) || (compound() && !sg::find_chains(in, pending_.start, end.signal, end.section, 1).empty()))) {
+                notice_ = Notice{tr("No such route:"), trf("no route from %s to %s", start_name().c_str(), pick.key.c_str()), Tone::warn, {}, time_ + 5.0};
                 return;
             }
             // The section before an entry signal: a move toward the stretch is asked for by the shunting
@@ -495,7 +712,7 @@ void Desk::click(const diagram::Pick& pick) {
                     }
             if (signal == sg::SignalId::none || !any_route_from(in, signal, kind)) {
                 notice_ = Notice{tr("No such route:"),
-                                 trf("no route from %s to %s", in.at(pending_.start).name.c_str(), pick.key.c_str()), Tone::warn, {}, time_ + 5.0};
+                                 trf("no route from %s to %s", start_name().c_str(), pick.key.c_str()), Tone::warn, {}, time_ + 5.0};
                 return;
             }
             // Another signal a route can start from: the start is picked anew.
@@ -518,6 +735,10 @@ void Desk::click(const diagram::Pick& pick) {
                              kind == sg::RouteKind::train ? trf("no train routes start from signal %s", pick.key.c_str())
                                                           : trf("no shunting routes start from signal %s", pick.key.c_str()),
                              Tone::warn, {}, time_ + 5.0};
+            return;
+        }
+        if (directive_ == Directive::invitation && !sg::invitation_light(in.at(signal))) {
+            no_invitation_light(signal);
             return;
         }
         pending_.start = signal;
@@ -602,6 +823,8 @@ void Desk::click(const diagram::Pick& pick) {
 
 void Desk::confirm() {
     if (!pending_.command) return;
+    // A compound route is confirmed as it is seen: not before the interlocking has answered which way it is.
+    if (const auto* route = std::get_if<sg::SetRoute>(&*pending_.command); route && route->compound && !pending_.previewed) return;
     auto body = *pending_.command;
     const bool invitation = std::holds_alternative<sg::Invitation>(body);
     pending_ = {};
@@ -684,6 +907,10 @@ void Desk::act(const std::string& action) {
             sg::RouteEnd end;
             end.section = r.destination != sg::SectionId::none ? r.destination : r.beyond;
             hold_ = Hold{signal, end, 0, false};
+        } else if (signal != sg::SignalId::none && !sg::invitation_light(in.at(signal))) {
+            // The menu's line is greyed there; a script's way here ends the same.
+            set_directive(Directive::train_route);
+            no_invitation_light(signal);
         } else {
             pending_.start = signal;
         }
@@ -783,8 +1010,14 @@ std::vector<Desk::Act> Desk::acts(const diagram::Pick& pick) const {
         add(trf("Shunting route from %s…", name), "desk.shunt:" + k, !shunting, shunting ? "" : tr("no shunting routes start here"));
         add(trf("Cancel the route from %s", name), "desk.cancel:" + k, !inst, inst ? "" : tr("no route is set"));
         line();
-        if (inst && inst->invitation) add(tr("Invitation: hold RMB on the diagram"), "desk.invite:" + k, false, {}, true);
-        else add(tr("Invitation… (responsible)"), "desk.invite:" + k, !train, train ? "" : tr("no train routes start here"), true);
+        if (inst && inst->invitation) {
+            add(tr("Invitation: hold RMB on the diagram"), "desk.invite:" + k, false, {}, true);
+        } else {
+            // A mast with no lunar-white lens has nothing to show it by (rules 16): the interlocking refuses it too.
+            const bool light = sg::invitation_light(in.at(id));
+            add(tr("Invitation… (responsible)"), "desk.invite:" + k, !train || !light,
+                !train ? tr("no train routes start here") : light ? "" : tr("no invitation light"), true);
+        }
         if (!beyond_entries(in, id).empty()) add(tr("Out past the entry signal…"), "desk.beyond:" + k);
         if (const auto* out = beyond_past(id)) {
             if (out->consent_wanted) add(trf("Take back the request to go out past %s", name), "desk.beyond.cancel:" + k);
@@ -844,7 +1077,8 @@ std::vector<Desk::Act> Desk::acts(const diagram::Pick& pick) const {
         add(s.blocked ? tr("Unblock the section") : tr("Block the section"), "desk.block:section:" + k);
         break;
     }
-    case diagram::PickKind::train: break;
+    case diagram::PickKind::train:
+    case diagram::PickKind::variant: break;
     }
     return list;
 }
@@ -889,14 +1123,29 @@ void Desk::build_state() {
             const float total = static_cast<float>(client_.hello().settings.release_train);
             live.release[info.name] = diagram::Release{countdown(s.release_at, now), std::clamp(static_cast<float>(s.release_at - now) / total, 0.0f, 1.0f)};
         }
-        // A stretch's track by the station: its arrow the way it runs now.
-        if (info.stretch != sg::StretchId::none) {
-            const int dir = st.stretches[ix(info.stretch)][info.stretch_track].dir;
-            for (auto& p : layout_.pieces)
-                if (p.stretch_dir != 0 && p.section == info.name) p.stretch_dir = dir;
-            for (auto& p : layout_.tracks)
-                if (p.stretch_dir != 0 && p.section == info.name) p.stretch_dir = dir;
+    }
+    // The stretches' tracks by the station: every arrow the way its track runs now, red under a train
+    // (testers 2026-12-25: turned round, the farther arrow of a short stretch stayed as it was).
+    for (const auto& stub : stubs_) {
+        if (stub.section != sg::SectionId::none) {
+            const auto occupancy = st.sections[ix(stub.section)].occupancy;
+            if (occupancy == sg::Occupancy::occupied) live.occupied.insert(stub.name);
+            else if (occupancy == sg::Occupancy::unknown) live.nodata.insert(stub.name);
         }
+        if (stub.stretch == sg::StretchId::none) continue;
+        const auto& track = st.stretches[ix(stub.stretch)][stub.track];
+        const int dir = track.dir;
+        if (stub.farther) {
+            const auto& stretch = in.at(stub.stretch);
+            const auto& blocks = stretch.tracks[stub.track].sections;
+            live.stretch_controls[stub.name] = {dir, (dir > 0 ? stretch.a : stretch.b) != station_,
+                                                std::any_of(blocks.begin(), blocks.end(), [&](const sg::SectionId s) { return st.sections[ix(s)].occupancy != sg::Occupancy::free; }),
+                                                track.changing_until != 0 || track.asked != 0};
+        }
+        for (auto& p : layout_.pieces)
+            if (p.stretch_dir != 0 && p.section == stub.name) p.stretch_dir = dir;
+        for (auto& p : layout_.tracks)
+            if (p.stretch_dir != 0 && p.section == stub.name) p.stretch_dir = dir;
     }
     const auto side = [&](const sg::StretchId id, const char* name) {
         if (id == sg::StretchId::none) return;
@@ -962,26 +1211,21 @@ void Desk::build_state() {
             console.overlays.push_back(std::move(pill));
         }
     }
-    for (const auto& t : st.trains) {
+    // Left to right: the plates of several trains in one section are drawn side by side in this order.
+    for (const auto* mark : client_.left_to_right()) {
+        const auto& t = *mark;
         for (const auto id : t.sections) {
-            const auto& info = in.at(id);
-            if (info.station != station_ || !layout_.section_middle(info.name)) continue;
+            const auto* drawn = drawn_as(id);
+            if (!drawn) continue;
             diagram::TrainTag tag;
             tag.number = t.number;
-            tag.section = info.name;
+            tag.section = *drawn;
             tag.dir = t.dir;
             tag.kind = static_cast<diagram::TrainKind>(std::min<int>(t.kind, 4));
             tag.selected = selected_ && selected_->kind == diagram::PickKind::train && selected_->key == t.number;
             live.trains.push_back(std::move(tag));
             break;
         }
-    }
-    if (!train_places.empty()) {
-        const auto place = [&](const diagram::TrainTag& tag) {
-            const auto it = train_places.find(tag.number);
-            return it == train_places.end() ? std::int64_t{0} : it->second;
-        };
-        std::stable_sort(live.trains.begin(), live.trains.end(), [&](const diagram::TrainTag& a, const diagram::TrainTag& b) { return place(a) < place(b); });
     }
 
     // What is picked.
@@ -996,7 +1240,7 @@ void Desk::build_state() {
         std::visit(overloaded{[&](const sg::ThrowSwitch& c) { mark(sg::ref(c.sw)); }, [&](const sg::CloseTrack& c) { mark(sg::ref(c.section)); },
                               [&](const sg::Block& c) { mark(c.object); }, [&](const sg::Reopen& c) { mark(sg::ref(c.signal)); },
                               [&](const sg::CancelRoute& c) {
-                                  if (const auto* inst = st.instance(c.instance)) mark(sg::ref(in.at(inst->route).start));
+                                  for (const auto id : st.cancelled_with(c.instance)) mark(sg::ref(in.at(st.instance(id)->route).start));
                               },
                               [&](const sg::SetAutoWorking& c) {
                                   if (const auto* inst = st.instance(c.instance)) mark(sg::ref(in.at(inst->route).start));
@@ -1014,29 +1258,62 @@ void Desk::build_state() {
             if (const auto* r = in.beyond_route(pending_.start, entry); r && r->destination != sg::SectionId::none)
                 live.candidate_tracks.insert(in.at(r->destination).name);
         }
-    } else if (picking && hint_ends)
-        for (const auto id : station.routes) {
-            const auto& r = in.at(id);
-            if (r.start != pending_.start || r.kind != kind) continue;
+    } else if (picking && hint_ends) {
+        const auto ends_of = [&](const sg::Route& r) {
             if (r.end_signal != sg::SignalId::none && in.at(r.end_signal).station == station_) live.candidate_signals.insert(in.at(r.end_signal).name);
             const auto target = r.destination != sg::SectionId::none ? r.destination : r.beyond;
             if (target != sg::SectionId::none && !r.behind_signal && in.at(target).station == station_)
                 live.candidate_tracks.insert(in.at(target).name);
+        };
+        for (const auto id : in.routes_from(pending_.start))
+            if (in.at(id).station == station_ && in.at(id).kind == kind && sg::runs_over(in.at(id), pending_.through)) ends_of(in.at(id));
+        if (compound()) {
+            if (far_.start != pending_.start || far_.through != pending_.through) {
+                far_.start = pending_.start;
+                far_.through = pending_.through;
+                far_.ends = sg::far_routes(in, pending_.start, pending_.through);
+            }
+            for (const auto id : far_.ends) ends_of(in.at(id));
         }
+    }
+    // The variant buttons: each at its piece of track; those that can be pressed now, those that are.
+    const auto& open = variants_open();
+    for (std::size_t i = 0; i < in.variants.size(); ++i) {
+        const auto& v = in.variants[i];
+        if (v.station != station_) continue;
+        const auto id = static_cast<sg::VariantId>(i);
+        diagram::VariantDot dot;
+        dot.name = v.name;
+        if (shapes) {
+            if (const auto it = shapes->find(v.edge); it != shapes->end()) dot.at = it->second;
+        } else {
+            for (const auto n : {in.edges[v.edge].a, in.edges[v.edge].b}) dot.at.push_back({in.nodes[n].x, in.nodes[n].y});
+        }
+        const bool pressed = std::find(pending_.through.begin(), pending_.through.end(), id) != pending_.through.end();
+        dot.open = pressed || std::find(open.begin(), open.end(), id) != open.end();
+        dot.lit = dot.open && !pressed && hint_ends;
+        if (pressed) live.selected.push_back({diagram::PickKind::variant, v.name});
+        live.variants.push_back(std::move(dot));
+    }
     const sg::Route* shown = pending_.route != sg::RouteId::none ? &in.at(pending_.route) : nullptr;
+    auto whole = pending_.chain;
     if (!shown && picking && console.interaction.hovered) {
         const auto& h = *console.interaction.hovered;
         sg::RouteEnd end;
         if (h.kind == diagram::PickKind::signal) end.signal = in.signal(key(h.key));
         if (h.kind == diagram::PickKind::section) end.section = in.section(key(h.key));
-        if (directive_ != Directive::beyond_entry) shown = find_route(in, pending_.start, end, kind);
-        else
+        if (directive_ != Directive::beyond_entry) {
+            shown = find_route(in, pending_.start, end, kind, pending_.through);
+            if (!shown && compound()) whole = far_way(end);
+        } else
             for (const auto entry : beyond_entries(in, pending_.start))
                 if (const auto* r = in.beyond_route(pending_.start, entry); r && (entry == end.signal || (end.section != sg::SectionId::none && r->destination == end.section)))
                     shown = r;
     }
     if (shown)
         for (auto& run : route_runs(in, *shown, {}, shapes)) live.preview.push_back({shown->kind == sg::RouteKind::shunting, std::move(run)});
+    for (const auto id : whole)
+        for (auto& run : route_runs(in, in.at(id), {}, shapes)) live.preview.push_back({false, std::move(run)});
 
     // What stood against the last command, outlined when asked.
     if (show_blockers_ && notice_)
@@ -1160,6 +1437,8 @@ void Desk::build_hint() {
             const bool route = std::holds_alternative<sg::SetRoute>(*pending_.command);
             text += waits && !route && !st.professional ? tr("Now it would wait in the queue:") : tr("Now it would be refused:");
             text += " " + sg::describe(pending_.reasons, in, &st);
+            if (route)
+                if (const auto round = way_round(pending_.route); !round.empty()) text += "; " + round;
             tone = Tone::warn;
         } else if (sg::responsible(*pending_.command, in, st)) {
             text += ". ";
@@ -1183,11 +1462,16 @@ void Desk::build_hint() {
                   tr("LMB: the entry signal the move goes out past (lit light blue); Esc drops it"), Tone::info);
             return;
         }
-        strip(directive_ == Directive::shunting_route ? trf("Shunting route from %s:", in.at(pending_.start).name.c_str())
+        std::string text = hint_ends ? tr("LMB: the end, a signal or a track (lit light blue); Esc drops it") : tr("LMB: the end, a signal or a track; Esc drops it");
+        if (directive_ == Directive::invitation) {
+            if (!sg::variants_ahead(in, pending_.start, sg::RouteKind::train, {}).empty()) text += std::string(". ") + tr("An invitation goes by the main way only");
+        } else if (!variants_open().empty()) {
+            text = hint_ends ? tr("LMB: the end or a button «В…» (lit light blue); Esc drops it") : tr("LMB: the end or a button «В…»; Esc drops it");
+        }
+        strip(directive_ == Directive::shunting_route ? trf("Shunting route from %s:", start_name().c_str())
               : directive_ == Directive::invitation ? trf("Invitation at %s:", in.at(pending_.start).name.c_str())
-                                                    : trf("Train route from %s:", in.at(pending_.start).name.c_str()),
-              hint_ends ? tr("LMB: the end, a signal or a track (lit light blue); Esc drops it") : tr("LMB: the end, a signal or a track; Esc drops it"),
-              Tone::info);
+                                                    : trf("Train route from %s:", start_name().c_str()),
+              std::move(text), Tone::info);
         return;
     }
     if (const auto* held = waits_for_clock()) {
@@ -1195,7 +1479,9 @@ void Desk::build_hint() {
         return;
     }
     if (notice_) {
-        strip(notice_->lead, notice_->text, notice_->tone);
+        std::string text = notice_->text;
+        if (const auto round = way_round(notice_->route); !round.empty()) text += "; " + round;
+        strip(notice_->lead, std::move(text), notice_->tone);
         if (!notice_->objects.empty()) {
             auto b = button(show_blockers_ ? tr("Hide what blocks") : tr("Show what blocks"), "desk.blockers");
             b.chosen = show_blockers_;
@@ -1255,11 +1541,37 @@ void Desk::build_queue() {
     console.queue.clear();
     queue_ids_.clear();
     console.queue_selected = -1;
-    for (const auto& inst : st.routes) {
-        const auto& r = in.at(inst.route);
-        if (r.station != station_) continue;
+    // The routes of a compound one that stand alike are one row; the one a train is on, one being cancelled
+    // by itself and one set to auto working are rows of their own.
+    const auto alike = [](const sg::RouteInstance& i) {
+        const auto used = i.phase == sg::Phase::closed_by_train || i.phase == sg::Phase::releasing;
+        return std::tuple{i.phase == sg::Phase::waiting, i.phase == sg::Phase::cancelling, used, i.auto_working};
+    };
+    for (const auto& first : st.routes) {
+        if (in.at(first.route).station != station_) continue;
+        if (const auto* before = st.before(first.id); before && alike(*before) == alike(first)) continue;
+        std::vector<const sg::RouteInstance*> pieces;
+        for (const auto id : st.chain(first.id)) {
+            const auto* piece = st.instance(id);
+            if (alike(*piece) != alike(first)) break;
+            pieces.push_back(piece);
+        }
+        // Its state is that of the route which is not ready yet; all of them open: of the first.
+        const auto* shown = &first;
+        for (const auto phase : {sg::Phase::locked_full, sg::Phase::throwing})
+            for (auto piece = pieces.rbegin(); piece != pieces.rend(); ++piece)
+                if ((*piece)->phase == phase) shown = *piece;
+        for (const auto* piece : pieces)
+            if (piece->phase == sg::Phase::cancelling && piece->timer_until > shown->timer_until) shown = piece;
+        const auto& inst = *shown;
+        const auto& r = in.at(first.route);
         QueueRow row;
         row.route = r.beyond_entry ? beyond_title(in, r) : r.name;
+        if (pieces.size() > 1) {
+            sg::RouteChain chain;
+            for (const auto* piece : pieces) chain.push_back(piece->route);
+            row.route = sg::chain_name(in, chain);
+        }
         row.waiting = inst.phase == sg::Phase::waiting;
         row.auto_working = inst.auto_working;
         // The train it is for: the one on the approach to its signal, or standing before it.
@@ -1283,6 +1595,8 @@ void Desk::build_queue() {
                 else if ((inst.consent_missing & 2) != 0 && neighbour != sg::StationId::none)
                     row.why = trf("waits for the consent of the DSP of %s", in.at(neighbour).name.c_str());
                 else if ((inst.consent_missing & 1) != 0) row.why = tr("waits for the DNC's consent");
+            } else if (pieces.size() == 1 && !r.beyond_entry) {
+                if (const auto round = way_round(inst.route); !round.empty()) row.why += "; " + round;
             }
             break;
         case sg::Phase::beyond:
@@ -1303,7 +1617,9 @@ void Desk::build_queue() {
                 row.why = tr("the light burns while RMB is held");
             } else {
                 row.state = {tr("locked, the signal is closed"), Tone::warn, ""};
-                row.why = inst.needs_reopen ? std::string(tr("closed by a lost condition: «Повторное открытие» opens it again")) : sg::describe(inst.why, in, &st);
+                auto why = inst.why;
+                if (pieces.size() > 1 && why.code != sg::ReasonCode::none) why.route = inst.route; // which of them
+                row.why = inst.needs_reopen ? std::string(tr("closed by a lost condition: «Повторное открытие» opens it again")) : sg::describe(why, in, &st);
             }
             break;
         case sg::Phase::open:
@@ -1346,9 +1662,9 @@ void Desk::build_queue() {
                 break;
             }
         }
-        if (inst.id == queue_selected_) console.queue_selected = static_cast<int>(console.queue.size());
+        if (first.id == queue_selected_) console.queue_selected = static_cast<int>(console.queue.size());
         console.queue.push_back(std::move(row));
-        queue_ids_.push_back(inst.id);
+        queue_ids_.push_back(first.id);
     }
     console.responsible_count = static_cast<int>(st.responsible_count(station_));
 }
@@ -1694,6 +2010,16 @@ void Desk::build(const double time) {
             const std::string ids = std::to_string(ix(id)) + ":" + std::to_string(k);
             row.change_action = "desk.dir:" + ids;
             row.consent_action = "desk.consent:" + ids + ":1";
+            row.can_change = row.receiving && row.pending.empty();
+            row.can_consent = row.pending == "consent";
+            if (pending_.command) {
+                const auto* change = std::get_if<sg::ChangeDirection>(&*pending_.command);
+                const auto* consent = std::get_if<sg::GiveConsent>(&*pending_.command);
+                row.confirm_change = change && change->stretch == id && change->track == k;
+                row.confirm_consent = consent && consent->on && consent->stretch == id && consent->track == k;
+                if (row.confirm_change) row.change_action = "desk.confirm";
+                if (row.confirm_consent) row.consent_action = "desk.confirm";
+            }
             c.tracks.push_back(std::move(row));
             // The track's key-staff, where a move out past this station's entry signal of the track needs one.
             sg::SignalId entry = sg::SignalId::none;
@@ -1756,8 +2082,7 @@ void Desk::confirm_window() {
     confirm_.appearing = false;
     bool open = true;
     const std::string name = trf("Responsible command: %s", confirm_.what.c_str()) + "###responsible_confirm";
-    ImGui::PushStyleColor(ImGuiCol_TitleBg, ImGui::GetStyleColorVec4(ImGuiCol_TitleBgActive));
-    if (ImGui::Begin(name.c_str(), &open, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (begin_floating(name.c_str(), &open, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) {
         Context context;
         if (confirm_.changed) {
             std::vector<Block> banner(1);
@@ -1837,7 +2162,6 @@ void Desk::confirm_window() {
         }
     }
     ImGui::End();
-    ImGui::PopStyleColor();
     if (!open) {
         confirm_.open = false;
         if (directive_ == Directive::invitation && !hold_) directive_ = Directive::train_route;
@@ -1855,7 +2179,7 @@ void Desk::menu_popup(const Fonts& fonts) {
             ImGui::CloseCurrentPopup();
         } else {
             Menu menu;
-            const char* kinds[] = {tr("Signal"), tr("Points (an object)"), tr("Section"), tr("Train")};
+            const char* kinds[] = {tr("Signal"), tr("Points (an object)"), tr("Section"), tr("Train"), tr("Variant button")};
             menu.title = trf("%s %s", kinds[static_cast<int>(menu_for_->kind)], menu_for_->key.c_str());
             const bool dead = !commands() || !client_.link;
             if (dead) menu.title += std::string(" · ") + tr("not under your control");
@@ -1897,6 +2221,7 @@ void Desk::perform(const std::string& action) {
         else if (kind == "switch") pick.kind = diagram::PickKind::switch_;
         else if (kind == "section") pick.kind = diagram::PickKind::section;
         else if (kind == "train") pick.kind = diagram::PickKind::train;
+        else if (kind == "variant") pick.kind = diagram::PickKind::variant;
         else return std::nullopt;
         pick.key = text.substr(colon + 1);
         return pick;
@@ -1959,7 +2284,8 @@ void Desk::draw(const Fonts& fonts, const double time, const bool bar) {
     // The mouse on the diagram.
     const auto& in = console.interaction;
     if (in.clicked) click(*in.clicked);
-    if (in.middle_clicked) {
+    else if (console.ground_clicked) selected_.reset(); // a command begun stays: Esc drops it
+    if (in.middle_clicked && in.middle_clicked->kind != diagram::PickKind::variant) {
         selected_ = *in.middle_clicked;
         menu_for_ = *in.middle_clicked;
         menu_open_ = true;

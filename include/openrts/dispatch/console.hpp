@@ -15,6 +15,7 @@
 #include <openrts/dispatch/blocks.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -140,6 +141,7 @@ struct Console {
     int panning = -1;
     bool right_confirms = false;
     bool diagram_hovered = false;     // the mouse is over the diagram (a right click there confirms a command)
+    bool ground_clicked = false;      // the left button let go on the diagram's ground, the view not dragged: nothing is chosen
     std::vector<std::string> actions; // the controls' actions asked for this frame
     // The console in work (desk.hpp), not a picture of the plan: the queue's
     // buttons ask ("queue.cancel:<row>", "queue.auto:<row>") and change nothing themselves.
@@ -194,8 +196,27 @@ float status_bar(const std::vector<StatusItem>& items);
 void status_row(const std::vector<StatusItem>& items);
 void command_bar(Console& console, const Fonts& fonts);
 void station_window(Console& console, const Fonts& fonts, double time, bool still);
-// The consoles' own settings in the windows' layout file (ImGui's ini: the stretches' cells folded):
-// once ImGui runs, before that file is read.
+// What a dispatcher may close (the tabs' crosses, the legend's) and have again from «Вид» (the
+// dispatcher among the testers 2026-12-25).
+struct Panels {
+    bool line_trains = true;  // «Поезда на участке»
+    bool line_journal = true; // «Протокол участка»
+    bool journal = true;      // a station's «Протокол»
+    bool legend = true;       // the legends under the line, the graph and the diagram
+    bool mini = true;         // the line's mini-diagram beside the graph
+    // The mini-diagram has its place in the windows' layout (GraphDesk puts it beside the graph the
+    // first time, and leaves it out where the graph has little room).
+    bool mini_placed = false;
+};
+[[nodiscard]] Panels& panels();
+// ImGui::Begin of such a panel, a cross on its tab: closed by it, `shown` is false from the next frame on.
+bool begin_panel(const char* name, bool& shown);
+// The width a legend has in one of `width`: the rest is its cross.
+[[nodiscard]] float legend_width(float width);
+// A legend of that height at the cursor, drawn by `draw` in legend_width of the room, and its cross.
+void closable_legend(float height, const std::function<void()>& draw);
+// The consoles' own settings in the windows' layout file (ImGui's ini: the stretches' cells folded,
+// the panels closed): once ImGui runs, before that file is read.
 void register_console_settings();
 // Text at the right of the current window's title bar, left of its close
 // cross (sheets 21–29, 52: «голос: есть», «черновик», «F8»). Call after
@@ -205,6 +226,10 @@ void title_right(std::string_view text);
 // 07): call before the dialog's Begin. Clicks do not go through it to the
 // windows below; the menu bar and the status line stay in reach.
 void dim_behind(float amount = 0.6f, bool blocks_input = true);
+// ImGui::Begin of a window that lies over the others (a card, a form, a dialog): its title's strip and
+// its border in colours of their own, so that it stands out of what is under it (the dispatcher among
+// the testers 2026-12-25); the one with the focus brighter. ImGui::End as after Begin.
+bool begin_floating(const char* name, bool* open = nullptr, int window_flags = 0);
 // The part of the screen the consoles' windows have: the main viewport's work
 // area in a program of their own; in the game the workplace's window (a
 // dialog is centred in it, dim_behind darkens it alone).

@@ -139,6 +139,9 @@ public:
     [[nodiscard]] bool exists(const VirtualPath& path) const;
     [[nodiscard]] bool is_directory(const VirtualPath& path) const;
     [[nodiscard]] std::optional<std::string> read(const VirtualPath& path, std::string* error = nullptr) const;
+    // The same as the folders, archives and mods alone have it, whatever a
+    // path mount shows there.
+    [[nodiscard]] std::optional<std::string> read_below_path_mounts(const VirtualPath& path, std::string* error = nullptr) const;
     [[nodiscard]] std::unique_ptr<VfsStream> open(const VirtualPath& path, std::string* error = nullptr) const;
     // Files and sub-directories directly inside `directory`, merged over all
     // sources, sorted by key.
@@ -167,6 +170,9 @@ public:
     // events were lost); returns the changed paths, which are also queued for
     // poll_changes().
     std::vector<VirtualPath> rescan_all();
+    // The same of the folders and archives lying in `folder` alone (not
+    // watched, and known to have changed).
+    std::vector<VirtualPath> rescan_in(const std::filesystem::path& folder);
 
 private:
     struct Impl;

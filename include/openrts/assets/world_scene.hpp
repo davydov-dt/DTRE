@@ -9,7 +9,8 @@
 // Each placement is one object: its Transform (the position in the tile's
 // metres, the rotation applied: the conjugate of the file's QDirection, as
 // route_space.cpp has it), MstsLink (tile, UiD), Model (its shape file,
-// when it has one), MstsObject (its kind and flags) and the kind's own
+// when it has one), MstsObject (its kind and flags), MstsTrackItems (its
+// items of the track, no crossing's and no spawner's) and the kind's own
 // component with every value the file gave (MstsSignal, MstsTransfer,
 // Forest, MstsLevelCrossing, MstsCarSpawner, MstsSpeedPost, MstsPickup,
 // MstsDyntrack). Back, a placement is exactly the one read: the same bits
@@ -29,6 +30,7 @@
 namespace openrts::assets {
 
 struct MstsObject;
+struct MstsTrackItems;
 struct MstsSignalUnit;
 struct MstsSignal;
 struct MstsTransfer;
@@ -42,11 +44,14 @@ struct MstsDyntrackSection;
 struct MstsDyntrack;
 struct RouteEnvironmentEntry;
 struct Route;
+struct RouteAnchor;
 struct MstsWorldFile;
 void describe(reflect::Type<MstsWorldFile>& type);
 void describe(reflect::Type<RouteEnvironmentEntry>& type);
 void describe(reflect::Type<Route>& type);
+void describe(reflect::Type<RouteAnchor>& type);
 void describe(reflect::Type<MstsObject>& type);
+void describe(reflect::Type<MstsTrackItems>& type);
 void describe(reflect::Type<MstsSignalUnit>& type);
 void describe(reflect::Type<MstsSignal>& type);
 void describe(reflect::Type<MstsTransfer>& type);
@@ -66,6 +71,16 @@ struct MstsObject final : scene::ComponentOf<MstsObject> {
     std::uint32_t collide_flags{};
     // Its fields openRTS does not read, as the .w had them.
     std::vector<std::string> other;
+};
+
+// The TDB's (rail) and the RDB's (road) items a speed post, a platform, a
+// siding or a pickup is tied to (TrItemId). A level crossing's are in
+// MstsLevelCrossing, a car spawner's in MstsCarSpawner; until 2026-12-25
+// every kind's were in MstsLevelCrossing, and a scene that has them there
+// is read as before.
+struct MstsTrackItems final : scene::ComponentOf<MstsTrackItems> {
+    std::vector<std::uint32_t> rail_items;
+    std::vector<std::uint32_t> road_items;
 };
 
 // The tile's .w blocks that are no placement (VDbIdCount, ViewDbSphere,
@@ -168,6 +183,20 @@ struct Route final : scene::ComponentOf<Route> {
     std::vector<std::string> other;
 };
 
+// Where the route is on the globe (docs/editor.md, stage 7), beside its
+// Route: a point of its own, a route place tied to a latitude and a
+// longitude (formats/route_geo.hpp), or MSTS's map said on purpose. A route
+// scene without one (every one written before it) lies on MSTS's map.
+enum class RouteMap : std::uint8_t { own, msts };
+struct RouteAnchor final : scene::ComponentOf<RouteAnchor> {
+    RouteMap map = RouteMap::own;
+    std::int32_t tile_x{}, tile_z{};
+    double x{}, z{}; // metres from the tile's centre
+    double latitude{}, longitude{};
+};
+// The route's point a scene has (nullopt: MSTS's map).
+[[nodiscard]] std::optional<formats::GeoAnchor> scene_geo_anchor(const scene::Scene& scene);
+
 // A .trk as the route's scene (one object with its Route), and the .trk's
 // bytes of a scene's Route (nullopt: no Route in it).
 [[nodiscard]] std::unique_ptr<scene::Scene> route_to_scene(const formats::RouteDefinition& route, const std::string& file,
@@ -193,6 +222,15 @@ void register_world_components(scene::Registry& registry);
 // placement (no MstsObject, or it or a parent not active).
 [[nodiscard]] std::optional<formats::WorldObjectPlacement> placement_of(const scene::Object& object, std::int32_t tile_x,
                                                                          std::int32_t tile_z);
+// The parts of a tile's prefab copies (scene/prefab.hpp) that are
+// placements: each given its link, a UiD of its own from 0x20000000 up, made
+// of the part's id (the next free one on a clash), so the editor and the
+// built route have the same. Those with one of this tile keep it. (The
+// tile's own objects are numbered from 1, the track scene's from
+// 0x40000000: track/placements.hpp.)
+inline constexpr std::uint32_t prefab_uid_base = 0x20000000u;
+inline constexpr std::uint32_t prefab_uid_mask = 0x1FFFFFFFu;
+void link_prefab_parts(scene::Scene& scene, std::int32_t tile_x, std::int32_t tile_z);
 // A model's lamp on its child object (scene::ModelLamp, docs/editor.md
 // 3.1): its Transform the lamp's place in the model (at its position, aimed
 // along +Z at its PointsTo) and the rest of the lamp's fields; and back.

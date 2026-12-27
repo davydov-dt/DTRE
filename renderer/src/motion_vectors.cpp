@@ -10,6 +10,7 @@
 #include <glm/geometric.hpp>
 #include <glm/matrix.hpp>
 #include "shader_code.hpp"
+#include "shader_loops.hpp"
 
 namespace openrts::renderer {
 namespace {
@@ -120,7 +121,7 @@ MotionVectors::MotionVectors(const WGPUDevice device) : impl_(std::make_unique<I
     const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL},
                                       .code = wgsl_name(detail::shader_code("post/motion_vectors"))};
     const WGPUShaderModuleDescriptor shader_descriptor{.nextInChain = &source.chain};
-    const auto shader = wgpuDeviceCreateShaderModule(device, &shader_descriptor);
+    const auto shader = detail::create_own_shader_module(device, &shader_descriptor);
     const WGPUPipelineLayoutDescriptor pipeline_layout_descriptor{.bindGroupLayoutCount = 1, .bindGroupLayouts = &impl.layout};
     const auto pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &pipeline_layout_descriptor);
     const WGPUColorTargetState target{.format = motion_format, .writeMask = WGPUColorWriteMask_All};

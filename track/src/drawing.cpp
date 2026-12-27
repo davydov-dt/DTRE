@@ -1,15 +1,21 @@
 #include <openrts/track/drawing.hpp>
 
+#include <openrts/track/ground_profile.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <numbers>
+#include <utility>
 
 namespace openrts::track {
 
 namespace {
 
 constexpr double min_leg = 5.0; // m: the shortest first leg off a connector
+constexpr double on_line_tolerance = 0.05;  // m: a place this near a connector's line is on it
+constexpr double straight_tolerance = 1e-3; // m, and
+constexpr double straight_turn = 1e-4;      // rad: two connectors this near one line are joined by a straight
 
 glm::dvec2 plan_of(const glm::dvec3& p) { return {p.x, p.z}; }
 
@@ -69,14 +75,40 @@ DrawnAlignment draw_alignment(const std::optional<Connector>& start, const std::
         points.assign(clicks.begin(), clicks.end());
     }
     if (end) {
+        // A place's distance along the end connector's line (out of its
+        // track) and off it.
+        const auto on_end_line = [&](const glm::dvec3& q) {
+            const double dx = q.x - end->position.x, dz = q.z - end->position.z;
+            return std::pair{dx * std::sin(end->heading) + dz * std::cos(end->heading),
+                             std::abs(dx * std::cos(end->heading) - dz * std::sin(end->heading))};
+        };
         if (start && clicks.empty()) {
-            // Connector to connector: a corner on each one's line.
-            const double a = (std::max)(plan_distance(start->position, end->position) / 3.0, min_leg);
-            points.push_back(along(start->position, start->heading, a));
-            points.push_back(along(end->position, end->heading, a));
+            // Two connectors facing each other on one line (two pieces of a
+            // straight track): a straight, with no corners. The corners
+            // below would make two curves a fraction of a millimetre long
+            // of the least difference between the lines, each a warning in
+            // the Problems list.
+            const auto [ahead, off] = on_end_line(start->position);
+            const double turn = std::remainder(start->heading - end->heading - std::numbers::pi, 2.0 * std::numbers::pi);
+            if (ahead < min_leg || off > straight_tolerance || std::abs(turn) > straight_turn) {
+                // Connector to connector: a corner on each one's line.
+                const double a = (std::max)(plan_distance(start->position, end->position) / 3.0, min_leg);
+                points.push_back(along(start->position, start->heading, a));
+                points.push_back(along(end->position, end->heading, a));
+            }
         } else if (!points.empty()) {
-            const double t = (std::max)(plan_distance(points.back(), end->position) * 0.5, min_leg);
-            points.push_back(along(end->position, end->heading, t));
+            // The last place on the end connector's line already (as the
+            // first is put on the start's): it is the corner there. Else a
+            // corner of its own on that line, halfway.
+            const auto [ahead, off] = on_end_line(points.back());
+            if (points.size() > 1 && ahead >= min_leg && off <= on_line_tolerance) {
+                const double y = points.back().y;
+                points.back() = along(end->position, end->heading, ahead);
+                points.back().y = y;
+            } else {
+                const double t = (std::max)(plan_distance(points.back(), end->position) * 0.5, min_leg);
+                points.push_back(along(end->position, end->heading, t));
+            }
         }
         points.push_back(end->position);
     }
@@ -93,6 +125,23 @@ DrawnAlignment draw_alignment(const std::optional<Connector>& start, const std::
 
     // The profile: the ends' heights, their grades kept near them.
     const double end_height = (end ? end->position.y : points.back().y) - drawn.origin.y;
+    if (settings.ground && length > 1.0) {
+        const auto along = ground_profile(
+            length,
+            [&](const double s) {
+                const auto p = plan.at(s).position;
+                const auto height = settings.ground(drawn.origin.x + p.x, drawn.origin.z + p.y);
+                return height ? std::optional(*height - drawn.origin.y) : std::nullopt;
+            },
+            {.height = 0.0, .grade = start ? std::optional(start->grade) : std::nullopt},
+            {.height = end_height, .grade = end ? std::optional(-end->grade) : std::nullopt},
+            {.max_grade = settings.max_grade, .vertical_radius = settings.vertical_radius});
+        if (along.ok()) {
+            drawn.profile = along.points;
+            drawn.along_ground = {.steepest = along.steepest, .cut = along.cut, .fill = along.fill, .over_limit = along.over_limit};
+            return drawn;
+        }
+    }
     std::vector<ProfilePoint> profile{{0.0, 0.0, 0.0}};
     if (length > 3.0) {
         const double a = (std::min)(length / 3.0, 100.0);
@@ -101,16 +150,7 @@ DrawnAlignment draw_alignment(const std::optional<Connector>& start, const std::
     }
     profile.push_back({length, end_height, 0.0});
     // Vertical curves where the grade changes, as long as the room allows.
-    for (std::size_t k = 1; k + 1 < profile.size(); ++k) {
-        const auto& a = profile[k - 1];
-        auto& b = profile[k];
-        const auto& c = profile[k + 1];
-        const double left = b.chainage - a.chainage, right = c.chainage - b.chainage;
-        if (left <= 1e-6 || right <= 1e-6) continue;
-        const double change = std::abs((c.height - b.height) / right - (b.height - a.height) / left);
-        if (change < 1e-6) continue;
-        b.radius = (std::min)(settings.vertical_radius, 0.9 * (std::min)(left, right) / change);
-    }
+    fit_vertical_curves(profile, settings.vertical_radius);
     drawn.profile = std::move(profile);
     return drawn;
 }

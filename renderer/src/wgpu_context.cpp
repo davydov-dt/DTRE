@@ -203,6 +203,30 @@ WGPUCommandBuffer finish_commands(const WGPUCommandEncoder encoder) {
     return commands;
 }
 
+void clear_new_targets(const WGPUDevice device, const std::initializer_list<WGPUTextureView> views) {
+    const auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
+    for (const auto view : views) {
+        if (!view) continue;
+        const WGPURenderPassColorAttachment colour{
+            .view = view,
+            .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
+            .loadOp = WGPULoadOp_Clear,
+            .storeOp = WGPUStoreOp_Store,
+            .clearValue = {0.0, 0.0, 0.0, 0.0},
+        };
+        const WGPURenderPassDescriptor descriptor{.colorAttachmentCount = 1, .colorAttachments = &colour};
+        const auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
+    }
+    const auto commands = finish_commands(encoder);
+    const auto queue = wgpuDeviceGetQueue(device);
+    if (commands) wgpuQueueSubmit(queue, 1, &commands);
+    wgpuQueueRelease(queue);
+    if (commands) wgpuCommandBufferRelease(commands);
+    wgpuCommandEncoderRelease(encoder);
+}
+
 std::string_view graphics_backend_key(const GraphicsBackend backend) noexcept {
     switch (backend) {
     case GraphicsBackend::vulkan: return "vulkan";
@@ -249,6 +273,20 @@ std::string lower_ascii(std::string text) {
     for (char& c : text)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return text;
+}
+
+// Drawn by the CPU, by its type, or by its name where the API does not say so:
+// OpenGL over the software Direct3D 12 (Windows 11's OpenGL compatibility
+// pack: "D3D12 (Microsoft Basic Render Driver)"), Mesa's llvmpipe,
+// SwiftShader.
+bool adapter_is_software(const WGPUAdapter adapter) {
+    WGPUAdapterInfo info{};
+    if (wgpuAdapterGetInfo(adapter, &info) != WGPUStatus_Success) return false;
+    const std::string name = lower_ascii(string_of(info.device));
+    const bool cpu = info.adapterType == WGPUAdapterType_CPU || name.find("basic render") != std::string::npos
+                     || name.find("llvmpipe") != std::string::npos || name.find("swiftshader") != std::string::npos;
+    wgpuAdapterInfoFreeMembers(info);
+    return cpu;
 }
 
 const char* adapter_type_name(const WGPUAdapterType type) {
@@ -500,6 +538,15 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
         WGPUInstanceExtras extras{};
         extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
         extras.backends = instance_backends(single);
+        // By default wgpu has the video card check the numbers of every
+        // indirect draw first: an entry for each of a frame's thousands, a
+        // staging buffer and a compute pass before each render pass. They
+        // are this program's own, made of the models' ranges
+        // (ModelRenderer::prepare). Any flag named takes the check off; this
+        // one leaves out the driver's labels, which it gets only with the
+        // debug flag. On Vulkan alone: under Direct3D 12 such a draw has its
+        // first instance from that check (wgpu-types, InstanceFlags).
+        if (single == GraphicsBackend::vulkan) extras.flags = WGPUInstanceFlag_DiscardHalLabels;
         // Direct3D 12's shaders through DXC when its dxcompiler.dll (with
         // dxil.dll) lies beside the program: FXC, the default, took some 20 s
         // for the models' shaders on a fast CPU and minutes on slower ones
@@ -607,10 +654,12 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
 #ifdef OPENRTS_HAS_RAY_QUERY
         // openRTS's wgpu-native: ray queries (ray-traced shadows) where the GPU
         // has them; OPENRTS_NO_RAY_QUERY=1 leaves them off (what they cost
-        // measured, a driver's trouble with them ruled out).
+        // measured, a driver's trouble with them ruled out). Not on a software
+        // adapter (software_ray_queries).
         const char* no_rays = std::getenv("OPENRTS_NO_RAY_QUERY");
         if (const auto rays = static_cast<WGPUFeatureName>(WGPUNativeFeature_RayQuery);
-            !(no_rays && *no_rays && *no_rays != '0') && wgpuAdapterHasFeature(context.adapter_, rays))
+            !(no_rays && *no_rays && *no_rays != '0') && wgpuAdapterHasFeature(context.adapter_, rays)
+            && (software_ray_queries() || !adapter_is_software(context.adapter_)))
             features.push_back(rays);
 #endif
         // The limits above WebGPU's least (8 storage buffers a stage, 4
@@ -655,19 +704,10 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
     // The win81 program (Windows 7/8/8.1) has no Direct3D 12 at all.
     std::string error = "No WebGPU adapter.";
     WgpuDeviceContextResult software;
-    // Software by its type, or by its name where the API does not say so:
-    // OpenGL over the software Direct3D 12 (Windows 11's OpenGL
-    // compatibility pack: "D3D12 (Microsoft Basic Render Driver)"), Mesa's
-    // llvmpipe, SwiftShader.
-    const auto adapter_is_software = [](const WgpuDeviceContext& context) {
-        WGPUAdapterInfo info{};
-        if (wgpuAdapterGetInfo(context.adapter(), &info) != WGPUStatus_Success) return false;
-        const std::string name = lower_ascii(string_of(info.device));
-        const bool cpu = info.adapterType == WGPUAdapterType_CPU || name.find("basic render") != std::string::npos
-                         || name.find("llvmpipe") != std::string::npos || name.find("swiftshader") != std::string::npos;
-        wgpuAdapterInfoFreeMembers(info);
-        return cpu;
-    };
+    // Intel's integrated graphics (UHD, Iris Xe): Direct3D 12 before Vulkan,
+    // Vulkan after it should it fail (automatic_prefers_d3d12; testers
+    // 2026-12-21: an Intel UHD laptop drew 6.2 FPS on Vulkan, 46.2 on
+    // Direct3D 12). A choice of the API in the settings is left as it is.
 #if defined(OPENRTS_WIN81)
     std::vector<GraphicsBackend> order{GraphicsBackend::vulkan, GraphicsBackend::opengl};
 #elif defined(_WIN32)
@@ -688,7 +728,7 @@ WgpuDeviceContextResult create_wgpu_device(const GraphicsBackend backend) {
             std::fflush(stdout);
             continue;
         }
-        if (result.ok() && !adapter_is_software(result.context)) return result;
+        if (result.ok() && !adapter_is_software(result.context.adapter())) return result;
         if (result.ok()) {
             const std::string key(graphics_backend_key(single));
             std::fprintf(stdout, "%s%c", ui::trf("graphics: %s has only a software adapter (no video card's driver for it); the next API tried", key.c_str()).c_str(), 10);

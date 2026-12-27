@@ -1175,6 +1175,10 @@ std::vector<ShapeWheel> shape_wheels(const ShapeModel& model) {
     return wheels;
 }
 
+bool rail_wheel(const ShapeWheel& wheel) noexcept {
+    return !wheel.drawn() || wheel.tread > 0.15f || wheel.high - wheel.low > 0.3f;
+}
+
 RailRadius rail_radius(const ShapeWheel& wheel, const float given, const float margin) noexcept {
     if (!wheel.drawn()) return {given, false};
     if (wheel.tread > 0.15f && wheel.tread < 1.0f) {

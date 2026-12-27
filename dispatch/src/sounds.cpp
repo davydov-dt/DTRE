@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 namespace openrts::dispatch {
 
@@ -22,15 +23,15 @@ std::optional<ApproachBell> approach_bell(const sg::Infrastructure& in, const sg
     return std::nullopt;
 }
 
-bool ApproachWatch::step(const sg::Infrastructure& in, const sg::State* st, const sg::StationId seat, const double now) {
+ApproachWatch::Rings ApproachWatch::step(const sg::Infrastructure& in, const sg::State* st, const sg::StationId seat, const double now) {
     constexpr double forget_s = 5.0;
     if (seat != seat_) {
         seat_ = seat;
         coming_.clear();
         primed_ = false;
     }
-    if (!st || seat == sg::StationId::none) return false;
-    bool fresh = false;
+    Rings rings;
+    if (!st || seat == sg::StationId::none) return rings;
     for (const auto id : in.at(seat).signals) {
         const auto& g = in.at(id);
         if (g.kind != sg::SignalKind::entry) continue;
@@ -39,18 +40,20 @@ bool ApproachWatch::step(const sg::Infrastructure& in, const sg::State* st, cons
             const bool on = std::any_of(t.sections.begin(), t.sections.end(),
                                         [&](const sg::SectionId sec) { return std::find(g.approach.begin(), g.approach.end(), sec) != g.approach.end(); });
             if (!on) continue;
+            const bool home = std::find(t.sections.begin(), t.sections.end(), g.approach.front()) != t.sections.end();
             const auto known = std::find_if(coming_.begin(), coming_.end(), [&](const Coming& c) { return c.signal == id && c.train == t.id; });
             if (known != coming_.end()) {
                 known->seen = now;
+                if (home && !std::exchange(known->home, true)) rings.home = true;
             } else {
-                coming_.push_back({id, t.id, now});
-                fresh = fresh || primed_;
+                coming_.push_back({id, t.id, now, home});
+                if (primed_) (home ? rings.home : rings.approach) = true;
             }
         }
     }
     std::erase_if(coming_, [&](const Coming& c) { return now - c.seen > forget_s; });
     primed_ = true;
-    return fresh;
+    return rings;
 }
 
 Bells calls_now(const sg::VoiceState& voice) {
@@ -105,6 +108,11 @@ std::vector<float> bell_samples(const Bell bell, const std::uint32_t rate) {
     case Bell::approach:
         // An electric bell: its hammer beats one gong 14 times a second, for a second and a half. Played once for a train.
         for (int k = 0; k < 21; ++k) strike(out, rate, 0.02 + k / 14.0, 1180.0, 0.20);
+        break;
+    case Bell::home:
+        // The same hammer on a larger, lower gong, in three short rings: the train is at the entry signal next.
+        for (int ring = 0; ring < 3; ++ring)
+            for (int k = 0; k < 5; ++k) strike(out, rate, 0.02 + ring * 0.6 + k / 14.0, 790.0, 0.22);
         break;
     case Bell::neighbour:
         // A telephone: the hammer swings between two gongs 25 times a second, a second of it.

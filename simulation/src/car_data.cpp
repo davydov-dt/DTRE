@@ -14,58 +14,80 @@ namespace openrts::formats {
 
 void describe(reflect::Type<Coupling>& type) {
     type.name("CouplingData");
-    type.field("type", &Coupling::type, {.min = 0.0, .max = 3.0});
-    type.field("rigid", &Coupling::rigid);
-    type.field("stiffness_tension", &Coupling::stiffness_tension, {.unit = "N/m", .min = 0.0});
-    type.field("stiffness_compression", &Coupling::stiffness_compression, {.unit = "N/m", .min = 0.0});
-    type.field("damping_tension", &Coupling::damping_tension, {.min = 0.0});
-    type.field("damping_compression", &Coupling::damping_compression, {.min = 0.0});
-    type.field("break_tension", &Coupling::break_tension, {.unit = "N", .min = 0.0});
-    type.field("break_compression", &Coupling::break_compression, {.unit = "N", .min = 0.0});
-    type.field("r0_tension", &Coupling::r0_tension, {.unit = "m", .min = 0.0});
-    type.field("r0_compression", &Coupling::r0_compression, {.unit = "m", .min = 0.0});
-    type.field("velocity", &Coupling::velocity, {.unit = "m/s", .min = 0.0});
+    type.field("type", &Coupling::type,
+               {.label = "Kind of coupler", .min = 0.0, .max = 3.0, .essential = true, .names = "automatic coupler|bar coupling|chain coupling|another coupling"});
+    type.field("rigid", &Coupling::rigid, {.label = "Without play"});
+    type.field("stiffness_tension", &Coupling::stiffness_tension, {.label = "Stiffness, stretched", .unit = "N/m", .min = 0.0});
+    type.field("stiffness_compression", &Coupling::stiffness_compression, {.label = "Stiffness, pressed", .unit = "N/m", .min = 0.0});
+    type.field("damping_tension", &Coupling::damping_tension, {.label = "Damping, stretched", .min = 0.0});
+    type.field("damping_compression", &Coupling::damping_compression, {.label = "Damping, pressed", .min = 0.0});
+    type.field("break_tension", &Coupling::break_tension, {.label = "Breaks at, stretched", .unit = "N", .min = 0.0, .essential = true});
+    type.field("break_compression", &Coupling::break_compression, {.label = "Breaks at, pressed", .unit = "N", .min = 0.0});
+    type.field("r0_tension", &Coupling::r0_tension, {.label = "Play, stretched", .unit = "m", .min = 0.0});
+    type.field("r0_compression", &Coupling::r0_compression, {.label = "Play, pressed", .unit = "m", .min = 0.0});
+    type.field("velocity", &Coupling::velocity, {.label = "Couples at a speed from", .unit = "m/s", .min = 0.0});
 }
 
 void describe(reflect::Type<Friction>& type) {
     type.name("FrictionData");
-    type.field("c1", &Friction::c1, {.min = 0.0});
-    type.field("e1", &Friction::e1);
-    type.field("transition", &Friction::transition, {.unit = "m/s", .min = 0.0});
-    type.field("c2", &Friction::c2, {.min = 0.0});
-    type.field("e2", &Friction::e2);
+    type.field("c1", &Friction::c1, {.label = "Drag at a low speed", .min = 0.0});
+    type.field("e1", &Friction::e1, {.label = "Its power of the speed, low"});
+    type.field("transition", &Friction::transition, {.label = "Low speed is up to", .unit = "m/s", .min = 0.0});
+    type.field("c2", &Friction::c2, {.label = "Drag at a high speed", .min = 0.0});
+    type.field("e2", &Friction::e2, {.label = "Its power of the speed, high"});
 }
 
 void describe(reflect::Type<BrakeEquipment>& type) {
     type.name("BrakeData");
-    type.field("equipment", &BrakeEquipment::equipment, {.spawn = true});
-    type.field("system", &BrakeEquipment::system, {.spawn = true});
-    type.field("max_handbrake_force", &BrakeEquipment::max_handbrake_force, {.unit = "N", .min = 0.0});
-    type.field("max_brake_force", &BrakeEquipment::max_brake_force, {.unit = "N", .min = 0.0});
-    type.field("triple_valve_ratio", &BrakeEquipment::triple_valve_ratio, {.min = 0.0});
-    type.field("max_release_rate", &BrakeEquipment::max_release_rate, {.unit = "atm/s", .min = 0.0});
-    type.field("max_application_rate", &BrakeEquipment::max_application_rate, {.unit = "atm/s", .min = 0.0});
-    type.field("max_auxiliary_charging_rate", &BrakeEquipment::max_auxiliary_charging_rate, {.unit = "atm/s", .min = 0.0});
-    type.field("cylinder_pressure_for_max_force", &BrakeEquipment::cylinder_pressure_for_max_force, {.unit = "atm", .min = 0.0});
-    type.field("train_pipe_leak_rate", &BrakeEquipment::train_pipe_leak_rate, {.unit = "atm/s", .min = 0.0});
+    type.field("max_brake_force", &BrakeEquipment::max_brake_force, {.label = "Brake force", .unit = "N", .min = 0.0, .essential = true});
+    type.field("max_handbrake_force", &BrakeEquipment::max_handbrake_force, {.label = "Handbrake", .unit = "N", .min = 0.0, .essential = true});
     type.choice("shoe", &BrakeEquipment::shoe,
                 {{BrakeShoe::unknown, "unknown"},
                  {BrakeShoe::cast_iron, "cast_iron"},
                  {BrakeShoe::composite, "composite"},
                  {BrakeShoe::disc, "disc"},
                  {BrakeShoe::wood, "wood"}},
-                {.spawn = true});
-    type.field("realistic_brake_force", &BrakeEquipment::realistic_brake_force, {.unit = "N", .min = 0.0});
+                {.label = "Brake shoes", .spawn = true, .essential = true, .names = "by the car's kind|cast iron|composite|disc pads|wooden"});
     type.choice("distributor", &BrakeEquipment::distributor,
                 {{BrakeDistributor::inferred, "inferred"},
                  {BrakeDistributor::vr483, "483"},
                  {BrakeDistributor::vr292, "292"},
                  {BrakeDistributor::evr305, "305-000"},
                  {BrakeDistributor::evr305_001, "305-001"}},
-                {.spawn = true});
-    type.field("sensor418", &BrakeEquipment::sensor418, {.spawn = true});
-    type.field("empty_mass", &BrakeEquipment::empty_mass, {.unit = "kg", .min = 0.0});
-    type.field("freight_full_mass", &BrakeEquipment::freight_full_mass, {.unit = "kg", .min = 0.0});
+                {.label = "Air distributor", .spawn = true, .essential = true, .names = "by the car's kind|483|292|305-000|305-001"});
+    type.field("equipment", &BrakeEquipment::equipment,
+               {.label = "Brake equipment", .spawn = true, .bits = "triple valve|auxiliary reservoir|EP brake|handbrake|vacuum brake"});
+    type.field("system", &BrakeEquipment::system, {.label = "Brake pipes", .spawn = true, .bits = "one air pipe|EP wire|second air pipe|vacuum pipe"});
+    type.field("triple_valve_ratio", &BrakeEquipment::triple_valve_ratio, {.label = "Auxiliary reservoir to the cylinder, times", .min = 0.0});
+    type.field("max_release_rate", &BrakeEquipment::max_release_rate, {.label = "Release rate", .unit = "atm/s", .min = 0.0});
+    type.field("max_application_rate", &BrakeEquipment::max_application_rate, {.label = "Application rate", .unit = "atm/s", .min = 0.0});
+    type.field("max_auxiliary_charging_rate", &BrakeEquipment::max_auxiliary_charging_rate, {.label = "Reservoir's charging rate", .unit = "atm/s", .min = 0.0});
+    type.field("cylinder_pressure_for_max_force", &BrakeEquipment::cylinder_pressure_for_max_force, {.label = "Full force at a cylinder of", .unit = "atm", .min = 0.0});
+    type.field("train_pipe_leak_rate", &BrakeEquipment::train_pipe_leak_rate, {.label = "Brake pipe's leak", .unit = "atm/s", .min = 0.0});
+    type.field("realistic_brake_force", &BrakeEquipment::realistic_brake_force, {.label = "Brake force with openRTS's air", .unit = "N", .min = 0.0});
+    type.field("sensor418", &BrakeEquipment::sensor418, {.label = "Pipe break sensor 418", .spawn = true});
+    type.field("empty_mass", &BrakeEquipment::empty_mass, {.label = "Tare", .unit = "kg", .min = 0.0, .group = "Car", .essential = true});
+    type.field("freight_full_mass", &BrakeEquipment::freight_full_mass, {.label = "A full load", .unit = "kg", .min = 0.0, .group = "Car"});
+}
+
+void describe(reflect::Type<CarPlace>& type) {
+    type.name("PlaceData");
+    type.field("x", &CarPlace::x, {.label = "It stands to the right by", .unit = "m"});
+    type.field("y", &CarPlace::y, {.label = "It stands higher by", .unit = "m"});
+    type.field("z", &CarPlace::z, {.label = "It stands forward by", .unit = "m"});
+    type.field("yaw", &CarPlace::yaw, {.label = "It is turned by", .unit = "°"});
+    type.field("pitch", &CarPlace::pitch, {.label = "It dips by", .unit = "°"});
+    type.field("roll", &CarPlace::roll, {.label = "It leans by", .unit = "°"});
+}
+
+void describe(reflect::Type<CarAttach>& type) {
+    type.name("AttachData");
+    type.field("name", &CarAttach::name, {.label = "Name"});
+    type.field("place", &CarAttach::place, {.label = "Stands at"});
+    type.field("node", &CarAttach::node, {.label = "Moves with"});
+    type.field("model", &CarAttach::model, {.label = "Model", .asset = "model"});
+    type.choice("shown", &CarAttach::shown, {{CarAttach::Shown::always, "always"}, {CarAttach::Shown::outside, "outside"}, {CarAttach::Shown::inside, "inside"}},
+                {.label = "Seen", .names = "always|from outside only|from inside only"});
 }
 
 void describe(reflect::Type<LightState>& type) {
@@ -105,98 +127,102 @@ void describe(reflect::Type<LightDefinition>& type) {
 
 void describe(reflect::Type<LineVoltageRange>& type) {
     type.name("LineVoltageData");
-    type.field("min_voltage", &LineVoltageRange::min_voltage, {.unit = "V", .min = 0.0});
-    type.field("max_voltage", &LineVoltageRange::max_voltage, {.unit = "V", .min = 0.0});
-    type.field("min_frequency", &LineVoltageRange::min_frequency, {.unit = "Hz", .min = 0.0});
-    type.field("max_frequency", &LineVoltageRange::max_frequency, {.unit = "Hz", .min = 0.0});
+    type.field("min_voltage", &LineVoltageRange::min_voltage, {.label = "Voltage from", .unit = "V", .min = 0.0});
+    type.field("max_voltage", &LineVoltageRange::max_voltage, {.label = "Voltage up to", .unit = "V", .min = 0.0});
+    type.field("min_frequency", &LineVoltageRange::min_frequency, {.label = "Frequency from", .unit = "Hz", .min = 0.0});
+    type.field("max_frequency", &LineVoltageRange::max_frequency, {.label = "Frequency up to", .unit = "Hz", .min = 0.0});
 }
 
 void describe(reflect::Type<EngineDefinition>& type) {
     type.name("EngineData");
+    type.field("max_power", &EngineDefinition::max_power, {.label = "Power", .unit = "watts", .min = 0.0, .group = "Engine", .essential = true});
+    type.field("max_force", &EngineDefinition::max_force, {.label = "Tractive force", .unit = "N", .min = 0.0, .group = "Engine", .essential = true});
+    type.field("max_velocity", &EngineDefinition::max_velocity, {.label = "Top speed", .unit = "m/s", .min = 0.0, .group = "Engine", .essential = true});
     type.choice("kind", &EngineDefinition::kind,
                 {{EngineKind::electric, "electric"}, {EngineKind::diesel, "diesel"}, {EngineKind::steam, "steam"}, {EngineKind::unknown, "unknown"}},
-                {.spawn = true});
-    type.field("max_power", &EngineDefinition::max_power, {.min = 0.0}); // W
-    type.field("max_force", &EngineDefinition::max_force, {.unit = "N", .min = 0.0});
-    type.field("max_continuous_force", &EngineDefinition::max_continuous_force, {.unit = "N", .min = 0.0});
-    type.field("max_velocity", &EngineDefinition::max_velocity, {.unit = "m/s", .min = 0.0});
-    type.field("max_current", &EngineDefinition::max_current, {.unit = "A", .min = 0.0});
-    type.field("sanding_speed", &EngineDefinition::sanding_speed, {.unit = "m/s", .min = 0.0});
-    type.field("max_sanding_time", &EngineDefinition::max_sanding_time, {.unit = "s", .min = -1.0}); // -1: no limit
-    type.field("max_diesel_level", &EngineDefinition::max_diesel_level, {.unit = "l", .min = -1.0}); // -1: not given
+                {.label = "Kind of traction", .spawn = true, .group = "Engine", .names = "electric locomotive|diesel locomotive|steam locomotive|other"});
+    type.field("max_continuous_force", &EngineDefinition::max_continuous_force, {.label = "Continuous force", .unit = "N", .min = 0.0, .group = "Engine"});
+    type.field("dynamic_brake_max_force", &EngineDefinition::dynamic_brake_max_force, {.label = "Electric brake", .unit = "N", .min = 0.0, .group = "Engine"});
+    type.field("max_current", &EngineDefinition::max_current, {.label = "Highest current", .unit = "A", .min = 0.0, .group = "Engine"});
+    type.field("throttle_notches", &EngineDefinition::throttle_notches, {.label = "Controller's notches", .spawn = true, .group = "Engine", .essential = true});
+    type.field("num_engines", &EngineDefinition::num_engines, {.label = "Traction motors", .spawn = true, .group = "Engine"});
+    type.field("num_axles", &EngineDefinition::num_axles, {.label = "Driving axles", .spawn = true, .group = "Engine"});
+    type.field("series", &EngineDefinition::series, {.label = "Series", .spawn = true, .group = "Engine"});
+    type.field("max_slaves", &EngineDefinition::max_slaves, {.label = "Locomotives led by it", .spawn = true, .group = "Engine"});
+    type.field("sanding_speed", &EngineDefinition::sanding_speed, {.label = "Sand up to a speed of", .unit = "m/s", .min = 0.0, .group = "Engine"});
+    type.field("max_sanding_time", &EngineDefinition::max_sanding_time, {.label = "Sand for (-1: no end)", .unit = "s", .min = -1.0, .group = "Engine"});
+    type.field("max_diesel_level", &EngineDefinition::max_diesel_level, {.label = "Fuel (-1: not given)", .unit = "l", .min = -1.0, .group = "Engine"});
     // The pneumatics of parts builds its 395's reservoir of this volume once.
-    type.field("main_reservoir_volume", &EngineDefinition::main_reservoir_volume, {.min = 0.0, .spawn = true});
-    type.field("main_reservoir_max", &EngineDefinition::main_reservoir_max, {.unit = "atm", .min = 0.0});
-    type.field("compressor_restart", &EngineDefinition::compressor_restart, {.unit = "atm", .min = 0.0});
-    type.field("compressor_capacity", &EngineDefinition::compressor_capacity, {.min = 0.0});
-    type.field("dynamic_brake_max_force", &EngineDefinition::dynamic_brake_max_force, {.unit = "N", .min = 0.0});
-    type.field("throttle_notches", &EngineDefinition::throttle_notches, {.spawn = true});
-    type.field("series", &EngineDefinition::series, {.spawn = true});
-    type.field("num_engines", &EngineDefinition::num_engines, {.spawn = true});
-    type.field("num_axles", &EngineDefinition::num_axles, {.spawn = true});
-    type.field("max_slaves", &EngineDefinition::max_slaves, {.spawn = true});
-    type.field("sme_cable", &EngineDefinition::sme_cable, {.spawn = true});
-    type.field("hv_bus", &EngineDefinition::hv_bus, {.spawn = true});
-    type.field("exclude_pantographs", &EngineDefinition::exclude_pantographs, {.spawn = true});
-    type.field("always_use_panto", &EngineDefinition::always_use_panto, {.spawn = true});
-    type.field("lower_panto_on_stop", &EngineDefinition::lower_panto_on_stop, {.spawn = true});
-    type.field("raise_second_panto_below", &EngineDefinition::raise_second_panto_below, {.unit = "m/s", .min = 0.0});
-    type.field("line_current_cooling", &EngineDefinition::line_current_cooling);
-    type.field("line_voltages", &EngineDefinition::line_voltages, {.spawn = true});
-    type.field("max_line_current", &EngineDefinition::max_line_current, {.unit = "A", .min = 0.0});
-    type.field("max_line_current_burn_time", &EngineDefinition::max_line_current_burn_time, {.unit = "s", .min = 0.0});
+    type.field("main_reservoir_volume", &EngineDefinition::main_reservoir_volume, {.label = "Main reservoirs' volume, as written", .min = 0.0, .spawn = true, .group = "Compressor"});
+    type.field("main_reservoir_max", &EngineDefinition::main_reservoir_max, {.label = "Compressor stops at", .unit = "atm", .min = 0.0, .group = "Compressor"});
+    type.field("compressor_restart", &EngineDefinition::compressor_restart, {.label = "Compressor starts at", .unit = "atm", .min = 0.0, .group = "Compressor"});
+    type.field("compressor_capacity", &EngineDefinition::compressor_capacity, {.label = "Compressor's delivery, m³/min (0: a KT-6)", .min = 0.0, .group = "Compressor"});
+    type.field("exclude_pantographs", &EngineDefinition::exclude_pantographs, {.label = "Pantographs never raised", .spawn = true, .group = "Current collection", .bits = "first|second|third|fourth"});
+    type.field("always_use_panto", &EngineDefinition::always_use_panto, {.label = "Pantographs always raised", .spawn = true, .group = "Current collection", .bits = "first|second|third|fourth"});
+    type.field("lower_panto_on_stop", &EngineDefinition::lower_panto_on_stop, {.label = "Pantographs lowered at a stop", .spawn = true, .group = "Current collection", .bits = "first|second|third|fourth"});
+    type.field("raise_second_panto_below", &EngineDefinition::raise_second_panto_below, {.label = "Second pantograph below a speed of", .unit = "m/s", .min = 0.0, .group = "Current collection"});
+    type.field("line_voltages", &EngineDefinition::line_voltages, {.label = "Line voltage", .spawn = true, .group = "Current collection"});
+    type.field("max_line_current", &EngineDefinition::max_line_current, {.label = "Current the wire bears", .unit = "A", .min = 0.0, .group = "Current collection"});
+    type.field("max_line_current_burn_time", &EngineDefinition::max_line_current_burn_time, {.label = "The wire burns through in", .unit = "s", .min = 0.0, .group = "Current collection"});
+    type.field("line_current_cooling", &EngineDefinition::line_current_cooling, {.label = "The wire cools", .group = "Current collection", .items = "standing, a second|for each m/s"});
+    type.field("sme_cable", &EngineDefinition::sme_cable, {.label = "Multiple unit cable", .spawn = true, .group = "Cables", .items = "at the front|at the rear"});
+    type.field("hv_bus", &EngineDefinition::hv_bus, {.label = "High voltage bus", .spawn = true, .group = "Cables", .items = "at the front|at the rear"});
     // The engine's own: what runs the locomotive (a legacy DLL, a train
     // plugin) and its cab are files of the pack, not the mods' to point
     // elsewhere.
-    type.field("library_module", &EngineDefinition::library_module, {.internal = true, .spawn = true});
-    type.field("library_param", &EngineDefinition::library_param, {.internal = true, .spawn = true});
-    type.field("train_plugin", &EngineDefinition::train_plugin, {.internal = true, .spawn = true});
-    type.field("cab_view", &EngineDefinition::cab_view, {.internal = true, .spawn = true});
-    type.field("cabin", &EngineDefinition::cabin, {.internal = true, .spawn = true});
-    type.field("cabin_param", &EngineDefinition::cabin_param, {.internal = true, .spawn = true});
-    type.field("variable_stack", &EngineDefinition::variable_stack, {.internal = true, .spawn = true});
+    type.field("library_module", &EngineDefinition::library_module, {.label = "Its DLL", .internal = true, .spawn = true, .group = "The game's own", .essential = true});
+    type.field("library_param", &EngineDefinition::library_param, {.label = "The DLL's parameter", .internal = true, .spawn = true, .group = "The game's own"});
+    type.field("train_plugin", &EngineDefinition::train_plugin, {.label = "Train plugin", .internal = true, .spawn = true, .group = "The game's own"});
+    type.field("cab_view", &EngineDefinition::cab_view, {.label = "A cab to drive from", .internal = true, .spawn = true, .group = "The game's own"});
+    type.field("cabin", &EngineDefinition::cabin, {.label = "Cab's model", .internal = true, .spawn = true, .group = "The game's own", .essential = true});
+    type.field("cabin_param", &EngineDefinition::cabin_param, {.label = "Cab's parameter", .internal = true, .spawn = true, .group = "The game's own"});
+    type.field("variable_stack", &EngineDefinition::variable_stack, {.label = "Variables of the DLL", .internal = true, .spawn = true, .group = "The game's own"});
 }
 
 void describe(reflect::Type<WagonDefinition>& type) {
     type.name("CarData");
-    type.field("name", &WagonDefinition::name, {.spawn = true});
-    type.field("display_name", &WagonDefinition::display_name, {.spawn = true});
+    type.field("mass", &WagonDefinition::mass, {.label = "Mass", .unit = "kg", .min = 1.0, .group = "Car", .essential = true});
+    type.field("length", &WagonDefinition::length, {.label = "Length", .unit = "m", .min = 0.0, .spawn = true, .group = "Car", .essential = true});
+    type.field("brakes", &WagonDefinition::brakes, {.label = "Brakes", .group = "Brakes"});
+    type.field("couplings", &WagonDefinition::couplings, {.label = "Couplers", .group = "Couplers", .items = "at the rear|at the front"});
+    type.field("name", &WagonDefinition::name, {.label = "File", .spawn = true, .group = "Car"});
+    type.field("display_name", &WagonDefinition::display_name, {.label = "Name", .spawn = true, .group = "Car", .essential = true});
     type.choice("kind", &WagonDefinition::kind,
                 {{WagonKind::freight, "freight"},
                  {WagonKind::passenger, "passenger"},
                  {WagonKind::engine, "engine"},
                  {WagonKind::tender, "tender"},
                  {WagonKind::unknown, "unknown"}},
-                {.spawn = true});
-    type.field("shape", &WagonDefinition::shape, {.asset = "model", .spawn = true});
-    type.field("freight_shape", &WagonDefinition::freight_shape, {.asset = "model", .spawn = true});
-    type.field("width", &WagonDefinition::width, {.unit = "m", .min = 0.0, .spawn = true});
-    type.field("height", &WagonDefinition::height, {.unit = "m", .min = 0.0, .spawn = true});
-    type.field("length", &WagonDefinition::length, {.unit = "m", .min = 0.0, .spawn = true});
-    type.field("mass", &WagonDefinition::mass, {.unit = "kg", .min = 1.0});
-    type.field("wheel_radius", &WagonDefinition::wheel_radius, {.unit = "m", .min = 0.0});
-    type.field("wheels", &WagonDefinition::wheels, {.spawn = true});
-    type.field("couplings", &WagonDefinition::couplings);
-    type.field("friction", &WagonDefinition::friction);
-    type.field("adhesion", &WagonDefinition::adhesion, {.min = 0.0});
-    type.field("pantograph_raise_time", &WagonDefinition::pantograph_raise_time, {.unit = "s", .min = 0.0});
-    type.field("passenger_capacity", &WagonDefinition::passenger_capacity, {.min = 0.0, .spawn = true});
+                {.label = "Kind", .spawn = true, .group = "Car", .names = "freight car|passenger car|locomotive|tender|other"});
+    type.field("width", &WagonDefinition::width, {.label = "Width", .unit = "m", .min = 0.0, .spawn = true, .group = "Car"});
+    type.field("height", &WagonDefinition::height, {.label = "Height", .unit = "m", .min = 0.0, .spawn = true, .group = "Car"});
+    type.field("wheels", &WagonDefinition::wheels, {.label = "Wheels (NumWheels)", .spawn = true, .group = "Car"});
+    type.field("wheel_radius", &WagonDefinition::wheel_radius, {.label = "Wheel's radius", .unit = "m", .min = 0.0, .group = "Car"});
+    type.field("passenger_capacity", &WagonDefinition::passenger_capacity, {.label = "Passengers it takes", .min = 0.0, .spawn = true, .group = "Car"});
+    type.field("frame_spring_stiffness", &WagonDefinition::frame_spring_stiffness, {.label = "Springs' stiffness", .min = 0.0, .spawn = true, .group = "Car"});
+    type.field("frame_spring_damping", &WagonDefinition::frame_spring_damping, {.label = "Springs' damping", .min = 0.0, .spawn = true, .group = "Car"});
     type.choice("draft_gear", &WagonDefinition::draft_gear,
-                {{DraftGear::file, "file"}, {DraftGear::sh1tm, "sh1tm"}, {DraftGear::r2p, "r2p"}, {DraftGear::r5p, "r5p"}, {DraftGear::passenger, "passenger"}});
-    type.field("derail_rail_height", &WagonDefinition::derail_rail_height, {.min = 0.0});
-    type.field("derail_rail_force", &WagonDefinition::derail_rail_force, {.unit = "N", .min = 0.0});
-    type.field("derail_buffer_force", &WagonDefinition::derail_buffer_force, {.unit = "N", .min = 0.0});
-    type.field("frame_spring_stiffness", &WagonDefinition::frame_spring_stiffness, {.min = 0.0, .spawn = true});
-    type.field("frame_spring_damping", &WagonDefinition::frame_spring_damping, {.min = 0.0, .spawn = true});
-    type.field("brakes", &WagonDefinition::brakes);
-    type.field("sound", &WagonDefinition::sound, {.asset = "sound", .spawn = true});
-    type.field("cab_sound", &WagonDefinition::cab_sound, {.asset = "sound", .spawn = true});
-    type.field("interior", &WagonDefinition::interior, {.asset = "model", .spawn = true});
-    type.field("interior_flipped", &WagonDefinition::interior_flipped, {.spawn = true});
-    type.field("interior_sound", &WagonDefinition::interior_sound, {.asset = "sound", .spawn = true});
-    type.field("lights", &WagonDefinition::lights, {.spawn = true});
-    type.field("sme_cable", &WagonDefinition::sme_cable, {.spawn = true});
-    type.field("hv_bus", &WagonDefinition::hv_bus, {.spawn = true});
+                {{DraftGear::file, "file"}, {DraftGear::sh1tm, "sh1tm"}, {DraftGear::r2p, "r2p"}, {DraftGear::r5p, "r5p"}, {DraftGear::passenger, "passenger"}},
+                {.label = "Draft gear", .group = "Couplers", .names = "the coupler's own spring|SH-1-TM|R-2P|R-5P|a passenger car's"});
+    type.field("friction", &WagonDefinition::friction, {.label = "Drag", .group = "Drag and adhesion"});
+    type.field("adhesion", &WagonDefinition::adhesion,
+               {.label = "Adhesion", .min = 0.0, .group = "Drag and adhesion", .items = "when slipping, times|on a dry rail|with sand, times|the fourth number"});
+    type.field("derail_rail_height", &WagonDefinition::derail_rail_height, {.label = "Rail's height", .unit = "m", .min = 0.0, .group = "Derailment"});
+    type.field("derail_rail_force", &WagonDefinition::derail_rail_force, {.label = "Side force the rail holds", .unit = "N", .min = 0.0, .group = "Derailment"});
+    type.field("derail_buffer_force", &WagonDefinition::derail_buffer_force, {.label = "Force on the buffers", .unit = "N", .min = 0.0, .group = "Derailment"});
+    type.field("pantograph_raise_time", &WagonDefinition::pantograph_raise_time, {.label = "A pantograph rises in", .unit = "s", .min = 0.0, .group = "Current collection"});
+    type.field("sme_cable", &WagonDefinition::sme_cable, {.label = "Multiple unit cable", .spawn = true, .group = "Cables", .items = "at the front|at the rear"});
+    type.field("hv_bus", &WagonDefinition::hv_bus, {.label = "High voltage bus", .spawn = true, .group = "Cables", .items = "at the front|at the rear"});
+    type.field("shape", &WagonDefinition::shape, {.label = "Model", .asset = "model", .spawn = true, .group = "Models and sounds", .essential = true});
+    type.field("freight_shape", &WagonDefinition::freight_shape, {.label = "A second model on it", .asset = "model", .spawn = true, .group = "Models and sounds"});
+    type.field("freight_place", &WagonDefinition::freight_place, {.label = "Where the second model stands", .spawn = true, .group = "Models and sounds"});
+    type.field("interior", &WagonDefinition::interior, {.label = "Salon's model", .asset = "model", .spawn = true, .group = "Models and sounds"});
+    type.field("interior_flipped", &WagonDefinition::interior_flipped, {.label = "Salon turned round", .spawn = true, .group = "Models and sounds"});
+    type.field("sound", &WagonDefinition::sound, {.label = "Sound outside", .asset = "sound", .spawn = true, .group = "Models and sounds"});
+    type.field("cab_sound", &WagonDefinition::cab_sound, {.label = "Sound in the cab", .asset = "sound", .spawn = true, .group = "Models and sounds"});
+    type.field("interior_sound", &WagonDefinition::interior_sound, {.label = "Sound in the salon", .asset = "sound", .spawn = true, .group = "Models and sounds"});
+    type.field("lights", &WagonDefinition::lights, {.label = "Lamps", .spawn = true, .group = "Models and sounds"});
+    type.field("attached", &WagonDefinition::attached, {.label = "Attachment points", .spawn = true, .group = "Models and sounds"});
 }
 
 } // namespace openrts::formats

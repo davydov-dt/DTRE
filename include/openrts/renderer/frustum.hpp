@@ -19,6 +19,8 @@ public:
     // contain the camera or straddle a plane are always visible.
     [[nodiscard]] bool intersects_sphere(const glm::vec3& center, float radius) const noexcept;
 
+    [[nodiscard]] const std::array<glm::vec4, 6>& planes() const noexcept { return planes_; }
+
 private:
     std::array<glm::vec4, 6> planes_{};
 };

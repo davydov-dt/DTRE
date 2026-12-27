@@ -137,6 +137,9 @@ struct CarMirror {
     std::vector<float> var;
     std::vector<abi::EngineParam> params;
     std::vector<float> engine_voltage, engine_current, engine_force;
+    // What the game takes of its engine as its own Run left it this step,
+    // before the next car's (Host::run_car); none outside a step.
+    std::optional<EngineOutput> ran;
     std::vector<abi::Locomotive*> slaves;
     std::vector<abi::AuxLibrary> aux;
     // The displays' variables its DLLs set (openrts_ts.h): each one's last

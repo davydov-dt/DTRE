@@ -18,7 +18,18 @@
 namespace openrts::viewer {
 
 struct ProfileMark {
-    enum class Kind : std::uint8_t { kilometre, limit, signal, station, siding, crossing, ktsm, uksps };
+    enum class Kind : std::uint8_t {
+        kilometre,
+        limit,
+        signal,
+        station,
+        siding,
+        crossing,
+        ktsm,
+        uksps,
+        neutral_start, // a neutral insert of alternating current: «Отключить ток» at its start,
+        neutral_end,   // «Включить ток» at its end (testers' request 2026-12-25-7)
+    };
     Kind kind{};
     double distance{};      // m from the train's leading end, ahead +
     std::string text;       // the kilometre, the speed, the signal's name, the station's

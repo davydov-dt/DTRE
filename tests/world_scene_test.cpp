@@ -5,11 +5,14 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 
+#include <openrts/assets/content_resolver.hpp>
 #include <openrts/assets/route_content.hpp>
 #include <openrts/assets/world_scene.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/scene/scene_file.hpp>
@@ -103,7 +106,39 @@ void unit_checks() {
     u.pickup_type = 7;
     u.pickup_type_value = 1.0f;
     tile.objects.push_back(u);
+    // A speed post's items of the track are its own, no level crossing's
+    // (an Inspector's card "MSTS level crossing" on a post, 2026-12-25).
+    formats::WorldObjectPlacement p;
+    p.kind = formats::WorldObjectKind::speed_post;
+    p.uid = 17;
+    p.speed_digit_texture = "digits.ace";
+    p.rail_items = {435, 436};
+    p.road_items = {7};
+    tile.objects.push_back(p);
+    formats::WorldObjectPlacement c;
+    c.kind = formats::WorldObjectKind::level_crossing;
+    c.uid = 18;
+    c.rail_items = {21, 22};
+    c.road_items = {23};
+    tile.objects.push_back(c);
     check(round_trip(tile, "the made tile"), "the made tile round trip");
+    const auto scene = assets::world_tile_to_scene(tile);
+    for (auto* object : scene->ordered()) {
+        const auto* msts = object->get<assets::MstsObject>();
+        if (!msts) continue;
+        const bool crossing = msts->kind == formats::WorldObjectKind::level_crossing;
+        check((object->get<assets::MstsLevelCrossing>() != nullptr) == crossing, object->name + ": a crossing's component on a crossing alone");
+        check((object->get<assets::MstsTrackItems>() != nullptr) == (msts->kind == formats::WorldObjectKind::speed_post),
+              object->name + ": the post's items in their own component");
+        if (msts->kind != formats::WorldObjectKind::speed_post) continue;
+        // As converted before: the post's items in a crossing's component.
+        object->remove(*object->get<assets::MstsTrackItems>());
+        object->add<assets::MstsLevelCrossing>().rail_items = p.rail_items;
+        object->get<assets::MstsLevelCrossing>()->road_items = p.road_items;
+    }
+    const auto old = assets::scene_to_world_tile(*scene, tile.tile_x, tile.tile_z);
+    std::string what;
+    check(old.objects.size() == tile.objects.size() && assets::same_placement(old.objects[5], tile.objects[5], &what), "a scene converted before: " + what);
     check(assets::parse_tile_scene_name("-6085_14945.scene.json5") == std::pair<std::int32_t, std::int32_t>{-6085, 14945}
               && assets::parse_tile_scene_name(assets::tile_scene_name(3, -4) + ".orc") == std::pair<std::int32_t, std::int32_t>{3, -4}
               && !assets::parse_tile_scene_name("x.scene.json5"),
@@ -159,6 +194,48 @@ void route_file_check(const core::Vfs& vfs, const core::VirtualPath& route) {
     check(back.ok() && same_route(original, back, what), trk.str() + ": differs:" + what + " " + back.error);
     check(formats::route_file_other_blocks(file->bytes) == other, trk.str() + ": other blocks differ");
     ++routes_checked;
+}
+
+// Where a route is on the globe: MSTS's map leaves its scene as it was
+// written before; its own point goes through the scene and the .trk; MSTS's
+// map said on purpose is none; one that is no good neither.
+void anchor_checks() {
+    formats::RouteDefinition route;
+    route.route_id = route.name = "A";
+    route.start = formats::RoutePosition{.tile_x = 3, .tile_z = 4};
+    const auto plain = assets::route_to_scene(route, "A.trk", {});
+    check(scene::save_scene(*plain).find("RouteAnchor") == std::string::npos && !assets::scene_geo_anchor(*plain), "no place: nothing written of it");
+    route.geo_anchor = formats::GeoAnchor{.tile_x = 3, .tile_z = 4, .x = 1.5, .z = -20.0, .latitude = 53.76, .longitude = -87.13};
+    const auto tied = assets::route_to_scene(route, "A.trk", {});
+    const auto loaded = scene::load_scene(scene::save_scene(*tied), assets::world_registry());
+    check(loaded.ok() && assets::scene_geo_anchor(*loaded.scene) == route.geo_anchor, "its point through the scene: " + loaded.error);
+    if (!loaded.ok()) return;
+    const auto file = assets::scene_route_file(*loaded.scene);
+    check(file && formats::parse_route_definition(file->bytes).geo_anchor == route.geo_anchor, "and into the .trk");
+    for (auto* root : loaded.scene->roots())
+        if (auto* a = root->get<assets::RouteAnchor>()) a->map = assets::RouteMap::msts;
+    const auto off = assets::scene_route_file(*loaded.scene);
+    check(!assets::scene_geo_anchor(*loaded.scene) && off && !formats::parse_route_definition(off->bytes).geo_anchor, "MSTS's map on purpose");
+    for (auto* root : loaded.scene->roots())
+        if (auto* a = root->get<assets::RouteAnchor>()) a->map = assets::RouteMap::own, a->latitude = 88.0;
+    check(!assets::scene_geo_anchor(*loaded.scene), "past 85 degrees: none");
+}
+
+// A model of the route's own with a Cyrillic name is found by a scene's name,
+// and by one garbled as the scenes converted before 2026-12-25 have it.
+void names_check() {
+    std::error_code ec;
+    const auto root = fs::temp_directory_path() / "openrts-world-scene-names";
+    const auto shapes = root / "ROUTES" / "r" / "SHAPES";
+    fs::remove_all(root, ec);
+    fs::create_directories(shapes, ec);
+    { std::ofstream(shapes / core::utf8_path("Дом.s")) << "s"; }
+    const assets::ContentResolver resolver(assets::ContentRoots{.installation_root = root});
+    const assets::AssetContext context{.route_name = "r"};
+    check(resolver.resolve_shape(core::utf8_path("Дом.s"), context).found(), "a Cyrillic name is found");
+    check(resolver.resolve_shape(fs::path(std::string("Дом.s")), context).found(), "and one an older conversion garbled");
+    check(!resolver.resolve_shape(core::utf8_path("Нет.s"), context).found(), "one that is not there is not");
+    fs::remove_all(root, ec);
 }
 
 void route_checks(const fs::path& root) {
@@ -230,6 +307,8 @@ void built_checks(const fs::path& root, const std::string& route, const fs::path
 
 int main(const int argc, char* argv[]) {
     unit_checks();
+    names_check();
+    anchor_checks();
     if (argc > 3) built_checks(argv[1], argv[2], argv[3]);
     else if (argc > 1) route_checks(argv[1]);
     if (failures) {

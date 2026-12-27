@@ -43,7 +43,8 @@ constexpr Named palette[] = {
     {"error", rgb(242, 84, 72)},          {"info", rgb(88, 164, 250)},           {"neutral", rgb(150, 154, 162)},
     {"callout", rgb(180, 132, 255)},      {"mast", rgb(150, 156, 166)},          {"label", rgb(214, 220, 230)},
     {"section_label", rgb(126, 134, 146)}, {"switch_number", rgb(190, 196, 206)}, {"stroke", rgb(226, 230, 236)},
-    {"platform_edge", rgb(176, 186, 204)},
+    {"platform_edge", rgb(176, 186, 204)}, {"variant", rgb(240, 243, 250)},
+    {"bare", rgb(66, 118, 255)}, // no overhead wire: read on a dark ground and on a light one
 };
 
 ImU32 named(const std::string_view name) noexcept {
@@ -92,20 +93,24 @@ Sized pick(const std::vector<std::pair<float, ImFont*>>& list, const float size)
     return out;
 }
 
-// Text at an anchor: two letters, horizontal (l, m, r) and vertical (t, m,
-// b) as Pillow's. Returns its box.
-ImRect text(ImDrawList* list, const Sized& f, const ImVec2 at, const char* anchor, const ImU32 colour, const std::string_view s) {
-    const char* begin = s.data();
-    const char* end = s.data() + s.size();
-    const ImVec2 size = f.font->CalcTextSizeA(f.size, FLT_MAX, 0.0f, begin, end);
+// Where a text stands at an anchor: two letters, horizontal (l, m, r) and
+// vertical (t, m, b) as Pillow's.
+ImRect text_box(const Sized& f, const ImVec2 at, const char* anchor, const std::string_view s) {
+    const ImVec2 size = f.font->CalcTextSizeA(f.size, FLT_MAX, 0.0f, s.data(), s.data() + s.size());
     ImVec2 p = at;
     if (anchor[0] == 'm') p.x -= size.x / 2;
     else if (anchor[0] == 'r') p.x -= size.x;
     if (anchor[1] == 'm') p.y -= size.y / 2;
     else if (anchor[1] == 'b') p.y -= size.y;
     p = {std::floor(p.x + 0.5f), std::floor(p.y + 0.5f)};
-    list->AddText(f.font, f.size, p, colour, begin, end);
     return {p, p + size};
+}
+
+// The text there. Returns its box.
+ImRect text(ImDrawList* list, const Sized& f, const ImVec2 at, const char* anchor, const ImU32 colour, const std::string_view s) {
+    const ImRect box = text_box(f, at, anchor, s);
+    list->AddText(f.font, f.size, box.Min, colour, s.data(), s.data() + s.size());
+    return box;
 }
 
 void dashed(ImDrawList* list, const std::vector<ImVec2>& points, const ImU32 colour, const float thickness, const float dash, const float gap) {
@@ -202,7 +207,7 @@ std::optional<Aspect> aspect_from(const std::string_view key) noexcept {
         {"YfY", Aspect::yellow_flashing_yellow}, {"W", Aspect::white}, {"B", Aspect::blue},
         {"INV", Aspect::invitation}, {"OFF", Aspect::off},            {"?", Aspect::unknown},
         {"YW", Aspect::yellow_white}, {"GW", Aspect::green_white},    {"YYW", Aspect::two_yellow_white},
-        {"YfYW", Aspect::yellow_flashing_yellow_white},
+        {"YfYW", Aspect::yellow_flashing_yellow_white}, {"YYY", Aspect::three_yellow},
     };
     for (const auto& [k, a] : keys)
         if (k == key) return a;
@@ -249,6 +254,7 @@ void aspect_lenses(const Aspect aspect, const std::string_view lenses, std::set<
     case Aspect::green_white: lamps = {{"З", 0, false}, {"Б", 0, false}}; break;
     case Aspect::two_yellow_white: lamps = {{"Ж", 0, false}, {"Ж", 1, false}, {"Б", 0, false}}; break;
     case Aspect::yellow_flashing_yellow_white: lamps = {{"Ж", 0, true}, {"Ж", 1, false}, {"Б", 0, false}}; break;
+    case Aspect::three_yellow: lamps = {{"Ж", 0, false}, {"Ж", 1, false}, {"Ж", 2, false}}; break;
     case Aspect::off:
     case Aspect::unknown: break;
     }
@@ -271,6 +277,23 @@ void LiveState::set_route(const RouteDef& route) {
         s.in_route = true;
     }
     routes.push_back({route.shunting, route.path});
+}
+
+ImU32 control_colour(const StretchControl& control, const bool lit) {
+    if (control.changing && !lit) return named("lamp_off");
+    return named(control.busy ? "lamp_red" : control.receiving ? "lamp_yellow" : "lamp_green");
+}
+
+void draw_control_arrow(ImDrawList* list, const ImVec2 centre, const float length, const int dir, const ImU32 colour) {
+    const auto d = static_cast<float>(dir >= 0 ? 1 : -1);
+    const float half = length / 2, head = std::min(11.0f, length * 0.42f), wing = 6.0f, stem = 2.4f;
+    const float neck = centre.x + d * (half - head);
+    const ImVec2 points[] = {{centre.x - d * half, centre.y - stem}, {neck, centre.y - stem}, {neck, centre.y - wing},
+                             {centre.x + d * half, centre.y},        {neck, centre.y + wing}, {neck, centre.y + stem},
+                             {centre.x - d * half, centre.y + stem}};
+    list->AddRectFilled({std::min(points[0].x, neck), centre.y - stem}, {std::max(points[0].x, neck), centre.y + stem}, colour);
+    list->AddTriangleFilled(points[2], points[3], points[4], colour);
+    list->AddPolyline(points, 7, IM_COL32(150, 156, 166, 255), ImDrawFlags_Closed, 1.0f);
 }
 
 Fonts add_fonts() {
@@ -427,6 +450,9 @@ std::optional<ImRect> object_box(const Layout& layout, const Geometry& g, const 
     case PickKind::train:
         if (const auto it = g.train_boxes.find(pick.key); it != g.train_boxes.end())
             return ImRect{it->second.Min - ImVec2{2, 2}, it->second.Max + ImVec2{2, 2}};
+        return std::nullopt;
+    case PickKind::variant:
+        if (const auto it = g.variant_boxes.find(pick.key); it != g.variant_boxes.end()) return it->second;
         return std::nullopt;
     case PickKind::section: {
         ImRect b{{FLT_MAX, FLT_MAX}, {-FLT_MAX, -FLT_MAX}};
@@ -649,6 +675,65 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         drawn.push_back(std::move(d));
     }
     std::stable_sort(drawn.begin(), drawn.end(), [](const Drawn& a, const Drawn& b) { return a.order < b.order; });
+    // The ends of a piece's line as drawn, its gaps cut off. The gaps are grid units along the piece. Where
+    // the columns are not a unit apart (a layout with its own spacing) they keep their size on the screen
+    // instead — the unit's part a level piece has on a square grid — or a crossover one column long would
+    // be all gap.
+    const auto line_ends = [&](const Drawn& d) {
+        const auto& piece = *d.piece;
+        const double l = distance(piece.a, piece.b);
+        const double ux = (piece.b.x - piece.a.x) / l;
+        const double uy = (piece.b.y - piece.a.y) / l;
+        double da = d.da, db = d.db;
+        if (xscale != 1.0f) {
+            const double px = length(G(piece.b) - G(piece.a)) / l; // px per grid unit along it
+            if (px > 1e-6) {
+                da *= U * 1.1 / px;
+                db *= U * 1.1 / px;
+            }
+        }
+        return std::pair{Point{piece.a.x + ux * da, piece.a.y + uy * da}, Point{piece.b.x - ux * db, piece.b.y - uy * db}};
+    };
+    // No overhead wire (a tester 2026-12-27: «на всей протяжённости пути или участка штриховка синего
+    // цвета», «рядом, а не поверх»): thin blue strokes aslant beside the line, all on its lower side (the
+    // tracks' numbers stand over them), clear of it, so that its own colour (occupied, a route) is read as
+    // ever. The strokes keep their step from the stretch's own start, whatever pieces the routes cut it
+    // into, and leave a switch's gap open.
+    if (!layout.bare.empty()) {
+        const ImU32 col = nodata_all ? mix(named("bare"), bg, 0.5f) : named("bare");
+        const float step = std::max(5.5f, U * 0.3f), thick = std::max(1.4f, LW * 0.4f);
+        const float near_edge = LW / 2 + std::max(1.5f, U * 0.06f) + thick / 2, far_edge = near_edge + std::max(3.5f, U * 0.2f);
+        for (const auto& b : layout.bare) {
+            const ImVec2 A = G(b.a), B = G(b.b);
+            const float whole = length(B - A);
+            if (whole <= 1.0f) continue;
+            const ImVec2 u = (B - A) * (1.0f / whole);
+            ImVec2 down{-u.y, u.x}; // off the line to its lower side; of an upright one to the right
+            if (down.y < 0.0f || (std::abs(down.y) < 1e-6f && down.x < 0.0f)) down = down * -1.0f;
+            const ImVec2 lean = u * ((far_edge - near_edge) * (u.x < 0.0f ? -0.35f : 0.35f));
+            const ImRect about{{std::min(A.x, B.x) - 1, std::min(A.y, B.y) - 1}, {std::max(A.x, B.x) + 1, std::max(A.y, B.y) + 1}};
+            const auto strokes = [&](const ImVec2 P, const ImVec2 Q) {
+                // The part of the stretch this line lies on.
+                const ImVec2 p = P - A, q = Q - A;
+                if (std::abs(p.x * u.y - p.y * u.x) > 0.6f || std::abs(q.x * u.y - q.y * u.x) > 0.6f) return;
+                float from = p.x * u.x + p.y * u.y, to = q.x * u.x + q.y * u.y;
+                if (from > to) std::swap(from, to);
+                from = std::max(from, 0.0f);
+                to = std::min(to, whole);
+                for (float t = step * (std::ceil(from / step - 0.5f) + 0.5f); t <= to; t += step) {
+                    const ImVec2 c = A + u * t;
+                    list->AddLine(c + down * near_edge + lean, c + down * far_edge - lean, col, thick);
+                }
+            };
+            for (const auto& d : drawn) {
+                const ImVec2 pa = G(d.piece->a), pb = G(d.piece->b);
+                if (!about.Overlaps({{std::min(pa.x, pb.x), std::min(pa.y, pb.y)}, {std::max(pa.x, pb.x), std::max(pa.y, pb.y)}})) continue;
+                const auto [p, q] = line_ends(d);
+                strokes(G(p), G(q));
+            }
+        }
+    }
+    std::vector<ImVec2> controls; // where the stretches' control lamps stand
     for (const auto& d : drawn) {
         const auto& piece = *d.piece;
         if (options.stretch_arrows && piece.stretch_dir != 0) {
@@ -668,25 +753,16 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
             const ImVec2 base = tip - u * hl;
             list->AddLine(s0, base, acol, LW * 0.62f);
             triangle(list, tip, {base.x - u.y * hw, base.y + u.x * hw}, {base.x + u.y * hw, base.y - u.x * hw}, acol);
+            // The track's control lamp over its farther block: the nearer one has the entry signal's name there.
+            if (const auto control = st.stretch_controls.find(piece.section); control != st.stretch_controls.end()) {
+                const ImVec2 at{(A.x + B.x) / 2, (A.y + B.y) / 2 - std::max(U * 0.5f, LW * 3.4f)};
+                const ImU32 lamp = nodata_all ? named("nodata") : control_colour(control->second, options.still || std::fmod(options.time, 1.0) < 0.6);
+                draw_control_arrow(list, at, std::max(26.0f, U * 1.1f), control->second.dir, lamp);
+                controls.push_back(at);
+            }
             continue;
         }
-        const double l = distance(piece.a, piece.b);
-        const double ux = (piece.b.x - piece.a.x) / l;
-        const double uy = (piece.b.y - piece.a.y) / l;
-        // The gaps are grid units along the piece. Where the columns are not a
-        // unit apart (a layout with its own spacing) they keep their size on
-        // the screen instead — the unit's part a level piece has on a square
-        // grid — or a crossover one column long would be all gap.
-        double da = d.da, db = d.db;
-        if (xscale != 1.0f) {
-            const double px = length(G(piece.b) - G(piece.a)) / l; // px per grid unit along it
-            if (px > 1e-6) {
-                da *= U * 1.1 / px;
-                db *= U * 1.1 / px;
-            }
-        }
-        const Point p{piece.a.x + ux * da, piece.a.y + uy * da};
-        const Point q{piece.b.x - ux * db, piece.b.y - uy * db};
+        const auto [p, q] = line_ends(d);
         list->AddLine(G(p), G(q), d.colour, LW);
         for (const auto& e : d.caps) list->AddCircleFilled(G(e), LW / 2 - 0.2f, d.colour, 12);
         if (d.kind == release_) {
@@ -743,6 +819,17 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
     // нормального положения должны быть прямо над ней (рядом)») and slides
     // further along only while its number would overlap one already placed.
     std::vector<ImRect> placed_numbers;
+    std::vector<ImRect> taken; // the names on the diagram and the signals: a variant button keeps off them
+    std::vector<ImRect> marks; // the smaller signs: the strokes at the switches, the switches' points, the joints
+    const auto mark = [&](const ImVec2 a, const ImVec2 b, const float pad) {
+        marks.push_back({{std::min(a.x, b.x) - pad, std::min(a.y, b.y) - pad}, {std::max(a.x, b.x) + pad, std::max(a.y, b.y) + pad}});
+    };
+    if (!st.variants.empty()) {
+        for (const auto& j : joints) mark(G(j), G(j), LW * 2.4f); // clear of it: over a joint a dot reads as a signal on its mast
+        for (const auto& b : layout.buffers) mark(G(b), G(b), LW * 2);
+        for (const auto& m : layout.direction_marks) mark(G(m.at) - ImVec2{0, LW / 2 + U * 0.42f}, G(m.at) - ImVec2{0, LW / 2 + U * 0.42f}, std::max(5.0f, U * 0.24f) + 1);
+        for (const auto& c : controls) mark(c - ImVec2{std::max(13.0f, U * 0.55f), 0}, c + ImVec2{std::max(13.0f, U * 0.55f), 0}, 6.0f);
+    }
     for (const auto& s : layout.switches) {
         const auto& state = sw[s.number];
         const ImVec2 at = G(s.at);
@@ -776,10 +863,13 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         const ImVec2 sa = at + u * (U * from) + n * off;
         const ImVec2 sb = at + u * (U * to) + n * off;
         list->AddLine(sa, sb, named("stroke"), 2.2f);
+        mark(sa, sb, 1.5f);
+        mark(at, at, LW * 2.4f); // where a click is the switch's (object_box)
         const ImVec2 mid = (sa + sb) * 0.5f;
         const ImRect tb = text(list, f_sw, at + (mid - at + n * reach) * side, "mm", col, s.number);
         backing(tb);
         placed_numbers.push_back(tb);
+        taken.push_back(tb);
         ImRect box = tb;
         if (state.local) {
             const float ksz = std::max(13.0f, U * 0.62f);
@@ -810,6 +900,227 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         }
         g.switch_boxes[s.number] = box;
     }
+
+    // The variant buttons, once every name of the station has its place (below). As a console on site has
+    // them (dispatchers' photographs, 2026-12-14 and 2026-12-26: «В4»): a small white dot beside the line of
+    // its track, over it, its name over the dot. On the line itself, close by a switch, it read as a
+    // signal's lens. Where the names, the signals, the switches or a train's plate leave no room there, the
+    // nearest free place along the same piece, a little farther off, or under the line, the name then under
+    // the dot; a piece of a few pixels between two switches has none at all, and the button goes a column or
+    // so past its end along the same straight line. The dot is always the nearer to its track of the two,
+    // and nearer to it than to any other; where there is no such place a thin line joins the dot to it.
+    const auto variant_dots = [&] {
+        if (st.variants.empty()) return;
+        const float r = std::clamp(LW * 0.7f, 3.0f, 5.0f);
+        // Where the trains' plates may stand: the middle of a section's longest piece, a switch's section its
+        // next one too (the way its switch is set to, train_place below).
+        std::map<std::string_view, std::vector<std::pair<double, const Layout::Piece*>>> by_section;
+        for (const auto& piece : layout.pieces)
+            if (piece.stretch_dir == 0) by_section[piece.section].push_back({distance(piece.a, piece.b) * (piece.a.y == piece.b.y ? 1.0 : 0.5), &piece});
+        const ImVec2 plate = train_badge_size({"0000", {}, +1}, badge_size) * 0.5f;
+        std::vector<ImRect> plates;
+        for (auto& [section, list_of] : by_section) {
+            std::stable_sort(list_of.begin(), list_of.end(), [](const auto& a, const auto& b) { return a.first > b.first + 1e-6; });
+            const bool switches = std::any_of(list_of.begin(), list_of.end(), [&](const auto& p) { return layout.switch_at(p.second->a) || layout.switch_at(p.second->b); });
+            for (std::size_t i = 0; i < list_of.size() && i < (switches ? 2u : 1u); ++i) {
+                const ImVec2 c = (G(list_of[i].second->a) + G(list_of[i].second->b)) * 0.5f;
+                plates.push_back({c - plate, c + plate});
+            }
+        }
+        for (const auto& v : st.variants) {
+            if (v.at.size() < 2) continue;
+            std::vector<ImVec2> way;
+            for (const auto& p : v.at) way.push_back(G(p));
+            float total = 0.0f;
+            for (std::size_t i = 1; i < way.size(); ++i) total += length(way[i] - way[i - 1]);
+            if (total <= 0.0f) continue;
+            // Past its ends, as far as the line goes straight on: how many pixels of it are there.
+            const float room = U * 2.2f;
+            const auto goes_on = [&](Point at, const ImVec2 u) {
+                float got = 0.0f;
+                for (bool more = true; more && got < room;) {
+                    more = false;
+                    for (const auto& piece : layout.pieces) {
+                        const bool here = distance(piece.a, at) < 1e-6, there = distance(piece.b, at) < 1e-6;
+                        if (here == there || piece.stretch_dir != 0) continue;
+                        const ImVec2 d = G(here ? piece.b : piece.a) - G(at);
+                        const float l = length(d);
+                        if (l <= 0.0f || (d.x * u.x + d.y * u.y) / l < 0.9999f) continue;
+                        got += l;
+                        at = here ? piece.b : piece.a;
+                        more = true;
+                        break;
+                    }
+                }
+                return std::min(got, room);
+            };
+            const auto way_of = [](const ImVec2 d) { return d * (1.0f / std::max(1e-6f, length(d))); };
+            const ImVec2 back = way_of(way[0] - way[1]), onward = way_of(way.back() - way[way.size() - 2]);
+            const float before = goes_on(v.at.front(), back), after = goes_on(v.at.back(), onward);
+            ImRect round{way.front(), way.front()};
+            for (const auto& p : way) round.Add(p);
+            round.Add(way.front() + back * before);
+            round.Add(way.back() + onward * after);
+            const ImVec2 size = f_sw.font->CalcTextSizeA(f_sw.size, FLT_MAX, 0.0f, v.name.c_str());
+            // The letters in their box: capitals and figures, nothing under the line (Arial's proportions).
+            const float over = size.y * 0.17f, under = size.y * 0.19f;
+            const float off = LW / 2 + std::max(4.5f, U * 0.23f) + r;
+            // What is near enough to be in the way.
+            round.Expand({size.x * 1.5f + r * 2 + off * 4, size.y * 1.5f + r * 2 + off * 4});
+            const auto near_by = [&](const std::vector<ImRect>& from) {
+                std::vector<ImRect> out;
+                for (const auto& b : from)
+                    if (b.Overlaps(round)) out.push_back(b);
+                return out;
+            };
+            const auto names = near_by(taken), signs = near_by(marks), trains = near_by(plates), platforms = near_by(bars);
+            std::vector<std::pair<ImVec2, ImVec2>> lines;
+            for (const auto& piece : layout.pieces) {
+                const ImVec2 a = G(piece.a), b = G(piece.b);
+                if (round.Overlaps({{std::min(a.x, b.x) - 1, std::min(a.y, b.y) - 1}, {std::max(a.x, b.x) + 1, std::max(a.y, b.y) + 1}})) lines.push_back({a, b});
+            }
+            // Is there anything of the line in the box?
+            const auto crosses = [](const ImRect& box, const std::pair<ImVec2, ImVec2>& line) {
+                const ImVec2 p = line.first, d = line.second - line.first;
+                float from = 0.0f, to = 1.0f;
+                const auto clip = [&](const float dir, const float dist) {
+                    if (std::abs(dir) < 1e-6f) return dist >= 0.0f;
+                    const float t = dist / dir;
+                    if (dir < 0) from = std::max(from, t);
+                    else to = std::min(to, t);
+                    return from <= to;
+                };
+                return clip(-d.x, p.x - box.Min.x) && clip(d.x, box.Max.x - p.x) && clip(-d.y, p.y - box.Min.y) && clip(d.y, box.Max.y - p.y);
+            };
+            const auto cost_of = [&](const ImRect& box) {
+                float cost = rect.Contains(box) ? 0.0f : 8.0f;
+                const ImRect spaced{box.Min - ImVec2{4, 1}, box.Max + ImVec2{4, 1}}; // with the room between two words
+                for (const auto& b : names)
+                    if (b.Overlaps(box)) cost += 10.0f;
+                    else if (b.Overlaps(spaced)) cost += 1.0f;
+                for (const auto& b : signs)
+                    if (b.Overlaps(box)) cost += 6.0f;
+                for (const auto& b : trains)
+                    if (b.Overlaps(box)) cost += 4.0f;
+                for (const auto& b : platforms)
+                    if (b.Overlaps(box)) cost += 2.5f;
+                const ImRect wide{box.Min - ImVec2{LW / 2 + 1, LW / 2 + 1}, box.Max + ImVec2{LW / 2 + 1, LW / 2 + 1}};
+                for (const auto& line : lines)
+                    if (crosses(wide, line)) cost += 12.0f;
+                return cost;
+            };
+            // Is no line but its own nearer to the point than this?
+            const auto alone = [&](const ImVec2 c, const float within) {
+                for (const auto& [a, b] : lines) {
+                    const ImVec2 ab = b - a;
+                    const float l2 = ab.x * ab.x + ab.y * ab.y;
+                    const float t = l2 > 0 ? std::clamp(((c.x - a.x) * ab.x + (c.y - a.y) * ab.y) / l2, 0.0f, 1.0f) : 0.0f;
+                    const ImVec2 foot = a + ab * t;
+                    const float dist = length(foot - c);
+                    if (dist >= within) continue;
+                    // Its own line, or one that goes on from it.
+                    bool mine = false;
+                    for (std::size_t i = 1; i < way.size() && !mine; ++i) {
+                        const ImVec2 w = way[i] - way[i - 1];
+                        const float wl = std::max(1e-6f, length(w));
+                        mine = std::abs((foot.x - way[i - 1].x) * w.y - (foot.y - way[i - 1].y) * w.x) / wl < 1.0f;
+                    }
+                    if (!mine) return false;
+                }
+                return true;
+            };
+            struct Spot {
+                float dx, dy; // from the dot, in its radii and a name's anchor
+                const char* anchor;
+                float cost;
+            };
+            // Over the dot; over it, begun or ended at it; beside it. Under the line the same downward.
+            const float gap_name = r + 2.0f;
+            const Spot spots[] = {{0, -gap_name, "mb", 0.0f}, {-r, -gap_name, "lb", 0.15f}, {r, -gap_name, "rb", 0.15f}, {gap_name + 1, 0, "lm", 0.35f}, {-gap_name - 1, 0, "rm", 0.35f}};
+            float least = FLT_MAX;
+            bool joined = false;
+            ImVec2 best_dot = (way[0] + way[1]) * 0.5f, best_foot = best_dot;
+            ImRect best_name{best_dot, best_dot + size};
+            // From the piece's middle outward.
+            const float every = std::max(3.0f, total / 48.0f);
+            const int steps = static_cast<int>((total / 2 + std::max(before, after)) / every);
+            for (int k = 0; k <= steps * 2; ++k) {
+                const float shift = static_cast<float>((k + 1) / 2) * every * (k % 2 ? 1.0f : -1.0f);
+                float along = total / 2 + shift;
+                const float past = std::max(-along, along - total); // of the piece's end
+                if (past > (shift < 0.0f ? before : after)) continue;
+                const float moved = std::min(std::abs(shift) / total, 0.5f) * 0.8f + (past > 0.0f ? 0.8f + past / room : 0.0f);
+                if (moved >= least) break;
+                std::size_t i = 1;
+                float l = length(way[1] - way[0]);
+                while (i + 1 < way.size() && along > l) {
+                    along -= l;
+                    ++i;
+                    l = length(way[i] - way[i - 1]);
+                }
+                if (l <= 0.0f) continue;
+                const ImVec2 u = (way[i] - way[i - 1]) * (1.0f / l);
+                const ImVec2 foot = way[i - 1] + u * along;
+                ImVec2 up{u.y, -u.x};
+                if (up.y > 0.0f || (up.y == 0.0f && up.x > 0.0f)) up = up * -1.0f;
+                for (const float side : {1.0f, -1.0f})
+                    for (const float farther : {1.0f, 1.65f, 2.5f, 3.3f}) {
+                        float stands = moved + (side < 0.0f ? 0.9f : 0.0f) + (farther - 1.0f) * 0.8f;
+                        if (stands >= least) continue;
+                        const ImVec2 c = foot + up * (off * farther * side);
+                        const bool leader = farther > 2.0f || !alone(c, off * farther * 1.5f);
+                        if (leader) {
+                            // The thin line to it: over no other track, no name and no signal.
+                            stands += 2.5f;
+                            for (float at = LW; at < off * farther && stands < least; at += LW)
+                                if (!alone(foot + up * (at * side), LW)) stands += 12.0f;
+                            for (const auto& b : names)
+                                if (crosses(b, {foot, c})) stands += 8.0f;
+                        }
+                        if (stands >= least) continue;
+                        stands += cost_of({c - ImVec2{r + 1, r + 1}, c + ImVec2{r + 1, r + 1}});
+                        for (const auto& spot : spots) {
+                            if (stands + spot.cost >= least) continue;
+                            const bool beside = spot.dy == 0.0f;
+                            const char anchor[] = {spot.anchor[0], beside ? 'm' : side > 0.0f ? 'b' : 't', 0};
+                            // The letters' own edge at the gap, not their box's.
+                            const float dy = beside ? 0.0f : side > 0.0f ? spot.dy + under : -spot.dy - over;
+                            const ImRect box = text_box(f_sw, c + ImVec2{spot.dx, dy}, anchor, v.name);
+                            const ImRect ink{{box.Min.x, box.Min.y + over}, {box.Max.x, box.Max.y - under}};
+                            const float cost = stands + spot.cost + cost_of(ink);
+                            if (cost >= least) continue;
+                            least = cost;
+                            joined = leader;
+                            best_dot = c;
+                            best_foot = foot;
+                            best_name = box;
+                        }
+                    }
+            }
+            const ImU32 col = v.lit ? named("candidate") : nodata_all ? mix(named("variant"), bg, 0.5f) : named("variant");
+            if (joined) {
+                const ImVec2 to = way_of(best_dot - best_foot);
+                g.variant_leaders[v.name] = {best_foot + to * (LW / 2), best_dot - to * r};
+                list->AddLine(best_foot + to * (LW / 2), best_dot - to * r, mix(col, bg, 0.45f), 1.0f);
+            }
+            list->AddCircleFilled(best_dot, r, nodata_all ? mix(named("variant"), bg, 0.5f) : named("variant"), 16);
+            list->AddText(f_sw.font, f_sw.size, best_name.Min, col, v.name.data(), v.name.data() + v.name.size());
+            const ImRect name{{best_name.Min.x, best_name.Min.y + over}, {best_name.Max.x, best_name.Max.y - under}};
+            const ImRect dot{best_dot - ImVec2{r, r}, best_dot + ImVec2{r, r}};
+            backing(best_name);
+            backing(dot);
+            taken.push_back(name);
+            taken.push_back(dot);
+            ImRect box = dot;
+            box.Add(name);
+            box.Expand(3.0f);
+            if (v.lit)
+                dashed(list, {box.Min, {box.Max.x, box.Min.y}, box.Max, {box.Min.x, box.Max.y}, box.Min}, named("candidate"), 2.0f, 5.0f, 3.5f);
+            g.variant_boxes[v.name] = box;
+            g.variant_names[v.name] = name;
+            g.variant_dots[v.name] = dot;
+        }
+    };
 
     // Signals: every lens of the signal, the lit ones in their colours (the
     // dispatcher, 2026-12-14: «Розжиг настоящий»); the mast at the joint,
@@ -891,6 +1202,9 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
             dashed(list, {box.Min, {box.Max.x, box.Min.y}, box.Max, {box.Min.x, box.Max.y}, box.Min}, named("candidate"), 2.0f, 5.0f,
                    3.5f);
         g.signal_boxes[s.name] = box;
+        ImRect steady = box; // as wide as with a flashing lens' ring: a button's name does not jump with the aspect
+        if (flashing.empty()) (d > 0 ? steady.Max.x : steady.Min.x) += 4.0f * d;
+        taken.push_back(steady);
     }
 
     // Track numbers, section names, release timers, the neighbours, the
@@ -901,12 +1215,15 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
                                                                           : (l.small ? rgb(210, 216, 226) : rgb(226, 230, 238));
             const Sized f = l.small ? pick(sans_bold_sizes(), std::clamp(U * 0.58f, 13.0f, 17.0f) * arial) : f_track;
             const ImVec2 p = G(l.at);
-            if (l.below) backing(text(list, f, {p.x, p.y + LW / 2 + 3}, "mt", colr, l.text)); // a platform's bar over its line
-            else backing(text(list, f, {p.x, p.y - LW / 2 - 3}, "mb", colr, l.text));
+            // Below where a platform's bar is over its line.
+            const ImRect box = l.below ? text(list, f, {p.x, p.y + LW / 2 + 3}, "mt", colr, l.text) : text(list, f, {p.x, p.y - LW / 2 - 3}, "mb", colr, l.text);
+            backing(box);
+            taken.push_back(box);
         }
     }
     if (options.section_names) {
         for (const auto& l : layout.section_labels) {
+            taken.push_back(text_box(f_sec, G(l.at), "mm", l.text));
             // A release timer in the section's middle stands where its name is.
             if (const auto r = st.release.find(l.section); r != st.release.end() && r->second.timer && !r->second.at) continue;
             backing(text(list, f_sec, G(l.at), "mm", st.nodata.contains(l.section) ? named("nodata") : named("section_label"), l.text));
@@ -941,9 +1258,13 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         for (const auto& e : layout.stretch_ends) {
             const ImVec2 a = G(e.at);
             const ImRect nb = text(list, f_st, a, e.right ? "rb" : "lb", rgb(226, 232, 240), e.name);
-            text(list, f_sec, {a.x, nb.Max.y + 4}, e.right ? "rt" : "lt", rgb(140, 148, 160), e.info);
+            const ImRect info = text(list, f_sec, {a.x, nb.Max.y + 4}, e.right ? "rt" : "lt", rgb(140, 148, 160), e.info);
+            taken.push_back(nb);
+            if (!e.info.empty()) taken.push_back(info);
         }
     }
+    g.names = taken;
+    variant_dots();
     for (const auto& m : layout.direction_marks) {
         int d = m.normal_dir;
         if (const auto side = st.stretch_dir.find(m.stretch); side != st.stretch_dir.end())
@@ -952,6 +1273,8 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         const ImVec2 pa = G(m.at);
         const float yy = pa.y - LW / 2 - U * 0.42f;
         const float k = std::max(5.0f, U * 0.24f);
+        // The control lamp there says the direction already.
+        if (std::any_of(controls.begin(), controls.end(), [&](const ImVec2 c) { return std::abs(c.x - pa.x) < U * 3.0f && std::abs(c.y - yy) < U; })) continue;
         triangle(list, {pa.x - k * d, yy - k * 0.8f}, {pa.x + k * d, yy}, {pa.x - k * d, yy + k * 0.8f}, colr);
     }
 
@@ -1006,11 +1329,48 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         }
     }
 
-    // Picks under the mouse: trains, signals, switches, then sections.
+    // Picks under the mouse: variant buttons, trains, signals, switches, then sections.
+    const auto section_at = [&](const ImVec2 mouse) -> std::optional<std::string> {
+        const Layout::Piece* found = nullptr;
+        float best = LW * 1.8f;
+        for (const auto& piece : layout.pieces) {
+            const ImVec2 a = G(piece.a);
+            const ImVec2 b = G(piece.b);
+            const ImVec2 ab = b - a;
+            const float l2 = ab.x * ab.x + ab.y * ab.y;
+            const float t = l2 > 0 ? std::clamp(((mouse.x - a.x) * ab.x + (mouse.y - a.y) * ab.y) / l2, 0.0f, 1.0f) : 0.0f;
+            const float dist = length(a + ab * t - mouse);
+            if (dist < best) {
+                best = dist;
+                found = &piece;
+            }
+        }
+        return found ? std::optional(found->section) : std::nullopt;
+    };
     std::optional<Pick> hovered;
     if (interaction) {
         const ImVec2 mouse = ImGui::GetIO().MousePos;
         if (rect.Contains(mouse)) {
+            // A variant button only while it can be pressed: on its dot and its name always; round them, so
+            // that the small dot is easy to hit, where nothing else is under the mouse: no signal, no switch,
+            // no train, no possible end's track.
+            const auto of_others = [&] {
+                for (const auto* boxes : {&g.signal_boxes, &g.switch_boxes, &g.train_boxes})
+                    for (const auto& [k, b] : *boxes)
+                        if (b.Contains(mouse)) return true;
+                for (const auto& s : layout.switches)
+                    if (const ImVec2 p = G(s.at); ImRect{p - ImVec2{LW * 2.4f, LW * 2.4f}, p + ImVec2{LW * 2.4f, LW * 2.4f}}.Contains(mouse)) return true;
+                const auto under = section_at(mouse);
+                return under && st.candidate_tracks.contains(*under);
+            };
+            for (const bool round : {false, true})
+                for (const auto& v : st.variants) {
+                    const auto b = g.variant_boxes.find(v.name);
+                    if (hovered || !v.open || b == g.variant_boxes.end()) continue;
+                    ImRect area = b->second;
+                    area.Expand(round ? 5.0f : -2.0f);
+                    if (area.Contains(mouse) && (!round || !of_others())) hovered = Pick{PickKind::variant, v.name};
+                }
             for (const auto& [k, b] : g.train_boxes)
                 if (!hovered && b.Contains(mouse)) hovered = Pick{PickKind::train, k};
             for (const auto& [k, b] : g.signal_boxes)
@@ -1020,21 +1380,8 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
                 const ImRect b{p - ImVec2{LW * 2.4f, LW * 2.4f}, p + ImVec2{LW * 2.4f, LW * 2.4f}};
                 if (!hovered && (b.Contains(mouse) || g.switch_boxes[s.number].Contains(mouse))) hovered = Pick{PickKind::switch_, s.number};
             }
-            if (!hovered) {
-                float best = LW * 1.8f;
-                for (const auto& piece : layout.pieces) {
-                    const ImVec2 a = G(piece.a);
-                    const ImVec2 b = G(piece.b);
-                    const ImVec2 ab = b - a;
-                    const float l2 = ab.x * ab.x + ab.y * ab.y;
-                    const float t = l2 > 0 ? std::clamp(((mouse.x - a.x) * ab.x + (mouse.y - a.y) * ab.y) / l2, 0.0f, 1.0f) : 0.0f;
-                    const float dist = length(a + ab * t - mouse);
-                    if (dist < best) {
-                        best = dist;
-                        hovered = Pick{PickKind::section, piece.section};
-                    }
-                }
-            }
+            if (!hovered)
+                if (const auto under = section_at(mouse)) hovered = Pick{PickKind::section, *under};
             interaction->hovered = hovered;
             if (hovered && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) interaction->clicked = hovered;

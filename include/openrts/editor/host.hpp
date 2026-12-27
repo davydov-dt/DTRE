@@ -10,8 +10,12 @@
 // (ui::dockable_next_window).
 
 #include <openrts/editor/world.hpp>
+#include <openrts/formats/car_place.hpp>
+#include <openrts/formats/route_geo.hpp>
 #include <openrts/formats/route_world.hpp>
+#include <openrts/formats/train_path.hpp>
 #include <openrts/mcp/endpoint.hpp>
+#include <openrts/simulation/train.hpp>
 
 #include <imgui.h>
 
@@ -20,6 +24,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -37,7 +42,7 @@ struct TerrainTile;
 namespace openrts::editor {
 
 enum class Tab : std::uint8_t { edit, play };
-enum class Tool : std::uint8_t { select, move, rotate, scale, terrain, track, track_objects };
+enum class Tool : std::uint8_t { select, move, rotate, scale, terrain, track, track_objects, fill };
 enum class Space : std::uint8_t { local, world };
 enum class PivotMode : std::uint8_t { pivot, centre };
 enum class SurfaceSnap : std::uint8_t { none, ground, ground_normal, track };
@@ -116,6 +121,11 @@ struct ObjectMark {
     std::uint32_t uid = 0; // 0: not a world object
     RoutePose pose;
     bool active = false;
+    // A prefab's copy: one box round what stands in it, the marks after it
+    // that are `within` (their tile and UiD only).
+    bool whole = false;
+    bool within = false;
+    bool open = false; // the copy the open prefab is edited at
 };
 
 // The ground the editor changed (docs/editor.md 3.3), for the game: a tile
@@ -175,15 +185,35 @@ struct FrameState {
     std::string selection;     // what the inspector has chosen ("" nothing)
     std::string session_note;  // what Play starts
     std::string preview_note;  // why the preview modes do nothing now ("" they work)
+    bool rts_shading = false;  // RTS's own lighting draws: of a material only its colour shows
     EditCamera edit_camera;
     // The route the game shows (null: none yet): the live world works on it
     // when it is the open project's built route.
     std::shared_ptr<assets::RouteContent> route_content;
+    bool track = true;         // the route as loaded has track for trains
+};
+
+// Where Play puts the train.
+struct PlayStart {
+    enum class Kind : std::uint8_t {
+        as_is, // the trains as they stand; none: on `path`, else the route's first one, or by its start
+        path,  // on `path`, its rear at the path's start
+        place, // on the rails nearest `place`, its front there, running the way `heading` looks
+    } kind = Kind::as_is;
+    formats::TrainPath path;
+    formats::RoutePosition place;
+    double heading = 0.0; // radians from north towards east
+    // The .con of its train, the trains there are giving way to it until Stop
+    // (the consist editor's "Try it"); "": the trains there are, else the
+    // consist chosen last.
+    std::filesystem::path consist;
 };
 
 // What the editor asks of the viewer, taken once a frame.
 struct Commands {
     bool play = false;
+    bool play_here = false; // with play: by the Edit camera, not the chosen train path or as the trains stand
+    PlayStart play_start;   // with play, as taken
     bool pause = false; // pause or go on
     bool stop = false;
     bool focus = false;          // F: the view to the chosen object
@@ -194,6 +224,17 @@ struct Commands {
     // open project's built route, when the game shows another.
     std::string restart_route;
     std::string restart_project;
+    // The interface's scale changed (View > Interface scale): the editor's
+    // fonts and style made again at it (ui/look.hpp, install). 0: as it is.
+    float ui_scale = 0.0f;
+    std::string restart_play; // and Play from there (Options::play)
+};
+
+// The windows the viewer's own inspector shares its places with, taken by
+// the editor for a car (docs/car-editor.md): the Hierarchy, the Inspector.
+struct ClaimedWindows {
+    bool tree = false;
+    bool properties = false;
 };
 
 // The viewer's side of MCP's tools (called on the main thread).
@@ -205,6 +246,101 @@ struct Thumbnail {
     // ready: the same picture as a PNG (size x size), for MCP.
     std::shared_ptr<const std::string> png;
     std::uint32_t size = 0;
+    bool fresh = true; // false: its file may have changed since, a new one is being made
+};
+
+// A car's picture from its side for the consist editor's catalogue
+// (Bridge::consist_car_picture): made in the background, kept in the
+// user's data folder.
+struct CarPicture {
+    enum class State : std::uint8_t { waiting, ready, failed } state = State::waiting;
+    ImTextureID texture{};
+    std::uint32_t width = 0, height = 0; // ready: the picture's size, px
+};
+
+// The consist editor's pictures of its train (docs/consist-editor.md, "The
+// 3D view"): the cars' own models on a track in a studio's light, drawn by
+// the viewer (viewer/src/consist_studio.hpp). Asked for each frame a
+// picture is shown.
+struct ConsistScene;
+// The car editor's picture of its car (docs/car-editor.md): the scene's
+// one car, in the same studio. In the car's own space, seen from car_eye.
+struct CarViewAsk {
+    // section: the body seen through, what is in it and the running gear whole.
+    enum class Shown : std::uint8_t { outside, cab, section } shown = Shown::outside;
+    glm::vec3 target{0.0f, 2.0f, 0.0f}; // yaw, pitch and distance: the ask's (distance 0: the eye at it)
+    float body = 0.30f;                 // section: how much of the body is seen
+    std::size_t index = 0;              // which of the scene's cars it is; the others are coupled to it
+    std::span<const std::int32_t> gear; // section: the body's nodes left whole
+    // Outlined, through whatever stands before it: nodes of the body's
+    // model, or of the cab's (`in_cab`), of the load's (`in_load`), of the
+    // one on a point (`in_point`: its part's key, "attach:<name>"); a box
+    // where there are none (low > high: no box). `key`: another one when
+    // any of this is another.
+    bool in_cab = false, in_load = false;
+    std::string in_point;
+    std::span<const std::int32_t> outlined;
+    glm::vec3 low{1.0f}, high{-1.0f};
+    std::uint64_t key = 0;
+    // A thing of the car while it is dragged: drawn there, whatever the
+    // car's data say ("load": the car's own second model, "attach:<name>"
+    // the one on a point; "" nothing).
+    std::string moved;
+    formats::CarPlace moved_at;
+};
+struct ConsistViewAsk {
+    // side: the train from its side, flat (ConsistStrip: `start` metres at
+    // the left edge, `scale` pixels a metre). studio: round a point of it.
+    // car: the car editor's, as `car` says.
+    enum class Kind : std::uint8_t { side, studio, car } kind = Kind::side;
+    const CarViewAsk* car = nullptr;
+    const ConsistScene* scene = nullptr; // the train, as of this call
+    int width = 0, height = 0;           // the picture, px
+    float start = 0.0f, scale = 8.0f;
+    // side: the rails' foot this many px above the picture's bottom edge
+    // (0: the usual part of its height, consist_side_ground).
+    float ground = 0.0f;
+    // studio: the eye turns round the point `target` metres behind the
+    // head's front end, `target_height` above the rails, `distance` away.
+    float yaw = 0.7f, pitch = 0.22f, distance = 30.0f;
+    float target = 0.0f, target_height = 2.0f;
+    // The cars marked on the ground (the chosen ones).
+    std::span<const std::size_t> chosen;
+    // The pointer in the picture, px from its top left (negative: not over
+    // it): the answer names the car under it.
+    float pointer_x = -1.0f, pointer_y = -1.0f;
+    // The editor's own colours (its theme's), display RGB: the window's
+    // background the studio's backdrop is made from, the mark's.
+    float background[3] = {0.09f, 0.10f, 0.12f};
+    float accent[3] = {0.26f, 0.59f, 0.98f};
+};
+struct ConsistViewShown {
+    ImTextureID texture{}; // null: no picture here
+    int loading = 0;       // models still on the way
+    int car_under = -1;    // the car under the pointer
+    // The card's memory the pictures and their models hold, bytes; the
+    // last frame's time on the processor, ms; that of the last frame a
+    // picture was drawn anew in, and how many such frames there were.
+    std::uint64_t memory = 0;
+    float draw_ms = 0.0f, redraw_ms = 0.0f;
+    std::uint64_t redraws = 0;
+};
+
+// Several models as they stand together, for one picture (a prefab's:
+// Bridge::scene_thumbnail): their files as the route's scenes name them,
+// MSTS axes, metres.
+struct ThumbnailScene {
+    struct Model {
+        std::string file;
+        glm::mat4 place{1.0f};
+    };
+    struct Lamp {
+        glm::vec3 position{0.0f};
+        glm::vec3 colour{1.0f};
+    };
+    std::string route; // its folder's name
+    std::vector<Model> models;
+    std::vector<Lamp> lamps;
 };
 
 struct Bridge {
@@ -234,6 +370,10 @@ struct Bridge {
     // The picture of a VFS file (a model or an image), made in the
     // background: asked for each frame it is shown.
     std::function<Thumbnail(const std::string& path)> thumbnail;
+    // The same of several models together, by a name of its own (what is in
+    // it changed: another name): `scene` is asked when it is not made yet;
+    // none given: only what is made already.
+    std::function<Thumbnail(const std::string& name, const std::function<ThumbnailScene()>& scene)> scene_thumbnail;
     // A picture the editor made (RGBA8, straight alpha, rows from the top)
     // put on the card for ImGui, kept by `key` while asked for each frame
     // (the geodata map's tiles, docs/editor.md stage 7): `rgba` empty only
@@ -245,10 +385,72 @@ struct Bridge {
     // model (World::set_lamps, docs/editor.md 3.1).
     std::function<std::optional<LampSource>(const std::string& model_file)> model_lamps;
     std::function<void(const std::string& shape, const std::vector<formats::ShapeLight>& lights)> set_model_lamps;
+    // A model whose material was changed in the Model window and not saved
+    // (its file; "" none), and those changes saved as the window's own
+    // buttons do ("" done, else why not).
+    std::function<std::string()> unsaved_model;
+    std::function<std::string()> save_model;
+    // The same changes one by one, for the autosave, and one put back, not
+    // saved (false: that shape has newer ones, or the game cannot read it).
+    std::function<std::vector<ModelEdit>()> model_edits;
+    std::function<bool(const ModelEdit&)> put_model_back;
+    // The consist editor's "Show on the track" (docs/consist-editor.md): the
+    // .con at `file` put down as a standing, sleeping train on the track
+    // nearest the Edit camera, the camera moved to its side; put down again
+    // in the same place when it is shown already. An empty path: taken off.
+    // "" done, else why not.
+    std::function<std::string(const std::filesystem::path& file)> show_consist;
+    // Taken off for a play session, its place kept: show_consist puts it
+    // there again. Where it stands (Kind::place; none: not on the track).
+    std::function<void()> hide_consist;
+    std::function<std::optional<PlayStart>()> consist_place;
+    // That train's cars in the Edit picture: the one under a point (0..1 from
+    // its top left), its place in the train and how far along it from its
+    // front end (0..1), the ground and the objects before it hiding it
+    // unless `through`; and those outlined, the active one the last.
+    std::function<std::optional<std::pair<std::size_t, float>>(float x, float y, bool through)> consist_car_at;
+    std::function<void(const std::vector<std::size_t>& cars)> mark_consist;
+    // The consist editor's pictures of its train (ConsistViewAsk), and all
+    // of them let go with their models (its window closed).
+    std::function<ConsistViewShown(const ConsistViewAsk& ask)> consist_view;
+    // Lets the pictures and the models loaded for them go (the window
+    // closed); the card's memory they still hold, bytes.
+    std::function<std::uint64_t()> consist_views_close;
+    // The same for the car editor's picture (its models are its own).
+    std::function<void()> car_view_close;
+    // A car's picture for its card in the catalogue, asked for again each
+    // frame the card is shown (TRAINS/TRAINSET/<folder>/<name>.eng or .wag).
+    std::function<CarPicture(const std::string& folder, const std::string& name, bool engine)> consist_car_picture;
+    // The system's "Open" dialog for several files (File > Import...),
+    // showing those that match `pattern` ("*.fbx;*.obj") as `description`;
+    // none when it is cancelled.
+    std::function<std::vector<std::filesystem::path>(const std::string& description, const std::string& pattern)> open_files;
+    // The open project's data of cars (docs/car-editor.md): their
+    // companions' bytes by their paths in the game's files ("" none), read
+    // in place of those there by every car made or drawn from now on, the
+    // trains there put back with them at Play. All of them each time.
+    // `route`: the project's built route ("ROUTES/<id>"), whose models the
+    // cars' points name ("" no project).
+    std::function<void(const std::map<std::string, std::string>& companions, const std::string& route)> car_companions;
+    // A route built since the game's files were read (a project's first
+    // build) joins them: what stands on its cars is looked for there.
+    std::function<void(const std::filesystem::path& installation)> route_built;
+    // The lamp chosen in the car editor, told every frame a car is open
+    // (`lamp`: its number in the car's data, -1 none): it burns on the
+    // consist shown on the track, whatever its conditions say, so that its
+    // place is seen there by day too.
+    std::function<void(const std::string& folder, const std::string& name, bool engine, std::int32_t lamp)> car_lamp;
+    // How the game's trains brake now (the player's settings), asked every
+    // frame: what a car's data are checked and drawn with.
+    std::function<simulation::TrainSettings()> train_settings;
     // The script mods' status and debugger: one JSON5 request, its answer
     // (GameMods::command, docs/mods-api.md §1.14); `may_change` false:
     // status and breakpoints only.
     std::function<std::string(const std::string& request, bool may_change)> mods;
+    // The system's folder picker, starting in `start`, titled `title`
+    // (UTF-8); blocks until it closes. Nothing when cancelled; not set
+    // where the system has none.
+    std::function<std::optional<std::filesystem::path>(const std::filesystem::path& start, const std::string& title)> pick_folder;
 };
 
 struct Options {
@@ -263,6 +465,15 @@ struct Options {
     // project opened at start (--project).
     std::filesystem::path installation;
     std::filesystem::path project;
+    // The system's scale of the editor's window (1: 96 dpi): the
+    // interface's scale until the user chooses one.
+    float system_scale = 1.0f;
+    // Play once the route is loaded (--editor-play): "path <id>" (a train
+    // path of the track scene), "place ..." (play_start.hpp) or "as_is".
+    std::string play;
+    // How long a change not saved waits for its copy at most
+    // (docs/editor.md, "Autosave"); no setting: the tests' only.
+    double autosave_seconds = 120.0;
 };
 
 class Host {
@@ -309,9 +520,13 @@ public:
     [[nodiscard]] bool over_game(double x, double y) const noexcept;
     // Shift+Space: the game over the whole window.
     [[nodiscard]] bool maximized() const noexcept;
+    // The interface's scale in use (1 .. 2): the user's choice, else the
+    // system's. The viewer installs the editor's look at it (ui/look.hpp).
+    [[nodiscard]] float ui_scale() const noexcept;
 
-    // Files dropped on the window from Explorer: into the project (on the
-    // Assets window: the folder by kind; see docs/editor.md, 2.3).
+    // Files dropped on the window from Explorer: into the project (over the
+    // Assets window: into the folder open in it; a model over the Edit
+    // picture: onto the map too; docs/editor.md, 2.3).
     void drop_files(const std::vector<std::filesystem::path>& files);
 
     [[nodiscard]] Commands take_commands();
@@ -323,11 +538,19 @@ public:
     [[nodiscard]] bool objects_active() const noexcept;
     [[nodiscard]] std::vector<PlacementChange> take_world_changes();
     [[nodiscard]] std::vector<ObjectMark> object_marks() const;
+    // Which of the shared windows show a car from now on (once a frame, the
+    // viewer's inspector told the same: one window is one's).
+    [[nodiscard]] ClaimedWindows claim_windows();
     // The editor's windows have the mouse over the picture this frame (its
     // gizmo, a box being drawn): the game takes no click.
     [[nodiscard]] bool objects_have_mouse() const noexcept;
-    // Unsaved scenes and ground (the window's close asks first).
+    // Unsaved scenes and ground.
     [[nodiscard]] bool unsaved_objects() const;
+    // The window told to close (its cross, File > Quit): true, it may;
+    // false: something is not saved (the scenes, the ground, the consist, a
+    // model's material), the editor asks, and its "Close without saving"
+    // quits.
+    [[nodiscard]] bool may_close();
     // The terrain tools (docs/editor.md 3.3): the tiles' changes for the
     // game (once a frame), the tiles edited and not saved, each whole (a
     // removed one's: none; given again after the game read the route's
@@ -341,6 +564,9 @@ public:
     // The undo stack, while a project is open (the inspector's lamps' steps
     // go on it too); none without one.
     [[nodiscard]] UndoStack* shared_undo() noexcept;
+    // Where the open project is on the globe, as it is edited (nullopt: no
+    // project is open).
+    [[nodiscard]] std::optional<formats::RouteGeo> route_geo() const;
     // "MCP: off" / "MCP: waiting for a client (port N)" / ..., translated.
     [[nodiscard]] std::string mcp_status() const;
     [[nodiscard]] std::uint16_t mcp_port() const;

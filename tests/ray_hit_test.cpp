@@ -10,6 +10,10 @@
 // - a mirrored card, a material a triangle (as a terrain patch's: the
 //   triangles a material has): each triangle's own;
 // - a ray into the empty sky: nothing.
+// And where a shadow's ray starts (shadow_start, 2026-12-25): a knob's top
+// 12 mm over its panel shades the panel from near, the panel never itself,
+// nor from afar a surface drawn 3 cm behind the rays' (another distance
+// level's).
 // Run once a graphics API (the ray scene is one a program): `vulkan` or
 // `dx12`. Without ray queries (CI, an older GPU) it is skipped.
 
@@ -61,6 +65,13 @@ struct Probe {
 fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = probes[id.x];
     let towards = normalize(p.towards.xyz);
+    if (p.origin.w > 0.0) {
+        // A shadow's ray from a panel facing +z, the eye origin.w off it.
+        let up = vec3<f32>(0.0, 0.0, 1.0);
+        let start = shadow_start(p.origin.xyz, up, up, towards, p.origin.w, p.origin.w * 0.001, 0.0);
+        results[id.x * 4u] = vec4<f32>(light_through(start.xyz, towards, 100.0, true, 0u), start.w);
+        return;
+    }
     let meets = ray_meets(p.origin.xyz, towards, 100.0, true, 0u, true);
     let s = ray_surface(meets, towards);
     results[id.x * 4u] = vec4<f32>(meets.at, f32(s.known.x), f32(s.known.y), 0.0);
@@ -77,6 +88,13 @@ struct Expect {
     glm::vec3 normal, albedo, emission;
 };
 
+struct Shadow {
+    const char* what;
+    glm::vec3 point;
+    float eye; // m from it
+    bool lit;
+};
+
 WGPUBuffer buffer_with(const WGPUDevice device, const WGPUQueue queue, const WGPUBufferUsage usage, const void* data, const std::size_t size) {
     const WGPUBufferDescriptor descriptor{.usage = usage | WGPUBufferUsage_CopyDst, .size = (size + 3) & ~std::size_t{3}};
     const auto buffer = wgpuDeviceCreateBuffer(device, &descriptor);
@@ -89,6 +107,7 @@ WGPUBuffer buffer_with(const WGPUDevice device, const WGPUQueue queue, const WGP
 int main(int argc, char** argv) {
     const std::string api = argc > 1 ? argv[1] : "vulkan";
     const auto backend = renderer::parse_graphics_backend(api);
+    renderer::software_ray_queries() = true; // the build server has no other
     auto created = renderer::create_wgpu_device(backend ? *backend : renderer::GraphicsBackend::automatic);
     if (!created.ok()) {
         std::cout << "ray hit (" << api << "): no GPU here (" << created.error << "), skipped\n";
@@ -166,6 +185,11 @@ int main(int argc, char** argv) {
     scene.add(blas, floor, floor_entry);
     scene.add(blas, card, card_entry);
     scene.add(blas, mirrored, mirrored_entry);
+    // A panel and the top of a knob on it, 2 cm across.
+    const glm::mat4 panel = glm::translate(one, {20, 0, 0});
+    const glm::mat4 knob = glm::translate(one, {20, 0, 0.012f}) * glm::scale(one, {0.01f, 0.01f, 1});
+    scene.add(blas, panel, wall_entry);
+    scene.add(blas, knob, wall_entry);
     const WGPUBlasBuildEntry build{.blas = blas, .geometryCount = 1, .geometries = &geometry};
     scene.build(device, &build, 1);
 
@@ -180,10 +204,20 @@ int main(int argc, char** argv) {
         {"the mirrored card's second triangle", {-9.5f, 0.5f, 5}, {0, 0, -1}, 5.0f, {0, 0, 1}, blue, {}},
         {"the sky", {0, 0, 0}, {0, 1, 0}, -1.0f, {}, {}, {}},
     };
+    // The sun over the panel, 6 mm across at the knob's height.
+    const glm::vec3 sun{0, 0.5f, 1};
+    const std::vector<Shadow> shadows = {
+        {"the panel under a low knob, from near", {20, -0.006f, 0}, 1.0f, false},
+        {"the bare panel, from near", {20, 0.5f, 0}, 1.0f, true},
+        {"the bare panel, 9 m off", {20, 0.5f, 0}, 9.0f, true},
+        {"the panel drawn 3 cm behind the rays' one, from afar", {20, 0.5f, -0.03f}, 30.0f, true},
+    };
     std::vector<float> probes;
     for (const auto& e : expected) probes.insert(probes.end(), {e.origin.x, e.origin.y, e.origin.z, 0, e.towards.x, e.towards.y, e.towards.z, 0});
+    for (const auto& e : shadows) probes.insert(probes.end(), {e.point.x, e.point.y, e.point.z, e.eye, sun.x, sun.y, sun.z, 0});
+    const std::size_t probe_count = expected.size() + shadows.size();
     const auto probe_buffer = buffer_with(device, queue, WGPUBufferUsage_Storage, probes.data(), probes.size() * 4);
-    const std::size_t result_bytes = expected.size() * 4 * 16;
+    const std::size_t result_bytes = probe_count * 4 * 16;
     const auto results = buffer_with(device, queue, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc, nullptr, result_bytes);
     const WGPUBufferDescriptor read_descriptor{.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, .size = result_bytes};
     const auto read = wgpuDeviceCreateBuffer(device, &read_descriptor);
@@ -249,7 +283,7 @@ int main(int argc, char** argv) {
     const auto pass = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
     wgpuComputePassEncoderSetPipeline(pass, pipeline);
     wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, nullptr);
-    wgpuComputePassEncoderDispatchWorkgroups(pass, static_cast<std::uint32_t>(expected.size()), 1, 1);
+    wgpuComputePassEncoderDispatchWorkgroups(pass, static_cast<std::uint32_t>(probe_count), 1, 1);
     wgpuComputePassEncoderEnd(pass);
     wgpuComputePassEncoderRelease(pass);
     wgpuCommandEncoderCopyBufferToBuffer(encoder, results, 0, read, 0, result_bytes);
@@ -301,6 +335,11 @@ int main(int argc, char** argv) {
         check(near(normal, e.normal, 3e-3f), name + ": normal " + show(normal) + ", wanted " + show(e.normal));
         check(near(albedo, e.albedo, 2e-3f), name + ": albedo " + show(albedo) + ", wanted " + show(e.albedo));
         check(near(emission, e.emission, 5e-3f), name + ": emission " + show(emission) + ", wanted " + show(e.emission));
+    }
+    for (std::size_t i = 0; i < shadows.size(); ++i) {
+        const float light = got[(expected.size() + i) * 16];
+        check(shadows[i].lit ? light > 0.99f : light < 0.01f,
+              std::string(shadows[i].what) + " (" + api + "): the light " + std::to_string(light) + (shadows[i].lit ? ", wanted lit" : ", wanted in shadow"));
     }
     std::cout << (failures ? "FAILED" : "ray hit: all passed") << " (" << api << ")\n";
     return failures ? 1 : 0;

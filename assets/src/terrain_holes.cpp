@@ -4,6 +4,7 @@
 #include <openrts/assets/content_resolver.hpp>
 #include <openrts/assets/height_field.hpp>
 #include <openrts/assets/route_content.hpp>
+#include <openrts/core/core.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -90,7 +91,7 @@ HoleCover hole_cover(const TerrainHole& hole, const std::span<const formats::Wor
             const double dx = (std::max)({hole.west - x, 0.0, x - hole.east});
             const double dz = (std::max)({hole.south - z, 0.0, z - hole.north});
             if (std::sqrt(dx * dx + dz * dz) > reach) continue;
-            const auto name = o.shape_file.filename().string();
+            const auto name = core::path_text(o.shape_file.filename());
             if (found && found(o)) {
                 if (cover_kind) present.insert(name);
             } else {
@@ -137,7 +138,7 @@ std::vector<UncoveredHole> uncovered_holes(const std::shared_ptr<const core::Vfs
     const ContentResolver resolver(vfs);
     const AssetContext context{.route_name = std::string(route.filename())};
     const auto found = [&](const formats::WorldObjectPlacement& o) {
-        return resolver.resolve(AssetKind::shape, o.shape_file.generic_string(), context).found();
+        return resolver.resolve_shape(o.shape_file, context).found();
     };
     const HeightField field(HeightField::route_tiles(*vfs, route));
     const auto tell = [&](const std::vector<TerrainHole>& holes, const std::int32_t tile_x, const std::int32_t tile_z) {

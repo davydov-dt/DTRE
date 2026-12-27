@@ -417,11 +417,33 @@ terrain).
   loader gives them the value 1; it keeps one model per shape, so a shape
   also placed as a `Static` takes the track look there too (a model loaded
   before a `TrackObj` placed it is loaded again).
-- openRTS's «Ночные текстуры моделей (как в RTS)» (`night_textures`, on;
-  `renderer::night_textures()`, since 2026-11-15): off, the day's textures
-  stay at night (the variant's night is left false) and the shapes are lit
-  as the rest: the NIGHT ones have the lamps' light painted in, which the
-  experimental path's lamps then lit once more.
+- openRTS's «Ночные текстуры моделей» has three choices.
+  «Как в RTS: светится всё здание» is the default. «Выключены: ночью
+  дневные» (`night_textures` 0; `renderer::night_textures()`, since
+  2026-11-15): the day's textures stay at night (the variant's night is left
+  false) and the shapes are lit as the rest: the NIGHT ones have the lamps'
+  light painted in, which the experimental path's lamps then lit once more.
+- «Светятся только окна и фонари (новый рендер)» (`night_over_day` 1, off by
+  default; since 2026-12-26, a tester's wish; not RTS's way). The shape keeps
+  its day (or snowy) pictures and the scene's light, and of the NIGHT picture
+  only what shines is added. The experimental path alone has it; the RTS path
+  draws as RTS whatever the setting.
+  - What shines (`renderer::night_glow`, `night_glow.hpp`): a NIGHT picture is
+    mostly the day's one darkened, with lit windows and lamps painted in. How
+    much it was darkened is the lower quarter of the ratios night / day in
+    luminance, in linear light, over up to 128 x 128 places. A place shines by
+    what it has over 1.35 of that, less 0.004. The shader does the same sums
+    for each pixel (`night_glow` in `model/experimental.wgsl`).
+  - Nothing is added where no place shines by 0.02 or more, nor from a normal
+    map kept in `NIGHT\`.
+  - Drawn whole and unlit, as RTS has it: a surface that is unlit by its own
+    material by day too, and a halo (a cut or blended surface whose day
+    picture is clear all over its triangles while the night's is not).
+  - Known limits: a wall darkened unevenly keeps a faint glow (a panel house
+    and a green fence of Kuban); a lamp whose two pictures are the same does
+    not shine, as it can't be told from a wall. A curve instead of the ratio
+    was tried on 210 pairs of three routes: it took more off the walls, and
+    put out lamp globes and a floodlight's glass, so it was left out.
 - **CONFIRMED** (`0x4B042C`, the shape draw): a primitive is drawn unlit
   (`glDisable(GL_LIGHTING)`, and with shaders `NamedShader` set to 3, whose
   `shape.vert` branch takes Ambient 1) when it is night and its shape has

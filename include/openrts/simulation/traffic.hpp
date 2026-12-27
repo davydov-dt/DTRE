@@ -111,6 +111,7 @@ inline constexpr double traffic_point_margin = 1.0;
 // (a stopping point's sign, a halt's patch) passed. The state it keeps.
 struct TrafficPlatformStops {
     const void* route = nullptr; // the route its platforms were found on
+    std::uint64_t route_made = 0; // its number (TrainRoute::made)
     std::vector<PlatformPass> passes;
     std::size_t next = 0;
     float wait_left = -1.0f;

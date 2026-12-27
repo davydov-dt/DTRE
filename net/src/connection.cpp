@@ -5,6 +5,7 @@
 #include <cstring>
 #include <utility>
 
+#include <openrts/core/core.hpp>
 #include <openrts/net/datagram.hpp>
 #include <openrts/net/packages.hpp>
 #include <openrts/net/play.hpp>
@@ -265,6 +266,8 @@ LoginResult RtsConnection::connect(const std::string& address, const std::u16str
         return result;
     }
     host_ = where->host;
+    console_ = console;
+    voice_ = {};
     frames_ = v2::FrameReader(v2::default_largest_frame);
     messages_.clear();
     bye_.reset();
@@ -324,7 +327,7 @@ LoginResult RtsConnection::connect(const std::string& address, const std::u16str
             }
             result.protocol = 2;
             const v2::Hello hello{.newest = newest_revision_,
-                                  .program = program_,
+                                  .program = program_.empty() ? "openRTS " + core::version_text() : program_,
                                   .nick = to_utf8(nick),
                                   .role = console ? v2::Role::console : v2::Role::player,
                                   .password = to_utf8(password)};
@@ -470,6 +473,7 @@ void RtsConnection::start_threads(const std::uintptr_t socket) {
     }
     tcp_heard_ms_ = steady_ms();
     pong_heard_ms_ = steady_ms();
+    player_names_.clear();
     ping_at_ms_ = steady_ms() - ping_period_ms; // the first at once
     ping_sequence_ = 0;
     writer_ = std::thread([this] { write_loop(); });
@@ -488,8 +492,47 @@ void RtsConnection::read_loop_v2() {
             case MessageType::legacy: {
                 const auto legacy = v2::decode_legacy(frame->body);
                 if (!legacy) return false;
+                // Another player's place with his name: the name kept for
+                // the places that come without it (PlayerAt).
+                if (legacy->id == id(Package::player_pos) && legacy->body.size() > 4 + v2::player_at_bytes) {
+                    std::uint32_t user = 0;
+                    std::memcpy(&user, legacy->body.data(), 4);
+                    const auto name = legacy->body.subspan(4 + v2::player_at_bytes);
+                    player_names_[user].assign(name.begin(), name.end());
+                }
                 std::lock_guard lock(queue_mutex_);
                 queue_.push_back({legacy->id, Bytes(legacy->body.begin(), legacy->body.end())});
+                break;
+            }
+            case MessageType::junctions: {
+                // The switches told again, several in one (revision 5):
+                // handed on as the package each stands for.
+                const auto told = v2::decode_junctions(frame->body);
+                if (!told) break;
+                std::lock_guard lock(queue_mutex_);
+                for (const auto& j : told->junctions) {
+                    WireWriter w;
+                    w.u32(j.index);
+                    w.u32(j.branch);
+                    w.u8(j.lock);
+                    queue_.push_back({id(Package::junction), w.take()});
+                }
+                break;
+            }
+            case MessageType::player_at: {
+                // Another player's place without his name (revision 5):
+                // handed on as the package it stands for, the name as his
+                // last whole one had it.
+                const auto at = v2::decode_player_at(frame->body);
+                if (!at) break;
+                const auto name = player_names_.find(at->user);
+                if (name == player_names_.end()) break;
+                WireWriter w;
+                w.u32(at->user);
+                w.bytes(ByteView(at->place.data(), at->place.size()));
+                w.bytes(name->second);
+                std::lock_guard lock(queue_mutex_);
+                queue_.push_back({id(Package::player_pos), w.take()});
                 break;
             }
             case MessageType::ping:
@@ -564,7 +607,9 @@ void RtsConnection::read_loop_v2() {
         if (drop_ != Drop::none) return;
         Drop drop = Drop::none;
         if (now - bytes_heard_ms > silence_limit_ms_) drop = Drop::silence;
-        else if (now - bytes_heard_ms > tcp_stall_ms && datagrams_live()) drop = Drop::tcp_stalled;
+        // A console waits its TCP out: its voice alone goes by UDP, and the
+        // АРМ does not log in again by itself.
+        else if (!console_ && now - bytes_heard_ms > tcp_stall_ms && datagrams_live()) drop = Drop::tcp_stalled;
         if (drop == Drop::none) return;
         drop_ = drop;
 #ifdef _WIN32
@@ -841,20 +886,26 @@ bool RtsConnection::open_datagrams(const std::uint64_t token, const std::uint16_
 void RtsConnection::datagram_loop() {
     const auto s = as_socket(udp_);
     long long hello_at = 0;
+    bool told = false; // the last hello: whether the server's datagrams come
+    const auto hello = [&](const bool hears) {
+        const auto datagram = make_hello(token_, hears);
+        ::send(s, reinterpret_cast<const char*>(datagram.data()), static_cast<int>(datagram.size()), 0);
+        told = hears;
+        hello_at = steady_ms() + datagram_hello_ms;
+    };
     std::vector<std::uint8_t> buffer(2048);
     while (udp_running_) {
-        const auto now = steady_ms();
-        if (now >= hello_at) {
-            const auto hello = make_datagram(DatagramKind::hello, token_);
-            ::send(s, reinterpret_cast<const char*>(hello.data()), static_cast<int>(hello.size()), 0);
-            hello_at = now + 1000;
-        }
+        // At once when they come no longer: the server is back on TCP the sooner.
+        if (const bool hears = datagrams_live(); steady_ms() >= hello_at || hears != told) hello(hears);
         if (!wait_readable(s, 100)) continue;
         const auto got = ::recv(s, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0);
         // An ICMP "unreachable" shows as an error on Windows: keep waiting.
         if (got <= 0) continue;
         const auto datagram = read_datagram(ByteView(buffer.data(), static_cast<std::size_t>(got)));
         if (!datagram || datagram->token != token_) continue;
+        // The first one: the server hears of it before anything of ours that
+        // goes by UDP from here on.
+        if (!told) hello(true);
         heard_ms_ = steady_ms();
         if (datagram->kind != DatagramKind::package) continue;
         const auto frame = datagram->payload;
@@ -879,6 +930,12 @@ bool RtsConnection::send_datagram(const std::uint16_t package, const ByteView bo
     if (datagram.size() > datagram_largest) return false;
     return ::send(as_socket(udp_), reinterpret_cast<const char*>(datagram.data()), static_cast<int>(datagram.size()), 0) ==
            static_cast<int>(datagram.size());
+}
+
+void RtsConnection::send_voice(VoiceFrame frame) {
+    const auto package = id(Package::openrts_voice);
+    voice_.send(std::move(frame), revision() >= v2::voice_repeats_revision, [&](const Bytes& body) { return send_datagram(package, body); },
+                [&](const Bytes& body) { (void)send(package, body); });
 }
 
 void RtsConnection::close_datagrams() {

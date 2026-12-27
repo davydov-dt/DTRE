@@ -11,6 +11,7 @@
 #include <map>
 #include <string>
 
+#include <openrts/formats/route_geo.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/mods/host.hpp>
 #include <openrts/mods/train_spawn.hpp>
@@ -35,6 +36,7 @@ public:
         std::function<const simulation::SignalSystem*()> signals;
         std::function<const std::map<std::uint32_t, std::string>*()> signal_names;
         formats::RoutePosition origin;
+        std::function<formats::RouteGeo()> geo; // where the route is on the globe
         std::string route; // its folder
         // A network game: the trains are the server's. The players' mods
         // read them by the server's numbers and their cars by their lasting

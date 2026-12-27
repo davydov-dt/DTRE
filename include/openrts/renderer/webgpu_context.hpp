@@ -5,6 +5,7 @@
 #endif
 
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -46,6 +47,14 @@ void note_video_memory_short() noexcept;
 // them: a resource in them that could not be made). wgpu-native aborts the
 // program on an invalid submit, so null is not submitted.
 [[nodiscard]] WGPUCommandBuffer finish_commands(WGPUCommandEncoder encoder);
+// Clears colour targets just made whose first use is a resolve (the frame an
+// MSAA pass ends in). Direct3D 12 wants a target that lies in a heap, as
+// wgpu's do, cleared, discarded or copied into before anything else: a
+// resolve over all of it does not count, and what an old Radeon keeps beside
+// the pixels stays what the memory held (testers 2026-12-26, an RX 580:
+// bright dots all over the frame, or a black one; clean on Vulkan). Null
+// views are passed over.
+void clear_new_targets(WGPUDevice device, std::initializer_list<WGPUTextureView> views);
 
 // "auto", "vulkan", "dx12", "opengl" (as on the command line and in viewer_state.ini).
 [[nodiscard]] std::string_view graphics_backend_key(GraphicsBackend backend) noexcept;

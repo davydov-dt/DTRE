@@ -42,6 +42,9 @@ struct RouteBlock {
     std::uint32_t key{}; // the owner's name for it (the scenario: service and point)
     std::size_t leg{};
     double distance{};   // along the leg
+    // False: it holds other trains, not this one, which releases it
+    // (ReleaseOnReach, ReleaseOnApproach): a mark on its route only.
+    bool holds = true;
 };
 
 struct DispatcherSettings {
@@ -74,6 +77,8 @@ public:
     // Metres ahead of the train's leading end that are reserved for it; no
     // value for a train without a path (unlimited).
     [[nodiscard]] std::optional<double> authority_ahead(std::uint64_t id) const;
+    // The same with the end it is ahead of (SignalSystem::set_authority).
+    [[nodiscard]] std::optional<ReservedWay> reserved_way(std::uint64_t id) const;
     // A leg ended (the train stands at its reverse point): continue on the
     // next one. False on the last leg.
     bool next_leg(std::uint64_t id);
@@ -92,6 +97,17 @@ public:
     void enable_block(std::uint32_t key, bool enabled, double no_return = 0.0);
     [[nodiscard]] bool block_enabled(std::uint32_t key) const;
     [[nodiscard]] const std::vector<RouteBlock>* blocks(std::uint64_t id) const;
+    // The train is at the point `key` of its list: standing at its way's end
+    // before it, where it holds the train; under the train, where it does not.
+    [[nodiscard]] bool reached_block(std::uint64_t id, std::uint32_t key) const;
+    // The train's way is reserved up to the point `key` of its list.
+    [[nodiscard]] bool reserved_to_block(std::uint64_t id, std::uint32_t key) const;
+    // The path is a scenario's player service's: its reverse points are taken
+    // as RTS takes a player's (activity.pdf, "Пути сервисов"): once both ends
+    // of the train are on the track (vector node) the point lies on, anywhere
+    // on it, and it stands. Other trains run up to the point. For the path
+    // the train has now: assign() begins without it.
+    void set_player_service(std::uint64_t id, bool player);
     // Every routed train.
     [[nodiscard]] std::vector<std::uint64_t> routed() const;
     [[nodiscard]] const DispatcherSettings& settings() const noexcept { return settings_; }

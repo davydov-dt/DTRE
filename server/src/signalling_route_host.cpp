@@ -8,10 +8,13 @@
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/net/v2/signalling.hpp>
 #include <openrts/server/game_server.hpp>
+#include <openrts/server/train_sheets.hpp>
 #include <openrts/signalling/canonical.hpp>
+#include <openrts/signalling/chain.hpp>
 #include <openrts/signalling/occupancy.hpp>
 #include <openrts/signalling/route_line.hpp>
 #include <openrts/signalling/sim/room.hpp>
+#include <openrts/signalling/variants.hpp>
 #include <openrts/signalling/way.hpp>
 #include <openrts/signalling/world.hpp>
 #include <openrts/simulation/train_route.hpp>
@@ -37,6 +40,7 @@ using ui::trf;
 
 namespace {
 
+constexpr double day_s = 86400.0;
 constexpr double tick_s = 0.1;        // the World's tick, of game time
 constexpr int ticks_a_step = 20;      // no more in one step of the server: a long step does not run the line after it
 constexpr std::uint32_t no_branch = 0xFFFFFFFFu;
@@ -68,6 +72,12 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
     std::unique_ptr<sg::OccupancyBuilder> occupancy;
     sg::Field field;
     std::vector<sim::LineTrain> trains;
+    std::map<std::uint32_t, double> train_speeds; // m/s, of `trains`
+    std::vector<std::uint32_t> tail_first;        // those that run with their first car behind
+    std::map<std::uint32_t, std::vector<sim::TrainWork>> works; // by train: where its cars go
+    TrainSheets sheets; // the trains' cars and locomotives, for the consoles' cards
+    std::map<std::uint32_t, std::size_t> sheet_cars; // by train: how many cars it had when `sheets` looked at it last
+    double sheets_at = -1.0; // when they all were, seconds after the session's start
     double clock = 0.0, people_at = 0.0; // real seconds
     std::map<std::uint32_t, double> gone; // a console's user who went: when
     std::uint64_t sent = 0, sent_bytes = 0, taken = 0;
@@ -97,11 +107,21 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
     };
     std::vector<Lamp> lamps;
     std::size_t lamps_bound = 0, points_bound = 0;
+    // The game's train signals on the ways of the train routes that the interlocking has no signal
+    // for (find_unnamed): by RouteId, their units. And those a route has open.
+    std::vector<std::vector<std::uint32_t>> on_way;
+    std::size_t on_ways = 0;
+    struct AlongOpen {
+        sg::RouteInstanceId route = sg::RouteInstanceId::none;
+        std::uint32_t unit = 0;
+    };
+    std::vector<AlongOpen> along_open;
     // The map console's picks: a signal by its item of the track database, a switch by its junction.
     std::map<std::uint32_t, std::function<void(std::uint32_t, std::string)>> local; // the consoles attached by hand (the tests')
     std::map<std::uint32_t, sg::SignalId> by_item;
     std::map<std::uint32_t, sg::SwitchId> by_junction;
     std::vector<char> edge_taken, section_taken;
+    std::vector<std::vector<std::pair<std::uint32_t, sg::RouteBinding::Span>>> edge_pieces; // by edge: the game's track under it
     std::vector<sg::SignalId> signals_changed;
 
     std::map<std::uint64_t, std::string> asked; // the server's console's commands not yet answered: what they were
@@ -114,6 +134,7 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         std::string label;                                           // «поезд 2001» / «маршрут № 3»
         std::vector<std::pair<std::uint64_t, sg::RouteId>> pending;  // the command, its route
         std::vector<sg::RouteInstanceId> instances;
+        std::vector<sg::RouteInstanceId> shared; // stood already when it was asked: another way's, a dispatcher's
     };
     std::map<std::uint32_t, WayAsked> ways;
     std::map<std::uint64_t, std::uint32_t> way_commands; // a route's command: its way
@@ -197,13 +218,101 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
                 }
             }
         }
+        find_unnamed();
         edge_taken.assign(in.edges.size(), 0);
         section_taken.assign(in.sections.size(), 0);
+        edge_pieces.assign(in.edges.size(), {});
+        for (const auto& [node, pieces] : line->binding.pieces)
+            for (const auto& p : pieces)
+                if (p.edge < edge_pieces.size()) edge_pieces[p.edge].emplace_back(node, p);
+    }
+
+    // A train signal without a name stands on some routes' ways: on Kuban the cab signal's board
+    // (T_Head_ALSO, no lamps) at the station's border where a stretch without masts begins, manual in
+    // the route database. The interlocking leaves such a one out, so its departure opened the exit
+    // signal alone and the block behind it had the code of a closed signal, КЖ (testers 2026-12-26:
+    // Староминская-Тимашевская to Албаши; seven such places on Kuban). A train route opens them with
+    // its own signal. Only those on the route's locked edges, facing its way; not a mast's second unit
+    // beside a signal the interlocking has (it would light a closed one).
+    void find_unnamed() {
+        on_way.assign(infra().routes.size(), {});
+        on_ways = 0;
+        if (!signals || !signals->dispatched()) return;
+        const auto& in = infra();
+        const auto& b = line->binding;
+        constexpr double beside_m = 10.0;
+        std::set<std::uint32_t> known;
+        for (const auto& items : b.signal_items)
+            for (const auto item : items)
+                if (const auto unit = signals->unit_of_item(item)) known.insert(*unit);
+        const auto& heads = signals->heads();
+        std::map<std::pair<std::uint32_t, bool>, std::vector<double>> known_at;
+        for (const auto& h : heads) {
+            const auto unit = h.placed ? signals->unit_of_item(h.track_item) : std::nullopt;
+            if (unit && known.contains(*unit)) known_at[{h.node, h.forward}].push_back(h.offset);
+        }
+        std::map<std::pair<std::uint32_t, std::int8_t>, std::vector<std::uint32_t>> by_edge; // the edge and the way it faces
+        std::set<std::uint32_t> found;
+        for (const auto& h : heads) {
+            if (!h.placed || !h.type || h.type->function != formats::SignalFunction::normal) continue;
+            // A train's: its type can tell it to go on (not a shunting signal's red and white, a stop or a way marker).
+            if (std::none_of(h.type->aspects.begin(), h.type->aspects.end(), [](const auto& a) { return a.aspect >= formats::SignalAspect::approach_1; })) continue;
+            const auto unit = signals->unit_of_item(h.track_item);
+            if (!unit || known.contains(*unit) || found.contains(*unit)) continue;
+            const auto pieces = b.pieces.find(h.node);
+            if (pieces == b.pieces.end()) continue;
+            const auto span = std::find_if(pieces->second.begin(), pieces->second.end(),
+                                           [&](const sg::RouteBinding::Span& s) { return h.offset >= s.from && h.offset <= s.to; });
+            if (span == pieces->second.end()) continue;
+            const auto beside = known_at.find({h.node, h.forward});
+            if (beside != known_at.end() && std::any_of(beside->second.begin(), beside->second.end(), [&](const double at) { return std::abs(at - h.offset) < beside_m; })) continue;
+            found.insert(*unit);
+            by_edge[{span->edge, span->forward == h.forward ? std::int8_t{+1} : std::int8_t{-1}}].push_back(*unit);
+        }
+        std::set<std::uint32_t> used;
+        for (std::size_t r = 0; r < in.routes.size(); ++r) {
+            const auto& route = in.routes[r];
+            if (route.kind != sg::RouteKind::train) continue;
+            for (const auto edge : route.path)
+                if (const auto it = by_edge.find({edge, route.dir}); it != by_edge.end()) {
+                    on_way[r].insert(on_way[r].end(), it->second.begin(), it->second.end());
+                    used.insert(it->second.begin(), it->second.end());
+                }
+        }
+        on_ways = used.size();
+    }
+
+    // They open with the route's signal and stay open till the train's head is past them (their units
+    // close by themselves) or the route is given up; the route's own signal closes long before that.
+    void open_along(const sg::SignalId signal) {
+        const auto* inst = state().from_signal(infra(), signal);
+        if (!inst) return;
+        for (const auto unit : on_way[ix(inst->route)]) {
+            if (signals->unit_mode(unit) != simulation::UnitMode::manual || signals->unit_pinned(unit)) continue;
+            signals->set_unit_mode(unit, simulation::UnitMode::open);
+            along_open.push_back({inst->id, unit});
+        }
+    }
+    void close_along() {
+        std::erase_if(along_open, [&](const AlongOpen& a) {
+            const auto* inst = state().instance(a.route);
+            if (inst && inst->phase != sg::Phase::cancelling && inst->phase != sg::Phase::ended && inst->phase != sg::Phase::refused) return false;
+            if (signals->unit_mode(a.unit) == simulation::UnitMode::open) signals->set_unit_mode(a.unit, simulation::UnitMode::manual);
+            return true;
+        });
     }
 
     void say(const sg::StationId station, const std::string& text) {
         if (station != sg::StationId::none) game.log_line(trf("signalling, %s: %s", infra().at(station).name.c_str(), text.c_str()));
         else game.log_line(trf("signalling: %s", text.c_str()));
+    }
+
+    // What a cancel of a route takes, by name: of a compound route those after it too.
+    std::string cancelled(const sg::RouteInstanceId id) const {
+        const auto& state = world().state();
+        sg::RouteChain routes;
+        for (const auto one : state.cancelled_with(id)) routes.push_back(state.instance(one)->route);
+        return sg::chain_name(infra(), routes);
     }
 
     std::uint64_t submit(sg::CommandBody body, std::string what = {}) {
@@ -217,6 +326,8 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         const auto& in = infra();
         places.clear();
         trains.clear();
+        train_speeds.clear();
+        tail_first.clear();
         uncertain = 0;
         for (const auto& t : game.train_places()) {
             sim::LineTrain row;
@@ -232,7 +343,10 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             row.cars = static_cast<std::int32_t>(t.cars);
             row.engines = static_cast<std::int32_t>(t.engines);
             row.loco = t.loco;
+            if (const auto it = works.find(t.id); it != works.end()) row.works = it->second;
             trains.push_back(std::move(row));
+            train_speeds[t.id] = t.speed;
+            if (t.rear_first) tail_first.push_back(t.id);
             sg::TrainPlace p;
             p.train = static_cast<sg::TrainId>(t.id);
             if (t.number != 0) p.number = std::to_string(t.number);
@@ -253,7 +367,9 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             for (auto& row : trains)
                 if (row.id == static_cast<std::uint64_t>(e.train)) {
                     row.dir = e.dir;
-                    if (!e.edges.empty()) row.section = in.edges[e.edges.front()].section;
+                    if (e.edges.empty()) continue;
+                    row.section = in.edges[e.edges.front()].section;
+                    row.at_mm = e.at_mm;
                 }
         room->set_trains(trains);
         std::fill(edge_taken.begin(), edge_taken.end(), char{0});
@@ -328,13 +444,15 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
                                                 in.switches[i].number.c_str(), static_cast<unsigned>(p.junction)));
         }
         if (!signals) return;
+        close_along();
         std::sort(signals_changed.begin(), signals_changed.end());
         signals_changed.erase(std::unique(signals_changed.begin(), signals_changed.end()), signals_changed.end());
         for (const auto id : signals_changed) {
+            const auto shown = st.signals[ix(id)].shown;
+            if (permissive(shown) && shown != sg::Aspect::white && shown != sg::Aspect::invitation) open_along(id);
             auto& lamp = lamps[ix(id)];
             if (!lamp.unit) continue;
             const auto unit = *lamp.unit;
-            const auto shown = st.signals[ix(id)].shown;
             const auto mode = signals->unit_mode(unit);
             if (permissive(shown)) {
                 // The dispatcher's own pick of an aspect stays; a unit open or automatic already shows its own.
@@ -362,6 +480,8 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
     void take_output() {
         const auto& in = infra();
         const auto& out = room->simulator().last().world;
+        for (const auto& e : room->simulator().last().graph)
+            if (e.hand == 0 && e.station != sg::StationId::none) sheets.event(e, in.at(e.station).name);
         for (const auto id : out.changes.signals) signals_changed.push_back(id);
         for (const auto& e : out.journal) say(e.station, e.text);
         for (const auto& r : out.replies) {
@@ -411,6 +531,20 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
     [[nodiscard]] bool live(const sg::RouteInstanceId id) const { return state().instance(id) != nullptr; }
 
     void set_origin(std::string who) override { origin = std::move(who); }
+    [[nodiscard]] bool track_taken(const std::vector<Stretch>& track) const override {
+        const auto& in = infra();
+        const auto& st = state();
+        sg::TrainPlace place;
+        // From its rear end, as the trains' places are.
+        for (auto it = track.rbegin(); it != track.rend(); ++it) place.spans.push_back({it->node, it->low, it->high, it->forward});
+        const auto under = occupancy->extent(place);
+        return std::any_of(under.edges.begin(), under.edges.end(), [&](const std::uint32_t edge) {
+            const auto section = in.edges[edge].section;
+            if (section == sg::SectionId::none) return false;
+            const auto& s = st.sections[ix(section)];
+            return s.locked_by != sg::RouteInstanceId::none || s.occupancy != sg::Occupancy::free || s.blocked || s.closed;
+        });
+    }
     // Who asked a way's routes, for the consoles' queue (SetRoute::source): «сервер: поезд № 2001»,
     // «игрок … с карты (поезд № 2001)», «мод … (маршрут № 3 без поезда)».
     [[nodiscard]] std::string way_source(const std::uint32_t way) const {
@@ -424,11 +558,145 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         return origin.empty() ? trf("server: %s", what.c_str()) : origin + " (" + what + ")";
     }
 
+    // Locked and not given up: a train on one runs it to its end.
+    [[nodiscard]] static bool stands(const sg::RouteInstance& inst) {
+        return inst.phase == sg::Phase::locked_preliminary || inst.phase == sg::Phase::locked_full || inst.phase == sg::Phase::throwing ||
+               inst.phase == sg::Phase::open || inst.phase == sg::Phase::closed_by_train;
+    }
+    // ... and a train coming to its signal will have it: no train has used it.
+    [[nodiscard]] static bool ahead_of(const sg::RouteInstance& inst) { return stands(inst) && inst.phase != sg::Phase::closed_by_train; }
+
+    [[nodiscard]] std::vector<Standing> standing_routes() const override {
+        const auto& in = infra();
+        const auto& st = state();
+        std::set<sg::RouteInstanceId> of_ways;
+        for (const auto& [_, way] : ways) of_ways.insert(way.instances.begin(), way.instances.end());
+        std::vector<Standing> out;
+        for (const auto& inst : st.routes) {
+            if ((!stands(inst) && inst.phase != sg::Phase::cancelling) || of_ways.contains(inst.id)) continue;
+            const auto& r = in.at(inst.route);
+            Standing s{.id = static_cast<std::uint32_t>(ix(inst.id)), .kind = r.kind == sg::RouteKind::shunting ? GameServer::RouteKind::shunting
+                                                                              : inst.invitation                  ? GameServer::RouteKind::invitation
+                                                                                                                 : GameServer::RouteKind::train};
+            s.label = trf("%s, %s (interlocking)", in.at(r.station).name.c_str(), r.name.c_str());
+            double at = 0.0;
+            for (const auto edge : r.path) {
+                const auto section = in.edges[edge].section;
+                if (section == sg::SectionId::none || st.sections[ix(section)].locked_by != inst.id) continue;
+                if (s.train == 0)
+                    if (const auto* on = st.train_in(section)) s.train = static_cast<std::uint32_t>(on->id);
+                for (const auto& [node, piece] : edge_pieces[edge]) {
+                    const bool forward = piece.forward == (r.dir > 0);
+                    s.leg.spans.push_back({.node = node, .forward = forward, .from = forward ? piece.from : piece.to, .to = forward ? piece.to : piece.from, .start = at});
+                    at += piece.to - piece.from;
+                }
+            }
+            // No train on it yet: the one whose own way was laid over it since.
+            if (s.train == 0)
+                for (const auto& [id, way] : ways)
+                    if (id < 0xF0000000u && std::find(way.shared.begin(), way.shared.end(), inst.id) != way.shared.end()) s.train = id;
+            if (!s.leg.spans.empty()) out.push_back(std::move(s));
+        }
+        return out;
+    }
+    [[nodiscard]] Stands stands_over(const simulation::RouteLeg& leg) const override {
+        Stands out;
+        const auto& in = infra();
+        const auto& st = state();
+        std::vector<sg::WaySpan> spans;
+        spans.reserve(leg.spans.size());
+        for (const auto& s : leg.spans) spans.push_back({s.node, s.from, s.to});
+        const auto way = sg::way_over(in, line->binding, spans, sg::RouteKind::train, false);
+        out.on_line = way.on_line();
+        std::vector<sg::RouteId> standing;
+        for (const auto& inst : st.routes)
+            if (ahead_of(inst) && in.at(inst.route).kind == sg::RouteKind::train) standing.push_back(inst.route);
+        for (const auto route : sg::standing_over(in, way, standing)) {
+            out.whole = true;
+            const auto inst = std::find_if(st.routes.begin(), st.routes.end(), [&](const sg::RouteInstance& i) { return i.route == route && ahead_of(i); });
+            bool of_way = false;
+            for (const auto& [id, w] : ways) {
+                const bool set = std::find(w.instances.begin(), w.instances.end(), inst->id) != w.instances.end();
+                if (!set && std::find(w.shared.begin(), w.shared.end(), inst->id) == w.shared.end()) continue;
+                of_way = of_way || set;
+                out.ways.push_back(id);
+            }
+            out.consoles = out.consoles || !of_way;
+        }
+        return out;
+    }
+    bool cancel_standing(const std::uint32_t id, std::string& result) override {
+        const auto* inst = state().instance(static_cast<sg::RouteInstanceId>(id));
+        if (!inst) {
+            result = tr("the interlocking has no such route now");
+            return false;
+        }
+        const auto& in = infra();
+        const auto& r = in.at(inst->route);
+        const auto name = in.at(r.station).name + ", " + r.name;
+        if (inst->entered()) {
+            result = trf("%s: a train is on it, it is let go behind the train; what is left of it is released artificially at the DSP's console", name.c_str());
+            return false;
+        }
+        (void)submit(sg::CancelRoute{inst->id}, trf("%s, the cancel of route %s", in.at(r.station).name.c_str(), r.name.c_str()));
+        result = trf("%s, the cancel of route %s: asked", in.at(r.station).name.c_str(), r.name.c_str());
+        return true;
+    }
+
+    [[nodiscard]] std::vector<std::pair<std::uint32_t, std::uint32_t>> standing_ahead(const simulation::TrackLocation& from) const override {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> out;
+        const auto& in = infra();
+        const auto& st = state();
+        const auto pieces = line->binding.pieces.find(from.node);
+        if (pieces == line->binding.pieces.end()) return out;
+        const auto span = std::find_if(pieces->second.begin(), pieces->second.end(),
+                                       [&](const sg::RouteBinding::Span& s) { return from.offset >= s.from && from.offset <= s.to; });
+        if (span == pieces->second.end()) return out;
+        auto edge = span->edge;
+        const std::int8_t dir = span->forward == from.forward ? std::int8_t{+1} : std::int8_t{-1};
+        // Along a route from its edge `at` on: its switches as it holds them; the edge left at.
+        const auto follow = [&](const sg::Route& r, const std::size_t at) {
+            for (std::size_t i = at; i + 1 < r.path.size(); ++i) {
+                const auto sw = in.nodes[in.far_node(r.path[i], dir)].sw;
+                if (sw == sg::SwitchId::none || !points[ix(sw)].bound()) continue;
+                const auto& def = in.at(sw);
+                const bool minus = r.path[i] == def.minus || r.path[i + 1] == def.minus;
+                out.emplace_back(points[ix(sw)].junction, minus ? points[ix(sw)].minus : points[ix(sw)].plus);
+            }
+            return r.path.back();
+        };
+        for (const auto& inst : st.routes) {
+            const auto& r = in.at(inst.route);
+            if (!stands(inst) || r.dir != dir) continue;
+            const auto at = std::find(r.path.begin(), r.path.end(), edge);
+            if (at == r.path.end()) continue;
+            edge = follow(r, static_cast<std::size_t>(at - r.path.begin()));
+            break;
+        }
+        // On from signal to signal, over plain joints between them, while routes stand.
+        for (std::size_t n = 0; n < in.edges.size(); ++n) {
+            const auto node = in.far_node(edge, dir);
+            if (const auto sig = in.signal_at(node, dir); sig != sg::SignalId::none) {
+                const auto* inst = st.from_signal(in, sig);
+                if (inst && stands(*inst) && !in.at(inst->route).path.empty()) {
+                    edge = follow(in.at(inst->route), 0);
+                    continue;
+                }
+            }
+            if (in.nodes[node].sw != sg::SwitchId::none) break;
+            const auto next = in.out(node, dir)[0];
+            if (next == sg::no_edge) break;
+            edge = next;
+        }
+        return out;
+    }
+
     // What the interlocking would be asked for the way, and what it would answer now.
     struct Looked {
         Answer answer;
         sg::Way way;
         std::vector<char> ask;   // by step: to be asked (not standing already, not in place)
+        std::vector<sg::RouteInstanceId> shared; // the routes along it that stand already
         std::vector<Turn> turns; // the directions its departures wait for
     };
     [[nodiscard]] Looked look(const std::uint32_t id, const simulation::RouteLeg& leg, const GameServer::RouteKind kind, const bool from_signal) const {
@@ -440,7 +708,10 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         spans.reserve(leg.spans.size());
         for (const auto& s : leg.spans) spans.push_back({s.node, s.from, s.to});
         const bool shunting = kind == GameServer::RouteKind::shunting;
-        l.way = sg::way_over(in, line->binding, spans, shunting ? sg::RouteKind::shunting : sg::RouteKind::train, from_signal);
+        std::vector<sg::RouteId> standing;
+        for (const auto& inst : st.routes)
+            if (stands(inst)) standing.push_back(inst.route);
+        l.way = sg::way_over(in, line->binding, spans, shunting ? sg::RouteKind::shunting : sg::RouteKind::train, from_signal, standing);
         const auto& w = l.way;
         l.ask.assign(w.steps.size(), 0);
         if (!w.on_line()) {
@@ -464,7 +735,7 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             if (count > 6) others += trf(" and %zu more", count - 6);
             const auto station = s.station != sg::StationId::none ? in.at(s.station).name : std::string();
             if (!shunting) {
-                const auto other = sg::way_over(in, line->binding, spans, sg::RouteKind::shunting, from_signal);
+                const auto other = sg::way_over(in, line->binding, spans, sg::RouteKind::shunting, from_signal, standing);
                 a.as_shunting = other.on_line() && !other.broken && other.no_route == sg::SignalId::none;
             }
             if (count == 0)
@@ -475,7 +746,9 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
                 a.text = trf("the interlocking has no route from signal %s (%s) along this way; from it: %s", s.name.c_str(), station.c_str(), others.c_str());
             return l;
         }
-        for (const auto& step : w.steps) (step.route != sg::RouteId::none ? a.routes : a.switches) += 1;
+        for (const auto& step : w.steps)
+            if (step.route == sg::RouteId::none) ++a.switches;
+            else if (step.route != w.under) ++a.routes;
         if (kind == GameServer::RouteKind::invitation && a.routes != 0) {
             a.text = tr("a reception by the invitation signal is a responsible command of the interlocking: it is given at a dispatcher's console");
             return l;
@@ -487,9 +760,14 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             if (step.route != sg::RouteId::none) {
                 const auto& r = in.at(step.route);
                 names += (names.empty() ? "" : ", ") + r.name;
+                if (step.route == w.under) continue; // the train is on it
                 // Standing from this signal already (a train before this one took the same way, a
-                // dispatcher set it, this way asked it before): shared, not asked again.
-                if (const auto* other = st.from_signal(in, r.start); other && other->route == step.route) continue;
+                // dispatcher set it, this way asked it before): shared, not asked again. Not one another
+                // train is running over, nor one being cancelled: its signal will not open for this train.
+                if (const auto* other = st.from_signal(in, r.start); other && other->route == step.route && ahead_of(*other)) {
+                    l.shared.push_back(other->id);
+                    continue;
+                }
                 if (mine != ways.end() &&
                     std::any_of(mine->second.pending.begin(), mine->second.pending.end(), [&](const auto& p) { return p.second == step.route; }))
                     continue;
@@ -533,8 +811,8 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         a.ok = true;
         a.block = 0;
         a.waits = !waiting.empty();
-        if (a.routes == 0 && a.switches == 0) a.text = tr("the interlocking: no signal and no switch on the way");
-        else if (a.routes == 0) a.text = trf("the interlocking: no route on the way, %zu switches thrown by themselves (not locked)", a.switches);
+        if (names.empty() && a.switches == 0) a.text = tr("the interlocking: no signal and no switch on the way");
+        else if (names.empty()) a.text = trf("the interlocking: no route on the way, %zu switches thrown by themselves (not locked)", a.switches);
         else if (a.switches == 0) a.text = trf("the interlocking: %s", names.c_str());
         else a.text = trf("the interlocking: %s; %zu switches outside the routes thrown by themselves (not locked)", names.c_str(), a.switches);
         if (a.waits) a.text += trf("; waits in the queue (%s)", waiting.c_str());
@@ -566,7 +844,12 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
 
     Answer set_way(const std::uint32_t id, const simulation::RouteLeg& leg, const GameServer::RouteKind kind, const bool from_signal) override {
         auto l = look(id, leg, kind, from_signal);
-        if (!l.answer.ok || !l.way.on_line()) return l.answer;
+        if (!l.answer.ok) return l.answer;
+        if (!l.way.on_line()) {
+            // Off the interlocking's track now: nothing of the earlier way is wanted.
+            drop_way(id);
+            return l.answer;
+        }
         const auto& in = infra();
         const auto label = way_label(id);
         auto& mine = ways[id];
@@ -577,11 +860,15 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         };
         for (const auto inst : mine.instances) {
             const auto* i = state().instance(inst);
-            if (i && !wanted(i->route)) (void)submit(sg::CancelRoute{inst}, trf("%s, the cancel of route %s", label.c_str(), in.at(i->route).name.c_str()));
+            if (i && !wanted(i->route)) let_go(id, label, *i);
         }
         std::erase_if(mine.instances, [&](const sg::RouteInstanceId inst) {
             const auto* i = state().instance(inst);
             return !i || !wanted(i->route);
+        });
+        mine.shared = l.shared;
+        std::erase_if(mine.shared, [&](const sg::RouteInstanceId inst) {
+            return std::find(mine.instances.begin(), mine.instances.end(), inst) != mine.instances.end();
         });
         std::erase_if(mine.pending, [&](const auto& p) {
             if (wanted(p.second)) return false;
@@ -631,13 +918,34 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         ways.erase(it);
     }
 
-    void end_way(const std::uint32_t id) override {
+    // A route a way no longer wants: another way that shares it has it now, else it is cancelled. One its
+    // train is on is freed behind the train.
+    void let_go(const std::uint32_t id, const std::string& label, const sg::RouteInstance& inst) {
+        if (inst.entered()) return;
+        for (auto& [other, way] : ways)
+            if (other != id && std::erase(way.shared, inst.id) != 0) {
+                way.instances.push_back(inst.id);
+                return;
+            }
+        (void)submit(sg::CancelRoute{inst.id}, trf("%s, the cancel of route %s", label.c_str(), infra().at(inst.route).name.c_str()));
+    }
+
+    // The train has run its way or left it by another one: the routes it has not come to would stand locked
+    // for ever, nobody's (testers 2026-12-26, a station's throat held by two of them for half an hour).
+    void drop_way(const std::uint32_t id) {
         const auto it = ways.find(id);
         if (it == ways.end()) return;
-        for (const auto& [command, _] : it->second.pending) way_commands.erase(command);
-        std::erase_if(turns, [&](const Turn& t) { return t.way == id; });
+        const auto way = std::move(it->second);
         ways.erase(it);
+        for (const auto inst : way.instances)
+            if (const auto* i = state().instance(inst)) let_go(id, way.label, *i);
+        for (const auto& [command, _] : way.pending) {
+            orphans.insert(command);
+            way_commands.erase(command);
+        }
+        std::erase_if(turns, [&](const Turn& t) { return t.way == id; });
     }
+    void end_way(const std::uint32_t id) override { drop_way(id); }
 
     [[nodiscard]] std::optional<std::string> throw_junction(const std::uint32_t node, const std::uint32_t branch) override {
         if (applying) return std::nullopt;
@@ -683,15 +991,31 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             if (ticks >= t.again) ask_turn(t);
     }
 
+    // The line's clock is the server's game time. It counts by the ticks from `start_s`, so that moves
+    // when the time was set (a command, the console's slider, a mod) or went further than the ticks did
+    // (a speed the ticks do not keep up with, a long stop): the timers go by the ticks and stay as they
+    // are. Under a second nothing is moved. Until 2026-12-26 it was the time the server started with, and
+    // the consoles showed 12:00 after `time 18:30` (testers).
+    void follow_clock() {
+        const double now = static_cast<double>(start_s) + static_cast<double>(state().tick) * tick_s + pending_s;
+        const double off = std::remainder(game.time_of_day() - now, day_s); // the short way over midnight
+        if (std::abs(off) < 1.0) return;
+        constexpr auto day = static_cast<std::int64_t>(day_s);
+        start_s = ((start_s + std::llround(off)) % day + day) % day;
+        room->simulator().set_start_s(start_s);
+    }
+
     void step(const double real_seconds) {
         const auto began = std::chrono::steady_clock::now();
         if (!game.paused()) pending_s += real_seconds * static_cast<double>(game.clock_speed());
         // A long stop of the server (a debugger, a save) is not run after.
         pending_s = (std::min)(pending_s, tick_s * ticks_a_step);
         // The line's time is the game's: the consoles are told how it runs, none of them runs it.
-        room->set_clock(static_cast<int>(std::clamp(std::lround(game.clock_speed()), 1L, 10L)), game.paused());
+        room->set_clock(static_cast<int>((std::max)(std::lround(game.clock_speed()), 1L)), game.paused());
+        follow_clock();
         if (pending_s >= tick_s) {
             read_field();
+            look_at_sheets((std::min)(std::floor(pending_s / tick_s), static_cast<double>(ticks_a_step)) * tick_s);
             for (int n = 0; n < ticks_a_step && pending_s >= tick_s; ++n) {
                 pending_s -= tick_s;
                 room->simulator().set_field(field);
@@ -744,11 +1068,156 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         room->receive(user, type, *text);
     }
 
+    // Where the trains' cars go (docs/cargo.md, "Destinations"), for the
+    // consoles' list: a moment behind the server's own.
+    void look_at_works() {
+        works.clear();
+        if (!game.has_industries()) return;
+        for (const auto& t : game.trains()) {
+            std::vector<sim::TrainWork> rows;
+            for (const auto& g : game.cars_going(t.id))
+                rows.push_back({.action = static_cast<std::uint8_t>(g.action), .name = g.name, .tracks = g.tracks, .cars = static_cast<std::int32_t>(g.cars),
+                                .by_hand = g.by_hand});
+            if (!rows.empty()) works.emplace(t.id, std::move(rows));
+        }
+    }
+
+    // A console's word on them: the places that suit a train's cars, an order.
+    void destinations(const sim::Room::DestinationAsked& asked) {
+        using What = sim::DestinationAsk::What;
+        const auto train = static_cast<std::uint32_t>(asked.ask.train);
+        sim::DestinationOffer offer{.train = asked.ask.train};
+        if (asked.ask.what != What::places) {
+            using Order = GameServer::DestinationOrder;
+            const Order order{.what = asked.ask.what == What::send      ? Order::What::place
+                                      : asked.ask.what == What::nowhere ? Order::What::nowhere
+                                                                        : Order::What::by_itself,
+                              .place = asked.ask.place,
+                              .action = static_cast<industry::Action>(asked.ask.action)};
+            (void)game.order_destination(train, order, asked.name, offer.error);
+            look_at_works();
+        }
+        for (const auto& p : game.places_for_cars(train))
+            offer.places.push_back({.key = p.key,
+                                    .name = p.name,
+                                    .tracks = p.tracks,
+                                    .purpose = p.purpose,
+                                    .action = static_cast<std::uint8_t>(p.action),
+                                    .other_cargo = p.fit == industry::Fit::other,
+                                    .km = std::round(p.distance / 100.0) / 10.0,
+                                    .cars = static_cast<std::int32_t>(p.cars),
+                                    .going = static_cast<std::int32_t>(p.going)});
+        room->offer(asked.user, offer);
+    }
+
+    // Seconds after the session's start, by the line's ticks.
+    [[nodiscard]] double session_s() const { return static_cast<double>(state().tick) * tick_s; }
+
+    // The trains' locomotives and what they have run in `seconds` of the game's time (`trains` as just read).
+    void look_at_sheets(const double seconds) {
+        const double now = session_s();
+        const bool all = sheets_at < 0.0 || now - sheets_at >= 1.0 || now < sheets_at;
+        if (all) sheets_at = now;
+        for (const auto& t : trains) {
+            const auto id = static_cast<std::uint32_t>(t.id);
+            auto& cars = sheet_cars[id];
+            if (all || cars != static_cast<std::size_t>(t.cars)) {
+                const auto numbers = game.car_numbers(id);
+                const auto definitions = game.car_definitions(id);
+                if (numbers.size() == definitions.size() && !numbers.empty()) {
+                    std::vector<std::uint64_t> locos;
+                    for (std::size_t i = 0; i < numbers.size(); ++i)
+                        if (definitions[i] && definitions[i]->engine) locos.push_back(numbers[i]);
+                    sheets.look(t.id, t.number, locos, now);
+                    cars = numbers.size();
+                }
+            }
+            if (t.state == sim::LineTrain::State::runs) sheets.ran(t.id, train_speeds[id] * seconds);
+        }
+        if (!all) return;
+        std::erase_if(sheet_cars, [&](const auto& s) { return std::none_of(trains.begin(), trains.end(), [&](const sim::LineTrain& t) { return t.id == s.first; }); });
+        sheets.forget(now);
+    }
+
+    // A train's cars from its head, with all the game knows of each.
+    [[nodiscard]] std::vector<TrainSheets::Car> cars_of(const std::uint32_t train) const {
+        const auto numbers = game.car_numbers(train);
+        const auto definitions = game.car_definitions(train);
+        const auto names = game.car_names(train);
+        const auto loads = game.car_loads(train);
+        std::vector<TrainSheets::Car> cars;
+        if (numbers.size() != definitions.size() || numbers.size() != names.size()) return cars;
+        for (std::size_t i = 0; i < numbers.size(); ++i) {
+            TrainSheets::Car car{.id = numbers[i], .definition = definitions[i], .file = names[i]};
+            if (i < loads.size())
+                for (const auto& load : loads[i]) {
+                    const bool unnamed = load.cargo == IndustryStats::unnamed_cargo;
+                    car.loads.push_back({.cargo = load.cargo, .name = unnamed ? std::string() : game.cargo_name(load.cargo), .mass_kg = load.mass_kg, .own = load.own});
+                }
+            if (game.has_industries())
+                for (const auto& going : game.cars_going(train, static_cast<std::uint32_t>(i))) {
+                    if (going.action == industry::Action::none) continue;
+                    car.destination = going.name;
+                    car.tracks = going.tracks;
+                    car.action = static_cast<std::uint8_t>(going.action);
+                }
+            cars.push_back(std::move(car));
+        }
+        const auto it = std::find(tail_first.begin(), tail_first.end(), train);
+        if (it != tail_first.end()) std::reverse(cars.begin(), cars.end());
+        return cars;
+    }
+
+    // A console's card of a train: its cars or its locomotives asked, or something written for them.
+    void papers(const sim::Room::PapersAsked& asked) {
+        using What = sg::PapersAsk::What;
+        const auto& ask = asked.ask;
+        auto cars = cars_of(static_cast<std::uint32_t>(ask.train));
+        std::string error;
+        if (ask.writes()) {
+            // A cargo the game knows, of loaded cars nobody or somebody has
+            // named it on: theirs from now on, not words over it (cargo.md,
+            // "The loaded file's own cargo").
+            auto words = ask;
+            if (ask.what == What::write_cars && ask.field == sg::CarField::cargo) {
+                if (const auto named = game.name_own_cargo(static_cast<std::uint32_t>(ask.train), ask.ids, ask.text); !named.empty()) {
+                    auto off = ask;
+                    off.ids = named;
+                    off.text.clear();
+                    error = sheets.write(off, cars, session_s());
+                    std::erase_if(words.ids, [&](const std::uint64_t id) { return std::find(named.begin(), named.end(), id) != named.end(); });
+                    cars = cars_of(static_cast<std::uint32_t>(ask.train));
+                }
+            }
+            if (!words.ids.empty() || ask.ids.empty()) error = sheets.write(words, cars, session_s());
+            const auto train = static_cast<unsigned long long>(ask.train);
+            if (!error.empty()) game.log_line(trf("signalling: %s: not written for train %llu (%s)", asked.name.c_str(), train, error.c_str()));
+            else if (ask.what == What::write_ends)
+                game.log_line(trf("signalling: %s: train %llu goes from «%s» to «%s»", asked.name.c_str(), train, ask.from.c_str(), ask.to.c_str()));
+            else game.log_line(trf("signalling: %s: train %llu, cars %zu: «%s» written", asked.name.c_str(), train, ask.ids.size(), ask.text.c_str()));
+        }
+        sg::TrainPapers answer;
+        if (ask.what == What::locos || ask.what == What::write_depot) {
+            std::vector<TrainSheets::Loco> locos;
+            for (const auto& car : cars)
+                if (car.definition && car.definition->engine)
+                    locos.push_back({car.id, car.definition->display_name.empty() ? car.definition->name : car.definition->display_name});
+            answer = sheets.locos(ask.train, locos);
+        } else {
+            answer = sheets.cars(ask.train, cars);
+        }
+        answer.revision = papers_revision(answer);
+        answer.same = !ask.writes() && ask.seen == answer.revision;
+        answer.error = std::move(error);
+        room->tell(asked.user, answer);
+    }
+
     void consoles(const double real_seconds) {
         clock += real_seconds;
         if (clock - people_at >= people_period_s) {
             people_at = clock;
             room->set_voice(game.voice());
+            look_at_works();
             const auto users = game.users();
             for (const auto& person : room->people()) {
                 const auto it = std::find_if(users.begin(), users.end(), [&](const UserSummary& u) { return u.id == person.user; });
@@ -782,6 +1251,8 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
                 game.log_line(trf("signalling: DNC %s: the number %s is not given to train %llu (%s)", given.name.c_str(), given.ask.number.c_str(),
                                   static_cast<unsigned long long>(given.ask.train), error.c_str()));
         }
+        for (const auto& asked : room->take_destination_asks()) destinations(asked);
+        for (const auto& asked : room->take_papers_asks()) papers(asked);
         for (auto& o : room->take()) {
             ++sent;
             sent_bytes += o.text.size();
@@ -891,8 +1362,8 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         const auto& st = state();
         const auto word = words.size() > 1 ? core::fold_case(words[1]) : std::string();
         const auto help = [] {
-            return std::string(tr("signalling [stations | trains | routes <station> [<signal>] | route <station> <signal> <end> [shunt] | cancel <station> "
-                                  "<signal> | switch <station> <number> plus|minus | seats | free <name> | auto <station>|all on|off | snapshot]: "
+            return std::string(tr("signalling [stations | trains | routes <station> [<signal>] | route <station> <signal> <end> [shunt] [В1 …] | cancel <station> "
+                                  "<signal> | switch <station> <number> plus|minus | seats | free <name> | auto <station>|all on|off | far <station>|all on|off | snapshot]: "
                                   "the interlocking on the route; a station by its name, its beginning or its number in `signalling stations`"));
         };
         if (word.empty()) return status();
@@ -921,6 +1392,24 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             return on ? trf("station %s: the automation sets its routes while nobody holds it", in.at(id).name.c_str())
                       : trf("station %s: the automation sets no routes", in.at(id).name.c_str());
         }
+        if (word == "far" && words.size() >= 4) {
+            const auto to = core::fold_case(words[3]);
+            if (to != "on" && to != "off") return help();
+            const bool all = core::fold_case(words[2]) == "all";
+            const auto id = all ? sg::StationId::none : station_of(words[2]);
+            if (!all && id == sg::StationId::none) return trf("no station «%s» on the line (signalling stations lists them)", words[2].c_str());
+            sim::SimAction action;
+            action.kind = sim::SimAction::Kind::compound;
+            action.on = to == "on";
+            for (std::size_t i = 0; i < in.stations.size(); ++i) {
+                if ((!all && static_cast<sg::StationId>(i) != id) || st.stations[i].compound == action.on) continue;
+                action.object = in.stations[i].name;
+                room->simulator().act(action);
+            }
+            if (all) return action.on ? std::string(tr("routes to a far signal are on at every station")) : std::string(tr("routes to a far signal are off"));
+            return action.on ? trf("station %s: routes to a far signal are on", in.at(id).name.c_str())
+                             : trf("station %s: routes to a far signal are off", in.at(id).name.c_str());
+        }
         if (word == "stations") {
             std::string answer;
             for (std::size_t i = 0; i < in.stations.size(); ++i) {
@@ -935,6 +1424,7 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
                 answer += trf("%zu. %s: %zu switches, %zu signals, %zu routes (set %zu); %s", i + 1, s.name.c_str(), s.switches.size(), s.signals.size(), routes,
                               set, control == sg::Control::dsp ? tr("a DSP holds it") : control == sg::Control::dc ? tr("the DNC holds it") : tr("nobody holds it"));
                 if (room->simulator().automation(static_cast<sg::StationId>(i))) answer += tr(", the automation sets its routes");
+                if (st.stations[i].compound) answer += tr(", routes to a far signal");
             }
             return answer;
         }
@@ -992,20 +1482,39 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             if (start == sg::SignalId::none) return trf("station %s has no signal «%s»", name.c_str(), words[3].c_str());
             sg::SetRoute ask;
             ask.start = start;
-            ask.kind = words.size() > 5 ? sg::RouteKind::shunting : sg::RouteKind::train;
+            // After the end: the station's variant buttons (another way than the main one), or any word, a shunting route.
+            std::vector<sg::VariantId> through;
+            for (std::size_t w = 5; w < words.size(); ++w) {
+                auto button = sg::VariantId::none;
+                for (std::size_t v = 0; v < in.variants.size(); ++v)
+                    if (in.variants[v].station == station && core::fold_case(in.variants[v].name) == core::fold_case(words[w])) button = static_cast<sg::VariantId>(v);
+                if (button != sg::VariantId::none) through.push_back(button);
+                else ask.kind = sg::RouteKind::shunting;
+            }
             const auto end_signal = signal_of(words[4]);
             const auto end_section = in.section(name + ":" + words[4]);
             if (end_signal != sg::SignalId::none && in.find_route(start, end_signal, sg::SectionId::none, ask.kind)) ask.end.signal = end_signal;
             else if (end_section != sg::SectionId::none) ask.end.section = end_section;
             else if (end_signal != sg::SignalId::none) ask.end.signal = end_signal;
             else return trf("station %s has neither a signal nor a section «%s»", name.c_str(), words[4].c_str());
-            const auto preview = world().preview(ask);
+            if (!through.empty()) {
+                const auto* r = sg::find_route(in, start, through, ask.end.signal, ask.end.section, ask.kind);
+                if (!r) return trf("%s: no route from %s to %s via %s", name.c_str(), words[3].c_str(), words[4].c_str(), sg::variant_names(in, through).c_str());
+                ask.route = static_cast<sg::RouteId>(r - in.routes.data());
+            }
+            auto preview = world().preview(ask);
+            if (preview.route == sg::RouteId::none && ask.kind == sg::RouteKind::train && st.stations[ix(station)].compound) {
+                // Past the first train signal: the routes to it and on from it, together.
+                ask.compound = true;
+                preview = world().preview(ask);
+                ask.chain = preview.chain;
+            }
             if (preview.route == sg::RouteId::none) return trf("%s: %s", name.c_str(), sg::describe(preview.reasons, in, &st).c_str());
-            const auto& r = in.at(preview.route);
+            const auto route = ask.compound ? sg::chain_name(in, preview.chain) : in.at(preview.route).name;
             ask.source = tr("the server's console");
-            (void)submit(ask, trf("%s, route %s", name.c_str(), r.name.c_str()));
-            if (preview.reasons.empty()) return trf("%s, route %s: asked, nothing stands against it", name.c_str(), r.name.c_str());
-            return trf("%s, route %s: asked; now against it: %s", name.c_str(), r.name.c_str(), sg::describe(preview.reasons, in, &st).c_str());
+            (void)submit(ask, trf("%s, route %s", name.c_str(), route.c_str()));
+            if (preview.reasons.empty()) return trf("%s, route %s: asked, nothing stands against it", name.c_str(), route.c_str());
+            return trf("%s, route %s: asked; now against it: %s", name.c_str(), route.c_str(), sg::describe(preview.reasons, in, &st).c_str());
         }
         if (word == "cancel" && words.size() >= 4) {
             const auto start = signal_of(words[3]);
@@ -1015,9 +1524,9 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
                 for (const auto& r : st.routes)
                     if (in.at(r.route).start == start) found = &r;
             if (!found) return trf("%s: no route is set from signal %s", name.c_str(), words[3].c_str());
-            const auto& r = in.at(found->route);
-            (void)submit(sg::CancelRoute{found->id}, trf("%s, the cancel of route %s", name.c_str(), r.name.c_str()));
-            return trf("%s, the cancel of route %s: asked", name.c_str(), r.name.c_str());
+            const auto route = cancelled(found->id);
+            (void)submit(sg::CancelRoute{found->id}, trf("%s, the cancel of route %s", name.c_str(), route.c_str()));
+            return trf("%s, the cancel of route %s: asked", name.c_str(), route.c_str());
         }
         if (word == "switch" && words.size() >= 5) {
             const auto sw = in.sw(name + ":" + words[3]);
@@ -1090,9 +1599,9 @@ std::string SignallingRouteHost::map_cancel(const std::uint32_t item) {
             if (in.at(r.route).start == it->second) found = &r;
     const auto& station = in.at(in.at(it->second).station).name;
     if (!found) return trf("%s: no route is set from signal %s", station.c_str(), in.at(it->second).name.c_str());
-    const auto& r = in.at(found->route);
-    (void)impl_->submit(sg::CancelRoute{found->id}, trf("%s, the cancel of route %s", station.c_str(), r.name.c_str()));
-    return trf("%s, the cancel of route %s: asked", station.c_str(), r.name.c_str());
+    const auto route = impl_->cancelled(found->id);
+    (void)impl_->submit(sg::CancelRoute{found->id}, trf("%s, the cancel of route %s", station.c_str(), route.c_str()));
+    return trf("%s, the cancel of route %s: asked", station.c_str(), route.c_str());
 }
 
 std::optional<SignallingRouteHost::MapSwitch> SignallingRouteHost::map_switch(const std::uint32_t node) const {
@@ -1150,9 +1659,12 @@ SignallingRouteHost::~SignallingRouteHost() {
 std::unique_ptr<SignallingRouteHost> SignallingRouteHost::start(GameServer& game, simulation::TrackNetwork& network, simulation::SignalSystem* signals,
                                                                const formats::RouteDatabase& database, const std::string& route,
                                                                const std::filesystem::path& data, std::string& error,
-                                                               std::vector<std::string>& lines) {
+                                                               std::vector<std::string>& lines, const simulation::Electrification* wire) {
     const auto began = std::chrono::steady_clock::now();
-    auto built = sg::build_route_line(network, database);
+    // With the route's sigcfg: a white lens the heads' type names do not say is added to the signal's
+    // letters (the invitation is asked only where the mast has one, rules 16).
+    // With its electrification: the consoles hatch the tracks that have no wire.
+    auto built = sg::build_route_line(network, database, {}, {}, signals ? &signals->config() : nullptr, wire);
     if (!built.ok()) {
         error = trf("the interlocking on the route: %s", built.error.c_str());
         return nullptr;
@@ -1191,6 +1703,7 @@ std::unique_ptr<SignallingRouteHost> SignallingRouteHost::start(GameServer& game
     console_line->infra = impl.line->infra;
     console_line->scenario = {};
     console_line->scenario.start_s = static_cast<std::int64_t>(game.time_of_day());
+    console_line->scenario.quick_release = !game.release_delay();
     impl.console_line = console_line;
     impl.room = std::make_unique<sim::Room>(impl.console_line, sim::Room::Options{.trainer = false, .outside = true, .voice = game.voice()});
     // The selector's voice: the room says who hears a console's microphone.
@@ -1208,6 +1721,8 @@ std::unique_ptr<SignallingRouteHost> SignallingRouteHost::start(GameServer& game
     lines.push_back(trf("the interlocking on the route: %zu stations, %zu routes, %zu switches (%zu on the game's junctions), %zu signals (%zu "
                         "open and close the game's); built in %.0f ms",
                         in.stations.size(), in.table_routes(), in.switches.size(), impl.points_bound, in.signals.size(), impl.lamps_bound, impl.built_ms));
+    if (impl.on_ways != 0)
+        lines.push_back(trf("the interlocking on the route: %zu train signals of the game without a name stand on its routes: they open and close with them", impl.on_ways));
     if (!signals || !signals->dispatched())
         lines.push_back(tr("the interlocking on the route: the route's signals are not the server's to run, the game's signals stay as they are"));
     if (impl.consoles_note.empty())
@@ -1252,6 +1767,10 @@ std::optional<SignallingRouteHost::Junction> SignallingRouteHost::junction_of(co
 
 std::optional<std::uint32_t> SignallingRouteHost::unit_of(const std::uint32_t signal) const {
     return signal < impl_->lamps.size() ? impl_->lamps[signal].unit : std::nullopt;
+}
+
+std::vector<std::uint32_t> SignallingRouteHost::units_along(const std::uint32_t route) const {
+    return route < impl_->on_way.size() ? impl_->on_way[route] : std::vector<std::uint32_t>{};
 }
 
 std::size_t SignallingRouteHost::switches_bound() const noexcept {

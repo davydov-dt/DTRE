@@ -57,6 +57,9 @@ public:
                                            std::string_view requested_path,
                                            const AssetContext& context = {}) const;
 
+    // A world object's model by its name (WorldObjectPlacement::shape_file).
+    [[nodiscard]] ResolutionResult resolve_shape(const std::filesystem::path& shape, const AssetContext& context = {}) const;
+
     // A name relative to the directory of the file that references it (shape
     // image tables, trainset aliases).
     [[nodiscard]] ResolutionResult resolve_relative_to_directory(AssetKind kind,

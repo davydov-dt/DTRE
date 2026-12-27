@@ -332,6 +332,17 @@ LoadResult parse_layout(const std::string_view text) {
         m.normal_dir = Reader::number(o, "normal", 1.0) < 0 ? -1 : +1;
         layout.direction_marks.push_back(std::move(m));
     });
+    {
+        const auto wire = Reader::text(root, "wire");
+        layout.wire = wire == "whole" ? WireCover::whole : wire == "parts" ? WireCover::parts : wire == "none" ? WireCover::none : WireCover::unknown;
+    }
+    each("bare", [&](const Value& o) {
+        if (!o.is_array() || o.items.size() != 4 || !std::all_of(o.items.begin(), o.items.end(), [](const Value& v) { return v.is_number(); })) {
+            r.fail(o, "a stretch with no wire is [x0, y0, x1, y1]");
+            return;
+        }
+        layout.bare.push_back({{o.items[0].number, o.items[1].number}, {o.items[2].number, o.items[3].number}});
+    });
     each("routes", [&](const Value& o) {
         RouteDef route;
         route.name = Reader::text(o, "name");

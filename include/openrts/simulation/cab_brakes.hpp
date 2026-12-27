@@ -160,6 +160,10 @@ struct CabBrakeControls {
     // not fitted or shut off (its cock, the 367 off): the independent
     // brake's target stays where it was.
     std::optional<IndependentPosition> independent, independent2;
+    // The first one's handle between two steps, in positions from `running`
+    // (0 .. 4: 1.5 is halfway from step1 to step2); below 0: at a position
+    // (set_independent_between).
+    float independent_between = -1.0f;
     std::optional<Vk4Position> vk4;
     bool buffer_kvt = false;          // BR_BUFERKVT
     bool release_train_brake = false; // ОТ (BR_OTID) on
@@ -237,6 +241,11 @@ struct CabBrakeAir {
     // The УР's own leaks, atm/min at 5 atm (the brakes' condition; Train:
     // EngineInputs::equalising_leak): made up in I and II only.
     float equalising_leak{};
+    // The air of parts: the УР its 395 keeps by its own channels, atm, and
+    // the ЭПК's valve back on its seat (EngineInputs::equalising,
+    // epk_seated). < 0: the devices here keep the УР.
+    float equalising = -1.0f;
+    bool epk_seated = false;
 };
 
 // What the devices keep between steps.
@@ -270,6 +279,11 @@ struct CabBrakeOutput {
     bool braking = false;  // the 395 in a braking position (V, VЭ), for the train's DLL
     bool feed = true;       // the relay may feed the pipe (not in III)
     bool direct = false;    // I: the main reservoir straight into the pipe (ValveOutput::direct)
+    // The 395's handle for the air of parts and its feed valve's setting
+    // (EngineDemands::valve_395); -1: the УР above is the devices' own.
+    int valve_395 = -1;
+    float valve_395_charging{};
+    float valve_395_reservoir{};
     float running = -1.0f;  // I: the УР II's relay would follow now (ValveOutput::running)
     // The ЭПТ: its level (>= 0 while on) and its command to the cars' ЭВР;
     // BrakeSystemsEngaged.
@@ -312,6 +326,10 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& state, const CabBrakeControls& con
 // way). Out of range: none.
 [[nodiscard]] std::optional<ValvePosition> valve_position_of(int state, bool flipped);
 [[nodiscard]] std::optional<IndependentPosition> independent_position_of(int state, bool flipped);
+// The independent brake valve's handle at `position` between two (0 the
+// release, 1 running, 2 .. 5 the steps): a real one's on the player's own
+// control desk.
+void set_independent_between(CabBrakeControls& controls, float position);
 [[nodiscard]] std::optional<Vk4Position> vk4_position_of(int state, bool flipped = true);
 
 } // namespace openrts::simulation

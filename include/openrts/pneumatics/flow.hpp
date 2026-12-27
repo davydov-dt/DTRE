@@ -61,5 +61,8 @@ struct FlowSlope {
 // Darcy's friction factor at Reynolds number `re` and the relative
 // roughness: 64/Re below 2300, Haaland's above 4000, linear between.
 [[nodiscard]] double darcy_factor(double re, double relative_roughness) noexcept;
+// Haaland's roughness term, one for a pipe all its life, and the factor by it.
+[[nodiscard]] double roughness_term(double relative_roughness) noexcept;
+[[nodiscard]] double darcy_factor_with(double re, double roughness) noexcept;
 
 } // namespace openrts::pneumatics

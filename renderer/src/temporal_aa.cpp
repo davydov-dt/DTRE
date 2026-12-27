@@ -9,6 +9,7 @@
 #include <glm/matrix.hpp>
 #include <openrts/renderer/depth.hpp>
 #include "shader_code.hpp"
+#include "shader_loops.hpp"
 
 namespace openrts::renderer {
 namespace {
@@ -175,7 +176,7 @@ TemporalAA::TemporalAA(const WGPUDevice device) : impl_(std::make_unique<Impl>()
     const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL},
                                       .code = wgsl_name(detail::shader_code("post/temporal_aa"))};
     const WGPUShaderModuleDescriptor shader_descriptor{.nextInChain = &source.chain};
-    const auto shader = wgpuDeviceCreateShaderModule(device, &shader_descriptor);
+    const auto shader = detail::create_own_shader_module(device, &shader_descriptor);
     const WGPUPipelineLayoutDescriptor pipeline_layout_descriptor{.bindGroupLayoutCount = 1, .bindGroupLayouts = &impl.layout};
     const auto pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &pipeline_layout_descriptor);
     const std::array<WGPUColorTargetState, 2> targets{WGPUColorTargetState{.format = hdr_format, .writeMask = WGPUColorWriteMask_All},

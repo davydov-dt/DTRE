@@ -1,4 +1,4 @@
-#include "track_attach.hpp"
+#include <openrts/simulation/track_attach.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -6,15 +6,15 @@
 
 #include <openrts/simulation/track_traveller.hpp>
 
-namespace openrts::viewer {
+namespace openrts::simulation {
 
-double horizontal_distance(const simulation::TrackPoint& a, const simulation::TrackPoint& b) {
-    const double dx = static_cast<double>(a.tile_x - b.tile_x) * simulation::tile_size + (a.x - b.x);
-    const double dz = static_cast<double>(a.tile_z - b.tile_z) * simulation::tile_size + (a.z - b.z);
+double horizontal_distance(const TrackPoint& a, const TrackPoint& b) {
+    const double dx = static_cast<double>(a.tile_x - b.tile_x) * tile_size + (a.x - b.x);
+    const double dz = static_cast<double>(a.tile_z - b.tile_z) * tile_size + (a.z - b.z);
     return std::hypot(dx, dz);
 }
 
-std::vector<TrackAttachment> track_attachments(const simulation::TrackNetwork& network, const simulation::TrackPoint& at,
+std::vector<TrackAttachment> track_attachments(const TrackNetwork& network, const TrackPoint& at,
                                                const double reach) {
     struct Candidate {
         TrackAttachment place;
@@ -22,6 +22,7 @@ std::vector<TrackAttachment> track_attachments(const simulation::TrackNetwork& n
     };
     std::vector<Candidate> found;
     constexpr double step = 1.0;
+    constexpr double gaps = 5.0; // m
     for (std::uint32_t i = 1; i < network.node_count(); ++i) {
         const auto* node = network.node(i);
         if (!node || node->kind != formats::TrackNodeKind::vector || node->sections.empty() || node->length <= 0.0) continue;
@@ -30,14 +31,20 @@ std::vector<TrackAttachment> track_attachments(const simulation::TrackNetwork& n
         if (!start || horizontal_distance(*start, at) > node->length + reach + step) continue;
         double best = (std::numeric_limits<double>::max)();
         double best_offset = 0.0;
-        for (double offset = 0.0;; offset += step) {
+        double stride = step;
+        for (double offset = 0.0;; offset += stride) {
             const double o = (std::min)(offset, node->length);
+            stride = step;
             if (const auto p = network.point(i, o)) {
                 const double d = horizontal_distance(*p, at);
                 if (d < best) {
                     best = d;
                     best_offset = o;
                 }
+                // Along the track the distance changes by no more than the
+                // way gone, so far from the point the samples are far apart
+                // (`gaps`: the route's sections may not quite meet).
+                stride = (std::max)(step, (d - reach - gaps) * 0.95);
             }
             if (o >= node->length) break;
         }
@@ -91,11 +98,11 @@ std::vector<TrackAttachment> track_attachments(const simulation::TrackNetwork& n
     return out;
 }
 
-TrackStretch track_stretch(simulation::TrackNetwork& network, const TrackAttachment& at, const double behind, const double ahead,
+TrackStretch track_stretch(TrackNetwork& network, const TrackAttachment& at, const double behind, const double ahead,
                            const double step) {
-    const auto walk = [&](const bool forward, const double length, std::vector<simulation::TrackPoint>& out) {
+    const auto walk = [&](const bool forward, const double length, std::vector<TrackPoint>& out) {
         if (length <= 0.0 || step <= 0.0) return;
-        simulation::TrackTraveller traveller(network, at.node, at.offset, forward);
+        TrackTraveller traveller(network, at.node, at.offset, forward);
         double done = 0.0;
         while (done < length - 1e-6) {
             // JunctionMode::plain: the selected branches followed, nothing changed.
@@ -106,7 +113,7 @@ TrackStretch track_stretch(simulation::TrackNetwork& network, const TrackAttachm
             if (!moved.ok()) break;
         }
     };
-    std::vector<simulation::TrackPoint> back, front;
+    std::vector<TrackPoint> back, front;
     walk(false, behind, back);
     walk(true, ahead, front);
     TrackStretch stretch;
@@ -117,4 +124,4 @@ TrackStretch track_stretch(simulation::TrackNetwork& network, const TrackAttachm
     return stretch;
 }
 
-} // namespace openrts::viewer
+} // namespace openrts::simulation

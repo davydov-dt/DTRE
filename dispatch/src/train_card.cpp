@@ -2,6 +2,7 @@
 
 #include <openrts/dispatch/client.hpp>
 
+#include <openrts/signalling/graph_marks.hpp>
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
@@ -31,6 +32,35 @@ void Client::tell(std::vector<TrainFacts> now) {
     constexpr std::size_t limit = 2000;
     if (now.size() > limit) now.erase(now.begin() + static_cast<std::ptrdiff_t>(limit), now.end());
     facts = std::move(now);
+}
+
+void Client::want(const std::uint64_t train, const sg::TrainPapers::Part part, const double time) {
+    constexpr double period_s = 3.0;
+    if (!ask_papers || train == 0) return;
+    auto& told = told_papers_[{train, part}];
+    if (time - told.asked < period_s && time >= told.asked) return;
+    told.asked = time;
+    ask_papers({.train = train, .what = part == sg::TrainPapers::Part::cars ? sg::PapersAsk::What::cars : sg::PapersAsk::What::locos,
+                 .seen = told.known ? told.consist.revision : 0});
+}
+
+void Client::take(sg::TrainPapers consist) {
+    if (!consist.error.empty()) papers_refusal = consist.error;
+    constexpr std::size_t limit = 200; // trains looked at in a session, both parts of each
+    if (told_papers_.size() > limit) std::erase_if(told_papers_, [&](const auto& entry) { return entry.first.first != consist.train; });
+    auto& told = told_papers_[{consist.train, consist.part}];
+    if (consist.same && told.known) return;
+    if (consist.same) {
+        told.asked = -1.0e9; // of one that is not here any more: asked for again
+        return;
+    }
+    told.known = true;
+    told.consist = std::move(consist);
+}
+
+const sg::TrainPapers* Client::papers(const std::uint64_t train, const sg::TrainPapers::Part part) const {
+    const auto it = told_papers_.find({train, part});
+    return it == told_papers_.end() || !it->second.known ? nullptr : &it->second.consist;
 }
 
 std::array<const char*, 9> schedule_titles() {
@@ -88,6 +118,11 @@ std::vector<ScheduleCells> schedule_cells(const Client& client, const std::vecto
                 note = trf("stretch %s: +%d min over the norm", mark.text.c_str(), std::max(1, (static_cast<int>(mark.seconds) - static_cast<int>(mark.norm)) / 60));
                 break;
             case sg::GraphMark::Kind::text: note = mark.text; break;
+            case sg::GraphMark::Kind::hand:
+                note = trf("%s by hand: %s, at %s", sg::event_name(mark.event), sg::mark_author(mark, in).c_str(),
+                           clock(static_cast<std::int64_t>(mark.written / sg::ticks_per_second)).c_str());
+                break;
+            default: break;
             }
             if (note.empty()) continue;
             if (!c[8].empty()) c[8] += "; ";
@@ -105,6 +140,21 @@ std::span<const sg::PlannedStop> plan_of(const Client& client, const std::string
     for (const auto& t : client.timetable)
         if (t.number == number) return std::span<const sg::PlannedStop>(t.plan);
     return {};
+}
+
+// The warnings on its way to its plan's last station: the place, the pickets, the speed, the time, the reason.
+std::vector<std::array<std::string, 5>> warnings_of(const Client& client, const sg::TrainMark& train) {
+    const auto plan = plan_of(client, train.number);
+    const auto last = plan.empty() ? sg::StationId::none : plan.back().station;
+    const auto clock = [&](const sg::Tick tick) { return sg::clock_text(tick, client.hello().start_s).substr(0, 5); };
+    std::vector<std::array<std::string, 5>> out;
+    if (train.kind == 3) return out;
+    for (const auto i : sg::warnings_ahead(client.infra(), client.state(), train, client.marks, last)) {
+        const auto& m = client.marks[i];
+        out.push_back({sg::mark_place(m, client.infra()), sg::warning_span_text(m), std::to_string(m.speed_kmh),
+                       m.until == 0 ? trf("from %s until it is ended", clock(m.tick).c_str()) : clock(m.tick) + "–" + clock(m.until), m.text});
+    }
+    return out;
 }
 
 } // namespace
@@ -135,11 +185,13 @@ TrainCard train_card(const Client& client, const std::string& number, const int 
     if (with_schedule && kind != 3 && client.mirror.infra) {
         // The train's events: the mark's train, or the last one that had the number.
         auto id = mark ? mark->id : sg::TrainId::none;
-        for (auto e = client.graph.rbegin(); id == sg::TrainId::none && e != client.graph.rend(); ++e)
+        for (auto e = client.events().rbegin(); id == sg::TrainId::none && e != client.events().rend(); ++e)
             if (e->number == number) id = e->train;
-        if (id != sg::TrainId::none)
-            card.schedule = schedule_cells(client, sg::schedule_rows(client.infra(), std::span<const sg::GraphEvent>(client.graph), client.marks, id,
-                                                                    plan_of(client, number), client.hello().start_s));
+        if (id != sg::TrainId::none) {
+            const auto rows = sg::schedule_rows(client.infra(), std::span<const sg::GraphEvent>(client.events()), client.marks, id, plan_of(client, number),
+                                                client.hello().start_s);
+            card.schedule = schedule_cells(client, rows);
+        }
     }
     if (facts) {
         // A conventional car is 14 m: what the tracks' lengths are counted in.
@@ -163,8 +215,9 @@ TrainCard train_card(const Client& client, const std::string& number, const int 
         return card;
     }
     if (mark) {
+        // Neither its speed nor the stretch's track: a dispatcher does not look for them here (a
+        // dispatcher among the testers, 2026-12-25).
         std::string now = mark->standing ? tr("stands") : tr("runs");
-        if (facts && !mark->standing && facts->speed_kmh > 0) now += ", " + trf("%d km/h", facts->speed_kmh);
         if (facts && !facts->note.empty()) now += " · " + facts->note;
         row(tr("Now"), std::move(now));
         if (!mark->sections.empty()) {
@@ -176,12 +229,14 @@ TrainCard train_card(const Client& client, const std::string& number, const int 
                 if (!section.track.empty()) where += ", " + trf("track %s", section.track.c_str());
                 else where += ", " + section.name;
             } else if (section.stretch != sg::StretchId::none) {
-                where = in.at(section.stretch).name + ", " + in.at(section.stretch).tracks[section.stretch_track].name + ", " + section.name;
+                where = in.at(section.stretch).name + ", " + section.name;
             } else {
                 where = section.name;
             }
             row(tr("Where"), std::move(where));
         }
+        if (client.mirror.infra)
+            for (const auto& w : warnings_of(client, *mark)) row(tr("Warning (its card)"), w[0] + ", " + w[1] + ": " + trf("not over %s km/h", w[2].c_str()));
     } else {
         row(tr("Now"), tr("off the line's track"));
     }
@@ -203,8 +258,10 @@ TrainSheet train_sheet(const Client& client, const std::string& number) {
     s.kind = mark ? mark->kind : -1;
     for (const auto& t : client.timetable)
         if (s.kind < 0 && t.number == number) s.kind = t.kind;
-    s.schedule = train_card(client, number, s.kind, true).schedule;
+    auto card = train_card(client, number, s.kind, true);
+    s.schedule = std::move(card.schedule);
     if (!client.mirror.infra) return s;
+    if (mark) s.warnings = warnings_of(client, *mark);
     const auto& in = client.infra();
     const std::int64_t start = client.hello().start_s;
     const auto clock = [&](const std::int64_t seconds) -> std::string {
@@ -219,25 +276,46 @@ TrainSheet train_sheet(const Client& client, const std::string& number) {
     };
     // Its events: the mark's train, or the last one that had the number.
     auto id = mark ? mark->id : sg::TrainId::none;
-    for (auto e = client.graph.rbegin(); id == sg::TrainId::none && e != client.graph.rend(); ++e)
+    for (auto e = client.events().rbegin(); id == sg::TrainId::none && e != client.events().rend(); ++e)
         if (e->number == number) id = e->train;
     const sg::GraphEvent* first = nullptr;
     const sg::GraphEvent* last = nullptr;
-    for (const auto& e : client.graph) {
+    for (const auto& e : client.events()) {
         if (id != sg::TrainId::none ? e.train != id : e.number != number) continue;
         if (name(e.station).empty()) continue;
         if (!first) first = &e;
         last = &e;
     }
     const auto plan = plan_of(client, number);
+    if (!plan.empty()) {
+        s.formed = name(plan.front().station);
+        s.bound = name(plan.back().station);
+    }
+    // What a dispatcher wrote, by whichever part came last.
+    for (const auto part : {sg::TrainPapers::Part::locos, sg::TrainPapers::Part::cars})
+        if (const auto* told = client.papers(s.facts.id, part)) {
+            if (!told->from.empty()) s.formed = told->from;
+            if (!told->to.empty()) s.bound = told->to;
+        }
     if (last) {
-        const char* operations[] = {tr("appeared on the line (an operation)"), tr("arrival (an operation)"), tr("departure (an operation)"),
-                                    tr("passing (an operation)"), tr("left the line (an operation)")};
-        s.operation = operations[std::min<std::size_t>(static_cast<std::size_t>(last->kind), 4)];
         s.station = name(last->station);
+        switch (last->kind) {
+        case sg::GraphEvent::Kind::arrived: s.operation = tr("arr. (an operation, shortened)"); break;
+        case sg::GraphEvent::Kind::departed: s.operation = tr("dep. (an operation, shortened)"); break;
+        case sg::GraphEvent::Kind::passed: s.operation = tr("pass. (an operation, shortened)"); break;
+        case sg::GraphEvent::Kind::appeared:
+            s.operation = s.station == s.formed ? tr("formed (an operation, shortened)") : tr("appeared on the line (an operation)");
+            break;
+        case sg::GraphEvent::Kind::left:
+            s.operation = s.station == s.bound ? tr("broken up (an operation, shortened)") : tr("left the line (an operation)");
+            break;
+        }
         const auto at = static_cast<std::int64_t>(last->tick / sg::ticks_per_second);
         s.time = clock(at);
         s.track = last->track;
+        for (const auto& m : client.marks)
+            if (last->hand != 0 && m.id == last->hand)
+                s.by_hand = sg::mark_author(m, in) + ", " + clock(static_cast<std::int64_t>(m.written / sg::ticks_per_second));
         // The normative graph's time of the same operation there.
         for (const auto& stop : plan) {
             if (stop.station != last->station) continue;
@@ -258,7 +336,6 @@ TrainSheet train_sheet(const Client& client, const std::string& number) {
             s.now = name(section.station);
         } else if (section.stretch != sg::StretchId::none) {
             s.now = in.at(section.stretch).name;
-            s.stretch_track = in.at(section.stretch).tracks[section.stretch_track].name;
         }
     } else if (last) {
         s.now = s.station;

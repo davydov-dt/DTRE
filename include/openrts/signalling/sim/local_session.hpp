@@ -142,7 +142,7 @@ private:
     void tell_graph();
     bool graph_told_ = false;
     std::uint64_t graph_seen_ = 0; // events, counted from the line's start
-    std::size_t marks_seen_ = 0;
+    std::uint64_t marks_seen_ = 0;
 };
 
 } // namespace openrts::signalling::sim

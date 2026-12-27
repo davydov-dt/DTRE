@@ -231,6 +231,21 @@ void TrackIssues::check_build() {
         issue.objects = b.objects;
         built_.push_back(std::move(issue));
     }
+    // The train paths with no way.
+    for (const auto& path : built_cache_->train_paths(*frame_)) {
+        if (path.way.ok()) continue;
+        const auto& p = *path.way.problem;
+        track::TrackIssue issue;
+        issue.kind = track::TrackIssueKind::train_path;
+        issue.message = p.message;
+        issue.arguments = p.arguments;
+        issue.where = "Train path \"%s\"";
+        issue.where_arguments = {path.name};
+        issue.position = p.position;
+        issue.objects = p.objects;
+        issue.objects.insert(issue.objects.begin(), path.object);
+        built_.push_back(std::move(issue));
+    }
 }
 
 void TrackIssues::find_holes() {
@@ -273,9 +288,25 @@ void TrackIssues::take_holes() {
     chosen_.reset();
 }
 
+void TrackIssues::set_trains(std::vector<project::TrainProblem> problems, std::function<void(const project::TrainProblem&)> open) {
+    trains_ = std::move(problems);
+    open_train_ = std::move(open);
+    train_lines_.clear();
+    for (const auto& problem : trains_) {
+        track::TrackIssue issue;
+        issue.kind = track::TrackIssueKind::trains;
+        issue.message = "%s"; // in the interface's language already
+        issue.arguments = {project::train_problem_text(problem)};
+        train_lines_.push_back(std::move(issue));
+    }
+    chosen_.reset();
+}
+
 std::vector<const track::TrackIssue*> TrackIssues::issues() const {
     std::vector<const track::TrackIssue*> out;
-    out.reserve(result_.issues.size() + built_.size() + holes_.size());
+    out.reserve(result_.issues.size() + built_.size() + holes_.size() + train_lines_.size());
+    // The trains' few first: the track's can be hundreds.
+    for (const auto& issue : train_lines_) out.push_back(&issue);
     for (const auto& issue : result_.issues) out.push_back(&issue);
     for (const auto& issue : built_) out.push_back(&issue);
     for (const auto& issue : holes_) out.push_back(&issue);
@@ -283,26 +314,36 @@ std::vector<const track::TrackIssue*> TrackIssues::issues() const {
 }
 
 bool TrackIssues::go_to(const track::TrackIssue& issue) {
+    if (issue.kind == track::TrackIssueKind::trains) {
+        for (std::size_t i = 0; i < train_lines_.size(); ++i)
+            if (&train_lines_[i] == &issue && open_train_) {
+                open_train_(trains_[i]);
+                return true;
+            }
+        return false;
+    }
     if (!frame_ || !frame_->world || !frame_->world->active()) return false;
     std::vector<ObjectKey> keys;
     for (const auto id : issue.objects)
         if (frame_->world->find({SceneKey::track_scene(), id})) keys.push_back({SceneKey::track_scene(), id});
     if (!keys.empty()) frame_->world->choose(keys);
     if (!frame_->bridge || !frame_->bridge->set_camera) return !keys.empty();
-    // Over the place, looking at it from 60 m along the camera's heading
-    // (north without one), 35 degrees down.
+    return camera_over(*frame_, issue.position);
+}
+
+bool camera_over(const TrackFrame& frame, const glm::dvec3& place, const double distance) {
+    if (!frame.bridge || !frame.bridge->set_camera) return false;
     double yaw = 0.0;
-    if (frame_->frame && frame_->frame->edit_camera.valid) {
-        const glm::vec3 forward = glm::normalize(glm::vec3{-glm::inverse(frame_->frame->edit_camera.view)[2]});
+    if (frame.frame && frame.frame->edit_camera.valid) {
+        const glm::vec3 forward = glm::normalize(glm::vec3{-glm::inverse(frame.frame->edit_camera.view)[2]});
         if (std::hypot(forward.x, forward.z) > 1e-3) yaw = std::atan2(forward.x, forward.z);
     }
     constexpr double pitch = 35.0 * 3.14159265358979323846 / 180.0;
-    constexpr double distance = 60.0;
     const glm::dvec3 ahead(std::sin(yaw) * std::cos(pitch), -std::sin(pitch), std::cos(yaw) * std::cos(pitch));
-    auto place = place_value(issue.position - ahead * distance);
-    place.members.emplace_back("yaw", mcp::number_value(yaw * 180.0 / 3.14159265358979323846));
-    place.members.emplace_back("pitch", mcp::number_value(35.0));
-    return frame_->bridge->set_camera(place).empty();
+    auto from = place_value(place - ahead * distance);
+    from.members.emplace_back("yaw", mcp::number_value(yaw * 180.0 / 3.14159265358979323846));
+    from.members.emplace_back("pitch", mcp::number_value(35.0));
+    return frame.bridge->set_camera(from).empty();
 }
 
 void TrackIssues::limits_ui() {
@@ -341,20 +382,8 @@ void TrackIssues::limits_ui() {
     if (!limits_error_.empty()) ui::wrapped_text(limits_error_.c_str());
 }
 
-void TrackIssues::draw_window() {
-    if (!open_) return;
-    ui::dockable_next_window();
-    ImGui::SetNextWindowSize({640.0f, 420.0f}, ImGuiCond_FirstUseEver);
-    const std::string title = std::string(tr("Problems")) + "###editor_track_issues";
-    if (!ImGui::Begin(title.c_str(), &open_)) {
-        ImGui::End();
-        return;
-    }
-    if (!frame_ || !frame_->world || !frame_->world->active()) {
-        ui::wrapped_hint(tr("The track is checked on the open project's built route (the Edit tab)."));
-        ImGui::End();
-        return;
-    }
+// Of the track: what the last check found, the limits.
+void TrackIssues::track_summary() {
     if (ImGui::Button(tr("Check again"))) {
         check();
         find_holes();
@@ -385,6 +414,26 @@ void TrackIssues::draw_window() {
     case HolesState::done: ui::wrapped_text(trf("Terrain holes no model covers: %zu.", holes_.size()).c_str()); break;
     }
     limits_ui();
+}
+
+void TrackIssues::draw_window() {
+    if (!open_) return;
+    ui::dockable_next_window();
+    ImGui::SetNextWindowSize({640.0f, 420.0f}, ImGuiCond_FirstUseEver);
+    const std::string title = std::string(tr("Problems")) + "###editor_track_issues";
+    if (!ImGui::Begin(title.c_str(), &open_)) {
+        ImGui::End();
+        return;
+    }
+    if (frame_ && frame_->world && frame_->world->active()) {
+        track_summary();
+    } else {
+        ui::wrapped_hint(tr("The track is checked on the open project's built route (the Edit tab)."));
+        if (train_lines_.empty()) {
+            ImGui::End();
+            return;
+        }
+    }
 
     // The kinds shown, with their counts.
     const auto all = issues();
@@ -406,7 +455,7 @@ void TrackIssues::draw_window() {
     for (std::size_t i = 0; i < all.size(); ++i)
         if (kind_shown(all[i]->kind)) rows.push_back(i);
     ImGui::SeparatorText(tr("The problems"));
-    ui::wrapped_hint(tr("A click on a line chooses its objects and takes the camera there."));
+    ui::wrapped_hint(tr("A click on a line shows the place or opens the consist."));
     if (rows.empty()) {
         ui::wrapped_text(all.empty() ? tr("No problems.") : tr("None of the kinds shown."));
         ImGui::End();
@@ -463,13 +512,14 @@ void TrackIssues::add_tools(mcp::Endpoint& endpoint) {
                        "to nothing; curvature jumps with no transition curve; cant jumps; radius, grade, cant and its run-out past the "
                        "project's limits; tracks crossing with no diamond; free ends; the objects' own: alignments' plans, formulas' "
                        "mistakes, lines' issues; the converter's notes), the build's notes (the track built as the project's build "
-                       "would, part 6: pieces left out, rings, track items put again or lost; build: its numbers or error) and the "
-                       "terrain's holes no model covers (looked for in the "
+                       "would, part 6: pieces left out, rings, track items put again or lost; build: its numbers or error), the train "
+                       "paths with no way (their rails gone, not joined), what the last build says of the project's consists and cars "
+                       "(trains: cars that are nowhere) and the terrain's holes no model covers (looked for in the "
                        "background: holes is \"looking\" till they come). Each with its level: an error (joints, crossings, the "
-                       "objects' own) or a warning (the rest). kinds: those listed (joint, curvature_jump, cant_jump, limits, "
-                       "crossing, free_end, shape, converted, build, hole, msts_joint: two converted objects' joints apart within 0.2 m, a "
+                       "objects' own, the train paths) or a warning (the rest). kinds: those listed (joint, curvature_jump, cant_jump, limits, "
+                       "crossing, free_end, shape, converted, build, hole, train_path, trains, catenary, msts_joint: two converted objects' joints apart within 0.2 m, a "
                        "warning); offset, limit (up to 500, default 50); go_to: an index of the list "
-                       "answered, its objects chosen and the camera taken there; holes_again: the holes looked for again.",
+                       "answered, its objects chosen and the camera taken there, or its consist opened; holes_again: the holes looked for again.",
         .input_schema = object_schema({{"kinds", mcp::object_value({{"type", mcp::string_value("array")},
                                                                     {"items", mcp::enum_schema(kinds, "A kind of problem.")},
                                                                     {"description", mcp::string_value("Only these kinds (all by default).")}})},
@@ -514,12 +564,15 @@ void TrackIssues::add_tools(mcp::Endpoint& endpoint) {
                     const auto& issue = *list[i];
                     std::vector<json5::Value> objects;
                     for (const auto id : issue.objects) objects.push_back(mcp::number_value(static_cast<double>(id)));
-                    answered.push_back(mcp::object_value({{"index", mcp::number_value(static_cast<double>(i))},
-                                                          {"kind", mcp::string_value(track::track_issue_kind_key(issue.kind))},
-                                                          {"level", mcp::string_value(track::track_issue_warning(issue.kind) ? "warning" : "error")},
-                                                          {"message", mcp::string_value(track::track_issue_message(issue))},
-                                                          {"objects", mcp::array_value(std::move(objects))},
-                                                          {"place", place_value(issue.position)}}));
+                    auto line = mcp::object_value({{"index", mcp::number_value(static_cast<double>(i))},
+                                                   {"kind", mcp::string_value(track::track_issue_kind_key(issue.kind))},
+                                                   {"level", mcp::string_value(track::track_issue_warning(issue.kind) ? "warning" : "error")},
+                                                   {"message", mcp::string_value(track::track_issue_message(issue))}});
+                    if (issue.kind != track::TrackIssueKind::trains) { // a consist is nowhere on the track
+                        mcp::set_member(line, "objects", mcp::array_value(std::move(objects)));
+                        mcp::set_member(line, "place", place_value(issue.position));
+                    }
+                    answered.push_back(std::move(line));
                 }
                 std::vector<std::pair<std::string, json5::Value>> count_members;
                 for (std::size_t k = 0; k < counts.size(); ++k)

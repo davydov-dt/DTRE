@@ -559,7 +559,8 @@ track and signals). The tests: `openrts.mods` ("stage 2"), the example
   `Weather` (`Kind`, `Dynamic`), `Season`, `WeatherChanged`,
   `SetWeather`, `SetSeason`, `GroundHeight` (the terrain's heights; the
   server loads them at the first call), `Raycast` (the terrain only, up
-  to 10 km; `Object` and `Car` nil), `ToLatLon` (the route's projection).
+  to 10 km; `Object` and `Car` nil), `ToLatLon` (by where the
+  route is on the globe: its own point, or MSTS's map).
 - **`net`**: an event's name on the wire is `<mod>/<name>`; the values
   are packed in a binary form of their own (§4.6; a handle as its kind
   and id). Checked before the handler: `MaxSize` (16 KB by default, at

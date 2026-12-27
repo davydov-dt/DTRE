@@ -45,6 +45,10 @@ void decode_block(BlockFormat format, const std::uint8_t* block, std::uint8_t* r
 //    opaque it is.
 [[nodiscard]] std::vector<std::uint8_t> encode_blocks(BlockFormat format, std::uint32_t width, std::uint32_t height, const std::uint8_t* rgba,
                                                       unsigned threads = 0);
+// BC7 by the encoder's plain code, a texel at a time: what encode_blocks
+// uses without SSE2, and what its SSE2 code gives to the bit (tests).
+[[nodiscard]] std::vector<std::uint8_t> encode_bc7_plain(std::uint32_t width, std::uint32_t height, const std::uint8_t* rgba,
+                                                         unsigned threads = 0);
 
 // The size of a level's blocks.
 [[nodiscard]] constexpr std::size_t level_block_bytes(const BlockFormat format, const std::uint32_t width, const std::uint32_t height) noexcept {

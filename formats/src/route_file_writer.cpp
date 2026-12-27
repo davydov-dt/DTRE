@@ -14,7 +14,7 @@ namespace {
 
 bool known_block(const std::string_view name) {
     for (const auto* known : {"RouteID", "Name", "RouteStart", "Environment", "SpeedLimit", "TempRestrictedSpeed", "TimetableTollerance",
-                              "Electrified", "ORTSAddMountRoutePath"})
+                              "Electrified", "ORTSAddMountRoutePath", "ORTSGeoAnchor"})
         if (detail::equals_ignore_case(name, known)) return true;
     return false;
 }
@@ -114,6 +114,11 @@ std::string route_file_text(const RouteDefinition& route, const std::vector<std:
     if (route.timetable_tolerance != 0.0f) out += "\tTimetableTollerance ( " + number(route.timetable_tolerance, 9) + " )\r\n";
     if (route.electrified) out += "\tElectrified ( 00000001 )\r\n";
     for (const auto& m : route.mounted_routes) out += "\tORTSAddMountRoutePath ( " + trk_string(m) + " )\r\n";
+    if (route.geo_anchor) {
+        const auto& a = *route.geo_anchor;
+        out += "\tORTSGeoAnchor ( " + std::to_string(a.tile_x) + " " + std::to_string(a.tile_z) + " " + number(a.x, 17) + " " + number(a.z, 17) + " "
+               + number(a.latitude, 17) + " " + number(a.longitude, 17) + " )\r\n";
+    }
     for (const auto& block : other_blocks) out += "\t" + block + "\r\n";
     out += ")\r\n";
     return out;

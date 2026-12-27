@@ -1,7 +1,8 @@
 // A console's bells (dispatch/sounds.hpp), on the trainer's line:
 //   - the approach bell rings once for each train, when it comes onto the
 //     approach to an entry signal of the ДСП's own station, for that seat
-//     only; the lamp stays lit while the train is there;
+//     only; the lamp stays lit while the train is there; past the signal
+//     in front of the entry signal a second bell, of another sound;
 //   - a neighbour's call rings while it rings and is not answered; the
 //     ДНЦ's call the same; one's own call out rings nothing here;
 //   - the bells' samples: a loop that begins and ends in silence, rings and
@@ -15,6 +16,7 @@
 #include <openrts/dispatch/sounds.hpp>
 #include <openrts/signalling/sim/simulator.hpp>
 
+#include "console_bell.hpp"
 #include "sound.hpp"
 
 #include <algorithm>
@@ -61,22 +63,28 @@ void test_approach(const std::shared_ptr<const sim::Line>& line) {
     check(berezovo != StationId::none && sosnovka != StationId::none && entry != SignalId::none, "the line has Берёзово, Сосновка and the entry signal Ч");
     // Three consoles look at the line every tick: the ДСП of Берёзово, the ДСП of Сосновка, a ДНЦ.
     dispatch::ApproachWatch here, there, dnc;
-    int bells = 0, others = 0;
+    int bells = 0, homes = 0, others = 0;
     const auto seconds = [&] { return static_cast<double>(simulator.tick()) / tps; };
     const auto lamp = [&] { return dispatch::approach_bell(in, simulator.world().state(), berezovo); };
     const auto step = [&] {
         simulator.step();
         const auto* st = &simulator.world().state();
-        if (here.step(in, st, berezovo, seconds())) ++bells;
-        if (there.step(in, st, sosnovka, seconds())) ++others;
-        if (dnc.step(in, st, StationId::none, seconds())) ++others;
+        const auto rings = here.step(in, st, berezovo, seconds());
+        if (rings.approach) ++bells;
+        if (rings.home) {
+            ++homes;
+            check(st->train_in(in.at(entry).approach.front()) != nullptr, "the second bell: the train is on the section right before Ч");
+        }
+        if (there.step(in, st, sosnovka, seconds()).any()) ++others;
+        if (dnc.step(in, st, StationId::none, seconds()).any()) ++others;
     };
-    check(!here.step(in, nullptr, berezovo, 0.0), "a console with no state yet: no bell");
-    check(!here.step(in, &simulator.world().state(), berezovo, 0.0) && !lamp(), "an empty line: no bell, no lamp");
+    check(in.at(entry).approach.size() >= 2, "Ч has an approach of two sections or more");
+    check(!here.step(in, nullptr, berezovo, 0.0).any(), "a console with no state yet: no bell");
+    check(!here.step(in, &simulator.world().state(), berezovo, 0.0).any() && !lamp(), "an empty line: no bell, no lamp");
 
     // Until the bell.
     for (int i = 0; i < 1500 * tps && bells == 0; ++i) step();
-    check(bells == 1, "a train comes onto the approach to Ч: the bell rings");
+    check(bells == 1 && homes == 0, "a train comes onto the approach to Ч: the bell rings, the one before Ч not yet");
     if (bells == 0) return;
     const auto bell = lamp();
     check(bell && bell->signal == entry && bell->train && bell->train->number == "2402", "the lamp is that of Ч, for train 2402");
@@ -85,6 +93,7 @@ void test_approach(const std::shared_ptr<const sim::Line>& line) {
     // It stands before the closed signal: the lamp is lit, the bell does not ring again.
     for (int i = 0; i < 600 * tps; ++i) step();
     check(bells == 1, "ten minutes before the closed Ч: the bell rang once, for the train's coming");
+    check(homes == 1, "... and once more, another bell, as it passed the signal in front of Ч");
     check(lamp().has_value(), "... and the lamp is lit as long as the train is there");
 
     // A console that sits now: the train that is already there is not its bell's.
@@ -92,7 +101,7 @@ void test_approach(const std::shared_ptr<const sim::Line>& line) {
     bool late_rang = false;
     for (int i = 0; i < 20 * tps; ++i) {
         step();
-        late_rang = late_rang || late.step(in, &simulator.world().state(), berezovo, seconds());
+        late_rang = late_rang || late.step(in, &simulator.world().state(), berezovo, seconds()).any();
     }
     check(!late_rang, "a console that sits while the train is there does not ring for it");
 
@@ -104,8 +113,23 @@ void test_approach(const std::shared_ptr<const sim::Line>& line) {
         second.id = static_cast<TrainId>(9000);
         second.number = "2404";
         st.trains.push_back(second);
-        check(late.step(in, &st, berezovo, seconds()), "a second train on the same approach section: its own bell");
-        check(!late.step(in, &st, berezovo, seconds() + 0.1), "... once");
+        check(late.step(in, &st, berezovo, seconds()).any(), "a second train on the same approach section: its own bell");
+        check(!late.step(in, &st, berezovo, seconds() + 0.1).any(), "... once");
+        // One found on the far section as the console sits, then going on: the second bell alone.
+        dispatch::ApproachWatch sat;
+        st.trains.resize(1);
+        st.trains.front().sections = {in.at(entry).approach[1]};
+        check(!sat.step(in, &st, berezovo, 0.0).any(), "a train found on the far section: no bell");
+        st.trains.front().sections = {in.at(entry).approach[0], in.at(entry).approach[1]};
+        const auto then = sat.step(in, &st, berezovo, 1.0);
+        check(then.home && !then.approach, "... it passes the signal in front of Ч: the second bell");
+        // One that appears right before the signal (an approach of one section): that bell alone.
+        auto third = st.trains.front();
+        third.id = static_cast<TrainId>(9001);
+        third.sections = {in.at(entry).approach[0]};
+        st.trains.push_back(third);
+        const auto near = sat.step(in, &st, berezovo, 2.0);
+        check(near.home && !near.approach, "a train that comes right before Ч: the second bell alone");
     }
 
     // The route: the train goes in; the lamp goes out; no bell for that.
@@ -120,9 +144,9 @@ void test_approach(const std::shared_ptr<const sim::Line>& line) {
     }
     check(out, "the train is past Ч: the lamp is out");
     for (int i = 0; i < 60 * tps; ++i) step();
-    check(bells == 1 && others == 0, "one train, one bell, at its station alone");
+    check(bells == 1 && homes == 1 && others == 0, "one train, each bell once, at its station alone");
     // A change of seat is a first look again: nothing rings for what is found there.
-    check(!here.step(in, &simulator.world().state(), sosnovka, seconds()), "another seat: its first look rings nothing");
+    check(!here.step(in, &simulator.world().state(), sosnovka, seconds()).any(), "another seat: its first look rings nothing");
 }
 
 void test_calls(const std::shared_ptr<const sim::Line>& line) {
@@ -156,9 +180,10 @@ void test_calls(const std::shared_ptr<const sim::Line>& line) {
 
 void test_samples() {
     constexpr std::uint32_t rate = 48000;
-    for (const auto bell : {dispatch::Bell::approach, dispatch::Bell::neighbour, dispatch::Bell::dnc, dispatch::Bell::circular}) {
+    for (const auto bell : {dispatch::Bell::approach, dispatch::Bell::home, dispatch::Bell::neighbour, dispatch::Bell::dnc, dispatch::Bell::circular}) {
         const auto s = dispatch::bell_samples(bell, rate);
         const std::string name = bell == dispatch::Bell::approach    ? "the approach bell"
+                                 : bell == dispatch::Bell::home      ? "the bell right before the entry signal"
                                  : bell == dispatch::Bell::neighbour ? "a neighbour's call"
                                  : bell == dispatch::Bell::dnc       ? "the ДНЦ's call"
                                                                      : "the ДНЦ's circular";
@@ -183,6 +208,31 @@ void test_samples() {
         check(dispatch::bell_samples(bell, rate) == s, name + ": the same every time");
     }
     check(dispatch::bell_samples(dispatch::Bell::approach, 48000) != dispatch::bell_samples(dispatch::Bell::neighbour, 48000), "the bells differ");
+    // The approach's two are told apart by ear: one long ring, three short ones with silence between.
+    {
+        const auto pause = [&](const dispatch::Bell bell) {
+            const auto s = dispatch::bell_samples(bell, 48000);
+            double quietest = 1.0;
+            for (std::size_t at = 48000 / 10; at + 4800 <= 48000 * 14 / 10; at += 2400) {
+                double sum = 0.0;
+                for (std::size_t i = at; i < at + 4800; ++i) sum += static_cast<double>(s[i]) * s[i];
+                quietest = std::min(quietest, std::sqrt(sum / 4800.0));
+            }
+            return quietest;
+        };
+        check(pause(dispatch::Bell::home) < pause(dispatch::Bell::approach) * 0.5, "the bell before the entry signal is broken into rings, the approach's is not");
+    }
+    // The console's in the game: the same two.
+    {
+        const auto far_bell = openrts::viewer::make_approach_bell(), home_bell = openrts::viewer::make_home_bell();
+        for (const auto& clip : {far_bell, home_bell}) {
+            float peak = 0.0f;
+            for (const float v : clip->samples) peak = std::max(peak, std::abs(v));
+            check(clip->frames == clip->samples.size() && peak > 0.7f && peak <= 0.81f && std::abs(clip->samples.back()) < 0.01f, "the game's console: a bell heard, its end silent");
+        }
+        check(far_bell->frames < home_bell->frames && home_bell->frames < 2 * home_bell->sample_rate, "the one before the home signal is longer, under two seconds");
+        check(openrts::viewer::make_approach_bell()->samples == far_bell->samples, "the same every time");
+    }
     check(dispatch::bell_samples(dispatch::Bell::dnc, 48000) != dispatch::bell_samples(dispatch::Bell::circular, 48000), "the circular is not the call of one station");
 }
 
@@ -211,6 +261,15 @@ void test_player() {
     (void)level();
     bells.play({}, on);
     check(level() < 1e-5, "one burst for a train, then silence: it does not ring on");
+    dispatch::Bells near;
+    near.home = true;
+    bells.play(near, on);
+    bells.play({}, on);
+    check(level() > 0.01, "a train right before the entry signal: its bell is heard");
+    bells.play({}, on);
+    (void)level();
+    bells.play({}, on);
+    check(level() < 1e-5, "... one burst too");
     dispatch::SoundSettings quiet = on;
     quiet.volume = 0.2f;
     bells.play({true, false, false}, quiet);

@@ -6,6 +6,7 @@
 #include <openrts/assets/model_loader.hpp>
 #include <openrts/assets/texture.hpp>
 #include <openrts/renderer/model_assets.hpp>
+#include <openrts/renderer/structures.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -180,6 +181,11 @@ CabCollision CabCollision::build(const assets::Model& model, const std::vector<s
     out.items_.resize(entries);
     for (std::uint32_t index = 0; index < out.triangles_.size(); ++index)
         range(out.triangles_[index], [&](const std::size_t i) { out.items_[counts[i]++] = index; });
+    out.heights_.reserve(out.items_.size());
+    for (const auto index : out.items_) {
+        const auto& t = out.triangles_[index];
+        out.heights_.emplace_back(std::min({t.a.y, t.b.y, t.c.y}), std::max({t.a.y, t.b.y, t.c.y}));
+    }
     out.seen_.assign(out.triangles_.size(), 0);
     return out;
 }
@@ -230,11 +236,22 @@ std::optional<CabCollision::Hit> CabCollision::ray(const glm::vec3& origin, cons
         const float along = glm::dot(e2, q) * inv;
         if (along < 0.0f || along > reach) return;
         if (!best || along < best->distance) best = Hit{along, t.node};
-    });
+    }, [&](const float share) { return best && best->distance < share * reach; });
     return best;
 }
 
 std::shared_ptr<CabCollision> CabCollision::load(const core::Vfs& vfs, const core::VirtualPath& shape, const bool walking) {
+    // openRTS's own road, platform or fence: its nearest level's mesh.
+    if (const auto structure = renderer::structure_of(vfs, shape)) {
+        assets::Model model;
+        model.vertices.resize(structure->vertices.size());
+        for (std::size_t i = 0; i < structure->vertices.size(); ++i)
+            for (int k = 0; k < 3; ++k) model.vertices[i].position[k] = structure->vertices[i].position[static_cast<std::size_t>(k)];
+        model.indices = structure->indices;
+        for (const auto& part : structure->parts)
+            if (part.level == 0) model.draws.push_back({.first_index = part.first, .index_count = part.count, .node = -1, .level = 0});
+        return std::make_shared<CabCollision>(build(model));
+    }
     try {
         const auto model = assets::load_msts_shape(vfs, shape).model;
         if (!model.ok()) return nullptr;
@@ -314,7 +331,8 @@ template <class F> void CabCollision::visit(float x0, float z0, float x1, float 
     }
 }
 
-template <class F> void CabCollision::visit_segment(const glm::vec3& a, const glm::vec3& b, F&& f) const {
+template <class F, class Done>
+void CabCollision::visit_segment(const glm::vec3& a, const glm::vec3& b, F&& f, Done&& done) const {
     if (triangles_.empty()) return;
     if (columns_ <= 0 || rows_ <= 0 || start_.size() != static_cast<std::size_t>(columns_) * static_cast<std::size_t>(rows_) + 1) {
         for (const auto& t : triangles_) f(t);
@@ -324,10 +342,18 @@ template <class F> void CabCollision::visit_segment(const glm::vec3& a, const gl
         std::fill(seen_.begin(), seen_.end(), 0u);
         stamp_ = 1;
     }
-    const auto cell_at = [&](const int c, const int r) {
+    // A cell goes from the floor to the roof: only what reaches the segment's
+    // heights from its share `in` to `out` can meet it there (with a spare
+    // for the rounding of both).
+    constexpr float spare = 1e-3f, spare_height = 0.01f;
+    const auto height_at = [&](const float share) { return a.y + (b.y - a.y) * std::clamp(share, 0.0f, 1.0f); };
+    const auto cell_at = [&](const int c, const int r, const float in, const float out) {
         if (c < 0 || r < 0 || c >= columns_ || r >= rows_) return;
+        const float from = height_at(in - spare), to = height_at(out + spare);
+        const float low = (std::min)(from, to) - spare_height, high = (std::max)(from, to) + spare_height;
         const auto i = static_cast<std::size_t>(r) * static_cast<std::size_t>(columns_) + static_cast<std::size_t>(c);
         for (auto k = start_[i]; k < start_[i + 1]; ++k) {
+            if (heights_[k].y < low || heights_[k].x > high) continue; // another cell of it may still
             const auto index = items_[k];
             if (seen_[index] == stamp_) continue;
             seen_[index] = stamp_;
@@ -348,11 +374,14 @@ template <class F> void CabCollision::visit_segment(const glm::vec3& a, const gl
     const float delta_r = step_r != 0 ? 1.0f / std::abs(dz) : never;
     float next_c = step_c > 0 ? (static_cast<float>(c) + 1.0f - ax) * delta_c : step_c < 0 ? (ax - static_cast<float>(c)) * delta_c : never;
     float next_r = step_r > 0 ? (static_cast<float>(r) + 1.0f - az) * delta_r : step_r < 0 ? (az - static_cast<float>(r)) * delta_r : never;
-    cell_at(c, r);
+    const auto left_at = [&] { return c == end_c && r == end_r ? 1.0f : (std::min)(next_c, next_r); };
+    cell_at(c, r, 0.0f, left_at());
     for (int guard = std::abs(end_c - c) + std::abs(end_r - r) + 2; (c != end_c || r != end_r) && guard > 0; --guard) {
+        const float in = (std::min)(next_c, next_r);
+        if (done(in - spare)) return;
         if (std::abs(next_c - next_r) < 1e-6f) {
-            cell_at(c + step_c, r);
-            cell_at(c, r + step_r);
+            cell_at(c + step_c, r, in, in);
+            cell_at(c, r + step_r, in, in);
             c += step_c;
             r += step_r;
             next_c += delta_c;
@@ -364,7 +393,7 @@ template <class F> void CabCollision::visit_segment(const glm::vec3& a, const gl
             r += step_r;
             next_r += delta_r;
         }
-        cell_at(c, r);
+        cell_at(c, r, in, left_at());
     }
 }
 
@@ -406,7 +435,7 @@ bool CabCollision::crosses(const glm::vec3& a, const glm::vec3& b, const std::ve
         if (v < 0.0f || u + v > 1.0f) return;
         const float along = glm::dot(e2, q) * inv;
         if (along >= 0.0f && along <= 1.0f) hit = true;
-    });
+    }, [&](float) { return hit; });
     return hit;
 }
 
@@ -1252,6 +1281,21 @@ std::optional<glm::vec3> CabView::display_point(const std::size_t display_index)
     const auto it = geometry_->nodes.find(lower(cab_.displays[display_index].name));
     if (it == geometry_->nodes.end()) return std::nullopt;
     return geometry_->origins[static_cast<std::size_t>(it->second)];
+}
+
+float CabView::gauge_value(const formats::CabDisplay& display, const float value, const AirGauges* air) {
+    if (!air) return value;
+    const auto named = [&](const char* name) {
+        if (display.name.size() != std::strlen(name)) return false;
+        for (std::size_t c = 0; c < display.name.size(); ++c)
+            if (std::toupper(static_cast<unsigned char>(display.name[c])) != name[c]) return false;
+        return true;
+    };
+    if (named("DTM")) return air->pipe;
+    if (named("DTC1") || named("DTC2")) return air->cylinder;
+    if (named("DGR")) return air->main_reservoir;
+    if (named("DURA") && air->equalising >= 0.0f) return air->equalising;
+    return value;
 }
 
 void CabView::adjustments(const dllhost::CarOutput* state, std::vector<renderer::NodeAdjustment>& out,

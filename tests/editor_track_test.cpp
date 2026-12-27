@@ -1041,6 +1041,51 @@ int main() {
                            R"({"model":"GLOBAL/SHAPES/speedpost.s","place":{"tile_x":1,"tile_z":0,"x":-251,"z":1000},"kind":"warning","speed":60,"trains":"freight"})",
                            &failed);
         check(!failed && answer.find("\"kind\": \"warning\"") != std::string::npos, "track_place_speed_post: " + answer);
+        // Between two tracks the nearest takes it; `track` names the other.
+        answer = call_tool(endpoint, "track_place_speed_post",
+                           R"({"model":"GLOBAL/SHAPES/speedpost.s","place":{"tile_x":1,"tile_z":0,"x":-244.5,"z":950},"speed":50})", &failed);
+        check(!failed && answer.find("\"track\": " + std::to_string(b_id)) != std::string::npos, "between two tracks: on the nearer: " + answer);
+        answer = call_tool(endpoint, "track_place_speed_post",
+                           R"({"model":"GLOBAL/SHAPES/speedpost.s","place":{"tile_x":1,"tile_z":0,"x":-244.5,"z":960},"speed":50,"track":)"
+                               + std::to_string(a_id) + "}",
+                           &failed);
+        check(!failed && answer.find("\"track\": " + std::to_string(a_id)) != std::string::npos, "track: on the one named: " + answer);
+        call_tool(endpoint, "track_place_speed_post",
+                  R"({"model":"GLOBAL/SHAPES/speedpost.s","place":{"tile_x":1,"tile_z":0,"x":-244.5,"z":960},"speed":50,"track":12345})", &failed);
+        check(failed, "track: no such track near: refused");
+        // A new model's sign set on its first post (a route made from
+        // nothing has no post to copy plates from): the next post of that
+        // model copies it.
+        answer = call_tool(endpoint, "track_place_speed_post",
+                           R"({"model":"Models/own_post.gltf","place":{"tile_x":1,"tile_z":0,"x":-251,"z":900},"kind":"post","number":7})", &failed);
+        check(!failed && answer.find("\"plates\": []") != std::string::npos, "a new model's post has no plates: " + answer);
+        scene::ObjectId own_id = 0;
+        if (const auto at = answer.find("\"id\": "); at != std::string::npos) own_id = static_cast<scene::ObjectId>(std::strtoull(answer.c_str() + at + 6, nullptr, 10));
+        answer = call_tool(endpoint, "track_speed_post",
+                           R"({"id":)" + std::to_string(own_id)
+                               + R"(,"digit_texture":"digits.png","plates":[{"x":0,"y":2.2,"z":-0.03,"turn":0},{"x":0,"y":2.2,"z":0.03,"turn":180}],"text_size":[0.3,0.2,0]})",
+                           &failed);
+        check(!failed && answer.find("\"digit_texture\": \"digits.png\"") != std::string::npos && answer.find("\"number\": 7") != std::string::npos,
+              "track_speed_post: the sign set, the rest kept: " + answer);
+        {
+            const auto* own = world.find({SceneKey::track_scene(), own_id});
+            const auto* sign = own ? own->get<track::TrackSpeedPost>() : nullptr;
+            check(sign && sign->plates.size() == 2 && std::abs(sign->plates[1].turn - 3.14159265f) < 1e-5f && sign->text_size[0] == 0.3f,
+                  "its plates and text size as given");
+        }
+        answer = call_tool(endpoint, "track_place_speed_post",
+                           R"({"model":"Models/own_post.gltf","place":{"tile_x":1,"tile_z":0,"x":-251,"z":800},"kind":"post","number":8})", &failed);
+        check(!failed && answer.find("\"digit_texture\": \"digits.png\"") != std::string::npos && answer.find("\"plates\": []") == std::string::npos,
+              "the next post of that model copies the sign: " + answer);
+        // A generator of that model made before the sign: the model given
+        // again copies it.
+        answer = call_tool(endpoint, "track_chainage", R"({"id":)" + std::to_string(gkey->id) + R"(,"post_model":"Models/own_post.gltf"})", &failed);
+        check(!failed && answer.find("\"digit_texture\": \"digits.png\"") != std::string::npos && answer.find("\"plates\": [{") != std::string::npos,
+              "track_chainage: the model's sign copied: " + answer);
+        answer = call_tool(endpoint, "track_chainage", R"({"id":)" + std::to_string(gkey->id) + R"(,"post_model":"Models/own_post.gltf"})", &failed);
+        check(!failed && answer.find("\"plates\": [{") != std::string::npos, "track_chainage: its own posts are not the sample: " + answer);
+        call_tool(endpoint, "track_speed_post", R"({"id":)" + std::to_string(own_id) + R"(,"plates":"none"})", &failed);
+        check(failed, "plates not an array: refused");
         answer = call_tool(endpoint, "track_chainage", R"({"id":)" + std::to_string(gkey->id) + R"(,"picket_every":100,"start":2})", &failed);
         check(!failed && answer.find("\"posts\": 3") != std::string::npos && answer.find("\"pickets\": 2") != std::string::npos, "track_chainage: made again: " + answer);
         answer = call_tool(endpoint, "track_chainage", R"({"id":)" + std::to_string(gkey->id) + R"(,"remove":true})", &failed);

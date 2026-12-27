@@ -1,0 +1,17 @@
+# The ЭП20's autopilot (УСАВП-П) set up on the cab's screen: its frame (2),
+# the driver's number 12345 (down: entered), Ф1 "оперативное меню", 1 "поезд".
+# The library lists the lines of ../USAVPP_ROUTES there, named from RTS's
+# program folder: run in the game's own folder it crashed and was switched
+# off, its screen went blank (testers 2026-12-27).
+0    voltage 3000 0
+0    line_limit 100
+0    line_signal S1 1800 3
+22   press 341
+23   press 340 341 342 343 344
+26   press 363
+28   press 351
+31   press 340
+34   screen 194 3 >-выбор маршрута
+35   press 341
+38   press 363
+42   screen 194 3 >-выбор маршрута

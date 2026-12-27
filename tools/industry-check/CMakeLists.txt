@@ -1,0 +1,4 @@
+add_executable(openrts_industry_check src/main.cpp)
+set_target_properties(openrts_industry_check PROPERTIES OUTPUT_NAME openrts-industry-check)
+openrts_configure_target(openrts_industry_check)
+target_link_libraries(openrts_industry_check PRIVATE openrts_industry openrts_simulation openrts_assets openrts_formats openrts_core)

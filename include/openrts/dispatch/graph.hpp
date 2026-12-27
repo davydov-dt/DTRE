@@ -16,6 +16,7 @@
 // opened); what the dispatcher asks for comes back in Context::actions:
 //   graph.select:train:<number>   a click on a thread or its number (also sets GraphView::selected)
 //   graph.select:window:<index>   a click on a possession
+//   graph.select:limit:<index>    a click on a warning's plate
 //   graph.select:alarm:<index>    a click on a forecast alarm
 //   graph.open:<station>          a station's name clicked: opened into its tracks
 //   graph.fold:<station>          and folded back
@@ -26,6 +27,7 @@
 //   graph.mark:<id>               a click on a mark (GraphSign::id)
 //   graph.now                     «К „сейчас“» pressed (the view has moved its time itself)
 //   graph.select:station:<name>   a station's plate clicked in the mini-diagram beside it
+//   and what the host's own buttons ask (GraphView::buttons)
 //
 // The wheel scrolls the stations, Shift+wheel the time, Ctrl+wheel changes
 // the height; by default the whole line fits the view's height, its rows no
@@ -98,6 +100,20 @@ struct GraphWindow {
     double end = 0.0;
 };
 
+// A warning of a speed restriction («предупреждение»): an amber band over
+// its kilometres and its time, with a plate of its track and speed («I · 40»)
+// where it begins on the screen; on a station, along its axis or over the
+// tracks it names (all of them when none are).
+struct GraphLimit {
+    std::string station;
+    std::vector<std::string> tracks;
+    double km_from = 0.0; // on a stretch
+    double km_to = 0.0;
+    double begin = 0.0;
+    std::optional<double> end; // none: until it is ended
+    std::string text;          // the plate's
+};
+
 // A forecast alarm: a red ring with «!» on the threads.
 struct GraphAlarm {
     GraphPoint at;
@@ -135,7 +151,8 @@ struct GraphNote {
 //   "held"      a train held before a closed entry signal: a red bar over
 //               its thread from when it stopped until it went on (`until`;
 //               none: it still stands, the bar runs to «сейчас»);
-//   "overtime"  a running time over its norm: an amber «+3 мин» at the arrival.
+//   "overtime"  a running time over its norm: an amber «+3 мин» at the arrival;
+//   "hand"      a train's arrival, departure or passing put by hand: a ring on its thread.
 struct GraphSign {
     std::string id;
     std::string kind;
@@ -165,6 +182,12 @@ struct GraphRows {
     [[nodiscard]] bool scrolls() const { return content > shown + 1.0f; }
 };
 
+// A possession where draw_graph has drawn it (one over tracks that do not lie side by side has several).
+struct GraphShape {
+    std::size_t index = 0; // of GraphView::windows
+    ImVec2 quad[4];        // the left top corner first, clockwise
+};
+
 struct GraphView {
     std::vector<GraphStation> stations;
     double begin = 12 * 60.0; // the time shown
@@ -174,12 +197,13 @@ struct GraphView {
     std::optional<double> now;
     std::vector<GraphTrain> trains;
     std::vector<GraphWindow> windows;
+    std::vector<GraphLimit> limits;
     std::vector<GraphAlarm> alarms;
     std::vector<GraphGhost> ghosts;
     std::vector<GraphNote> notes;
     std::vector<GraphSign> signs;
     std::optional<GraphPick> pick; // set with graph.mark.at
-    std::string selected; // "train:2406", "window:0", "alarm:0"; empty: nothing
+    std::string selected; // "train:2406", "window:0", "limit:0", "alarm:0"; empty: nothing
     std::string hover;    // a train's number: its card is shown as if the pointer were on its thread (a script, a capture)
 
     // The view's own settings (the tools' row and the mouse change them).
@@ -192,11 +216,16 @@ struct GraphView {
     float names_width = 180.0f; // the names' column: at least this, wider for a long name
     float track_step = 14.0f;  // px between the tracks of an opened station
 
+    std::vector<std::pair<std::string, std::string>> buttons; // the tools' row's last ones, the host's: the words, the action
+
     std::string hint; // the tools' row's right: what the graph waits for now
     Tone hint_tone = Tone::info;
     std::vector<LegendItem> legend_marks; // the legend's third row when not the usual one
 
-    GraphRows rows; // set by draw_graph
+    GraphRows rows;                 // set by draw_graph
+    std::vector<GraphShape> shapes; // and the possessions it shows
+    std::vector<std::pair<std::size_t, ImRect>> limit_bands; // the warnings' bands (the index of GraphView::limits)
+    std::vector<std::pair<std::size_t, ImRect>> limit_plates; // and their plates
 };
 
 // The least gap between two stations' lines, px: «Высота: все станции по окну» spreads the
@@ -223,6 +252,13 @@ struct GraphKind {
 // "12:42", "12:42:30" → minutes; and back ("12:42"; with_seconds: "12:42:30").
 [[nodiscard]] double graph_time(std::string_view text);
 [[nodiscard]] std::string graph_time_text(double minutes, bool with_seconds = false);
+// What a dispatcher typed as a time («12:42», «9:05», «1242», «9.05»): minutes of the day; none: it is no time.
+[[nodiscard]] std::optional<int> typed_clock(std::string_view text);
+// The moment (minutes, as the graph's) when a clock shows that: the nearest to `near_by`; the first after `after`.
+[[nodiscard]] double clock_near(int clock, double near_by);
+[[nodiscard]] double clock_after(int clock, double after);
+// A stretch's track by its name: an odd one leans «\», an even one «/»; a name that says neither, by the way it runs.
+[[nodiscard]] bool odd_track(std::string_view name, int normal_dir);
 
 // A point of the graph in words: «12:42 · Берёзово, путь 3», «12:42 · Сосновка — Берёзово».
 [[nodiscard]] std::string graph_place_text(const GraphView& view, const GraphPoint& point);

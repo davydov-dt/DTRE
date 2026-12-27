@@ -29,7 +29,10 @@
 // frame saw it (the point that far from its eye; a point of the car the eye
 // rides in moved with it, effects.previous_riding). With the light kept in
 // the world (effects.cache.x, effects/radiance_cache_common) its cell's
-// light first: what the last frame did not see too. A ray up: its light, in
+// light where the last frame did not see that very face (kept_face). The
+// cells first for all until 2026-12-25: a cell is 1.5 to 3 % of the distance
+// wide (a metre at 40 m), and a rail or a platform's edge a hand away lit the
+// ballast as bright as the brightest thing in its cell. A ray up: its light, in
 // place of the sky's there. A ray down: its light, less the ground's the
 // sky's light has (the blur takes that off), so a platform under its lamps
 // lights a car's side at night, the ground in a car's shade lights it less.
@@ -111,6 +114,36 @@ fn kept_at(point: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(riding.rgb, select(0.0, 1.0, riding.a > 0.5));
 }
 
+// The last frame's light at `point`, of the very face there (its normal):
+// rgb, a 1 where the eye saw it - the face towards it, the frame's point
+// within a pixel or two along it (kept_where's 3 % let by what lay behind a
+// post, a car's far side); else a 0.
+fn kept_face_where(point: vec3<f32>, normal: vec3<f32>, trains: bool) -> vec4<f32> {
+    let to_eye = effects.previous_eye.xyz - point;
+    let far = length(to_eye);
+    let slant = dot(normal, to_eye) / far;
+    if (slant < 0.05) { return vec4<f32>(0.0); }
+    let clip = effects.previous_clip * vec4<f32>(point, 1.0);
+    if (clip.w <= 0.0) { return vec4<f32>(0.0); }
+    let ndc = clip.xy / clip.w;
+    if (any(abs(ndc) > vec2<f32>(1.0))) { return vec4<f32>(0.0); }
+    let size = vec2<i32>(textureDimensions(kept_light));
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let texel = textureLoad(kept_light, clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - 1), 0);
+    // Two of its texels, along the face.
+    let along = far * 4.0 * abs(effects.inv_projection[1][1]) / f32(size.y) / max(slant, 0.1);
+    if (texel.a == 0.0 || (texel.a < 0.0) != trains || abs(abs(texel.a) - far) > 0.02 + 0.0005 * far + along) { return vec4<f32>(0.0); }
+    return vec4<f32>(texel.rgb, 1.0);
+}
+
+// A train's point where the car the eye rides in had it, else where it stood
+// (kept_at's order).
+fn kept_face(point: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    let riding = kept_face_where((effects.previous_riding * vec4<f32>(point, 1.0)).xyz, normal, true);
+    if (riding.a > 0.5) { return riding; }
+    return kept_face_where(point, normal, false);
+}
+
 @compute @workgroup_size(8, 8)
 fn ray_sky(@builtin(global_invocation_id) id: vec3<u32>) {
     // The rays' grid (sky_raw): the frame's pixels or every second one on
@@ -161,10 +194,12 @@ fn ray_sky(@builtin(global_invocation_id) id: vec3<u32>) {
     let thrown = effects.light.x > 0.5;
 
     // Pixel p's place in its 5 x 5 block, as the sun's points: any block
-    // has all 25, any 5 of a row or a column every radius band.
+    // has all 25, any 5 of a row or a column every radius band; another each
+    // frame (7 on: all 25 in as many frames), so a pixel's own frames
+    // averaged have every band too.
     let x = u32(p.x) % 5u;
     let y = u32(p.y) % 5u;
-    let i = 5u * ((x + 2u * y) % 5u) + y;
+    let i = (5u * ((x + 2u * y) % 5u) + y + 7u * (effects.cache.y % 25u)) % 25u;
     let count = max(u32(effects.rays.y), 1u);
     let total = f32(25u * count);
     // This pixel's own turn and place within its bands, beside the frame's.
@@ -194,15 +229,21 @@ fn ray_sky(@builtin(global_invocation_id) id: vec3<u32>) {
             if (meets.at < 0.0) { seen = seen + dot(meets.through, vec3<f32>(0.2126, 0.7152, 0.0722)); }
         }
         if (!thrown || meets.at < 0.0) { continue; }
-        // The light kept in the world first (effects/radiance_cache_common:
-        // what is off the screen or hidden too; the cell of the surface met,
-        // effects/ray_hit, its normal's face, made with its material), else
-        // the last frame's; else an unlit surface's own light.
+        // The last frame's where the eye saw this very face (effects/ray_hit
+        // knows its normal); else the light kept in the world
+        // (effects/radiance_cache_common: what is off the screen or hidden
+        // too; the cell of the surface met, its normal's face, made with its
+        // material); else the last frame's near there; else an unlit
+        // surface's own light.
         let hit = base + towards * meets.at;
         let surface = ray_surface(meets, towards);
-        var met = cache_light_at(hit, towards, vec2<f32>(white_noise(p, 2u + 2u * k), white_noise(p, 3u + 2u * k)), true,
+        var met = vec4<f32>(0.0);
+        if (surface.known.x == 1u) { met = kept_face(hit, surface.normal); }
+        if (met.a < 0.5) {
+            met = cache_light_at(hit, towards, vec2<f32>(white_noise(p, 2u + 2u * k), white_noise(p, 3u + 2u * k)), true,
                                  select(vec3<f32>(0.0), surface.normal, surface.known.x == 1u),
                                  vec4<f32>(surface.albedo, f32(surface.known.y)), surface.emission);
+        }
         if (met.a < 0.5) { met = kept_at(hit); }
         if (met.a < 0.5) { met = ray_surface_own_light(surface); }
         if (going_up) {

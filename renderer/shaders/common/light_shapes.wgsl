@@ -61,13 +61,26 @@ struct Light {
     diffuse: vec4<f32>,
     ambient: vec4<f32>,
     position: vec3<f32>,
+    opening: f32, // light_misses
     direction: vec3<f32>,
+    ahead: f32, // light_misses
     size: vec4<f32>,
     translation: mat4x4<f32>,
     kind: vec4<f32>,
     attenuation: vec4<f32>,
     array_step: vec4<f32>,
 };
+// Whether a lamp's cone misses a point, by four of its numbers (light_cone_test,
+// rts_light_shapes.hpp): asked before the rest of the lamp is read. Of the
+// lamps on a cluster's list most miss a given point (a night station: 16 on
+// the list, 3 that light it). The slack (0.001 square metres, 1 cm back) is
+// for a point next to the lamp, where a float's step tells.
+fn light_misses(position: vec3<f32>, opening: f32, direction: vec3<f32>, ahead: f32, world: vec3<f32>) -> bool {
+    let away = world - position;
+    let along = dot(away, direction);
+    return opening >= 0.0 && (along <= -0.01 || along > ahead || dot(away, away) > along * along * opening + 0.001);
+}
+
 // Contribution factor of an additional RTS light source (lights.glsl).
 // Returns a negative value when the fragment is outside the light.
 fn light_factor(light: Light, world: vec4<f32>, normal: vec3<f32>) -> f32 {

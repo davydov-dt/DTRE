@@ -9,9 +9,13 @@
 // cell with no data (the sea), the User-Agent, a cancel; one's own files
 // (a missing one named); the heights on an MSTS tile's grid where the data
 // says, only the tiles chosen, fading into ground left beside them, only
-// inside a box; and the Ground tool in a project with no ground: the relief
-// loaded, shown, applied as one step of the undo, the route's start moved
-// there, the credits written.
+// inside a box; and the Ground tool in a project with no ground: the place
+// clicked is its start tile 0, 0, tied there in the same step of the undo as
+// the relief, its shape on the ground's own metres (the heights at known
+// metres against the ellipsoid's), a second piece beside it from the same
+// point, the place kept, built, read back by the game; a project already on
+// MSTS's map (its ground, its start) as before: the route's start moved to
+// the relief, tied by hand and undone; the credits written; MCP.
 
 #include <algorithm>
 #include <atomic>
@@ -23,6 +27,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <numbers>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,6 +47,8 @@
 #include <openrts/editor/terrain_edit.hpp>
 #include <openrts/editor/world.hpp>
 #include <openrts/formats/msts_geo.hpp>
+#include <openrts/formats/route_geo.hpp>
+#include <openrts/formats/route_world.hpp>
 #include <openrts/project/build.hpp>
 #include <openrts/project/project.hpp>
 #include <openrts/scene/scene.hpp>
@@ -77,14 +84,22 @@ double land(const double latitude, const double longitude) {
     return 200.0 + 100.0 * (latitude - 53.0) + 50.0 * (longitude - 87.0);
 }
 
+// Steep land for the places of things: 5.4 cm a metre north, 6.7 east at 53.2 N.
+double steep(const double latitude, const double longitude) {
+    return 1000.0 + 6000.0 * (latitude - 53.2) + 4500.0 * (longitude - 87.13);
+}
+
+// Where RTS's routes lie (no point of their own).
+const formats::RouteGeo on_msts;
+
 // An HGT of a cell (n posts a side) of the land, rounded as SRTM's are.
-std::string hgt_of(const DemCell& cell, const int n = 1201) {
+std::string hgt_of(const DemCell& cell, const int n = 1201, double (*const ground)(double, double) = land) {
     std::string bytes(static_cast<std::size_t>(n) * n * 2, '\0');
     for (int r = 0; r < n; ++r)
         for (int c = 0; c < n; ++c) {
             const double latitude = cell.south + 1.0 - static_cast<double>(r) / (n - 1);
             const double longitude = cell.west + static_cast<double>(c) / (n - 1);
-            const auto v = static_cast<std::int16_t>(std::lround(land(latitude, longitude)));
+            const auto v = static_cast<std::int16_t>(std::lround(ground(latitude, longitude)));
             const auto i = (static_cast<std::size_t>(r) * n + c) * 2;
             bytes[i] = static_cast<char>((static_cast<std::uint16_t>(v) >> 8) & 0xFF);
             bytes[i + 1] = static_cast<char>(static_cast<std::uint16_t>(v) & 0xFF);
@@ -328,6 +343,7 @@ std::string tiff_of(const Tiff& t) {
 // sea), counting its calls and keeping the User-Agent asked with.
 struct FakeServer {
     std::atomic<int> calls{0};
+    double (*ground)(double, double) = land;
     std::string user_agent;
     std::vector<std::string> urls;
     DemFetch fetch() {
@@ -343,7 +359,7 @@ struct FakeServer {
                 (void)sink("<Error>NoSuchKey</Error>", 24);
                 return response;
             }
-            const auto body = gzip_of(hgt_of(*cell));
+            const auto body = gzip_of(hgt_of(*cell, 1201, ground));
             response.status = 200;
             for (std::size_t i = 0; i < body.size(); i += 65536)
                 if (!sink(body.data() + i, (std::min)(body.size() - i, std::size_t{65536}))) {
@@ -581,7 +597,7 @@ void loading_and_cache() {
     const auto cache = fs::temp_directory_path() / "openrts-editor-dem-cache";
     std::error_code ec;
     fs::remove_all(cache, ec);
-    const auto tile = tile_at(53.76, 87.13);
+    const auto tile = tile_at(on_msts, 53.76, 87.13);
     check(tile.has_value(), "Novokuznetsk on MSTS's map");
     if (!tile) return;
     std::atomic<bool> cancel{false};
@@ -606,12 +622,12 @@ void loading_and_cache() {
     check(second.ok() && second.cached == 1 && second.downloaded == 0 && asked == 0, "from the cache, the network not asked: " + second.error);
     check(second.image.values == first.image.values, "the same heights");
     // Offline with the cell missing: one line saying so.
-    const auto other = tile_at(53.2, 86.4);
+    const auto other = tile_at(on_msts, 53.2, 86.4);
     const auto failed = load_dem(request_for(*other, cache), offline, cancel);
     check(!failed.ok() && failed.error.find("N53E086") != std::string::npos && failed.error.find('\n') == std::string::npos,
           "offline, not in the cache: " + failed.error);
     // A tile across 54 N: the cell north of it has no data (the sea): 0 m there, remembered.
-    const auto edge = tile_at(54.0, 87.5);
+    const auto edge = tile_at(on_msts, 54.0, 87.5);
     server.calls = 0;
     const auto sea = load_dem(request_for(*edge, cache), server.fetch(), cancel);
     check(sea.ok() && sea.none.size() == 1 && sea.none[0] == "N54E087", "a cell with no data: " + sea.error);
@@ -633,7 +649,7 @@ void loading_and_cache() {
             while (sink(chunk.data(), chunk.size())) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return platform::HttpResponse{.status = 200, .error = "stopped by the receiver"};
         });
-        loader.start(request_for(*tile_at(52.5, 85.5), cache));
+        loader.start(request_for(*tile_at(on_msts, 52.5, 85.5), cache));
         while (!started) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         check(loader.busy(), "busy while it downloads");
         loader.cancel();
@@ -658,7 +674,7 @@ void own_files() {
     std::error_code ec;
     fs::remove_all(folder, ec);
     fs::create_directories(folder / "empty");
-    const auto tile = *tile_at(53.76, 87.13);
+    const auto tile = *tile_at(on_msts, 53.76, 87.13);
     std::atomic<bool> cancel{false};
     DemRequest r;
     r.source = DemSourceKind::files;
@@ -676,7 +692,7 @@ void own_files() {
 }
 
 void onto_tiles() {
-    const auto tile = *tile_at(53.76, 87.13);
+    const auto tile = *tile_at(on_msts, 53.76, 87.13);
     const auto cache = fs::temp_directory_path() / "openrts-editor-dem-tiles";
     std::error_code ec;
     fs::remove_all(cache, ec);
@@ -746,116 +762,332 @@ void onto_tiles() {
     fs::remove_all(cache, ec);
 }
 
-void in_a_project() {
-    const auto work = fs::temp_directory_path() / "openrts-editor-dem-project";
-    std::error_code ec;
-    fs::remove_all(work, ec);
+// A project open in the Ground tool, its settings read, the server's data.
+struct Opened {
+    fs::path work;
+    project::Project made;
+    core::Vfs vfs; // outlives the content read through it
+    std::shared_ptr<assets::RouteContent> content;
+    World world;
+    FrameState frame;
+    Bridge bridge;
+    TerrainTools tools;
+    FakeServer server;
+    TerrainFrame terrain_frame;
     std::string error;
-    auto made = project::create_project(work / "p", "Relief", "Relief_test", error);
-    check(made.has_value(), "a project is made: " + error);
-    if (!made) return;
-    check(project::write_route_scene(*made, error), "its route scene: " + error);
-    const auto out = work / "out" / "Relief_test";
-    const auto built = project::build_project(*made, {.output = out, .jobs = 2, .version = "test"});
-    check(built.ok(), "the project builds: " + built.error);
-    auto vfs = std::make_shared<core::Vfs>();
-    vfs->mount_directory(out, {.mount_point = *core::VirtualPath::parse("ROUTES/Relief_test")});
-    vfs->build_index();
-    std::shared_ptr<assets::RouteContent> content = assets::RouteContent::open(*vfs, *core::VirtualPath::parse("ROUTES/Relief_test"));
-    ImGui::CreateContext();
-    {
-        World world;
-        check(world.attach(*made, content, error) && world.active(), "the world attaches: " + error);
-        FrameState frame;
+
+    // `before`: the project changed before its route scene is written.
+    Opened(const std::string& name, const std::function<void(project::Project&)>& before = {}) : work(fs::temp_directory_path() / name) {
+        std::error_code ec;
+        fs::remove_all(work, ec);
+        auto created = project::create_project(work / "p", "Relief", "Relief_test", error);
+        check(created.has_value(), "a project is made: " + error);
+        if (!created) return;
+        made = *created;
+        if (before) before(made);
+        check(project::write_route_scene(made, error), "its route scene: " + error);
+        build();
+        vfs.mount_directory(work / "out" / "Relief_test", {.mount_point = *core::VirtualPath::parse("ROUTES/Relief_test")});
+        vfs.build_index();
+        content = assets::RouteContent::open(vfs, *core::VirtualPath::parse("ROUTES/Relief_test"));
+        check(content && world.attach(made, content, error) && world.active(), "the world attaches: " + error);
         frame.route_content = content;
-        const Bridge bridge;
-        TerrainTools tools;
-        const auto set_start_tile = [&](const std::int32_t x, const std::int32_t z, std::string& e) {
-            auto next = *made;
-            next.start_tile_x = x;
-            next.start_tile_z = z;
-            if (!project::save_project(next, e)) return false;
-            made->start_tile_x = x;
-            made->start_tile_z = z;
-            return true;
-        };
-        const TerrainFrame terrain_frame{.frame = &frame,
-                                         .bridge = &bridge,
-                                         .project = &*made,
-                                         .world = &world,
-                                         .tab = Tab::edit,
-                                         .tool = Tool::terrain,
-                                         .set_start_tile = set_start_tile};
+        terrain_frame = {.frame = &frame,
+                         .bridge = &bridge,
+                         .project = &made,
+                         .world = &world,
+                         .tab = Tab::edit,
+                         .tool = Tool::terrain,
+                         .set_start_tile = [this](const std::int32_t x, const std::int32_t z, std::string& e) {
+                             auto next = made;
+                             next.start_tile_x = x;
+                             next.start_tile_z = z;
+                             if (!project::save_project(next, e)) return false;
+                             made = next;
+                             return true;
+                         }};
         tools.update(terrain_frame);
-        const auto cache = work / "dem-cache";
-        const auto settings = core::json5::parse("{geodata: {cache: " + core::json5::quote(core::path_text(cache)) + ", smoothing: 0}}");
+        const auto settings =
+            core::json5::parse("{geodata: {cache: " + core::json5::quote(core::path_text(work / "dem-cache")) + ", smoothing: 0}}");
         tools.load_settings(*settings.value);
         check(tools.geodata_request().smoothing == 0, "the settings read");
-        FakeServer server;
         tools.set_geodata_fetch(server.fetch());
         tools.set_mode(TerrainMode::geodata);
-        check(tools.project_without_ground(), "a project with no ground");
-        // Its new ground set: a tile the relief makes is covered with it, as "Add ground" covers one.
-        made->new_ground.material = "Ground.material.json5";
-        const auto tile = *tile_at(53.76, 87.13);
-        check(tools.geodata_load({tile}, std::nullopt, error), "loading: " + error);
+    }
+    ~Opened() {
+        tools.update({.frame = nullptr, .bridge = &bridge, .project = nullptr, .world = &world});
+        world.detach();
+        content.reset();
+        std::error_code ec;
+        fs::remove_all(work, ec);
+    }
+    void build() {
+        const auto result = project::build_project(made, {.output = work / "out" / "Relief_test", .jobs = 2, .version = "test"});
+        check(result.ok(), "the project builds: " + result.error);
+    }
+    // The built route's description, as the game and the server read it.
+    [[nodiscard]] formats::RouteDefinition route_file() const {
+        core::Vfs game;
+        game.mount_directory(work / "out" / "Relief_test", {.mount_point = *core::VirtualPath::parse("ROUTES/Relief_test")});
+        game.build_index();
+        return formats::load_route_definition(game, *core::VirtualPath::parse("ROUTES/Relief_test"));
+    }
+    [[nodiscard]] scene::Object* route_object() {
+        auto* scene = world.scene(SceneKey::route_scene());
+        if (!scene) return nullptr;
+        for (auto* root : scene->roots())
+            if (root->get<assets::Route>()) return root;
+        return nullptr;
+    }
+    [[nodiscard]] std::optional<TerrainKey> start() {
+        const auto* object = route_object();
+        const auto* route = object ? object->get<assets::Route>() : nullptr;
+        return route && route->has_start ? std::optional(TerrainKey{route->start_tile_x, route->start_tile_z}) : std::nullopt;
+    }
+    [[nodiscard]] bool has_place() {
+        const auto* object = route_object();
+        return object && object->get<assets::RouteAnchor>();
+    }
+    // The relief of these tiles loaded and shown.
+    void show(const std::vector<TerrainKey>& tiles) {
+        check(tools.geodata_load(tiles, std::nullopt, error), "loading: " + error);
         tools.geodata_wait();
         tools.update(terrain_frame);
         check(tools.previewing() && !tools.geodata_busy(), "shown when loaded: " + tools.geodata_status());
-        check(tools.has_ground(tile.first, tile.second), "the tile shown");
-        const auto steps = world.undo().size();
-        const auto result = tools.geodata_apply();
-        check(result.changed && world.undo().size() == steps + 1 && world.undo().undo_name() == ui::tr("Relief from geodata"),
-              "applied: one step of the undo: " + world.undo().undo_name());
-        check(made->start_tile_x == tile.first && made->start_tile_z == tile.second, "project.json5's start there");
-        {
-            const auto made_tile = tools.tiles().shared(tile.first, tile.second);
-            check(made_tile && made_tile->layers.size() == 1 && made_tile->layers[0].material == "Ground.material.json5",
-                  "the made tile covered with the project's new ground");
+    }
+    // How far the heights are at the worst from `ground` at points of a
+    // tile, their places by `place`(x, z): metres on the route -> degrees.
+    [[nodiscard]] double worst(const TerrainKey& tile, double (*ground)(double, double),
+                               const std::function<formats::GeoPoint(double, double)>& place) {
+        double most = 0.0;
+        for (const auto& [x, z] : {std::pair{0.0, 0.0}, std::pair{-1000.0, 900.0}, std::pair{1000.0, -1000.0}, std::pair{512.0, 256.0}, std::pair{960.0, 960.0}}) {
+            const double at_x = tile.first * formats::route_tile_size + x, at_z = tile.second * formats::route_tile_size + z;
+            const auto h = tools.tiles().height({at_x, at_z});
+            const auto g = place(at_x, at_z);
+            most = (std::max)(most, h ? std::abs(*h - ground(g.latitude, g.longitude)) : 1e9);
         }
-        const auto start_of = [&]() -> std::optional<TerrainKey> {
-            auto* scene = world.scene(SceneKey::route_scene());
-            if (!scene) return std::nullopt;
-            for (auto* root : scene->roots())
-                if (const auto* route = root->get<assets::Route>(); route && route->has_start) return TerrainKey{route->start_tile_x, route->start_tile_z};
-            return std::nullopt;
-        };
-        check(start_of() == tile, "the route starts there");
-        std::ifstream credits(made->content() / "ELEVATION_CREDITS.txt", std::ios::binary);
-        const std::string text((std::istreambuf_iterator<char>(credits)), std::istreambuf_iterator<char>());
-        check(text.find("Terrain Tiles") != std::string::npos && text.find("U.S. Geological Survey") != std::string::npos, "the credits written");
-        const auto h = tools.tiles().height({tile.first * formats::route_tile_size, tile.second * formats::route_tile_size});
-        const auto g = formats::msts_geo_point(tile.first, tile.second, 0.0, 0.0);
-        check(h && g && near(*h, land(g->latitude, g->longitude), 1.0), "the relief there");
-        world.undo().undo();
-        check(!tools.tiles().loaded(tile.first, tile.second) && start_of() != tile, "undone: no tile, the start back");
-        world.undo().redo();
-        check(tools.tiles().loaded(tile.first, tile.second) && start_of() == tile, "redone");
-        // The MCP tool: a load, its status, a cancel.
+        return most;
+    }
+    std::string mcp(const std::string& arguments) {
         mcp::Endpoint endpoint({.name = "openrts-editor", .title = "test", .version = "0", .instructions = "test"}, "t", 1);
         tools.add_tools(endpoint);
-        const auto call = [&](const std::string& arguments) {
-            mcp::HttpRequest request{.method = "POST", .target = "/mcp",
-                                     .body = R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"terrain_geodata","arguments":)" + arguments + "}}"};
-            request.headers.emplace_back("Content-Type", "application/json");
-            request.headers.emplace_back("Authorization", "Bearer t");
-            return endpoint.handle(request).body;
-        };
-        auto answer = call(R"({"action":"load","point":"53.76, 87.13"})");
-        check(answer.find("loading") != std::string::npos, "terrain_geodata load: " + answer);
-        tools.geodata_wait();
-        tools.update(terrain_frame);
-        answer = call(R"({"action":"status"})");
-        check(answer.find("tiles_changed") != std::string::npos, "terrain_geodata status: " + answer);
-        answer = call(R"({"action":"cancel"})");
-        check(!tools.previewing(), "terrain_geodata cancel: " + answer);
-        answer = call(R"({"action":"load","point":"not a place"})");
-        check(answer.find("\"isError\": true") != std::string::npos || answer.find("\"isError\":true") != std::string::npos, "a bad place refused: " + answer);
-        tools.update({.frame = nullptr, .bridge = &bridge, .project = nullptr, .world = &world});
-        world.detach();
+        mcp::HttpRequest request{.method = "POST", .target = "/mcp",
+                                 .body = R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"terrain_geodata","arguments":)" + arguments + "}}"};
+        request.headers.emplace_back("Content-Type", "application/json");
+        request.headers.emplace_back("Authorization", "Bearer t");
+        return endpoint.handle(request).body;
     }
+};
+
+[[nodiscard]] bool refused(const std::string& answer) {
+    return answer.find("\"isError\": true") != std::string::npos || answer.find("\"isError\":true") != std::string::npos;
+}
+
+// Metres north and east of a place on WGS 84 as degrees, by the ellipsoid's
+// radii there (within 0.1 m over 3 km): the projection not asked.
+[[nodiscard]] std::function<formats::GeoPoint(double, double)> metres_from(const double latitude, const double longitude) {
+    constexpr double degrees = std::numbers::pi / 180.0, a = 6378137.0, f = 1.0 / 298.257223563, e2 = f * (2.0 - f);
+    const double s = std::sin(latitude * degrees), w = 1.0 - e2 * s * s;
+    const double north = a * (1.0 - e2) / std::pow(w, 1.5) * degrees, east = a / std::sqrt(w) * std::cos(latitude * degrees) * degrees;
+    return [=](const double x, const double z) { return formats::GeoPoint{latitude + z / north, longitude + x / east}; };
+}
+
+// A new project: the first click is its start tile's place.
+void new_project() {
+    Opened p("openrts-editor-dem-project");
+    if (!p.world.active()) return;
+    p.server.ground = steep;
+    auto& tools = p.tools;
+    check(tools.project_without_ground() && tools.place_open() && !p.has_place(), "a project with no ground and no place");
+    check(!tools.route_geo().anchor(), "its geodata on MSTS's map till then");
+    // Tiles by their numbers alone are nowhere.
+    check(!tools.geodata_load({{0, 0}}, std::nullopt, p.error) && !p.error.empty() && !tools.geodata_busy(), "tile 0, 0 has no place yet: " + p.error);
+    // A heightmap by degrees neither.
+    HeightmapSettings by_degrees;
+    by_degrees.file = p.work / "heights.raw";
+    by_degrees.format = HeightmapFormat::raw16;
+    by_degrees.width = by_degrees.height = 2;
+    by_degrees.geographic = true;
+    by_degrees.north = 53.205;
+    by_degrees.south = 53.195;
+    by_degrees.west = 87.12;
+    by_degrees.east = 87.14;
+    write(by_degrees.file, std::string("\x10\x27\x10\x27\x10\x27\x10\x27", 8)); // 10000, four times
+    check(!tools.preview_heightmap(by_degrees, true, p.error) && !p.error.empty() && !tools.previewing(), "a heightmap by degrees has none either: " + p.error);
+    // Its new ground set: a tile the relief makes is covered with it, as "Add ground" covers one.
+    p.made.new_ground.material = "Ground.material.json5";
+    // A click somewhere, then where it goes; Ctrl adds the tile east of it.
+    const formats::GeoPoint at{53.2, 87.13};
+    const auto near_it = metres_from(at.latitude, at.longitude);
+    tools.geodata_choose({53.6, 86.2}, false);
+    tools.geodata_choose(at, false);
+    check(tools.geodata_chosen() == std::vector<TerrainKey>{{0, 0}}, "the start tile chosen, wherever the click is");
+    const auto shown = tools.route_geo().anchor();
+    check(shown && *shown == formats::GeoAnchor{.latitude = at.latitude, .longitude = at.longitude} && !p.has_place(), "its middle at the last click, nothing written yet");
+    tools.geodata_choose(near_it(2048.0, 100.0), true);
+    check(tools.geodata_chosen() == std::vector<TerrainKey>{{0, 0}, {1, 0}}, "Ctrl and a click: the tile there");
+    tools.geodata_choose(near_it(2048.0, 100.0), true);
+    // Loaded, applied: the relief and the place one step.
+    p.show(tools.geodata_chosen());
+    check(tools.has_ground(0, 0), "tile 0, 0 shown");
+    const auto steps = p.world.undo().size();
+    const auto result = tools.geodata_apply();
+    check(result.changed && p.world.undo().size() == steps + 1 && p.world.undo().undo_name() == ui::tr("Relief from geodata"),
+          "applied: one step of the undo: " + p.world.undo().undo_name());
+    const auto anchor = assets::scene_geo_anchor(*p.world.scene(SceneKey::route_scene()));
+    check(anchor == formats::GeoAnchor{.latitude = at.latitude, .longitude = at.longitude} && !tools.place_open(), "the place written with it");
+    check(p.start() == TerrainKey{0, 0} && p.made.start_tile_x == 0 && p.made.start_tile_z == 0, "the route starts where it did");
+    {
+        const auto tile = tools.tiles().shared(0, 0);
+        check(tile && tile->layers.size() == 1 && tile->layers[0].material == "Ground.material.json5", "the made tile covered with the project's new ground");
+    }
+    // Every metre of it a metre of the ground, north up.
+    const auto off = p.worst({0, 0}, steep, near_it);
+    check(off < 1.5, "the relief undistorted: off by " + std::to_string(off) + " m at most");
+    std::ifstream credits(p.made.content() / "ELEVATION_CREDITS.txt", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(credits)), std::istreambuf_iterator<char>());
+    check(text.find("Terrain Tiles") != std::string::npos && text.find("U.S. Geological Survey") != std::string::npos, "the credits written");
+    // Undone with its place, and done again.
+    p.world.undo().undo();
+    tools.update(p.terrain_frame);
+    check(!tools.tiles().loaded(0, 0) && !p.has_place() && tools.place_open() && !tools.route_geo().anchor(), "undone: no tile, no place");
+    p.world.undo().redo();
+    tools.update(p.terrain_frame);
+    check(tools.tiles().loaded(0, 0) && p.has_place() && tools.route_geo().anchor() == anchor, "redone: both");
+    // A second piece, chosen by its own place: beside the first, from the same point.
+    tools.geodata_choose(near_it(2048.0, 2048.0), false);
+    tools.geodata_choose(near_it(2048.0, 0.0), true);
+    check(tools.geodata_chosen() == std::vector<TerrainKey>{{1, 1}, {1, 0}}, "the tiles beside it");
+    p.show(tools.geodata_chosen());
+    check(tools.geodata_apply().changed && tools.route_geo().anchor() == anchor, "applied, the place as it was");
+    const auto second = p.worst({1, 1}, steep, near_it);
+    check(second < 1.5, "undistorted too: off by " + std::to_string(second) + " m at most");
+    for (const double z : {-700.0, 0.0, 650.0}) {
+        const auto a = tools.tiles().height({1023.0, z}), b = tools.tiles().height({1025.0, z});
+        check(a && b && near(*b - *a, 2.0 * 4500.0 / 66900.0, 0.4), "no step where they meet");
+    }
+    // The heightmap by degrees goes by the project's place too: round tile 0, 0's middle.
+    by_degrees.multiplier = 0.1;
+    by_degrees.offset = 0.0;
+    check(tools.preview_heightmap(by_degrees, true, p.error), "a heightmap by degrees: " + p.error);
+    const auto middle = tools.tiles().height({0.0, 0.0}), outside = tools.tiles().height({0.0, 700.0});
+    check(middle && near(*middle, 1000.0, 0.5) && outside && *outside != 1000.0 && near(*outside, steep(53.2 + 700.0 / 111280.0, 87.13), 1.5),
+          "on its metres: " + std::to_string(middle.value_or(-1)) + ", " + std::to_string(outside.value_or(-1)));
+    tools.cancel_heightmap();
+    // Saved, built: the game reads where it is.
+    check(p.world.save(p.error), "saved: " + p.error);
+    p.build();
+    const auto route = p.route_file();
+    check(route.ok() && route.geo_anchor == anchor, "the built route's .trk says the place");
+    const auto latitude = formats::RouteGeo(route.geo_anchor).geo_point(0, 0, 0.0, 0.0);
+    check(latitude && near(latitude->latitude, 53.2, 1e-9), "and the game reads the latitude");
+    // MCP: the place read, set by a tile and a point, the ground kept; undone.
+    auto answer = p.mcp(R"({"action":"anchor"})");
+    check(answer.find("own") != std::string::npos && answer.find("53.2") != std::string::npos, "terrain_geodata anchor: " + answer);
+    const auto before = p.world.undo().size();
+    answer = p.mcp(R"({"action":"anchor","tile":[1,0],"point":"53.3, 87.2"})");
+    check(!refused(answer) && p.world.undo().size() == before + 1
+              && tools.route_geo().anchor() == formats::GeoAnchor{.tile_x = 1, .latitude = 53.3, .longitude = 87.2},
+          "tied by a tile and a point: " + answer);
+    check(tools.tiles().loaded(0, 0) && tools.tiles().loaded(1, 1), "the ground stays on its tiles");
+    p.world.undo().undo();
+    tools.update(p.terrain_frame);
+    check(tools.route_geo().anchor() == anchor, "undone");
+    answer = p.mcp(R"({"action":"anchor","map":"msts"})");
+    check(!refused(answer) && !tools.route_geo().anchor() && !tools.place_open() && p.has_place(), "on MSTS's map on purpose: " + answer);
+    check(refused(p.mcp(R"({"action":"anchor","point":"89, 10"})")), "past 85 degrees refused");
+}
+
+// The same by a box over the map, over MCP: its middle the start tile's.
+void new_project_by_box() {
+    Opened p("openrts-editor-dem-project-box");
+    if (!p.world.active()) return;
+    auto answer = p.mcp(R"({"action":"load","box":{"north":53.22,"south":53.18,"west":87.1,"east":87.16}})");
+    check(!refused(answer), "a box: " + answer);
+    p.tools.geodata_wait();
+    p.tools.update(p.terrain_frame);
+    check(p.tools.previewing() && p.tools.has_ground(0, 0) && p.tools.has_ground(1, 1) && p.tools.has_ground(-1, -1), "round tile 0, 0");
+    const auto anchor = p.tools.route_geo().anchor();
+    check(anchor && near(anchor->latitude, 53.2, 1e-9) && near(anchor->longitude, 87.13, 1e-9), "the box's middle");
+    // Cancelled: nothing written, the next place starts anew.
+    answer = p.mcp(R"({"action":"cancel"})");
+    check(!p.tools.previewing() && !p.has_place() && p.tools.place_open(), "cancelled: no place: " + answer);
+    answer = p.mcp(R"({"action":"map","point":"53.5, 86.5"})");
+    check(p.tools.route_geo().anchor() && near(p.tools.route_geo().anchor()->latitude, 53.5, 1e-9), "another place: " + answer);
+}
+
+// A project on MSTS's map already (a start there, as v0.79.0 left it, no
+// place written): its tiles as before; tied by hand and undone.
+void project_on_msts() {
+    const auto tile = *tile_at(on_msts, 53.76, 87.13);
+    const auto first = *tile_at(on_msts, 53.2, 86.9);
+    Opened p("openrts-editor-dem-project-msts", [&](project::Project& made) {
+        made.start_tile_x = first.first;
+        made.start_tile_z = first.second;
+    });
+    if (!p.world.active()) return;
+    auto& tools = p.tools;
+    check(tools.project_without_ground() && !tools.place_open() && p.start() == first, "a project that starts on MSTS's map");
+    tools.geodata_choose({53.76, 87.13}, false);
+    check(tools.geodata_chosen() == std::vector<TerrainKey>{tile}, "the tile there as before");
+    p.show({tile});
+    check(tools.has_ground(tile.first, tile.second), "the tile shown");
+    const auto steps = p.world.undo().size();
+    const auto result = tools.geodata_apply();
+    check(result.changed && p.world.undo().size() == steps + 1, "applied: one step of the undo");
+    check(p.made.start_tile_x == tile.first && p.made.start_tile_z == tile.second && p.start() == tile, "the start there");
+    check(!p.has_place() && !tools.route_geo().anchor(), "no place of its own");
+    const auto on_map = [](const double x, const double z) {
+        const TerrainKey key{static_cast<std::int32_t>(std::floor(x / 2048.0 + 0.5)), static_cast<std::int32_t>(std::floor(z / 2048.0 + 0.5))};
+        return *formats::msts_geo_point(key.first, key.second, x - key.first * 2048.0, z - key.second * 2048.0);
+    };
+    check(p.worst(tile, land, on_map) < 1.0, "the relief there");
+    p.world.undo().undo();
+    check(!tools.tiles().loaded(tile.first, tile.second) && p.start() == first, "undone: no tile, the start back");
+    p.world.undo().redo();
+    check(tools.tiles().loaded(tile.first, tile.second) && p.start() == tile, "redone");
+    tools.update(p.terrain_frame);
+    // Tied by its own point: where the tile lies now, the ground kept.
+    const auto middle = formats::msts_geo_point(tile.first, tile.second, 0.0, 0.0);
+    const auto before = p.world.undo().size();
+    const auto answer = p.mcp("{\"action\":\"anchor\",\"map\":\"own\"}");
+    const auto anchor = tools.route_geo().anchor();
+    check(!refused(answer) && p.world.undo().size() == before + 1 && anchor && anchor->tile_x == tile.first && anchor->tile_z == tile.second
+              && near(anchor->latitude, middle->latitude, 1e-9) && near(anchor->longitude, middle->longitude, 1e-9),
+          "tied where its start tile lies: " + answer);
+    check(tools.tiles().loaded(tile.first, tile.second), "the ground kept");
+    p.world.undo().undo();
+    tools.update(p.terrain_frame);
+    check(!p.has_place() && !tools.route_geo().anchor() && !tools.place_open(), "undone: MSTS's map again");
+    // The MCP tool: a load, its status, a cancel.
+    auto said = p.mcp(R"({"action":"load","point":"53.76, 87.13"})");
+    check(said.find("loading") != std::string::npos, "terrain_geodata load: " + said);
+    tools.geodata_wait();
+    tools.update(p.terrain_frame);
+    said = p.mcp(R"({"action":"status"})");
+    check(said.find("tiles_changed") != std::string::npos && said.find("msts") != std::string::npos, "terrain_geodata status: " + said);
+    said = p.mcp(R"({"action":"cancel"})");
+    check(!tools.previewing(), "terrain_geodata cancel: " + said);
+    said = p.mcp(R"({"action":"load","point":"not a place"})");
+    check(refused(said), "a bad place refused: " + said);
+}
+
+// A project of an RTS route with no ground there yet: MSTS's map too.
+void converted_project() {
+    Opened p("openrts-editor-dem-project-rts", [](project::Project& made) { made.converted_from = "Kuban"; });
+    if (!p.world.active()) return;
+    check(!p.tools.place_open() && !p.tools.route_geo().anchor(), "an RTS route's project is on MSTS's map");
+    p.tools.geodata_choose({53.76, 87.13}, false);
+    check(p.tools.geodata_chosen() == std::vector<TerrainKey>{*tile_at(on_msts, 53.76, 87.13)}, "its tiles by it");
+}
+
+void in_projects() {
+    ImGui::CreateContext();
+    new_project();
+    new_project_by_box();
+    project_on_msts();
+    converted_project();
     ImGui::DestroyContext();
-    fs::remove_all(work, ec);
 }
 
 } // namespace
@@ -870,7 +1102,7 @@ int main() {
     loading_and_cache();
     own_files();
     onto_tiles();
-    in_a_project();
+    in_projects();
     if (failures) {
         std::cerr << failures << " failure(s)\n";
         return 1;

@@ -1,7 +1,11 @@
 #include <openrts/assets/content_resolver.hpp>
 #include <openrts/assets/model_loader.hpp>
 
+#include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
+
+#include <algorithm>
+#include <exception>
 
 namespace openrts::assets {
 namespace {
@@ -43,6 +47,24 @@ const char* to_string(const AssetKind kind) noexcept {
 ContentResolver::ContentResolver(std::shared_ptr<const core::Vfs> vfs) : vfs_(std::move(vfs)) {}
 
 ContentResolver::ContentResolver(const ContentRoots& roots) : vfs_(mount(roots)) {}
+
+ResolutionResult ContentResolver::resolve_shape(const std::filesystem::path& shape, const AssetContext& context) const {
+    const auto name = core::path_text(shape);
+    auto result = resolve(AssetKind::shape, name, context);
+#ifdef _WIN32
+    // Until 2026-12-25 a route's .w was read with its names taken by the
+    // system's code page: a scene converted from one then has a Cyrillic name
+    // garbled, its bytes by that page the name itself.
+    if (!result.found() && std::any_of(name.begin(), name.end(), [](const char c) { return static_cast<unsigned char>(c) > 127; })) {
+        try {
+            if (auto garbled = resolve(AssetKind::shape, shape.string(), context); garbled.found()) return garbled;
+        } catch (const std::exception&) {
+            // Letters that page lacks: not garbled by it.
+        }
+    }
+#endif
+    return result;
+}
 
 ResolutionResult ContentResolver::resolve(const AssetKind kind,
                                           const std::string_view requested_path,

@@ -37,9 +37,14 @@ bool shares(const Atom& a, const Atom& b) {
 
 // Longest paths from x = 0; a positive cycle: its constraints.
 std::vector<std::size_t> longest(const std::size_t vars, const std::vector<Constraint>& cs, const std::vector<bool>& on, std::vector<double>& x) {
-    std::vector<std::vector<std::size_t>> out(vars);
+    // Each variable's constraints in their order, one after another: out[first[v]]..out[first[v + 1]].
+    std::vector<std::size_t> first(vars + 1, 0);
     for (std::size_t i = 0; i < cs.size(); ++i)
-        if (on[i]) out[cs[i].from].push_back(i);
+        if (on[i]) ++first[cs[i].from + 1];
+    for (std::size_t v = 0; v < vars; ++v) first[v + 1] += first[v];
+    std::vector<std::size_t> out(first[vars]), fill(first.begin(), first.end() - 1);
+    for (std::size_t i = 0; i < cs.size(); ++i)
+        if (on[i]) out[fill[cs[i].from]++] = i;
     x.assign(vars, 0.0);
     std::vector<int> count(vars, 0);
     std::vector<std::size_t> parent(vars, static_cast<std::size_t>(-1));
@@ -76,7 +81,8 @@ std::vector<std::size_t> longest(const std::size_t vars, const std::vector<Const
         const auto u = q.front();
         q.pop_front();
         queued[u] = false;
-        for (const auto ci : out[u]) {
+        for (std::size_t k = first[u]; k < first[u + 1]; ++k) {
+            const auto ci = out[k];
             const auto& c = cs[ci];
             if (x[u] + c.gap > x[c.to] + 1e-7) {
                 x[c.to] = x[u] + c.gap;
@@ -87,7 +93,7 @@ std::vector<std::size_t> longest(const std::size_t vars, const std::vector<Const
                 if (count[c.to] > static_cast<int>(vars)) {
                     // Back along the parents into the cycle, then round it.
                     std::uint32_t v = c.to;
-                    for (std::size_t k = 0; k < vars && parent[v] != static_cast<std::size_t>(-1); ++k) v = cs[parent[v]].from;
+                    for (std::size_t n = 0; n < vars && parent[v] != static_cast<std::size_t>(-1); ++n) v = cs[parent[v]].from;
                     std::vector<std::size_t> cycle;
                     std::vector<bool> seen(vars, false);
                     std::uint32_t y = v;

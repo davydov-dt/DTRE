@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string_view>
 #include <system_error>
+
+#include <openrts/core/cp1251.hpp>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -70,17 +73,26 @@ namespace {
 } // namespace
 
 InstallationConfig load_installation_config(const fs::path& root) {
-    InstallationConfig config;
     std::ifstream input(root / "openrts.ini", std::ios::binary);
-    if (!input) return config;
+    if (!input) return {};
+    return parse_installation_config(installation_text(std::string(std::istreambuf_iterator<char>(input), {})));
+}
 
+std::string installation_text(std::string bytes) {
+    if (bytes.starts_with("\xFF\xFE") || bytes.starts_with("\xFE\xFF") || valid_utf8(bytes)) return bytes;
+    return cp1251_to_utf8(bytes);
+}
+
+InstallationConfig parse_installation_config(const std::string_view file) {
+    InstallationConfig config;
     std::string section;
     std::map<int, std::string> ordered_mods;
     int unnumbered = 1'000'000;
-    std::string line;
     bool first = true;
-    while (std::getline(input, line)) {
-        std::string_view text(line);
+    for (std::size_t at = 0; at < file.size();) {
+        const auto end = (std::min)(file.find('\n', at), file.size());
+        auto text = file.substr(at, end - at);
+        at = end + 1;
         if (first && text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
         first = false;
         if (const auto comment = text.find(';'); comment != std::string_view::npos) text = text.substr(0, comment);
@@ -253,6 +265,11 @@ std::size_t mount_new_built_routes(Vfs& vfs, const fs::path& root) {
     return count;
 }
 
+bool reread_built_routes(Vfs& vfs, const fs::path& root) {
+    const auto built = find_child(root, "ROUTES_OPENRTS");
+    return built && !vfs.rescan_in(*built).empty();
+}
+
 std::vector<std::string> installation_routes(const Vfs& vfs, const std::string_view extension) {
     const auto ascii_lower = [](std::string text) {
         for (auto& c : text) {
@@ -284,6 +301,14 @@ std::vector<std::string> installation_routes(const fs::path& root, const std::st
     Vfs vfs;
     mount_installation(vfs, root, load_installation_config(root));
     return installation_routes(vfs, extension);
+}
+
+void tell_routes_apart(std::vector<std::string>& names, const std::vector<std::string>& folders) {
+    std::map<std::string, int> count;
+    for (const auto& name : names) ++count[fold_case(trim(name))];
+    for (std::size_t i = 0; i < names.size() && i < folders.size(); ++i) {
+        if (count[fold_case(trim(names[i]))] > 1) names[i] = std::string(trim(names[i])) + " (" + folders[i] + ")";
+    }
 }
 
 std::optional<fs::path> registered_installation() {

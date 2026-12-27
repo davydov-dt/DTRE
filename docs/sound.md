@@ -31,18 +31,36 @@ what the DLLs post play in the viewer (the sections below).
   voices took a third of a core at 48 kHz (9800X3D), 256 a tenth; held,
   1024 cost 0.3 %. One-shots play on.
 - **Viewer:**
-  - flags `--no-sound` and `--volume <0..1>` (default 0.5);
-    `--sound-offline` runs the sounds without a device (nothing is heard;
+  - flags `--no-sound` and `--volume <0..1>` (default 0.5). PROBABLE: RTS
+    has no volume of its own (no sound key in its `config.ini`, no volume
+    set on DirectSound's primary buffer), so 1 is RTS's level and the
+    default plays everything 6 dB under it;
+  - `--sound-offline` runs the sounds without a device (nothing is heard;
     since 2026-12-20 the mix is made all the same, the frame's time of it,
     so voices play on and end as heard and the output's level is measured):
-    with `OPENRTS_SOUND_TRACE` it shows which groups go on, and what the
-    САВПЭ says, at what volume in the mixer and how loud the output is
-    while it plays (docs/savpe.md);
+    with `OPENRTS_SOUND_TRACE` it shows which groups go on, the volume each
+    voice starts at (`<file> at volume 3.000 (group 1.00, heard 1.00,
+    stream 3.000): 0.0 dB`: the group's, the share heard, the stream's with
+    its curve and sources, and what the mixer makes of it before the
+    master volume; since 2026-12-25), and what the САВПЭ says, at what
+    volume in the mixer and how loud the output is while it plays
+    (docs/savpe.md);
   - a volume slider and a voice count in the panel (all, and those heard);
   - world-sound counters in the route section.
   - Automated runs use `--no-sound`.
 - **Check tool:** `openrts-sound-check` prints what RTS ignores in the
   installed content.
+  - `openrts-sound-check --levels <root> <script> [--heard <share>]
+    [--volume <master>] [--channels <n>] [--seconds <s>] [--trace]
+    [code ...]` (2026-12-25) tells how loud a script's sounds are, without
+    listening: each discrete trigger's sound of the player's train's group
+    (or the codes given) played alone, in the cab, through the engine
+    without a device. A line a sound: the volume the script gives it
+    (group × stream × `<share>`), the mixer's factor in dB (v^1.5, times
+    `<master>`: 1 by default, as RTS), the output's peak and RMS in dB of
+    full scale (a one-shot's to its end, a loop's last second); with more
+    than two channels, each channel's RMS; with `--trace`, the script
+    runner's trace on stderr.
 
 ## Content (installed)
 
@@ -600,6 +618,55 @@ for variables no owner sends: only its wheels were heard.
     Novokuznetsk's crossing bell (`sig_us_d.wav`, stereo 44.1 kHz) sounded
     as if inside the head.
   - **Not RTS:** RTS places no sound at all.
+- **A device with more than two channels (openRTS, 2026-12-25):** 5.1,
+  7.1; PROBABLE: also the 7.1 Windows shows a program while its spatial
+  sound for headphones is on. The voices are mixed in stereo, as on a
+  stereo device, and the mix is spread over the device's channels
+  (`SpreadNode` in `audio/src/audio_engine.cpp`): the left side into every
+  left channel, the right into every right one, half of each into the
+  centre ones and the subwoofer.
+  - **Before:** miniaudio turned each voice into the device's channels by
+    itself: a mono file into every channel at full level; a stereo file
+    into the front and the side pairs alone; nothing panned. Every voice
+    placed in space (mono, above) and every mono file came from 6 channels
+    of a 5.1 device and 8 of a 7.1 one, the stereo files heard at the
+    listener (a cab's motors and horn, the Brakes library's КЛУБ, 395 and
+    ЭПК) from 4: those were 1.5 to 2 times quieter than the rest (3.5 to
+    6 dB), and no direction was heard.
+  - **Now** a stereo file is in every channel too, as loud as a mono one:
+    1.5 times louder than it was on a 5.1 device, 2 times on a 7.1 one. A
+    mono file and a voice straight ahead stay as they were; a voice to one
+    side is panned as on a stereo device (the far side at 0.3).
+  - **A stereo or mono device:** nothing changes.
+  - **Not RTS:** that plays everything through the front pair (PROBABLE:
+    its DirectSound buffers have no 3-D, `0x4AA178`). openRTS keeps what it
+    played there so far.
+  - **Checked:** `openrts.sound` (eight channels and six against two: a
+    mono file and a stereo one heard at the listener, a voice placed ahead
+    and one to the right, the echo: every left channel as the left, every
+    right one as the right, the centre and the subwoofer half of each);
+    `openrts-sound-check --levels` with `--channels 8` on the Brakes
+    library's script: `KLUB_beep.wav` (stereo) at −13.4 dB RMS in each of
+    the 8 channels, before in 4 of them; `KLUB_BTN.wav` (mono) in all 8.
+    Not checked: a device (the engine without one, miniaudio's own places
+    for 6 and 8 channels).
+- **Resampling (openRTS):** a file whose rate is not the device's is
+  resampled as it plays, by miniaudio's linear interpolation without a
+  filter. A noise-like sound loses its highs and some level, a tone
+  nothing. On a 48 kHz device the 395's air sounds (44.1 kHz) come 1.5 to
+  2.3 dB under their files (`kran395poezd.wav`: its loop −24.9 dB RMS in
+  the file, −27.1 dB out), the КЛУБ's beep 0.1 dB. Measured with
+  `openrts-sound-check --levels` (2026-12-25); not changed. UNKNOWN: how
+  RTS's DirectSound resamples.
+- **The rate mixed at (openRTS, 2026-12-26):** the device's own, at most
+  48 kHz (`AudioEngineOptions::most_rate`); Windows turns the mix into the
+  device's rate. Before, a device set to 96 or 192 kHz was mixed at that:
+  every voice resampled to it, no sound of RTS being above 48 kHz. 1000
+  voices heard took 4.2 ms of each 10 at 48 kHz, 8.0 at 96 and 13.6 at 192
+  (9800X3D): more than there is, so that the output played in shreds. The
+  log tells the output at the start (the system, the rates, the periods,
+  no device's name) and, once a minute, that the mixing does not keep up
+  (`SoundWatch`, `AudioEngine::take_load`).
 - **UNKNOWN:**
   - whether RTS adds DirectSound 3D rolloff on top of the curves;
   - how RTS applies `Granularity`, `Priority` and the voice limits;
@@ -843,8 +910,12 @@ no room.
   passes from the listener's room to the open air. That covers trains,
   `.ws` sources, crossings, the weather and library sounds.
 - **A library sound placed in the locomotive** (`AuxLibrarySoundPosition`,
-  flag 0x40 from `0x56DC3C`) inside a room: what passes from its room to
-  the listener's instead.
+  flag 0x40 from `0x56DC3C`) is one of them and gets a second factor on
+  top: what passes from its room to the listener's (1 in the same room) or,
+  placed in no room, the outside share once more. CONFIRMED (group volume
+  × outside share × this factor). Until 2026-12-25 this page had the
+  rooms' share in place of the outside share: that is what openRTS does
+  (below), not RTS.
 - **The cab script** (`0x44B6B4`) is not one of these objects. It plays at
   its group volume while the player is in that locomotive.
   - Its `SoundSources ( n x y z volume … )` are points in the car; a turned
@@ -875,6 +946,17 @@ no room.
 - **The share** goes to every car's sound, the library sounds, the world
   sounds, crossings and the weather. The cab script gets its sources and
   the window rule.
+- **A library sound in a room of the engineer's car** plays at the rooms'
+  share alone, without the outside share (openRTS, as it was built; RTS
+  multiplies both). A valve or a КЛУБ in the listener's own cab is not
+  muffled by its shut windows. The ЭД9М's head cab (outside share 0.50,
+  the Brakes library in the cab's room): a stream of Volume 0.8 plays at
+  −2.9 dB where RTS has −11.9 dB, one of 1.8 at 0 dB against −1.4 dB; from
+  Volume 2 up (the КЛУБ's 3.0) both play in full. One placed in no room
+  gets the outside share once (RTS: twice). Its place is the car's as
+  written: the ЭД9М's rear head car has the library at +9.254 m with its
+  cab turned to −9.6 m, so there it sounds from the far vestibule (0.125),
+  in RTS too.
 - **Checked live:** the capture report's `trains:` line gives `listener
   room <name> outside <share>`. In the ChS4t's cab it is CABIN1, 0.50.
 - **Not traced:** where RTS's `pos_in_train` is while the head is out of the

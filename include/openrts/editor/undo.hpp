@@ -20,6 +20,10 @@ public:
         std::function<void()> undo;
         std::function<void()> redo;
         std::size_t bytes = 0;
+        // One that can fail (files moved), instead of undo and redo: false,
+        // and the step stays where it is.
+        std::function<bool()> try_undo;
+        std::function<bool()> try_redo;
     };
 
     static constexpr std::size_t default_limit = std::size_t{256} << 20;
@@ -28,7 +32,7 @@ public:
 
     // A step done: on top, the steps undone before it gone.
     void push(Step step);
-    // False: nothing to undo (redo).
+    // False: nothing to undo (redo), or the step could not be.
     bool undo();
     bool redo();
     [[nodiscard]] bool can_undo() const noexcept { return !done_.empty(); }

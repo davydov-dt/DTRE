@@ -11,8 +11,9 @@
 //
 // Flat, the tree by `parent`, each object before its children in the
 // hierarchy's order; every field written, defaults too; one line per
-// component (a long one a member per line); what is not known (a type, a
-// field) kept and written back as it was.
+// component (a long one a member per line, a prefab's copy an override per
+// line); what is not known (a type, a field) kept and written back as it
+// was; what the editor makes of something else (derived()) left out.
 
 #include <cstdint>
 #include <memory>
@@ -50,6 +51,12 @@ struct LoadResult {
 [[nodiscard]] LoadResult scene_from_json5(const core::json5::Value& tree, const Registry& registry);
 
 [[nodiscard]] std::string save_scene(const Scene& scene, const SaveOptions& options = {});
+// The same JSON5 in its parts, for one who makes it a little at a time: the
+// head, each object's in Scene::ordered()'s order ("" for one that is not
+// written), the foot.
+[[nodiscard]] std::string scene_text_head(const SaveOptions& options = {});
+[[nodiscard]] std::string scene_text_object(const Object& object);
+[[nodiscard]] std::string scene_text_foot(const SaveOptions& options = {});
 [[nodiscard]] LoadResult load_scene(std::string_view text, const Registry& registry);
 
 // One object as the file holds it (its id, name, parent, active, its
@@ -62,6 +69,10 @@ struct LoadResult {
 // given). Null when `state` is no object (no id).
 Object* object_from_json5(Scene& scene, const core::json5::Value& state, const Registry& registry,
                           std::vector<std::string>* warnings = nullptr);
+// The object made as `state` says but for its id and place (what a
+// prefab's part has of its prefab's object).
+void object_state_from_json5(Object& object, const core::json5::Value& state, const Registry& registry,
+                             std::vector<std::string>* warnings = nullptr);
 
 // Objects with their subtrees (a chosen object under another chosen one
 // goes with it, once) as a list for the clipboard: { format:

@@ -219,6 +219,12 @@ struct OpenrtsCarAction {
 // object id, i32 area, f32 volume m³, f32 mass kg, i32 count, f32 x 3 its
 // place, f32 x 3 its size (simulation::CarLoad). All the car's loads: they
 // replace what it had.
+// Then, since 2026-12-27, for a car whose loaded file has a cargo of its own
+// (docs/cargo.md, "The loaded file's own cargo"): u8 'f', u8 version 1, u16
+// its kind (0 not said), f32 volume m³, f32 mass kg left of it, f32 its whole
+// mass kg as the sender's file has it. A program from before reads the loads
+// and stops: the car is loaded for it as its file says, whatever is left. No
+// such tail: the sender does not know of it, the file's own cargo is whole.
 struct OpenrtsCarCargo {
     std::uint32_t train{}, car{};
     struct Load {
@@ -230,10 +236,19 @@ struct OpenrtsCarCargo {
         std::array<float, 3> position{}, extent{};
     };
     std::vector<Load> loads;
+    struct Own {
+        std::uint16_t cargo{};
+        float volume{}, mass{}, whole{};
+    };
+    std::optional<Own> own;
 };
 [[nodiscard]] Bytes encode_openrts_car_cargo(const OpenrtsCarCargo& cargo);
 // nullopt: not openRTS's (RTS's own body) or broken.
 [[nodiscard]] std::optional<OpenrtsCarCargo> decode_openrts_car_cargo(ByteView body);
+// A body of a program that knows nothing of the file's own cargo (no tail),
+// with what the server kept of it for the car (`kept`, a body of its); as it
+// is when it has its own word, or there is none to keep.
+[[nodiscard]] Bytes with_own_cargo(ByteView body, ByteView kept);
 [[nodiscard]] std::optional<TrainStatePart> decode_train_state(ByteView body);
 // 0x4617 car_light, as rts1.exe sends it: the receiver takes the radius,
 // colour and position too (0x4C3DE0).
@@ -539,6 +554,23 @@ struct ConsoleTraffic {
 // console_place: a consist the console puts on the track, by its cars, not
 // its name: the dispatcher's own consists need not be on the server, only
 // the cars' files. It stands there, nobody's, until given to a player.
+//
+// A FreightAnim block of the car's entry in the consist that names a cargo
+// (docs/cargo.md, "Loaded from the start"): what a load is made of, the
+// fields of formats::ConsistFreight the server's cargo rules read. The server
+// makes the car's load from it as from a consist of its own.
+struct ConsoleFreight {
+    std::string cargo_type;   // FreightAnimCargoType: a kind's id, lower case
+    std::string cargo_object; // CargoObjectID: a cargo object's id, lower case
+    float mass{};             // FreightAnimMass, kg
+    float volume{};           // FreightAnimVolume, m³
+    std::int32_t area{};      // FreightAnimContainerID
+    bool placed = false;      // FreightAnimPosition given
+    std::array<float, 3> position{};
+    bool operator==(const ConsoleFreight&) const = default;
+};
+// A car's blocks at most: a place with more of them for one car is broken.
+inline constexpr std::uint32_t console_freight_most = 64;
 struct ConsoleCar {
     std::u16string folder; // under TRAINS/TRAINSET
     std::u16string name;   // the file's stem
@@ -553,6 +585,16 @@ struct ConsoleCar {
     // What a placement kept set for this car alone (its "data" line), empty
     // none; never on the wire.
     std::string data;
+    // Where a placement kept it going (its "destination" line), empty none;
+    // never on the wire.
+    std::string destination;
+    // Its loads (2026-12-25; on the wire only with `loads`, below): the
+    // consist's FreightAnim blocks that name a cargo, the server making the
+    // loads of them; and the loads a placement kept for it (the body of
+    // car_cargo past the train and the car: net::placement_cargo), empty
+    // none, which win over the blocks.
+    std::vector<ConsoleFreight> freight;
+    Bytes cargo;
 };
 struct ConsolePlace {
     std::u16string consist;  // its name, for the log
@@ -573,7 +615,11 @@ struct ConsolePlace {
     std::uint8_t state{};
     std::u16string notes; // after the state (0x461A's second text)
 };
-[[nodiscard]] Bytes encode_console_place(const ConsolePlace& place);
+// `loads`: each car's loads after the notes (ConsoleCar::freight, cargo).
+// Only to a server of protocol v2 revision 5 (v2::place_loads_revision): an
+// older one drops a place with anything after its notes. Without them the
+// bytes are as before.
+[[nodiscard]] Bytes encode_console_place(const ConsolePlace& place, bool loads = false);
 
 // 0x45FA openrts_weather (openRTS's own, 2026-11-21): the game's weather, as
 // the server sets it while it runs. `dynamic` 0: `weather` stands (0 clear,
@@ -648,6 +694,10 @@ struct ConsoleRouteChoice {
     float track_length{};   // m of the track it ends on, 0 not known
     float distance{};       // m along the track to its start
     std::u16string station, name;
+    // Its whole way stands set already, and by whom: 0 it does not, 1 from
+    // the interlocking's consoles (the АРМ), 2 on a map without a train, 3
+    // the train's own route. Not in console_next_reply: console_standing.
+    std::uint8_t standing{};
 };
 struct ConsoleNext {
     std::uint32_t train{};
@@ -657,9 +707,28 @@ struct ConsoleNext {
     std::uint32_t after{};   // the segment it follows, 0: from the train
     std::u16string after_name;
     std::vector<ConsoleRouteChoice> routes; // main tracks first, onto a wrong track last
+    // Those standing set one after another from there on, and what can be
+    // set from the end of the last one (as `routes`): console_standing's.
+    std::vector<ConsoleRouteChoice> chain, onward;
 };
 [[nodiscard]] Bytes encode_console_next(const ConsoleNext& next);
 [[nodiscard]] std::optional<ConsoleNext> decode_console_next(ByteView body);
+
+// 0x45D7 openrts_console_standing, server -> console just before the
+// console_next_reply it belongs to (2026-12-27): which of its routes stand
+// set already, the chain of them ahead of the train and the routes on from
+// its end. None stands: not sent. Consoles before it leave the package,
+// the reply is as it was. u32 train, u8 1 the other way, then three lists,
+// each u32 count and per route: of the marks u32 the route's ID, u8 1 from
+// its end, u8 by whom (ConsoleRouteChoice::standing); of the chain and of
+// the onward ones a console_next_reply's route and u8 by whom. What comes
+// after is a later version's.
+[[nodiscard]] Bytes encode_console_standing(const ConsoleNext& next); // empty: nothing stands
+// Its train, way, chain, onward routes, and the marks as `routes` with
+// their ID, direction and `standing` alone.
+[[nodiscard]] std::optional<ConsoleNext> decode_console_standing(ByteView body);
+// The answer with what of it stands; another answer's left out.
+void take_console_standing(ConsoleNext& answer, ConsoleNext standing);
 
 // console_route: a route set on the console's map as the server's own map
 // sets it (docs/server.md, "Setting a route on the map"): its end, the
@@ -734,6 +803,9 @@ struct ConsoleWaitingRoute {
 // that took it (0 none yet), u8 kind (0 train, 1 shunting, 2 by the
 // invitation signal), u32 spans and per span u32 node, u8 forward, f64
 // from, f64 to: the stretch still held. An empty list clears them.
+// The interlocking's own routes (a ДСП's from his console, 2026-12-26) are
+// listed too, numbered from console_standing_route_base on.
+constexpr std::uint32_t console_standing_route_base = 10000;
 struct ConsoleFreeRoute {
     std::uint32_t number{};
     std::u16string label;
@@ -865,7 +937,7 @@ struct OpenrtsCarView {
 };
 [[nodiscard]] Bytes encode_openrts_car_view(const OpenrtsCarView& view);
 [[nodiscard]] std::optional<OpenrtsCarView> decode_openrts_car_view(ByteView body);
-// openrts_host_rights (0x45D7, openRTS's own): server -> a player of a
+// openrts_host_rights (0x47FC, openRTS's own): server -> a player of a
 // user-hosted room: the dispatcher powers the server gives him (the room's
 // host, or an assistant host the host made). u8 flags: 1 the host, 2 an
 // assistant host. Sent when they change, and with the world and the answer
@@ -876,6 +948,11 @@ struct OpenrtsHostRights {
 };
 [[nodiscard]] Bytes encode_openrts_host_rights(const OpenrtsHostRights& rights);
 [[nodiscard]] std::optional<OpenrtsHostRights> decode_openrts_host_rights(ByteView body);
+// The view of a car turned in its train since it was made (a coupling took
+// its train in the other way round): its pipe ends are by the train's
+// front, so each end's bits change places. One without pipe ends, or not
+// read: as it is.
+[[nodiscard]] Bytes openrts_car_view_turned(ByteView body);
 // 0x45E5 openrts_helper_cars (openRTS's own, 0.53.1): the engineer's train's
 // cars as his simulation has them, for his helpers' F5 (their copy of the
 // train is not simulated: its air stood at nothing, testers 2026-11-29):

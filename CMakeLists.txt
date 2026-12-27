@@ -1,7 +1,7 @@
 ﻿cmake_minimum_required(VERSION 3.24)
 
 project(openRTS
-    VERSION 1.0.2
+    VERSION 1.0.6
     DESCRIPTION "Modular RTS/MSTS-compatible train simulator"
     LANGUAGES C CXX)
 
@@ -149,6 +149,21 @@ FetchContent_Declare(cgltf
 FetchContent_MakeAvailable(cgltf)
 add_library(openrts_cgltf INTERFACE)
 target_include_directories(openrts_cgltf SYSTEM INTERFACE "${cgltf_SOURCE_DIR}")
+
+# ufbx (MIT, third_party/ufbx/LICENSE): the FBX importer's reader
+# (assets/model_import.hpp). Its two files as they are in the tag v0.25.0 of
+# https://github.com/ufbx/ufbx (the archive's SHA256:
+# 1520332d3d01cdcaf1b2a6856d619084ac23cc9bde2dfbc9871e1665d9622775); what
+# openRTS does not use of it left out by its own switches.
+add_library(openrts_ufbx STATIC third_party/ufbx/ufbx.c)
+target_include_directories(openrts_ufbx SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx")
+target_compile_definitions(openrts_ufbx PRIVATE UFBX_NO_STDIO UFBX_NO_FORMAT_OBJ UFBX_NO_GEOMETRY_CACHE
+    UFBX_NO_SUBDIVISION UFBX_NO_TESSELLATION UFBX_NO_INDEX_GENERATION)
+if(MSVC)
+    target_compile_options(openrts_ufbx PRIVATE /W0)
+else()
+    target_compile_options(openrts_ufbx PRIVATE -w)
+endif()
 
 # stb_image (public domain / MIT): JPEG images (glTF's textures and any
 # .jpg texture); PNG, BMP and TGA keep openRTS's own readers. Header only.
@@ -391,12 +406,12 @@ add_subdirectory(scene)
 add_subdirectory(mcp)
 # The interface's text in its languages (tr, trf: ui/src/text*.cpp) without
 # ImGui: the server's messages and log use it too, with or without its window.
-add_library(openrts_text STATIC ui/src/text.cpp ui/src/text_editor.cpp ui/src/text_server.cpp ui/src/text_console.cpp ui/src/text_log_train.cpp
+add_library(openrts_text STATIC ui/src/text.cpp ui/src/text_editor.cpp ui/src/text_consist.cpp ui/src/text_fill.cpp ui/src/text_server.cpp ui/src/text_console.cpp ui/src/text_log_train.cpp
     ui/src/text_log_net.cpp ui/src/text_log_window.cpp ui/src/text_log_scene.cpp ui/src/text_fields.cpp ui/src/text_air.cpp
     ui/src/text_dispatch.cpp ui/src/text_dispatch_dsp.cpp ui/src/text_dispatch_queue.cpp ui/src/text_dispatch_auto.cpp
     ui/src/text_dispatch_author.cpp ui/src/text_dispatch_line.cpp ui/src/text_dispatch_graph.cpp ui/src/text_benchmark.cpp
-    ui/src/text_menu.cpp ui/src/text_mods.cpp ui/src/text_signalling.cpp ui/src/text_diagram.cpp ui/src/text_tape.cpp ui/src/text_timetables.cpp
-    ui/src/text_sky.cpp)
+    ui/src/text_menu.cpp ui/src/text_mods.cpp ui/src/text_signalling.cpp ui/src/text_diagram.cpp ui/src/text_tape.cpp ui/src/text_desk.cpp ui/src/text_timetables.cpp
+    ui/src/text_sky.cpp ui/src/text_look.cpp ui/src/text_import.cpp ui/src/text_cargo.cpp ui/src/text_spawn.cpp ui/src/cargo_text.cpp ui/src/text_train_paths.cpp ui/src/text_catenary.cpp ui/src/text_roads.cpp ui/src/text_platforms.cpp ui/src/text_fences.cpp)
 openrts_configure_target(openrts_text)
 target_link_libraries(openrts_text PUBLIC openrts_core)
 add_subdirectory(script)
@@ -427,6 +442,8 @@ add_subdirectory(net)
 add_subdirectory(timetables)
 # The interlocking (docs/native-signalling-implementation.md): no ImGui.
 add_subdirectory(signalling)
+# The route's industries and the cars' destinations (docs/cargo.md): no ImGui, no network.
+add_subdirectory(industry)
 add_subdirectory(server)
 
 if(OPENRTS_BUILD_VIEWER)
@@ -459,6 +476,16 @@ if(OPENRTS_BUILD_VIEWER)
             "${imgui_SOURCE_DIR}/imgui_tables.cpp"
             "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
             "${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp")
+        # Its GLFW side sets the window's mouse passthrough every frame
+        # (ui/src/imgui_glfw_calls.hpp).
+        set(openrts_imgui_glfw_calls "${CMAKE_CURRENT_SOURCE_DIR}/ui/src/imgui_glfw_calls.hpp")
+        if(MSVC)
+            set(openrts_imgui_glfw_calls "/FI${openrts_imgui_glfw_calls}")
+        else()
+            set(openrts_imgui_glfw_calls "-include;${openrts_imgui_glfw_calls}")
+        endif()
+        set_source_files_properties("${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp"
+            PROPERTIES COMPILE_OPTIONS "${openrts_imgui_glfw_calls}")
         target_compile_features(openrts_imgui PUBLIC cxx_std_20)
         target_include_directories(openrts_imgui SYSTEM PUBLIC
             "${imgui_SOURCE_DIR}"
@@ -541,7 +568,8 @@ if(OPENRTS_BUILD_VIEWER)
         target_link_libraries(openrts_server PRIVATE openrts_signalling_sim)
         # And the interlocking on its own route (--signalling-route,
         # server/src/signalling_route_host.cpp).
-        target_sources(openrts_server PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_route_host.cpp")
+        target_sources(openrts_server PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_route_host.cpp"
+                                              "${CMAKE_CURRENT_SOURCE_DIR}/server/src/train_sheets.cpp")
         target_link_libraries(openrts_server PRIVATE openrts_signalling_route)
         target_compile_definitions(openrts_server PRIVATE OPENRTS_SERVER_SIGNALLING=1)
         add_subdirectory(dispatch)

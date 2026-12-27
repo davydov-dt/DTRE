@@ -1,5 +1,5 @@
 #include <openrts/assets/model_loader.hpp>
-#include <openrts/assets/gltf_import.hpp>
+#include <openrts/assets/model_import.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -12,6 +12,8 @@
 #include <openrts/assets/container.hpp>
 #include <openrts/assets/msts_shape_import.hpp>
 #include <openrts/formats/shape_file.hpp>
+
+#include "carried_images.hpp"
 
 namespace openrts::assets {
 
@@ -59,6 +61,13 @@ void write_atomically(const std::filesystem::path& file, const std::string& byte
     if (ec) std::filesystem::remove(temporary, ec);
 }
 
+// As a file or built (`<path>.orc`).
+bool there(const core::Vfs& vfs, const core::VirtualPath& path) {
+    if (vfs.exists(path)) return true;
+    const auto built = core::VirtualPath::parse(path.key() + ".orc");
+    return built && vfs.exists(*built);
+}
+
 } // namespace
 
 core::VirtualPath locate(const core::Vfs& vfs, const core::VirtualPath& path) {
@@ -66,10 +75,26 @@ core::VirtualPath locate(const core::Vfs& vfs, const core::VirtualPath& path) {
     return path;
 }
 
-bool exists(const core::Vfs& vfs, const core::VirtualPath& path) {
-    if (vfs.exists(path)) return true;
-    const auto built = core::VirtualPath::parse(path.key() + ".orc");
-    return built && vfs.exists(*built);
+bool exists(const core::Vfs& vfs, const core::VirtualPath& path) { return there(vfs, path) || detail::carries(vfs, path); }
+
+ModelImport detail::import_unbuilt(const core::Vfs& vfs, const core::VirtualPath& model) {
+    ModelImport out;
+    const auto bytes = vfs.read(model);
+    if (!bytes) {
+        out.model.error = "cannot read " + model.str();
+        return out;
+    }
+    const auto folder = model.parent();
+    ModelImportOptions options;
+    options.exists = [&](const std::string_view file) {
+        const auto path = folder.resolve(file);
+        return path && there(vfs, *path);
+    };
+    return import_model(model_file(model.filename()), *bytes, model.filename(), [&](const std::string_view file) -> std::optional<std::string> {
+        const auto path = folder.resolve(file);
+        if (!path) return std::nullopt;
+        return vfs.read(*path);
+    }, options);
 }
 
 void set_model_cache_directory(std::filesystem::path directory) {
@@ -104,15 +129,15 @@ std::optional<core::Hash128> msts_shape_key(const core::Vfs& vfs, const core::Vi
 
 LoadedModel load_msts_shape(const core::Vfs& vfs, const core::VirtualPath& shape) {
     LoadedModel result;
-    const auto kind = core::fold_case(shape.extension());
-    const bool gltf = kind == ".gltf" || kind == ".glb";
+    const auto kind = model_file(shape.filename());
+    const bool imported_model = kind != ModelFile::none && kind != ModelFile::msts;
     // 1. Built beside it.
     if (const auto built = locate(vfs, shape); built != shape) {
         std::string error;
         if (const auto bytes = vfs.read(built)) {
-            if (const auto c = read_container(*bytes, error);
-                c && ((c->importer == "msts_shape" && c->importer_version == msts_shape_importer_version)
-                      || (c->importer == "gltf" && c->importer_version == gltf_importer_version))) {
+            // A built route keeps no sources: a model of an older importer
+            // is taken as it is when there is nothing to import again.
+            if (const auto c = read_container(*bytes, error); c && (current_importer(c->importer, c->importer_version) || !vfs.exists(shape))) {
                 if (auto model = model_from_container(*c, error); model && model->ok()) {
                     result.model = std::move(*model);
                     result.from = LoadedModel::From::built;
@@ -121,20 +146,11 @@ LoadedModel load_msts_shape(const core::Vfs& vfs, const core::VirtualPath& shape
             }
         }
     }
-    // A glTF not built: imported as it is (its .bin and images beside it;
-    // the images it carries are not drawn until a build writes them out).
-    if (gltf) {
-        const auto bytes = vfs.read(shape);
-        if (!bytes) {
-            result.model.error = "cannot read " + shape.str();
-            return result;
-        }
-        const auto folder = shape.parent();
-        auto imported = import_gltf(*bytes, shape.filename(), [&](const std::string_view uri) -> std::optional<std::string> {
-            const auto path = folder.resolve(uri);
-            if (!path) return std::nullopt;
-            return vfs.read(*path);
-        });
+    // A glTF, an OBJ or an FBX not built: imported as it is, with its files
+    // and images beside it; those it carries kept for assets::load_texture.
+    if (imported_model) {
+        auto imported = detail::import_unbuilt(vfs, shape);
+        detail::keep_carried(vfs, shape, std::move(imported.embedded));
         result.model = std::move(imported.model);
         result.model.origin.source = shape.key();
         return result;

@@ -53,6 +53,12 @@ struct CrossingSettings {
     double max_approach = 3000.0;
     // Without a route speed: 30 m/s (108 km/h).
     double fallback_speed = 30.0;
+    // A train heads another way (or, one that has not moved yet, any way at
+    // all) once it has gone this far that way. Stopping, its front is thrown
+    // back by the couplers: 7..16 cm at 0.17..0.34 m/s with the engine's
+    // brake released, which closed the crossing it had left for the whole
+    // stop, and a speed trembling about nought must not swing the gates.
+    double turn_distance = 1.0;
 };
 
 enum class CrossingState : std::uint8_t { open = 0, warned = 1, closed = 2 };
@@ -124,10 +130,19 @@ private:
         double release = 0.0;
     };
 
+    // The way a train heads, by its front car's speed over the time.
+    struct Heading {
+        float direction = 0.0f; // +1 to its front, -1 to its rear, 0 not moved yet
+        double back = 0.0;      // m gone against it (before the first way is known: along the train, signed)
+        bool moving = false;
+        bool seen = false; // this update
+    };
+    const Heading& follow(const Train& train, double elapsed);
+    void forget_gone();
     void recompute(Crossing& crossing);
     void rebuild_max_approach();
     void update_approach(std::span<const Train* const> trains, double elapsed);
-    void update_rts(std::span<const Train* const> trains);
+    void update_rts(std::span<const Train* const> trains, double elapsed);
 
     const TrackNetwork& network_;
     CrossingSettings settings_;
@@ -136,7 +151,7 @@ private:
     std::unordered_map<std::uint32_t, Crossing> crossings_; // by world object uid
     std::unordered_map<std::uint32_t, std::uint32_t> by_road_item_;
     std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> by_rail_item_;
-    std::unordered_map<std::uint64_t, float> last_direction_; // train id -> +1 / -1
+    std::unordered_map<std::uint64_t, Heading> headings_; // by train id
     double max_approach_ = 0.0;
 };
 

@@ -9,6 +9,10 @@
 //     Scenes/         route.scene.json5, tiles/<x>_<z>.scene.json5
 //     Content/        what ROUTES/<id>/ holds (SHAPES, TEXTURES, ...)
 //     Terrain/ Overlays/
+//     Scatter/        <x>_<z>.scatter.json5: what the scatter brush planted
+//     Trains/         its trains, laid out as the game's TRAINS: CONSISTS/ the
+//                     project's consists (.con), TRAINSET/<folder>/ its cars'
+//                     data (<car>.wag.openrts, .eng.openrts) and cars
 //     Library/        the build's cache: build.db (may be deleted)
 //     Trash/          removed tiles' files, to be put back (not built)
 
@@ -82,6 +86,10 @@ struct Project {
     [[nodiscard]] std::filesystem::path scenes() const { return root / "Scenes"; }
     // Its own terrain tiles' sources (assets/terrain_tile.hpp).
     [[nodiscard]] std::filesystem::path terrain() const { return root / "Terrain"; }
+    // Its tiles' scattered instances' sources (assets/scatter.hpp).
+    [[nodiscard]] std::filesystem::path scatter() const { return root / "Scatter"; }
+    // Its consists and its cars' data, as TRAINS has them (build.hpp).
+    [[nodiscard]] std::filesystem::path trains() const { return root / "Trains"; }
     [[nodiscard]] std::filesystem::path library() const { return root / "Library"; }
     // Tiles the Ground window's "Remove a tile" took away, their files kept
     // till deleted for good there (docs/editor.md, "The trash"); neither
@@ -91,8 +99,31 @@ struct Project {
     [[nodiscard]] std::filesystem::path output_for(const std::filesystem::path& installation) const;
 };
 
+// The project's folder a source is in. Told apart from the source's path:
+// Content may have a folder Scenes or a file project.json5 of its own, and
+// they are not the project's.
+enum class Root : std::uint8_t { content, scenes, terrain, scatter, trains, project };
+
+// A source file of the project (or a folder of them).
+struct Source {
+    Root root = Root::content;
+    std::string path; // from that folder, '/' ("SHAPES/box.s"); the project's own file: "project.json5"
+    auto operator<=>(const Source&) const = default;
+};
+// Where it is on the disk.
+[[nodiscard]] std::filesystem::path source_file(const Project& project, const Source& source);
+// As it is told to a person: Content's by its path in it, "Scenes/...",
+// "Terrain/...", "Scatter/...", "Trains/...", "project.json5"; Content's own that would read
+// as one of those with "Content/" before it.
+[[nodiscard]] std::string shown_name(const Source& source);
+// The other way round. A name no source has is Content's.
+[[nodiscard]] Source source_named(std::string_view shown);
+
 // A route id: letters, digits, '_', '-' and '.', not starting with a dot.
 [[nodiscard]] bool valid_route_id(std::string_view id);
+// The id a route's name gives: Cyrillic letters in Latin ones, the blanks
+// '_', what an id may not hold left out ("Новый путь 2": "Novyy_put_2").
+[[nodiscard]] std::string route_id_of(std::string_view name);
 
 // The folder's project.json5; nullopt with `error` (with its line) when it
 // is missing or wrong.
@@ -101,6 +132,10 @@ struct Project {
 [[nodiscard]] std::string project_text(const Project& project);
 // Writes project.json5 (atomically); false with `error`.
 bool save_project(const Project& project, std::string& error);
+// The drop folders of these kinds under other names, in project.json5 alone
+// where they are written: the rest of the file stays to the letter, with its
+// comments and what was changed by hand. False with `error`: nothing written.
+bool rename_drop_folders(const std::filesystem::path& root, const std::map<std::string, std::string>& folders, std::string& error);
 // A new project in `folder` (made when missing, it must hold no
 // project.json5): its folders and project.json5.
 [[nodiscard]] std::optional<Project> create_project(const std::filesystem::path& folder, const std::string& name, const std::string& id,

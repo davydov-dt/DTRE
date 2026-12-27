@@ -49,6 +49,13 @@ inline constexpr float traction_power_w = 10000.0f;
     return m.traction == m.cars && !engine_alone && m.seated_engines > 0;
 }
 
+// A passenger train behind a locomotive: no multiple unit, its coaches
+// (those made engines too) at least as many as its freight cars.
+[[nodiscard]] constexpr bool hauled_passenger(const TrainMakeup& m) noexcept {
+    const auto coaches = m.passenger_cars + (m.seated_engines - m.seated_traction);
+    return m.traction > 0 && !multiple_unit(m) && coaches > 0 && coaches >= m.freight_cars;
+}
+
 // By the number alone: 2001–2998 freight, 301–698 passenger, 6001–6998 a
 // suburban train (passenger, unless its makeup is a multiple unit's), any
 // other number "other"; none: unknown.

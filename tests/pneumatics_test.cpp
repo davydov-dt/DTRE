@@ -606,6 +606,44 @@ void test_contact() {
     }
 }
 
+// A valve the air holds on its seat (Spring::load): the piston lifts it once
+// its force passes the spring's preload and the air's over the seat, on the
+// other side the air's alone. In closed form; set springs keep their loads.
+void test_loaded_seat() {
+    const double area = circle_area(0.1), seat = circle_area(0.018);
+    for (const double under : {6.0, 9.0}) {
+        for (const double excess : {-0.5, 0.5}) { // N over what holds the valve
+            for (const bool down : {true, false}) {
+                Network net;
+                const auto air = net.add_atmosphere();
+                const auto main = net.add_atmosphere(from_kgf(under));
+                const auto pipe = net.add_atmosphere(from_kgf(5.0));
+                const double hold = down ? 100.0 + seat * (under - 5.0) * technical_atmosphere : seat * 5.0 * technical_atmosphere;
+                const auto chamber = net.add_atmosphere(from_kgf(5.0) + (down ? 1.0 : -1.0) * (hold + excess) / area);
+                const std::vector<Spring> springs{{.rate = 5000.0, .preload = 100.0, .load = {{main, seat}, {pipe, -seat}}},
+                                                  {.rate = 5000.0, .below = true, .load = {{pipe, seat}, {air, -seat}}}};
+                PistonDef def;
+                def.faces = {{chamber, area}, {pipe, -area}};
+                def.springs = springs;
+                def.damping = 300.0;
+                def.min = -0.002;
+                def.max = 0.002;
+                const auto piston = net.add_piston(def);
+                for (int i = 0; i < 200; ++i) net.advance(0.05);
+                net.set_springs(piston, springs);
+                for (int i = 0; i < 200; ++i) net.advance(0.05);
+                const double x = net.piston_position(piston);
+                const double expected = excess > 0.0 ? (down ? excess : -excess) / 5000.0 : 0.0;
+                const auto forces = net.piston_forces(piston);
+                std::cerr << "  a loaded seat, " << under << " kgf/cm2 under the valve, " << (down ? "down" : "up") << ", " << excess
+                          << " N over it: " << x * 1000.0 << " mm (" << expected * 1000.0 << ")" << std::endl;
+                check(std::abs(x - expected) < 1e-7, "a piston lifts a valve off its seat past the spring's and the air's force on it");
+                check(std::abs(forces.unbalanced) < 1e-3, "a loaded seat holds what presses into it");
+            }
+        }
+    }
+}
+
 // A joint's obstruction (LineDef::obstruction, the hoses' wear): R·q/(1 +
 // |q|/q0) holds back the small flows of leaks and gives way to big ones
 // (R·q0 at most).
@@ -663,6 +701,7 @@ int main() {
     test_selector_and_check();
     test_mechanics_state();
     test_contact();
+    test_loaded_seat();
     if (failures) {
         std::cerr << failures << " pneumatics checks failed" << std::endl;
         return 1;

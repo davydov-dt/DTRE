@@ -85,6 +85,7 @@ void move_in_older_files(const fs::path& to) {
 std::atomic<bool> frozen{false};
 std::mutex frozen_mutex;
 std::map<std::string, std::string> frozen_values;
+std::atomic<std::uint64_t> remembered_times{0};
 
 [[nodiscard]] std::map<std::string, std::string> read_state() {
     std::map<std::string, std::string> values;
@@ -132,7 +133,10 @@ void remember(const std::string_view key, const std::string_view value) {
     auto values = read_state();
     values[std::string(key)] = std::string(value);
     write_state(values);
+    ++remembered_times;
 }
+
+std::uint64_t remembered_revision() noexcept { return remembered_times; }
 
 void freeze_remembered() noexcept { frozen = true; }
 

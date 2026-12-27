@@ -106,6 +106,20 @@ struct DirectionMark {
     int normal_dir = +1;
 };
 
+// Where the station's tracks have no overhead wire: drawn as blue strokes
+// aslant beside the line (a tester 2026-12-27). A real route's from its own
+// files (signalling/route_wire.hpp); a layout that says nothing: unknown.
+enum class WireCover : std::uint8_t {
+    unknown,
+    whole, // wire everywhere
+    parts, // but over Layout::bare
+    none,  // the whole route has none: nothing is hatched, the legend says it once
+};
+struct BareLine {
+    Point a;
+    Point b;
+};
+
 // A route of the mock-ups (stand-in for the interlocking's, stage 1): its
 // path through the grid and its switches' positions.
 struct RouteDef {
@@ -126,6 +140,8 @@ struct Layout {
     std::vector<Point> buffers;        // dead ends' stops
     std::vector<StretchEnd> stretch_ends;
     std::vector<DirectionMark> direction_marks;
+    WireCover wire = WireCover::unknown;
+    std::vector<BareLine> bare; // straight stretches of the tracks with no wire over them, each on a piece's line
     std::vector<RouteDef> routes;
     // The whole station's window, grid units: x0, y0 (bottom), x1, y1 (top).
     double view[4] = {-3.4, -5.9, 64.2, 7.5};

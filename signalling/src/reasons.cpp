@@ -85,7 +85,7 @@ std::string clock_text(Tick tick, std::int64_t start_s, bool tenths) {
     return buffer;
 }
 
-std::string describe(const Reason& r, const Infrastructure& in, const State* st) {
+static std::string words(const Reason& r, const Infrastructure& in, const State* st) {
     const auto s = bare(r.subject, in, st);
     const auto b = bare(r.by, in, st);
     switch (r.code) {
@@ -154,15 +154,28 @@ std::string describe(const Reason& r, const Infrastructure& in, const State* st)
         return trf("no invitation at exit signal %s: it is given only onto a double-track stretch with an automatic block; here the train leaves "
                    "by the exit signal or by a written permission",
                    s.c_str());
+    case ReasonCode::invitation_no_light: return trf("signal %s has no invitation light", s.c_str());
+    case ReasonCode::sends_already: return trf("you send on this track already; its direction is changed by station %s, when it is to send", b.c_str());
+    case ReasonCode::compound_off: return trf("station %s: routes to a far signal are off", s.c_str());
     }
     return {};
 }
 
+std::string describe(const Reason& r, const Infrastructure& in, const State* st) {
+    return describe(std::vector<Reason>{r}, in, st);
+}
+
 std::string describe(const std::vector<Reason>& reasons, const Infrastructure& in, const State* st) {
     std::string text;
+    auto route = RouteId::none;
     for (const auto& r : reasons) {
         if (!text.empty()) text += "; ";
-        text += describe(r, in, st);
+        // Of a compound route: which of its routes, once for the reasons that follow; not where the reason names it itself.
+        const bool known = ix(r.route) < in.routes.size();
+        const bool named = known && r.subject.kind == ObjectRef::route && bare(r.subject, in, st) == in.at(r.route).name;
+        if (r.route != route && known && !named) text += trf("route %s: ", in.at(r.route).name.c_str());
+        if (!named) route = r.route;
+        text += words(r, in, st);
     }
     return text;
 }

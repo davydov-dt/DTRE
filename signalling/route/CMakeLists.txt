@@ -5,7 +5,8 @@
 # openrts_signalling, which links neither the simulation nor the diagrams.
 add_library(openrts_signalling_route STATIC
     route_line.cpp
-    route_profile.cpp)
+    route_profile.cpp
+    route_wire.cpp)
 openrts_configure_target(openrts_signalling_route)
 target_link_libraries(openrts_signalling_route PUBLIC openrts_signalling openrts_signalling_derive openrts_diagram
     PRIVATE openrts_simulation openrts_formats openrts_text)

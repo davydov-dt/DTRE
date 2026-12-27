@@ -107,8 +107,46 @@ namespace openrts::signalling {
 // the direction stands 5 minutes or until a train has gone over the track,
 // his refusal 5 minutes (rules 11 to 13: a minute); on a track both ways run
 // on, the train that has waited longer goes first once it is free.
+// Rules 15 (2026-12-25), the simulator's shunting moves: one that stands
+// right behind the shunting signal facing back (rules 7) runs on for the
+// shunting move coming in after it, as far as that one needs to stand behind
+// the signal too and the section has room (rules 7 to 14: it stayed, and the
+// second stood across the signal); and a driver's order («Проехать N ваг. и
+// встать») runs it on past that place, to the way's own end (rules 7 to 14:
+// the order stood and nothing moved).
+// Rules 15 too, the interlocking: a route a train has used is hostile to a
+// route onto the same track from the other end while it holds that track;
+// the track taken out of it by the artificial release, it no longer is,
+// whatever of its throat is still locked (rules 1 to 14: for as long as one
+// section of it was). And the artificial release of a section no train has
+// come to yet closes the route's signal at once (rules 1 to 14: it stayed
+// open over an unlocked section), and what is left of the route may be
+// cancelled (rules 1 to 14: refused as in use when the section was its first).
+// Rules 16 (2026-12-25): the invitation is asked only at a signal whose mast
+// has a lunar-white lens (infrastructure.hpp, invitation_light); at one
+// without it (an additional entry signal's yellow, red, yellow) the command
+// is refused with the reason invitation_no_light (rules 1 to 15: its route
+// was locked and the light counted as lit, though the mast had none to
+// light). A recording with an invitation at such a signal ends differently.
+// Also of rules 16 (2026-12-26): a shunting move that turned back at a signal
+// facing it on its route and has left by that signal lets the rest of the
+// route go (rules 1 to 15: it stayed locked until released artificially).
+// Rules 17 (2026-12-26): a route its train has used holds the sections and
+// switches it still has locked and no longer its signal: another route may be
+// set from the signal once what it runs over is free (rules 1 to 16: refused
+// as already set until the last section of the used one was released, so a
+// train standing short of its track's end kept its entry signal shut for the
+// other tracks). The same for a route being cancelled: the next one from its
+// signal waits for its sections, in the queue where there is one.
+// Rules 18 (2026-12-26): a reception onto a part of a track, up to the signal
+// that divides it, shows three yellows while that signal is closed, over a
+// switch's minus or straight (rules 1 to 17: two yellows, or one straight),
+// and the signal before it the yellow flashing. Only where the route's
+// database marks the way so and the signal at its end is a route signal
+// (infrastructure.hpp, Infrastructure::three_yellows): a line without such
+// marks, the made-up one among them, ends as before.
 inline constexpr int format_version = 3;
-inline constexpr int rules_version = 14;
+inline constexpr int rules_version = 18;
 
 [[nodiscard]] core::json5::Value state_value(const State& state, const Infrastructure& infra);
 // Empty on success, else what is wrong.

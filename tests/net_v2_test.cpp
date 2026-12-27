@@ -187,7 +187,16 @@ void messages() {
           "welcome");
 
     const auto r = decode_refuse(encode(Refuse{.reason = RefuseReason::nick_busy, .text = "the nick is taken", .oldest = 1, .newest = 3}));
-    check(r && r->reason == RefuseReason::nick_busy && r->text == "the nick is taken" && r->oldest == 1 && r->newest == 3, "refuse");
+    check(r && r->reason == RefuseReason::nick_busy && r->text == "the nick is taken" && r->oldest == 1 && r->newest == 3 && r->needs.empty(), "refuse");
+    const auto old = decode_refuse(encode(Refuse{.reason = RefuseReason::revision, .needs = "0.80.0"}));
+    check(old && old->reason == RefuseReason::revision && old->needs == "0.80.0", "refuse: the version the server asks for");
+    // Which programs are an openRTS older than the server's.
+    for (const char* program : {"openRTS 0.79.0", "openRTS 0.79.9 (nightly f1a6b90)", "openRTS 0.9.0", "openrts-arm", "openrts-arm 0.79.0", "openRTS", "openRTS bots"})
+        check(older_program(program, "0.80.0"), std::string("older than 0.80.0: ") + program);
+    for (const char* program : {"openRTS 0.80.0", "openRTS 0.80.0 (nightly f1a6b90)", "openRTS 0.80.1", "openRTS 1.0.0", "openrts-arm 0.100.0", "test", "", "another 0.1.0"})
+        check(!older_program(program, "0.80.0"), std::string("not older than 0.80.0: ") + program);
+    check(!older_program("openRTS 0.1.0", ""), "no version asked for: none is older");
+    check(!older_program("openrts-arm", "0.79.0"), "an openRTS that names no version is taken for 0.79.0");
     const auto b = decode_bye(encode(Bye{.reason = ByeReason::kicked, .text = "kicked"}));
     check(b && b->reason == ByeReason::kicked && b->text == "kicked", "bye");
     const auto pi = decode_ping(encode(Ping{.sequence = 9, .sent_us = 123456789012ull}));
@@ -458,8 +467,15 @@ void mods_messages() {
 // Revision 4 (2026-12-20): a train's sound values in one message, there
 // and back; the welcome's silence limit; an older peer's welcome without it.
 void train_sound() {
-    check(revision == 4 && train_sound_revision == 4 && message_name(static_cast<std::uint32_t>(MessageType::train_sound)) == "train_sound",
+    check(revision >= 4 && train_sound_revision == 4 && message_name(static_cast<std::uint32_t>(MessageType::train_sound)) == "train_sound",
           "revision 4, train_sound");
+    // Revision 5 (2026-12-25): console_place's loads (net/play.hpp); a peer
+    // of revision 4 and one of 5 agree on 4, and the loads stay at home.
+    check(place_loads_revision == 5 && common_revision(1, 4, oldest_revision, revision) == 4u &&
+              common_revision(1, 5, oldest_revision, revision) == 5u,
+          "revision 5, console_place's loads");
+    // The voice at a poor link (net/voice.hpp): with a v0.79.0 on 5, as before.
+    check(revision == 6 && voice_repeats_revision == 6 && common_revision(1, 6, oldest_revision, revision) == 6u, "revision 6, the voice's repeats");
     TrainSound m{.train = 12, .version = 3};
     m.cars.push_back({.car = 0, .vars = {1.0f, -2.5f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f}, .travelled = 1234.5f});
     m.cars.push_back({.car = 12, .slot = 4, .vars = {}, .travelled = 0.0f, .volume = 0.5f});
@@ -482,6 +498,39 @@ void train_sound() {
 
 // Revision 4 (2026-12-21): a player's place in the car he rides in, there
 // and back; off a train (train 0) a few bytes; a place not finite not read.
+// Where the cars go to be worked (revision 5): there and back, small, what
+// a newer server adds left.
+void car_destinations() {
+    check(car_destinations_revision == 5 && message_name(static_cast<std::uint32_t>(MessageType::car_destinations)) == "car_destinations",
+          "revision 5, car_destinations");
+    const CarDestinations m{.whole = true,
+                            .places = {{.id = 1, .name = "Карьер", .tracks = "3", .purpose = "погр. щебня"}, {.id = 2, .name = "Порт"}},
+                            .cars = {{.car = static_cast<CarId>(7001), .action = 1, .place = 1},
+                                     {.car = static_cast<CarId>(7002), .by_hand = true},
+                                     {.car = static_cast<CarId>(7003), .action = 2, .by_hand = true, .place = 2},
+                                     {.car = static_cast<CarId>(7004)}}};
+    const auto back = decode_car_destinations(encode(m));
+    check(back && back->whole && back->places.size() == 2 && back->places[0].name == "Карьер" && back->places[0].tracks == "3" &&
+              back->places[0].purpose == "погр. щебня" && back->places[1].id == 2 && back->places[1].tracks.empty() && back->cars.size() == 4 &&
+              back->cars[0].car == static_cast<CarId>(7001) && back->cars[0].action == 1 && !back->cars[0].by_hand && back->cars[0].place == 1 &&
+              back->cars[1].action == 0 && back->cars[1].by_hand && back->cars[2].action == 2 && back->cars[2].place == 2 && !back->cars[3].by_hand,
+          "car_destinations: there and back");
+    const CarDestinations one{.cars = {{.car = static_cast<CarId>(7001), .action = 2, .place = 14}}};
+    check(encode(one).size() <= 10, "car_destinations: a car changed in " + std::to_string(encode(one).size()) + " bytes");
+    // A work of a later openRTS, a field of one.
+    Writer car;
+    car.uint(1, 7005);
+    car.uint(2, 3);
+    car.uint(9, 77);
+    Writer later;
+    later.message(3, car);
+    later.uint(12, 5);
+    const auto read = decode_car_destinations(later.data());
+    check(read && read->cars.size() == 1 && read->cars[0].car == static_cast<CarId>(7005) && read->cars[0].action == 0, "car_destinations: what is not known left");
+    const Bytes broken{0x1A, 0x7F, 0x08};
+    check(!decode_car_destinations(broken), "car_destinations: a cut one is not read");
+}
+
 void player_place() {
     check(player_place_revision == 4 && message_name(static_cast<std::uint32_t>(MessageType::player_place)) == "player_place",
           "revision 4, player_place");
@@ -497,6 +546,42 @@ void player_place() {
     check(!decode_player_place(encode(broken)), "player_place: a place not finite: not read");
 }
 
+// Revision 5 (2026-12-25): the switches told again several in one, another
+// player's place without his name; there and back, and how small.
+void compact() {
+    check(compact_revision == 5 && message_name(static_cast<std::uint32_t>(MessageType::junctions)) == "junctions" &&
+              message_name(static_cast<std::uint32_t>(MessageType::player_at)) == "player_at",
+          "revision 5, junctions and player_at");
+    Junctions told;
+    for (std::uint32_t k = 0; k < 40; ++k) told.junctions.push_back({.index = 2900 + k, .branch = k % 3});
+    const auto bytes = encode(told);
+    const auto back = decode_junctions(bytes);
+    check(back && back->junctions == told.junctions, "junctions: there and back");
+    // 40 packages took 15 bytes each (17 in an envelope).
+    check(bytes.size() < 40 * 15 / 4, "junctions: 40 in " + std::to_string(bytes.size()) + " bytes");
+    told.junctions[7].lock = 1;
+    const auto locked = decode_junctions(encode(told));
+    check(locked && locked->junctions == told.junctions && locked->junctions[7].lock == 1 && locked->junctions[8].lock == 0,
+          "junctions: a locked one among them");
+    const auto none = decode_junctions(encode(Junctions{}));
+    check(none && none->junctions.empty(), "junctions: none");
+    // Lists not as long as each other: not read.
+    Writer uneven;
+    uneven.uints(1, std::vector<std::uint64_t>{1, 2, 3});
+    uneven.uints(2, std::vector<std::uint64_t>{0, 1});
+    check(!decode_junctions(uneven.take()), "junctions: three switches, two branches: not read");
+    PlayerAt at{.user = 9};
+    for (std::size_t i = 0; i < at.place.size(); ++i) at.place[i] = static_cast<std::uint8_t>(200 + i);
+    const auto place = encode(at);
+    const auto there = decode_player_at(place);
+    check(there && there->user == 9 && there->place == at.place, "player_at: there and back");
+    check(place.size() <= 44, "player_at: in " + std::to_string(place.size()) + " bytes (134 with the name)");
+    Writer cut;
+    cut.uint(1, 9);
+    cut.bytes(2, ByteView(at.place.data(), 39));
+    check(!decode_player_at(cut.take()) && !decode_player_at(Bytes{}), "player_at: a short place, or none: not read");
+}
+
 int main() {
     varints();
     fields();
@@ -509,6 +594,8 @@ int main() {
     mods_messages();
     train_sound();
     player_place();
+    car_destinations();
+    compact();
     if (failures == 0) std::cout << "net v2 tests passed\n";
     return failures == 0 ? 0 : 1;
 }

@@ -88,6 +88,9 @@ struct GraphicsSettings {
     // The models' night textures (TEXTURES\NIGHT, ESD_Alternative_Texture)
     // at night, as RTS; off: the day's, lit by the lamps (night_textures).
     bool night_textures = true;
+    // On the experimental path over the day's textures: their windows and
+    // lamps alone shine (renderer/night_glow.hpp). Off: as RTS.
+    bool night_over_day = false;
     // The cab screens each drawn into an image of their own, blended in
     // linear light (renderer::cab_screens_supersampled); off: as RTS.
     bool screen_supersampling = true;

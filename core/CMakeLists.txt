@@ -7,7 +7,9 @@
     src/sha256.cpp
     src/installation.cpp
     src/json5.cpp
+    src/json5_edit.cpp
     src/load_budget.cpp
+    src/mod_list.cpp
     src/system_fonts.cpp
     src/thread_time.cpp
     src/user_data.cpp

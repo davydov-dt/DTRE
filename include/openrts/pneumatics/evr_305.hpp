@@ -27,7 +27,7 @@ struct Evr305Def {
     double working = 1.5 * litre;    // РК (p. 190)
     double relay = 0.1 * litre;      // the relay's valves' channel to the switching valve (calibration)
     double side_292 = 0.05 * litre;  // the 292's channel to the switching valve (calibration)
-    OrificeDef brake_valve = OrificeDef::bore(1.8 * millimetre, 0.7); // ВТ's seat (p. 193; 1.8 +0.12 on the stand, p. 308): 0.3 MPa in 2.5-3.5 s
+    OrificeDef brake_valve = OrificeDef::bore(1.8 * millimetre, 0.62); // ВТ's seat (p. 193; 1.8 +0.12 on the stand, p. 308): 0.3 MPa in 2.5-3.5 s
     OrificeDef lap_valve = OrificeDef::bore(1.3 * millimetre, 0.75);  // ВП's seat: 1.3 mm (p. 194; 1.2 +0.12 on the stand); 305-001: 2.0 (Cd calibrated: release 8-10 s, 3.5-4.5 s)
     // The relay: diaphragm 7, РК over it pushing it down (+x), the cylinder's side under it.
     double diaphragm_area = 63.6e-4;   // m², Ø90 (calibration)

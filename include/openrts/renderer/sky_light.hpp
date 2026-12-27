@@ -3,7 +3,8 @@
 // The sky's light on the scene, image based (PBR stage 2,
 // docs/experimental-effects.md, "The sky's light"). From the sky's reflection
 // probe (SkyRenderer::render_reflection_probe: openRTS's sky or RTS's dome, a
-// cube of the HDR frame's format, gamma 2.2 encoded), on the GPU each frame:
+// cube of the HDR frame's format, gamma 2.2 encoded), on the GPU, over a
+// round of six frames as the probe is drawn (update()):
 //  - the light of the sky and of the ground under it as spherical harmonics
 //    of the 3rd order (SH9, Ramamoorthi and Hanrahan), for the Lambert part;
 //  - the probe in linear light, prefiltered by GGX into five mips (roughness
@@ -62,6 +63,9 @@ struct SkyLightInput {
     glm::vec3 to_sun{0.0f, 1.0f, 0.0f}; // unit
     glm::vec3 sun{0.0f};                // the direct sun's light, linear (a white surface facing it shows this)
     float ground_albedo = 0.2f;         // the ground's reflectance (SceneEffectSettings::ground_bounce)
+    // The sky changes from frame to frame now (a lightning's flash on the
+    // clouds): update() makes the light whole, not over its round.
+    bool flashing = false;
 };
 
 // What the scene's shaders read (SceneEffects, group 2).
@@ -87,7 +91,12 @@ public:
 
     [[nodiscard]] bool ready() const noexcept;
     // Outside any pass: the SH9 and the prefiltered cube from `probe` (a cube
-    // view; its contents as drawn, the next frame's light).
+    // view; its contents as drawn, the next frame's light). Called each
+    // frame: the probe taking a face a frame, a round of six calls makes the
+    // light (the first the SH9 and the source, each a face of the
+    // prefiltered cube); whole at once the first time, and while the input
+    // changes or the sky flashes (and for the six frames the probe takes to
+    // show it).
     void update(WGPUCommandEncoder encoder, WGPUTextureView probe, const SkyLightInput& input);
     // Valid after the first update(); empty before.
     [[nodiscard]] SkyLightView view() const noexcept;

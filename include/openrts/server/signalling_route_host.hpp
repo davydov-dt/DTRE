@@ -47,6 +47,7 @@
 // segments) go on beside it until they move here too (the stage's last
 // part): a switch they throw is a throw asked like any other.
 namespace openrts::simulation {
+class Electrification;
 class SignalSystem;
 class TrackNetwork;
 } // namespace openrts::simulation
@@ -68,11 +69,14 @@ class GameServer;
 class SignallingRouteHost {
 public:
     // Null and `error` when the route gives no line (no station with a
-    // track): the server runs on without the interlocking.
+    // track): the server runs on without the interlocking. `wire`: the
+    // route's electrification, for the consoles' tracks with no overhead
+    // wire; null: they say nothing of it.
     [[nodiscard]] static std::unique_ptr<SignallingRouteHost> start(GameServer& game, simulation::TrackNetwork& network,
                                                                    simulation::SignalSystem* signals, const formats::RouteDatabase& database,
                                                                    const std::string& route, const std::filesystem::path& data,
-                                                                   std::string& error, std::vector<std::string>& lines);
+                                                                   std::string& error, std::vector<std::string>& lines,
+                                                                   const simulation::Electrification* wire = nullptr);
     ~SignallingRouteHost();
     SignallingRouteHost(const SignallingRouteHost&) = delete;
     SignallingRouteHost& operator=(const SignallingRouteHost&) = delete;
@@ -97,6 +101,9 @@ public:
     // A signal's unit of the route's signals (by SignalId's number); nothing:
     // the automatic block's, or a border made here.
     [[nodiscard]] std::optional<std::uint32_t> unit_of(std::uint32_t signal) const;
+    // The units of the game's train signals on a route's way (by RouteId's number) that the
+    // interlocking has no signal for: they open and close with the route.
+    [[nodiscard]] std::vector<std::uint32_t> units_along(std::uint32_t route) const;
     // The server's map console: what the interlocking offers at a signal of the game (by its item
     // of the track database) and at a junction. Its choices are the commands the consoles give,
     // asked as the server; the answer is for the window's log. Nothing: not the interlocking's.

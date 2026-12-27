@@ -259,6 +259,15 @@ std::string CargoCatalog::name(const formats::CargoKind& kind) const {
     return tr(kind.name.c_str());
 }
 
+std::string CargoCatalog::name(const simulation::CarLoad& load) const {
+    if (!load.object.empty()) {
+        const auto* found = object(load.object);
+        return found ? found->name : load.object;
+    }
+    if (const auto* kind = kinds.find(load.cargo)) return name(*kind);
+    return load.own() ? tr("cargo not named") : std::string();
+}
+
 std::vector<CargoDraw> cargo_draws(const CargoCatalog& catalog, const simulation::CarCargo& cargo) {
     std::vector<CargoDraw> draws;
     const auto* description = cargo.description();
@@ -424,7 +433,11 @@ void CargoView::scan(const std::vector<renderer::StreamedInstance>& visible, con
 void CargoView::say_state(Place& place, TrainView& trains) {
     const auto state = place.pickup->state();
     if (state == place.said_state) return;
-    if (state == simulation::PickupState::done) trains.say(tr("Loading finished: the car is full"));
+    // Done: every car at it full, at a trestle emptied; a rack's draining over
+    // makes it ready again (Pickup::step).
+    const bool drained = place.said_state == simulation::PickupState::unloading && state == simulation::PickupState::ready && !place.pickup->unloads();
+    if (drained || (state == simulation::PickupState::done && place.pickup->unloads())) trains.say(tr("Unloading finished: the car is empty"));
+    else if (state == simulation::PickupState::done) trains.say(tr("Loading finished: the car is full"));
     if (state == simulation::PickupState::empty) trains.say(tr("The pickup is out of cargo"));
     place.said_state = state;
 }
@@ -684,9 +697,11 @@ void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstan
             a.point = work.point + 1;
             a.points = pickup.point_count();
             a.pickup = tr(formats::pickup_type_name(pickup.description().type));
-            if (pickup.cargo()) a.cargo = catalog_.name(*pickup.cargo());
-            else if (c.cargo && !c.cargo->loads().empty())
-                if (const auto* kind = catalog_.kinds.find(c.cargo->loads().front().cargo)) a.cargo = catalog_.name(*kind);
+            // A rack drains a car whose cargo nobody has named: not its own kind.
+            const auto* own = work.volume < 0.0f && c.cargo ? c.cargo->own_left() : nullptr;
+            if (own && own->cargo == 0) a.cargo = catalog_.name(*own);
+            else if (pickup.cargo()) a.cargo = catalog_.name(*pickup.cargo());
+            else if (c.cargo && !c.cargo->loads().empty()) a.cargo = catalog_.name(c.cargo->loads().front());
             a.car = c.car + 1;
             a.loading = work.volume >= 0.0f;
             a.engine = work.engine;
@@ -942,11 +957,14 @@ void CargoView::use(bool unload, TrainView& trains) {
     if (found == pickups_.end()) return;
     auto& place = found->second;
     auto& pickup = *place.pickup;
+    // OPENRTS_CARGO_DEBUG=active (automated runs): one Num3 switches it on;
+    // =unload: as with Shift, what a rack or a trestle does (a crane has no
+    // such state: its window unloads).
+    const char* debug_value = std::getenv("OPENRTS_CARGO_DEBUG");
+    const std::string_view debug = debug_value ? debug_value : "";
+    if (debug == "unload" && pickup.description().type != 12 && pickup.description().type != 14) unload = true;
     const char* said = pickup.toggle(unload);
-    // OPENRTS_CARGO_DEBUG=active (automated runs): one Num3 switches it on.
-    if (const char* debug = std::getenv("OPENRTS_CARGO_DEBUG"); debug && (std::string_view(debug) == "active" || std::string_view(debug) == "load")
-                                                                  && pickup.state() == simulation::PickupState::ready)
-        said = pickup.toggle(false);
+    if ((debug == "active" || debug == "load" || debug == "unload") && pickup.state() == simulation::PickupState::ready) said = pickup.toggle(false);
     place.window_shown = false;
     place.too_fast_said = place.unsuitable_said = false;
     place.said_state = pickup.state();
@@ -1259,6 +1277,13 @@ void CargoView::draw_ui(TrainView& trains) {
         w.weight_t = all.front().mass * 0.001f;
         load_selected(place, trains);
     }
+    // =unload: all of it off the car once.
+    const auto* own = cargo->own_left();
+    const bool may_unload = !own || own->cargo != 0 || cargo->own_unloads_at(formats::pickup_loading(place.pickup->description().type));
+    if (const char* debug = std::getenv("OPENRTS_CARGO_DEBUG"); debug && std::string_view(debug) == "unload" && may_unload && !cargo->empty()
+        && ImGui::GetTime() - w.opened >= (delay ? std::atof(delay) : 0.0)) {
+        unload_selected(place, trains, std::nullopt);
+    }
     if (ImGui::BeginTable("##cargo_columns", 3, ImGuiTableFlags_SizingStretchSame)) {
         ImGui::TableNextColumn();
         // The car, its area, how the load is placed.
@@ -1349,13 +1374,7 @@ void CargoView::draw_ui(TrainView& trains) {
             for (int i = 0; i < static_cast<int>(loads.size()); ++i) {
                 const auto& load = loads[static_cast<std::size_t>(i)];
                 if (w.area != 0 && load.area != w.area) continue;
-                std::string name;
-                if (!load.object.empty()) {
-                    const auto* object = catalog_.object(load.object);
-                    name = object ? object->name : load.object;
-                } else if (const auto* kind = catalog_.kinds.find(load.cargo)) {
-                    name = catalog_.name(*kind);
-                }
+                const auto name = catalog_.name(load);
                 const auto line = load.count > 1 ? trf("%s X%d [%.1f t]", name.c_str(), load.count, load.mass * 0.001f)
                                                  : trf("%s [%.1f t]", name.c_str(), load.mass * 0.001f);
                 ImGui::PushID(1000 + i);
@@ -1364,10 +1383,11 @@ void CargoView::draw_ui(TrainView& trains) {
             }
             ImGui::EndListBox();
         }
-        ImGui::BeginDisabled(w.loaded < 0);
+        // A cargo nobody has named: only at a pickup that works such a car.
+        ImGui::BeginDisabled(w.loaded < 0 || !may_unload);
         if (ImGui::Button(tr("Unload"), ImVec2(-1.0f, 0.0f))) unload_selected(place, trains, static_cast<std::size_t>(w.loaded));
         ImGui::EndDisabled();
-        ImGui::BeginDisabled(cargo->empty());
+        ImGui::BeginDisabled(cargo->empty() || !may_unload);
         if (ImGui::Button(tr("Unload all"), ImVec2(-1.0f, 0.0f))) unload_selected(place, trains, std::nullopt);
         ImGui::EndDisabled();
         ImGui::EndTable();

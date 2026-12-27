@@ -3,6 +3,9 @@ struct Params {
     to_sun: vec4<f32>,
     sun: vec4<f32>,
     pass_info: vec4<f32>,
+    // x: the first face the prefilter's dispatch writes (one a call of
+    // SkyLight::update's round, or all six from 0).
+    face: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -153,10 +156,11 @@ fn prefilter(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let uv = (vec2<f32>(id.xy) + 0.5) / f32(size) * 2.0 - 1.0;
-    let n = cube_direction(id.z, uv);
+    let face = id.z + u32(params.face.x);
+    let n = cube_direction(face, uv);
     let roughness = params.pass_info.y;
     if (roughness <= 0.0) {
-        textureStore(output, id.xy, id.z, vec4<f32>(textureSampleLevel(source, linear_sampler, n, 0.0).rgb, 1.0));
+        textureStore(output, id.xy, face, vec4<f32>(textureSampleLevel(source, linear_sampler, n, 0.0).rgb, 1.0));
         return;
     }
     let alpha = roughness * roughness;
@@ -184,7 +188,7 @@ fn prefilter(@builtin(global_invocation_id) id: vec3<u32>) {
             weight = weight + n_dot_l;
         }
     }
-    textureStore(output, id.xy, id.z, vec4<f32>(sum / max(weight, 1e-4), 1.0));
+    textureStore(output, id.xy, face, vec4<f32>(sum / max(weight, 1e-4), 1.0));
 }
 
 fn n_dot_h_ggx(n_dot_h: f32, a2: f32) -> f32 {

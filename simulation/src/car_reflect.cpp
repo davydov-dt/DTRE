@@ -67,11 +67,12 @@ void describe(reflect::Type<CarLoad>& type) {
     type.field("count", &CarLoad::count, {.label = "Count", .min = 1.0});
     type.field("position", &CarLoad::position, {.label = "Position", .unit = "m"});
     type.field("extent", &CarLoad::extent, {.label = "Size of one", .unit = "m"});
+    type.field("whole", &CarLoad::whole, {.label = "The loaded file's own cargo, all of it", .unit = "kg", .min = 0.0});
 }
 
 void describe(reflect::Type<CarCargo>& type) {
     type.name("CarCargo");
-    type.property("loads", &CarCargo::loads, &CarCargo::restore, {.label = "Loads"});
+    type.property("loads", &CarCargo::kept, &CarCargo::restore, {.label = "Loads"});
     type.property("loadable", &CarCargo::loadable, {.label = "Loadable"});
     type.property("fill_percent", &CarCargo::fill_percent, {.label = "Filled", .unit = "%"});
     type.property("load_mass", &CarCargo::load_mass, {.label = "Load mass", .unit = "kg"});

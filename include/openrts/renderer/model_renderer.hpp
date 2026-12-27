@@ -393,8 +393,16 @@ struct ModelRendererStats {
     // Last rendered frame.
     std::size_t instances{};  // submitted model instances
     std::size_t primitives{}; // instance primitives drawn
+    std::size_t plain_primitives{}; // of them, by the short shader (plain_shaders)
     std::size_t draw_calls{};    // primitives drawn, each with its instances
     std::size_t draw_commands{}; // calls issued in the main pass (a multi-draw counts once)
+};
+// The last rendered frame's alone (ModelRenderer::frame_counts).
+struct ModelFrameCounts {
+    std::size_t instances{};
+    std::size_t primitives{};
+    std::size_t draw_calls{};
+    std::size_t draw_commands{};
 };
 
 #ifdef OPENRTS_HAS_WGPU
@@ -457,6 +465,18 @@ private:
     // The current generation; frames and the retire queue share it.
     std::shared_ptr<Impl> impl_;
     friend class ModelRenderer;
+};
+
+struct StillRun; // renderer/still_runs.hpp
+
+// A still object of the world (ModelRenderer::set_still): its model, where it
+// stands, and what set_world_object() and set_forest() say of an instance.
+struct StillObject {
+    RenderModel* model = nullptr; // none: not in yet, nothing drawn of it
+    ModelTransform transform{1.0f};
+    std::uint32_t static_flags = 0;
+    bool transfer = false;
+    bool forest = false;
 };
 
 class ModelRenderer {
@@ -544,7 +564,10 @@ public:
     // Call after each queue submit, then collect_retired() once per frame.
     void frame_submitted(WGPUQueue queue);
     std::size_t collect_retired();
+    // Walks the texture cache under its lock (the loading threads take it
+    // too): for a report, not for every frame.
     [[nodiscard]] ModelRendererStats stats() const;
+    [[nodiscard]] ModelFrameCounts frame_counts() const noexcept;
     [[nodiscard]] CutoutStats cutout_stats() const;
     // The last frame's draw calls by model, the most first (`top` lines):
     // calls, instances drawn, calls of one instance (not merged), the shape.
@@ -579,6 +602,24 @@ public:
     // Unorm, display-encoded colour), held while the texture is.
     [[nodiscard]] std::shared_ptr<const GpuTexture> wrap_texture(WGPUTextureView view) const;
     void submit(RenderModel& model);
+    // The world's still objects, `count` of them in place of those before:
+    // `kept` of the list there was, moved to where they are now, and in the
+    // places left, one after another, `fresh`. Worked out here and sent to
+    // the card once, not every frame, and drawn by submit_still(). Between
+    // begin_frame() and the frame's first submit. An object's tag
+    // (set_owner()) is its place + 1. A model made again (ModelLibrary's
+    // reload) is seen; one let go must not be submitted.
+    void set_still(std::size_t count, std::span<const StillRun> kept, std::span<const StillObject> fresh);
+    // One of them in place of what it was (its model came in).
+    void set_still(std::size_t index, const StillObject& object);
+    // One of them at another place, turned as it was (the scene's origin
+    // moved): its transform's last column. After those set anew.
+    void move_still(std::size_t index, const glm::vec4& place);
+    // One of them drawn this frame, by its place in the list: at rest, with
+    // nothing of its own (one that has goes by submit()); `shadow_only`: out
+    // of view, as submit_shadow_caster(). What follows about the instance
+    // submitted last (set_owner(), set_material(), ...) is not for it.
+    void submit_still(std::size_t index, bool shadow_only = false);
     // The world object behind the instance submitted last: its StaticFlags
     // (.w) and whether it is a transfer, which decide its RTS object pass
     // (rts::object_pass; Terrain -1, Global 0, a transfer -2).
@@ -622,9 +663,10 @@ public:
     // Thin wires no thinner than a pixel (renderer/thin_wires.hpp): the half
     // width a wire is drawn at least per metre of depth (thin_wire_half_width;
     // 0: as they are), in the main pass and the camera's depth pre-pass, not
-    // in the shadows; the experimental path's alone. Widened, a wire is
-    // drawn blended by its real width's share of the drawn one, after the
-    // opaque models, the sky and the water, before the glass.
+    // in the shadows. The experimental path's; the RTS path's for openRTS's
+    // own contact line alone. Widened, a wire is drawn blended by its real
+    // width's share of the drawn one, after the opaque models, the sky and
+    // the water, before the glass.
     void set_thin_wires(float half_width_per_metre) noexcept;
     // After prepare(): a hash of this frame's moving instances (set_moving):
     // their models, distance levels, places and node poses, to a millimetre
@@ -639,8 +681,13 @@ public:
     // hide behind solid models; `before_last` once after the translucent pass
     // and before the cab (RTS pass 3: its light loop sits there, 0x408574).
     // Each is called at the end when there is nothing after its place.
+    // `after_solids`, if any, first of all: once after the opaque geometry
+    // that writes depth and, on the experimental path, the alpha-tested
+    // one's depth (cutout_depth_first), for the ground: it shows only where
+    // they leave it. What writes no depth (MSTS's z_buf_mode 3: roads, marks
+    // laid on the ground) comes after it.
     void render(WGPURenderPassEncoder pass, const std::function<void()>& before_translucent = {},
-                const std::function<void()>& before_last = {});
+                const std::function<void()>& before_last = {}, const std::function<void()>& after_solids = {});
     // The new renderer's cab depth first (cab_depth_first(),
     // benchmark_overrides.hpp): the depth of the cab's opaque and
     // alpha-tested primitives (RTS's last pass; its alpha test the same as
@@ -679,8 +726,9 @@ public:
     // An instance out of view that casts a shadow into it: shadow passes only.
     void submit_shadow_caster(RenderModel& model, const ModelTransform& transform);
     // Group 2 of the experimental path (SceneEffects::bind_group); nullptr: a
-    // built-in one with every effect off.
-    void set_effects(WGPUBindGroup effects);
+    // built-in one with every effect off. `ordinary`: SceneEffects::ordinary,
+    // without which nothing is drawn by the short shader (plain_shaders).
+    void set_effects(WGPUBindGroup effects, bool ordinary = false);
     // Whether this frame has depth passes (render_depth): without them
     // prepare() does not build their draws.
     void set_depth_passes(bool wanted);
@@ -695,6 +743,7 @@ public:
     void draw(WGPURenderPassEncoder pass, RenderModel& model, const ModelFrameContext& frame);
 
 private:
+    void work_out_still(std::size_t index, const StillObject& object);
     void submit_posed(RenderModel& model, const ModelTransform& transform, std::span<const NodeAdjustment> adjustments);
 
     struct Impl;

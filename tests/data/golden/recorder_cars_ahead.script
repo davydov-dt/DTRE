@@ -1,0 +1,19 @@
+# The speed recorder without Brakes.dll, a 2ТЭ116 (ALSN_DELAY 5; the ЭПК key
+# 45): another train's cars standing between the engine and the signal shunt
+# its code (testers 2026-12-25: a locomotive before the cars it is to couple
+# to had КЖ). No code is Б; the cars gone, the signal's КЖ comes after the
+# delay; behind cars again after КЖ the red stays, К, as wherever the codes
+# are lost.
+0    line_signal S1 600 1
+0    line_train 40
+0    switch 45 1
+3    expect aspect == 2
+12   expect aspect == 2
+12   line_train off
+20   expect aspect == 1
+20   line_train 40
+28   expect aspect == 0
+29   line_aspect S1 3
+38   expect aspect == 0
+38   line_train 700
+46   expect aspect == 3

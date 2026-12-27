@@ -16,6 +16,7 @@
 #include <glm/vector_relational.hpp>
 #include "rts_light_shapes.hpp"
 #include "shader_code.hpp"
+#include "shader_loops.hpp"
 #include "snow_air.hpp"
 
 namespace openrts::renderer {
@@ -543,7 +544,7 @@ WeatherParticleRenderer::WeatherParticleRenderer(const WGPUDevice device, const 
         impl.flow_layout = wgpuDeviceCreateBindGroupLayout(device, &flow_layout);
         const WGPUShaderSourceWGSL flow_source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = name(detail::shader_code("world/weather_flow"))};
         const WGPUShaderModuleDescriptor flow_module_descriptor{.nextInChain = &flow_source.chain};
-        const auto flow_module = wgpuDeviceCreateShaderModule(device, &flow_module_descriptor);
+        const auto flow_module = detail::create_own_shader_module(device, &flow_module_descriptor);
         const WGPUPipelineLayoutDescriptor flow_pipeline_layout_descriptor{.bindGroupLayoutCount = 1, .bindGroupLayouts = &impl.flow_layout};
         const auto flow_pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &flow_pipeline_layout_descriptor);
         const auto flow_pipeline = [&](const char* entry) {
@@ -602,7 +603,7 @@ WeatherParticleRenderer::WeatherParticleRenderer(const WGPUDevice device, const 
                                  + detail::shader_code("world/weather_particles") + detail::shader_code("world/weather_particles_lit");
     const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {code.data(), code.size()}};
     const WGPUShaderModuleDescriptor shader_descriptor{.nextInChain = &source.chain};
-    const auto module = wgpuDeviceCreateShaderModule(device, &shader_descriptor);
+    const auto module = detail::create_own_shader_module(device, &shader_descriptor);
     const WGPUPipelineLayoutDescriptor pipeline_layout_descriptor{.bindGroupLayoutCount = 1, .bindGroupLayouts = &impl.layout};
     const auto pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &pipeline_layout_descriptor);
     constexpr WGPUStencilFaceState keep{
@@ -658,7 +659,7 @@ WeatherParticleRenderer::WeatherParticleRenderer(const WGPUDevice device, const 
     if (impl.effects_layout) {
         const WGPUShaderSourceWGSL lit_source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {lit_code.data(), lit_code.size()}};
         const WGPUShaderModuleDescriptor lit_descriptor{.nextInChain = &lit_source.chain};
-        const auto lit_module = wgpuDeviceCreateShaderModule(device, &lit_descriptor);
+        const auto lit_module = detail::create_own_shader_module(device, &lit_descriptor);
         const WGPUBindGroupLayout lit_layouts[2] = {impl.layout, impl.effects_layout};
         const WGPUPipelineLayoutDescriptor lit_layout_descriptor{.bindGroupLayoutCount = 2, .bindGroupLayouts = lit_layouts};
         const auto lit_layout = wgpuDeviceCreatePipelineLayout(device, &lit_layout_descriptor);

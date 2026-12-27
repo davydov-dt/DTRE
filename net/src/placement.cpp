@@ -122,6 +122,7 @@ std::string write_placement(const Placement& placement) {
             if (!car.cargo.empty()) out += "cargo " + to_base64(car.cargo) + "\n";
             if (car.id != 0) out += "id " + std::to_string(car.id) + "\n";
             if (!car.data.empty()) out += "data " + car.data + "\n";
+            if (!car.destination.empty()) out += "destination " + car.destination + "\n";
         }
         out += "end\n";
     }
@@ -207,6 +208,8 @@ Placement parse_placement(const std::string_view text, std::string& error) {
             out.trains.back().cars.back().id = std::strtoull(line.c_str() + 3, nullptr, 10);
         } else if (line.rfind("data ", 0) == 0 && !out.trains.back().cars.empty()) {
             out.trains.back().cars.back().data = trimmed(line.substr(5));
+        } else if (line.rfind("destination ", 0) == 0 && !out.trains.back().cars.empty()) {
+            out.trains.back().cars.back().destination = trimmed(line.substr(12));
         }
     }
     return out;
@@ -288,7 +291,9 @@ ConsolePlace place_of(const PlacementTrain& train) {
                               .handbrake = car.handbrake ? *car.handbrake * 100.0f : -1.0f,
                               .chocks = car.chocks(),
                               .lasting = car.id,
-                              .data = car.data});
+                              .data = car.data,
+                              .destination = car.destination,
+                              .cargo = car.cargo});
     }
     return place;
 }

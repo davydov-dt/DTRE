@@ -71,7 +71,8 @@ details and the order of work are in `editor.md` (stage 2).
 - Textures: compression, mipmaps, colour or data (a normal map: not sRGB),
   largest size.
 - Sounds: loop points, 3D or 2D, volume.
-- Models: scale, axes (a glTF from Blender), tangents, LOD distances.
+- Models: scale, axes (a glTF from Blender), the unit and the way up of
+  an OBJ or an FBX (`editor.md`, 3.1), tangents, LOD distances.
 
 ## The database (proposed)
 

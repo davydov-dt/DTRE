@@ -1,6 +1,11 @@
 #include <openrts/track/components.hpp>
 #include <openrts/track/items.hpp>
 #include <openrts/track/chainage.hpp>
+#include <openrts/track/catenary.hpp>
+#include <openrts/track/fence.hpp>
+#include <openrts/track/platform_body.hpp>
+#include <openrts/track/road.hpp>
+#include <openrts/track/train_paths.hpp>
 
 namespace openrts::track {
 
@@ -17,6 +22,7 @@ void describe(reflect::Type<TrackPiece>& type) {
     type.field("joints", &TrackPiece::joints, {.label = "Joints by connector"});
     type.choice("use", &TrackPiece::use, {{TrackUse::main, "main_track"}, {TrackUse::station, "station_track"}}, {.label = "A main track or a station track"});
     type.field("mirrored", &TrackPiece::mirrored, {.label = "Mirrored (left for right)"});
+    type.field("by_hand", &TrackPiece::by_hand, {.label = "Thrown by hand (a turnout)"});
 }
 
 void describe(reflect::Type<AlignmentPoint>& type) {
@@ -119,6 +125,11 @@ void register_track_components(scene::Registry& registry) {
     registry.add<TrackBundle>();
     registry.add<TrackConversionNote>();
     register_track_item_components(registry);
+    register_train_path_components(registry);
+    register_catenary_components(registry);
+    register_road_components(registry);
+    register_platform_components(registry);
+    register_fence_components(registry);
     register_chainage_components(registry);
 }
 

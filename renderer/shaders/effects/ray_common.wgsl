@@ -68,11 +68,34 @@ fn world_at(p: vec2<i32>, size: vec2<f32>) -> vec3<f32> {
     return transpose(r) * (view_point - effects.view[3].xyz);
 }
 
-// The surface's normal at pixel `p` (its world point `world`) from the nearer
-// neighbours on each axis, facing the eye; at the frame's edge the one
-// inside it (the pixel itself as its own neighbour, nearest of all, gave no
-// normal: the first and last rows and columns took the sky's and their
-// light was wrong, testers 2026-11-29).
+// Whether, of pixel `p`'s two neighbours on `axis` ((1, 0) or (0, 1)), the
+// one after it is on its surface rather than the one before; `at` its place
+// on the axis, `last` the axis's last pixel. The depth goes straight over the
+// screen on a flat face: the side whose two pixels carry on to `p` in a
+// straight line is its face. The nearer one alone, by a face's edge, was the
+// other face's as often: a normal between the two, and an edge's pixels were
+// taken as facing away from the sun (2026-12-25). Neither side straight, or
+// both (a thing two pixels thin, the middle of a face): the nearer.
+fn surface_goes_on(p: vec2<i32>, axis: vec2<i32>, at: i32, last: i32) -> bool {
+    // At the frame's edge the one inside it (the pixel itself as its own
+    // neighbour, nearest of all, gave no normal: the first and last rows
+    // and columns took the sky's and their light was wrong, testers
+    // 2026-11-29).
+    if (at == 0) { return true; }
+    if (at == last) { return false; }
+    let d = textureLoad(scene_depth, p, 0);
+    let after = textureLoad(scene_depth, p + axis, 0);
+    let before = textureLoad(scene_depth, p - axis, 0);
+    if (at > 1 && at < last - 1) {
+        let after_off = abs(2.0 * after - textureLoad(scene_depth, p + 2 * axis, 0) - d);
+        let before_off = abs(2.0 * before - textureLoad(scene_depth, p - 2 * axis, 0) - d);
+        if (min(after_off, before_off) < 0.1 * max(after_off, before_off)) { return after_off < before_off; }
+    }
+    return abs(after - d) < abs(before - d);
+}
+
+// The surface's normal at pixel `p` (its world point `world`) from the
+// neighbours on its surface on each axis (surface_goes_on), facing the eye.
 //
 // The two steps to the neighbours made unit before their cross product: a
 // surface a metre or so from the eye has them a millimetre long, their
@@ -85,14 +108,18 @@ fn world_at(p: vec2<i32>, size: vec2<f32>) -> vec3<f32> {
 // normal at all: the eye's way (as a thin thing's, effects/ray_sky).
 fn surface_normal(p: vec2<i32>, world: vec3<f32>, size: vec2<f32>) -> vec3<f32> {
     let last = vec2<i32>(size) - 1;
-    let right = world_at(min(p + vec2<i32>(1, 0), last), size);
-    let left = world_at(max(p - vec2<i32>(1, 0), vec2<i32>(0)), size);
-    let down = world_at(min(p + vec2<i32>(0, 1), last), size);
-    let up = world_at(max(p - vec2<i32>(0, 1), vec2<i32>(0)), size);
-    let right_nearer = p.x == 0 || (p.x < last.x && distance(right, world) < distance(left, world));
-    let down_nearer = p.y == 0 || (p.y < last.y && distance(down, world) < distance(up, world));
-    let dx = select(world - left, right - world, right_nearer);
-    let dy = select(world - up, down - world, down_nearer);
+    var dx: vec3<f32>;
+    if (surface_goes_on(p, vec2<i32>(1, 0), p.x, last.x)) {
+        dx = world_at(p + vec2<i32>(1, 0), size) - world;
+    } else {
+        dx = world - world_at(p - vec2<i32>(1, 0), size);
+    }
+    var dy: vec3<f32>;
+    if (surface_goes_on(p, vec2<i32>(0, 1), p.y, last.y)) {
+        dy = world_at(p + vec2<i32>(0, 1), size) - world;
+    } else {
+        dy = world - world_at(p - vec2<i32>(0, 1), size);
+    }
     let to_eye = normalize(effects.eye.xyz - world);
     let lx = dot(dx, dx);
     let ly = dot(dy, dy);
@@ -102,6 +129,30 @@ fn surface_normal(p: vec2<i32>, world: vec3<f32>, size: vec2<f32>) -> vec3<f32> 
     if (dot(n, n) < 1e-8) { return to_eye; }
     let unit = normalize(n);
     return select(-unit, unit, dot(unit, to_eye) >= 0.0);
+}
+
+// Where a shadow's ray towards `towards` starts from a surface's point
+// `world` (its normal `n`), and how far along the ray that is (w).
+//
+// The point lies on the very face drawn, the rays' too near the eye: off it
+// by the depth's and the scene's rounding is enough, a millimetre and half a
+// pixel's size there (`pixel`). From afar (20 m and on) the body drawn may be
+// a farther distance level's, a few centimetres inside or outside the rays'
+// (always the nearest one): there 2 cm and a pixel, along the ray too. Until
+// 2026-12-25 so far off everywhere: in a cab the ray began 4 cm on, past what
+// was to stop it: knobs, buttons and nuts lower than that threw no shadow on
+// their panel, the higher ones' began away from their foot, and in the corner
+// of two parts a strip was lit (testers). By a share of the distance alone
+// (0.002 and 0.003 of it, metres at 300 m) the shadows moved: a lamp's seemed
+// nearer the eye and higher from afar (testers 2026-11-29, Novokuznetsk's
+// station square).
+//
+// `loose` 1: as far off as from afar at any distance.
+fn shadow_start(world: vec3<f32>, n: vec3<f32>, to_eye: vec3<f32>, towards: vec3<f32>, far: f32, pixel: f32, loose: f32) -> vec4<f32> {
+    let from_afar = max(loose, smoothstep(10.0, 20.0, far));
+    let off = mix(0.02 * clamp(far / 20.0, 0.05, 1.0) + 0.5 * pixel, 0.02 + pixel, from_afar);
+    let along = (0.02 + pixel) * from_afar;
+    return vec4<f32>(world + n * off + to_eye * (0.25 * pixel) + towards * along, along);
 }
 
 // The light let by between `origin` and `origin + towards * reach`, RGB: 0

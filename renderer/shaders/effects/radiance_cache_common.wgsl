@@ -26,7 +26,8 @@
 // cache_words: the cells' keys (a second hash; 0 a free cell), then each
 // cell's sums of this frame's pixels on it, cache_sum_words a cell: r, g, b
 // (times cache_light_scale), the pixels, the normal's x, y, z (times
-// cache_normal_scale, as i32).
+// cache_normal_scale, as i32); then the frame's list (effects/radiance_cache):
+// the workgroups its cells fill, the cells in it, the cells.
 
 struct CacheCell {
     // rgb: the light it gives off (as the frame draws it, before the tone
@@ -83,6 +84,12 @@ const cache_luma = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 fn cache_count() -> u32 {
     return effects.cache.z + 1u;
+}
+
+// The frame's list in cache_words: its workgroups here, its length one
+// further, its cells from two further on (SceneEffects: cache_list_words).
+fn cache_list() -> u32 {
+    return cache_count() * (1u + cache_sum_words);
 }
 
 // The PCG hash (Jarzynski and Olano 2020).

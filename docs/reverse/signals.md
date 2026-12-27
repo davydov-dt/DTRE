@@ -603,6 +603,18 @@ there, laid over by their alpha in the RTS path (`GlowBlend::over`) and
 added in the experimental path (`GlowBlend::added`, emissive in the HDR
 frame).
 
+Content also prints with such lights: the ER9P's route board is a light a
+letter, black on clear. Added, black gives nothing, and only the letters'
+edges were seen (testers 2026-12-25). So a train's or a signal's light whose
+texture gives no light (`paint_texture`: its alpha-weighted brightest channel
+under a tenth of full) is laid over by its alpha in the experimental path
+too, after the lights added, and does not bloom. Of the 444 light textures of
+the installations' trains and signals these are that board's 45 alone; the
+next darkest, a headlight's faint beam, is at 0.2. The black letters come
+last in the RTS path as well: a train's lights are drawn texture by texture,
+and the board's lit strip was laid over its letters (in the .eng the strip's
+light stands before theirs).
+
 ### SignalSubObjs and shape parts (`0x4491E8`, parser `0x483694`)
 
 SigSubType numbers: SIGNAL_HEAD 1, DECOR 2, NUMBER_PLATE 4. When a world

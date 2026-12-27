@@ -17,6 +17,7 @@
 #include <openrts/pneumatics/distributor_292.hpp>
 #include <openrts/pneumatics/distributor_483.hpp>
 #include <openrts/pneumatics/driver_valve_395.hpp>
+#include <openrts/pneumatics/epk_150.hpp>
 #include <openrts/pneumatics/evr_305.hpp>
 
 namespace openrts::pneumatics {
@@ -66,8 +67,8 @@ struct CarPartsDef {
     OrificeDef end_cock = OrificeDef::bore(33.0 * millimetre, 0.7);    // an open end cock on a free hose
     OrificeDef stop_valve = OrificeDef::bore(25.0 * millimetre, 0.7);  // a stop valve pulled
     OrificeDef release_valve = OrificeDef::bore(2.0 * millimetre, 0.7); // a 483's release valve pulled: РК to the air
-    OrificeDef epk_exhaust = OrificeDef::bore(26.5 * millimetre, 0.7); // an engine's ЭПК
     OrificeDef accelerator = OrificeDef::bore(11.0 * millimetre, 0.7); // a 292's (a 305's) accelerator
+    ValveWayDef valve_way;                                             // an engine's, to its driver's valve and from it
 };
 
 // Every device the physical air builds, as one set: the built-in values,
@@ -79,10 +80,11 @@ struct DeviceSet {
     Distributor292Def vr292;
     Evr305Def evr305;
     DriverValve395Def valve395;
+    Epk150Def epk150; // an engine's
 };
 
 // The sections' names, in the files' order.
-inline constexpr std::string_view device_sections[] = {"car", "parts", "vr483", "vr292", "evr305", "valve395"};
+inline constexpr std::string_view device_sections[] = {"car", "parts", "vr483", "vr292", "evr305", "valve395", "epk150"};
 
 // Every parameter of `set`, pointing into it (valid while it lives), in
 // the files' order.

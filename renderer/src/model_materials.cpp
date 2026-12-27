@@ -24,6 +24,8 @@
 #include <openrts/renderer/pbr.hpp>
 #include <openrts/ui/text.hpp>
 
+#include "structure_surfaces.hpp"
+
 namespace openrts::renderer {
 
 core::VirtualPath shape_material_path(const core::VirtualPath& shape) {
@@ -231,6 +233,7 @@ std::optional<Rgba> decode_map(const core::Vfs& vfs, const core::VirtualPath& fi
 // One of a material's maps, made from its files; `note` a warning about them.
 std::shared_ptr<const formats::AceDecodeResult> build_map(const core::Vfs& vfs, const MaterialMapKind kind, const formats::Material& m,
                                                           std::string& note) {
+    if (auto made = make_surface_map(kind, m)) return made; // openRTS's own surfaces: no file
     std::string error;
     const auto one = [&](const formats::MaterialMap& map) -> std::optional<Rgba> {
         const auto file = map_path(map);
@@ -694,7 +697,7 @@ void load_model_materials(const core::Vfs& vfs, StreamedModelAsset& asset, Textu
             // The maps' files are dependencies whether they load or not.
             for (const auto* map : {&m.base_color, &m.orm, &m.ao_map, &m.roughness_map, &m.metallic_map, &m.normal, &m.emissive, &m.height, &m.snow,
                                     &m.mask}) {
-                if (*map) {
+                if (*map && !made_map(**map)) {
                     if (const auto path = map_path(**map)) asset.material_files.push_back(*path);
                 }
             }

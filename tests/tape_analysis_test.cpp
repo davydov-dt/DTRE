@@ -325,6 +325,14 @@ void kind_checks() {
     check(coaches.kind == TrainKind::passenger && coaches.by == KindBy::cars, "coaches behind a locomotive: passenger by the cars");
     check(tape::train_kind({11, 1, 0, 0, 10, 0, 260.0}, 2001).kind == TrainKind::freight, "the number before the cars");
     check(tape::train_kind({11, 1, 0, 0, 10, 0, 260.0}, 6123).kind == TrainKind::passenger, "a suburban number behind a locomotive: passenger");
+    // What has a passenger train's timetable: coaches behind a locomotive.
+    check(tape::hauled_passenger({11, 1, 0, 0, 10, 0, 260.0}) && tape::hauled_passenger({12, 1, 0, 11, 0, 0, 280.0})
+              && tape::hauled_passenger({12, 1, 0, 0, 10, 1, 280.0}),
+          "coaches behind a locomotive, made engines or not, a baggage car among them");
+    check(!tape::hauled_passenger({2, 2, 0, 0, 0, 0, 33.0}) && !tape::hauled_passenger({31, 1, 0, 0, 0, 30, 450.0})
+              && !tape::hauled_passenger({31, 1, 0, 0, 3, 28, 450.0}) && !tape::hauled_passenger({4, 2, 2, 2, 2, 0, 100.0})
+              && !tape::hauled_passenger({10, 0, 0, 0, 10, 0, 240.0}),
+          "an engine alone, a freight train, a multiple unit, coaches with no engine: none");
     check(tape::train_kind({31, 1, 0, 0, 0, 30, 450.0}, 0).kind == TrainKind::freight, "wagons: freight by the cars");
     check(tape::train_kind({31, 1, 0, 0, 3, 28, 450.0}, 0).kind == TrainKind::unknown, "a mixed train, no number: not known");
     check(tape::train_kind({31, 1, 0, 0, 3, 28, 450.0}, 9001).kind == TrainKind::other, "a mixed train, a number of no range: other");

@@ -10,6 +10,7 @@
 #include <cfloat>
 #include <cmath>
 #include <string_view>
+#include <utility>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -34,15 +35,24 @@ void* settings_open(ImGuiContext*, ImGuiSettingsHandler*, const char* name) {
 void settings_line(ImGuiContext*, ImGuiSettingsHandler*, void*, const char* line) {
     const std::string_view text(line);
     if (constexpr std::string_view key = "StretchesFolded="; text.starts_with(key)) stretches_folded = text.substr(key.size()) == "1";
+    auto& p = panels();
+    for (const auto& [key, shown] : {std::pair<std::string_view, bool*>{"LineTrains=", &p.line_trains}, {"LineJournal=", &p.line_journal}, {"Journal=", &p.journal}, {"Legend=", &p.legend}, {"GraphMini=", &p.mini}})
+        if (text.starts_with(key)) *shown = text.substr(key.size()) != "0";
+    if (text.starts_with("GraphMini=")) p.mini_placed = true;
 }
 
 void settings_write(ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuffer* out) {
-    out->appendf("[%s][station]\nStretchesFolded=%d\n\n", handler->TypeName, stretches_folded ? 1 : 0);
+    const auto& p = panels();
+    out->appendf("[%s][station]\nStretchesFolded=%d\nLineTrains=%d\nLineJournal=%d\nJournal=%d\nLegend=%d\n", handler->TypeName, stretches_folded ? 1 : 0,
+                 p.line_trains ? 1 : 0, p.line_journal ? 1 : 0, p.journal ? 1 : 0, p.legend ? 1 : 0);
+    // Not before it has its place: a seat that never opened the graph keeps none.
+    if (p.mini_placed || !p.mini) out->appendf("GraphMini=%d\n", p.mini ? 1 : 0);
+    out->append("\n");
 }
 
 // The legend line: what each colour and mark means.
-std::vector<LegendItem> usual_legend() {
-    return {
+std::vector<LegendItem> usual_legend(const bool variants, const diagram::Layout& layout) {
+    std::vector<LegendItem> items{
         {"line", {"track"}, tr("free")},
         {"line", {"route"}, tr("train route")},
         {"line", {"shunt_route"}, tr("shunting route, invitation's route")},
@@ -51,6 +61,12 @@ std::vector<LegendItem> usual_legend() {
         {"swmoving", {"track"}, tr("switch being thrown")},
         {"lamp", {"lamp_yellow"}, tr("lights as on site")},
     };
+    if (variants) items.push_back({"variant", {"variant"}, tr("variant of the way")});
+    // The tracks with no overhead wire where the station has some. A route with none at all: every track
+    // would be hatched, which tells nothing; it is said here once.
+    if (!layout.bare.empty()) items.push_back({"bare", {"bare"}, tr("no overhead wire")});
+    else if (layout.wire == diagram::WireCover::none) items.push_back({"bare", {"bare"}, tr("the whole line: no overhead wire")});
+    return items;
 }
 
 } // namespace
@@ -70,6 +86,7 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
     register_console_settings();
     console.interaction = {};
     console.diagram_hovered = false;
+    console.ground_clicked = false;
     if (console.station_tabs.empty() || !console.layout) return;
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     if (!ImGui::Begin(station_tab_name(console.station_tabs.front()).c_str(), nullptr, flags)) {
@@ -157,9 +174,9 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
     // The diagram.
     // The legend goes on to further rows in a narrow window: the diagram leaves it that room.
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const auto usual = console.legend.empty() ? usual_legend() : std::vector<LegendItem>{};
+    const auto usual = console.legend.empty() ? usual_legend(!console.state.variants.empty(), *console.layout) : std::vector<LegendItem>{};
     const auto& legend = console.legend.empty() ? usual : console.legend;
-    const float legend_h = legend_height(legend, avail.x) + ImGui::GetStyle().ItemSpacing.y;
+    const float legend_h = panels().legend ? legend_height(legend, legend_width(avail.x)) + ImGui::GetStyle().ItemSpacing.y : 0.0f;
     // The stretches' cells under it take what they need up to what leaves the diagram over half the
     // room (never a strip: testers 2026-12-20); more of them scroll in their own box. Folded, one
     // line (scrolling sideways where it is longer); a consent asked of the station unfolds them.
@@ -204,12 +221,14 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
         canvas.x = std::max(size.x, view_w * unit);
         canvas.y = std::max(size.y - ImGui::GetStyle().ScrollbarSize, view_h * unit);
     }
-    ImGui::BeginChild("##diagram", size, ImGuiChildFlags_None,
-                      (unit > 0.0f ? ImGuiWindowFlags_HorizontalScrollbar : ImGuiWindowFlags_NoScrollbar) | ImGuiWindowFlags_NoScrollWithMouse);
+    // A new scale or another station is scrolled to its place before the box
+    // begins, with the new size known: set inside it, both came a frame late,
+    // and each step of the wheel flashed another part of the station (testers
+    // 2026-12-25).
+    ImVec2 scroll{-1.0f, -1.0f}; // negative: as it is
     if (console.zoom_anchor) {
         const auto [share, mouse] = *console.zoom_anchor;
-        ImGui::SetScrollX(std::max(0.0f, share.x * canvas.x - mouse.x));
-        ImGui::SetScrollY(std::max(0.0f, share.y * canvas.y - mouse.y));
+        scroll = {std::max(0.0f, share.x * canvas.x - mouse.x), std::max(0.0f, share.y * canvas.y - mouse.y)};
         console.zoom_anchor.reset();
         console.scrolled_layout = console.layout;
         console.scrolled_unit = unit;
@@ -219,7 +238,7 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
         console.scrolled_unit = unit;
         // Across: the station's middle in the window's (it opened at its left
         // end, the yard's empty corner; the user 2026-12-19).
-        if (unit > 0.0f && canvas.x > size.x) ImGui::SetScrollX((canvas.x - size.x) / 2);
+        if (unit > 0.0f && canvas.x > size.x) scroll.x = (canvas.x - size.x) / 2;
         if (unit > 0.0f && canvas.y > size.y) {
             // The rows of the stretches' ends in the window's middle (a yard's far tracks are a scroll away).
             double sum = 0.0;
@@ -231,9 +250,15 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
                 }
             const double row = count > 0 ? sum / count : (view[1] + view[3]) / 2;
             const float at = canvas.y / 2 + static_cast<float>((view[1] + view[3]) / 2 - row) * unit * yscale;
-            ImGui::SetScrollY(std::max(0.0f, at - size.y / 2));
+            scroll.y = std::max(0.0f, at - size.y / 2);
         }
     }
+    if (unit > 0.0f) {
+        ImGui::SetNextWindowContentSize(canvas);
+        ImGui::SetNextWindowScroll(scroll);
+    }
+    ImGui::BeginChild("##diagram", size, ImGuiChildFlags_None,
+                      (unit > 0.0f ? ImGuiWindowFlags_HorizontalScrollbar : ImGuiWindowFlags_NoScrollbar) | ImGuiWindowFlags_NoScrollWithMouse);
     {
         const ImVec2 p = ImGui::GetCursorScreenPos();
         ImGui::InvisibleButton("##canvas", canvas,
@@ -262,6 +287,7 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
         }
         if (console.panning >= 0) {
             if (!ImGui::IsMouseDown(console.panning)) {
+                console.ground_clicked = console.panning == ImGuiMouseButton_Left && io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < 9.0f;
                 console.panning = -1;
             } else if (ImGui::IsMouseDragging(console.panning, 3.0f)) {
                 ImGui::SetScrollX(ImGui::GetScrollX() - io.MouseDelta.x);
@@ -290,7 +316,7 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
         else draw_cells(console.cells, context);
         ImGui::EndChild();
     }
-    draw_legend(legend, 0, context);
+    if (panels().legend) closable_legend(legend_height(legend, legend_width(ImGui::GetContentRegionAvail().x)), [&] { draw_legend(legend, 0, context); });
     console.actions.insert(console.actions.end(), context.actions.begin(), context.actions.end());
     ImGui::End();
 }

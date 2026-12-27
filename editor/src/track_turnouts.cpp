@@ -10,6 +10,7 @@
 #include <openrts/track/library.hpp>
 #include <openrts/track/turnout.hpp>
 #include <openrts/ui/layout.hpp>
+#include <openrts/ui/look.hpp>
 #include <openrts/ui/text.hpp>
 
 #include <imgui.h>
@@ -43,8 +44,7 @@ constexpr ImU32 colour_mark = IM_COL32(255, 200, 90, 240);
 }
 
 bool number_field(const char* label, const char* id, double& value, const double step, const double fast, const char* format) {
-    ui::wrapped_text(label);
-    ImGui::SetNextItemWidth(-FLT_MIN);
+    ui::look::form_row(label);
     return ImGui::InputDouble(id, &value, step, fast, format);
 }
 
@@ -167,12 +167,14 @@ void TrackTools::turnout_ui() {
     turnout_open_ = false;
     if (!ImGui::CollapsingHeader(tr("Turnouts by parameters"))) return;
     auto& p = turnout;
+    ui::look::begin_form("##turnout", 0.52f);
     number_field(tr("The frog's mark 1/N: N"), "##turnout_mark", p.mark, 1.0, 2.0, "%.2f");
     number_field(tr("The switch curve's radius on the track's axis, m"), "##turnout_radius", p.radius, 10.0, 50.0, "%.1f");
     number_field(tr("From the toe (the stock rails' joint) to the switch's point, m"), "##turnout_front", p.front, 0.1, 1.0, "%.3f");
     number_field(tr("Past the frog's centre, on both routes, m"), "##turnout_tail", p.tail, 0.1, 1.0, "%.3f");
     number_field(tr("Gauge, m"), "##turnout_gauge", p.gauge, 0.001, 0.01, "%.3f");
     number_field(tr("Between the tracks' axes at the fouling point, m"), "##turnout_spacing", p.spacing, 0.1, 0.5, "%.2f");
+    ui::look::end_form();
     p.mark = std::clamp(p.mark, 2.0, 100.0);
     p.radius = std::clamp(p.radius, 1.0, 100000.0);
     p.front = std::clamp(p.front, 0.0, 1000.0);
@@ -237,11 +239,7 @@ void TrackTools::turnout_ui() {
             }
             ImGui::EndDisabled();
         }
-    ui::wrapped_hint(tr("A turnout no ready piece is there for: the straight route, the diverging one by a straight to the switch's point, "
-                        "the switch curve, a straight to the frog's centre (worked out from the gauge: there the diverging track's rail "
-                        "crosses the straight's) and on past it. Saved as an own piece (Content/Track, no model: drawn as its paths); "
-                        "the build makes it a TrackShape of the route's own, its main route the straight. Mirroring a laid one is "
-                        "the piece's \"mirror image\"."));
+    ui::wrapped_hint(tr("Saved as an own piece (Content/Track), its main route the straight."));
     if (!turnout_note_.empty()) ui::wrapped_text(turnout_note_.c_str());
 }
 

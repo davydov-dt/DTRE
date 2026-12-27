@@ -1030,12 +1030,17 @@ struct Launcher::State {
     std::shared_ptr<core::Vfs> vfs;
     std::vector<std::string> routes;      // the folders (remembered, given to the game)
     std::vector<std::string> route_names; // shown: the .trk's Name, else the folder
+    // The chosen route's own ones first (a route built from a project
+    // carries them: assets::route_consists), then the game's.
     std::vector<std::string> consists;
     std::vector<std::string> consist_search; // viewer::search_form(consists[i])
     // Wagon-only consists are not shown: RTS's consist list is a list of
     // trains to drive, and a train without an engine or a motor car cannot
     // be one. Unreadable files stay visible rather than disappear silently.
     int consists_without_engine = 0;
+    std::size_t own_consists = 0;            // so many of them are the route's
+    std::vector<std::string> game_consists;  // by name, with their search_form
+    std::vector<std::string> game_consist_search;
     std::vector<formats::TrainPath> paths;
     int route = -1, consist = -1, path = -1; // -1 path: the route's first
     std::array<char, 128> filter{};
@@ -1308,7 +1313,7 @@ struct Launcher::State {
         vfs->build_index();
         editor.set_content(vfs, root);
         if (const auto folder = core::VirtualPath::parse("ROUTES")) {
-            for (const auto& entry : vfs->list(*folder)) {
+            for (const auto& entry : vfs->list(*folder)) { // sorted by name
                 if (!entry.directory) continue;
                 bool track = false;
                 for (const auto& file : vfs->list(entry.path))
@@ -1328,23 +1333,70 @@ struct Launcher::State {
                 route_names.push_back(shown);
             }
         }
+        core::tell_routes_apart(route_names, routes);
     }
 
     // A project built while the game or the editor ran: its route is in the
     // list at once (docs/editor.md, 2.3), the chosen route kept.
+    // A route built again: its own consists too.
     void add_built_routes() {
-        if (!vfs || core::mount_new_built_routes(*vfs, root) == 0) return;
+        if (!vfs) return;
+        const bool rebuilt = core::reread_built_routes(*vfs, root);
+        if (core::mount_new_built_routes(*vfs, root) == 0 && !rebuilt) return;
         const auto chosen = route >= 0 && static_cast<std::size_t>(route) < routes.size() ? routes[static_cast<std::size_t>(route)] : std::string{};
         list_routes();
         route = -1;
         for (std::size_t i = 0; i < routes.size(); ++i)
             if (!chosen.empty() && core::fold_case(routes[i]) == core::fold_case(chosen)) route = static_cast<int>(i);
+        list_consists();
+    }
+
+    // The consists to choose from on the chosen route: its own, which win
+    // over the game's of the same name as in the game itself, then the rest.
+    // The chosen one stays chosen while it is there.
+    void list_consists() {
+        const auto chosen = consist >= 0 && static_cast<std::size_t>(consist) < consists.size() ? consists[static_cast<std::size_t>(consist)] : std::string{};
+        consists.clear();
+        consist_search.clear();
+        std::set<std::string> seen;
+        if (const auto folder = vfs && route >= 0 ? core::VirtualPath::parse("ROUTES/" + routes[static_cast<std::size_t>(route)]) : std::nullopt) {
+            for (const auto& path : assets::route_consists(*vfs, *folder)) {
+                const auto name = con_name(std::string(path.filename()));
+                if (!seen.insert(core::fold_case(name)).second) continue;
+                consists.push_back(name);
+                consist_search.push_back(viewer::search_form(name));
+            }
+        }
+        own_consists = consists.size();
+        for (std::size_t i = 0; i < game_consists.size(); ++i) {
+            if (!seen.empty() && seen.contains(core::fold_case(game_consists[i]))) continue;
+            consists.push_back(game_consists[i]);
+            consist_search.push_back(game_consist_search[i]);
+        }
+        consist = -1;
+        choose_consist(chosen);
+    }
+    void choose_consist(const std::string& name) {
+        for (std::size_t i = 0; i < consists.size() && !name.empty(); ++i)
+            if (core::fold_case(consists[i]) == core::fold_case(name)) {
+                consist = static_cast<int>(i);
+                return;
+            }
+    }
+    // A consist's name without the .con the game's own list remembers it with.
+    [[nodiscard]] static std::string con_name(std::string name) {
+        if (lower(name).ends_with(".con")) name.resize(name.size() - 4);
+        return name;
     }
 
     void scan() {
         routes.clear();
         route_names.clear();
         consists.clear();
+        consist_search.clear();
+        own_consists = 0;
+        game_consists.clear();
+        game_consist_search.clear();
         paths.clear();
         route = consist = path = -1;
         vfs.reset();
@@ -1379,7 +1431,7 @@ struct Launcher::State {
                     if (!consist.ok() ||
                         std::any_of(consist.entries.begin(), consist.entries.end(),
                                     [](const formats::ConsistEntry& entry) { return entry.engine; })) {
-                        consists.push_back(name);
+                        game_consists.push_back(name);
                     } else {
                         ++consists_without_engine;
                     }
@@ -1387,10 +1439,8 @@ struct Launcher::State {
             }
         }
         const auto by_name = [](const std::string& a, const std::string& b) { return core::fold_case(a) < core::fold_case(b); };
-        std::sort(routes.begin(), routes.end(), by_name);
-        std::sort(consists.begin(), consists.end(), by_name);
-        consist_search.clear();
-        for (const auto& name : consists) consist_search.push_back(viewer::search_form(name));
+        std::sort(game_consists.begin(), game_consists.end(), by_name);
+        for (const auto& name : game_consists) game_consist_search.push_back(viewer::search_form(name));
         const auto find = [](const std::vector<std::string>& list, const std::optional<std::string>& name) {
             if (!name) return -1;
             for (std::size_t i = 0; i < list.size(); ++i)
@@ -1398,8 +1448,8 @@ struct Launcher::State {
             return -1;
         };
         route = find(routes, remembered("launcher_route"));
-        consist = find(consists, remembered("launcher_consist"));
         load_paths();
+        choose_consist(con_name(remembered("launcher_consist").value_or("")));
         if (const auto wanted = remembered("launcher_path"); wanted && !wanted->empty()) {
             for (std::size_t i = 0; i < paths.size(); ++i)
                 if (lower(paths[i].file) == lower(*wanted)) path = static_cast<int>(i);
@@ -1575,6 +1625,7 @@ struct Launcher::State {
     [[nodiscard]] bool ready_for(const Tab which) const { return which == Tab::network ? network_ready() : ready(); }
 
     void load_paths() {
+        list_consists();
         load_situations();
         saves = scan_saves();
         save = -1;
@@ -1690,6 +1741,13 @@ struct Launcher::State {
             if (net_detail == "nick") return trf("The nick %s is in use on the server: choose another.", net_nick.c_str());
             if (net_detail == "full") return tr("The server takes no new players.");
             if (net_detail == "version") return tr("The server speaks another protocol version (RTS's is 101).");
+            if (net_detail.starts_with("old "))
+                return trf("The server takes openRTS %s or newer, this one is %s: update the game.", net_detail.substr(4).c_str(),
+                           std::string(core::version()).c_str());
+            if (net_detail == "revision") return tr("The server speaks another revision of openRTS's protocol: the game or the server needs an update.");
+            if (net_detail == "rts-on-v2") return tr("The server takes openRTS's protocol 2 alone, not RTS's login.");
+            if (net_detail == "console") return tr("The server lets in the dispatcher from another computer only with its dispatcher password, and it has none set.");
+            if (net_detail == "password") return tr("The dispatcher password is wrong.");
             return trf("The server refused the login (code %s).", net_detail.c_str());
         }
         if (net_reason == "closed") return tr("The server closed the connection.");
@@ -3524,6 +3582,20 @@ void Launcher::State::draw_tabs() {    ImGui::PushStyleVar(ImGuiStyleVar_FramePa
     ImGui::PopStyleVar();
 }
 
+namespace {
+
+// A list's line to choose, a long text going on below (a route's folder, which
+// tells it from another of its name, stands last). True: pressed.
+bool wrapped_line(const std::string& text, const bool chosen) {
+    const auto at = ImGui::GetCursorScreenPos();
+    const float width = ImGui::GetContentRegionAvail().x;
+    const bool pressed = ImGui::Selectable("##line", chosen, 0, {0.0f, ImGui::CalcTextSize(text.c_str(), nullptr, false, width).y});
+    ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), at, ImGui::GetColorU32(ImGuiCol_Text), text.c_str(), nullptr, width);
+    return pressed;
+}
+
+} // namespace
+
 // Single player: route, consist (with its search) and path on the left, the
 // trip on the right.
 void Launcher::State::draw_single(const float height) {
@@ -3564,11 +3636,12 @@ void Launcher::State::draw_single(const float height) {
             ImGui::TableNextColumn();
             if (ImGui::BeginListBox("##routes", {-FLT_MIN, list_height})) {
                 for (std::size_t i = 0; i < routes.size(); ++i) {
-                    const auto label = route_names[i] + "##route" + std::to_string(i);
-                    if (ImGui::Selectable(label.c_str(), route == static_cast<int>(i)) && route != static_cast<int>(i)) {
+                    ImGui::PushID(static_cast<int>(i));
+                    if (wrapped_line(route_names[i], route == static_cast<int>(i)) && route != static_cast<int>(i)) {
                         route = static_cast<int>(i);
                         load_paths();
                     }
+                    ImGui::PopID();
                 }
                 ImGui::EndListBox();
             }
@@ -3580,8 +3653,14 @@ void Launcher::State::draw_single(const float height) {
             const auto wanted = viewer::search_form(filter.data());
             const float search_height = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
             if (ImGui::BeginListBox("##consists", {-FLT_MIN, (std::max)(60.0f, list_height - search_height)})) {
+                // The route's own under a heading of theirs, the game's after.
+                int heading = 0;
                 for (std::size_t i = 0; i < consists.size(); ++i) {
                     if (!wanted.empty() && i < consist_search.size() && consist_search[i].find(wanted) == std::string::npos) continue;
+                    if (const int part = i < own_consists ? 1 : 2; own_consists > 0 && part != heading) {
+                        ImGui::SeparatorText(part == 1 ? tr("Of this route") : tr("Of the game"));
+                        heading = part;
+                    }
                     if (ImGui::Selectable(consists[i].c_str(), consist == static_cast<int>(i))) consist = static_cast<int>(i);
                 }
                 ImGui::EndListBox();
@@ -4579,9 +4658,17 @@ void Launcher::State::draw_graphics(const float height) {
             ImGui::EndDisabled();
             group_row(tr("Signal lights at the lens's size, far off a dot (not as in RTS)"), Load::none, Load::none);
             ImGui::Checkbox("##signal_lights", &g.signal_lights_real_size);
-            group_row(tr("Night textures of the models (as in RTS)"), Load::none, Load::none);
-            ImGui::Checkbox("##night_textures", &g.night_textures);
-            row_note(tr("(TEXTURES\\NIGHT: lit windows and lamps painted in; off: the day's textures at night, lit by the lamps)"));
+            group_row(tr("Night textures of the models"), Load::none, g.night_textures && g.night_over_day ? Load::negligible : Load::none);
+            {
+                const char* modes[] = {tr("Off: the day's textures"), tr("As in RTS: the whole building glows"),
+                                       tr("Only the windows and lamps glow (new renderer)")};
+                int mode = !g.night_textures ? 0 : g.night_over_day ? 2 : 1;
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::Combo("##night_textures", &mode, modes, 3)) {
+                    g.night_textures = mode != 0;
+                    g.night_over_day = mode == 2;
+                }
+            }
             group_row(tr("Sharp cab screens: drawn at a higher resolution (not as in RTS)"), Load::negligible, Load::negligible);
             ImGui::Checkbox("##screen_supersampling", &g.screen_supersampling);
             group_row(tr("Smooth the compression blocks of the trains' textures (BC7, not as in RTS)"), Load::medium, Load::negligible);
@@ -4872,7 +4959,7 @@ void Launcher::apply_window_options(viewer::WindowOptions& options) const {
 std::string Launcher::summary() const {
     const auto& s = *state_;
     return "root " + utf8(s.root) + ": " + std::to_string(s.routes.size()) + " routes, " + std::to_string(s.consists.size()) +
-           " consists, " + std::to_string(s.paths.size()) + " paths of the chosen route; tab " + tab_keys[static_cast<int>(s.tab)] +
+           " consists" + (s.own_consists ? " (" + std::to_string(s.own_consists) + " of the route)" : "") + ", " + std::to_string(s.paths.size()) + " paths of the chosen route; tab " + tab_keys[static_cast<int>(s.tab)] +
            "; server " + s.address_text() + " as " + s.nick_text() + (s.status.empty() ? "" : " (" + s.status + ")");
 }
 

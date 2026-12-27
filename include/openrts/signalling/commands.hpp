@@ -36,6 +36,12 @@ struct SetRoute {
     // Who asks it, in words, for the consoles' queue («Поставил»): the server's own commands name
     // their train, the player, the mod. A console's command has none (and one it sent is not kept).
     std::string source;
+    // A compound route (chain.hpp): train routes one after another from `start` to an end past the
+    // station's own train signals, set all together or not at all. Only where the station's setting is on
+    // (StationState::compound). `chain`: its routes in the train's order, as the console showed them;
+    // empty: the interlocking picks the best way with nothing against it.
+    bool compound = false;
+    std::vector<RouteId> chain;
 };
 struct CancelRoute {
     RouteInstanceId instance = RouteInstanceId::none;

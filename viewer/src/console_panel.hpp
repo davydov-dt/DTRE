@@ -11,6 +11,7 @@
 #include <openrts/net/placement.hpp>
 #include <openrts/net/play.hpp>
 #include <openrts/ui/weather_controls.hpp>
+#include <openrts/simulation/cargo.hpp>
 
 namespace openrts::viewer {
 
@@ -21,6 +22,9 @@ namespace openrts::viewer {
 void new_train_kind_and_state(int& kind, int& state);
 // Its chocks: 0 none, 1 under its head, 2 its tail, 3 both (RTS's PlaceDrag).
 void new_train_chocks(int& chocks);
+// The cargo of a new train's loaded cars, out of `cargoes` (a kind's code and
+// name; none: no such cars, nothing drawn), and on how many of them.
+void new_train_cargo(simulation::OwnCargoChoice& choice, const std::vector<std::pair<std::uint16_t, std::string>>& cargoes);
 // Chocks under a place's head (1) and tail (2), beside the consist's own.
 void put_chocks(net::ConsolePlace& place, std::uint8_t chocks);
 [[nodiscard]] int new_train_kind(int choice);
@@ -72,7 +76,9 @@ private:
     void dispatching(NetSession& net, TrainView& trains, TrackControl* map, const net::ConsoleTrain* chosen);
     void route_setting(NetSession& net, const net::ConsoleState& state);
     void all_queues(NetSession& net, const net::ConsoleState& state);
-    void set_picked(NetSession& net, const net::ConsoleNext& next);
+    // Queued for the train: the first `standing` of the routes set already
+    // ahead of it, then the one picked (`picked`).
+    void queue_routes(NetSession& net, const net::ConsoleNext& next, std::size_t standing, bool picked);
     // "Сигналы": every signal of a type, the defaults, the save.
     void signals(NetSession& net, const TrainView& trains);
     // "Погода" (2026-12-20, the user): the server's weather for everyone, as
@@ -90,6 +96,8 @@ private:
     bool back_ = false;                                      // the routes looked for the other way
     bool back_by_hand_ = false;                              // turned by the button: no more following its motion
     std::optional<std::pair<std::uint32_t, bool>> picked_;   // a route's ID, from its end
+    bool from_standing_ = true;                              // the routes looked for from the end of those set already
+    double queued_at_ = -10.0;                               // ImGui time of the last queue_routes
     bool hold_ = false;
     int priority_ = 0;
     std::string next_key_;     // the train and its queue's end the routes were asked for
@@ -137,6 +145,10 @@ private:
     int new_kind_ = 0;
     int new_state_ = 0;
     int new_chocks_ = 0;
+    // The cargoes its loaded cars may have (the consist they were found for), the one chosen.
+    std::string own_cargo_of_;
+    std::vector<std::pair<std::uint16_t, std::string>> own_cargoes_;
+    simulation::OwnCargoChoice own_cargo_;
     // Placements: a name; the trains of the one shown (the server's or one
     // kept here) with the ones picked to put; what the next file from the
     // server is for.

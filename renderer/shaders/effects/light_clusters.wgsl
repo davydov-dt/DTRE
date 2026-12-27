@@ -7,7 +7,10 @@
 // near the train, and every pixel there tried it (the night's main pass,
 // testers). Until 2026-12-04 the nearest to the eye first: a station's
 // floodlights (reach 150-300 m) filled every cluster with 64, the far ones
-// with lamps far from them (testers: 101 ms on an RX 580).
+// with lamps far from them (testers: 101 ms on an RX 580). Until 2026-12-25
+// one box and one sphere round a whole cluster: lamps that reach no point of
+// it took places on its list, and under a station's floodlights lamps that
+// do were left out by the setting's limit, their light missing.
 @group(0) @binding(0) var<uniform> effects: Effects;
 // Four per light, view space: its sphere (centre, radius: the lamp and its
 // reach); its cone's apex and reach from it (w < 0: no cone, the sphere
@@ -43,6 +46,9 @@ fn light_weight(p: vec4<f32>, distance: f32) -> f32 {
     return max(lit, 1e-9);
 }
 
+// A cluster is tried in this many parts by depth (assign).
+const parts: u32 = 4u;
+
 @compute @workgroup_size(64)
 fn assign(@builtin(global_invocation_id) id: vec3<u32>) {
     let grid = effects.clusters;
@@ -64,34 +70,53 @@ fn assign(@builtin(global_invocation_id) id: vec3<u32>) {
     let ys = vec4<f32>(y0 * near, y1 * near, y0 * far, y1 * far) * ty;
     let lo = vec3<f32>(min(min(xs.x, xs.y), min(xs.z, xs.w)), min(min(ys.x, ys.y), min(ys.z, ys.w)), -far);
     let hi = vec3<f32>(max(max(xs.x, xs.y), max(xs.z, xs.w)), max(max(ys.x, ys.y), max(ys.z, ys.w)), -near);
-    // The cluster's bounding sphere, for the cones.
-    let middle = 0.5 * (lo + hi);
-    let bound = 0.5 * length(hi - lo);
+    // The cluster in parts by depth: a tile off the view's middle runs
+    // sideways with the depth, so one box round the whole slice is several
+    // times as wide as the tile.
+    var part_lo: array<vec3<f32>, parts>;
+    var part_hi: array<vec3<f32>, parts>;
+    for (var p = 0u; p < parts; p = p + 1u) {
+        let a = mix(near, far, f32(p) / f32(parts));
+        let b = mix(near, far, f32(p + 1u) / f32(parts));
+        let px = vec4<f32>(x0 * a, x1 * a, x0 * b, x1 * b) * tx;
+        let py = vec4<f32>(y0 * a, y1 * a, y0 * b, y1 * b) * ty;
+        part_lo[p] = vec3<f32>(min(min(px.x, px.y), min(px.z, px.w)), min(min(py.x, py.y), min(py.z, py.w)), -b);
+        part_hi[p] = vec3<f32>(max(max(px.x, px.y), max(px.z, px.w)), max(max(py.x, py.y), max(py.z, py.w)), -a);
+    }
     var count = 0u;
     let cap = min(grid.w, 64u);
     let base = cluster * grid.w;
-    for (var i = 0u; i < effects.flags.w; i = i + 1u) {
+    for (var i = 0u; i < min(effects.flags.w, 512u); i = i + 1u) {
         let s = spheres[4u * i];
         let closest = clamp(s.xyz, lo, hi);
         let d = closest - s.xyz;
         if (dot(d, d) > s.w * s.w) { continue; }
         let apex = spheres[4u * i + 1u];
-        if (apex.w >= 0.0) {
-            // The bounding sphere against the cone (Wronski, "Cull that
-            // cone!"): its centre's distance to the cone's side, past its
-            // reach, or behind its apex.
-            let cone = spheres[4u * i + 2u];
-            let v = middle - apex.xyz;
-            let along = dot(v, cone.xyz);
-            let side = sqrt(max(dot(v, v) - along * along, 0.0));
-            let cos_half = inverseSqrt(1.0 + cone.w * cone.w);
-            if (side * cos_half - along * cone.w * cos_half > bound || along > apex.w + bound || along < -bound) { continue; }
+        let cone = spheres[4u * i + 2u];
+        let cos_half = inverseSqrt(1.0 + cone.w * cone.w);
+        var reached = false;
+        for (var p = 0u; p < parts; p = p + 1u) {
+            let off = clamp(s.xyz, part_lo[p], part_hi[p]) - s.xyz;
+            if (dot(off, off) > s.w * s.w) { continue; }
+            if (apex.w >= 0.0) {
+                // The part's bounding sphere against the cone (Wronski, "Cull
+                // that cone!"): its centre's distance to the cone's side, past
+                // its reach, or behind its apex.
+                let bound = 0.5 * length(part_hi[p] - part_lo[p]);
+                let v = 0.5 * (part_lo[p] + part_hi[p]) - apex.xyz;
+                let along = dot(v, cone.xyz);
+                let side = sqrt(max(dot(v, v) - along * along, 0.0));
+                if (side * cos_half - along * cone.w * cos_half > bound || along > apex.w + bound || along < -bound) { continue; }
+            }
+            reached = true;
+            break;
         }
+        if (!reached) { continue; }
         let weight = light_weight(spheres[4u * i + 3u], length(d));
         if (count == cap && weight <= kept_weight[cap - 1u]) { continue; }
         // In by its weight; full, the dimmest gives way.
         var k = select(count, cap - 1u, count == cap);
-        loop {
+        for (var moved = 0u; moved < 64u; moved = moved + 1u) {
             if (k == 0u || kept_weight[k - 1u] >= weight) { break; }
             kept_light[k] = kept_light[k - 1u];
             kept_weight[k] = kept_weight[k - 1u];
@@ -101,6 +126,6 @@ fn assign(@builtin(global_invocation_id) id: vec3<u32>) {
         kept_weight[k] = weight;
         if (count < cap) { count = count + 1u; }
     }
-    for (var k = 0u; k < count; k = k + 1u) { indices[base + k] = kept_light[k]; }
+    for (var k = 0u; k < min(count, 64u); k = k + 1u) { indices[base + k] = kept_light[k]; }
     counts[cluster] = count;
 }

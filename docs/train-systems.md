@@ -142,6 +142,8 @@ offers:
   car's mass, shown for 30 s. The consist's `FreightAnim` shapes are drawn
   on the car at `FreightAnimPosition` (found in the car's folder,
   `TRAINS/OBJECTS` or `GLOBAL/SHAPES`) and their mass adds to the car's.
+  One that names a cargo is the car's load, which pickups work
+  (`cargo.md`, "Loaded from the start").
 - **The car's own `FreightAnim`** (`.wag` / `.eng`: `FreightAnim ( shape Y1
   Y2 )`, its `.rtswag` / `.rtseng`'s first) is drawn with the car's shape,
   where that is: a loaded car's cargo, an engine's details, a shadow under

@@ -1,7 +1,8 @@
 # The start menu
 
-The start menu is `openrts_game.exe`. It has six tabs: "Single player",
-"Network game", "Settings", "Graphics", "Benchmark" and "Information".
+The start menu is `openrts_game.exe`. It has seven tabs: "Single
+player", "Network game", "Settings", "Graphics", "Mods", "Benchmark" and
+"Information".
 The menu remembers everything you choose until the next time.
 
 ## Single player
@@ -11,7 +12,8 @@ The menu remembers everything you choose until the next time.
 Three lists on the left:
 
 - **Route**: the routes in the `ROUTES` folder. Routes built in openRTS's
-  editor are marked "(openRTS)", routes from mods "(mod)".
+  editor are marked "(openRTS)", routes from mods "(mod)". When two routes
+  have the same name, the folder of each is written after it.
 - **Consist**: the installation's consists. The "search" line above the
   list finds a consist by a part of its name.
 - **Train path**: where the train runs from and to. "(the route's first
@@ -95,6 +97,18 @@ OpenGL), the window mode, vertical sync and the FPS limit. What to choose
 on a weak computer is in [problems and questions](problems.md); what DLSS,
 ray tracing and the other words mean is in
 [In plain words: graphics](../plain/graphics.md).
+
+## Mods
+
+Every mod in the `MODS_OPENRTS` folder: its name, its version, whether it
+is on. Tick a mod to switch it on, untick it to switch it off. "Up" and
+"Down" change the order: when two mods have the same file, the lower one's
+is used. A mod that is on but is no longer in the folder is marked "not in
+MODS_OPENRTS".
+
+Changes take effect at the game's next start. "Open the MODS_OPENRTS
+folder" opens the place where a new mod goes. What mods are is in
+[In plain words: mods](../plain/mods.md).
 
 ## Benchmark
 

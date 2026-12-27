@@ -9,6 +9,8 @@
 
 #include <string>
 
+#include <openrts/simulation/train.hpp>
+
 namespace openrts::viewer {
 
 struct BrakeSettings {
@@ -51,6 +53,9 @@ enum class BrakePreset { openrts, rts, own };
 
 [[nodiscard]] BrakeSettings load_brake_settings();
 void remember_brake_settings(const BrakeSettings& settings);
+// What a train of the player's is given of them (TrainView::update),
+// read again only after something was remembered: may be asked every frame.
+[[nodiscard]] const simulation::TrainSettings& remembered_train_settings();
 
 // What the game knows of the driven train, shown beside the settings
 // (empty: nothing to show; the start menu gives none).

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <unordered_map>
 
 #include <openrts/simulation/signals.hpp>
@@ -472,6 +473,60 @@ float RemoteMotion::speed_at(const double time) const {
         return v * last.speed > 0.0 ? static_cast<float>(v) : 0.0f;
     }
     return last.speed;
+}
+
+OpenrtsCarCargo car_cargo_of(const std::uint32_t train, const std::uint32_t car, const std::vector<simulation::CarLoad>& loads) {
+    OpenrtsCarCargo cargo{.train = train, .car = car};
+    for (const auto& load : loads) {
+        if (load.own()) {
+            cargo.own = OpenrtsCarCargo::Own{.cargo = load.cargo, .volume = load.volume, .mass = load.mass, .whole = load.whole};
+            continue;
+        }
+        cargo.loads.push_back({.cargo = load.cargo,
+                               .object = load.object,
+                               .area = load.area,
+                               .volume = load.volume,
+                               .mass = load.mass,
+                               .count = load.count,
+                               .position = load.position,
+                               .extent = load.extent});
+    }
+    return cargo;
+}
+
+std::vector<simulation::CarLoad> car_loads(const OpenrtsCarCargo& cargo) {
+    std::vector<simulation::CarLoad> loads;
+    for (const auto& load : cargo.loads) {
+        // A mass that is no number would stop the train's physics for good.
+        if (!std::isfinite(load.mass) || !std::isfinite(load.volume)) continue;
+        loads.push_back({.cargo = load.cargo,
+                         .object = load.object,
+                         .area = load.area,
+                         .volume = load.volume,
+                         .mass = load.mass,
+                         .count = load.count,
+                         .position = load.position,
+                         .extent = load.extent});
+    }
+    if (const auto& own = cargo.own) loads.push_back({.cargo = own->cargo, .volume = own->volume, .mass = own->mass, .whole = own->whole});
+    return loads;
+}
+
+Bytes placement_cargo(const std::vector<simulation::CarLoad>& loads) {
+    // The file's own cargo as the file has it: nothing to keep.
+    const auto as_file = [](const simulation::CarLoad& l) { return l.own() && l.cargo == 0 && l.mass >= l.whole; };
+    if (std::all_of(loads.begin(), loads.end(), as_file)) return {};
+    const auto body = encode_openrts_car_cargo(car_cargo_of(0, 0, loads));
+    return Bytes(body.begin() + 8, body.end()); // past the train and the car
+}
+
+std::optional<std::vector<simulation::CarLoad>> placement_loads(const ByteView cargo) {
+    if (cargo.empty()) return std::nullopt;
+    Bytes body(8, 0);
+    body.insert(body.end(), cargo.begin(), cargo.end());
+    const auto read = decode_openrts_car_cargo(body);
+    if (!read) return std::nullopt;
+    return car_loads(*read);
 }
 
 std::string train_name(const SnapshotTrain& train) {

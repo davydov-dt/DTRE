@@ -34,6 +34,16 @@ inline bool& ray_queries() {
     return on;
 }
 
+// Ray queries on a software adapter too (the CPU drawing). Off: rays are far
+// too slow there, and Windows' older software Direct3D 12 divides by zero
+// building a scene with nothing in it, which the first frame does even with
+// the rays off (the build server, 2026-12-26; not 10.0.26100.10248's). The
+// rays' own tests, whose scenes are not empty, set it before the device.
+inline bool& software_ray_queries() {
+    static bool on = false;
+    return on;
+}
+
 // The setting this frame: shadows by rays (SceneEffectSettings::ray_shadows,
 // taken by SceneEffects::begin_frame).
 inline bool& ray_shadows_wanted() {
@@ -175,7 +185,8 @@ public:
     [[nodiscard]] WGPUBuffer normals() const noexcept { return normal_buffer_; }
     [[nodiscard]] WGPUBuffer materials() const noexcept { return material_buffer_; }
     // Builds the BLAS given (pending first-builds) and the TLAS of the
-    // instances added since the last build, on its own command buffer.
+    // instances added since the last build, on its own command buffer. While
+    // no effect casts rays (ray_scene_wanted) it is built empty once.
     void build(WGPUDevice device, const WGPUBlasBuildEntry* blas, std::size_t blas_count);
     // A BLAS built now, alone (the terrain's tiles as they come).
     void build_blas(WGPUDevice device, const WGPUBlasBuildEntry& blas);
@@ -190,6 +201,7 @@ private:
     WGPUTlas tlas_ = nullptr;
     WGPUTlasInstance* instances_ = nullptr;
     std::uint32_t count_ = 0;
+    bool built_empty_ = false; // the last build, with nothing in it
     std::map<const void*, std::function<void(RayScene&)>> adders_;
     void ensure_cut_outs(WGPUDevice device);
     mutable std::mutex mutex_; // the cut-outs: models load on several threads

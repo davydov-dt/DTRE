@@ -267,6 +267,7 @@ glm::vec3 cdlod_vertex(const CdlodHeights& heights, const CdlodArea& area, const
 #include <openrts/ui/text.hpp>
 
 #include "shader_code.hpp"
+#include "shader_loops.hpp"
 
 namespace openrts::renderer::detail {
 
@@ -960,7 +961,7 @@ namespace {
 [[nodiscard]] WGPUShaderModule make_module(const WGPUDevice device, const std::string& code, const char* label) {
     const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {.data = code.data(), .length = code.size()}};
     const WGPUShaderModuleDescriptor descriptor{.nextInChain = &source.chain, .label = name_of(label)};
-    return wgpuDeviceCreateShaderModule(device, &descriptor);
+    return detail::create_own_shader_module(device, &descriptor);
 }
 
 constexpr WGPUVertexAttribute grid_attribute{.format = WGPUVertexFormat_Float32x2, .offset = 0, .shaderLocation = 0};
@@ -1013,7 +1014,7 @@ CdlodTerrain::CdlodTerrain(const WGPUDevice device, const WGPUTextureFormat targ
         const std::array<WGPUBindGroupLayout, 4> groups{layouts.material, layouts.frame, layouts.effects, impl.group_layout};
         const WGPUPipelineLayoutDescriptor layout_descriptor{.bindGroupLayoutCount = groups.size(), .bindGroupLayouts = groups.data()};
         const auto layout = wgpuDeviceCreatePipelineLayout(device, &layout_descriptor);
-        const WGPUDepthStencilState depth{
+        WGPUDepthStencilState depth{
             .format = depth_format,
             .depthWriteEnabled = WGPUOptionalBool_True,
             .depthCompare = depth_nearer_or_equal,
@@ -1025,6 +1026,8 @@ CdlodTerrain::CdlodTerrain(const WGPUDevice device, const WGPUTextureFormat targ
         const WGPUColorTargetState target{.format = target_format, .writeMask = WGPUColorWriteMask_All};
         for (int variant = 0; variant < 4; ++variant) {
             const int experimental = variant & 1, holes = variant >> 1;
+            // The new renderer's after the solid models, as MSTS's tiles (create_pipeline).
+            depth.depthCompare = experimental ? depth_nearer : depth_nearer_or_equal;
             const std::array<WGPUConstantEntry, 4> constants{{
                 {.key = name_of("experimental"), .value = experimental ? 1.0 : 0.0},
                 {.key = name_of("hdr_output"), .value = scene_hdr() ? 1.0 : 0.0},

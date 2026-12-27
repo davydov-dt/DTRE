@@ -25,7 +25,7 @@ fn blur(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
     let depth_size = vec2<i32>(textureDimensions(view_depth, 0));
     let span = 8 / scale + 2 * reach;
     let origin = vec2<i32>(group.xy) * (8 / scale) - vec2<i32>(reach);
-    for (var k = i32(index); k < span * span; k = k + 64) {
+    for (var k = i32(index); k < min(span * span, 144); k = k + 64) {
         let q = clamp(origin + vec2<i32>(k % span, k / span), vec2<i32>(0), in_size - vec2<i32>(1));
         tile_ao[k] = textureLoad(ao_in, q, 0).r;
         tile_depth[k] = textureLoad(view_depth, min(q * scale, depth_size - vec2<i32>(1)), 0).r;
@@ -40,8 +40,8 @@ fn blur(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
     let least = select(0.0, 0.001, scale > 1);
     var sum = 0.0;
     var weights = 0.0;
-    for (var y = -reach; y <= reach; y = y + 1) {
-        for (var x = -reach; x <= reach; x = x + 1) {
+    for (var y = -reach; y <= min(reach, 2); y = y + 1) {
+        for (var x = -reach; x <= min(reach, 2); x = x + 1) {
             let t = at + vec2<i32>(x, y);
             let k = t.y * span + t.x;
             let w = max(exp(-abs(tile_depth[k] - centre) / max(centre * 0.03, 0.02)), least);

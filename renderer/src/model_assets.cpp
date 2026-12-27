@@ -1,12 +1,17 @@
 #include <openrts/renderer/model_assets.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <exception>
+#include <future>
 #include <map>
 #include <memory>
 #include <string>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <openrts/assets/model_loader.hpp>
@@ -18,12 +23,131 @@
 
 #include "car_box_shape.hpp"
 #include "cargo_shape.hpp"
+#include "catenary_shape.hpp"
+#include "structure_shape.hpp"
+#include "structure_surfaces.hpp"
 #include "dynamic_track_shape.hpp"
 #include "forest_shape.hpp"
 #include "transfer_shape.hpp"
 
 namespace openrts::renderer {
 namespace {
+
+// The images decoded lately, one for all the loading threads. A route's
+// models use the same textures over and over, and each model read and
+// decoded its own: 2895 images, 9 GB of texels, out of 747 files for the nine
+// tiles around a station of Novokuznetsk (2026-12-25). A model now takes the
+// image another one still holds (waiting to be made), else one of the last
+// `kept_limit` bytes of them; no two threads decode one file at once.
+class RecentImages {
+public:
+    using Image = std::shared_ptr<const formats::AceDecodeResult>;
+
+    [[nodiscard]] Image get(const core::Vfs& vfs, const core::VirtualPath& path) {
+        const auto key = key_of(vfs, path);
+        std::vector<Image> gone; // freed after the lock
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            const auto it = entries_.find(key);
+            if (it == entries_.end()) break;
+            if (auto image = it->second.image.lock()) {
+                keep(it->second, image, gone);
+                return image;
+            }
+            if (!it->second.decoding) break;
+            decoded_.wait(lock);
+        }
+        entries_[key].decoding = true;
+        lock.unlock();
+        Image image;
+        try {
+            image = std::make_shared<const formats::AceDecodeResult>(assets::load_texture_image(vfs, path));
+        } catch (...) {
+            lock.lock();
+            entries_.erase(key);
+            decoded_.notify_all();
+            throw;
+        }
+        lock.lock();
+        auto& entry = entries_[key];
+        entry.decoding = false;
+        entry.image = image;
+        keep(entry, image, gone);
+        decoded_.notify_all();
+        return image;
+    }
+
+    void let_go_idle() {
+        if (kept_bytes_.load(std::memory_order_relaxed) == 0) return;
+        std::vector<Image> gone;
+        {
+            const std::unique_lock lock(mutex_, std::try_to_lock);
+            if (!lock || std::chrono::steady_clock::now() - asked_ < idle) return;
+            for (auto& [_, entry] : entries_)
+                if (entry.kept) gone.push_back(std::move(entry.kept));
+            kept_bytes_ = 0;
+            std::erase_if(entries_, [](const auto& each) { return !each.second.decoding && each.second.image.expired(); });
+        }
+        // Not in the frame: giving back 128 MB takes milliseconds.
+        freeing_ = std::async(std::launch::async, [gone = std::move(gone)]() mutable { gone.clear(); });
+    }
+
+private:
+    static constexpr std::size_t kept_limit = std::size_t{128} << 20;
+    static constexpr std::chrono::seconds idle{3};
+
+    struct Entry {
+        std::weak_ptr<const formats::AceDecodeResult> image; // while anyone holds it
+        Image kept;
+        std::size_t bytes = 0;
+        std::uint64_t asked = 0; // the turn it was asked for last
+        bool decoding = false;
+    };
+
+    // The file really read, in this state of the files (as dynamic_track_piece's).
+    [[nodiscard]] static std::string key_of(const core::Vfs& vfs, const core::VirtualPath& path) {
+        std::string key = std::to_string(vfs.generation()) + "|" + path.key();
+        if (const auto origin = vfs.origin(assets::locate(vfs, path)))
+            key += "|" + core::path_text(origin->location) + "|" + origin->member;
+        return key;
+    }
+
+    void keep(Entry& entry, const Image& image, std::vector<Image>& gone) {
+        asked_ = std::chrono::steady_clock::now();
+        entry.asked = ++turn_;
+        if (entry.kept) return;
+        entry.kept = image;
+        entry.bytes = 0;
+        if (image->image) {
+            entry.bytes = image->image->pixels.size();
+            for (const auto* levels : {&image->image->mips, &image->image->bc1, &image->image->blocks})
+                for (const auto& level : *levels) entry.bytes += level.size();
+        }
+        kept_bytes_ += entry.bytes;
+        // Over the limit: the ones asked for longest ago let go.
+        while (kept_bytes_ > kept_limit) {
+            Entry* oldest = nullptr;
+            for (auto& [_, each] : entries_)
+                if (each.kept && &each != &entry && (!oldest || each.asked < oldest->asked)) oldest = &each;
+            if (!oldest) break;
+            kept_bytes_ -= oldest->bytes;
+            gone.push_back(std::move(oldest->kept));
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable decoded_;
+    std::unordered_map<std::string, Entry> entries_;
+    std::atomic<std::size_t> kept_bytes_{0};
+    std::uint64_t turn_ = 0;
+    std::chrono::steady_clock::time_point asked_{};
+    std::future<void> freeing_;
+};
+
+RecentImages& recent_images() {
+    static RecentImages images;
+    return images;
+}
 
 // One image: the first of `candidates` that exists, with the alternative
 // folders (`folders`) tried first inside each candidate's folder; decoded
@@ -61,11 +185,12 @@ namespace {
     }
     if (!decoded) {
         // openRTS's texture (assets/texture.hpp): built, or imported from the file.
-        decoded = std::make_shared<formats::AceDecodeResult>(assets::load_texture_image(vfs, *texture.source_path));
+        decoded = cache ? std::make_shared<const formats::AceDecodeResult>(assets::load_texture_image(vfs, *texture.source_path))
+                        : recent_images().get(vfs, *texture.source_path);
         if (cache) cache->emplace(texture.source_path->key(), decoded);
     }
     if (decoded->ok()) {
-        texture.image = *decoded->image;
+        texture.image = std::shared_ptr<const formats::AceRgbaImage>(decoded, &*decoded->image);
     } else {
         texture.error = decoded->error;
     }
@@ -134,8 +259,105 @@ namespace {
     result.model = procedural_model(box.model, "car_box");
     StreamedTextureAsset texture{.image_name = "openrts-car-box"};
     texture.source_path = core::VirtualPath::parse("TRAINS/TRAINSET/openrts-car-box.ace");
-    texture.image = std::move(box.image);
+    texture.image = std::make_shared<const formats::AceRgbaImage>(std::move(box.image));
     result.textures.push_back(std::move(texture));
+    return result;
+}
+
+// openRTS's own contact line (catenary_shape.hpp), loaded as a shape; its
+// textures made with it. Its materials for the experimental path: the wires
+// and tubes throw no shadow (thinner than the shadow maps' texels).
+[[nodiscard]] StreamedModelAsset load_catenary_asset(const core::Vfs& vfs, const core::VirtualPath& path) {
+    StreamedModelAsset result{.source_path = path};
+    const auto object = find_catenary(vfs, path);
+    result.sources = {object.world_file};
+    auto built = object.shape ? build_catenary_model(*object.shape) : CatenaryModel{};
+    result.error = !object.error.empty() ? object.error : built.error;
+    if (!result.error.empty()) {
+        std::fprintf(stderr, "contact line %s: %s\n", path.str().c_str(), result.error.c_str());
+        return result;
+    }
+    result.model = procedural_model(built.model, catenary_importer);
+    for (std::size_t i = 0; i < built.images.size(); ++i) {
+        StreamedTextureAsset texture{.image_name = result.model.images[i]};
+        texture.source_path = core::VirtualPath::parse("GLOBAL/TEXTURES/" + result.model.images[i] + ".ace");
+        texture.image = std::make_shared<const formats::AceRgbaImage>(std::move(built.images[i]));
+        result.textures.push_back(std::move(texture));
+    }
+    auto& patches = result.model.material_patches;
+    patches.resize(result.model.materials.size());
+    const auto look = [&](const CatenaryMaterial material, const float roughness, const formats::ShadowMode shadow) {
+        auto& patch = patches[static_cast<std::size_t>(material)];
+        patch.roughness = roughness;
+        patch.shadow_mode = shadow;
+    };
+    look(CatenaryMaterial::metal, 0.6f, formats::ShadowMode::none);
+    look(CatenaryMaterial::insulator, 0.25f, formats::ShadowMode::automatic);
+    look(CatenaryMaterial::concrete, 0.95f, formats::ShadowMode::automatic);
+    load_model_materials(vfs, result);
+    return result;
+}
+
+// openRTS's own road, platform or fence (structure_shape.hpp), loaded as a
+// shape: its surfaces are made here too; one with a material of the
+// project's own takes it as a model does. In winter the RTS path has its
+// pictures under snow, the experimental one the material's snow.
+[[nodiscard]] StreamedModelAsset load_structure_asset(const core::Vfs& vfs, const core::VirtualPath& path, const TextureVariant& variant) {
+    StreamedModelAsset result{.source_path = path};
+    const auto object = find_structure(vfs, path);
+    result.sources = {object.world_file};
+    auto built = object.shape ? build_structure_model(*object.shape) : StructureModel{};
+    result.error = !object.error.empty() ? object.error : built.error;
+    if (!result.error.empty()) {
+        std::fprintf(stderr, "structure %s: %s\n", path.str().c_str(), result.error.c_str());
+        return result;
+    }
+    result.model = procedural_model(built.model, structure_importer);
+    result.model.second_uv = true;
+    result.model.description.alternative_texture = 1;
+    result.texture_folders = alternative_texture_folders(1, variant);
+    result.texture_key = texture_variant_key(1, variant);
+    const bool snowy = !result.texture_folders.empty() && !all_material_maps();
+    auto& patches = result.model.material_patches;
+    patches.resize(result.model.materials.size());
+    std::vector<core::VirtualPath> materials;
+    for (std::size_t i = 0; i < built.primitives.size() && i < patches.size(); ++i) {
+        const auto& primitive = built.primitives[i];
+        StreamedTextureAsset texture{.image_name = result.model.images[i]};
+        auto picture = surface_colour(primitive.stuff, snowy);
+        auto& patch = patches[i];
+        patch = surface_material(primitive.stuff);
+        if (primitive.material && primitive.material <= object.shape->materials.size()) {
+            const auto file = object.world_file.parent().parent().resolve(object.shape->materials[primitive.material - 1u].file);
+            const auto text = file ? vfs.read(*file) : std::nullopt;
+            if (file) materials.push_back(*file);
+            if (auto own = text ? formats::parse_material(*text, file->str(), true) : formats::MaterialFile{}; text && own.ok()) {
+                patch = formats::whole_material(std::move(own.patch));
+                if (patch.base_color && patch.base_color->path.empty()) {
+                    // No picture: its colour alone.
+                    const auto colour = patch.base_color_factor.value_or(std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f});
+                    formats::AceRgbaImage plain;
+                    plain.width = plain.height = 4;
+                    for (int t = 0; t < 16; ++t)
+                        for (const float c : {colour[0], colour[1], colour[2], 1.0f})
+                            plain.pixels.push_back(static_cast<std::uint8_t>(std::lround(std::pow(std::clamp(c, 0.0f, 1.0f), 1.0f / 2.2f) * 255.0f)));
+                    picture = {"openrts-colour-" + std::to_string(plain.pixels[0]) + "-" + std::to_string(plain.pixels[1]) + "-" + std::to_string(plain.pixels[2]),
+                               std::make_shared<const formats::AceRgbaImage>(std::move(plain))};
+                    patch.base_color.reset();
+                    patch.base_color_factor.reset();
+                }
+            } else {
+                std::fprintf(stderr, "structure %s: the material %s is not found or not read; its own look instead\n", path.str().c_str(),
+                             object.shape->materials[primitive.material - 1u].file.c_str());
+            }
+        }
+        patch.shadow_mode = formats::ShadowMode::none;
+        texture.source_path = core::VirtualPath::parse("GLOBAL/TEXTURES/" + picture.name + ".ace");
+        texture.image = std::move(picture.image);
+        result.textures.push_back(std::move(texture));
+    }
+    load_model_materials(vfs, result);
+    result.material_files.insert(result.material_files.end(), materials.begin(), materials.end());
     return result;
 }
 
@@ -166,6 +388,14 @@ namespace {
 }
 
 } // namespace
+
+void let_go_recent_images() noexcept {
+    try {
+        recent_images().let_go_idle();
+    } catch (...) {
+        // No thread to free them on: freed here.
+    }
+}
 
 core::VirtualPath shape_override_path(const core::VirtualPath& shape) {
     return core::VirtualPath::parse(shape.str() + ".openrts").value_or(shape);
@@ -215,6 +445,9 @@ std::vector<std::string> StreamedModelAsset::dependency_keys() const {
     for (const auto& texture : textures) {
         for (const auto& candidate : texture.candidates) keys.push_back(candidate.key());
     }
+    for (const auto& each : night) {
+        for (const auto& candidate : each.texture.candidates) keys.push_back(candidate.key());
+    }
     return keys;
 }
 
@@ -223,6 +456,7 @@ std::vector<std::string> alternative_texture_folders(const std::uint32_t flags, 
     const bool snowing = variant.weather == rts::Weather::snow;
     const auto season = variant.season;
     const bool snow = season == rts::Season::winter || (season != rts::Season::summer && snowing);
+    const bool night = variant.night && !variant.night_over_day;
     switch (flags) {
     case 0:
         return {};
@@ -235,17 +469,23 @@ std::vector<std::string> alternative_texture_folders(const std::uint32_t flags, 
         }
         return {};
     case 0x100: // night
-        return variant.night ? std::vector<std::string>{"NIGHT"} : std::vector<std::string>{};
+        return night ? std::vector<std::string>{"NIGHT"} : std::vector<std::string>{};
     case 0x101: // night, else snow
-        if (variant.night) return {"NIGHT"};
+        if (night) return {"NIGHT"};
         return snow ? std::vector<std::string>{"SNOW"} : std::vector<std::string>{};
     default: // any other value: snow
         return snow ? std::vector<std::string>{"SNOW"} : std::vector<std::string>{};
     }
 }
 
+bool night_over_day(const std::uint32_t flags, const TextureVariant& variant) {
+    return variant.night && variant.night_over_day && (flags == 0x100 || flags == 0x101);
+}
+
 std::vector<std::string> texture_variant_key(const std::uint32_t flags, const TextureVariant& variant) {
-    return alternative_texture_folders(flags, variant);
+    auto key = alternative_texture_folders(flags, variant);
+    if (night_over_day(flags, variant)) key.emplace_back("NIGHT over the day's");
+    return key;
 }
 
 namespace {
@@ -394,6 +634,8 @@ StreamedModelAsset load_model_asset_unguarded(const core::Vfs& vfs,
     if (shape.extension() == ".forest") return load_forest_asset(vfs, shape, cache, variant);
     if (shape.extension() == ".cargopile" || shape.extension() == ".cargostream") return load_cargo_asset(vfs, shape, cache, variant);
     if (shape.extension() == ".carbox") return load_car_box_asset(shape);
+    if (shape.extension() == ".catenary") return load_catenary_asset(vfs, shape);
+    if (shape.extension() == ".structure") return load_structure_asset(vfs, shape, variant);
     StreamedModelAsset result{.source_path = shape};
     // An RTS .repaint (TSR's ChS2 and others: the .rtseng's WagonShape, a
     // cab's Cabin): Repaint ( Shape ( "x.s" ) ShapeDescription ( "x.sd" )
@@ -459,6 +701,28 @@ StreamedModelAsset load_model_asset_unguarded(const core::Vfs& vfs,
 
     result.texture_key = texture_variant_key(result.model.description.alternative_texture, variant);
 
+    // The images' NIGHT pictures beside the day's.
+    const bool over_day = night_over_day(result.model.description.alternative_texture, variant);
+    const auto add_night = [&](const std::string& name, const std::string& file, const std::vector<core::VirtualPath>& candidates) {
+        if (!over_day) return;
+        NightPicture night;
+        std::vector<core::VirtualPath> files;
+        for (const auto& candidate : candidates) {
+            const auto folder = candidate.parent().resolve(std::string_view("NIGHT"));
+            if (auto at = folder ? folder->resolve(candidate.filename()) : std::nullopt) files.push_back(std::move(*at));
+        }
+        // None there: the day's alone (its candidates kept for the hot reload).
+        if (std::any_of(files.begin(), files.end(), [&](const auto& at) { return assets::exists(vfs, at); })) {
+            night.texture = resolve_texture(vfs, file, std::move(files), {}, cache);
+            night.texture.image_name = name;
+            const auto& day = result.textures.back().image;
+            if (day && night.texture.image) night.glow = night_glow(*day, *night.texture.image);
+        } else {
+            night.texture.image_name = name;
+            night.texture.candidates = std::move(files);
+        }
+        result.night.push_back(std::move(night));
+    };
     result.textures.reserve(result.model.images.size());
     for (std::size_t index = 0; index < result.model.images.size(); ++index) {
         const auto& name = result.model.images[index];
@@ -485,12 +749,15 @@ StreamedModelAsset load_model_asset_unguarded(const core::Vfs& vfs,
             for (auto& candidate : shape_texture_candidates(geometry, wanted, texture_directories)) {
                 if (std::find(candidates.begin(), candidates.end(), candidate) == candidates.end()) candidates.push_back(std::move(candidate));
             }
-            auto texture = resolve_texture(vfs, wanted, std::move(candidates), folders, cache);
+            auto texture = resolve_texture(vfs, wanted, candidates, folders, cache);
             texture.image_name = name;
             result.textures.push_back(std::move(texture));
+            add_night(name, wanted, candidates);
             continue;
         }
-        result.textures.push_back(resolve_texture(vfs, name, shape_texture_candidates(shape, name, texture_directories), folders, cache));
+        const auto candidates = shape_texture_candidates(shape, name, texture_directories);
+        result.textures.push_back(resolve_texture(vfs, name, candidates, folders, cache));
+        add_night(name, name, candidates);
     }
     // openRTS's materials (PBR stage 4).
     load_model_materials(vfs, result, cache);

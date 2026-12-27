@@ -5,11 +5,13 @@
 #include <cstdio>
 #include <cstring>
 #include <sstream>
+#include <unordered_set>
 
 #include <glm/geometric.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/trigonometric.hpp>
 
+#include <openrts/scene/prefab.hpp>
 #include <openrts/track/components.hpp>
 
 namespace openrts::assets {
@@ -36,6 +38,12 @@ void describe(reflect::Type<MstsObject>& type) {
     type.field("static_flags", &MstsObject::static_flags, {.label = "StaticFlags"});
     type.field("collide_flags", &MstsObject::collide_flags, {.label = "CollideFlags"});
     type.field("other", &MstsObject::other, {.label = "Other .w fields"});
+}
+
+void describe(reflect::Type<MstsTrackItems>& type) {
+    type.name("MstsTrackItems");
+    type.field("rail_items", &MstsTrackItems::rail_items, {.label = "Rail items"});
+    type.field("road_items", &MstsTrackItems::road_items, {.label = "Road items"});
 }
 
 void describe(reflect::Type<MstsWorldFile>& type) {
@@ -153,6 +161,35 @@ void describe(reflect::Type<Route>& type) {
     type.field("other", &Route::other, {.label = "Other .trk blocks"});
 }
 
+void describe(reflect::Type<RouteAnchor>& type) {
+    type.name("RouteAnchor");
+    type.choice("map", &RouteAnchor::map, {{RouteMap::own, "own_point"}, {RouteMap::msts, "msts_map"}}, {.label = "Tied by"});
+    type.field("tile_x", &RouteAnchor::tile_x, {.label = "Tile X"});
+    type.field("tile_z", &RouteAnchor::tile_z, {.label = "Tile Z"});
+    type.field("x", &RouteAnchor::x, {.label = "X in the tile", .unit = "m", .min = -2048.0, .max = 2048.0});
+    type.field("z", &RouteAnchor::z, {.label = "Z in the tile", .unit = "m", .min = -2048.0, .max = 2048.0});
+    type.field("latitude", &RouteAnchor::latitude, {.label = "Latitude", .unit = "deg", .min = -85.0, .max = 85.0});
+    type.field("longitude", &RouteAnchor::longitude, {.label = "Longitude", .unit = "deg", .min = -180.0, .max = 180.0});
+}
+
+namespace {
+
+[[nodiscard]] std::optional<formats::GeoAnchor> anchor_of(const scene::Object& object) {
+    const auto* a = object.get<RouteAnchor>();
+    if (!a || a->map != RouteMap::own) return std::nullopt;
+    const formats::GeoAnchor anchor{
+        .tile_x = a->tile_x, .tile_z = a->tile_z, .x = a->x, .z = a->z, .latitude = a->latitude, .longitude = a->longitude};
+    return anchor.valid() ? std::optional(anchor) : std::nullopt;
+}
+
+} // namespace
+
+std::optional<formats::GeoAnchor> scene_geo_anchor(const scene::Scene& scene) {
+    for (const auto* object : scene.ordered())
+        if (object->active && object->get<Route>()) return anchor_of(*object);
+    return std::nullopt;
+}
+
 std::unique_ptr<scene::Scene> route_to_scene(const formats::RouteDefinition& route, const std::string& file,
                                              const std::vector<std::string>& other) {
     auto out = std::make_unique<scene::Scene>();
@@ -175,6 +212,15 @@ std::unique_ptr<scene::Scene> route_to_scene(const formats::RouteDefinition& rou
     r.electrified = route.electrified;
     r.mounted_routes = route.mounted_routes;
     r.other = other;
+    if (const auto& a = route.geo_anchor) {
+        auto& anchor = object.add<RouteAnchor>();
+        anchor.tile_x = a->tile_x;
+        anchor.tile_z = a->tile_z;
+        anchor.x = a->x;
+        anchor.z = a->z;
+        anchor.latitude = a->latitude;
+        anchor.longitude = a->longitude;
+    }
     return out;
 }
 
@@ -192,6 +238,7 @@ std::optional<RouteFile> scene_route_file(const scene::Scene& scene) {
         d.timetable_tolerance = r->timetable_tolerance;
         d.electrified = r->electrified;
         d.mounted_routes = r->mounted_routes;
+        d.geo_anchor = anchor_of(*object);
         auto file = r->file.empty() ? r->route_id + ".trk" : r->file;
         return RouteFile{std::move(file), formats::utf16_file_bytes(formats::route_file_text(d, r->other))};
     }
@@ -201,6 +248,7 @@ std::optional<RouteFile> scene_route_file(const scene::Scene& scene) {
 void register_world_components(scene::Registry& registry) {
     scene::register_scene_components(registry);
     registry.add<MstsObject>();
+    registry.add<MstsTrackItems>();
     registry.add<MstsSignal>();
     registry.add<MstsTransfer>();
     registry.add<Forest>();
@@ -210,6 +258,7 @@ void register_world_components(scene::Registry& registry) {
     registry.add<MstsPickup>();
     registry.add<MstsDyntrack>();
     registry.add<Route>();
+    registry.add<RouteAnchor>();
     registry.add<MstsWorldFile>();
     // The track scene's (Scenes/track.scene.json5, docs/editor.md stage 4).
     track::register_track_components(registry);
@@ -281,10 +330,16 @@ std::unique_ptr<scene::Scene> world_tile_to_scene(const formats::WorldTile& tile
         }
         const bool crossing = p.kind == WorldObjectKind::level_crossing || p.crossing_parameters != defaults.crossing_parameters
                               || p.crash_probability != 0.0f || p.crossing_flags != 0 || p.crossing_tracks != 0
-                              || p.crossing_timing != defaults.crossing_timing || !p.rail_items.empty();
+                              || p.crossing_timing != defaults.crossing_timing;
         const bool spawner = p.kind == WorldObjectKind::car_spawner || p.car_frequency != defaults.car_frequency
                              || p.car_average_speed != defaults.car_average_speed;
-        if (crossing || (!spawner && !p.road_items.empty())) {
+        // A crossing's and a spawner's items are in their own components.
+        if (!crossing && (!p.rail_items.empty() || (!spawner && !p.road_items.empty()))) {
+            auto& s = object.add<MstsTrackItems>();
+            s.rail_items = p.rail_items;
+            if (!spawner) s.road_items = p.road_items;
+        }
+        if (crossing) {
             auto& s = object.add<MstsLevelCrossing>();
             s.parameters = p.crossing_parameters;
             s.crash_probability = p.crash_probability;
@@ -337,6 +392,30 @@ formats::WorldTile scene_to_world_tile(const scene::Scene& scene, const std::int
         if (auto p = placement_of(*object, tile_x, tile_z)) tile.objects.push_back(std::move(*p));
     }
     return tile;
+}
+
+void link_prefab_parts(scene::Scene& scene, const std::int32_t tile_x, const std::int32_t tile_z) {
+    std::vector<scene::Object*> fresh, linked;
+    std::unordered_set<std::uint32_t> taken;
+    for (auto* object : scene.ordered()) {
+        const auto* link = object->get<scene::MstsLink>();
+        const bool here = link && link->tile_x == tile_x && link->tile_z == tile_z;
+        if (!object->get<scene::PrefabPart>()) {
+            if (here) taken.insert(link->uid);
+        } else if (object->get<MstsObject>() || object->get<scene::Light>()) {
+            (here && link->uid >= prefab_uid_base && link->uid <= (prefab_uid_base | prefab_uid_mask) ? linked : fresh).push_back(object);
+        }
+    }
+    for (auto* object : linked)
+        if (!taken.insert(object->get<scene::MstsLink>()->uid).second) fresh.push_back(object);
+    for (auto* object : fresh) {
+        auto uid = prefab_uid_base | (static_cast<std::uint32_t>(object->id()) & prefab_uid_mask);
+        while (!taken.insert(uid).second) uid = prefab_uid_base | ((uid + 1) & prefab_uid_mask);
+        auto& link = object->add<scene::MstsLink>();
+        link.tile_x = tile_x;
+        link.tile_z = tile_z;
+        link.uid = uid;
+    }
 }
 
 bool tied_to_track(const WorldObjectKind kind) noexcept {
@@ -492,6 +571,10 @@ std::optional<WorldObjectPlacement> placement_of(const scene::Object& object, co
             p.tree_size = s->tree_size;
             p.forest_complete = s->complete;
         }
+        if (const auto* s = object.get<MstsTrackItems>()) {
+            p.rail_items = s->rail_items;
+            p.road_items = s->road_items;
+        }
         if (const auto* s = object.get<MstsLevelCrossing>()) {
             p.crossing_parameters = s->parameters;
             p.crash_probability = s->crash_probability;
@@ -611,6 +694,8 @@ bool same_placement(const WorldObjectPlacement& a, const WorldObjectPlacement& b
               && bits(a.elevation, b.elevation)
               && (a.track_curve == b.track_curve || (a.track_curve && b.track_curve && a.track_curve->hash == b.track_curve->hash)),
           "dynamic_track");
+    check(a.catenary == b.catenary || (a.catenary && b.catenary && a.catenary->hash == b.catenary->hash), "catenary");
+    check(a.structure == b.structure || (a.structure && b.structure && a.structure->hash == b.structure->hash), "structure");
     check(a.other_fields == b.other_fields, "other_fields");
     check(a.lights == b.lights, "lights");
     if (what) *what = diff.str();

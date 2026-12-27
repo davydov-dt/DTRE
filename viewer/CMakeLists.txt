@@ -14,11 +14,12 @@ add_library(openrts_viewer_core STATIC
     src/players_panel.cpp
     src/track_view.cpp
     src/crossing_view.cpp
+    src/car_works.cpp
     src/cargo_view.cpp
     src/object_bounds.cpp
-    src/track_attach.cpp
     src/road_traffic.cpp
     src/scene_lists.cpp
+    src/still_objects.cpp
     src/hang_watch.cpp
     src/benchmark.cpp
     src/benchmark_graph.cpp
@@ -26,11 +27,13 @@ add_library(openrts_viewer_core STATIC
     src/gpu_busy.cpp
     src/road_crossing.cpp
     src/particle_effects.cpp
+    src/smoke_puffs.cpp
     src/thunder_view.cpp
     src/weather_cycle.cpp
     src/savpe_maker.cpp
     src/savpe_voice.cpp
     src/train_view.cpp
+    src/saved_traffic.cpp
     src/shell_open.cpp
     src/train_extra_sounds.cpp
     src/pantograph_arcs.cpp
@@ -46,6 +49,9 @@ add_library(openrts_viewer_core STATIC
     src/editor_brush_decal.cpp
     src/editor_overlay_decal.cpp
     src/editor_thumbnails.cpp
+    src/consist_look.cpp
+    src/consist_pictures.cpp
+    src/consist_studio.cpp
     src/inspector_lamps.cpp
     src/mod_files.cpp
     src/tape_view.cpp
@@ -55,6 +61,13 @@ add_library(openrts_viewer_core STATIC
     src/hud_style.cpp
     src/key_repeat.cpp
     src/gamepad.cpp
+    src/desk_devices.cpp
+    src/cab_hands.cpp
+    src/desk_controls.cpp
+    src/desks.cpp
+    src/desk_window.cpp
+    src/cab_api.cpp
+    src/line_port.cpp
     src/file_dialog.cpp
     src/viewer_state.cpp
     src/legacy_cab.cpp
@@ -91,7 +104,7 @@ add_library(openrts_viewer_core STATIC
     src/log_console.cpp)
 openrts_configure_target(openrts_viewer_core)
 target_include_directories(openrts_viewer_core PUBLIC src)
-target_link_libraries(openrts_viewer_core PUBLIC openrts_assets openrts_formats openrts_renderer openrts_platform openrts_simulation openrts_audio openrts_trainplugin openrts_net_world)
+target_link_libraries(openrts_viewer_core PUBLIC openrts_assets openrts_industry openrts_formats openrts_renderer openrts_platform openrts_simulation openrts_audio openrts_trainplugin openrts_net_world)
 # Luau: the trains' displays' scripts (docs/train-displays.md, "The canvas").
 target_link_libraries(openrts_viewer_core PRIVATE openrts_script)
 # The player's script mods (docs/mods-api.md, game_mods.cpp).
@@ -113,6 +126,11 @@ endif()
 # "GPU Engine" counters (gpu_busy.cpp).
 if(WIN32)
     target_link_libraries(openrts_viewer_core PRIVATE pdh)
+endif()
+# The player's own control desks: any HID game controller, coming and going
+# (desk_devices.cpp).
+if(WIN32)
+    target_link_libraries(openrts_viewer_core PRIVATE hid cfgmgr32)
 endif()
 
 if(OPENRTS_ENABLE_GLFW)

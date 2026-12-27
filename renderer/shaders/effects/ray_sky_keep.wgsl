@@ -1,6 +1,9 @@
 // The sky seen and the light thrown back by rays (effects/ray_sky_blur's)
 // averaged over the frames, the first part of their denoiser (after it the
-// edge-aware filter, effects/ray_sky_denoise; SVGF, Schied et al. 2017). Each
+// edge-aware filter, effects/ray_sky_denoise; SVGF, Schied et al. 2017). Two
+// averages: of the pixel's own rays (what is drawn; its first frames of its
+// box's, or it began as grain) and of its box's (what the lag is judged by:
+// smooth enough to be). Each
 // frame's rays go other ways (effects/ray_sky), and a pixel takes what it
 // had where the last frame saw its point (effects.previous_clip; a point of
 // the car the eye rides in moved with it, effects.previous_riding), up to
@@ -14,13 +17,18 @@
 // the step was too long to pass and the car's move was taken (testers
 // 2026-12-03).
 //
-// Lag: what the last frame had is held within the spread of this frame's
-// round the pixel (its mean, give or take 1.5 times its deviation, taken 5
+// Lag: what the last frames' boxes had is held within the spread of this
+// frame's round the pixel (its mean, give or take 1.5 times its deviation, taken 5
 // pixels apart: each a box of its own, effects/ray_sky_blur's; or the
 // pixel's own deviation over the frames, if more), and the
 // further it had to be moved, the fewer frames it counts for (as ReBLUR's
 // anti-lag): a lamp turned on, a tunnel's mouth comes through in a few
 // frames, a still scene keeps them all.
+//
+// What the pixel's own rays have over its box's (the shade at a post's foot,
+// a rail's bright side) is the things' shape, not the light's changes: it is
+// averaged on its own over `own_longer` times the frames, or the few rays'
+// grain came through. The light changed, it goes with the box's.
 //
 // The moments (each signal's square averaged alike) give the denoiser its
 // variance: how much a pixel's value is still to be trusted.
@@ -28,7 +36,8 @@
 // Written (the next frame reads it as `history`): layer 0 r the point's
 // distance from the eye (-1 the sky), g the sky seen, b its square, a the
 // light thrown back's brightness squared; layer 1 rgb the light thrown back,
-// a the frames in it (0: none).
+// a the frames in it (0: none); layer 2 the boxes' average: rgb the light
+// thrown back, a the sky seen.
 
 @group(0) @binding(0) var<uniform> effects: Effects;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
@@ -71,6 +80,8 @@ fn car_of(point: vec3<f32>) -> i32 {
 
 const luma = vec3<f32>(0.2126, 0.7152, 0.0722);
 
+const own_longer = 4.0;
+
 // The world point (the effects' space) of pixel `p` (effects/ray_common's).
 // The rays' grid (SceneEffectSettings::ray_sky_half, effects.light.y): the
 // frame's pixels, or every second one on each axis; a pixel of it stands for
@@ -110,10 +121,11 @@ struct Kept {
     thrown: vec3<f32>,
     frames: f32,
     weight: f32,
+    box: vec4<f32>,
 };
 
 fn kept_from(point: vec3<f32>) -> Kept {
-    var k = Kept(0.0, 0.0, 0.0, vec3<f32>(0.0), 0.0, 0.0);
+    var k = Kept(0.0, 0.0, 0.0, vec3<f32>(0.0), 0.0, 0.0, vec4<f32>(0.0));
     let clip = effects.previous_clip * vec4<f32>(point, 1.0);
     if (clip.w <= 0.0) { return k; }
     let ndc = clip.xy / clip.w;
@@ -137,6 +149,7 @@ fn kept_from(point: vec3<f32>) -> Kept {
         k.seen_square = k.seen_square + a.b * w;
         k.light_square = k.light_square + a.a * w;
         k.thrown = k.thrown + b.rgb * w;
+        k.box = k.box + textureLoad(history, q, 2, 0) * w;
         k.frames = k.frames + b.a * w;
         k.weight = k.weight + w;
     }
@@ -146,6 +159,7 @@ fn kept_from(point: vec3<f32>) -> Kept {
         k.seen_square = k.seen_square * inverse;
         k.light_square = k.light_square * inverse;
         k.thrown = k.thrown * inverse;
+        k.box = k.box * inverse;
         k.frames = k.frames * inverse;
     }
     return k;
@@ -156,18 +170,23 @@ fn ray_sky_keep(@builtin(global_invocation_id) id: vec3<u32>) {
     let dims = vec2<i32>(textureDimensions(fresh));
     let p = vec2<i32>(id.xy);
     if (p.x >= dims.x || p.y >= dims.y) { return; }
-    let now = textureLoad(fresh, p, 0, 0);
-    let thrown_now = textureLoad(fresh, p, 1, 0).rgb;
+    // The box's (rgb the light thrown back, a the sky seen), the pixel's own.
+    let fresh0 = textureLoad(fresh, p, 0, 0);
+    let fresh1 = textureLoad(fresh, p, 1, 0);
+    let box_now = vec4<f32>(fresh1.rgb, fresh0.g);
+    let thin = fresh1.a < 0.0;
+    let own_now = vec4<f32>(fresh0.rba, select(fresh1.a, -1.0 - fresh1.a, thin));
     let d = textureLoad(scene_depth, frame_pixel(p), 0);
     // The sky itself: nothing to keep.
     if (d == 0.0 || d == 1.0) {
-        textureStore(kept_out, p, 0, vec4<f32>(-1.0, now.g, now.g * now.g, 0.0));
-        textureStore(kept_out, p, 1, vec4<f32>(thrown_now, 0.0));
+        textureStore(kept_out, p, 0, vec4<f32>(-1.0, box_now.a, box_now.a * box_now.a, 0.0));
+        textureStore(kept_out, p, 1, vec4<f32>(box_now.rgb, 0.0));
+        textureStore(kept_out, p, 2, box_now);
         return;
     }
     let world = keep_world_at(frame_pixel(p), frame_size());
     let far = distance(world, effects.eye.xyz);
-    var kept = Kept(0.0, 0.0, 0.0, vec3<f32>(0.0), 0.0, 0.0);
+    var kept = Kept(0.0, 0.0, 0.0, vec3<f32>(0.0), 0.0, 0.0, vec4<f32>(0.0));
     if (effects.sky_history.x > 0.5) {
         // A train's point: the trains' depth has it there too.
         let md = textureLoad(moving_depth, frame_pixel(p), 0);
@@ -190,12 +209,12 @@ fn ray_sky_keep(@builtin(global_invocation_id) id: vec3<u32>) {
             kept = kept_from(world);
         }
     }
-    let light_now = dot(thrown_now, luma);
     var frames = 1.0;
-    var seen = now.g;
-    var seen_square = now.g * now.g;
-    var thrown = thrown_now;
-    var light_square = light_now * light_now;
+    var seen = box_now.a;
+    var seen_square = seen * seen;
+    var thrown = box_now.rgb;
+    var light_square = dot(thrown, luma) * dot(thrown, luma);
+    var box = box_now;
     if (kept.weight >= 0.25) {
         // This frame's spread round the pixel: 3 x 3 boxes 5 pixels apart.
         var mean = vec4<f32>(0.0);
@@ -216,34 +235,52 @@ fn ray_sky_keep(@builtin(global_invocation_id) id: vec3<u32>) {
         mean = mean / max(boxes, 1.0);
         let deviation = sqrt(max(square / max(boxes, 1.0) - mean * mean, vec4<f32>(0.0)));
         // Nor nearer than the pixel's own spread over the frames (its
-        // moments): a few rays now and then meeting a small bright thing (a
+        // moments; its own rays', a box's 25 spread a fifth of that): a few
+        // rays now and then meeting a small bright thing (a
         // lit screen, a gauge), all of this frame's boxes round it may have
         // met nothing; held to them, the glow's fringe went out every few
         // frames, the nearer the fewer rays a pixel (testers 2026-12-03).
         let light_was_kept = dot(kept.thrown, luma);
-        let over_frames = sqrt(max(vec2<f32>(kept.seen_square - kept.seen * kept.seen,
-                                             kept.light_square - light_was_kept * light_was_kept), vec2<f32>(0.0)));
-        let thrown_spread = over_frames.y * kept.thrown / max(light_was_kept, 1e-5);
+        // A thin thing's box (a rail's side, a wire) has a few pixels alone,
+        // as grainy as their rays: held to it, nothing was ever settled there.
+        let over_frames = select(0.2, 1.0, thin) * sqrt(max(vec2<f32>(kept.seen_square - kept.seen * kept.seen,
+                                                   kept.light_square - light_was_kept * light_was_kept), vec2<f32>(0.0)));
+        let thrown_spread = over_frames.y * kept.box.rgb / max(dot(kept.box.rgb, luma), 1e-5);
         let reach = max(deviation * 1.5, vec4<f32>(thrown_spread, over_frames.x) * 1.5)
                     + vec4<f32>(vec3<f32>(0.002 + 0.02 * abs(mean.rgb)), 0.01);
-        let held_seen = clamp(kept.seen, mean.a - reach.a, mean.a + reach.a);
-        let held_thrown = clamp(kept.thrown, mean.rgb - reach.rgb, mean.rgb + reach.rgb);
+        let held_box = clamp(kept.box, mean - reach, mean + reach);
+        let shift = held_box - kept.box;
         // How far it was moved, in deviations: so many fewer frames.
-        let moved = max(abs(held_seen - kept.seen) / reach.a,
-                        dot(abs(held_thrown - kept.thrown) / reach.rgb, vec3<f32>(1.0 / 3.0)));
+        let moved = max(abs(shift.a) / reach.a, dot(abs(shift.rgb) / reach.rgb, vec3<f32>(1.0 / 3.0)));
         let counted = kept.frames / (1.0 + 2.0 * moved);
-        frames = min(counted + 1.0, max(effects.sky_history.y, 1.0));
+        let longest = max(effects.sky_history.y, 1.0);
+        frames = min(counted + 1.0, longest * own_longer);
         let share = 1.0 / frames;
-        seen = mix(held_seen, now.g, share);
-        thrown = mix(held_thrown, thrown_now, share);
+        box = mix(held_box, box_now, 1.0 / min(frames, longest));
+        // The first frames the box's, then more and more its own rays'.
+        let now = mix(box_now, own_now, smoothstep(1.0, 5.0, frames));
+        let light_now = dot(now.rgb, luma);
+        // The kept part of its own, less where the box's light was held to
+        // less: a lamp gone out leaves none. (The light is less than none
+        // where the rays down met less than the sky's light has for them.)
+        let box_light = dot(held_box.rgb, luma);
+        let box_was = dot(kept.box.rgb, luma);
+        let less = select(1.0, clamp(box_light / max(box_was, 1e-6), 0.0, 1.0), box_was > 1e-6);
+        let own_kept = vec4<f32>((kept.thrown - kept.box.rgb) * less, kept.seen - kept.box.a);
+        let held_seen = max(held_box.a + own_kept.a, 0.0);
+        let held_thrown = held_box.rgb + own_kept.rgb;
+        let made = box + mix(own_kept, now - box_now, share);
+        seen = max(made.a, 0.0);
+        thrown = made.rgb;
         // The moments of the kept as held (its square moved with it).
         let seen_square_kept = kept.seen_square + held_seen * held_seen - kept.seen * kept.seen;
         let light_kept = dot(held_thrown, luma);
         let light_was = dot(kept.thrown, luma);
         let light_square_kept = kept.light_square + light_kept * light_kept - light_was * light_was;
-        seen_square = mix(max(seen_square_kept, 0.0), now.g * now.g, share);
+        seen_square = mix(max(seen_square_kept, 0.0), now.a * now.a, share);
         light_square = mix(max(light_square_kept, 0.0), light_now * light_now, share);
     }
     textureStore(kept_out, p, 0, vec4<f32>(far, seen, seen_square, light_square));
     textureStore(kept_out, p, 1, vec4<f32>(thrown, frames));
+    textureStore(kept_out, p, 2, box);
 }

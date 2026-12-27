@@ -38,6 +38,8 @@ std::vector<GameKey> own_game_keys() {
     any(GLFW_KEY_ESCAPE, "the menu: saves, settings, the track map, the exit");
     any(GLFW_KEY_KP_ADD, "field of view narrower / wider, as RTS (15..90 degrees)");
     any(GLFW_KEY_KP_SUBTRACT, "field of view narrower / wider, as RTS (15..90 degrees)");
+    with(GLFW_KEY_KP_ADD, GLFW_MOD_CONTROL, "in a scenario: the whole game faster / slower (up to x48); without one: the clock on / back");
+    with(GLFW_KEY_KP_SUBTRACT, GLFW_MOD_CONTROL, "in a scenario: the whole game faster / slower (up to x48); without one: the clock on / back");
     any(GLFW_KEY_KP_MULTIPLY, "field of view back as it started, the zoom off");
     with(GLFW_KEY_0, GLFW_MOD_CONTROL, "field of view back as it started, the zoom off");
     // The engineer.
@@ -52,10 +54,12 @@ std::vector<GameKey> own_game_keys() {
         any(GLFW_KEY_KP_4, "the time of day on the screen");
         any(GLFW_KEY_KP_5, "the tape");
         any(GLFW_KEY_KP_7, "a scenario's stop: start the boarding of the passengers");
+        with(GLFW_KEY_EQUAL, GLFW_MOD_CONTROL, "in a scenario: the whole game faster / slower (up to x48); without one: the clock on / back");
+        with(GLFW_KEY_MINUS, GLFW_MOD_CONTROL, "in a scenario: the whole game faster / slower (up to x48); without one: the clock on / back");
         any(GLFW_KEY_KP_DIVIDE, "on foot outside: walk through the world's objects / collide with them again");
     } else {
-        any(GLFW_KEY_MINUS, "open the window; with Shift: the time of day on the screen");
-        any(GLFW_KEY_EQUAL, "lean out; with Shift or Ctrl: walking through objects, the boarding");
+        any(GLFW_KEY_MINUS, "open the window; with Shift: the time of day on the screen; with Ctrl: slower time or the clock back");
+        any(GLFW_KEY_EQUAL, "lean out; with Shift or Ctrl: walking through objects, the boarding; with Ctrl+Shift: faster time or the clock on");
         any(GLFW_KEY_GRAVE_ACCENT, "the car menu, the flashlight, the tape");
     }
     // The cabs' КЛУБ keypad (the digits, *, /, Enter) where a cab has one.

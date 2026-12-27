@@ -110,6 +110,7 @@ struct GameMenuResult {
     std::string save;      // a name to save as
     std::optional<std::filesystem::path> load;
     bool track_control = false; // open it (the menu closed)
+    bool desks = false;         // the control desks' window (the menu closed)
     bool panel = false;         // the old panel (the menu closed)
     bool train_panel = false;   // the old panel on its Train tab (the menu closed)
     enum class Exit : std::uint8_t { none, to_menu, save_and_menu, quit } exit = Exit::none;

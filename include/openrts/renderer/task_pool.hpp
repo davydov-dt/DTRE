@@ -22,14 +22,17 @@ public:
     TaskPool& operator=(const TaskPool&) = delete;
 
     // Hands the tasks to the workers and returns at once; wait() blocks
-    // until every one of them ran. Tasks of one start() run concurrently,
-    // in no particular order.
+    // until every one of them ran, running itself those no worker has begun
+    // (it slept till the workers had woken and done them all). Tasks of one
+    // start() run concurrently, in no particular order.
     void start(std::vector<std::function<void()>> tasks);
     void wait();
     [[nodiscard]] std::size_t threads() const noexcept { return workers_.size(); }
 
 private:
     void work();
+    // The next task begun by the caller, who holds the lock; false: none left.
+    bool run_next(std::unique_lock<std::mutex>& lock);
 
     std::vector<std::thread> workers_;
     std::mutex mutex_;

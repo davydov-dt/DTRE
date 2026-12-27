@@ -28,6 +28,10 @@ struct TextPair {
 [[nodiscard]] std::span<const TextPair> fields_texts();
 // The map editor's (text_editor.cpp).
 [[nodiscard]] std::span<const TextPair> editor_texts();
+// The consist editor's (text_consist.cpp).
+[[nodiscard]] std::span<const TextPair> consist_texts();
+// The map editor's Fill tool's (text_fill.cpp).
+[[nodiscard]] std::span<const TextPair> fill_texts();
 // The pneumatics inspector's and the devices' parts' names (text_air.cpp).
 [[nodiscard]] std::span<const TextPair> air_texts();
 // The dispatchers' consoles: the АРМ's windows and legends (text_dispatch.cpp).
@@ -40,7 +44,27 @@ struct TextPair {
 [[nodiscard]] std::span<const TextPair> mods_texts();
 // The speed recorder tape: its analysis, table, rules (text_tape.cpp).
 [[nodiscard]] std::span<const TextPair> tape_texts();
+// The player's own control desks: their window and messages (text_desk.cpp).
+[[nodiscard]] std::span<const TextPair> desk_texts();
 // openRTS's sky's settings: its air, the colours of the sky and sunsets (text_sky.cpp).
 [[nodiscard]] std::span<const TextPair> sky_texts();
+// The map editor's look: its toolbar, start screen, messages (text_look.cpp).
+[[nodiscard]] std::span<const TextPair> look_texts();
+// Where the cars go to be loaded and unloaded (text_cargo.cpp).
+[[nodiscard]] std::span<const TextPair> cargo_texts();
+// The points where freight trains appear by themselves (text_spawn.cpp).
+[[nodiscard]] std::span<const TextPair> spawn_texts();
+// The map editor's train paths (text_train_paths.cpp).
+[[nodiscard]] std::span<const TextPair> train_path_texts();
+// The map editor's roads (text_roads.cpp).
+[[nodiscard]] std::span<const TextPair> road_texts();
+// The map editor's platforms (text_platforms.cpp).
+[[nodiscard]] std::span<const TextPair> platform_texts();
+// The map editor's fences (text_fences.cpp).
+[[nodiscard]] std::span<const TextPair> fence_texts();
+// The import of models: what the importers say of a file (text_import.cpp).
+[[nodiscard]] std::span<const TextPair> import_texts();
+// Its contact lines (text_catenary.cpp).
+[[nodiscard]] std::span<const TextPair> catenary_texts();
 
 } // namespace openrts::ui

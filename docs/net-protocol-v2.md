@@ -253,11 +253,11 @@ user's PC).
      `world` message: the snapshot's packages, every train's structure with
      its version, and the looks it keeps of every train (each car's whole
      view, pantographs and engine, sound, doors; from the owners' packages
-     as they pass and from the trains it runs, forgotten when the cars
-     change). An ask for a look is answered by the server while it keeps the
-     train's looks whole, never by asking the owner; the owner is asked only
-     for what the server lacks (an RTS owner's lights, a player's train
-     whose cars just changed, till each car's view has come again);
+     as they pass and from the trains it runs; kept by the cars since
+     2026-12-25, below). An ask for a look is answered by the server while
+     it keeps the train's looks whole, never by asking the owner; the owner
+     is asked only for what the server lacks (an RTS owner's lights, a car
+     whose view has not come yet);
    - one clock - *done*: the clients estimate the server's clock by the
      pongs (the best of the last 8, eased 0.5 ms a second, no jump; the
      first ping at once and four quick ones); every motion carries the
@@ -283,11 +283,14 @@ user's PC).
      number, route, occupancy: small, to everyone, the consoles too) and
      the detailed replication of the trains near a player (looks, cars'
      motion, sounds), by distance.
-   - *Looks across couplings and cuts*: for now a train whose cars changed
-     has its looks asked from its owner again, whole within 5 s. Later the
-     server keeps each car's looks by its lasting car id (step 3's
-     `CarId`), so a coupling or a cut carries them over at once and nobody
-     is asked.
+   - *Looks across couplings and cuts* - *done 2026-12-25* (`net.md`, "The
+     looks the server keeps"): the server keeps each car's looks by its
+     lasting car id (step 3's `CarId`), so a coupling or a cut carries them
+     over at once and nobody is asked; a car taken in turned has its pipe
+     ends the other way round. Before, a train whose cars changed had its
+     looks asked from its owner again, whole within 5 s. The game still
+     asks for the look of a train it lays out anew (one round trip, the
+     server's answer): the server does not push it unasked.
    - The defaults kept: 2 s between asks to an owner (and between the
      server's answers of one train to one player), four quick pings at the
      start, the drawn delay at most 1 s. The clock is kept the whole
@@ -326,6 +329,32 @@ user's PC).
    freed at once; the client's queue keeps the newest value of each key;
    the game logs in again by itself for a minute and gets its train back;
    RTS's login only after a server's explicit legacy refusal.
+
+   **Revision 5** (2026-12-25): the server tells where the cars go to be
+   loaded and unloaded (`car_destinations`, 40; `cargo.md`,
+   "Destinations"), by the cars' WagonIds. And a consist a console
+   or the game's map puts by its cars (`0x45F3`) carries each car's loads
+   after its notes (the consist's FreightAnim blocks that name a cargo; the
+   loads a placement kept), and the server loads the cars as from a consist
+   of its own (`cargo.md`, "Loaded from the start"). Sent only to a server
+   of revision 5: an older one takes nothing after the notes and would drop
+   the place. And what the server said again and again unchanged goes out
+   less (`net.md`, "What the server sends", from the event's dumps by
+   kind): the switches' round in one message (`junctions`, 38) and another
+   player's place without his name (`player_at`, 39) to a peer of revision
+   5; the place of a standing train the server steps every 15 s, the whole
+   looks of the trains it runs every 30 s, for every openRTS player. Who
+   gets the trains' detail (interest management) stays put off, below.
+
+   **Revision 6** (2026-12-27): the voice at a poor link (`net.md`, "Voice
+   at a poor link"). A voice frame (`0x45DE`, carried as before, not a
+   message of its own) has the talk's number and by UDP the two frames
+   before it after its Opus bytes, and a dispatcher's console is offered
+   UDP for its voice. Sent only to a peer of revision 6; an older one gets
+   the frame as it was and an older console no offer. A server of revision
+   5 or older gets and sends the older form too. The hello's word on
+   whether the server's datagrams come back is the datagrams' own, after
+   the token where an older peer does not read, and needs no revision.
 3. All motion on the server: the driver's client sends its hands, moves
    them at once and draws its own train smoothly from the server's state;
    couplings, contacts, nobody's cars and handovers on the server (6–8). It
@@ -411,10 +440,14 @@ user's PC).
      six trains (their DLL hosts starting). The trains stood: the hands
      were on no control. Still on a
      player's computer: a train its player's openRTS runs by choice, an RTS
-     player's, and every train when the server has no content. Not done
-     here: the driver's client moving its controls at once and drawing its
-     own train smoothly from the server's state is the engineer's of
-     v0.71.0, not measured on a slow link (the bots do not draw).
+     player's, and every train when the server has no content. The
+     driver's client moving its controls at once and drawing its own train
+     smoothly from the server's state - *measured and done 2026-12-25*
+     (`net.md`, "The engineer's hands on a slow link"): through 150 ms ±
+     50 ms each way a lever began to move 0.46 s after the hand and
+     quick steps were lost; now it moves in the frame of the hand and is
+     the server's again once its cab shows it there. His train is drawn
+     evenly 0.52–0.56 s behind the server on that link.
 4. The threaded tick: islands on a job system, the phases, sleeping trains,
    one Luau VM per train; one server core for the listen and the dedicated
    server. Mods are one more source of commands: they read the tick's
@@ -460,6 +493,80 @@ user's PC).
      A mod may also hand a pure function with a copy of its data to a
      worker VM and get the answer as an event (pathfinding, timetables,
      generation). Ordinary mods stay in the one VM of their side.
+
+   **Built 2026-12-25, the first part** (off by default: one thread, as
+   before, until the numbers are looked at; `server.md`, `--tick-threads`):
+   - *the worker pool* (`simulation::JobPool`): a batch of jobs on N
+     threads, the caller's among them. The server makes it at the first
+     step that wants more than one thread (`ServerOptions::tick_threads`,
+     `--tick-threads <n>|auto`, the console's `threads`; `auto`: the cores
+     less one). One thread: no pool, the trains one after another;
+   - *what runs on it*: each train's exchange with its DLL host (the
+     tick's only wait: the exchange itself is unchanged, the server waits
+     for the hosts together instead of one after another), then each
+     train's physics (`step_physics`, a train a job). What the DLLs are told
+     (the line, the route) is still worked out one train after another
+     before the exchanges; their answers (sounds, the journal, a dead host
+     started again) are taken one train after another after them;
+   - *queues and their order*: a train's step puts its junction writes and
+     its events in its own slot; after the last train they are applied by
+     the trains' islands, the lowest `WagonId` of a train's cars
+     (`TrainRun::island`, the server's from its cars' lasting numbers), a
+     train's own in the order it made them, the coupler breaks' cuts
+     likewise; never in the order the jobs ended. Where the owner gives no
+     islands (the game) the order is the one before: the junction writes by
+     the trains' ids, the events by run. On the server this changed one
+     thing on one thread too: two trains' writes to one junction, or two
+     coupler breaks, in the same 0.05 s step go by `WagonId` (before: by
+     the train's id in the process and its place in the list);
+   - *random numbers*: `simulation::island_random(seed, tick, wagon, draw)`.
+     The trains' step drew one random thing, the seed of a car's body
+     springs, from a counter of the process in the order the cars first
+     swung in: now from the car's identity (`CarState::id`). Nothing in the
+     tick draws by the tick yet, so the server has no seed of its own yet;
+   - *the shared state looked through*: every static, cache and shared
+     object the two parallel parts touch; the one violation was that seed.
+     The diagnostic traces of the trains' step (`OPENRTS_*_TRACE`) keep
+     clocks of the process: with one of them set the server keeps to one
+     thread;
+   - *the shuffle test* (`tests/world_threads_test.cpp`,
+     `openrts.world_threads`): one scenario on the passing loop (a switch
+     run through, a collision, a coupling, a cut by the owner, standing
+     trains asleep and one woken) without a pool, then on pools of 1, 2 and
+     8 threads, as given, backwards and shuffled anew each step, with and
+     without islands: after each of 1400 steps the same hash of every train
+     (its place, each car's motion, air and body), of the junctions and of
+     the step's events as given back. It fails with the seed's counter put
+     back (from the first step, in another order even without threads) and
+     with the events and writes given in the order the jobs ended (at step
+     700). `openrts.world_order` runs its worlds on 2 and 8 threads too,
+     `openrts.server` its eight engineers on 4;
+   - *measured* (2026-12-25, `openrts-server --no-window --server-runs-trains`,
+     Kuban, a Ryzen 9800X3D showing 8 processors, other programs building
+     beside it, so the numbers wander): 24 trains of 408 cars put by
+     `generate` (1 to 63 cars), 16 of them (322 cars) run by the server with
+     their DLL hosts and 16 bot engineers at their controls
+     (`openrts-bots --drive`), standing; 8 TRAFFIC trains going. A step of
+     0.05 s (the console's `ticks`, means over 10 s): on 1 thread 19–23 ms,
+     of it the hosts' exchanges 16.5–22 ms, what the DLLs are told 0.2 ms,
+     the world's step 0.5–0.7 ms; the longest 23–87 ms. On 8 threads
+     5.7–11 ms over three runs (5.7–7.9 ms in the quietest), the exchanges
+     5.2–7.4 ms, told 0.2 ms, the world 0.24–0.29 ms; the longest 7–40 ms
+     (110 ms once). What is left is the slowest single host's answer. Late
+     ticks (a step more than 150 ms after the last) came in both, as the
+     hosts started and while the computer was busy: 0–2 in 10 s for most of
+     both, 20 in one stretch on 1 thread. The engineers' hands and cabs came
+     through alike (some 7 500 hands, 19 000–28 500 cabs in two minutes).
+     On an empty test track (`openrts.server`, 8 trains of one car, no DLLs)
+     the pool costs more than it saves: 0.03 ms a step on 1 thread, 0.055 ms
+     on 4;
+   - *not built*: the scripts' part (a train's Luau VM in its island, a
+     car's plugin across couplings and cuts by `OnSave`/`OnLoad`,
+     `OnConsistChanged`, the total budget, the server window's list): the
+     server still runs no train plugin, and the mods' commands go as
+     before. The traffic's orders, the DLLs' feed and the clients' updates
+     stay on the tick's thread. Sleeping trains were there since step 3
+     (`step_sleep`).
 5. Switches, logins, roles, checks, transport, tooling (9–13, 15), in the
    order the games show they are needed.
 

@@ -41,15 +41,16 @@ double glyph(const std::string_view ch) {
     return 0.65;
 }
 
-std::vector<std::string_view> utf8_letters(const std::string_view s) {
-    std::vector<std::string_view> out;
+// Each UTF-8 letter of a text in turn, until `letter` returns true.
+template <class Letter>
+bool any_letter(const std::string_view s, const Letter& letter) {
     for (std::size_t i = 0; i < s.size();) {
         const auto c = static_cast<unsigned char>(s[i]);
         const std::size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : 4;
-        out.push_back(s.substr(i, std::min(n, s.size() - i)));
+        if (letter(s.substr(i, std::min(n, s.size() - i)))) return true;
         i += n;
     }
-    return out;
+    return false;
 }
 
 // draw.cpp loads its fonts at these ImGui sizes and draws at the nearest.
@@ -98,20 +99,20 @@ namespace detail {
 
 double text_width_em(const std::string_view text, const bool bold) {
     double w = 0.0;
-    for (const auto ch : utf8_letters(text)) {
+    any_letter(text, [&](const std::string_view ch) {
         const double g = glyph(ch);
         const bool digit = ch.size() == 1 && ch[0] >= '0' && ch[0] <= '9';
         w += bold && !digit ? g * 1.06 : g;
-    }
+        return false;
+    });
     return w;
 }
 
 bool has_descender(const std::string_view text) {
-    for (const auto ch : utf8_letters(text))
-        if (ch == "Д" || ch == "Ц" || ch == "Щ" || ch == "д" || ch == "ц" || ch == "щ" || ch == "у" || ch == "р" || ch == "ф" || ch == "(" || ch == ")" ||
-            ch == "g" || ch == "j" || ch == "p" || ch == "q" || ch == "y" || ch == ",")
-            return true;
-    return false;
+    return any_letter(text, [](const std::string_view ch) {
+        return ch == "Д" || ch == "Ц" || ch == "Щ" || ch == "д" || ch == "ц" || ch == "щ" || ch == "у" || ch == "р" || ch == "ф" || ch == "(" || ch == ")" ||
+               ch == "g" || ch == "j" || ch == "p" || ch == "q" || ch == "y" || ch == ",";
+    });
 }
 
 double signal_head_px(const std::size_t lenses, const double unit) {
@@ -124,7 +125,14 @@ double signal_head_px(const std::size_t lenses, const double unit) {
 namespace {
 
 std::size_t lens_count(const std::string& lenses, const SignalKind kind) {
-    if (!lenses.empty()) return utf8_letters(lenses).size();
+    if (!lenses.empty()) {
+        std::size_t count = 0;
+        any_letter(lenses, [&](std::string_view) {
+            ++count;
+            return false;
+        });
+        return count;
+    }
     switch (kind) {
     case SignalKind::entry: return 5;
     case SignalKind::exit: return 4;
@@ -411,7 +419,8 @@ std::string track_label_id(const Label& l) {
 
 namespace {
 
-// count_labels; `who`: each overlapping pair by its labels' names (overlapping_labels).
+// count_labels; `who`: each overlapping pair by its labels' names (overlapping_labels: only these,
+// no texts over lines counted then).
 LabelCount count_texts(const Layout& layout, const LabelView& view, std::vector<std::pair<std::string, std::string>>* who) {
     LabelCount out;
     const std::array<double, 4> v = view.view.value_or(std::array<double, 4>{layout.view[0], layout.view[1], layout.view[2], layout.view[3]});
@@ -461,16 +470,30 @@ LabelCount count_texts(const Layout& layout, const LabelView& view, std::vector<
         }
         return true;
     };
+    // The tracks' lines in the window, the ones well off a box passed by.
+    struct Line {
+        std::array<double, 2> p, q;
+    };
+    std::vector<Line> lines;
+    lines.reserve(layout.tracks.size());
+    for (const auto& t : layout.tracks) lines.push_back({G(t.a), G(t.b)});
+    const auto over = [&](const Box& core) {
+        if (who) return false;
+        constexpr double apart = 1e-3;
+        for (const auto& l : lines) {
+            if (std::max(l.p[0], l.q[0]) < core.x0 - apart || std::min(l.p[0], l.q[0]) > core.x1 + apart || std::max(l.p[1], l.q[1]) < core.y0 - apart ||
+                std::min(l.p[1], l.q[1]) > core.y1 + apart)
+                continue;
+            if (crosses(core, l.p, l.q)) return true;
+        }
+        return false;
+    };
     // A label over a track's line (its core: a line along its edge is not over it).
     std::size_t on_tracks = 0;
     const auto on_track = [&](const Box& b) {
         const Box core{b.x0 + 1.5, b.y0 + 1.5, b.x1 - 1.5, b.y1 - 1.5};
         if (core.x0 >= core.x1 || core.y0 >= core.y1) return;
-        for (const auto& t : layout.tracks)
-            if (crosses(core, G(t.a), G(t.b))) {
-                ++on_tracks;
-                return;
-            }
+        if (over(core)) ++on_tracks;
     };
     // Switch numbers, as draw.cpp slides them along their plus way while they clash.
     std::vector<Box> placed;
@@ -507,7 +530,7 @@ LabelCount count_texts(const Layout& layout, const LabelView& view, std::vector<
         const double size_y = f_sw;
         placed.push_back({mx - wpx / 2, my - size_y / 2, mx + wpx / 2, my + size_y / 2});
         if (view.switch_numbers && inside(tb)) {
-            texts.push_back({tb, s.number, detail::switch_label_id(s)});
+            texts.push_back({tb, s.number, who ? detail::switch_label_id(s) : std::string{}});
             on_track(tb);
         }
     }
@@ -535,7 +558,7 @@ LabelCount count_texts(const Layout& layout, const LabelView& view, std::vector<
         if (s.name_ahead) nb = ink(s.name, f_sig, false, (d > 0 ? head.x1 : head.x0) + d * 4, sy, d > 0 ? "lm" : "rm");
         else nb = ink(s.name, f_sig, false, base[0] - d * 4, sy, d > 0 ? "rm" : "lm");
         if (inside(nb)) {
-            texts.push_back({nb, s.name, detail::signal_label_id(s)});
+            texts.push_back({nb, s.name, who ? detail::signal_label_id(s) : std::string{}});
             on_track(nb);
         }
     }
@@ -544,7 +567,7 @@ LabelCount count_texts(const Layout& layout, const LabelView& view, std::vector<
         const auto p = G(l.at);
         const Box b = l.below ? ink(l.text, f, true, p[0], p[1] + LW / 2 + 3, "mt") : ink(l.text, f, true, p[0], p[1] - LW / 2 - 3, "mb");
         if (inside(b)) {
-            texts.push_back({b, l.text, detail::track_label_id(l)});
+            texts.push_back({b, l.text, who ? detail::track_label_id(l) : std::string{}});
             on_track(b);
         }
     }
@@ -560,11 +583,7 @@ LabelCount count_texts(const Layout& layout, const LabelView& view, std::vector<
         if (!inside(b)) continue;
         texts.push_back({b, e.name, "e" + e.name});
         const Box core{b.x0 + 1, b.y0 + 1, b.x1 - 1, b.y1 - 1};
-        for (const auto& t : layout.tracks)
-            if (crosses(core, G(t.a), G(t.b))) {
-                ++out.over_tracks;
-                break;
-            }
+        if (over(core)) ++out.over_tracks;
     }
     out.labels = texts.size();
     out.on_tracks = on_tracks;

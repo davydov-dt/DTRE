@@ -47,7 +47,11 @@ public:
     struct Load {
         std::string cargo; // a kind's id (coal, ash) or a cargo object's
         double mass_kg{};
+        // The loaded file's own cargo (docs/cargo.md), what is left of it: 0
+        // it is out. Its cargo: unnamed_cargo until somebody says which.
+        bool own = false;
     };
+    static constexpr const char* unnamed_cargo = "unnamed";
 
     // A car's loads now, all of them, as `player`'s openRTS sends them: what
     // grew he loaded, what shrank he unloaded. A car not seen before had

@@ -63,7 +63,13 @@ train, else the driven one):
   grade (`TrackProfile::elements`); the
   kilometre posts, the speed limits ahead, the signals (their normal heads'
   lamp in the console map's palette, grey when that head lights nothing,
-  2026-12-13; names on spans up to 5 km) and the stations; the train as a stroke
+  2026-12-13; names on spans up to 5 km) and the stations; the
+  neutral inserts of alternating current (2026-12-25, testers' request): the
+  blue sign «Отключить ток» at the start, «Включить ток» at the end, a blue
+  line between them, in the limits' row (a sign with no room there stands
+  aside, a thin line to its place); an insert is wire in no electrosection with alternating
+  current on both sides of it, by the route's own files
+  (`Electrification::neutral_inserts`); the train as a stroke
   of its length with its mass and cars. The wheel over it: 2, 5, 10, 20 km
   on the screen; a drag shifts it, a double click puts it back. Built again
   every second. The other panels keep below it; remembered as
@@ -246,6 +252,34 @@ train, else the driven one):
   second point. Where a junction's branches both reach the next point (a
   passing loop with no point on it), RTS takes the last matching branch (its
   loop does not stop at the first match); openRTS does the same.
+- **A point just past a switch** (2026-12-25): the branches are centimetres
+  apart there, and the point goes to the one it lies on
+  (`TrackNetwork::locate` works out the nearest place of each track before it
+  compares them). Compared by samples every 2 m, 10–18 of 60 points 3–17 m
+  past Pavlovsk's switches went to the other branch, and 13 of 60 paths begun
+  7 m past one "did not connect"; now none.
+- **A .pat made for another version of the route** (2026-12-25): it lists
+  the junctions by their places, and a route laid anew since has some put in,
+  moved or taken out. One that does not fit used to lose the whole path ("no
+  junction at path point N", "the path's first leg does not connect"): a
+  scenario's player got no way and its traffic stood at the start of theirs
+  (testers). The places themselves still lie on the line, so such a path is
+  laid over them (`PlanPoint::places`): the cheapest way that passes them in
+  order, each as the tracks within 1.5 m of it (just past a switch both
+  branches) or the junction within 3 m, one left out costing 500 m; at a
+  junction the path's own branch is preferred. A path that fits is taken as
+  written, as before. Measured on Uspensk, whose `.pat`s are of the January
+  2025 track and whose track has since been relaid (17 to 44 of a path's
+  switches moved 3–70 m): the ways come out the same to 1 m over 73–164 km,
+  42 of 18 900 places every 25 m on another track than then, where a station
+  was relaid. All 307 paths of ten RTS routes now resolve (303 without it),
+  443 of 456 on three older ones (400), 77 of 79 on two MSTS routes (67).
+- **A path that still does not fit** is refused, with the reason and how many
+  of its places are off the way: when over a quarter of them are, or the way
+  is over twice as long as the path. A start, a stop or a reverse point off
+  the track is refused too. A scenario's traffic train then stands at its
+  path's start without a way. The log says when a scenario's path was laid
+  by its places.
 - **Node flags** (wait / reverse, the wait in the high word) follow the MSTS
   convention as Open Rails reads it — PROBABLE: no installed path uses them.
 - **To a .pat:** the start, every junction passed, every plan point; where
@@ -265,7 +299,8 @@ moved:
    Track control's "Place start point here" a metre ahead of the train left
    the first junctions unset, testers); points to pass are marked as reached, waiting points once the driver has
    waited (or the train ran past), a reverse point ends the leg when the
-   train stands within 30 m of it, the end point finishes the path;
+   train stands within 30 m of it or over it, the end point finishes the
+   path;
 2. the junctions ahead are walked up to 3000 m (RTS walks the whole path;
    its priority test looks 5000 m / speed ahead):
    - a free junction is reserved and set for the train's branch (also
@@ -285,10 +320,30 @@ moved:
    train's tail releases the junctions it passes (the train does this, as
    before: `release_junction`, `ClearanceDist`).
 
+**A player's reverse points** (2026-12-25; `Dispatcher::set_player_service`,
+given to the path of a scenario's PLAYER service): the point is taken once
+the whole train, both ends, is on the track (vector node) the point lies on,
+wherever on it, as RTS takes them (activity.pdf, "Пути сервисов"). An engine
+sent for its train has the cars before the point, over it or past it, and
+could not run up to the point itself: held to the 30 m rule its way back
+never began, and the exit signal the scenario told the player to wait for
+stayed at danger (testers). openRTS also waits for the train to stand for a
+second there (RTS's text does not ask for it); a train that ran off that
+track without a stop has the point taken once it stands. The way back begins
+wherever the train is on that track, also when it is wholly past the point.
+Traffic trains run up to the point, as before.
+
+A leg's end lying under the train (a reverse point the front has passed, the
+path's end overrun): the head is past it and the same end still leads. Taken
+for the head before, the rear of the train kept it on the leg.
+
 The reserved way is the train's **movement authority**: signals beyond it
 run with `enabled` 0 and stay at danger (RTS: heads beyond the train's path
 or reservation end are not enabled), so a signal clears once the way is set
-for the train. A junction reserved for a path cannot be thrown by hand
+for the train. It is ahead of the end the path leads by
+(`Dispatcher::reserved_way`: the metres and the end), which after a reverse
+point is not the end the train last moved by (`signals.md`, "Which end"). A
+junction reserved for a path cannot be thrown by hand
 (`TrackNetwork::throw_junction`); trains without a path work as before (no
 reservation, junctions as they are set).
 

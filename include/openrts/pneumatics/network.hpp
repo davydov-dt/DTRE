@@ -57,11 +57,16 @@ struct PistonFace {
 // `preload` + `rate`·(from − x) (a diaphragm held between two springs).
 // With a preload its seat (x = from) is a stop the piston rests on until
 // the force pressing into the spring passes the preload.
+// `load`: the air's part of the preload (a valve the air holds on the seat
+// the piston lifts it from): each area × its node's pressure, added to
+// `preload`, never under 0 together. The pressures are absolute: with an
+// atmosphere's node among them and the areas' sum 0 they count as gauge.
 struct Spring {
     double rate = 0.0;    // N/m
     double preload = 0.0; // N once engaged
     double from = 0.0;    // m
     bool below = false;
+    std::vector<PistonFace> load = {};
 };
 struct PistonDef {
     std::vector<PistonFace> faces;
@@ -195,6 +200,9 @@ public:
     // A piston's extra springs set anew (a mode switch a hand turns at the
     // car; the owner sets them again after set_state).
     void set_springs(PistonId piston, std::vector<Spring> springs);
+    // Its preload at x = 0 set anew (a regulating screw turned; the owner
+    // sets it again after set_state).
+    void set_preload(PistonId piston, double preload);
     // A handle or a cock with `positions` positions.
     SelectorId add_selector(std::uint32_t positions, std::uint32_t position = 0);
     // An orifice whose opening comes from the selector's position.
@@ -298,7 +306,8 @@ private:
         double flow = 0.0;
         OrificeDef orifice;
         LineDef line;
-        double inertance = 0.0; // Σ L/A, 1/m
+        double inertance = 0.0;        // Σ L/A, 1/m
+        std::vector<double> roughness; // its segments' (roughness_term)
         // What sets an orifice's opening each sub-step.
         Driver driver = Driver::none;
         std::uint32_t by = 0; // the piston or the selector
@@ -321,6 +330,9 @@ private:
         double travel = 0.0;              // its stroke shares moved this tick
         std::vector<std::uint32_t> bound; // its bindings
         std::vector<LinkId> valves;       // the orifices it opens
+        // The springs' own preloads where the air loads one (Spring::load;
+        // empty: none is loaded). def.springs then have the air's part in.
+        std::vector<double> own;
     };
     struct Binding {
         NodeId node = 0;
@@ -343,6 +355,8 @@ private:
     };
 
     void rebuild();
+    void take_springs(Piston& piston) const;
+    void press_springs(Piston& piston) const;
     void move_pistons(double dt);
     void drive_openings();
     void line_friction();
@@ -362,6 +376,7 @@ private:
     std::vector<Contact> contacts_;
     double last_travel_ = 0.0; // the largest stroke share a piston moved a second, halving each quiet tick
     std::vector<std::int32_t> slot_; // a node's index in its group (-1: none)
+    std::vector<LinkId> lines_, driven_; // the links that are lines; those whose opening something sets
     std::vector<double> source_;     // a sub-step's line flows into each node
     std::vector<double> divergence_; // a sub-step's line outflow − inflow of each node, before it
     std::vector<double> in_enthalpy_, out_flow_, mass_before_, tick_start_;

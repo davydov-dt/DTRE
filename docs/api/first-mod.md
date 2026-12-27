@@ -64,7 +64,8 @@ Player-facing texts are Russian first. `tr` and `trf` take them from
 
 ## 5. Switch it on
 
-Add the mod to `openrts.ini` at the installation's root:
+Tick the mod in the start menu's "Mods" tab, or add it to `openrts.ini` at
+the installation's root:
 
 ```ini
 [Mods]

@@ -9,6 +9,28 @@
 
 namespace openrts::viewer {
 
+// The library's models of the visible instances, each shape's looked up once
+// (StreamedInstance::shape): an instance's own lookup hashes its path, and
+// ten thousand of them made a frame at each tile's border long.
+class ShapeModels {
+public:
+    ShapeModels(const renderer::RouteStreamer& streamer, renderer::ModelLibrary& library)
+        : library_(&library), models_(streamer.shape_count() + 1, nullptr), looked_(models_.size(), 0) {}
+    [[nodiscard]] renderer::RenderModel* find(const renderer::StreamedInstance& instance) {
+        if (instance.shape == 0) return nullptr;
+        if (!looked_[instance.shape]) {
+            looked_[instance.shape] = 1;
+            models_[instance.shape] = library_->find(instance.source_path);
+        }
+        return models_[instance.shape];
+    }
+
+private:
+    renderer::ModelLibrary* library_;
+    std::vector<renderer::RenderModel*> models_;
+    std::vector<char> looked_;
+};
+
 // The visible instances sorted by what is done with them every frame or
 // every second (docs/profiling.md, "Scene lists"): lamps, signals, level
 // crossings, speed posts, the road traffic's spawners, cargo pickups. Each

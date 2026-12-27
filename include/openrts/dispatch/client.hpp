@@ -9,11 +9,14 @@
 // only signalling::Session: the simulator in the same process today, the
 // server over protocol v2 from stage 4a.
 
+#include <openrts/signalling/train_papers.hpp>
 #include <openrts/signalling/schedule.hpp>
 #include <openrts/signalling/session.hpp>
 
 #include <array>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -27,6 +30,7 @@ namespace openrts::dispatch {
 // or by the trainer. Zero and empty: not known, and not shown.
 struct TrainFacts {
     std::string number;
+    std::uint64_t id = 0; // the server's; 0: not told
     enum class Who : std::uint8_t { unknown, nobody, player, server, trainer };
     Who who = Who::unknown;
     std::string driver; // a player's name
@@ -80,6 +84,7 @@ struct Client {
     std::vector<signalling::GraphEvent> graph;     // every one since the session began
     std::vector<signalling::GraphMark> marks;      // the graph's marks that stand
     std::vector<TrainFacts> facts;                 // by the workplace, once a frame (tell)
+    std::map<signalling::TrainId, std::int64_t> train_places; // by the workplace: where each is along the line; none: not known
     std::vector<TimetableTrain> timetable;         // by the workplace: the session's timetable; empty: the line has none here
     std::vector<TimetableAlarm> timetable_alarms;
     signalling::VoiceState voice;
@@ -96,8 +101,31 @@ struct Client {
     // Is the station this console's to command now?
     [[nodiscard]] bool commands(signalling::StationId station) const;
     [[nodiscard]] const TrainFacts* facts_of(const std::string& number) const;
+    // The state's trains as they stand, left to right (train_places); those not known where, after them in
+    // the state's order.
+    [[nodiscard]] std::vector<const signalling::TrainMark*> left_to_right() const;
     // The trains told of now; what was told of the others is kept as their last.
     void tell(std::vector<TrainFacts> now);
+    // The trains' cars and locomotives (signalling/train_papers.hpp), told on asking: by a window that shows
+    // them, every few seconds while it is open. Set by the workplace; empty: nobody tells them (the
+    // trainer, a server of an older level).
+    std::function<void(const signalling::PapersAsk&)> ask_papers;
+    void want(std::uint64_t train, signalling::TrainPapers::Part part, double time);
+    void take(signalling::TrainPapers consist);
+    [[nodiscard]] const signalling::TrainPapers* papers(std::uint64_t train, signalling::TrainPapers::Part part) const; // the last told; null: none
+    std::string papers_refusal; // why the server did not write what it was last asked to
+    // What the trains did, with the marks put by hand among it (graph_marks.hpp, with_hand_marks).
+    [[nodiscard]] const std::vector<signalling::GraphEvent>& events() const;
+
+private:
+    mutable std::vector<signalling::GraphEvent> merged_; // when there are such marks
+    mutable bool merged_stale_ = true;
+    struct Told {
+        signalling::TrainPapers consist;
+        bool known = false;
+        double asked = -1.0e9;
+    };
+    std::map<std::pair<std::uint64_t, signalling::TrainPapers::Part>, Told> told_papers_;
 };
 
 // A train's card, the same wherever a console shows one (beside the pointer
@@ -126,11 +154,17 @@ struct TrainSheet {
     std::string number;
     int kind = -1;     // as TrainMark::kind; -1: not known
     bool here = false; // on the line now
-    std::string operation, station, time, track; // its latest operation at a station
+    // Its latest operation at a station, shortened as a real ГИД has it: П, О, С, and СФ and РФ where
+    // it came onto the line at its station of formation or left it at its destination.
+    std::string operation, station, time, track;
+    // The stations of formation and destination: as a dispatcher wrote them, else as its timetable has
+    // them; empty: not known.
+    std::string formed, bound;
+    std::string by_hand;                         // who put that operation by hand and when; empty: the automatic one
     std::string plan_time;                       // the normative graph's time of that operation
+    std::vector<std::array<std::string, 5>> warnings; // those on its way, the nearest first: the place, the pickets, the speed, the time, the reason
     std::optional<int> late_min;                 // its deviation from it, minutes
     std::string from, now, to;                   // the plan's first station, where it is, the plan's last
-    std::string stretch_track;                   // on a stretch: its track
     bool told = false;                           // the server has told what the train is
     TrainFacts facts;
     std::vector<ScheduleCells> schedule;

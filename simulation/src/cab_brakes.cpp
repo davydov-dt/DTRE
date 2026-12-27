@@ -133,6 +133,11 @@ std::optional<IndependentPosition> independent_position_of(const int state, cons
     return static_cast<IndependentPosition>(d);
 }
 
+void set_independent_between(CabBrakeControls& controls, const float position) {
+    controls.independent = position < 0.5f ? IndependentPosition::release : IndependentPosition::running;
+    controls.independent_between = position > 1.05f ? (std::min)(position, 5.0f) - 1.0f : -1.0f;
+}
+
 std::optional<Vk4Position> vk4_position_of(const int state, const bool flipped) {
     if (state < 0 || state > 2) return std::nullopt;
     return static_cast<Vk4Position>(flipped ? state : 2 - state);
@@ -182,6 +187,11 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
 
     // The driver's valve: the УР (§10, "The driver's valve").
     auto& ur = s.valve.equalising;
+    const float ur_last = ur;
+    // The air of parts' 395 keeps its УР by its own channels while its
+    // handle works it: the УР here is only shown.
+    const bool of_parts = air.equalising >= 0.0f;
+    if (of_parts) ur = air.equalising;
     const float ur_before = ur;
     const float charging = (std::max)(c.charging - n.charging_drop, 0.0f);
     bool emergency = false;
@@ -310,6 +320,14 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
     // Kept or not fed, the reducer charges nothing: the space is the УР's.
     if (c.keep_equalising || c.unfed) piston_space = -1.0f;
     const bool connected = valve.has_value() && !c.cut_off;
+    if (connected && !c.valve334 && !c.keep_equalising && !c.unfed) {
+        // Passing VЭ and V it takes nothing yet.
+        const bool passing = !c.valve_resting && (*valve == ValvePosition::ep_service || *valve == ValvePosition::service);
+        out.valve_395 = static_cast<int>(passing ? ValvePosition::lap_feed : *valve);
+        out.valve_395_charging = charging;
+        if (of_parts) ur = ur_before, piston_space = -1.0f;
+        out.valve_395_reservoir = ur;
+    }
     out.direct = connected && *valve == ValvePosition::charge && !c.valve334;
     if (out.direct) {
         // Where II's relay would take the pipe now (the space over the
@@ -421,7 +439,13 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
         const auto k = static_cast<std::size_t>(*p) - static_cast<std::size_t>(IndependentPosition::step1);
         return (std::min)(n.independent_steps[k], mr);
     };
-    const float stepped = (std::max)(step_value(c.independent), step_value(c.independent2));
+    const auto between = [&](const float at) -> float {
+        if (at <= 0.0f) return -1.0f;
+        const auto k = (std::min)(static_cast<std::size_t>(at), n.independent_steps.size() - 1);
+        const float low = k == 0 ? 0.0f : n.independent_steps[k - 1];
+        return (std::min)(low + (n.independent_steps[k] - low) * (std::min)(at - static_cast<float>(k), 1.0f), mr);
+    };
+    const float stepped = (std::max)({step_value(c.independent), step_value(c.independent2), between(c.independent_between)});
     const bool at_release = c.independent == IndependentPosition::release || c.independent2 == IndependentPosition::release;
     if (stepped >= 0.0f) {
         s.independent = stepped;
@@ -569,7 +593,7 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
         // V: the УР's discharge, as long as the УР goes down, the valve on
         // the pipe or not (testers 2026-12-10: it is the УР's sound, not the
         // pipe's; it stopped as the pipe emptied); САУТ's venting by the pipe.
-        const bool ur_falling = ur < ur_before - 0.0001f;
+        const bool ur_falling = ur < ur_last - 0.0001f;
         sound(0x40, !c.by_controller && ((at(ValvePosition::service) && ur_falling) || (own && c.saut_venting && air.pipe > 0.1f)), 128,
               c.sounds_130);
     }
@@ -578,8 +602,9 @@ CabBrakeOutput step_cab_brakes(CabBrakeState& s, const CabBrakeControls& c, cons
     // as the valve keeps some there (testers 2026-12-10). VI's as long as
     // its УР goes out, the valve on the pipe or not (the pipe's cock shut,
     // the combined valve in double traction; testers 2026-12-10).
-    const bool vi_ur = at(ValvePosition::emergency) && !c.by_controller && ur > 0.0f && ur < ur_before;
-    sound(0x80, vi_ur || ((out.emergency || out.epk) && air.pipe > 0.1f), 130, c.sounds_130);
+    const bool vi_ur = at(ValvePosition::emergency) && !c.by_controller && ur > 0.0f && ur < ur_last;
+    const bool epk_vents = out.epk && !air.epk_seated;
+    sound(0x80, vi_ur || ((out.emergency || epk_vents) && air.pipe > 0.1f), 130, c.sounds_130);
     // The ЭПТ: its release with air in it, its apply under 4.3 atm. In an
     // emergency without its demand openRTS's ЭПТ does nothing (Brakes.dll's
     // applies in VI once the pipe is under 0.1: its 134 then); the handle's

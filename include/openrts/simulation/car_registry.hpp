@@ -59,6 +59,7 @@ public:
     [[nodiscard]] CarComponents& components(CarId id);
     // None: not alive, or nothing made for it yet.
     [[nodiscard]] const CarComponents* find_components(CarId id) const noexcept;
+    [[nodiscard]] CarComponents* find_components(CarId id) noexcept;
 
     [[nodiscard]] bool alive(CarId id) const noexcept { return alive_.contains(id.value); }
     [[nodiscard]] std::size_t size() const noexcept { return alive_.size(); }

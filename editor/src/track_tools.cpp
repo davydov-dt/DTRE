@@ -11,6 +11,7 @@
 #include <openrts/track/library.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
+#include <openrts/ui/look.hpp>
 #include <openrts/ui/text.hpp>
 
 #include <imgui.h>
@@ -31,6 +32,7 @@
 namespace openrts::editor {
 
 namespace json5 = core::json5;
+namespace look = ui::look;
 using ui::tr;
 using ui::trf;
 
@@ -121,13 +123,13 @@ constexpr ImU32 colour_landed = IM_COL32(90, 230, 110, 240);
 constexpr ImU32 colour_bad = IM_COL32(255, 80, 70, 240);
 constexpr ImU32 colour_target = IM_COL32(120, 200, 255, 220);
 
-// A label on its own row, then its field the whole width (a narrow window
-// keeps it inside its edge), as the Ground window's.
+// A form's row: the label, then its field.
 bool double_row(const char* label, const char* id, double& value, const double step, const double fast, const char* format) {
-    ui::wrapped_text(label);
-    ImGui::SetNextItemWidth(-FLT_MIN);
+    look::form_row(label);
     return ImGui::InputDouble(id, &value, step, fast, format);
 }
+// The labels' share of these rows.
+constexpr float form_share = 0.52f;
 
 // A message's translated template with its parts put in ("%s" in order;
 // Luau's end of the text named).
@@ -198,7 +200,7 @@ void TrackTools::update(const TrackFrame& frame) {
     attach();
     problems_.update(frame_, piece_source());
     map_window_.update(frame_, built_, problems_);
-    if (frame_.tool != Tool::track && drawing_) cancel_drawing();
+    if (frame_.tool != Tool::track && !drawing_) taken_.clear();
     // The formula's fields let go: its step ends; the line's likewise.
     if (live_step_ && !formula_active_) end_formula_step();
     formula_active_ = false;
@@ -466,6 +468,12 @@ TrackLaid TrackTools::lay_piece(const TrackLibraryPiece& piece, const track::Pie
     return laid;
 }
 
+track::DrawSettings TrackTools::draw_settings() const {
+    auto settings = drawing;
+    if (along_ground) settings.ground = frame_.ground_height;
+    return settings;
+}
+
 TrackLaid TrackTools::draw_alignment(const std::optional<track::MagnetTarget>& from, const std::span<const glm::dvec3> points,
                                      const std::optional<track::MagnetTarget>& to, const std::string& name) {
     TrackLaid laid;
@@ -490,13 +498,14 @@ TrackLaid TrackTools::draw_alignment(const std::optional<track::MagnetTarget>& f
         }
     }
     const auto drawn = track::draw_alignment(from ? std::optional(from->connector) : std::nullopt, points,
-                                             to ? std::optional(to->connector) : std::nullopt, drawing);
+                                             to ? std::optional(to->connector) : std::nullopt, draw_settings());
     laid.issues = drawn.issues;
+    laid.along_ground = drawn.along_ground;
     if (!drawn.ok()) {
         laid.error = tr("an alignment needs two points (or a connector and a point)");
         return laid;
     }
-    const auto key = world->make_object(track_key, name);
+    const auto key = world->make_object(track_key, {}); // (World::label names it by its length)
     if (!key) {
         laid.error = trf("the track scene did not read: %s", world->load_error(track_key).c_str());
         return laid;
@@ -574,7 +583,7 @@ TrackLaid TrackTools::lay_formula(track::FormulaText text, const std::optional<t
         laid.error = tr("the formulas have mistakes");
         return laid;
     }
-    const auto key = world->make_object(track_key, "formula");
+    const auto key = world->make_object(track_key, {});
     if (!key) {
         laid.error = trf("the track scene did not read: %s", world->load_error(track_key).c_str());
         return laid;
@@ -785,7 +794,7 @@ std::string TrackTools::split_bundle(const ObjectKey& key, const std::string& na
         }
     }
     if (deviation) *deviation = worst;
-    const std::string base = world->label(*object);
+    const std::string base = World::own_name(*object);
     const auto joints = bundle->tracks;
     world->touch(key);
     std::vector<ObjectKey> runs, links;
@@ -793,9 +802,10 @@ std::string TrackTools::split_bundle(const ObjectKey& key, const std::string& na
     const std::size_t run_count = shape->runs().size();
     for (std::size_t i = 0; i < curves.size(); ++i) {
         const auto& run = *curves[i];
-        const auto made_key = world->make_object(key.scene, i < run_count ? trf("%s: track %u", base.c_str(), run.track + 1)
-                                                                          : trf("%s: crossover %u", base.c_str(),
-                                                                                static_cast<unsigned>(*run.from_crossover + 1)));
+        const auto made_key = world->make_object(key.scene, base.empty()    ? std::string()
+                                                            : i < run_count ? trf("%s: track %u", base.c_str(), run.track + 1)
+                                                                            : trf("%s: crossover %u", base.c_str(),
+                                                                                  static_cast<unsigned>(*run.from_crossover + 1)));
         if (!made_key) {
             world->cancel();
             return "the track scene did not take a new object";
@@ -1047,6 +1057,7 @@ void TrackTools::piece_in_picture(const ImVec2 pos, const ImVec2 size, const boo
     }
     std::string line = trf("%s (shape %u)", entry->file.c_str(), entry->shape);
     if (snap && snap->turned_round) line += ", " + std::string(tr("turned round"));
+    if (lay_mirrored) line += ", " + std::string(tr("mirrored"));
     if (!magnet_now.on) line += ", " + std::string(tr("the magnet off"));
     if (!joint_line.empty()) line += "\n" + joint_line;
     preview_line_ = line;
@@ -1067,6 +1078,7 @@ void TrackTools::alignment_in_picture(const ImVec2 pos, const ImVec2 size, const
     auto magnet_now = magnet;
     if (io.KeyCtrl) magnet_now.on = false;
     const auto targets = free_targets();
+    follow_from(targets);
     // The free ends near the cursor, the one the magnet has.
     std::optional<std::size_t> target;
     if (cursor_) {
@@ -1094,7 +1106,7 @@ void TrackTools::alignment_in_picture(const ImVec2 pos, const ImVec2 size, const
         std::optional<track::Connector> end;
         if (target) end = targets[*target].connector;
         else if (point) pts.push_back(*point);
-        const auto drawn = track::draw_alignment(from_ ? std::optional(from_->connector) : std::nullopt, pts, end, drawing);
+        const auto drawn = track::draw_alignment(from_ ? std::optional(from_->connector) : std::nullopt, pts, end, draw_settings());
         if (drawn.ok()) {
             track::TrackAlignment alignment;
             drawn.apply(alignment);
@@ -1120,6 +1132,10 @@ void TrackTools::alignment_in_picture(const ImVec2 pos, const ImVec2 size, const
                 before = p;
             }
             preview_line_ = trf("%.1f m, points: %zu", length, alignment.points.size());
+            if (const auto& g = drawn.along_ground) {
+                preview_line_ += "\n" + trf("grade to %.1f‰; cutting to %.1f m, embankment to %.1f m", g->steepest * 1000.0, (std::max)(g->cut, 0.0), (std::max)(g->fill, 0.0));
+                if (g->over_limit) preview_line_ += "\n" + std::string(tr("the ends are too far apart in height for a gentler grade"));
+            }
             if (!drawn.issues.empty()) preview_line_ += "\n" + issues_line(drawn.issues);
         }
     } else {
@@ -1136,6 +1152,7 @@ void TrackTools::alignment_in_picture(const ImVec2 pos, const ImVec2 size, const
         return;
     }
     if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left) || !point) return;
+    taken_.clear();
     if (!drawing_) {
         drawing_ = true;
         points_.clear();
@@ -1234,12 +1251,15 @@ void TrackTools::formula_in_picture(const ImVec2 pos, const ImVec2 size, const b
 
 void TrackTools::finish_drawing(const std::optional<track::MagnetTarget>& to) {
     if (!drawing_) return;
+    follow_from(free_targets());
     const auto laid = draw_alignment(from_, points_, to, tr("Draw track"));
-    if (!laid.error.empty()) last_result_ = laid.error;
-    else {
-        last_result_ = trf("Drawn, joints made: %zu.", laid.joints);
-        if (!laid.issues.empty()) last_result_ += " " + issues_line(laid.issues);
+    // Not laid: its points stay.
+    if (!laid.error.empty()) {
+        last_result_ = laid.error;
+        return;
     }
+    last_result_ = trf("Drawn, joints made: %zu.", laid.joints);
+    if (!laid.issues.empty()) last_result_ += " " + issues_line(laid.issues);
     cancel_drawing();
 }
 
@@ -1247,6 +1267,38 @@ void TrackTools::cancel_drawing() {
     drawing_ = false;
     from_.reset();
     points_.clear();
+    taken_.clear();
+}
+
+void TrackTools::follow_from(const std::span<const track::MagnetTarget> targets) {
+    if (!from_) return;
+    const auto now = std::find_if(targets.begin(), targets.end(), [&](const auto& t) { return t.object == from_->object && t.index == from_->index; });
+    if (now != targets.end()) {
+        from_ = *now;
+        return;
+    }
+    points_.insert(points_.begin(), from_->connector.position);
+    from_.reset();
+}
+
+bool TrackTools::line_key(const bool again) {
+    if (frame_.tool != Tool::track || mode != TrackMode::alignment) return false;
+    if (again) {
+        if (taken_.empty()) return drawing_;
+        std::tie(from_, points_) = std::move(taken_.back());
+        taken_.pop_back();
+        drawing_ = true;
+        return true;
+    }
+    if (!drawing_) {
+        taken_.clear(); // the project's step goes first now
+        return false;
+    }
+    taken_.emplace_back(from_, points_);
+    if (!points_.empty()) points_.pop_back();
+    else from_.reset();
+    drawing_ = from_ || !points_.empty();
+    return true;
 }
 
 void TrackTools::shortcuts(const bool picture) {
@@ -1256,10 +1308,7 @@ void TrackTools::shortcuts(const bool picture) {
         if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket)) heading = track::wrap_angle(heading - step);
         if (ImGui::IsKeyPressed(ImGuiKey_RightBracket)) heading = track::wrap_angle(heading + step);
     } else if (drawing_) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) {
-            if (!points_.empty()) points_.pop_back();
-            if (points_.empty() && !from_) cancel_drawing();
-        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) line_key(false);
         if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) finish_drawing(std::nullopt);
     }
 }
@@ -1275,6 +1324,8 @@ std::string TrackTools::status() const {
     if (!preview_line_.empty()) {
         auto line = preview_line_;
         std::replace(line.begin(), line.end(), '\n', ' ');
+        // (The window has the keys on its buttons.)
+        if (drawing_) line = std::string(tr("double click: the end")) + "; " + line;
         return line;
     }
     return last_result_;
@@ -1292,6 +1343,8 @@ json5::Value TrackTools::settings_json() const {
         {"radius", mcp::number_value(drawing.radius)},
         {"transition", mcp::number_value(drawing.transition)},
         {"vertical_radius", mcp::number_value(drawing.vertical_radius)},
+        {"along_ground", mcp::boolean_value(along_ground)},
+        {"max_grade", mcp::number_value(drawing.max_grade * 1000.0)},
         {"grid", mcp::number_value(grid)},
         {"mirrored", mcp::boolean_value(lay_mirrored)},
         {"shape", chosen_shape && *chosen_shape < own_piece_base ? mcp::number_value(*chosen_shape) : mcp::null_value()},
@@ -1324,6 +1377,8 @@ void TrackTools::load_settings(const json5::Value& value) {
     drawing.radius = std::clamp(number_of(value.find("radius"), drawing.radius), 10.0, 100000.0);
     drawing.transition = std::clamp(number_of(value.find("transition"), drawing.transition), 0.0, 1000.0);
     drawing.vertical_radius = std::clamp(number_of(value.find("vertical_radius"), drawing.vertical_radius), 100.0, 1000000.0);
+    along_ground = bool_of(value.find("along_ground"), along_ground);
+    drawing.max_grade = std::clamp(number_of(value.find("max_grade"), drawing.max_grade * 1000.0), 0.0, 100.0) / 1000.0;
     grid = std::clamp(number_of(value.find("grid"), grid), 0.0, 1000.0);
     lay_mirrored = bool_of(value.find("mirrored"), lay_mirrored);
     if (const auto* shape = value.find("shape"); shape && shape->is_number() && shape->number < own_piece_base)
@@ -1360,22 +1415,6 @@ void TrackTools::library_ui() {
         ui::wrapped_hint(tr("No pieces: the route's tsection.dat was not read."));
         return;
     }
-    // The project's own pieces (.trackpiece.json5 in Content): read again,
-    // a shape saved as one to start from.
-    if (ImGui::Button(tr("Read the own pieces again"))) reload_library();
-    const auto* chosen_entry = chosen_shape ? library_piece(*chosen_shape) : nullptr;
-    ImGui::BeginDisabled(!chosen_entry || chosen_entry->own() || !frame_.project);
-    ui::same_line_for(tr("Save the shape as an own piece"));
-    if (ImGui::Button(tr("Save the shape as an own piece"))) {
-        std::string error, path;
-        library_note_ = save_as_own_piece(*chosen_shape, error, &path) ? trf("Saved as %s: its geometry and model are edited in the file.", path.c_str())
-                                                                        : trf("Not saved: %s", error.c_str());
-    }
-    ImGui::EndDisabled();
-    ui::wrapped_hint(tr("Own pieces are .trackpiece.json5 files in Content (listed first). A chosen tsection.dat shape saved as one goes to "
-                        "Content/Track: a file to start from, its geometry and model edited in it."));
-    if (!library_note_.empty()) ui::wrapped_text(library_note_.c_str());
-    ui::wrapped_checkbox(tr("Lay as the mirror image (left for right; drawn by its paths)"), &lay_mirrored);
     for (const auto& e : library_errors_) ui::wrapped_text(trf("An own piece not read: %s", e.c_str()).c_str());
     ImGui::SetNextItemWidth(-FLT_MIN);
     char buffer[128] = {};
@@ -1389,7 +1428,11 @@ void TrackTools::library_ui() {
         if (wanted.empty() || lower(pieces[i].name).find(wanted) != std::string::npos) shown.push_back(i);
     }
     ui::wrapped_hint(trf("%zu of %zu pieces (the project's own %zu, then tsection.dat's shapes).", shown.size(), pieces.size(), own).c_str());
-    if (ImGui::BeginChild("##track_pieces", {0.0f, ImGui::GetTextLineHeightWithSpacing() * 12.0f}, ImGuiChildFlags_Borders,
+    // The rows under it (the aids, the folded sections, the last row) stay
+    // in sight while the window has the room.
+    const float line = ImGui::GetTextLineHeightWithSpacing();
+    const float height = (std::max)(line * 5.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 5.5f - line * 2.0f);
+    if (ImGui::BeginChild("##track_pieces", {0.0f, height}, ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_HorizontalScrollbar)) {
         ImGuiListClipper clipper;
         clipper.Begin(static_cast<int>(shown.size()));
@@ -1400,11 +1443,73 @@ void TrackTools::library_ui() {
                                                       entry.piece->paths.size(), entry.file.empty() ? tr(", no model (drawn as its paths)") : "")
                                                  : trf("%s (shape %u): connectors %zu, paths %zu", entry.file.c_str(), entry.shape,
                                                        entry.piece->connectors.size(), entry.piece->paths.size()))
-                                   + "##piece" + std::to_string(entry.shape);
+                                   + (entry.piece->by_hand ? tr(", thrown by hand") : "") + "##piece" + std::to_string(entry.shape);
                 if (ImGui::Selectable(label.c_str(), chosen_shape && *chosen_shape == entry.shape)) chosen_shape = entry.shape;
             }
     }
     ImGui::EndChild();
+}
+
+void TrackTools::drawing_ui() {
+    look::begin_form("##drawing", form_share);
+    double_row(tr("Curves' radius, m"), "##draw_radius", drawing.radius, 10.0, 100.0, "%.0f");
+    double_row(tr("Transition curves, m"), "##draw_transition", drawing.transition, 5.0, 20.0, "%.0f");
+    drawing.radius = std::clamp(drawing.radius, 10.0, 100000.0);
+    drawing.transition = std::clamp(drawing.transition, 0.0, 1000.0);
+    ui::wrapped_checkbox(tr("Profile along the ground"), &along_ground);
+    if (along_ground) {
+        double grade = drawing.max_grade * 1000.0;
+        if (double_row(tr("Grades no steeper than, ‰"), "##draw_grade", grade, 1.0, 5.0, "%.1f")) drawing.max_grade = std::clamp(grade, 0.0, 100.0) / 1000.0;
+    }
+    look::end_form();
+    if (!drawing_) return;
+    ui::wrapped_text(trf("Drawing: points %zu%s.", points_.size(), from_ ? tr(", from a free end") : "").c_str());
+    if (ImGui::Button(tr("End here (Enter)"))) finish_drawing(std::nullopt);
+    ui::same_line_for(tr("A point back (Backspace)"));
+    if (ImGui::Button(tr("A point back (Backspace)"))) line_key(false);
+    ui::same_line_for(tr("Drop (Esc)"));
+    if (ImGui::Button(tr("Drop (Esc)"))) cancel_drawing();
+}
+
+void TrackTools::more_settings_ui() {
+    if (!ImGui::CollapsingHeader((std::string(tr("More")) + "###track_more").c_str())) return;
+    look::begin_form("##track_more", form_share);
+    if (mode == TrackMode::piece || (mode == TrackMode::formula && !formula_object_)) {
+        double shown = heading / degrees;
+        if (double_row(mode == TrackMode::piece ? tr("A free piece's heading, ° ([ and ])") : tr("A free stretch's heading, ° ([ and ])"), "##heading",
+                       shown, 1.0, 15.0, "%.1f"))
+            heading = track::wrap_angle(shown * degrees);
+    }
+    if (mode == TrackMode::alignment) {
+        double_row(tr("Vertical curves' radius, m"), "##draw_vertical", drawing.vertical_radius, 500.0, 2000.0, "%.0f");
+        double_row(tr("Grid of the points, m (0: none)"), "##draw_grid", grid, 1.0, 5.0, "%.1f");
+        drawing.vertical_radius = std::clamp(drawing.vertical_radius, 100.0, 1000000.0);
+        grid = std::clamp(grid, 0.0, 1000.0);
+    }
+    if (magnet.on) {
+        double_row(tr("The magnet's reach, m"), "##magnet_radius", magnet.radius, 0.1, 1.0, "%.2f");
+        double_row(tr("or pixels of the screen"), "##magnet_pixels", magnet.radius_pixels, 1.0, 4.0, "%.0f");
+        double_row(tr("The magnet turns by up to, °"), "##magnet_angle", magnet.angle, 1.0, 5.0, "%.1f");
+        magnet.radius = std::clamp(magnet.radius, 0.1, 50.0);
+        magnet.radius_pixels = std::clamp(magnet.radius_pixels, 0.0, 100.0);
+        magnet.angle = std::clamp(magnet.angle, 0.0, 90.0);
+    }
+    look::end_form();
+    if (mode != TrackMode::piece || library().empty()) return;
+    ui::wrapped_checkbox(tr("Lay as the mirror image (left for right; drawn by its paths)"), &lay_mirrored);
+    // The project's own pieces (.trackpiece.json5 in Content): read again,
+    // a shape saved as one to start from.
+    if (ImGui::Button(tr("Read the own pieces again"))) reload_library();
+    const auto* chosen_entry = chosen_shape ? library_piece(*chosen_shape) : nullptr;
+    ui::same_line_for(tr("Save the shape as an own piece"));
+    ImGui::BeginDisabled(!chosen_entry || chosen_entry->own() || !frame_.project);
+    if (ImGui::Button(tr("Save the shape as an own piece"))) {
+        std::string error, path;
+        library_note_ = save_as_own_piece(*chosen_shape, error, &path) ? trf("Saved as %s: its geometry and model are edited in the file.", path.c_str())
+                                                                        : trf("Not saved: %s", error.c_str());
+    }
+    ImGui::EndDisabled();
+    if (!library_note_.empty()) ui::wrapped_text(library_note_.c_str());
 }
 
 void TrackTools::formula_ui() {
@@ -1431,16 +1536,11 @@ void TrackTools::formula_ui() {
     if (component) {
         const auto* object = world->find(*formula_object_);
         ui::wrapped_text(trf("Editing %s: changes go to it as they are typed; with a mistake it keeps its last good shape.",
-                             object->name.c_str())
+                             World::label(*object).c_str())
                              .c_str());
         if (ImGui::Button(tr("Lay a new one (choose nothing)"))) world->choose_none();
-    } else {
-        ui::wrapped_hint(tr("A click in the picture lays a stretch by these formulas: on a free end (the magnet) along it, else at the "
-                            "cursor along the heading ([ and ] turn it). A stretch chosen is edited here."));
-        double shown = heading / degrees;
-        if (double_row(tr("A free stretch's heading, degrees ([ and ] turn it)"), "##formula_heading", shown, 1.0, 15.0, "%.1f"))
-            heading = track::wrap_angle(shown * degrees);
     }
+    look::begin_form("##formula", form_share);
     bool edited = false;
     bool active = false;
     const auto note_active = [&] { active = active || ImGui::IsItemActive(); };
@@ -1616,6 +1716,7 @@ void TrackTools::formula_ui() {
             }
         }
     }
+    look::end_form();
 }
 
 void TrackTools::bundle_ui() {
@@ -1636,7 +1737,7 @@ void TrackTools::bundle_ui() {
     if (!object) return;
     ImGui::Separator();
     if (!ImGui::CollapsingHeader(tr("A line of several tracks"), ImGuiTreeNodeFlags_DefaultOpen)) return;
-    ImGui::PushID("bundle");
+    look::begin_form("bundle", form_share);
     const auto axis_combo = [&](track::BundleAxis& axis, const std::size_t tracks) {
         const auto name = [](const track::BundleAxis a) -> std::string {
             return a == track::BundleAxis::middle ? std::string(tr("the middle between the outer tracks"))
@@ -1678,7 +1779,7 @@ void TrackTools::bundle_ui() {
             last_result_ = error.empty() ? std::string(tr("Made a line of tracks.")) : std::string(tr("Not made: ")) + tr(error.c_str());
             bundle_revision_ = ~0ull;
         }
-        ImGui::PopID();
+        look::end_form();
         return;
     }
     // Its fields as they are now (undone, changed elsewhere), unless typed.
@@ -1892,7 +1993,7 @@ void TrackTools::bundle_ui() {
         const auto error = split_bundle(*bundle_object_, tr("Split a line of tracks"), &made, &deviation);
         last_result_ = error.empty() ? trf("Split into %zu objects, within %.3f mm of the tracks.", made.size(), deviation * 1000.0)
                                      : std::string(tr("Not split: ")) + tr(error.c_str());
-        ImGui::PopID();
+        look::end_form();
         return;
     }
     ui::same_line_for(tr("Take the line off (its axis stays)"));
@@ -1902,7 +2003,7 @@ void TrackTools::bundle_ui() {
         last_result_ = error.empty() ? std::string(tr("The line taken off.")) : std::string(tr("Not taken off: ")) + tr(error.c_str());
         bundle_revision_ = ~0ull;
     }
-    ImGui::PopID();
+    look::end_form();
 }
 
 void TrackTools::draw_window() {
@@ -1916,7 +2017,7 @@ void TrackTools::draw_window() {
     ui::dockable_next_window();
     ImGui::SetNextWindowSize({380.0f, 620.0f}, ImGuiCond_FirstUseEver);
     if (chosen) ImGui::SetNextWindowFocus();
-    const std::string title = std::string(tr("Track: laying and drawing")) + "###editor_track";
+    const std::string title = std::string(tr("Track laying")) + "###editor_track";
     if (!ImGui::Begin(title.c_str(), &window_open_)) {
         ImGui::End();
         return;
@@ -1927,60 +2028,22 @@ void TrackTools::draw_window() {
         return;
     }
     if (!tool_on) ui::wrapped_hint(tr("Choose the Track laying tool (Y) to lay track in the picture."));
-    const auto mode_button = [&](const char* label, const TrackMode which) {
-        const bool on = mode == which;
-        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (ImGui::Button(label)) {
+    // What is laid first, then what it is laid with, what is set once folded.
+    bool first = true;
+    for (const auto& [label, which] : {std::pair{tr("Pieces"), TrackMode::piece}, std::pair{tr("Drawing"), TrackMode::alignment},
+                                       std::pair{tr("Formulas"), TrackMode::formula}}) {
+        if (!first) ui::same_line_for(label);
+        first = false;
+        if (look::button(look::Icon::none, label, {.selected = mode == which})) {
             mode = which;
             cancel_drawing();
         }
-        if (on) ImGui::PopStyleColor();
-    };
-    mode_button(tr("Pieces (own, tsection.dat)"), TrackMode::piece);
-    ui::same_line_for(tr("Drawing (alignments)"));
-    mode_button(tr("Drawing (alignments)"), TrackMode::alignment);
-    ui::same_line_for(tr("Formulas (the section generator)"));
-    mode_button(tr("Formulas (the section generator)"), TrackMode::formula);
-    ImGui::Separator();
+    }
     ui::wrapped_checkbox(magnet.on ? tr("Magnet: on (Ctrl held turns it off)") : tr("Magnet: off"), &magnet.on);
-    if (magnet.on) {
-        double_row(tr("Its reach, m"), "##magnet_radius", magnet.radius, 0.1, 1.0, "%.2f");
-        double_row(tr("or pixels of the screen"), "##magnet_pixels", magnet.radius_pixels, 1.0, 4.0, "%.0f");
-        double_row(tr("A heading it turns to land, degrees"), "##magnet_angle", magnet.angle, 1.0, 5.0, "%.1f");
-        magnet.radius = std::clamp(magnet.radius, 0.1, 50.0);
-        magnet.radius_pixels = std::clamp(magnet.radius_pixels, 0.0, 100.0);
-        magnet.angle = std::clamp(magnet.angle, 0.0, 90.0);
-    }
     ImGui::Separator();
-    if (mode == TrackMode::piece) {
-        double shown = heading / degrees;
-        if (double_row(tr("A free piece's heading, degrees ([ and ] turn it)"), "##piece_heading", shown, 1.0, 15.0, "%.1f"))
-            heading = track::wrap_angle(shown * degrees);
-        ui::wrapped_hint(tr("A click lays the piece. Near a free end the magnet lands its nearest connector on it, facing it, on its grade; a "
-                            "turnout takes the connector that moves it least."));
-        library_ui();
-        turnout_ui();
-    } else if (mode == TrackMode::formula) {
-        formula_ui();
-    } else {
-        double_row(tr("Curves' radius, m"), "##draw_radius", drawing.radius, 10.0, 100.0, "%.0f");
-        double_row(tr("Transition curves, m"), "##draw_transition", drawing.transition, 5.0, 20.0, "%.0f");
-        double_row(tr("Vertical curves' radius, m"), "##draw_vertical", drawing.vertical_radius, 500.0, 2000.0, "%.0f");
-        double_row(tr("Grid of the points, m (0: none)"), "##draw_grid", grid, 1.0, 5.0, "%.1f");
-        drawing.radius = std::clamp(drawing.radius, 10.0, 100000.0);
-        drawing.transition = std::clamp(drawing.transition, 0.0, 1000.0);
-        drawing.vertical_radius = std::clamp(drawing.vertical_radius, 100.0, 1000000.0);
-        grid = std::clamp(grid, 0.0, 1000.0);
-        ui::wrapped_hint(tr("Clicks put the points (each a corner of that radius, less where its legs are short); a click on a free end "
-                            "starts or ends the track there, along it. Double click or Enter: end at the last point; Backspace takes "
-                            "the last point back; Esc drops the drawing."));
-        if (drawing_) {
-            ui::wrapped_text(trf("Drawing: points %zu%s.", points_.size(), from_ ? tr(", from a free end") : "").c_str());
-            if (ImGui::Button(tr("End here (Enter)"))) finish_drawing(std::nullopt);
-            ui::same_line_for(tr("Drop (Esc)"));
-            if (ImGui::Button(tr("Drop (Esc)"))) cancel_drawing();
-        }
-    }
+    if (mode == TrackMode::piece) library_ui();
+    else if (mode == TrackMode::formula) formula_ui();
+    else drawing_ui();
     bundle_ui();
     if (!preview_line_.empty()) {
         ImGui::Separator();
@@ -1988,11 +2051,14 @@ void TrackTools::draw_window() {
     }
     if (!last_result_.empty()) ui::wrapped_hint(last_result_.c_str());
     ImGui::Separator();
+    if (more_ui) more_ui();
+    if (mode == TrackMode::piece) turnout_ui();
+    if (ground_ui) ground_ui();
+    more_settings_ui();
+    ImGui::Separator();
     if (ImGui::Button(tr("Problems: the track checked"))) problems_.open_window();
     ui::same_line_for(tr("Track map"));
     if (ImGui::Button(tr("Track map"))) map_window_.open_window();
-    ui::wrapped_hint(tr("The track scene (Scenes/track.scene.json5) is the route's track: the build makes the route's track database of it (its "
-                        "numbers kept in Scenes/track_ids.json5), the game shows it; Play drives the track the route was opened with."));
     ImGui::End();
 }
 
@@ -2054,7 +2120,9 @@ void TrackTools::add_tools(mcp::Endpoint& endpoint) {
         .description = "The pieces track_lay_piece lays (docs/editor.md stage 4, part 7): the project's own pieces first "
                        "(.trackpiece.json5 files in Content: piece, its file; name; own: true; file, its model, may be empty: drawn as "
                        "its paths), then the route's tsection.dat TrackShapes (shape, its number; file, its model), each with its "
-                       "connectors and paths; errors: own pieces' files not read. filter: part of the name; offset, limit (up to "
+                       "connectors and paths; by_hand: true, a turnout thrown by hand (in a scenario and on a server only these are "
+                       "thrown on foot; any laid turnout is made one by its TrackPiece's by_hand, object_set); errors: own pieces' "
+                       "files not read. filter: part of the name; offset, limit (up to "
                        "500); reload: the own pieces read again; save_shape: a shape saved as an own piece's file in Content/Track "
                        "(its path answered as saved).",
         .input_schema = object_schema({{"filter", typed_schema("string", "Part of the name (the model's file, an own piece's name and file).")},
@@ -2095,6 +2163,7 @@ void TrackTools::add_tools(mcp::Endpoint& endpoint) {
                     members.emplace_back("file", mcp::string_value(entry.file));
                     members.emplace_back("paths", mcp::number_value(static_cast<double>(entry.piece->paths.size())));
                     if (entry.piece->main_route) members.emplace_back("main_route", mcp::number_value(*entry.piece->main_route));
+                    if (entry.piece->by_hand) members.emplace_back("by_hand", mcp::boolean_value(true));
                     members.emplace_back("connectors", mcp::array_value(std::move(connectors)));
                     list.push_back(mcp::object_value(std::move(members)));
                 }
@@ -2218,12 +2287,17 @@ void TrackTools::add_tools(mcp::Endpoint& endpoint) {
         .description = "Draws an alignment (free track) through route places, one step of the undo (\"MCP: ...\"): from a connector "
                        "(from: along it, the first place put on its line) and/or into one (to), each place a corner of the given "
                        "radius (less where its legs are short), transitions of that length. Heights: the ends' (connectors' or the "
-                       "places'), their grades kept near them. Answers its object, length, joints made and what is wrong with it.",
+                       "places'), their grades kept near them; between them (profile: ground) along the ground, no steeper than max_grade "
+                       "where the ends let it, or (straight) straight. Answers its object, length, joints made, what is wrong with it and, "
+                       "along the ground, its steepest grade (steepest, per mille), cut_m, fill_m (its deepest cutting, highest embankment) "
+                       "and over_limit (the ends' heights need a steeper grade than max_grade).",
         .input_schema = object_schema({{"points", typed_schema("array", "Route places [{tile_x, tile_z, x, z, y}].")},
                                        {"from", connector_schema},
                                        {"to", connector_schema},
                                        {"radius", typed_schema("number", "Curves' radius, m (default: the window's).")},
-                                       {"transition", typed_schema("number", "Transition curves, m (default: the window's).")}}),
+                                       {"transition", typed_schema("number", "Transition curves, m (default: the window's).")},
+                                       {"profile", typed_schema("string", "\"ground\" or \"straight\" (default: the window's, ground).")},
+                                       {"max_grade", typed_schema("number", "Along the ground: the steepest grade, per mille (default: the window's, 10).")}}),
         .changes = true,
         .call =
             [this, off, place_from, target_from, connector_value](const json5::Value& args, const mcp::Reply& reply) {
@@ -2243,13 +2317,20 @@ void TrackTools::add_tools(mcp::Endpoint& endpoint) {
                     *end = target_from(value, error);
                     if (!*end || !error.empty()) return reply(mcp::text_result(std::string(name) + ": " + error, true));
                 }
+                const auto profile = string_of(args.find("profile"));
+                if (!profile.empty() && profile != "ground" && profile != "straight")
+                    return reply(mcp::text_result("profile: ground or straight", true));
                 const auto saved = drawing;
+                const bool saved_along = along_ground;
                 drawing.radius = std::clamp(number_of(args.find("radius"), drawing.radius), 1.0, 100000.0);
                 drawing.transition = std::clamp(number_of(args.find("transition"), drawing.transition), 0.0, 1000.0);
+                drawing.max_grade = std::clamp(number_of(args.find("max_grade"), drawing.max_grade * 1000.0), 0.0, 100.0) / 1000.0;
+                if (!profile.empty()) along_ground = profile == "ground";
                 frame_.world->set_step_prefix("MCP: ");
                 const auto laid = draw_alignment(from, points, to, tr("Draw track"));
                 frame_.world->set_step_prefix({});
                 drawing = saved;
+                along_ground = saved_along;
                 if (!laid.error.empty()) return reply(mcp::text_result(laid.error, true));
                 double length = 0.0;
                 if (const auto* object = frame_.world->find(*laid.object))
@@ -2257,12 +2338,18 @@ void TrackTools::add_tools(mcp::Endpoint& endpoint) {
                 std::vector<json5::Value> list;
                 for (const auto& c : connectors())
                     if (c.object == laid.object->id) list.push_back(connector_value(c));
-                reply(mcp::text_result(json5::write(mcp::object_value({{"object", track_key_value(laid.object->id)},
-                                                                       {"length", mcp::number_value(length)},
-                                                                       {"joints", mcp::number_value(static_cast<double>(laid.joints))},
-                                                                       {"issues", issues_value(laid.issues)},
-                                                                       {"connectors", mcp::array_value(std::move(list))}}),
-                                                    {.strict = true})));
+                auto told = mcp::object_value({{"object", track_key_value(laid.object->id)},
+                                               {"length", mcp::number_value(length)},
+                                               {"joints", mcp::number_value(static_cast<double>(laid.joints))},
+                                               {"issues", issues_value(laid.issues)},
+                                               {"connectors", mcp::array_value(std::move(list))}});
+                if (const auto& g = laid.along_ground) {
+                    mcp::set_member(told, "steepest", mcp::number_value(g->steepest * 1000.0));
+                    mcp::set_member(told, "cut_m", mcp::number_value((std::max)(g->cut, 0.0)));
+                    mcp::set_member(told, "fill_m", mcp::number_value((std::max)(g->fill, 0.0)));
+                    mcp::set_member(told, "over_limit", mcp::boolean_value(g->over_limit));
+                }
+                reply(mcp::text_result(json5::write(told, {.strict = true})));
             },
     });
 

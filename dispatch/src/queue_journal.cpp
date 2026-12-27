@@ -156,7 +156,8 @@ void queue_window(Console& console) {
 }
 
 void journal_window(Console& console) {
-    if (!ImGui::Begin(journal_window_name().c_str())) {
+    if (!panels().journal) return;
+    if (!begin_panel(journal_window_name().c_str(), panels().journal)) {
         ImGui::End();
         return;
     }

@@ -24,6 +24,8 @@ void DllWorldFeed::feed(LegacyWorld& world, const DllRoute& route, const DllTrai
     world.alsn_behind.clear();
     world.alsn_passing.clear();
     world.other_train_ahead = world.other_train_behind = -1.0f;
+    world.shunting_ahead.clear();
+    world.shunting_behind.clear();
     world.electronic_map = {};
     world.route_database = nullptr;
     if (!place.train) return;
@@ -112,6 +114,10 @@ void DllWorldFeed::feed(LegacyWorld& world, const DllRoute& route, const DllTrai
         };
         const auto ahead_list = signals->positions(train, true);
         const auto behind_list = signals->positions(train, false);
+        for (const auto& p : ahead_list)
+            if (p.shunting) world.shunting_ahead.push_back(static_cast<float>(p.distance));
+        for (const auto& p : behind_list)
+            if (p.shunting) world.shunting_behind.push_back(static_cast<float>(p.distance));
         if (const auto d = signals->other_train(train, true, farthest(ahead_list))) world.other_train_ahead = static_cast<float>(*d);
         if (const auto d = signals->other_train(train, false, farthest(behind_list))) world.other_train_behind = static_cast<float>(*d);
     }

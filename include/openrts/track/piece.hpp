@@ -81,6 +81,9 @@ struct TrackPieceDefinition {
     // route (none: as MSTS's switches, the model's own keys).
     std::optional<float> straight_frame;
     std::optional<float> diverging_frame;
+    // A turnout thrown by hand (MSTS's ManualJunctionShape): on foot in a
+    // scenario and on a server only these are; in a free run any.
+    bool by_hand = false;
     bool operator==(const TrackPieceDefinition&) const = default;
 };
 
@@ -88,10 +91,14 @@ struct TrackPieceDefinition {
 // length; its end.
 [[nodiscard]] double path_length(const PiecePath& path);
 [[nodiscard]] PlanPose path_pose(const PiecePath& path, double s);
+// Its curvature there, 1/m, positive to the right (at an element's end the
+// element's own).
+[[nodiscard]] double path_curvature(const PiecePath& path, double s);
 
 // A TrackShape as a piece: its paths, the connectors at their ends (ends
 // within 1 cm and 1 degree one connector: a turnout's toe), the main route,
-// the clearance, the model (the shape's file name). Empty `error`: made.
+// the clearance, the model (the shape's file name), thrown by hand or not.
+// Empty `error`: made.
 [[nodiscard]] TrackPieceDefinition piece_from_msts(const formats::TrackShapeDefinition& shape,
                                                    const formats::TrackSectionLibrary& sections, std::string& error);
 

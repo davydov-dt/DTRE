@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,6 +28,7 @@ struct WagonDefinition;
 namespace openrts::simulation {
 
 class TrackNetwork;
+struct MapSignal;
 
 // The train a timetable's times are worked out for (2026-12-23, testers: a
 // passenger train speeds up far slower than a multiple unit).
@@ -100,7 +102,7 @@ struct SavpeTimetableStop {
 struct SavpeTimetable {
     std::uint32_t number{};
     std::string path;    // the path it was made on (its .pat file)
-    bool strict = true;  // strict: the limit less 10 km/h, 0.6 m/s²; else easy: less 20 km/h, 0.45 m/s²
+    bool strict = true;  // strict: 10 km/h under the allowed speed, 0.6 m/s²; else easy: 20 km/h under, 0.45 m/s²
     double start{};      // s of the day: the departure from the first stop
     std::vector<SavpeTimetableStop> stops;
     // An express (testers 2026-12-22): its welcome "с остановками" and the
@@ -114,6 +116,12 @@ struct SavpeTimetable {
     // skips them).
     SavpeTrainKind kind = SavpeTrainKind::multiple_unit;
     std::optional<SavpeHauled> hauled;
+    // How it is announced (testers 2026-12-27), each train its own way: the
+    // route's other voice (savpe_other_voices; empty: the main one), "двери
+    // закрываются" before the next stop's name. Saved as `voice` and `doors`
+    // lines, only when they are not the usual (older openRTS skips them).
+    std::string voice;
+    bool doors_first = false;
 };
 // The stops between a timetable's first and its last ticked one: made
 // (ticked) and passed (not).
@@ -128,7 +136,8 @@ struct SavpeStopCounts {
 }
 
 // How the timetable's train is driven: its speeding up (m/s²) and how far
-// under the limit it runs (m/s); a passenger train its own slowing down
+// under the limit, or its own top speed when that is lower, it runs (m/s;
+// testers 2026-12-25); a passenger train its own slowing down
 // (m/s², a multiple unit's the same as up), and with its SavpeHauled
 // (savpe_running_time) the share of its traction that caps `acceleration`.
 struct SavpeDriving {
@@ -137,6 +146,9 @@ struct SavpeDriving {
     float traction = 1.0f;
     float braking{};
 };
+// A multiple unit's at most, whatever the posts and the train allow: a
+// suburban train is not let faster (testers 2026-12-25).
+inline constexpr float savpe_suburban_speed = 120.0f / 3.6f;
 inline constexpr SavpeDriving savpe_strict{0.6f, 10.0f / 3.6f};
 inline constexpr SavpeDriving savpe_easy{0.45f, 20.0f / 3.6f};
 inline constexpr SavpeDriving savpe_passenger_strict{savpe_passenger_acceleration_strict, 10.0f / 3.6f, 1.0f, savpe_passenger_braking_strict};
@@ -145,10 +157,16 @@ inline constexpr SavpeDriving savpe_passenger_easy{savpe_passenger_acceleration_
     if (kind == SavpeTrainKind::passenger) return strict ? savpe_passenger_strict : savpe_passenger_easy;
     return strict ? savpe_strict : savpe_easy;
 }
+// More on the way to the first stop after the start (the brakes are tried on
+// the move) and to the last (it arrives at a red signal), s (testers 2026-12-26).
+inline constexpr double savpe_brake_test = 60.0;
+inline constexpr double savpe_red_ahead = 60.0;
 inline constexpr int savpe_standing_step = 30;   // s
 inline constexpr int savpe_halt_standing = 30;   // s at a halt (о.п.)
 inline constexpr int savpe_station_standing = 60; // s at a station
-inline constexpr int savpe_standing_most = 600;   // s
+inline constexpr int savpe_standing_most = 86370; // s: under a day, the clock's own round (testers 2026-12-25: no 10 min limit)
+// A standing time as the maker shows it: "0:30", "12:30", "1:05:00".
+[[nodiscard]] std::string savpe_standing_text(int seconds);
 
 // The permanent limits along the route: from `at` metres along it on, the
 // speed (m/s; the speed posts' without the routes' +3 km/h); `turns` the
@@ -157,6 +175,16 @@ struct SavpeLimit {
     double at{};
     float speed{};
 };
+// A switch taken off the straight: its place, its speed, and where that
+// speed holds from: the train signal before it (the one that shows the way
+// off the straight), else the switch itself (`from` < 0).
+struct SavpeTurn {
+    double at{};
+    float speed{};
+    double from = -1.0;
+};
+// A train signal at most so far before a switch guards it, m.
+inline constexpr double savpe_guard_reach = 1500.0;
 // The track's height (m) at `at` metres along the route.
 struct SavpeHeight {
     double at{};
@@ -164,14 +192,16 @@ struct SavpeHeight {
 };
 struct SavpeLimits {
     std::vector<SavpeLimit> posts; // by `at`
-    std::vector<SavpeLimit> turns; // by `at`
+    std::vector<SavpeTurn> turns;  // by `at`
     // The profile: the track's height at every joint of its sections (a
     // section is of one grade), by `at`; empty: flat. Only a loco-hauled
     // train's times take it.
     std::vector<SavpeHeight> heights;
 };
+// `signals`: the route's train signals (map_signals), for the switches'
+// SavpeTurn::from; without them a switch's speed holds at the switch.
 [[nodiscard]] SavpeLimits savpe_route_limits(const TrackNetwork& network, const SpeedLimits& limits, const TrainRoute& route,
-                                             TrainCategory category);
+                                             TrainCategory category, std::span<const MapSignal> signals = {});
 
 // Seconds from standing at `from` to standing at `to` (metres along the
 // route), the train `train_length` m long at most `max_speed` (m/s, 0: no
@@ -187,7 +217,9 @@ struct SavpeLimits {
 // halt, 60 s at a station.
 [[nodiscard]] SavpeTimetable savpe_new_timetable(const std::vector<SavpeStop>& stops);
 // Its times from its start: each ticked stop its arrival and departure
-// (`along`: each stop's far end, metres along the route). A stop's arrival
+// (`along`: each stop's far end, metres along the route), with
+// savpe_brake_test and savpe_red_ahead on the first and the last way (a
+// stop's `earliest` is without them). A stop's arrival
 // set by hand is kept (the day it falls in: the one nearest the earliest
 // arrival), the times after it go on from there. A passenger train with
 // its traction (`kind`, `hauled`) runs by it, else as a multiple unit.
@@ -200,9 +232,11 @@ void savpe_make_times(SavpeTimetable& timetable, const std::vector<double>& alon
 
 // A suburban train's number: four digits from 6 or 7; odd when
 // `direction` > 0, even when < 0, either when 0 (the line's odd way times
-// savpe_direction: the kilometres alone say nothing of it).
-enum class SavpeNumberCheck : std::uint8_t { fits, not_four_digits, not_suburban, odd_wanted, even_wanted };
-[[nodiscard]] SavpeNumberCheck savpe_check_number(std::uint32_t number, int direction) noexcept;
+// savpe_direction: the kilometres alone say nothing of it). A passenger
+// train's (behind a locomotive): 1 to 998, or a suburban one.
+enum class SavpeNumberCheck : std::uint8_t { fits, not_four_digits, not_suburban, odd_wanted, even_wanted, not_passenger };
+[[nodiscard]] SavpeNumberCheck savpe_check_number(std::uint32_t number, int direction,
+                                                  SavpeTrainKind kind = SavpeTrainKind::multiple_unit) noexcept;
 // +1 the kilometres rise from the first stop to the last, -1 they fall, 0 not known.
 [[nodiscard]] int savpe_direction(const std::vector<SavpeStop>& stops) noexcept;
 

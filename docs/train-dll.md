@@ -177,9 +177,10 @@ The questions this section listed (what `time` is, the call order, when
 `ChangeLoco` / `LostMaster` fire, how outputs are read, the adapters, the
 host function codes, the FPU) are answered in `docs/reverse/train-dll.md`
 (sections 2–7 and 10). In short: `time` is the frame step in seconds; `Run`
-goes in car order, auxiliary libraries around it by their `AuxCall` order;
-RTS never touches the FPU control word; DLLs of TS_VERSION 101–103 get
-shadow objects without the fields their layout lacks.
+goes in car order, auxiliary libraries around it by their `AuxCall` order,
+and a car's outputs are read before the next car's `Run`; RTS never touches
+the FPU control word; DLLs of TS_VERSION 101–103 get shadow objects without
+the fields their layout lacks.
 
 ## Why a proxy
 

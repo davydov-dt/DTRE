@@ -43,7 +43,8 @@ From lowest to highest priority:
   mod not in the list is not mounted. Later entries win. The game's log
   names the folders and ZIPs of `MODS_OPENRTS` left out at the start
   (`core::unlisted_mods`, 2026-12-21, testers: a mod's САВПЭ voices never
-  read and nothing told).
+  read and nothing told). The start menu's "Mods" tab edits the list
+  (2026-12-25, below).
 - `RTS/MODS` is RTS's own plugin folder (DLLs) and is unrelated; openRTS mods
   live in `MODS_OPENRTS` to avoid confusion.
 
@@ -85,10 +86,11 @@ plus the set of directories for listings.
 - **Lookup** is one hash-table probe, independent of the number of archives.
 - **Listing** a folder (`ROUTES/X/WORLD/`, `TRAINS/TRAINSET/`) comes from the
   same table and merges all sources.
-- **Size:** about 160 000 files in the current installation. At roughly
-  100 bytes per entry that is about 16 MB, built in well under a second from
-  ZIP directories. Folder scanning dominates the start-up time; it can be
-  cached and rebuilt when a source's modification time changes.
+- **Size:** 236 000 files in the current installation take 76 MB and half a
+  second of one processor (2026-12-25). A source keeps its files' paths side
+  by side in blocks, and every table points into them; as strings of their
+  own they took 186 MB and 1.3 s. Folder scanning can still be cached and
+  rebuilt when a source's modification time changes.
 - **Conflicts** (the same path from several sources) are recorded, so a tool
   can show which mod replaced what.
 - **Snapshots.** The index is immutable once built. A change builds a new
@@ -207,6 +209,39 @@ A folder or ZIP in `MODS_OPENRTS/` with the paths it replaces or adds, e.g.
 2 = VL80k_Sounds.zip
 ```
 
+The start menu's "Mods" tab shows what lies in `MODS_OPENRTS` and what
+`[Mods]` names (`mods::installed_mods`: the name and version from
+`mod.json5` or `openrts-pack.ini`), switches a mod on and off and moves it
+(`core/mod_list.hpp`). It changes only the mods' own lines:
+
+- a mod switched on goes after the others, with the next number, or without
+  one in a list without numbers; a mod moved takes its line with it, the
+  comment too; the other lines, comments and line endings stay to the byte;
+- a mod switched off leaves the file; its line is commented out instead when
+  it has a comment of its own;
+- the result is read back as the game reads it before it is written, and
+  written beside the file, then renamed over it. A file Notepad saved as
+  ANSI (cp1251) is read as such, by the game too, and written back as UTF-8.
+  A UTF-16 file, one that cannot be written and a name with a `;` are told in
+  the tab, the file left as it was.
+
+The running game keeps the mods it started with.
+
+### Where a route is on the globe (2026-12-27)
+
+A route made in the map editor may say it in its `.trk`, openRTS's own
+block (RTS skips it):
+
+```
+ORTSGeoAnchor ( 0 0 0 0 53.76 87.13 )
+```
+
+A tile (x, z), metres in it from its centre (east, north), and the
+latitude and longitude there (WGS 84 degrees, at most 85 north or south).
+The route lies round that point undistorted
+([editor.md](editor.md), stage 7). Without the block, or with a wrong one,
+the route is on MSTS's map of the world, as every RTS route is.
+
 ### Shared content a route mounts (path mounts, 2026-11-30)
 
 A route can use the shapes and textures of another folder of `ROUTES`
@@ -231,6 +266,21 @@ In code a path mount is a mount like a folder's:
 takes it (or a folder or an archive) away, `build_index()` applies both.
 It shows what the other sources give under `source` (not another path
 mount's files); `over` makes its files win over the target's own.
+
+### The trains a route carries (2026-12-25)
+
+A route built from an editor's project can carry consists and cars' data:
+`ROUTES_OPENRTS/<id>/Trains/`, laid out as `TRAINS` (`editor.md`, 2.3, "The
+project's consists and cars"). Its manifest tells of them (`route.orc`,
+`trains: true`); a `Trains` folder of an RTS route means nothing.
+
+When the game or the server opens such a route, that folder is mounted onto
+`TRAINS` with `over` (`assets::mount_route_trains`): its files win over the
+game's and the mods', all the others stay. On another route it is not there.
+`Vfs::read_below_path_mounts` reads a file as the folders, archives and mods
+give it, path mounts aside: a player's choice for a car (its distributor, its
+lamps) is written into the player's mod from that, so that one route's data do not
+spread to all of them.
 
 ### Removing and updating
 
@@ -274,9 +324,14 @@ so the index never trusts them alone.
   difference gives the changed paths, and a new index generation is
   published. Missed events therefore turn into a rescan, never into a stale
   index.
-- **Safety net:** a slow background reconciliation (default every few
+- **Safety net:** a slow background reconciliation (default every three
   minutes, only while hot reload is on) does the same comparison for all
   folder sources, and a stat check for archives.
+- **Nothing new:** when no source differs from what is known, nothing is
+  published: the generation, and all that is kept by it (decoded pictures,
+  the list of materials, a route's tiles), stays. Until 2026-12-25 each
+  reconciliation made the whole index again: 1.3 s of a processor and 240 MB
+  more memory every three minutes; the walk alone takes 0.16 s.
 - **Half-written archives:** a replaced archive is opened only once its size
   and modification time stay stable through the debounce. If its central
   directory does not parse, the old mount stays and the error is logged.
@@ -394,13 +449,14 @@ public:
 | ZIP read/write (stored, deflate, zstd, ZIP64, UTF-8 / CP866 names) | `core/src/zip_archive.cpp` |
 | Sources, index generations, watching, rescans | `core/src/vfs.cpp`, `core/src/directory_watcher.cpp` |
 | `openrts.ini`, mount order | `core/src/installation.cpp` |
+| `[Mods]` changed by the start menu | `core/src/mod_list.cpp`, `game/src/mods_tab.cpp` |
 | VFS loaders | `formats` (`load_*(const core::Vfs&, VirtualPath)`) |
 | Asset search | `assets/src/content_resolver.cpp` |
 | Model assets, texture cache, generations, retire queue | `renderer/src/model_assets.cpp`, `model_renderer.cpp`, `include/openrts/renderer/gpu_retire_queue.hpp` |
 | Hot reload batches | `renderer/src/model_library.cpp` |
 | Tool | `tools/pack` (`openrts-pack`) |
 
-Checks: `tests/vfs_test.cpp`, `tests/retire_queue_test.cpp`, `tests/core_smoke.cpp`.
+Checks: `tests/vfs_test.cpp`, `tests/mods_tab_test.cpp`, `tests/retire_queue_test.cpp`, `tests/core_smoke.cpp`.
 
 Verified on content:
 - TestRoute_RTS packed with zstd (220.9 MiB, 1108 files, 3.4 s; 476 files stored);

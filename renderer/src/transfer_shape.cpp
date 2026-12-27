@@ -18,6 +18,7 @@
 #include <glm/vec3.hpp>
 
 #include <openrts/assets/route_content.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/terrain.hpp>
 
@@ -68,7 +69,8 @@ TransferShape build_transfer_shape(const core::Vfs& vfs, const core::VirtualPath
         result.error = "transfer without size";
         return result;
     }
-    result.texture = object->shape_file.generic_string();
+    result.texture = core::path_text(object->shape_file);
+    std::replace(result.texture.begin(), result.texture.end(), '\\', '/');
     const auto route = world_folder.parent();
     if (const auto textures = route.resolve(std::string_view("TEXTURES"))) result.texture_folder = *textures;
 

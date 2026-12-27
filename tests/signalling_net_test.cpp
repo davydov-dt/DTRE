@@ -16,6 +16,7 @@
 #include <openrts/signalling/sim/recording.hpp>
 #include <openrts/signalling/sim/remote.hpp>
 #include <openrts/signalling/sim/room.hpp>
+#include <openrts/signalling/variants.hpp>
 #include <openrts/signalling/wire.hpp>
 
 #include <algorithm>
@@ -56,11 +57,13 @@ struct Cable {
     // The texts with a word of rules 7 (an aspect a program before them does not know: there such a
     // text does not read, and the console asks for the state again).
     std::uint64_t unknown = 0;
+    std::uint64_t three = 0; // ... with the word of rules 18 (level 7)
 
     void from_server(const std::uint32_t type, std::string text) {
         bytes += text.size();
         ++messages;
         if (text.find("\"yellow_flashing\"") != std::string::npos || text.find("_white\"") != std::string::npos) ++unknown;
+        if (text.find("\"three_yellow\"") != std::string::npos) ++three;
         if (type == static_cast<std::uint32_t>(wire::Type::changes)) {
             if (lose > 0) {
                 --lose;
@@ -92,11 +95,11 @@ struct Cable {
 
 class TestWire final : public sim::Wire {
 public:
-    // old: the console of a program before rules 7, whose `join` says nothing of what it understands.
-    explicit TestWire(Cable& cable, const bool old = false) : cable_(cable), old_(old) {}
+    // The console's level: 1 is a program before rules 7, whose `join` says nothing of what it understands.
+    explicit TestWire(Cable& cable, const int level = console_level) : cable_(cable), level_(level) {}
     [[nodiscard]] bool up() const override { return cable_.up; }
     void send(const wire::Type type, std::string text) override {
-        if (old_ && type == wire::Type::join) text = "{}";
+        if (level_ < console_level && type == wire::Type::join) text = level_ > 1 ? wire::join_text(level_) : std::string("{}");
         cable_.to_server.emplace_back(static_cast<std::uint32_t>(type), std::move(text));
     }
     [[nodiscard]] bool receive(std::uint32_t& type, std::string& text) override {
@@ -109,7 +112,7 @@ public:
 
 private:
     Cable& cable_;
-    bool old_ = false;
+    int level_ = console_level;
 };
 
 // A console as dispatch::Client keeps it (dispatch/src/client.cpp), without its windows.
@@ -128,8 +131,8 @@ struct Console {
     int snapshots = 0;
     std::size_t asked = 0; // commands sent
 
-    Console(const std::uint32_t u, std::string n, const bool old = false) : user(u), name(std::move(n)) {
-        link = std::make_unique<sim::RemoteLink>(std::make_unique<TestWire>(cable, old));
+    Console(const std::uint32_t u, std::string n, const int level = console_level) : user(u), name(std::move(n)) {
+        link = std::make_unique<sim::RemoteLink>(std::make_unique<TestWire>(cable, level));
     }
 
     void pump() {
@@ -182,7 +185,7 @@ struct Rig {
     std::vector<Console*> consoles;
     std::vector<std::string> log;
 
-    explicit Rig(std::shared_ptr<const sim::Line> l) : line(l), room(std::move(l), sim::Room::Options{true}) {}
+    explicit Rig(std::shared_ptr<const sim::Line> l, const sim::Room::Options& options = sim::Room::Options{true}) : line(l), room(std::move(l), options) {}
 
     [[nodiscard]] const Infrastructure& in() const { return *line->infra; }
     [[nodiscard]] const State& st() const { return room.simulator().world().state(); }
@@ -405,6 +408,17 @@ void test_wire_texts(const std::shared_ptr<const sim::Line>& line) {
               "a command asked comes back the same: " + error);
         check(type == wire::Type::command && wire::type_name(static_cast<std::uint32_t>(type)) == "sig_command", "its type is the command's");
     }
+    // The clock: where it starts goes only when it is another, and an older server's says nothing of it.
+    {
+        const auto back = there_and_back(Clock{42, 60, false, 66600}, "the clock");
+        const auto* clock = std::get_if<Clock>(&back);
+        check(clock && clock->tick == 42 && clock->speed == 60 && !clock->paused && clock->start_s == 66600, "the clock comes back the same");
+        wire::Type type{};
+        std::string text;
+        check(wire::encode(Clock{42, 1, false}, in, type, text) && text.find("start") == std::string::npos, "its start is not written while it stays: " + text);
+        Message read;
+        check(wire::decode(type, text, in, read).empty() && std::get<Clock>(read).start_s == -1, "and reads as told nothing of");
+    }
     // A text that is not one: an error, in words.
     {
         Message m;
@@ -431,15 +445,44 @@ void test_wire_texts(const std::shared_ptr<const sim::Line>& line) {
         t.cars = 59;
         t.engines = 2;
         t.loco = "ВЛ80С-606";
+        t.works = {{.action = 1, .name = "Карьер «Южный»", .tracks = "3–4", .cars = 57}, {.action = 0, .cars = 2, .by_hand = true}};
+        t.at_mm = -1250300;
         const std::string text = sim::trains_text({t}, in);
         std::vector<sim::LineTrain> back;
         check(sim::trains_from(text, in, back).empty() && back.size() == 1 && back[0] == t, "the line's trains: what a train is made of there and back");
+        auto nowhere = t;
+        nowhere.works.clear();
+        check(sim::trains_from(sim::trains_text({nowhere, t}, in), in, back).empty() && back.size() == 2 && back[0] == nowhere && back[1] == t,
+              "its place along the line comes after where its cars go, those going nowhere too");
+        nowhere.at_mm.reset();
+        check(sim::trains_from(sim::trains_text({nowhere}, in), in, back).empty() && back.size() == 1 && back[0] == nowhere, "no place known: none told");
         const std::string old = "{trains: [[7, \"2402\", 1, 1, \"Иванов\", 0, \"" + in.sections[0].key + "\", -1, 62]]}";
         check(sim::trains_from(old, in, back).empty() && back.size() == 1, "an older server's row is read");
         if (back.size() == 1)
             check(back[0].number == "2402" && back[0].speed_kmh == 62 && back[0].length_m == 0 && back[0].mass_t == 0 && back[0].axles == 0 && back[0].cars == 0 &&
                       back[0].loco.empty(),
                   "with nothing known of what the train is made of");
+        check(back.empty() || (back[0].works.empty() && !back[0].at_mm), "nor where its cars go, nor where it is along the line");
+        // Those destinations asked and ordered from a console, and the server's answer.
+        sim::DestinationAsk ask{.train = 7, .what = sim::DestinationAsk::What::send, .place = "Карьер п.3 (погр. \"щебня\")", .action = 1};
+        sim::DestinationAsk asked;
+        check(sim::destination_ask_from(sim::destination_ask_text(ask), asked).empty() && asked.train == 7 && asked.what == ask.what && asked.place == ask.place &&
+                  asked.action == 1,
+              "a destination ordered: there and back");
+        for (const auto what : {sim::DestinationAsk::What::places, sim::DestinationAsk::What::nowhere, sim::DestinationAsk::What::by_itself})
+            check(sim::destination_ask_from(sim::destination_ask_text({.train = 9, .what = what}), asked).empty() && asked.train == 9 && asked.what == what, "asked otherwise");
+        check(!sim::destination_ask_from("{train: 7, what: \"send\", place: \"x\", action: 9}", asked).empty() && !sim::destination_ask_from("{", asked).empty(),
+              "what is not one: an error");
+        sim::DestinationOffer offer{.train = 7, .places = {{.key = "к1", .name = "Карьер", .tracks = "3", .purpose = "погр. щебня", .action = 1, .km = 12.5, .cars = 57, .going = 4},
+                                                          {.key = "к2", .name = "Завод", .action = 2, .other_cargo = true}},
+                                    .error = "нет"};
+        sim::DestinationOffer got;
+        check(sim::destination_offer_from(sim::destination_offer_text(offer), got).empty() && got.train == 7 && got.error == "нет" && got.places.size() == 2, "the answer: there and back");
+        if (got.places.size() == 2)
+            check(got.places[0].key == "к1" && got.places[0].name == "Карьер" && got.places[0].tracks == "3" && got.places[0].purpose == "погр. щебня" &&
+                      got.places[0].action == 1 && got.places[0].km == 12.5 && got.places[0].cars == 57 && got.places[0].going == 4 && !got.places[0].other_cargo &&
+                      got.places[1].other_cargo && got.places[1].action == 2 && got.places[1].tracks.empty(),
+                  "with each place's figures");
         // The trainer's: a train's length, and none from an older server.
         sim::TrainerState state = sim::trainer_state(simulator);
         check(!state.trains.empty() && state.trains[0].length_m > 0, "the trainer tells each train's length");
@@ -651,6 +694,22 @@ void test_room(const std::shared_ptr<const sim::Line>& line) {
         a.link->set_clock(wire::ClockAsk{1, false, 0});
         rig.talk();
         check(!a.link->trainer().trains.empty(), "the trainer's trains are told");
+        // The clock moved by the host (a real line's: the server's game time was set): every seat's follows,
+        // the ticks run on.
+        const auto start_s = rig.room.simulator().start_s();
+        const auto shown = [](const Console& console) { return clock_text(console.clock.tick, console.link->session()->hello().start_s); };
+        check(a.link->session()->hello().start_s == start_s, "the clock starts as the seat was told");
+        rig.room.simulator().set_start_s(start_s + 7200);
+        rig.run(1);
+        check(a.link->session()->hello().start_s == start_s + 7200 && b.link->session()->hello().start_s == start_s + 7200 &&
+                  shown(a) == clock_text(rig.st().tick, start_s + 7200) && shown(b) == shown(a),
+              "the clock set two hours on: the consoles show it (" + shown(a) + ")");
+        const auto bytes = b.cable.bytes;
+        rig.run(1);
+        check(b.cable.bytes > bytes && b.clock.start_s == -1 && b.link->session()->hello().start_s == start_s + 7200, "told once, it stays");
+        rig.room.simulator().set_start_s(start_s);
+        rig.run(1);
+        check(a.link->session()->hello().start_s == start_s && shown(b) == clock_text(rig.st().tick, start_s), "and set back");
     }
     // A recording asked of the server reads here and plays to the same state.
     {
@@ -1051,6 +1110,49 @@ void test_leavers(const std::shared_ptr<const sim::Line>& line) {
 
 // What a console sends is not trusted: texts that do not read, names the line
 // has not, numbers out of any range. The room leaves them and goes on.
+// A real train's cars for the card's windows (message 79): the host is asked, it answers the one who
+// asked; what is written comes only from a seat, and a trainer's line has no such cars.
+void test_papers(const std::shared_ptr<const sim::Line>& line) {
+    using What = PapersAsk::What;
+    sim::Room::Options options{true};
+    options.outside = true;
+    Rig rig(line, options);
+    Console a(11, "Иванов"), b(12, "Петрова");
+    rig.add(a);
+    rig.add(b);
+    rig.talk();
+    a.link->ask_seat(dsp_at(rig.in().station("Берёзово")));
+    rig.talk();
+    a.link->ask_papers({.train = 7, .what = What::cars, .seen = 5});
+    a.link->ask_papers({.train = 7, .what = What::cars, .seen = 6});
+    a.link->ask_papers({.train = 7, .what = What::locos});
+    b.link->ask_papers({.train = 7, .what = What::cars});
+    b.link->ask_papers({.train = 7, .what = What::write_ends, .from = "А", .to = "Б"});
+    a.link->ask_papers({.train = 7, .what = What::write_cars, .ids = {3, 4}, .field = CarField::note, .text = "в голову"});
+    rig.talk();
+    const auto asked = rig.room.take_papers_asks();
+    check(asked.size() == 4 && rig.room.take_papers_asks().empty(), "the host is given what was asked, once: " + std::to_string(asked.size()));
+    if (asked.size() == 4) {
+        check(asked[0].user == 11 && asked[0].ask.seen == 6 && asked[1].ask.what == What::locos && asked[3].user == 12, "the same asked again before the answer: the last one stays");
+        check(asked[2].user == 11 && asked[2].name == "Иванов" && asked[2].ask.ids == std::vector<std::uint64_t>{3, 4} && asked[2].ask.text == "в голову", "and the seated one's words");
+    }
+    check(rig.logged("пульты: Петрова: вносить данные о вагонах может ДСП или ДНЦ"), "a console without a seat writes nothing");
+    TrainPapers papers{.train = 7, .revision = 9};
+    papers.cars = {{.id = 3, .number = "24000001", .kind = "boxcar", .tare_kg = 24000, .load_kg = 0}};
+    rig.room.tell(11, papers);
+    rig.talk();
+    const auto got = a.link->take_papers();
+    check(got.size() == 1 && got[0].revision == 9 && got[0].cars == papers.cars && b.link->take_papers().empty() && a.link->take_papers().empty(), "the answer comes to the one who asked");
+
+    Rig trainer(line);
+    Console c(13, "Сидоров");
+    trainer.add(c);
+    trainer.talk();
+    c.link->ask_papers({.train = 7, .what = What::cars});
+    trainer.talk();
+    check(trainer.room.take_papers_asks().empty(), "a trainer's line has none to tell");
+}
+
 void test_rubbish(const std::shared_ptr<const sim::Line>& line) {
     Rig rig(line);
     const auto berezovo = rig.in().station("Берёзово");
@@ -1231,7 +1333,7 @@ void test_old_console(const std::shared_ptr<const sim::Line>& line) {
           "the nearest aspects an older console knows");
     for (int a = 0; a <= static_cast<int>(Aspect::off); ++a)
         check(for_level(1, static_cast<Aspect>(a)) == static_cast<Aspect>(a), "an aspect it knows stays");
-    for (int a = 0; a <= static_cast<int>(Aspect::two_yellow_flashing_white); ++a) {
+    for (int a = 0; a <= static_cast<int>(Aspect::three_yellow); ++a) {
         check(for_level(console_level, static_cast<Aspect>(a)) == static_cast<Aspect>(a), "this program's console gets every aspect as it is");
         check(for_level(1, static_cast<Aspect>(a)) <= Aspect::off, "an older console gets one of its nine");
         check(train_aspect(static_cast<Aspect>(a)) == train_aspect(for_level(1, static_cast<Aspect>(a))), "open stays open, closed stays closed");
@@ -1248,14 +1350,30 @@ void test_old_console(const std::shared_ptr<const sim::Line>& line) {
         for_level(2, later);
         check(later[0].code == ReasonCode::invitation_wrong_track && later[1].code == ReasonCode::not_built,
               "a console of rules 7 gets rules 8's reason as one it knows");
-        check(wire::join_level(wire::join_text(2)) == 2 && wire::join_level(wire::join_text()) == console_level && state_level == 4,
-              "a console says its level; the state's words are whole from level 4");
+        // Level 5 (the consoles before rules 16) has no word for a mast without the invitation's light.
+        std::vector<Reason> light{Reason{ReasonCode::invitation_no_light, {}, {}, -1, false}, Reason{ReasonCode::invitation_no_block, {}, {}, -1, false}};
+        auto today = light;
+        for_level(5, light);
+        check(light[0].code == ReasonCode::not_built && light[1].code == ReasonCode::invitation_no_block,
+              "a console of level 5 gets rules 16's reason as one it knows, and keeps what it knows");
+        std::vector<Reason> sends{Reason{ReasonCode::sends_already, ref(StretchId{0}, 1), ref(StationId{2}), -1, false}};
+        for_level(5, sends);
+        check(sends[0].code == ReasonCode::not_your_station && sends[0].subject == ref(StationId{2}), "and «not your station» for a direction asked by the station that sends");
+        for_level(console_level, today);
+        check(today[0].code == ReasonCode::invitation_no_light && console_level == 8, "this program's console gets it as it is");
+        check(wire::join_level(wire::join_text(2)) == 2 && wire::join_level(wire::join_text()) == console_level && state_level == 7,
+              "a console says its level; the state's words are whole from level 7");
+        // Level 5 has no compound routes: neither the reason nor the route a reason is about.
+        std::vector<Reason> compound{Reason{ReasonCode::compound_off, ref(StationId{0}), {}, -1, false}, Reason{ReasonCode::section_occupied, ref(SectionId{1}), {}, -1, true, RouteId{3}}};
+        for_level(5, compound);
+        check(compound[0].code == ReasonCode::not_built && compound[1].code == ReasonCode::section_occupied && compound[1].route == RouteId::none,
+              "a console of level 5 gets a compound route's reasons as those of a route");
     }
 
     Rig rig(line);
     const auto& in = rig.in();
     const auto berezovo = in.station("Берёзово");
-    Console old(21, "Старый", true), now(22, "Новый");
+    Console old(21, "Старый", 1), now(22, "Новый");
     rig.add(old);
     rig.add(now);
     rig.talk();
@@ -1338,7 +1456,7 @@ void test_old_console(const std::shared_ptr<const sim::Line>& line) {
     check(old.cable.unknown == 0, "no word of rules 7 goes to the older console (" + std::to_string(old.cable.unknown) + " texts)");
     check(now.cable.unknown > 0 && now.resyncs == 0, "they go to this program's console");
     // An older console that comes now: its first state is in its words too.
-    Console late(23, "Поздний", true);
+    Console late(23, "Поздний", 1);
     rig.add(late);
     rig.talk();
     late.link->ask_seat(dsp_at(in.station("Сосновка")));
@@ -1358,6 +1476,241 @@ void test_old_console(const std::shared_ptr<const sim::Line>& line) {
           "the same person with this program sees the green and the lunar white");
 }
 
+// --- Rules 18: the three yellows to a console of level 6 (0.79.0) and to this program's
+
+void test_three_yellows(const std::shared_ptr<const sim::Line>& plain) {
+    // Н → 3П of Берёзово marked as a route's database marks a reception onto a part of a track. The consoles
+    // take the line's files, which know nothing of the mark: as an older program reads a server's line.
+    auto infra = std::make_shared<Infrastructure>(*plain->infra);
+    infra->three_yellows.push_back({infra->signal("Берёзово:Н"), infra->section("Берёзово:3П")});
+    infra->finish();
+    auto line = std::make_shared<sim::Line>(*plain);
+    line->infra = infra;
+    Rig rig(line);
+    const auto& in = rig.in();
+    const auto berezovo = in.station("Берёзово");
+    const auto n = in.signal("Берёзово:Н");
+    Console old(31, "Прежний", 6), now(32, "Новый");
+    rig.add(old);
+    rig.add(now);
+    rig.talk();
+    check(old.link->error().empty() && now.link->error().empty(), "three yellows: both take the line, its hash as before");
+    old.link->ask_seat(dsp_at(berezovo));
+    now.link->ask_seat(dsp_at(in.station("Кедровая")));
+    rig.talk();
+    rig.run(3);
+    check(old.link->session() != nullptr && now.link->session() != nullptr, "three yellows: both sit");
+    if (!old.link->session() || !now.link->session()) return;
+    // The station is his, the automation's routes taken off (as test_old_console does).
+    ask(old, RequestControl{berezovo, true});
+    for (int i = 0; i < 600 && !rig.st().stations[ix(berezovo)].directive; ++i) rig.run(1);
+    ask(old, AcceptControl{berezovo, true});
+    rig.run(3);
+    for (int round = 0; round < 3; ++round) {
+        std::vector<RouteInstanceId> standing;
+        for (const auto& inst : rig.st().routes)
+            if (in.at(inst.route).station == berezovo) standing.push_back(inst.id);
+        for (const auto id : standing) ask(old, CancelRoute{id});
+        rig.run(80);
+    }
+    SetRoute r;
+    r.start = n;
+    r.end.section = in.section("Берёзово:3П");
+    const auto id = ask(old, r);
+    rig.run(60);
+    check(old.reply_to(id) && old.reply_to(id)->outcome == Outcome::done, "three yellows: Н → 3П is set by the console of level 6");
+    check(rig.st().signals[ix(n)].shown == Aspect::three_yellow, "the server shows three yellows on Н");
+    check(now.mirror.valid && now.mirror.state.signals[ix(n)].shown == Aspect::three_yellow, "this program's console sees them");
+    check(old.mirror.valid && old.mirror.state.signals[ix(n)].shown == Aspect::two_yellow, "the console of level 6 sees two");
+    // Many digests later: it has never asked for the state again.
+    rig.run(600);
+    State known = rig.st();
+    for_level(6, known);
+    State copy = old.mirror.state;
+    copy.tick = known.tick;
+    check(old.mirror.valid && copy == known, "its copy is the server's state in its words");
+    check(rig.same(now), "this program's console has the server's state as it is");
+    check(old.resyncs == 0 && old.snapshots == 1 && old.link->counts().broken == 0,
+          "it never asks for the state again: " + std::to_string(old.resyncs) + " asks, " + std::to_string(old.snapshots) + " snapshots, " +
+              std::to_string(old.link->counts().broken) + " texts unread");
+    check(old.cable.three == 0 && now.cable.three > 0, "the word goes to this program's console alone (" + std::to_string(old.cable.three) + ", " +
+                                                           std::to_string(now.cable.three) + " texts)");
+}
+
+// --- Rules 16: a console asks for the invitation at a signal with no lunar-white lens
+
+void test_invitation_light(const std::shared_ptr<const sim::Line>& line) {
+    // The line with Берёзово's additional entry signal НД as a real one is: yellow, red, yellow. Written in the
+    // station's layout: the server and its consoles read the lenses from the same text.
+    sim::LineFiles files = *line->files;
+    bool written = false;
+    for (auto& [name, text] : files.texts) {
+        if (name != "berezovo.layout.json5") continue;
+        const auto at = text.find("{name: \"НД\"");
+        const auto end = at == std::string::npos ? at : text.find('}', at);
+        if (end == std::string::npos) continue;
+        text.insert(end, ", lenses: \"ЖКЖ\"");
+        written = true;
+    }
+    const auto loaded = sim::load_line(std::move(files));
+    check(written && loaded.ok(), "the line with НД's lenses written is built: " + loaded.error);
+    if (!loaded.ok()) return;
+    const auto other = loaded.line;
+    const auto changed = other->infra;
+    const auto nd = changed->signal("Берёзово:НД");
+    check(nd != SignalId::none && changed->at(nd).lenses == "ЖКЖ" && changed->hash == line->infra->hash,
+          "НД is yellow, red, yellow there; the infrastructure's hash is the same");
+    if (nd == SignalId::none) return;
+    Invitation invite;
+    invite.signal = nd;
+    for (const auto id : changed->routes_from(nd))
+        if (changed->at(id).kind == RouteKind::train && invite.end.section == SectionId::none) invite.end.section = changed->at(id).destination;
+    check(invite.end.section != SectionId::none, "a train route starts at НД");
+    // The ДСП of Берёзово at a console of this program, then at one of the programs before.
+    const auto asked = [&](const bool older) {
+        Rig rig(other);
+        const auto& in = rig.in();
+        const auto berezovo = in.station("Берёзово");
+        Console c(older ? 31u : 32u, older ? "Старый" : "Новый", older ? 1 : console_level);
+        rig.add(c);
+        rig.talk();
+        c.link->ask_seat(dsp_at(berezovo));
+        rig.talk();
+        rig.run(3);
+        Reply out;
+        check(c.link->session() != nullptr, "the console sits as the ДСП of Берёзово");
+        if (!c.link->session()) return out;
+        ask(c, RequestControl{berezovo, true});
+        for (int i = 0; i < 600 && !rig.st().stations[ix(berezovo)].directive; ++i) rig.run(1);
+        ask(c, AcceptControl{berezovo, true});
+        rig.run(3);
+        check(rig.st().stations[ix(berezovo)].control == Control::dsp && rig.st().stations[ix(berezovo)].user == c.user, "Берёзово is the console's");
+        // The automation's routes of the station are taken off (as test_old_console does).
+        for (int round = 0; round < 3; ++round) {
+            std::vector<RouteInstanceId> standing;
+            for (const auto& inst : rig.st().routes)
+                if (in.at(inst.route).station == berezovo) standing.push_back(inst.id);
+            for (const auto id : standing) ask(c, CancelRoute{id});
+            rig.run(80);
+        }
+        // The lenses come with the line: the console knows where the light is before it asks.
+        const auto infra = c.link->session()->hello().infra;
+        check(infra && infra->at(nd).lenses == "ЖКЖ" && !invitation_light(infra->at(nd)) && invitation_light(infra->at(infra->signal("Берёзово:Н"))),
+              "the console has the signals' lenses: no invitation's light at НД, one at Н");
+        const auto id = ask(c, invite);
+        rig.run(3);
+        const auto* reply = c.reply_to(id);
+        check(reply != nullptr, "the invitation is answered");
+        if (reply) out = *reply;
+        check(rig.st().from_signal(in, nd) == nullptr && rig.st().signals[ix(nd)].shown == Aspect::red, "the server locks nothing, НД stays red");
+        // The entry signal with the white beside it: asked as before.
+        Invitation entry;
+        entry.signal = in.signal("Берёзово:Н");
+        entry.end.section = in.section("Берёзово:3П");
+        const auto id2 = ask(c, entry);
+        rig.run(3);
+        check(c.reply_to(id2) && c.reply_to(id2)->outcome == Outcome::needs_confirmation, "the invitation at Н is asked as before");
+        return out;
+    };
+    const auto now = asked(false);
+    check(now.outcome == Outcome::refused && now.reasons.size() == 1 && now.reasons[0].code == ReasonCode::invitation_no_light &&
+              now.reasons[0].subject == ref(nd),
+          "the server refuses the invitation at НД by itself, with the reason: " + describe(now.reasons, *changed));
+    check(describe(now.reasons, *changed).find("НД") != std::string::npos, "the reason names the signal");
+    const auto old = asked(true);
+    check(old.outcome == Outcome::refused && old.reasons.size() == 1 && old.reasons[0].code == ReasonCode::not_built,
+          "a console of the programs before gets the refusal in words it knows");
+}
+
+// A way that is not the main one, asked for at a console of another machine by its variant button
+// (signalling/variants.hpp): nothing of the buttons is sent, both ends have the same; the command names the
+// route by its key, as before. A train then goes by it, and with auto working the next one too.
+void test_variant_way() {
+    auto read = sim::load_line(std::filesystem::path(OPENRTS_SOURCE_DIR) / "tests" / "data" / "variants" / "line.json5");
+    check(read.ok(), "the variants' line reads: " + read.error);
+    if (!read.ok()) return;
+    sim::LineFiles files = *read.line->files;
+    bool written = false;
+    for (auto& [name, text] : files.texts) {
+        const std::string none = "trains: []";
+        if (const auto at = text.find(none); at != std::string::npos) {
+            text.replace(at, none.size(), "trains: [{number: \"2001\", kind: \"freight\", dir: +1, at: 60, stops: {\"Обходная\": 3600}, length: 400, speed: 60}]");
+            written = true;
+        }
+    }
+    const auto loaded = sim::load_line(std::move(files));
+    check(written && loaded.ok(), "the line with a train on it is built: " + loaded.error);
+    if (!loaded.ok()) return;
+    Rig rig(loaded.line);
+    const auto& in = rig.in();
+    const auto station = in.station("Обходная");
+    Console c(41, "Сосед");
+    rig.add(c);
+    rig.talk();
+    c.link->ask_seat(dsp_at(station));
+    rig.talk();
+    rig.run(3);
+    check(c.link->session() != nullptr, "the console sits as the ДСП of Обходная");
+    if (!c.link->session()) return;
+    if (rig.st().stations[ix(station)].control != Control::dsp || rig.st().stations[ix(station)].user != c.user) {
+        ask(c, RequestControl{station, true});
+        for (int i = 0; i < 600 && !rig.st().stations[ix(station)].directive; ++i) rig.run(1);
+        ask(c, AcceptControl{station, true});
+        rig.run(3);
+    }
+    check(rig.st().stations[ix(station)].user == c.user, "Обходная is the console's");
+    for (const auto& inst : std::vector<RouteInstance>(rig.st().routes)) ask(c, CancelRoute{inst.id});
+    rig.run(80);
+    // The console's own table, built from the line's text: the same buttons.
+    const auto theirs = c.link->session()->hello().infra;
+    check(theirs && theirs.get() != &in && theirs->hash == in.hash, "the console has the line of its own, with the server's hash");
+    if (!theirs) return;
+    bool same = theirs->variants.size() == in.variants.size() && !in.variants.empty();
+    for (std::size_t i = 0; same && i < in.variants.size(); ++i)
+        same = theirs->variants[i].name == in.variants[i].name && theirs->variants[i].edge == in.variants[i].edge && theirs->variants[i].station == in.variants[i].station;
+    check(same, "the console has the server's buttons");
+    const auto wanted = in.route("Обходная:Н-IIП в2");
+    check(wanted != RouteId::none && in.at(wanted).via.size() == 1, "the second way has its button");
+    if (wanted == RouteId::none || !same) return;
+    // At the console: Н, the button, track II.
+    const auto* picked = find_route(*theirs, theirs->signal("Обходная:Н"), in.at(wanted).via, SignalId::none, theirs->section("Обходная:IIП"), RouteKind::train);
+    check(picked && picked->key == "Обходная:Н-IIП в2", "the start, the button and the end give the second way at the console");
+    if (!picked) return;
+    SetRoute route;
+    route.start = picked->start;
+    route.end.section = picked->destination;
+    route.kind = RouteKind::train;
+    route.route = static_cast<RouteId>(picked - theirs->routes.data());
+    const auto id = ask(c, route);
+    rig.run(30);
+    const auto standing = [&]() -> const RouteInstance* {
+        for (const auto& inst : rig.st().routes)
+            if (inst.route == wanted) return &inst;
+        return nullptr;
+    };
+    check(c.reply_to(id) && c.reply_to(id)->outcome == Outcome::done, "the command is done");
+    check(standing() && rig.st().routes.size() == 1, "the server has set that way, not the main one");
+    if (!standing()) return;
+    const auto first = standing()->id;
+    ask(c, SetAutoWorking{first, true});
+    rig.run(3);
+    check(standing() && standing()->auto_working, "auto working is on for it");
+    // The train: over a section only this way has, onto track II; the next instance is the same way.
+    const auto& main = in.at(in.route("Обходная:Н-IIП")).sections;
+    auto own = SectionId::none;
+    for (const auto s : in.at(wanted).sections)
+        if (own == SectionId::none && std::find(main.begin(), main.end(), s) == main.end()) own = s;
+    bool over = false, again = false;
+    for (int i = 0; i < 12000 && !again; ++i) {
+        rig.run(1);
+        over = over || (own != SectionId::none && rig.st().sections[ix(own)].occupancy == Occupancy::occupied);
+        again = standing() && standing()->id != first;
+    }
+    check(own != SectionId::none && over, "the train goes by the second way");
+    check(again, "the next route of auto working is by the same way");
+    check(rig.same(c), "the console sees the server's state");
+}
+
 int main() {
     const std::filesystem::path file = std::filesystem::path(OPENRTS_SOURCE_DIR) / "arm" / "demo" / "sim-line.json5";
     auto loaded = sim::load_line(file);
@@ -1365,14 +1718,19 @@ int main() {
         std::fprintf(stderr, "FAIL: the line does not read: %s\n", loaded.error.c_str());
         return 1;
     }
+    check(loaded.line->infra->variants.empty(), "the trainer's own line has no two ways between the same ends: no variant buttons on it");
     test_wire_texts(loaded.line);
     test_room(loaded.line);
     test_sections(loaded.line);
     test_calls(loaded.line);
     test_leavers(loaded.line);
+    test_papers(loaded.line);
     test_rubbish(loaded.line);
     test_flood(loaded.line);
     test_old_console(loaded.line);
+    test_three_yellows(loaded.line);
+    test_invitation_light(loaded.line);
+    test_variant_way();
     if (failures != 0) {
         std::fprintf(stderr, "%d failed\n", failures);
         return 1;

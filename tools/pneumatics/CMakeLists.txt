@@ -1,4 +1,4 @@
-add_executable(openrts_pneumatics_tool src/main.cpp)
+add_executable(openrts_pneumatics_tool src/main.cpp src/catalogue.cpp src/stock.cpp)
 set_target_properties(openrts_pneumatics_tool PROPERTIES OUTPUT_NAME openrts-pneumatics)
 openrts_configure_target(openrts_pneumatics_tool)
 target_link_libraries(openrts_pneumatics_tool PRIVATE openrts_simulation openrts_formats openrts_core)

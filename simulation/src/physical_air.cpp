@@ -4,6 +4,7 @@
 #include <openrts/pneumatics/distributor_292.hpp>
 #include <openrts/pneumatics/distributor_483.hpp>
 #include <openrts/pneumatics/driver_valve_395.hpp>
+#include <openrts/pneumatics/epk_150.hpp>
 #include <openrts/pneumatics/evr_305.hpp>
 #include <openrts/pneumatics/inspect.hpp>
 #include <openrts/pneumatics/network.hpp>
@@ -89,19 +90,24 @@ pn::Plug292 plug_of(const DistributorPlug plug) {
 
 // The 305's valves by the line (the realistic air's step_ep_chamber):
 // not wired, the valves let go; the 395's command; or a DLL's target the
-// РК (`working`, atm) is kept at, within a band.
+// РК (`working`, atm) is kept at, within a band. The РК goes no higher than
+// a full service's cylinder, as in the realistic air (testers: the ЭПТ held
+// applying never takes the cylinders to the pipe's charge): there the brake
+// valve lets go and the lap valve holds it.
 pn::Evr305Command ep_command_of(const CarState& car, const float working) {
     if (!(car.definition->brakes.system & 2)) return pn::Evr305Command::release;
+    const float full = distributor_full_cylinder(distributor_kind(*car.definition), effective_load(car.distributor.load, car.definition->mass));
     switch (car.ep_command) {
-    case EpCommand::apply: return pn::Evr305Command::brake;
+    case EpCommand::apply: return working < full ? pn::Evr305Command::brake : pn::Evr305Command::lap;
     case EpCommand::hold: return pn::Evr305Command::lap;
     case EpCommand::release: return pn::Evr305Command::release;
     default: break;
     }
     if (car.ep < 0.0f) return pn::Evr305Command::release;
     constexpr float band = 0.03f; // atm
-    if (working < car.ep - band) return pn::Evr305Command::brake;
-    if (working > car.ep + band) return pn::Evr305Command::release;
+    const float target = (std::min)(car.ep, full);
+    if (working < target - band) return pn::Evr305Command::brake;
+    if (working > target + band) return pn::Evr305Command::release;
     return pn::Evr305Command::lap;
 }
 
@@ -127,9 +133,19 @@ pn::LoadMode483 load_mode(const CarState& car) {
     }
 }
 
+// The valve of parts keeps its УР itself, its handle where the controller
+// has it (ValvePosition's order is Handle395's).
+bool own_reservoir(const EngineDemands& d) { return d.valve_395 >= 0 && d.valve_395 < static_cast<int>(pn::Handle395::count); }
+
+// The УР it starts from (its controller's else: with the space over the
+// piston in it, what the relay follows).
+float reservoir_of(const EngineDemands& d) { return own_reservoir(d) ? d.valve_395_reservoir : d.equalising; }
+
+// Else what the relay is to do after the УР its controller keeps.
 pn::Handle395 handle_for(const EngineDemands& d) {
+    if (own_reservoir(d)) return static_cast<pn::Handle395>(d.valve_395);
     if (d.emergency) return pn::Handle395::emergency;
-    if (d.pipe_direct && !d.epk_vent) return pn::Handle395::release;
+    if (d.pipe_direct) return pn::Handle395::release;
     if (!d.pipe_feed) return pn::Handle395::lap;
     return pn::Handle395::lap_feed;
 }
@@ -161,9 +177,13 @@ struct PhysicalAir::Built {
         bool valve = false;
         pn::NodeId main{};
         double main_volume{};
+        pn::ValveWay way; // from the main reservoir to the valve, from it to the pipe
         pn::DriverValve395 valve395;
+        bool own_reservoir = false; // this step: it keeps its УР itself
+        double charging = 0.0;      // kgf/cm², what its feed valve is set to
+        double removal = 100.0;     // s for 0.2 kgf/cm² of overcharge, what its stabiliser is set to
         bool epk_fitted = false;
-        pn::LinkId epk{};
+        pn::Epk150 epk;
         float main_set{}; // atm the main reservoir was set to this step
         const formats::WagonDefinition* definition = nullptr;
         // The car and what of its description the network was built from:
@@ -302,11 +322,13 @@ void PhysicalAir::build(const std::vector<CarState>& cars, const AirInputs& inpu
             c.main_volume = main_reservoir_volume(*car.definition->engine);
             c.main = net.add_volume(c.main_volume, absolute(car.main_reservoir));
             const auto& d = (*inputs.demands)[i];
-            c.valve395 = pn::add_driver_valve_395(net, c.main, c.parts.tee(), b->air, devices.valve395, absolute(d.equalising), handle_for(d));
+            c.way = pn::add_valve_way(net, c.main, c.parts.tee(), devices.parts.valve_way);
+            c.valve395 = pn::add_driver_valve_395(net, c.way.main, c.way.pipe, b->air, devices.valve395, absolute(reservoir_of(d)), handle_for(d));
+            c.charging = devices.valve395.charging;
         }
         if (controlled(i, car, inputs)) {
             c.epk_fitted = true;
-            c.epk = net.add_orifice(c.parts.tee(), b->air, devices.parts.epk_exhaust, 0.0);
+            c.epk = pn::add_epk_150(net, c.parts.tee(), b->air, devices.epk150);
         }
         c.end = net.mark();
         c.makeup = (c.parts_483 ? 1u : 0u) | (c.parts_292 ? 2u : 0u) | (c.has_305 ? 4u : 0u) | (c.valve ? 8u : 0u) | (c.epk_fitted ? 16u : 0u) |
@@ -387,7 +409,10 @@ void PhysicalAir::step(std::vector<CarState>& cars, const AirInputs& inputs, con
         const bool rear_open = (car.pipe_ends & pipe_hose_rear) && !(car.pipe_ends & pipe_cock_rear);
         net.set_opening(c.front_vent, front_open ? 1.0 : 0.0);
         net.set_opening(c.back_vent, rear_open ? 1.0 : 0.0);
-        net.set_opening(c.stop, (car.valves & valve_emergency) ? 1.0 : 0.0);
+        // The pipe opened at the engine with the handle elsewhere (ЭТ, the
+        // combined valve, a DLL's vent) as a stop valve opens it.
+        const bool vented = c.valve && demands[i].emergency && own_reservoir(demands[i]) && handle_for(demands[i]) != pn::Handle395::emergency;
+        net.set_opening(c.stop, (car.valves & valve_emergency) || vented ? 1.0 : 0.0);
         if (c.parts_483) {
             net.set_opening(c.release, (car.valves & valve_release) ? 1.0 : 0.0);
             const auto load = load_mode(car);
@@ -403,12 +428,27 @@ void PhysicalAir::step(std::vector<CarState>& cars, const AirInputs& inputs, con
         if (c.valve) {
             const auto& d = demands[i];
             pn::set_handle(net, c.valve395, handle_for(d));
+            c.own_reservoir = own_reservoir(d);
+            if (c.own_reservoir) {
+                const auto& def = b.devices->valve395;
+                auto& rec = records_[i];
+                if (d.valve_395_reservoir != rec.equalising) {
+                    // Set by the controller's side (a start, a УР it kept until now).
+                    net.set_pressure(c.valve395.reservoir, absolute(d.valve_395_reservoir));
+                    net.set_pressure(c.valve395.chamber, absolute(d.valve_395_reservoir));
+                }
+                if (const double charging = d.valve_395_charging; charging != c.charging) pn::set_charging(net, c.valve395, def, c.charging = charging);
+                // The player's time of an overcharge's removal (100 s: the
+                // valve's own data).
+                if (const double seconds = std::clamp(static_cast<double>(overcharge_removal_seconds()), 50.0, 200.0); seconds != c.removal)
+                    pn::set_stabiliser(net, c.valve395, def, pn::stabiliser_setting(def, 100.0 / (c.removal = seconds)));
+            }
             c.main_set = car.main_reservoir;
             net.set_pressure(c.main, absolute(car.main_reservoir));
         }
     }
     for (std::size_t i = 0; i < n; ++i) {
-        if (b.cars[i].epk_fitted) net.set_opening(b.cars[i].epk, demands[i].epk_vent ? 1.0 : 0.0);
+        if (b.cars[i].epk_fitted) pn::set_tripped(net, b.cars[i].epk, demands[i].epk_vent);
     }
     for (std::size_t i = 0; i + 1 < n; ++i) {
         net.set_opening(b.joints[i], inputs.joined[i] ? 1.0 : 0.0);
@@ -424,14 +464,22 @@ void PhysicalAir::step(std::vector<CarState>& cars, const AirInputs& inputs, con
     const int steps = (std::max)(1, static_cast<int>(std::ceil(dt / (b.fine ? fine_substep : coarse_substep))));
     const float h = dt / static_cast<float>(steps);
     for (int s = 0; s < steps; ++s) {
-        // The driver's valves' relay after the УР the controller keeps (in I
-        // the space over the piston fills from the main reservoir itself).
+        // A driver's valve whose controller keeps the УР: the relay after it
+        // (in I the space over the piston fills from the main reservoir
+        // itself). One that keeps its own: only the УР's leaks (its wear's).
         for (std::size_t i = 0; i < n; ++i) {
             const auto& c = b.cars[i];
             if (!c.valve) continue;
             const auto& d = demands[i];
+            if (own_reservoir(d)) {
+                if (inputs.equalising_leak > 0.0f) {
+                    const float ur = gauge(net.pressure(c.valve395.reservoir));
+                    if (ur > 0.0f) net.set_pressure(c.valve395.reservoir, absolute(ur - inputs.equalising_leak / 60.0f * (ur / 5.0f) * h));
+                }
+                continue;
+            }
             net.set_pressure(c.valve395.reservoir, absolute(d.equalising));
-            if (!(d.pipe_direct && !d.epk_vent)) net.set_pressure(c.valve395.chamber, absolute(d.equalising));
+            if (!d.pipe_direct) net.set_pressure(c.valve395.chamber, absolute(d.equalising));
         }
         net.advance(h);
         for (std::size_t i = 0; i < n; ++i) {
@@ -641,7 +689,10 @@ void PhysicalAir::read_back(std::vector<CarState>& cars, const float dt) {
         auto& rec = records_[i];
         car.pipe = (std::max)(gauge(net.pressure(c.parts.tee())), 0.0f);
         car.valve_feed = 0.0f;
+        rec.equalising = -1.0f;
+        rec.epk_seated = c.epk_fitted && net.piston_position(c.epk.breakaway) <= 0.0;
         if (c.valve) {
+            if (c.own_reservoir) rec.equalising = (std::max)(gauge(net.pressure(c.valve395.reservoir)), 0.0f);
             const float after = gauge(net.pressure(c.main));
             // The main reservoir's air the valve fed into the pipe, as the
             // pipe at the engine would take it (the cab's air sounds).
@@ -730,6 +781,9 @@ std::size_t PhysicalAir::emergency_cars() const noexcept {
     return count;
 }
 
+float PhysicalAir::equalising(const std::size_t car) const noexcept { return car < records_.size() ? records_[car].equalising : -1.0f; }
+bool PhysicalAir::epk_seated(const std::size_t car) const noexcept { return car < records_.size() && records_[car].epk_seated; }
+
 std::size_t PhysicalAir::node_count() const noexcept { return built_ ? built_->net.node_count() : 0; }
 std::uint32_t PhysicalAir::substeps() const noexcept { return built_ ? built_->net.substeps() : 0; }
 
@@ -771,8 +825,10 @@ std::optional<AirInspection> PhysicalAir::inspect(const std::vector<CarState>& c
     if (c.valve) {
         out.driver_valve = true;
         chamber(pn::part::main_reservoir, c.main);
+        pn::name_parts(c.way, parts);
         pn::name_parts(c.valve395, parts);
     }
+    if (c.epk_fitted) pn::name_parts(c.epk, parts);
     for (const auto& [name, node] : parts.chambers) chamber(name, node);
     if (i > 0) chamber(pn::part::pipe_ahead, b.cars[i - 1].parts.pipe.cells.back(), 0, true);
     if (i + 1 < n) chamber(pn::part::pipe_behind, b.cars[i + 1].parts.pipe.cells.front(), 0, true);
@@ -811,7 +867,6 @@ std::optional<AirInspection> PhysicalAir::inspect(const std::vector<CarState>& c
     // The end cocks open to the air: the train's ends, or a cock left open.
     if (i == 0 || net.opening(c.front_vent) > 0.0) link(pn::part::front_end, c.front_vent);
     if (i + 1 == n || net.opening(c.back_vent) > 0.0) link(pn::part::back_end, c.back_vent);
-    if (c.epk_fitted) link(pn::part::epk, c.epk);
     if (c.has_accelerator) link(pn::part::accelerator, c.accelerator);
     for (const auto& [name, id] : parts.links) link(name, id);
     if (c.parts_483) link(pn::part::release_valve, c.release);
@@ -897,6 +952,7 @@ void PhysicalAir::save(StateWriter& out) const {
                 a.channel, a.chamber, a.local);
         if (r.spool >= 0.0f) out.put(key + ".483", r.spool, r.working);
         if (r.posed) out.put_array(key + ".pose", r.pose);
+        if (r.equalising >= 0.0f) out.put(key + ".valve", r.equalising, r.epk_seated);
         if (r.posed_292) out.put(key + ".292", r.extra, r.chamber_40, r.ep_working, r.pose_292[0], r.pose_292[1], r.pose_292[2], r.pose_292[3],
                                  r.pose_292[4], r.pose_292[5]);
     }
@@ -943,6 +999,10 @@ void PhysicalAir::restore(const StateReader& in) {
                              r.pose_292[4], r.pose_292[5]);
         if (!r.posed_292) r.extra = r.chamber_40 = r.ep_working = -1.0f;
         if (!in.get("a" + std::to_string(i) + ".auto", a.auto_control, a.auto_load)) a.auto_control = a.auto_load = -1.0f;
+        if (!in.get(key + ".valve", r.equalising, r.epk_seated)) {
+            r.equalising = -1.0f;
+            r.epk_seated = false;
+        }
         // The car's part of a scheme that was taken apart as the game was saved.
         r.part.clear();
         r.part_makeup = 0;

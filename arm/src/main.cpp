@@ -38,6 +38,7 @@
 #include <openrts/core/installation.hpp>
 #include <openrts/core/user_data.hpp>
 #include <openrts/formats/png_file.hpp>
+#include <openrts/platform/event_pump.hpp>
 #include <openrts/platform/power_throttling.hpp>
 #include <openrts/ui/layout.hpp>
 #include <openrts/ui/text.hpp>
@@ -49,6 +50,10 @@
 #endif
 
 #include <GLFW/glfw3.h>
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
@@ -337,10 +342,17 @@ int run(const Options& o) {
         double last = glfwGetTime();
         const double live_until = sim && capturing ? last + o.live : 0.0;
         std::string shown_title = sim ? sim->title() : std::string();
+        // The window's messages: dragged or sized, it stops neither the picture
+        // nor the server's connection.
+        void* native_window = nullptr;
+#ifdef _WIN32
+        if (!capturing) native_window = glfwGetWin32Window(window);
+#endif
+        platform::EventPump events(native_window);
         while (status == 0 && !glfwWindowShouldClose(window)) {
             // The simulator's time runs: a frame each refresh; a scene's lights only blink: a frame each tenth.
-            if (capturing || (sim && !glfwGetWindowAttrib(window, GLFW_ICONIFIED))) glfwPollEvents();
-            else glfwWaitEventsTimeout(0.1);
+            if (capturing || (sim && !glfwGetWindowAttrib(window, GLFW_ICONIFIED))) events.poll(glfwPollEvents);
+            else events.poll([] { glfwWaitEventsTimeout(0.1); });
             if (sim) sim->between_frames();
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplGlfw_NewFrame();

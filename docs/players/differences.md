@@ -101,6 +101,8 @@ Details: [In plain words: mods](../plain/mods.md).
 - Car bodies sway on their springs, each car with its own track errors;
   rail joints of 25 m rails and welded strings (or as in RTS, in the
   settings).
+- A tank car is filled up to the weight it carries, not to the volume RTS
+  counts for it: 68 t of water, not 112.
 - Key hints at the bottom of the screen, the Esc menu, a gamepad.
 - A benchmark in the start menu.
 - "Playing openRTS" in the Discord profile, and joining a friend through

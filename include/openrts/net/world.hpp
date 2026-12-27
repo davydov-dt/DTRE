@@ -5,7 +5,9 @@
 #include <string>
 #include <vector>
 
+#include <openrts/net/play.hpp>
 #include <openrts/net/snapshot.hpp>
+#include <openrts/simulation/cargo.hpp>
 #include <openrts/simulation/train_route.hpp>
 
 namespace openrts::simulation {
@@ -54,6 +56,18 @@ struct CarFile {
     bool engine = false; // .eng
 };
 [[nodiscard]] CarFile car_file(const TrainCar& car);
+
+// A car's loads (CarCargo::kept) as the network carries them (0x461C,
+// car_cargo) and back;
+// a load whose numbers are no numbers is left out.
+[[nodiscard]] OpenrtsCarCargo car_cargo_of(std::uint32_t train, std::uint32_t car, const std::vector<simulation::CarLoad>& loads);
+[[nodiscard]] std::vector<simulation::CarLoad> car_loads(const OpenrtsCarCargo& cargo);
+// The same as a placement keeps them (PlacementCar::cargo): the package's
+// body past the train and the car, empty for a car without loads or with its
+// loaded file's own cargo alone, whole and not named (CarCargo::kept). Back:
+// nullopt when there is none, or it is not openRTS's.
+[[nodiscard]] Bytes placement_cargo(const std::vector<simulation::CarLoad>& loads);
+[[nodiscard]] std::optional<std::vector<simulation::CarLoad>> placement_loads(ByteView cargo);
 
 // A train's display name: its name from the console, else "<number>" from
 // its assignment, else "train <id>".

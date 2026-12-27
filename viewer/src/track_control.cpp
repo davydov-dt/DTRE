@@ -20,6 +20,7 @@
 #include <openrts/simulation/track_traveller.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
+#include <openrts/ui/look.hpp>
 
 #ifdef OPENRTS_HAS_IMGUI
 #include <imgui.h>
@@ -667,6 +668,7 @@ void TrackControl::finish_placement(TrainView& trains) {
                 .kind = static_cast<std::uint16_t>(new_train_kind(net_kind_)),
                 .state = static_cast<std::uint8_t>(net_state_),
                 .chocks = static_cast<std::uint8_t>(std::clamp(net_chocks_, 0, 3)),
+                .own_cargo = placement_.own_cargo,
             };
             network_actions_.place_consist(placement_.consist, placement_.head, options);
             net_number_[0] = 0;
@@ -682,7 +684,7 @@ void TrackControl::finish_placement(TrainView& trains) {
                                : std::nullopt;
     const int state = spawn_state_ == 2 ? 0 : spawn_state_ == 1 ? 1 : -1;
     const auto error = trains.spawn(placement_.consist, placement_.head, spawn_ai_ ? TrainView::Role::ai : TrainView::Role::standing, category,
-                                    state, static_cast<std::uint8_t>(std::clamp(spawn_chocks_, 0, 3)));
+                                    state, static_cast<std::uint8_t>(std::clamp(spawn_chocks_, 0, 3)), placement_.own_cargo);
     if (!error.empty()) {
         message_ = error;
         return;
@@ -734,17 +736,11 @@ void TrackControl::net_spawn_options() {
 void TrackControl::spawn_options() {
     const char* categories[] = {tr("by its cars"), tr("passenger"), tr("freight"), tr("other")};
     ImGui::SetNextItemWidth(150.0f);
+    // For the speed posts (docs/paths.md).
     ImGui::Combo(tr("Train type##spawn"), &spawn_category_, categories, 4);
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s", tr(spawn_category_ == 0 ? "(for the speed posts: passenger with passenger cars or a multiple unit, else freight)"
-                                                      : "(for the speed posts, as the dispatcher's train form)"));
     const char* states[] = {tr("running"), tr("on, standing"), tr("cold")};
     ImGui::SetNextItemWidth(150.0f);
     ImGui::Combo(tr("State##spawn"), &spawn_state_, states, 3);
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s", tr(spawn_state_ == 2   ? "(everything off: no air in the pipe, reservoirs and main reservoirs, pantographs down)"
-                                 : spawn_state_ == 1 ? "(standing ready: its DLLs start on, the air charged)"
-                                                     : "(ready to go, as before)"));
     new_train_chocks(spawn_chocks_);
 }
 
@@ -756,9 +752,21 @@ void TrackControl::draw(TrainView& trains, simulation::SignalSystem* signals) {
         const auto* driven = trains.train();
         if (driven && driven->placed() && driven->front_end()) map_.centre_on(driven->front_end()->pose());
     }
+    const ui::look::Scope editor_look(editor_tab_);
     hud::push_window_style();
-    ImGui::SetNextWindowSize(ImVec2(1150.0f, 720.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(read_only_ ? tr("Map (Ctrl+Alt+F7)###track_control") : tr("Track control (Ctrl+Alt+F7)###track_control"), &open_)) {
+    bool shown = false;
+    if (editor_tab_) {
+        // The editor's tab, beside its Edit tab ("###editor_edit", editor/src/host.cpp).
+        ui::dockable_next_window();
+        ui::dock_next_beside("###editor_edit");
+        const std::string title = std::string(tr("Map##tab")) + "###editor_map";
+        shown = ImGui::Begin(title.c_str(), nullptr, ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoCollapse);
+    } else {
+        ImGui::SetNextWindowSize(ImVec2(1150.0f, 720.0f), ImGuiCond_FirstUseEver);
+        ui::keep_in_game_view("###track_control"); // in the map editor: inside the game's picture
+        shown = ImGui::Begin(read_only_ ? tr("Map (Ctrl+Alt+F7)###track_control") : tr("Track control (Ctrl+Alt+F7)###track_control"), &open_);
+    }
+    if (!shown) {
         ImGui::End();
         hud::pop_window_style();
         return;
@@ -768,6 +776,16 @@ void TrackControl::draw(TrainView& trains, simulation::SignalSystem* signals) {
     if (!centred_ && editor_tab_) {
         centred_ = true;
         map_.centre(map_x(eye_.x), map_z(eye_.z));
+    }
+    // OPENRTS_TEST_PLACE (automated captures; simulation::TestPlace): a
+    // consist being placed there, put with "put".
+    if (static bool asked = false; const char* text = std::exchange(asked, true) ? nullptr : std::getenv("OPENRTS_TEST_PLACE")) {
+        if (const auto test = simulation::read_test_place(text)) {
+            start_placement(trains, test->consist, {.node = test->node, .offset = test->offset});
+            if (!placement_.cars.empty()) map_.centre_on(placement_.cars.front().first, 1.0);
+            placement_.own_cargo = test->cargo;
+            if (test->put) finish_placement(trains);
+        }
     }
     focused_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     poll_routing();
@@ -915,7 +933,8 @@ void TrackControl::draw_map(TrainView& trains, const simulation::SignalSystem* s
             const ImU32 colour = f.kind == 1 ? IM_COL32(230, 230, 230, 220) : f.kind == 2 ? IM_COL32(170, 190, 255, 220) : IM_COL32(0, 190, 0, 200);
             for (const auto& s : f.spans)
                 map_.lines.push_back({.points = map_.along(s.node, s.from, s.to), .colour = colour, .width = 5.0f, .over = true});
-            if (f.spans.empty()) continue;
+            // The interlocking's own are named, not numbered.
+            if (f.spans.empty() || f.number > net::console_standing_route_base) continue;
             if (const auto p = network_->point(f.spans.front().node, f.spans.front().from))
                 map_.marks.push_back({.at = *p, .colour = colour, .letter = std::to_string(f.number), .letter_colour = IM_COL32(0, 0, 0, 255),
                                       .radius = 8.0f});
@@ -989,9 +1008,10 @@ void TrackControl::draw_map(TrainView& trains, const simulation::SignalSystem* s
             map_.lines.push_back({.points = map_.along(s.node, s.from, s.to), .colour = colour, .width = 6.0f, .over = true});
     }
     if (routing_.active) {
-        for (std::size_t i = 0; i < routing_.ask.via.size(); ++i) {
+        const auto numbers = routing_numbers();
+        for (std::size_t i = 0; i < numbers.size(); ++i) {
             if (const auto p = network_->point(routing_.ask.via[i].node, routing_.ask.via[i].offset))
-                map_.marks.push_back({.at = *p, .colour = IM_COL32(0, 110, 255, 255), .letter = std::to_string(i + 1),
+                map_.marks.push_back({.at = *p, .colour = IM_COL32(0, 110, 255, 255), .letter = std::to_string(numbers[i]),
                                       .letter_colour = IM_COL32(255, 255, 255, 255), .radius = 9.0f});
         }
         if (routing_.ask.end) {
@@ -1767,6 +1787,7 @@ void TrackControl::draw_menu(TrainView& trains, simulation::SignalSystem* signal
                             auto& point = plan_.points[j.point];
                             point.branches[n] = static_cast<std::uint32_t>((j.branch + 1) % (std::max<std::size_t>)(node->branch_count(), 1));
                             point.through.clear();
+                            point.places.clear();
                             apply_plan(trains);
                         }
                     }
@@ -1791,7 +1812,12 @@ void TrackControl::draw_menu(TrainView& trains, simulation::SignalSystem* signal
                 ImGui::Separator();
                 if (ImGui::MenuItem(tr("Open for a train route..."))) start_free_routing(*signals, menu_.signal, false, false);
                 if (ImGui::MenuItem(tr("Open for a shunting route..."))) start_free_routing(*signals, menu_.signal, true, false);
-                if (ImGui::MenuItem(tr("Open by the invitation signal..."))) start_free_routing(*signals, menu_.signal, false, true);
+                // No white lens on the mast: nothing to show the invitation by, and the server refuses
+                // the order there; the row says why (its right-hand text).
+                const bool light = menu_.signal >= signals->objects().size() ||
+                                   !simulation::invitation_lamps(signals->heads(), signals->objects()[menu_.signal].heads, signals->config()).missing();
+                if (ImGui::MenuItem(tr("Open by the invitation signal..."), light ? nullptr : tr("no invitation light"), false, light))
+                    start_free_routing(*signals, menu_.signal, false, true);
             }
             if (network_actions_.set_signal && signals && menu_.signal < signals->objects().size()) {
                 ImGui::Separator();
@@ -2287,7 +2313,7 @@ void TrackControl::draw_panel(TrainView& trains, simulation::SignalSystem* signa
         ImGui::BeginDisabled(!placement_.fits);
         if (ImGui::Button(tr("Put it here (Enter)"))) finish_placement(trains);
         ImGui::EndDisabled();
-        ImGui::SameLine();
+        ui::same_line_for(tr("Turn around (Space)"));
         if (ImGui::Button(tr("Turn around (Space)"))) turn_placement(trains);
         if (ImGui::Button(tr("<< 10 m"))) slide_placement(trains, -10.0);
         ImGui::SameLine();
@@ -2306,8 +2332,9 @@ void TrackControl::draw_panel(TrainView& trains, simulation::SignalSystem* signa
         }
         if (network_actions_.place_consist) net_spawn_options();
         else spawn_options();
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextDisabled(tr("Drag a car along the track; click another\ntrack to move it there. Arrows nudge it\n(1 m, Shift 10 m); > is the way it faces."));
+        new_train_cargo(placement_.own_cargo, placement_.layout.own_cargoes);
+        ImGui::PushTextWrapPos(ui::wrap_pos_here());
+        ImGui::TextDisabled("%s", tr("Drag a car along the track; click another track to move it there. Arrows nudge it (1 m, Shift 10 m); > is the way it faces."));
         ImGui::PopTextWrapPos();
     }
     ImGui::TextUnformatted(tr("Trains"));
@@ -2787,6 +2814,16 @@ void TrackControl::routing_banner() {
 #endif
 }
 
+// The points to pass as the server's way passes them (marked in any order).
+std::vector<std::size_t> TrackControl::routing_numbers() const {
+    simulation::RouteLeg leg;
+    if (routing_.preview && routing_.preview->ok)
+        for (const auto& s : routing_.preview->spans) leg.spans.push_back({.node = s.node, .forward = s.forward, .from = s.from, .to = s.to, .start = leg.length()});
+    std::vector<simulation::TrackLocation> places;
+    for (const auto& v : routing_.ask.via) places.push_back({v.node, v.offset});
+    return simulation::passing_numbers(leg, places);
+}
+
 void TrackControl::routing_menu() {
 #ifdef OPENRTS_HAS_IMGUI
     auto& r = routing_;
@@ -2824,7 +2861,7 @@ void TrackControl::routing_menu() {
         }
     }
     ImGui::Separator();
-    if (!r.ask.via.empty() && ImGui::MenuItem(tr("Remove the last point to pass"))) {
+    if (!r.ask.via.empty() && ImGui::MenuItem(trf("Remove the point to pass %zu", routing_numbers().back()).c_str())) {
         r.ask.via.pop_back();
         r.dirty = true;
     }

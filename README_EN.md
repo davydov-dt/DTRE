@@ -376,7 +376,7 @@ start menu's "Information" tab and the game panel's "Controls".
 | RMB + mouse, WASD, Q/E, Shift | free camera |
 | F | free / orbit camera |
 | V | camera follows the train |
-| F3 | view from the first car (an orbit round it), again from the last, again back; the train is still driven with the cab keys |
+| F3 | view from the first car (an orbit round it), again from the last, again back; the train is still driven with the cab keys, of the desk the engineer is at |
 | Wheel / Ctrl+wheel | outside the cab: nearer and farther / zoom (the field of view; Ctrl+wheel in the cab too) |
 | Num+ / Num− | field of view narrower / wider, as RTS (15–90°) |
 | T | the track diagram (yellow lines; off by default, remembered) |
@@ -459,6 +459,11 @@ in `viewer_state.ini` gives a button another key (`gamepad_rt=A`,
 as the keyboard and the mouse"); keyboards with a gamepad mode (Wooting's
 and the like) are gamepads to Windows too.
 
+**A control desk, a joystick or a wheel of your own** works the cab's
+controls directly: the handle in the cab stands where the real one does, in
+any locomotive, a DLL's too. Assigned in Esc → "Controls" → "Desks and
+joysticks" ([more](docs/control-desk.md)).
+
 | Gamepad | Action |
 |---|---|
 | RT / LT | A / D: the controller |
@@ -488,6 +493,7 @@ and the like) are gamepads to Windows too.
 | `openrts-dllhost32 --probe <folder>` | versions and layouts of every locomotive DLL |
 | `openrts_asset_dump` | resolve assets the way RTS looks them up; `--lights <route\|all>` counts the placed shapes' lamps by kind |
 | `openrts-net-dump` | an RTS server's snapshot package by package; `--root`/`--route` check it against the route |
+| `tools/cab-api/cab_client.py` | an example of your own program to the cab (Python): gauges, lamps, the controls worked ([protocol](docs/controls-api.md)) |
 | `tools/render-check/render_check.py` | render check (Python): ten scenes in several variants (the frame's encoding, PBR, the sky's light, RTS's dome, the RTS path), captures as PNG, the HDR frame's light by region, GPU time, bindings, video memory (`docs/experimental-effects.md`, "The frame's encoding", "Physically based light", "The sky's light") |
 
 ## Layout

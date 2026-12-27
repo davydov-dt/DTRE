@@ -241,7 +241,7 @@ public:
     // The server records the talks (its hello; a console hears it in the chat).
     [[nodiscard]] bool voice_recorded() const noexcept { return voice_recorded_; }
     void send_chat(const net::ChatMessage& message);
-    // By UDP while the datagrams get through, else TCP.
+    // By UDP while the datagrams get through, else TCP (RtsConnection::send_voice).
     void send_voice(const net::VoiceFrame& frame);
     // What came since the last take (the chat's lines, the talks' frames).
     [[nodiscard]] std::vector<net::ChatMessage> take_chat() { return std::exchange(chat_in_, {}); }
@@ -519,6 +519,14 @@ private:
     std::map<std::uint32_t, std::uint64_t> matched_;
     std::map<std::uint32_t, double> unmatched_since_;
     void match_stamps(double t);
+    // Where the cars go to be worked, as the server tells it (docs/cargo.md,
+    // "Destinations"): the places by number, the cars by their CarId; shown
+    // on this game's cars of the trains whose structure is the server's.
+    std::map<std::uint32_t, net::v2::WorkPlace> work_places_;
+    std::map<std::uint64_t, net::v2::CarDestination> car_destinations_;
+    bool car_works_changed_ = false;
+    double car_works_shown_at_ = -1.0;
+    void show_car_works(TrainView& trains, double t);
     [[nodiscard]] net::v2::Stamp stamp(std::uint32_t train) const;
     std::map<std::uint32_t, double> structure_asked_;
     std::set<std::uint32_t> structure_differed_;
@@ -731,6 +739,7 @@ private:
     };
     std::vector<PowerReport> power_reports_; // the relayed 0x4649 of the last seconds
     std::optional<net::ConsoleNext> next_routes_;
+    std::optional<net::ConsoleNext> next_standing_; // what of the next answer stands set already (openrts_console_standing)
     std::optional<net::ConsoleRouteAnswer> route_answer_;
     std::optional<net::RouteHash> server_route_hash_;
     bool hello_answered_ = false;

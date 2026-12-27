@@ -12,10 +12,12 @@ add_library(openrts_dispatch STATIC
     src/frame.cpp
     src/legend_window.cpp
     src/line_desk.cpp
+    src/graph_forms.cpp
     src/sounds.cpp
     src/train_card.cpp
     src/object_window.cpp
     src/queue_journal.cpp
+    src/sheet_table.cpp
     src/sheets.cpp
     src/sheets_dsp.cpp
     src/sheets_queue.cpp
@@ -25,6 +27,7 @@ add_library(openrts_dispatch STATIC
     src/sheets_graph.cpp
     src/station_window.cpp
     src/timetable_desk.cpp
+    src/train_papers.cpp
     src/workplace.cpp)
 openrts_configure_target(openrts_dispatch)
 # The consoles in work (client.hpp, desk.hpp) talk to the interlocking through

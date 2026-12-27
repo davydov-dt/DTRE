@@ -24,6 +24,12 @@ struct DrawSettings {
     double radius = 300.0;    // m, each corner's (less where its legs are short)
     double transition = 0.0;  // m, each curve's transitions in and out
     double vertical_radius = 5000.0; // m, where the grade changes (less where short)
+    // The profile along the ground (track/ground_profile.hpp), no steeper
+    // than `max_grade` (rise over run): the ground's height at a route
+    // place, nothing where there is none. Not given: straight between the
+    // ends' heights.
+    std::function<std::optional<double>(double x, double z)> ground{};
+    double max_grade = 0.010;
 };
 
 // An alignment drawn: its origin (the first point, in the route's metres),
@@ -33,6 +39,13 @@ struct DrawnAlignment {
     std::vector<AlignmentPoint> points;
     std::vector<ProfilePoint> profile;
     std::vector<AlignmentIssue> issues;
+    // Its profile along the ground (none: there is none, or not asked).
+    struct AlongGround {
+        double steepest = 0.0;        // rise over run
+        double cut = 0.0, fill = 0.0; // m: the deepest under the ground, the highest over it
+        bool over_limit = false;      // the ends' heights are too far apart for the limit
+    };
+    std::optional<AlongGround> along_ground;
     [[nodiscard]] bool ok() const noexcept { return points.size() >= 2; }
     // Into an alignment's component (its joints left as they are).
     void apply(TrackAlignment& alignment) const {
@@ -46,8 +59,9 @@ struct DrawnAlignment {
 // alignment goes on from: the first leg along its heading, the first point
 // put on that line) and/or to `end` (the last leg into it, a corner added
 // on its line). Heights: from the start's and the end's, their grades kept
-// near them, straight between; without an end, the last point's. Its
-// joints are left free (join() them to the connectors).
+// near them, between them along the ground as the settings say, else
+// straight; without an end, the last point's. Its joints are left free
+// (join() them to the connectors).
 [[nodiscard]] DrawnAlignment draw_alignment(const std::optional<Connector>& start, std::span<const glm::dvec3> points,
                                             const std::optional<Connector>& end, const DrawSettings& settings);
 

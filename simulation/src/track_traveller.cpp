@@ -229,6 +229,13 @@ TrackPoint TrackTraveller::pose() const {
 std::optional<NodeStep> next_vector_node(const TrackNetwork& network, const std::uint32_t node, const bool forward,
                                         MoveStop& stop, std::vector<std::uint32_t>* visited) {
     NodeStep step;
+    if (!next_vector_node(network, node, forward, stop, visited, step)) return std::nullopt;
+    return step;
+}
+
+bool next_vector_node(const TrackNetwork& network, const std::uint32_t node, const bool forward, MoveStop& stop,
+                      std::vector<std::uint32_t>* visited, NodeStep& step) {
+    step.junctions.clear();
     stop = MoveStop::completed;
     const auto arrival = follow(network, node, forward ? 1 : 0,
                                 [&](const std::uint32_t junction, const bool facing, const std::uint32_t branch) {
@@ -236,6 +243,21 @@ std::optional<NodeStep> next_vector_node(const TrackNetwork& network, const std:
                                     if (visited) visited->push_back(junction);
                                     const auto* state = network.junction(junction);
                                     return facing || !state || state->selected == branch;
+                                },
+                                stop);
+    if (!arrival) return false;
+    step.node = arrival->node;
+    step.forward = arrival->forward;
+    return true;
+}
+
+std::optional<NodeStep> node_ahead(const TrackNetwork& network, const std::uint32_t node, const bool forward) {
+    NodeStep step;
+    auto stop = MoveStop::completed;
+    const auto arrival = follow(network, node, forward ? 1 : 0,
+                                [&](const std::uint32_t junction, const bool facing, const std::uint32_t branch) {
+                                    step.junctions.push_back({.junction = junction, .facing = facing, .branch = branch});
+                                    return true;
                                 },
                                 stop);
     if (!arrival) return std::nullopt;

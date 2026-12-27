@@ -8,6 +8,7 @@
 #include <openrts/pneumatics/distributor_292.hpp>
 #include <openrts/pneumatics/distributor_483.hpp>
 #include <openrts/pneumatics/driver_valve_395.hpp>
+#include <openrts/pneumatics/epk_150.hpp>
 #include <openrts/pneumatics/evr_305.hpp>
 #include <openrts/pneumatics/network.hpp>
 
@@ -37,8 +38,10 @@ struct NamedParts {
 // A device's own parts appended to `out`.
 void name_parts(const Distributor483& d, NamedParts& out);
 void name_parts(const DriverValve395& v, NamedParts& out);
+void name_parts(const ValveWay& w, NamedParts& out);
 void name_parts(const Distributor292& d, NamedParts& out);
 void name_parts(const Evr305& e, NamedParts& out);
+void name_parts(const Epk150& e, NamedParts& out);
 
 // The names of what a car's assembly and its owner add (the pipe, the
 // hoses, the reservoirs, the cocks and the valves at the car).
@@ -60,7 +63,6 @@ inline constexpr const char* back_end = "back end cock open to the air";
 inline constexpr const char* stop_valve = "stop valve";
 inline constexpr const char* release_valve = "release valve (WC to the air)";
 inline constexpr const char* release_valve_292 = "release valve (AR to the air)";
-inline constexpr const char* epk = "EPK exhaust";
 inline constexpr const char* accelerator = "accelerator (292, 305)"; // the old model's 292 on the pipe of parts
 inline constexpr const char* independent = "254: the independent brake's cylinder pressure"; // an engine's, the old model's
 } // namespace part

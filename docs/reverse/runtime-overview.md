@@ -68,7 +68,11 @@ Per frame:
 4. AI/static trains are (re)spawned when the camera moved more than
    `updatetrains` distance (`0x4232A8`).
 5. `dt = timeGetTime() delta`, clamped to **8..1000 ms**; game clock advances
-   by `dt` (wraps at 86400 s; `+`/`-` keys shift time).
+   by `dt` (wraps at 86400 s). Faster time (Ctrl+= / Ctrl+-, `0x61D608`,
+   1..48, not in a network game): step 8's `0x424488(dt)` runs that many times
+   a frame, the clock by `dt` with each (`0x550DF4`). Without a scenario = and
+   - move the clock alone (`0x44DC43`, the setting `timeacceleration`;
+   `activities.md`).
 6. Network tick (`0x52CD20`), activity tick (`0x530D4C`).
 7. Input (`0x4121BC`).
 8. **Simulation**: `0x424488(dt)` then `0x44AB7C(dt)`.

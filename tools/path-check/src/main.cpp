@@ -4,6 +4,7 @@
 // openrts-path-check <installation root> <route> x --station-routes <station|*>  (the station routes as the КЛУБ's map lays them)
 // openrts-path-check <installation root> <route> x [path...] --ek-drive <track> [--ek-branch <junction> <branch>]... [--ek-move <node> <node>]... [--ek-file <corrections>] [--ek-k1 <m>]...
 //     (the ЭК's target along each path; OPENRTS_EK_VERBOSE=1: its state and the way's limits too)
+// openrts-path-check <installation root> <route> x --ek-order <station|*>  (track numbers entered one after another on each station track, against each entered first)
 // openrts-path-check <installation root> <route> x --ek-node <node>  (a node's line number, signals, neighbours; a switch's curves)
 //
 // Drives a consist with the test driver along route paths (docs/paths.md):
@@ -108,6 +109,8 @@ int main(int argc, char** argv) {
     bool together = false;
     double following = 0.0;
     bool mileposts = false; // --mileposts: Engine::CurrentMilepost every 10 s
+    std::string savpe_voice;       // --savpe-voice <folder>: another voice of the route's
+    bool savpe_doors_first = false; // --savpe-doors-first: "двери закрываются" before the next stop
     std::vector<std::filesystem::path> mounts; // --mount <folder | zip>: a mod's (as the viewer's --mount)
     for (int i = 4; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -118,6 +121,10 @@ int main(int argc, char** argv) {
             seconds = std::atof(argv[++i]);
         } else if (arg == "--mileposts") {
             mileposts = true;
+        } else if (arg == "--savpe-voice" && i + 1 < argc) {
+            savpe_voice = argv[++i];
+        } else if (arg == "--savpe-doors-first") {
+            savpe_doors_first = true;
         } else if (arg == "--together") {
             together = true;
         } else if (arg == "--following" && i + 1 < argc) {
@@ -129,9 +136,11 @@ int main(int argc, char** argv) {
         } else if (arg == "--replan" || arg == "--savpe") {
         } else if (arg == "--ek" && i + 2 < argc) {
             i += 2;
-        } else if ((arg == "--ek-drive" || arg == "--ek-node" || arg == "--ek-file" || arg == "--ek-k1") && i + 1 < argc) {
+        } else if ((arg == "--ek-drive" || arg == "--ek-node" || arg == "--ek-file" || arg == "--ek-k1" || arg == "--ek-order") && i + 1 < argc) {
             ++i;
-        } else if ((arg == "--ek-branch" || arg == "--ek-move") && i + 2 < argc) {
+        } else if (arg == "--ek-route" && i + 1 < argc) {
+            ++i;
+        } else if ((arg == "--ek-branch" || arg == "--ek-move" || arg == "--ek-enter") && i + 2 < argc) {
             i += 2;
         } else if (arg == "--way" && i + 4 < argc) {
             i += 4;
@@ -154,6 +163,7 @@ int main(int argc, char** argv) {
     }
     if (!mounts.empty()) vfs.build_index();
     const auto route = *core::VirtualPath::parse("ROUTES/" + route_name);
+    assets::mount_route_trains(vfs, route);
     std::string error;
     auto network = simulation::TrackNetwork::load(vfs, route, &error);
     if (!network) {
@@ -175,7 +185,7 @@ int main(int argc, char** argv) {
     }
     simulation::SignalSystem signals(*network, config, scripts, std::move(placements));
     simulation::Dispatcher dispatcher(*network);
-    signals.set_authority([&](const simulation::Train& train) { return dispatcher.authority_ahead(train.id()); });
+    signals.set_authority([&](const simulation::Train& train) { return dispatcher.reserved_way(train.id()); });
     const auto definition = formats::load_route_definition(vfs, route);
     simulation::SpeedLimits limits(*network, definition.ok() ? definition.speed_limit : 0.0f);
     std::printf("%s: %zu signal heads, %zu limit posts, route limit %.0f km/h\n", route_name.c_str(), signals.heads().size(),
@@ -477,6 +487,66 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    // --ek-order <station|*>: a train standing on each of the station's
+    // tracks (a quarter, half and three quarters along it, facing either
+    // way), each of the station's numbers entered after each other one: the
+    // ЭК's target must be the one the number entered first gives. "@<file>"
+    // as for --station-routes.
+    for (int a = 4; a + 1 < argc; ++a) {
+        if (std::string(argv[a]) != "--ek-order") continue;
+        std::string station = argv[a + 1];
+        if (!station.empty() && station[0] == '@') {
+            std::ifstream in(std::filesystem::path(station.substr(1)), std::ios::binary);
+            std::getline(in, station);
+            while (!station.empty() && station.back() == '\r') station.pop_back();
+        }
+        const auto database = formats::load_route_database(vfs, route);
+        const auto item_unit = simulation::signal_units_by_item(*network, database);
+        simulation::ElectronicMap map(*network, database, simulation::map_signals(signals, item_unit, database));
+        (void)simulation::load_ek_corrections(map, vfs, route.str());
+        std::map<std::uint32_t, std::uint32_t> item_of; // signal object -> TDB item
+        for (const auto& head : signals.heads()) item_of.emplace(head.object, head.track_item);
+        const auto shown = [&](const simulation::EkTarget& target) -> std::string {
+            if (!target.matched) return "без ЭК";
+            if (!target.has_target) return "no target";
+            const auto it = item_of.find(target.object);
+            const auto unit = it == item_of.end() || it->second >= item_unit.size() ? -1 : item_unit[it->second];
+            const auto name = unit < 0 ? std::string("?") : database.signal_units[static_cast<std::size_t>(unit)].name;
+            return name + " " + std::to_string(static_cast<int>(target.distance)) + " m";
+        };
+        std::map<std::string, std::set<std::uint32_t>> numbers;
+        for (const auto& t : map.tracks()) numbers[t.station].insert(t.number);
+        std::size_t asked = 0, other = 0;
+        for (const auto& t : map.tracks()) {
+            if ((station != "*" && t.station != station) || t.spans.empty()) continue;
+            const auto& span = t.spans[t.spans.size() / 2];
+            auto entered = numbers[t.station];
+            entered.insert({1, 2});
+            for (const double part : {0.25, 0.5, 0.75})
+                for (const bool forward : {true, false}) {
+                    const double at = span.from + (span.to - span.from) * part;
+                    std::map<std::uint32_t, simulation::EkTarget> first;
+                    std::map<std::uint32_t, simulation::EkState> states;
+                    for (const auto n : entered) first[n] = map.update(states[n], *network, span.node, at, forward, n, {});
+                    for (const auto before : entered)
+                        for (const auto n : entered) {
+                            if (n == before) continue;
+                            auto state = states[before];
+                            const auto then = map.update(state, *network, span.node, at, forward, n, {});
+                            const auto& was = first[n];
+                            ++asked;
+                            if (then.matched == was.matched && then.has_target == was.has_target && then.object == was.object
+                                && std::abs(then.distance - was.distance) < 1.0)
+                                continue;
+                            ++other;
+                            std::printf("'%s' track %s, %.0f of %u %s: %u after %u: %s, entered first: %s\n", t.station.c_str(), t.name.c_str(), at, span.node,
+                                        forward ? "+" : "-", n, before, shown(then).c_str(), shown(was).c_str());
+                        }
+                }
+        }
+        std::printf("%zu entered after another, %zu with another answer\n", asked, other);
+        return 0;
+    }
     // --ek-node <node>: the ЭК's line data of a vector node: its line
     // track number, single or not, its train signals (name, offset, way)
     // and, every 250 m, the nearest other track's point (its line number,
@@ -505,7 +575,8 @@ int main(int argc, char** argv) {
                 }
             return 0;
         }
-        std::printf("node %u: %.0f m, line %u%s\n", probe, n->length, map.line_number(probe), map.single_line(probe) ? " single" : "");
+        std::printf("node %u: %.0f m, line %u%s\n", probe, n->length, map.line_number(probe),
+                    map.one_track_line(probe) ? " single, one track" : map.single_line(probe) ? " single" : "");
         for (std::size_t e = 0; e < n->pins.size() && e < 2; ++e) {
             const auto* j = network->node(n->pins[e].node);
             std::printf("  end %zu: node %u", e, n->pins[e].node);
@@ -565,6 +636,11 @@ int main(int argc, char** argv) {
     // (0 its first) instead (a train set onto another track of a station);
     // --ek-move <node> <node>: its points on the first node on the second.
     // --ek-k1 <m>: К1 entered there (metres along the path; again for more).
+    // --ek-route <n>: driven along the station's route n of --station-routes
+    // instead of the paths ("n,m": one after the other; again for more:
+    // each on its own; "*": every one out of a station track, that track's
+    // number entered);
+    // --ek-enter <m> <track>: another number entered there on the way.
     for (int a = 4; a + 1 < argc; ++a) {
         if (std::string(argv[a]) != "--ek-drive") continue;
         const auto number = static_cast<std::uint32_t>(std::atoi(argv[a + 1]));
@@ -623,13 +699,48 @@ int main(int argc, char** argv) {
         std::vector<double> k1_at;
         for (int b = 4; b + 1 < argc; ++b)
             if (std::string(argv[b]) == "--ek-k1") k1_at.push_back(std::atof(argv[b + 1]));
+        std::vector<std::pair<double, std::uint32_t>> entries;
+        for (int b = 4; b + 2 < argc; ++b)
+            if (std::string(argv[b]) == "--ek-enter") entries.emplace_back(std::atof(argv[b + 1]), static_cast<std::uint32_t>(std::atoi(argv[b + 2])));
+        std::sort(entries.begin(), entries.end());
         for (int b = 4; b + 2 < argc; ++b) {
             const std::string flag = argv[b];
             if (flag == "--ek-branch" || flag == "--ek-move")
                 (flag == "--ek-branch" ? forced : moved)[static_cast<std::uint32_t>(std::atoi(argv[b + 1]))] =
                     static_cast<std::uint32_t>(std::atoi(argv[b + 2]));
         }
+        struct Drive {
+            std::string title;
+            std::vector<simulation::RouteLeg> legs;
+            std::uint32_t number{};
+        };
+        std::vector<Drive> drives;
+        for (int b = 4; b + 1 < argc; ++b) {
+            if (std::string(argv[b]) != "--ek-route") continue;
+            if (std::string(argv[b + 1]) == "*") {
+                for (const auto& r : map.routes()) {
+                    if (r.alternative != 0 || r.shunting || !r.from_track) continue;
+                    const auto own = static_cast<std::uint32_t>(std::atoi(map.tracks()[*r.from_track].name.c_str()));
+                    if (own != 0) drives.push_back({r.station + " route " + std::to_string(r.route) + " '" + r.name + "'", {r.leg}, own});
+                }
+                continue;
+            }
+            // "n,m": one after the other.
+            Drive drive{.number = number};
+            std::istringstream numbers(argv[b + 1]);
+            for (std::string n; std::getline(numbers, n, ',');) {
+                const auto of_route = static_cast<std::size_t>(std::atoi(n.c_str()));
+                for (const auto& r : map.routes()) {
+                    if (r.route != of_route || r.alternative != 0) continue;
+                    drive.title += (drive.title.empty() ? r.station : std::string(",")) + " route " + n + " '" + r.name + "'";
+                    drive.legs.push_back(r.leg);
+                }
+            }
+            if (!drive.legs.empty()) drives.push_back(std::move(drive));
+        }
+        const bool by_routes = !drives.empty();
         for (const auto& path : paths) {
+            if (by_routes) break;
             auto plan = simulation::plan_from_path(*network, path, &error);
             if (!plan) continue;
             for (auto& point : plan->points) {
@@ -644,13 +755,18 @@ int main(int argc, char** argv) {
                 std::printf("%s %s: %s\n", path.id.c_str(), path.file.c_str(), built.error.c_str());
                 continue;
             }
-            std::printf("%s %s, track %u entered:\n", path.id.c_str(), path.file.c_str(), number);
+            drives.push_back({path.id + " " + path.file, built.legs, number});
+        }
+        for (const auto& [title, legs, first_number] : drives) {
+            std::printf("%s, track %u entered:\n", title.c_str(), first_number);
+            auto entered = first_number;
+            std::size_t entry = 0;
             simulation::EkState state;
             std::string last, left;
             double done = 0.0;
             std::size_t k1_done = 0;
             std::sort(k1_at.begin(), k1_at.end());
-            for (const auto& leg : built.legs) {
+            for (const auto& leg : legs) {
                 std::optional<simulation::TrackLocation> before;
                 for (double d = 0.0;; d += 5.0) {
                     const double here = (std::min)(d, leg.length());
@@ -664,7 +780,12 @@ int main(int argc, char** argv) {
                             if (s->forward == at->forward && s->offset > low && s->offset <= high) passed.push_back(s->object);
                     }
                     for (; k1_done < k1_at.size() && k1_at[k1_done] <= done + here; ++k1_done) ++state.branch_requests;
-                    const auto target = map.update(state, *network, at->node, at->offset, at->forward, number, passed);
+                    for (; entry < entries.size() && entries[entry].first <= done + here; ++entry) {
+                        entered = entries[entry].second;
+                        std::printf("  %7.0f m: %u entered\n", done + here, entered);
+                        last.clear();
+                    }
+                    const auto target = map.update(state, *network, at->node, at->offset, at->forward, entered, passed);
                     if (target.branch != simulation::EkBranch::none) {
                         static constexpr const char* answers[] = {"", "taken", "без ЭК", "no fork here", "too far", "one line this way"};
                         std::printf("  %7.0f m: К1 %s%s%s", done + here, answers[static_cast<int>(target.branch)],
@@ -687,15 +808,22 @@ int main(int argc, char** argv) {
                         std::printf("  %7.0f m (node %u %s %.0f): %s%s\n", done + here, at->node, at->forward ? "+" : "-", at->offset, key.c_str(),
                                     target.has_target ? (" at " + std::to_string(static_cast<int>(target.distance)) + " m").c_str() : "");
                         if (std::getenv("OPENRTS_EK_VERBOSE"))
-                            std::printf("            table %d route %s chain %zu along %.0f exit_until %s left_exit %s leaving '%s'%s latched %d\n",
+                            std::printf("            table %d route %s chain %zu along %.0f exit_until %s left_exit %s leaving '%s'%s latched %d%s\n",
                                         state.table ? 1 : 0,
                                         state.route ? (map.routes()[*state.route].station + " " + map.routes()[*state.route].name).c_str() : "-",
                                         state.chain.size(), state.along, state.exit_until ? name_of(*state.exit_until).c_str() : "-",
                                         state.left_exit ? name_of(state.left_exit->object).c_str() : "-", state.leaving.c_str(),
-                                        state.leaving_own ? " own" : "", state.latched_off ? 1 : 0);
+                                        state.leaving_own ? " own" : "", state.latched_off ? 1 : 0, state.without_track ? " without_track" : "");
+                        if (std::getenv("OPENRTS_EK_VERBOSE"))
+                            for (const auto k : state.chain) {
+                                const auto& r = map.routes()[k];
+                                std::printf("            chain: route %zu '%s' %.0f m:", r.route, r.name.c_str(), r.length);
+                                for (const auto& s : r.signals) std::printf(" %s at %.0f", name_of(s.object).c_str(), s.distance);
+                                std::printf("\n");
+                            }
                         // The limits of the ЭК's way (as the game's КЛУБ gets them; a passenger train) and the train's own.
                         if (std::getenv("OPENRTS_EK_VERBOSE") && target.matched) {
-                            const auto way = map.way(state, *network, at->node, at->offset, at->forward, number);
+                            const auto way = map.way(state, *network, at->node, at->offset, at->forward, entered);
                             std::vector<std::pair<float, double>> ahead;
                             for (const auto& part : way.parts)
                                 limits.limits_on(part.node, part.entry, part.exit, part.forward, part.distance, simulation::TrainCategory::passenger, ahead);
@@ -716,7 +844,9 @@ int main(int argc, char** argv) {
     }
     // --savpe: each path's stops as openRTS's САВПЭ sees them (simulation/
     // savpe.hpp): the platforms in order, their kind, km and the voice of
-    // their name found in the installed САВПЭ's script.
+    // their name found in the installed САВПЭ's script. With --savpe-voice or
+    // --savpe-doors-first (a train's choice in the timetable maker) every
+    // announcement is printed.
     if (std::find(argv + 4, argv + argc, std::string("--savpe")) != argv + argc) {
         const auto script_path = core::VirtualPath::parse("TRAINS/TRAINSET/mdd_Libraries/Usavp/Usavp.sms");
         const auto script = script_path && vfs.exists(*script_path) ? formats::load_sound_script(vfs, *script_path) : formats::SoundScript{};
@@ -725,6 +855,9 @@ int main(int argc, char** argv) {
         std::vector<std::string> stations;
         for (const auto& point : formats::load_route_database(vfs, route).points)
             if (!point.station.empty()) stations.push_back(point.station);
+        // The train signals, for the speed over switches (as the game's maker).
+        const auto unit_base = formats::load_route_database(vfs, route);
+        const auto guards = simulation::map_signals(signals, simulation::signal_units_by_item(*network, unit_base), unit_base);
         std::printf("САВПЭ voices: %zu lines\n", lines.size());
         for (const auto& line : lines)
             std::printf("  line %u: %zu trains, %zu points, odd trains %s, next '%s' doors '%s' welcome '%s' all '%s' terminus '%s'\n",
@@ -738,8 +871,9 @@ int main(int argc, char** argv) {
             if (!built.ok()) continue;
             auto stops = simulation::savpe_stops(*network, built);
             // The installed САВПЭ's voices and the route's own (as the game finds them).
-            const auto voicing = simulation::savpe_voice_stops(stops, lines, script_path ? std::optional(script_path->parent()) : std::nullopt, vfs,
-                                                               route_name);
+            const auto script_folder = script_path ? std::optional(script_path->parent()) : std::nullopt;
+            const auto choices = simulation::savpe_voice_choices(stops, lines, script_folder, vfs, route_name);
+            const auto voicing = simulation::savpe_voice_stops(stops, lines, script_folder, vfs, route_name, savpe_voice);
             const int line = voicing.line;
             // The kinds by the base after the voices are found (as the game: the maker's and the window's).
             simulation::savpe_mark_halts(stops, stations);
@@ -749,10 +883,15 @@ int main(int argc, char** argv) {
                         line >= 0 ? static_cast<int>(lines[static_cast<std::size_t>(line)].route) : -1);
             if (voicing.own_files > 0)
                 std::printf("  own voices: %zu files, %zu stops voiced by them\n", voicing.own_files, voicing.own);
-            const auto base = [](const std::string& f) {
+            for (std::size_t c = 1; c < choices.size(); ++c)
+                std::printf("  another voice: %s, %td stops\n", choices[c].name.c_str(), std::count(choices[c].says.begin(), choices[c].says.end(), 1));
+            if (!savpe_voice.empty()) std::printf("  by the voice %s: %s, %zu stops\n", savpe_voice.c_str(), voicing.voice_found ? "there" : "not there", voicing.voice_stops);
+            const auto base = [&](const std::string& f) {
                 auto at = f.find_last_of('/');
-                // A numbered phrase with its train's folder: "6409_6410_moscow_nara/10.wav".
-                if (at != std::string::npos && at > 0 && at + 1 < f.size() && f[at + 1] >= '0' && f[at + 1] <= '9')
+                // A numbered phrase with its train's folder: "6409_6410_moscow_nara/10.wav"; a file of the voice asked for with its folder.
+                if (at != std::string::npos && at > 0 && at + 1 < f.size() &&
+                    ((f[at + 1] >= '0' && f[at + 1] <= '9') ||
+                     (!savpe_voice.empty() && core::fold_case(f.substr(0, at)).ends_with('/' + core::fold_case(savpe_voice)))))
                     if (const auto up = f.find_last_of('/', at - 1); up != std::string::npos) at = up;
                 return f.substr(at + 1);
             };
@@ -765,7 +904,7 @@ int main(int argc, char** argv) {
                 };
                 std::printf("  %-28s %-7s at %8.0f m, platform %4.0f m, km %7.2f  name [%s] approach [%s] arrival [%s]%s\n",
                             s.name.c_str(), s.station ? "station" : "halt", s.far, s.length, s.km, base(s.voice).c_str(),
-                            join(s.approach).c_str(), join(s.arrival).c_str(), s.own ? " own" : "");
+                            join(s.approach).c_str(), join(s.arrival).c_str(), s.chosen ? " chosen" : s.own ? " own" : "");
             }
             // The device along the path, as the game drives it: standing 20 s
             // at each stop, 15 m/s between them. What it says, and whether
@@ -780,6 +919,7 @@ int main(int argc, char** argv) {
                 std::vector<double> along;
                 for (const auto& s : stops) along.push_back((s.leg < leg_start.size() ? leg_start[s.leg] : 0.0) + s.far);
                 simulation::SavpeDevice device(stops, along, voicing.phrases);
+                device.set_doors_first(savpe_doors_first);
                 std::size_t said = 0, silent = 0, missing = 0;
                 std::string first_words;
                 const auto hear = [&](const std::vector<simulation::SavpeAnnouncement>& heard) {
@@ -800,6 +940,10 @@ int main(int argc, char** argv) {
                             words += (words.empty() ? "" : " + ") + base(f);
                         }
                         if (first_words.empty()) first_words = words;
+                        if (!savpe_voice.empty() || savpe_doors_first) {
+                            static constexpr const char* kinds[] = {"welcome", "leaving for", "arriving at", "last stop ahead"};
+                            std::printf("  САВПЭ says, %s %s: %s\n", kinds[static_cast<std::size_t>(a.kind)], stops[a.stop].name.c_str(), words.c_str());
+                        }
                     }
                 };
                 double at = along.front() - 10.0;
@@ -822,7 +966,7 @@ int main(int argc, char** argv) {
                 }
                 std::vector<double> along;
                 for (const auto& s : stops) along.push_back((s.leg < leg_start.size() ? leg_start[s.leg] : 0.0) + s.far);
-                const auto route_limits = simulation::savpe_route_limits(*network, limits, built, simulation::TrainCategory::passenger);
+                const auto route_limits = simulation::savpe_route_limits(*network, limits, built, simulation::TrainCategory::passenger, guards);
                 auto strict = simulation::savpe_new_timetable(stops);
                 auto easy = strict;
                 easy.strict = false;
@@ -831,6 +975,8 @@ int main(int argc, char** argv) {
                 std::printf("  timetable: %zu limit steps, %zu switches off the straight; strict %.1f min, easy %.1f min (130 m, 120 km/h, every stop)\n",
                             route_limits.posts.size(), route_limits.turns.size(), strict.stops.back().arrival / 60.0,
                             easy.stops.back().arrival / 60.0);
+                for (const auto& p : route_limits.posts) std::printf("    limit %8.0f m: %.0f km/h\n", p.at, p.speed * 3.6f);
+                for (const auto& p : route_limits.turns) std::printf("    switch %8.0f m: %.0f km/h from %.0f m\n", p.at, p.speed * 3.6f, p.from >= 0.0 ? p.from : p.at);
                 for (std::size_t i = 0; i < stops.size(); ++i)
                     std::printf("    %-28s strict %s - %s  easy %s - %s\n", stops[i].name.c_str(),
                                 simulation::savpe_clock_text(strict.stops[i].arrival).c_str(),
@@ -853,6 +999,7 @@ int main(int argc, char** argv) {
             simulation::PathPlan bare = *plan;
             bare.points = {plan->points.back()};
             bare.points.front().through.clear();
+            bare.points.front().places.clear();
             bare.points.front().branches.clear();
             const auto planned = simulation::build_route(*network, bare);
             if (!original.ok() || !planned.ok()) {

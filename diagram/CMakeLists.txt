@@ -8,11 +8,13 @@ add_library(openrts_diagram STATIC
     src/layout.cpp
     src/slice.cpp
     src/rows.cpp
+    src/near_rows.cpp
     src/columns.cpp
     src/crossings.cpp
     src/edits.cpp
     src/labels.cpp
     src/build.cpp
+    src/spacing.cpp
     src/write.cpp)
 openrts_configure_target(openrts_diagram)
 target_link_libraries(openrts_diagram PUBLIC openrts_core PRIVATE openrts_text)

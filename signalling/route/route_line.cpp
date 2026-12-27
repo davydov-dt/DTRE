@@ -3,6 +3,8 @@
 #include <openrts/signalling/route_line.hpp>
 
 #include <openrts/formats/route_database.hpp>
+#include <openrts/formats/signal_config.hpp>
+#include <openrts/simulation/signals.hpp>
 #include <openrts/simulation/track_network.hpp>
 
 #include <openrts/core/json5.hpp>
@@ -27,6 +29,30 @@ double since(const std::chrono::steady_clock::time_point from) {
 }
 
 } // namespace
+
+void add_white_lenses(RouteTrack& track, const formats::TrackDatabase& tdb, const formats::SignalConfig& config) {
+    const auto types_of = [&](const RouteTrack::Signal& s) {
+        std::vector<const formats::SignalType*> types;
+        for (const auto item : s.items)
+            if (item < tdb.items.size())
+                if (const auto* type = config.find_type(tdb.items[item].name)) types.push_back(type);
+        return types;
+    };
+    for (auto& s : track.signals) {
+        const bool train = s.lenses.find("Ж") != std::string::npos || s.lenses.find("З") != std::string::npos;
+        if (!train || s.lenses.find("Б") != std::string::npos) continue;
+        const auto types = types_of(s);
+        bool white = simulation::invitation_lamps(types, config).white;
+        // Or the lens stands apart: a signal of white lamps alone some metres along the same track,
+        // facing the same way (T_Head_I beside the masts of some routes).
+        for (const auto& o : track.signals) {
+            if (white) break;
+            if (&o == &s || o.piece != s.piece || o.dir != s.dir || std::abs(o.offset - s.offset) > simulation::invitation_head_reach) continue;
+            white = simulation::white_lens_apart(types, types_of(o), config);
+        }
+        if (white) s.lenses += "Б";
+    }
+}
 
 RouteNames route_names(const RouteStations& stations, const std::vector<RouteLine::Diagram>& diagrams, const std::span<const diagram::Edit> edits) {
     RouteNames names;
@@ -165,7 +191,73 @@ diagram::Layout console_layout(const RouteLine& line, const std::size_t station,
         if (counts) ++counts->signals;
     }
     out.signals = std::move(signals);
+    out.wire = line.wire.cover;
+    out.bare = bare_lines(built, line.wire);
     out.finish();
+    return out;
+}
+
+std::vector<diagram::BareLine> bare_lines(const diagram::BuildResult& built, const RouteWire& wire) {
+    std::vector<diagram::BareLine> out;
+    if (wire.cover != diagram::WireCover::parts) return out;
+    const auto& tracks = built.layout.tracks;
+    const auto& source = built.source.pieces;
+    const auto same = [](const diagram::Point p, const diagram::Point q) { return std::abs(p.x - q.x) < 1e-6 && std::abs(p.y - q.y) < 1e-6; };
+    const auto length = [](const diagram::TrackPiece& t) { return std::hypot(t.b.x - t.a.x, t.b.y - t.a.y); };
+    // A run goes on in the one before it where they lie on one straight line.
+    const auto put = [&](const diagram::Point a, const diagram::Point b) {
+        if (!out.empty() && same(out.back().b, a)) {
+            const auto& o = out.back();
+            const double cross = (o.b.x - o.a.x) * (b.y - a.y) - (o.b.y - o.a.y) * (b.x - a.x);
+            if (std::abs(cross) < 1e-6) {
+                out.back().b = b;
+                return;
+            }
+        }
+        out.push_back({a, b});
+    };
+    for (std::size_t k = 0; k < tracks.size() && k < source.size();) {
+        const auto& src = source[k];
+        // The pieces a corner parts have one place on the track between them.
+        std::size_t end = k + 1;
+        while (end < tracks.size() && end < source.size() && source[end].edge == src.edge && source[end].from == src.from && source[end].to == src.to &&
+               same(tracks[end - 1].b, tracks[end].a))
+            ++end;
+        const auto runs = src.edge == diagram::no_edge ? wire.bare.end() : wire.bare.find(src.tdb);
+        if (runs != wire.bare.end() && std::abs(src.to - src.from) > 1e-6) {
+            double total = 0.0;
+            for (std::size_t i = k; i < end; ++i) total += length(tracks[i]);
+            for (std::size_t r = 0; r < runs->second.size(); ++r) {
+                const auto& run = runs->second[src.to > src.from ? r : runs->second.size() - 1 - r];
+                double t0 = (run[0] - src.from) / (src.to - src.from), t1 = (run[1] - src.from) / (src.to - src.from);
+                if (t0 > t1) std::swap(t0, t1);
+                const double from = std::max(0.0, t0) * total, to = std::min(1.0, t1) * total;
+                double at = 0.0;
+                for (std::size_t i = k; i < end; ++i) {
+                    const auto& t = tracks[i];
+                    const double l = length(t), a = std::max(from, at), b = std::min(to, at + l);
+                    if (b - a > 1e-6) {
+                        const auto point = [&](const double s) { return diagram::Point{t.a.x + (t.b.x - t.a.x) * (s - at) / l, t.a.y + (t.b.y - t.a.y) * (s - at) / l}; };
+                        put(point(a), point(b));
+                    }
+                    at += l;
+                }
+            }
+        }
+        k = end;
+    }
+    // The stretches' arrows past the border, outward from it.
+    for (bool more = true; more;) {
+        more = false;
+        for (const auto& t : tracks) {
+            if (t.stretch_dir == 0) continue;
+            const auto touches = [&](const diagram::Point p) { return std::any_of(out.begin(), out.end(), [&](const diagram::BareLine& b) { return same(b.a, p) || same(b.b, p); }); };
+            const bool a = touches(t.a), b = touches(t.b);
+            if (a == b) continue; // neither end, or drawn already
+            out.push_back({t.a, t.b});
+            more = true;
+        }
+    }
     return out;
 }
 
@@ -282,12 +374,15 @@ ConsoleFiles console_files(const RouteLine& line, const std::string_view name, c
 }
 
 RouteLineResult build_route_line(const simulation::TrackNetwork& network, const formats::RouteDatabase& database,
-                                 const std::span<const diagram::Edit> edits, const RouteBuildOptions& options) {
+                                 const std::span<const diagram::Edit> edits, const RouteBuildOptions& options, const formats::SignalConfig* lamps,
+                                 const simulation::Electrification* wire) {
     RouteLineResult result;
     auto line = std::make_shared<RouteLine>();
     auto t0 = std::chrono::steady_clock::now();
     line->track = route_track(network, database);
+    if (lamps && lamps->ok()) add_white_lenses(line->track, network.database(), *lamps);
     line->stations = derive_stations(line->track, network, database);
+    if (wire) line->wire = route_wire(line->track, *wire);
     line->derive_ms = since(t0);
     t0 = std::chrono::steady_clock::now();
     line->diagrams.resize(line->stations.stations.size());

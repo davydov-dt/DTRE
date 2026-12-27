@@ -26,6 +26,8 @@ struct KlubSignal {
     // openRTS's: the signal's route database unit (dllhost::SignalInput::unit,
     // -1 none): the ЭК's target found in the array by it (KlubState::stop_beyond).
     std::int32_t unit = -1;
+    // openRTS's: a shunting signal by its lamps (simulation::shunting_signal), whatever its heads' function.
+    bool shunting = false;
 };
 
 // A track item as RTSGetTrackItems gives it (the screen's lines, САУТ's

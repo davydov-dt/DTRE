@@ -140,6 +140,9 @@ std::optional<ImVec2> fixed_place(const char* name) {
         {"ST: stabiliser's inlet", {0.62f, 0.62f}},
         {"ER: equalising reservoir", {0.38f, 0.86f}},
         {"C1: stabiliser's chamber", {0.62f, 0.86f}},
+        {"EPK: over the EPK's breakaway valve", {0.75f, 0.62f}},
+        {"FP: feed pipe at the driver's valve", {0.38f, 0.38f}},
+        {"VP: brake pipe at the driver's valve", {0.75f, 0.38f}},
     };
     if (!name) return std::nullopt;
     const auto it = places.find(name);

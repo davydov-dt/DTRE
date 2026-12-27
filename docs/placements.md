@@ -35,7 +35,8 @@ stands (found from the train's front back along the track by the cars'
 offsets), with its kind (the driven train PLAYER, a test driver's TRAFFIC,
 the others STATIC), its category for the speed posts, its state (cold, on,
 running, as Track control put it) and its cars: their files, turned, the
-chocks, the handbrake and the brake shoes. The number is left to the
+chocks, the handbrake, the brake shoes and the loads (`cargo.md`: a
+pickup's, the consist's own). The number is left to the
 server (0). The cars get new keys each time the placement is put down: it
 can be put down more than once.
 
@@ -57,6 +58,7 @@ lifted <key> <unix time> <by whom>
 car <flags> <handbrake 0..1 | -> <folder\name.eng|.wag>
 shoes <front>,<rear>
 cargo <base64>
+destination <load|unload|none> <auto|hand|nowhere> <place>
 id <number>
 data <JSON5 object>
 end
@@ -82,8 +84,16 @@ end
   a placement put by the server gives the cars their own.
 - `owner`, `state` (the server's): whose train it is and its own state
   as its owner's openRTS last sent it (docs/server.md, "Placements").
-- `cargo` (the server's, 2026-12-12): the car's loads, the `car_cargo`
-  body after the train and the car; put again, the car is loaded so.
+- `cargo` (the server's since 2026-12-12, the single player's since
+  2026-12-25): the car's loads, the `car_cargo` body after the train and
+  the car; put again, the car is loaded so, and the pickups work the load
+  as before. A car without the line comes as its file has it: empty, or with
+  the loaded file's own cargo (`cargo.md`), of which the line's tail tells
+  what is left.
+- `destination` (2026-12-25): where the car goes to be loaded or unloaded
+  (docs/cargo.md, "Destinations"), chosen by openRTS (`auto`) or by hand,
+  the place by its siding's label; `none hand`: left out by hand. Put
+  again, the car goes there; a place the route has not: chosen anew.
 - `id` (the server's): the car's lasting number (protocol v2's WagonId);
   put again, the car keeps it when no car on the track has it.
 - `data` (the server's, 2026-12-19): what is set for this car alone over
@@ -120,7 +130,7 @@ command line: `placement include|exclude <name> <other>`.
 
 The trains of its includes come with it ("n of them from the placements
 it includes"). Each train starts as the file says: its category, cold
-(no air) or on; the chocks and the handbrake on.
+(no air) or on; the chocks and the handbrake on, the cars with their loads.
 
 ## Moving a train and its chocks
 

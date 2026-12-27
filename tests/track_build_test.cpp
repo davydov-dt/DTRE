@@ -526,6 +526,49 @@ void turnouts() {
           "its junction: the straight its main route, its clearance");
     simulation::TrackNetwork network(built.database, all);
     check(network.issues().empty(), "the network has no issues");
+    // Thrown by hand: this one by its object's word, a shape of its own
+    // (its model the piece's); a piece that says so by its own.
+    check(shape && !shape->manual_junction, "not thrown by hand");
+    const auto hand_shape = [&](const char* what, const track::BuiltTrack& made) -> std::optional<formats::TrackShapeDefinition> {
+        check(made.ok() && made.issues.empty(), std::string(what) + ": built with no issues");
+        const auto own_shapes = with_own(l, made);
+        for (const auto& node : made.database.nodes)
+            if (node.kind == formats::TrackNodeKind::junction)
+                if (const auto* s = own_shapes.shape(node.junction_shape)) return *s;
+        return std::nullopt;
+    };
+    t.get<track::TrackPiece>()->by_hand = true;
+    const auto by_object = track::build_track({.scene = &s, .pieces = pieces, .sections = &l, .ids = built.ids});
+    const auto one = hand_shape("a laid turnout thrown by hand", by_object);
+    check(one && shape && one->manual_junction && one->file_name == shape->file_name && one->main_route == 0u && one->paths.size() == 2,
+          "its junction's shape says so, the rest as it was");
+    check(by_object.ids.shapes.size() == 1 && by_object.ids.shapes.begin()->first.ends_with(" by hand"), "its shape's own key");
+    t.get<track::TrackPiece>()->by_hand = false;
+    auto hand_piece = loaded.piece;
+    hand_piece.by_hand = true;
+    const auto hand_file = track::load_piece(track::save_piece(hand_piece));
+    check(hand_file.ok() && hand_file.piece == hand_piece, "an own piece's file keeps it");
+    auto hand_own = std::make_shared<track::OwnPieces>();
+    hand_own->emplace(track::piece_key("Track/turnout_1-11_R300_right.trackpiece.json5"), std::make_shared<const track::TrackPieceDefinition>(hand_piece));
+    const auto two = hand_shape("an own piece thrown by hand",
+                                track::build_track({.scene = &s, .pieces = track::library_piece_source(shared, hand_own), .sections = &l}));
+    check(two && two->manual_junction, "its junction's shape says so");
+    // tsection.dat's: a shape's ManualJunctionShape in its piece; an
+    // ordinary shape laid as a hand one.
+    auto manual = *l.shape(7);
+    check(!track::piece_from_msts(manual, l, error).by_hand, "a plain shape's piece is not");
+    manual.manual_junction = true;
+    check(track::piece_from_msts(manual, l, error).by_hand, "a ManualJunctionShape's is");
+    scene::Scene laid;
+    auto& plain = laid.create("library turnout");
+    plain.add<track::TrackPiece>().msts_shape = 7;
+    plain.get<track::TrackPiece>()->by_hand = true;
+    auto& bit = laid.create("straight");
+    bit.transform().position = {0.0, 0.0, -10.0};
+    bit.add<track::TrackPiece>().msts_shape = 1;
+    track::join(bit, 1, plain, 0);
+    const auto three = hand_shape("a library turnout thrown by hand", track::build_track({.scene = &laid, .pieces = pieces, .sections = &l}));
+    check(three && three->manual_junction && three->file_name == "turnout.s" && three->index != 7 && three->main_route == 0u, "a shape of the route's own of it");
 }
 
 // A node's pose `offset` metres along it (the game's evaluation).

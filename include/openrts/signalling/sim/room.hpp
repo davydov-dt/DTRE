@@ -15,6 +15,7 @@
 // nobody sits as one). A person who leaves gives his station to the
 // automation and his sections' stations too.
 
+#include <openrts/signalling/train_papers.hpp>
 #include <openrts/signalling/sim/local_session.hpp>
 #include <openrts/signalling/sim/simulator.hpp>
 #include <openrts/signalling/wire.hpp>
@@ -83,6 +84,15 @@ struct TrainerState {
 
 // A real route's line (Line::route): its trains as the «Линия» window lists
 // them. They are the players' and the server's; a console moves none.
+// The cars of a train that go to one place to be worked (docs/cargo.md,
+// "Destinations").
+struct TrainWork {
+    std::uint8_t action = 0;  // 1 to be loaded, 2 to be unloaded; 0: left out by hand
+    std::string name, tracks; // the place: «Карьер», «3»
+    std::int32_t cars = 0;
+    bool by_hand = false;
+    friend bool operator==(const TrainWork&, const TrainWork&) = default;
+};
 struct LineTrain {
     std::uint64_t id = 0;
     std::string number;
@@ -103,6 +113,8 @@ struct LineTrain {
     std::int32_t cars = 0;    // every vehicle, the locomotives too
     std::int32_t engines = 0; // those of them with traction
     std::string loco;         // the leading one's name, as its file writes it
+    std::vector<TrainWork> works; // where its cars go; none, or an older server's: empty
+    std::optional<std::int64_t> at_mm; // along the line (TrainExtent::at_mm); none: off its track, or an older server's
     friend bool operator==(const LineTrain&, const LineTrain&) = default;
 };
 [[nodiscard]] std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructure& infra);
@@ -114,6 +126,33 @@ struct NumberAsk {
 };
 [[nodiscard]] std::string number_ask_text(const NumberAsk& ask);
 [[nodiscard]] std::string number_ask_from(std::string_view text, NumberAsk& out);
+// Where a train's cars go, from a seated console (a ДСП's, a ДНЦ's): the
+// places that suit them asked, or an order given (all the train's cars it
+// can be done to). The server answers either with the places as they are then.
+struct DestinationAsk {
+    std::uint64_t train = 0;
+    enum class What : std::uint8_t { places, send, nowhere, by_itself }; // by_itself: the server's choice again
+    What what = What::places;
+    std::string place;       // send: DestinationPlace::key
+    std::uint8_t action = 0; // and its action
+};
+struct DestinationPlace {
+    std::string key, name, tracks, purpose;
+    std::uint8_t action = 0;  // 1 to be loaded there, 2 to be unloaded
+    bool other_cargo = false; // named for another cargo
+    double km = 0.0;          // along the track
+    std::int32_t cars = 0;    // of the train, that it can work
+    std::int32_t going = 0;   // of the other trains, going there
+};
+struct DestinationOffer {
+    std::uint64_t train = 0;
+    std::vector<DestinationPlace> places; // the best first; none: nothing suits, or the route has none
+    std::string error;                    // why the order was not carried out
+};
+[[nodiscard]] std::string destination_ask_text(const DestinationAsk& ask);
+[[nodiscard]] std::string destination_ask_from(std::string_view text, DestinationAsk& out);
+[[nodiscard]] std::string destination_offer_text(const DestinationOffer& offer);
+[[nodiscard]] std::string destination_offer_from(std::string_view text, DestinationOffer& out);
 
 // The `line` message: the line's files and what this console may do on it.
 struct LineOffer {
@@ -207,6 +246,24 @@ public:
         NumberAsk ask;
     };
     [[nodiscard]] std::vector<NumberGiven> take_numbers();
+    // What the consoles asked and ordered of the cars' destinations (seated
+    // ones; another's is left); taken by the call, answered by offer().
+    struct DestinationAsked {
+        std::uint32_t user = 0;
+        std::string name;
+        DestinationAsk ask;
+    };
+    [[nodiscard]] std::vector<DestinationAsked> take_destination_asks();
+    void offer(std::uint32_t user, const DestinationOffer& offer);
+    // What the consoles asked of the trains' cars (signalling/train_papers.hpp), and wrote (seated ones;
+    // another's is left); taken by the call, answered by tell().
+    struct PapersAsked {
+        std::uint32_t user = 0;
+        std::string name;
+        PapersAsk ask;
+    };
+    [[nodiscard]] std::vector<PapersAsked> take_papers_asks();
+    void tell(std::uint32_t user, const TrainPapers& papers);
     // The host frees a person's seat (the server's console): his console stays on the line.
     bool free_seat(std::uint32_t user);
     // What to send, in order; taken by the call.

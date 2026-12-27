@@ -6,7 +6,6 @@
 #include <cmath>
 #include <set>
 
-#include <openrts/formats/msts_geo.hpp>
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/formats/track_database.hpp>
 #include <openrts/simulation/signals.hpp>
@@ -136,9 +135,9 @@ std::vector<StationRouteData> station_routes(const simulation::StationRoutes& ro
     return out;
 }
 
-std::optional<std::pair<double, double>> lat_lon(const Point& p) {
+std::optional<std::pair<double, double>> lat_lon(const Point& p, const formats::RouteGeo& route) {
     const auto t = to_track_point(p);
-    const auto geo = formats::msts_geo_point(t.tile_x, t.tile_z, t.x, t.z);
+    const auto geo = route.geo_point(t.tile_x, t.tile_z, t.x, t.z);
     if (!geo) return std::nullopt;
     return std::pair{geo->latitude, geo->longitude};
 }

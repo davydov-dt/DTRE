@@ -71,7 +71,7 @@ int print_route_lights(const openrts::assets::ContentResolver& resolver, const s
         ++files;
         for (const auto& object : tile.objects) {
             ++placements;
-            const auto name = object.shape_file.generic_string();
+            const auto name = openrts::core::path_text(object.shape_file);
             auto found = shapes.find(name);
             if (found == shapes.end()) {
                 ShapeLamps lamps;
@@ -223,7 +223,7 @@ int main(int argc, char* argv[]) {
         std::cout << "world tile: " << tile.tile_x << ',' << tile.tile_z
                   << " objects: " << tile.objects.size() << '\n';
         for (const auto& object : tile.objects) {
-            std::cout << openrts::formats::to_string(object.kind) << " uid=" << object.uid << " shape=" << object.shape_file.string()
+            std::cout << openrts::formats::to_string(object.kind) << " uid=" << object.uid << " shape=" << openrts::core::path_text(object.shape_file)
                       << " local=" << object.position.x << ',' << object.position.y << ',' << object.position.z
                       << " rotation=" << object.rotation[0] << ',' << object.rotation[1] << ','
                       << object.rotation[2] << ',' << object.rotation[3] << '\n';

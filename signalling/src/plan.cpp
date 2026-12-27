@@ -4,6 +4,7 @@
 
 #include <openrts/core/hash.hpp>
 #include <openrts/signalling/routes.hpp>
+#include <openrts/signalling/variants.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -437,19 +438,21 @@ std::vector<SignalId> Infrastructure::beyond_starts(SignalId entry) const {
     return starts;
 }
 
+bool Route::ends_at(const SignalId signal, const SectionId section) const {
+    const bool by_signal = signal != SignalId::none && (end_signal == signal || next_signal == signal);
+    // A move toward a stretch ends behind a shunting signal and is named by it: the section before the
+    // entry signal is no route's end (rules 5).
+    const bool by_section = section != SectionId::none &&
+                            ((!behind_signal && (destination == section || beyond == section)) || (!sections.empty() && sections.back() == section));
+    return by_signal || by_section;
+}
+
 const Route* Infrastructure::find_route(SignalId start, SignalId end_signal, SectionId end_section, RouteKind kind) const {
     const Route* found = nullptr;
     int found_minus = 0;
     for (const auto id : routes_from(start)) {
         const auto& r = routes[ix(id)];
-        if (r.kind != kind) continue;
-        const bool by_signal = end_signal != SignalId::none && (r.end_signal == end_signal || r.next_signal == end_signal);
-        // A move toward a stretch ends behind a shunting signal and is named by it: the section before the
-        // entry signal is no route's end (rules 5).
-        const bool by_section = end_section != SectionId::none &&
-                                ((!r.behind_signal && (r.destination == end_section || r.beyond == end_section)) ||
-                                 (!r.sections.empty() && r.sections.back() == end_section));
-        if (!by_signal && !by_section) continue;
+        if (r.kind != kind || !r.ends_at(end_signal, end_section)) continue;
         // Several paths between the two: the main one, with the fewest switches on the minus.
         const int minus = static_cast<int>(std::count_if(r.switches.begin(), r.switches.end(), [](const SwitchSetting& w) { return w.minus && !w.flank; }));
         if (!found || minus < found_minus) {
@@ -525,6 +528,13 @@ void Infrastructure::finish() {
         for (std::size_t i = 0; i < routes.size(); ++i)
             if (ix(routes[i].start) < signals.size() && !routes[i].beyond_entry) routes_by_start_[next[ix(routes[i].start)]++] = static_cast<RouteId>(i);
     }
+    // The receptions with three yellows: every way between the two ends. Not in the hash (infrastructure.hpp).
+    for (auto& r : routes) r.three_yellows = false;
+    for (const auto& d : three_yellows)
+        for (const auto id : routes_from(d.signal)) {
+            auto& r = routes[ix(id)];
+            if (r.kind == RouteKind::train && r.destination == d.part) r.three_yellows = true;
+        }
     // A shunting route onto a track or behind a signal: that last section's edges past the route's own
     // (Route::tail), to where the section ends.
     for (auto& r : routes) {
@@ -571,6 +581,7 @@ void Infrastructure::finish() {
     char text[40];
     std::snprintf(text, sizeof text, "%016llx%016llx", static_cast<unsigned long long>(digest[1]), static_cast<unsigned long long>(digest[0]));
     hash = text;
+    place_variants(*this); // after the hash: from the routes alone
 }
 
 } // namespace openrts::signalling

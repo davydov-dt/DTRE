@@ -114,6 +114,11 @@ void sample(const TileImage& image, const double u, const double v, double out[4
         out[c] = (at(x0, y0, c) * (1 - fx) + at(x1, y0, c) * fx) * (1 - fy) + (at(x0, y1, c) * (1 - fx) + at(x1, y1, c) * fx) * fy;
 }
 
+// The same longitude, the turn of it nearest to `middle`.
+[[nodiscard]] double near_longitude(const double longitude, const double middle) {
+    return middle + std::remainder(longitude - middle, 360.0);
+}
+
 // Straight colour `rgba` (0..255) over the premultiplied texel by `opacity`.
 void blend(std::uint8_t* texel, const double rgba[4], const double opacity) {
     const double a = rgba[3] / 255.0 * opacity;
@@ -661,12 +666,12 @@ std::vector<TileKey> visible_tiles(const OverlayView& view, const int max_zoom, 
             const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
             if (distance > view.distance) continue;
             const auto centre = route_position({cx, cz});
-            const auto geo = formats::msts_geo_point(centre.tile_x, centre.tile_z, centre.x, centre.z);
+            const auto geo = view.geo.geo_point(centre.tile_x, centre.tile_z, centre.x, centre.z);
             if (!geo) continue;
             const int zoom = zoom_for((std::max)(distance * per_pixel, 2.0), geo->latitude, max_zoom);
             for (const auto& p : points) {
                 const auto at = route_position({p[0], p[1]});
-                const auto g = formats::msts_geo_point(at.tile_x, at.tile_z, at.x, at.z);
+                const auto g = view.geo.geo_point(at.tile_x, at.tile_z, at.x, at.z);
                 if (!g) continue;
                 const auto pixel = mercator_pixel(g->latitude, g->longitude, zoom);
                 const int count = 1 << zoom;
@@ -691,11 +696,11 @@ std::vector<TileKey> visible_tiles(const OverlayView& view, const int max_zoom, 
 
 // The pictures
 
-std::optional<GeoBox> terrain_tile_box(const std::int32_t tile_x, const std::int32_t tile_z) {
+std::optional<GeoBox> terrain_tile_box(const formats::RouteGeo& geo, const std::int32_t tile_x, const std::int32_t tile_z) {
     GeoBox box{.north = -90.0, .south = 90.0, .west = 180.0, .east = -180.0};
     for (const double x : {-1024.0, 1024.0}) {
         for (const double z : {-1024.0, 1024.0}) {
-            const auto g = formats::msts_geo_point(tile_x, tile_z, x, z);
+            const auto g = geo.geo_point(tile_x, tile_z, x, z);
             if (!g) return std::nullopt;
             box.north = (std::max)(box.north, g->latitude);
             box.south = (std::min)(box.south, g->latitude);
@@ -712,8 +717,8 @@ GeoBox map_tile_box(const TileKey& key) {
     return {.north = nw.latitude, .south = se.latitude, .west = nw.longitude, .east = se.longitude};
 }
 
-std::vector<std::uint8_t> overlay_picture(const std::int32_t tile_x, const std::int32_t tile_z, const std::uint32_t size,
-                                          const std::span<const OverlayLayer> layers) {
+std::vector<std::uint8_t> overlay_picture(const formats::RouteGeo& route, const std::int32_t tile_x, const std::int32_t tile_z,
+                                          const std::uint32_t size, const std::span<const OverlayLayer> layers) {
     std::vector<std::uint8_t> out(static_cast<std::size_t>(size) * size * 4, 0);
     if (size == 0 || size % 16 != 0) return out;
     constexpr std::uint32_t block = 16;
@@ -725,9 +730,12 @@ std::vector<std::uint8_t> overlay_picture(const std::int32_t tile_x, const std::
     if (needs_geo) {
         geo.resize(static_cast<std::size_t>(blocks + 1) * (blocks + 1));
         for (std::uint32_t j = 0; j <= blocks; ++j)
-            for (std::uint32_t i = 0; i <= blocks; ++i)
-                geo[static_cast<std::size_t>(j) * (blocks + 1) + i] =
-                    formats::msts_geo_point(tile_x, tile_z, -1024.0 + i * block * texel, 1024.0 - j * block * texel);
+            for (std::uint32_t i = 0; i <= blocks; ++i) {
+                auto& g = geo[static_cast<std::size_t>(j) * (blocks + 1) + i];
+                g = route.geo_point(tile_x, tile_z, -1024.0 + i * block * texel, 1024.0 - j * block * texel);
+                // Even across 180 degrees (a longitude past it goes on).
+                if (g && geo[0]) g->longitude = near_longitude(g->longitude, geo[0]->longitude);
+            }
     }
     const auto corner = [&](const std::uint32_t i, const std::uint32_t j) -> const std::optional<formats::GeoPoint>& {
         return geo[static_cast<std::size_t>(j) * (blocks + 1) + i];
@@ -764,7 +772,8 @@ std::vector<std::uint8_t> overlay_picture(const std::int32_t tile_x, const std::
                         const auto top = mercator_pixel(box.north, box.west, 0), bottom = mercator_pixel(box.south, box.east, 0);
                         for (int k = 0; k < 4; ++k) {
                             const auto& g = *corner(bi + (k & 1), bj + (k >> 1));
-                            const double u = (g.longitude - box.west) / (box.east - box.west) * image->width;
+                            const double longitude = near_longitude(g.longitude, (box.west + box.east) * 0.5);
+                            const double u = (longitude - box.west) / (box.east - box.west) * image->width;
                             double v = 0.0;
                             if (layer.projection == OverlayProjection::degrees) {
                                 v = (box.north - g.latitude) / (box.north - box.south) * image->height;
@@ -781,8 +790,8 @@ std::vector<std::uint8_t> overlay_picture(const std::int32_t tile_x, const std::
                             for (int k = 0; k < 4; ++k) {
                                 const auto& g = *corner(bi + (k & 1), bj + (k >> 1));
                                 at[k] = mercator_pixel(g.latitude, g.longitude, z);
-                                lo_x = (std::min)(lo_x, static_cast<int>(at[k][0] / 256.0));
-                                hi_x = (std::max)(hi_x, static_cast<int>(at[k][0] / 256.0));
+                                lo_x = (std::min)(lo_x, static_cast<int>(std::floor(at[k][0] / 256.0)));
+                                hi_x = (std::max)(hi_x, static_cast<int>(std::floor(at[k][0] / 256.0)));
                                 lo_y = (std::min)(lo_y, static_cast<int>(at[k][1] / 256.0));
                                 hi_y = (std::max)(hi_y, static_cast<int>(at[k][1] / 256.0));
                             }

@@ -881,8 +881,10 @@ BuildResult build(const Slice& slice, const std::span<const Edit> edits, const B
         ease_label_pairs(layout, view);
         return count_labels(layout, view).overlaps;
     };
-    // The rest of the layout on one way of the rows.
-    const auto lay_out = [&](Work& x, Report& r) {
+    // The rest of the layout on one way of the rows. With `most` given the drawing is left before
+    // the last solution (most of its time) where it has more faults than those: false.
+    using Faults = std::tuple<std::size_t, std::size_t, std::size_t>;
+    const auto lay_out = [&](Work& x, Report& r, const Faults* most = nullptr) {
         number_switches(x);
         detail::read_edits(x, edits, r);
         detail::apply_row_edits(x);
@@ -940,6 +942,7 @@ BuildResult build(const Slice& slice, const std::span<const Edit> edits, const B
         // that adds a pair), kept where it has no more labels over one another so;
         // else the lengths alone; else the drawing as it was.
         const auto before = faults(x);
+        if (most && !no_worse(before, *most)) return false;
         const std::size_t dropped_before = r.dropped_constraints;
         const std::size_t labels_before = label_pairs(x);
         const std::vector<double> order = x.column_order;
@@ -989,7 +992,11 @@ BuildResult build(const Slice& slice, const std::span<const Edit> edits, const B
                 r.dropped_constraints = dropped_before;
             }
         }
+        return true;
     };
+    // The rows kept, as they stood before their drawing: what the last step below starts from.
+    Work rows_kept = w;
+    Report rows_kept_rep = rep;
     lay_out(w, rep);
     if (try_soft) {
         std::tie(sr.extra_whole, sr.bad_whole, sr.overlaps_whole) = faults(w);
@@ -997,6 +1004,8 @@ BuildResult build(const Slice& slice, const std::span<const Edit> edits, const B
         if (soft_closed) soft_closed_rep = soft_rep;
         soft_islands = detail::close_platform_gaps(soft, soft_island_gaps, 1);
         if (soft_islands) soft_islands_rep = soft_rep;
+        Work soft_rows = soft;
+        Report soft_rows_rep = soft_rep;
         lay_out(soft, soft_rep);
         std::tie(sr.extra, sr.bad, sr.overlaps) = faults(soft);
         {
@@ -1015,6 +1024,8 @@ BuildResult build(const Slice& slice, const std::span<const Edit> edits, const B
             w = std::move(soft);
             rep = std::move(soft_rep);
             w.report = &rep;
+            rows_kept = std::move(soft_rows);
+            rows_kept_rep = std::move(soft_rows_rep);
         }
     }
     if (rep.soft_rows.result != SoftResult::kept) rep.soft_rows = soft_rep.soft_rows; // what decided it, either way
@@ -1053,6 +1064,8 @@ BuildResult build(const Slice& slice, const std::span<const Edit> edits, const B
             Work& g = *closed;
             Report& g_rep = *closed_rep;
             g.report = &g_rep;
+            Work g_rows = g;
+            Report g_rows_rep = g_rep;
             lay_out(g, g_rep);
             pg.result = !no_worse(faults(g), faults(w))         ? GapResult::more_faults
                         : g_rep.labels_last > rep.labels_last ? GapResult::more_labels
@@ -1064,6 +1077,8 @@ BuildResult build(const Slice& slice, const std::span<const Edit> edits, const B
                 rep = std::move(g_rep);
                 w.report = &rep;
                 rep.soft_rows = decided;
+                rows_kept = std::move(g_rows);
+                rows_kept_rep = std::move(g_rows_rep);
             }
         }
         rep.platform_gaps = pg;
@@ -1079,6 +1094,8 @@ BuildResult build(const Slice& slice, const std::span<const Edit> edits, const B
             Work& g = *islands;
             Report& g_rep = *islands_rep;
             g.report = &g_rep;
+            Work g_rows = g;
+            Report g_rows_rep = g_rep;
             lay_out(g, g_rep);
             ig.result = !no_worse(faults(g), faults(w))         ? GapResult::more_faults
                         : g_rep.labels_last > rep.labels_last ? GapResult::more_labels
@@ -1091,9 +1108,110 @@ BuildResult build(const Slice& slice, const std::span<const Edit> edits, const B
                 w.report = &rep;
                 rep.soft_rows = decided;
                 rep.platform_gaps = pg;
+                rows_kept = std::move(g_rows);
+                rows_kept_rep = std::move(g_rows_rep);
             }
         }
         rep.island_gaps = ig;
+    }
+    // The empty rows between near neighbours closed (testers 2026-12-25, Краснодар-1's right
+    // throat: 2 and 1 two rows apart, «зачем увеличил междупутье?»; near_rows.cpp): the rows kept
+    // so moved, a line stepping a row at a switch where that is worth it, laid out and kept where
+    // that drawing is no worse by the same tests, no more of its islands are over one row and
+    // fewer metres of near neighbours have an empty row between them (spacing_gaps). Where it has
+    // faults the drawing kept has not, the lines at those keep the rows between them and the rows
+    // are found again, six drawings at most.
+    {
+        using GapResult = Report::NearGaps::Result;
+        Report::NearGaps ng;
+        const auto empty_rows = [&](Work& x) {
+            Report* const keep = x.report;
+            x.report = nullptr;
+            Layout layout;
+            LayoutSource source;
+            emit(x, layout, source);
+            x.report = keep;
+            std::pair<std::size_t, double> sum{0, 0.0};
+            for (const auto& g : spacing_gaps(slice, layout, source)) {
+                ++sum.first;
+                sum.second += g.metres;
+            }
+            return sum;
+        };
+        const auto places = [](const Work& x) {
+            Report c;
+            detail::DrawnFaults f;
+            detail::count_crossings(x, c, &f);
+            return f;
+        };
+        const auto before = empty_rows(w);
+        ng.wide = ng.left = before.first;
+        ng.metres = ng.metres_left = before.second;
+        detail::HeldFaults held;
+        const auto near = before.first > 0 ? detail::near_runs(rows_kept) : std::vector<detail::NearRuns>{};
+        for (int attempt = 0; attempt < 6 && before.first > 0; ++attempt) {
+            detail::NearGapMoves moves;
+            auto moved = detail::close_near_gaps(rows_kept, near, moves, held);
+            if (!moved) break;
+            Report g_rep = rows_kept_rep;
+            Work& g = *moved;
+            g.report = &g_rep;
+            const std::size_t islands_over = detail::wide_islands(g);
+            const Faults most = faults(w);
+            const bool laid_out = lay_out(g, g_rep, &most);
+            const bool more = !laid_out || !no_worse(faults(g), most);
+            const auto after = more ? before : empty_rows(g);
+            ng.tries = static_cast<std::size_t>(attempt) + 1;
+            ng.result = more                                             ? GapResult::more_faults
+                        : g_rep.labels_last > rep.labels_last           ? GapResult::more_labels
+                        : g_rep.last_pass < rep.last_pass               ? GapResult::lengths_lost
+                        : islands_over > detail::wide_islands(rows_kept) ? GapResult::wider_islands
+                        : after.second >= before.second                 ? GapResult::no_closer
+                                                                        : GapResult::kept;
+            if (ng.result == GapResult::more_faults) {
+                const auto now = places(g), was = places(w);
+                // The new ones held; with none new, every line past the ones met again.
+                bool more_held = false;
+                for (const int times : {1, 2}) {
+                    for (const auto& p : now.lines)
+                        if (!was.lines.contains(p) && held.lines[p] < times) {
+                            held.lines[p] = times;
+                            more_held = true;
+                        }
+                    for (const auto v : now.switches)
+                        if (!was.switches.contains(v) && held.switches[v] < times) {
+                            held.switches[v] = times;
+                            more_held = true;
+                        }
+                    if (more_held) break;
+                }
+                if (!more_held) break;
+                continue;
+            }
+            if (ng.result != GapResult::kept) break;
+            ng.moves = moves.moves;
+            ng.steps = moves.steps;
+            ng.left = after.first;
+            ng.metres_left = after.second;
+            const Report was = rep;
+            w = std::move(g);
+            rep = std::move(g_rep);
+            w.report = &rep;
+            rep.soft_rows = was.soft_rows;
+            rep.platform_gaps = was.platform_gaps;
+            rep.island_gaps = was.island_gaps;
+            break;
+        }
+        rep.near_gaps = ng;
+        if (options.explain && before.first > 0) {
+            Work x = w;
+            x.report = nullptr;
+            Layout layout;
+            LayoutSource source;
+            emit(x, layout, source);
+            rep.near_gaps.gaps = spacing_gaps(slice, layout, source);
+            detail::near_gap_reasons(rows_kept, near, held, ng.result == GapResult::kept, rep.near_gaps.gaps);
+        }
     }
     detail::count_crossings(w, rep);
     emit(w, out.layout, out.source);

@@ -21,6 +21,8 @@ if(WIN32)
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(openrts_net PUBLIC Threads::Threads)
+# The bots say this openRTS's version in their hello (core::version_text()).
+target_link_libraries(openrts_net PRIVATE openrts_core)
 
 # openrts_net_world: a snapshot in openRTS terms (junctions, signal
 # overrides, train fronts, remote trains' motion), on top of the simulation.

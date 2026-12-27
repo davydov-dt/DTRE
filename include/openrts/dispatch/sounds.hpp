@@ -12,6 +12,10 @@
 //              each train, at the moment it comes (testers, 2026-12-18: not
 //              all the time it is there). The «Звонок приближения» of the
 //              console is lit as long as the train is on the approach.
+//   home       ... and that train has passed the signal in front of the entry
+//              signal (it is on the section right before the entry signal):
+//              another burst, of another sound (testers, 2026-12-09). An
+//              approach of one section has this one alone.
 //   neighbour  a neighbouring station's call rings on the selector and is
 //              not answered yet.
 //   dnc        the ДНЦ's call of this one station rings here.
@@ -51,7 +55,8 @@ struct Bells {
     bool neighbour = false;
     bool dnc = false;
     bool circular = false;
-    [[nodiscard]] bool any() const noexcept { return approach || neighbour || dnc || circular; }
+    bool home = false; // a train has just taken the section right before the entry signal: one burst, of its own sound
+    [[nodiscard]] bool any() const noexcept { return approach || neighbour || dnc || circular || home; }
     friend bool operator==(const Bells&, const Bells&) = default;
 };
 // The selector's calls that ring at a console now.
@@ -60,27 +65,34 @@ struct Bells {
 // The approach bell's moment: once for each train, when it comes onto the
 // approach to an entry signal of the console's station (a train of the
 // signal's direction; two trains on one section are two bells). What is
-// already there when the console sits does not ring.
+// already there when the console sits does not ring. The section right
+// before the entry signal (its approach's first) has a bell of its own.
 class ApproachWatch {
 public:
+    struct Rings {
+        bool approach = false; // a train came onto the approach, farther than its last section
+        bool home = false;     // a train took the last section, right before the entry signal
+        [[nodiscard]] bool any() const noexcept { return approach || home; }
+    };
     // Once a frame. `seat`: the station whose ДСП this console is; none (a
     // ДНЦ, a looker-on): no bell. `state`: null while the console has none
-    // yet. `now`: seconds. True: a train has come since the last call.
-    bool step(const signalling::Infrastructure& infra, const signalling::State* state, signalling::StationId seat, double now);
+    // yet. `now`: seconds. What has come since the last call.
+    Rings step(const signalling::Infrastructure& infra, const signalling::State* state, signalling::StationId seat, double now);
 
 private:
     struct Coming {
         signalling::SignalId signal = signalling::SignalId::none;
         signalling::TrainId train = signalling::TrainId::none;
         double seen = 0.0;
+        bool home = false; // it has been on the section right before the signal
     };
     signalling::StationId seat_ = signalling::StationId::none;
     bool primed_ = false;         // the first look is done: what it found has had its bell
     std::vector<Coming> coming_; // the trains on the approach (kept a few seconds after: a train lost for a moment is the same train)
 };
 
-enum class Bell : std::uint8_t { approach, neighbour, dnc, circular };
-inline constexpr std::size_t bell_count = 4;
+enum class Bell : std::uint8_t { approach, neighbour, dnc, circular, home };
+inline constexpr std::size_t bell_count = 5;
 // One period of a bell, to be looped: mono samples at `rate`, within ±1;
 // it begins and ends in silence.
 [[nodiscard]] std::vector<float> bell_samples(Bell bell, std::uint32_t rate);
@@ -104,6 +116,10 @@ struct VoicePacket {
     std::uint16_t sequence = 0; // by talk, from 0
     bool last = false;          // the talk ends with it (no Opus then)
     std::vector<std::uint8_t> opus;
+    // As it came (net::VoiceCollector: each frame once): the first of a
+    // talk; brought back by a datagram after it.
+    bool begins = false;
+    bool restored = false;
 };
 
 // What the console's sound can do on the selector, for the menu and the selector's window.

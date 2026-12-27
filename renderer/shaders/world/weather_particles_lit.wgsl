@@ -183,7 +183,7 @@ fn flake_sun_reaches(p: vec3<f32>) -> f32 {
         let open = smoothstep(effects.cloud_edge.x, effects.cloud_edge.y, textureSampleLevel(cloud_shadow_map, cloud_sampler, uv, 0.0).r);
         lit = effects.cloud_edge.z - strength * (1.0 - open);
     }
-    let count = u32(effects.shadow.x);
+    let count = min(u32(effects.shadow.x), 4u);
     if (count == 0u) {
         return lit;
     }
@@ -219,7 +219,7 @@ fn flake_sun_reaches(p: vec3<f32>) -> f32 {
 // can be is skipped before the lamp is read whole.
 fn flake_lamps(p: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
-    let count = u32(u.lamp_count.x);
+    let count = min(u32(u.lamp_count.x), 8u);
     let physical = u.lit.y > 0.5;
     let world = vec4<f32>(p, 1.0);
     let night = 1.0 - effects.lamps.x;

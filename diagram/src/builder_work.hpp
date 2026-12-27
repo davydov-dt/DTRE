@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -57,6 +58,7 @@ struct Edge {
     std::uint32_t a = 0, b = 0;
     double length = 0.0;
     std::vector<std::array<double, 2>> line; // a to b
+    std::shared_ptr<const std::vector<double>> sums; // the line's length up to each of its points (prepare; point_at_s)
     std::uint32_t slice_edge = 0;
     double from = 0.0, to = 0.0; // along the slice edge at a and b
     int track = -1;
@@ -289,11 +291,63 @@ struct PlatformGapMoves {
 [[nodiscard]] std::optional<Work> close_platform_gaps(const Work& w, PlatformGapMoves& moves, int island_most = 2);
 // The islands' platforms on the rows as they stand whose gap is over one row (rows.cpp).
 [[nodiscard]] std::size_t wide_islands(const Work& w);
+// Each platform on the rows as they stand (place_platforms, close_platform_gaps): its
+// track's line (its unit's row), its side (platform_sides; a side not known: two such on
+// lines a row apart and overlapping along the station face each other, any other faces
+// the side with no line a row off along it, else the outer side), the rows to the next
+// line that way (0: none; the nearest units overlapping its stretch along s by 10 m or a
+// third of it) and those units.
+struct PlatformFacing {
+    bool valid = false;
+    int row = 0, side = 0;
+    int rows = 0;
+    std::vector<int> faces;
+};
+[[nodiscard]] std::vector<PlatformFacing> platform_facing(const Work& w);
+[[nodiscard]] bool island_at(const Work& w, const std::vector<PlatformFacing>& f, std::size_t i);
+// A unit's numbered track: its longest, a main one first.
+void name_unit(const Work& w, Unit& u);
 void apply_row_edits(Work& w);
 void place_free_nodes(Work& w);
 // With `level_branches`, a switch's branch that keeps its row leaves it
 // level and the other on a diagonal; without, as the rows fall.
 void choose_drawing(Work& w, bool level_branches);
+
+// The faults of a drawing by where they are: the pairs of runs (the lower first) that cross though
+// not on site, or touch or lie over one another; the switches whose ways leave them the same way.
+struct DrawnFaults {
+    std::set<std::pair<std::uint32_t, std::uint32_t>> lines;
+    std::set<std::uint32_t> switches;
+};
+
+// near_rows.cpp
+// The empty rows between near neighbours (2.5-8 m apart on the ground, no platform between)
+// closed: the rows with the least of them, no platform's gap wider, no line out of its order,
+// the station no taller; a line may step a row at a switch where that closes more than step_cost
+// metres of them (a main track twice that). `held`: the faults the drawings on rows found so had
+// and the drawing before did not (build.cpp), each with the times met; the lines at each keep the
+// rows between them they have now, and at one met again every line that passes there. The moves
+// and the steps in `moves`; nullopt: nothing moved.
+struct NearGapMoves {
+    std::size_t moves = 0, steps = 0;
+};
+inline constexpr long long step_cost = 300;     // metre-rows
+inline constexpr long long platform_cost = 500; // a platform's gap a row over what it may be, with its length
+struct HeldFaults {
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> lines;
+    std::map<std::uint32_t, int> switches;
+};
+// Two runs that stand side by side on the ground, 2.5-8 m apart: the lower one there first.
+struct NearRuns {
+    std::uint32_t below = 0, above = 0;
+    double s_lo = 0.0, s_hi = 0.0;
+    double metres = 0.0;
+};
+[[nodiscard]] std::vector<NearRuns> near_runs(const Work& w);
+// Why each gap left is there (SpacingGap::why, `by`): what the rows found from `from` with `held`
+// would pay with that pair closed; `kept`: the drawing on them is the one the gaps are of.
+void near_gap_reasons(const Work& from, const std::vector<NearRuns>& near, const HeldFaults& held, bool kept, std::vector<SpacingGap>& gaps);
+[[nodiscard]] std::optional<Work> close_near_gaps(const Work& from, const std::vector<NearRuns>& near, NearGapMoves& moves, const HeldFaults& held);
 
 // crossings.cpp
 struct Polyline {
@@ -304,7 +358,7 @@ struct Polyline {
 // The pairs of edges (the lower first) whose lines cross on site: the plan's lines, the same for
 // every drawing of the station (Work::real_edge_pairs).
 [[nodiscard]] std::set<std::pair<std::uint32_t, std::uint32_t>> real_crossing_edges(const Work& w);
-void count_crossings(const Work& w, Report& report);
+void count_crossings(const Work& w, Report& report, DrawnFaults* faults = nullptr);
 
 // columns.cpp
 // With `order`, the columns of an earlier try with no labels: each band's

@@ -62,6 +62,15 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
 }
 
+// What shines of a night's picture laid over the day's (renderer/night_glow.hpp,
+// the same sums): its colour by the share of its light over what the day's
+// would be, darkened to its walls (`level`, the margin in it).
+fn night_glow(day: vec3<f32>, night: vec3<f32>, level: f32) -> vec3<f32> {
+    let weights = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let light = dot(night, weights);
+    return night * clamp((light - dot(day, weights) * level - 0.004) / max(light, 1e-4), 0.0, 1.0);
+}
+
 fn to_display(c: vec3<f32>) -> vec3<f32> {
     return pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
 }
@@ -278,7 +287,7 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
     // A height map on the second UV set shifts that set's maps alone.
     var uv = uv_in;
     var uv2 = uv2_in;
-    if (!blended && draw.height.y > 0.5 && effects.views.y > 0.0) {
+    if (!plain && !blended && draw.height.y > 0.5 && effects.views.y > 0.0) {
         let to_eye = frame.eye.xyz - input.world.xyz;
         let distance = length(to_eye);
         let fade = 1.0 - smoothstep(effects.views.y * 0.75, effects.views.y, distance);
@@ -295,7 +304,11 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
     }
     // The material's base colour factor (openRTS's material; 1 without one).
     let own = vec4<f32>(sampled.xyz, sampled.w * draw.base_color.w);
-    let snow = snow_at(own, select(uv, uv2, on_second_uv(12u)), select(uv_dx, uv2_dx, on_second_uv(12u)), select(uv_dy, uv2_dy, on_second_uv(12u)));
+    var snow = vec4<f32>(0.0);
+    if (!plain && draw.extent.y > 0.5) {
+        let second = on_second_uv(12u);
+        snow = snow_at(own, select(uv, uv2, second), select(uv_dx, uv2_dx, second), select(uv_dy, uv2_dy, second));
+    }
     let texel = vec4<f32>(mix(own.xyz, snow.xyz, snow.w), own.w);
     // The mask's layers (the material's `mask` and `layers`): their weights
     // here, for the colour below and the roughness and metallic.
@@ -303,7 +316,19 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
     if (mask_layer_count() > 0u) {
         let second = on_second_uv(13u);
         layer_weights = mask_weights(textureSampleGrad(mask_texture, source_sampler, select(uv, uv2, second), select(uv_dx, uv2_dx, second),
-                                                       select(uv_dy, uv2_dy, second)));
+                                                       select(uv_dy, uv2_dy, second)), input.draw_slot);
+    }
+    // openRTS's material: its emission, lit or not (added to the light
+    // below). Its map is read here with the others: read after the light,
+    // it kept both sets' coordinates and gradients in registers through
+    // the lamps.
+    var glow = draw.emissive.xyz;
+    if (!plain && draw.emissive.w > 1.5) {
+        glow = night_glow(to_linear(own.xyz), to_linear(textureSampleGrad(emissive_texture, source_sampler, uv, uv_dx, uv_dy).xyz), draw.emissive.x);
+    } else if (!plain && draw.emissive.w > 0.5 && any(draw.emissive.xyz > vec3<f32>(0.0))) {
+        let second = on_second_uv(10u);
+        glow = glow * to_linear(textureSampleGrad(emissive_texture, source_sampler, select(uv, uv2, second), select(uv_dx, uv2_dx, second),
+                                                  select(uv_dy, uv2_dy, second)).xyz);
     }
     let alpha_width = fwidth(texel.w);
     let texels = uv_in * vec2<f32>(textureDimensions(source_texture));
@@ -343,19 +368,19 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
     // without layers).
     var surface_colour = to_linear(texel.xyz) * draw.base_color.xyz;
     if (mask_layer_count() > 0u) {
-        let layered = mask_colour(to_linear(own.xyz) * draw.base_color.xyz, layer_weights);
+        let layered = mask_colour(to_linear(own.xyz) * draw.base_color.xyz, layer_weights, input.draw_slot);
         surface_colour = mix(layered, to_linear(snow.xyz) * draw.base_color.xyz, snow.w);
     }
-    let base = select(surface_colour * mod_tint(input.alpha_cut), vec3<f32>(0.18),
-                      effects.views.x > 9.5 && effects.views.x < 13.5);
+    let shown = select(effects.views.x, 0.0, plain); // the debug view (0: none)
+    let base = select(surface_colour * mod_tint(input.alpha_cut), vec3<f32>(0.18), shown > 9.5 && shown < 13.5);
     var colour = base;
-    if (effects.views.x > 0.5 && effects.views.x < 1.5) {
+    if (shown > 0.5 && shown < 1.5) {
         // Debug view: the base colour (the texture times the factor).
         return debug_view(base, coverage);
     }
-    if (effects.views.x > 6.5 && effects.views.x < 9.5) {
+    if (shown > 6.5 && shown < 9.5) {
         // Debug views of the shadows by rays (common/ray_shadow).
-        return debug_view(effects_ray_debug(u32(effects.views.x + 0.5) - 7u, input.clip), coverage);
+        return debug_view(effects_ray_debug(u32(shown + 0.5) - 7u, input.clip), coverage);
     }
     if (!unlit) {
         let sun = frame.lights[0];
@@ -372,7 +397,7 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
         // metallic, times the numbers.
         var material_surface = draw.surface;
         var material_ao = 1.0;
-        if (draw.maps.z > 0.5) {
+        if (!plain && draw.maps.z > 0.5) {
             let second = on_second_uv(8u);
             let orm = textureSampleGrad(orm_texture, source_sampler, select(uv, uv2, second), select(uv_dx, uv2_dx, second),
                                         select(uv_dy, uv2_dy, second)).xyz;
@@ -384,7 +409,7 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
         if (mask_layer_count() > 0u) {
             material_surface = mask_surface(material_surface, layer_weights);
         }
-        if (draw.maps.w > 0.5 && material != -9 && dot(input.tangent.xyz, input.tangent.xyz) > 1e-10) {
+        if (!plain && draw.maps.w > 0.5 && material != -9 && dot(input.tangent.xyz, input.tangent.xyz) > 1e-10) {
             let second = on_second_uv(9u);
             let mapped = textureSampleGrad(normal_texture, source_sampler, select(uv, uv2, second), select(uv_dx, uv2_dx, second),
                                            select(uv_dy, uv2_dy, second)).xy * 2.0 - 1.0;
@@ -394,15 +419,15 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
             let b = cross(n, t) * input.tangent.w;
             n = normalize(t * xy.x + b * xy.y + n * z);
         }
-        if (effects.views.x > 1.5) {
+        if (shown > 1.5) {
             // Debug views: roughness, metallic, the normal, the occlusion.
-            if (effects.views.x < 2.5) {
+            if (shown < 2.5) {
                 return debug_view(vec3<f32>(material_surface.x), coverage);
-            } else if (effects.views.x < 3.5) {
+            } else if (shown < 3.5) {
                 return debug_view(vec3<f32>(material_surface.y), coverage);
-            } else if (effects.views.x < 4.5) {
+            } else if (shown < 4.5) {
                 return debug_view(n * 0.5 + 0.5, coverage);
-            } else if (effects.views.x < 5.5) {
+            } else if (shown < 5.5) {
                 return debug_view(vec3<f32>(min(select(effects_ao(input.clip), 1.0, blended), material_ao)), coverage);
             }
         }
@@ -425,7 +450,7 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
         let pbr = frame.shading.w > 0.5;
         let surface = pbr_surface(base, n, view, material_surface);
         let reflects = material_surface.w > 0.0;
-        if (effects.views.x > 13.5) {
+        if (shown > 13.5) {
             // Debug view 14: what a surface reflects by rays (the light they
             // met, the sky's probe the way it reflects most for the rest), as
             // light (the tone curve on it); dark purple where none was traced
@@ -552,10 +577,12 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
         if (effects.flags.x != 0u) {
             // Every lamp of the fragment's cluster (SceneEffects).
             let cluster = effects_cluster(input.clip, input.world.xyz);
-            let count = min(cluster_counts[cluster], effects.clusters.w);
+            let count = min(min(cluster_counts[cluster], effects.clusters.w), 64u);
             let first = cluster * effects.clusters.w;
             for (var i = 0u; i < count; i = i + 1u) {
                 let index = cluster_lights[first + i];
+                if (light_misses(scene_lights[index].position, scene_lights[index].opening, scene_lights[index].direction,
+                                 scene_lights[index].ahead, input.world.xyz)) { continue; }
                 // Outside the room the eye is in and shadowless: not in it.
                 if (in_room && lamp_outside_room(scene_lights[index]) && !effects_lamp_has_shadow(index, input.clip)) { continue; }
                 let light = lamp_light(scene_lights[index], input.world, n, physical);
@@ -640,19 +667,13 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
             colour = max(colour, base * to_linear(input.colour.xyz));
         }
     }
-    // openRTS's material: its emission, lit or not.
+    // The material's emission.
     if (any(draw.emissive.xyz > vec3<f32>(0.0))) {
-        var glow = draw.emissive.xyz;
-        if (draw.emissive.w > 0.5) {
-            let second = on_second_uv(10u);
-            glow = glow * to_linear(textureSampleGrad(emissive_texture, source_sampler, select(uv, uv2, second), select(uv_dx, uv2_dx, second),
-                                                      select(uv_dy, uv2_dy, second)).xyz);
-        }
         colour = colour + glow;
     }
     // A script mod's emission (render.MaterialParam), lit or not.
     colour = colour + mod_emission(input.alpha_cut);
-    if (effects.views.x > 5.5 && effects.views.x < 6.5) {
+    if (shown > 5.5 && shown < 6.5) {
         // Debug view: the emission.
         return debug_view(colour * select(0.0, 1.0, any(draw.emissive.xyz > vec3<f32>(0.0))), coverage);
     }
@@ -661,7 +682,7 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
         // Aerial perspective in linear light instead of RTS's fog.
         colour = effects_aerial(colour, input.world.xyz);
     }
-    if (effects.flags.y == 2u) {
+    if (!plain && effects.flags.y == 2u) {
         // The occlusion itself (--effects show-ao), shown alike in either
         // encoding; with the sky seen by rays where it is taken.
         let ao = vec3<f32>(min(effects_ao(input.clip), select(1.0, effects_sky_seen(input.clip), !alpha_test || draw.cut_out.x > 0.5)));

@@ -40,8 +40,10 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     made_ = true;
     train_ = setup.train;
     route_ = setup.route;
+    route_made_ = setup.route ? setup.route->made : 0;
     script_path_ = setup.script;
     folder_ = setup.script.parent();
+    route_folder_ = setup.route_folder;
     announcer_.clear();
     said_.clear();
     const bool powered = device_.powered();
@@ -65,13 +67,15 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     announcement_codes_.clear();
     device_.set_keyed(keyed_);
     if (!route_ || !route_->ok()) return;
-    const auto script = assets::exists(vfs, setup.script) ? formats::load_sound_script(vfs, setup.script) : formats::SoundScript{};
+    const auto script = !silent() && assets::exists(vfs, setup.script) ? formats::load_sound_script(vfs, setup.script) : formats::SoundScript{};
     const auto lines = simulation::savpe_voice_lines(script);
     announcement_codes_ = simulation::savpe_announcement_codes(script);
     auto stops = simulation::savpe_stops(network, *route_);
-    // The installed САВПЭ's voices, the route's own over them; the files
-    // become the VFS's paths.
-    const auto voicing = simulation::savpe_voice_stops(stops, lines, folder_, vfs, setup.route_folder);
+    // The installed САВПЭ's voices, the route's own over them, the one the
+    // timetable chose over these (testers 2026-12-27); the files become the
+    // VFS's paths.
+    const std::string voice = setup.timetable ? setup.timetable->voice : std::string();
+    const auto voicing = silent() ? simulation::SavpeVoicing{} : simulation::savpe_voice_stops(stops, lines, folder_, vfs, setup.route_folder, voice);
     const int line = voicing.line;
     auto phrases = voicing.phrases;
     // Each stop's far end in metres along the whole route.
@@ -92,7 +96,7 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     // most lines have whole recordings by train number alone, played by its
     // timetable): where they fit the timetable (the path's stops without
     // one) they voice it, each played as it is; else the route's voices, and
-    // why told.
+    // why told. A voice chosen for the train is said instead of them.
     const std::uint32_t train_number = timetable ? timetable->number : setup.number;
     const auto names_of = [](const std::vector<std::string>& names) {
         std::string out;
@@ -102,7 +106,7 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     std::string why_not;       // the first recordings of the number not used: why
     std::string recording_log; // the recordings taken
     bool of_parts = false;     // the number's announcements made of parts (the Moscow line's)
-    if (train_number != 0) {
+    if (train_number != 0 && voicing.voice_stops == 0) {
         std::vector<std::uint8_t> stopping(stops.size(), 1);
         if (timetable)
             for (std::size_t i = 0; i < stops.size(); ++i)
@@ -165,14 +169,14 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
         }
     }
     std::size_t voiced = 0;
-    std::string silent;          // the stops without a voice, by name
+    std::string no_voice;        // the stops without a voice, by name
     std::string silent_example;  // the file one of them would need
     for (const auto& s : stops) {
         if (s.voiced()) {
             ++voiced;
             continue;
         }
-        if (silent.find(s.name) == std::string::npos) silent += (silent.empty() ? "" : ", ") + s.name;
+        if (no_voice.find(s.name) == std::string::npos) no_voice += (no_voice.empty() ? "" : ", ") + s.name;
         if (silent_example.empty()) silent_example = simulation::savpe_voice_file_name(s.name);
     }
     const auto count = stops.size();
@@ -183,21 +187,23 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     odd_direction_ = line >= 0 ? lines[static_cast<std::size_t>(line)].odd_direction : 0;
     voiced_ = voiced;
     const std::string own_folder = "SOUND/OPENRTS/SAVPE/" + setup.route_folder;
-    log = ui::trf("openRTS's САВПЭ: %zu stops on the route, %zu with a voice (line %d)", count, voiced, number);
+    if (silent()) log = ui::trf("The passenger train's timetable: %zu stops on its path", count);
+    else log = ui::trf("openRTS's САВПЭ: %zu stops on the route, %zu with a voice (line %d)", count, voiced, number);
     if (voicing.own_files > 0)
         log += "\n" + ui::trf("САВПЭ: own voices: %zu files for the route, %zu stops voiced by them", voicing.own_files, voicing.own);
     // What the Train window and the timetable maker tell.
-    voices_text_ = number >= 0 ? ui::trf("Voices: %zu stops of %zu (the installed САВПЭ's line %d: %zu, own: %zu).", voiced, count, number,
-                                         voicing.installed, voicing.own)
-                               : ui::trf("Voices: %zu stops of %zu (own: %zu).", voiced, count, voicing.own);
-    if (voiced < count) {
+    if (!silent())
+        voices_text_ = number >= 0 ? ui::trf("Voices: %zu stops of %zu (the installed САВПЭ's line %d: %zu, own: %zu).", voiced, count, number,
+                                             voicing.installed, voicing.own)
+                                   : ui::trf("Voices: %zu stops of %zu (own: %zu).", voiced, count, voicing.own);
+    if (voiced < count && !silent()) {
         std::string why;
         if (number < 0 && voicing.own_files == 0) why = ui::tr("The installed САВПЭ's sounds have no line for this route, and it has no own voices.");
-        const auto told = ui::trf("No voice for: %s.", silent.c_str());
+        const auto told = ui::trf("No voice for: %s.", no_voice.c_str());
         const auto how = ui::trf("Own voices: sound files named by the stops (for example %s) in %s (docs/savpe.md).", silent_example.c_str(),
                                  own_folder.c_str());
         voices_text_ += "\n" + (why.empty() ? std::string() : why + "\n") + told + "\n" + how;
-        log += "\n" + ui::trf("САВПЭ: %zu stops are not announced, no voice: %s", count - voiced, silent.c_str());
+        log += "\n" + ui::trf("САВПЭ: %zu stops are not announced, no voice: %s", count - voiced, no_voice.c_str());
         const std::string prefix = ui::tr("САВПЭ: ");
         if (!why.empty()) log += "\n" + prefix + why;
         log += "\n" + prefix + how;
@@ -236,7 +242,7 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
         // passed than made, "без остановок, кроме" those made (an express
         // "с остановками" and them); or what is missing for it (the train's
         // own welcome says what it says).
-        if (recorded_) left_out.clear();
+        if (recorded_ || silent()) left_out.clear();
         if (!left_out.empty()) {
             std::string names;
             for (const auto& s : left_out) names += (names.empty() ? "" : ", ") + s.name;
@@ -292,7 +298,7 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     }
     // The train's voices told, nothing to voice it with too (testers
     // 2026-12-21: "if nothing can voice it, say so clearly").
-    if (train_number != 0 && !recorded_) {
+    if (train_number != 0 && !recorded_ && !silent()) {
         bool any = false;
         for (std::size_t i = 1; i < stops.size(); ++i) any = any || stops[i].voiced();
         if (!any)
@@ -300,6 +306,10 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
                             ui::trf("Nothing can voice train %u: the installed САВПЭ has no recordings of it for this way, and its stops "
                                     "have no voices (neither the installed line's nor own ones). It says nothing.",
                                     train_number);
+        else if (voicing.voice_found)
+            train_voices_ = ui::trf("Voice of train %u: «%s», %zu stops of %zu; what it lacks is said by the main one.", train_number, voice.c_str(),
+                                    static_cast<std::size_t>(std::count_if(stops.begin(), stops.end(), [](const auto& s) { return s.chosen; })),
+                                    stops.size());
         else if (!why_not.empty())
             train_voices_ = why_not + " " + ui::tr("The route's voices are used instead.");
         else if (of_parts)
@@ -309,6 +319,11 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
         else
             train_voices_ = ui::trf("Voices of train %u: the route's (the installed САВПЭ has no recordings of this train).", train_number);
     }
+    // The timetable's voice is not here (another computer's folder, one
+    // renamed): the main one says it all.
+    if (!voice.empty() && !voicing.voice_found && !silent())
+        train_voices_ = ui::trf("There is no voice «%s» for this route here: the main one is used.", voice.c_str()) +
+                        (train_voices_.empty() ? "" : " " + train_voices_);
     if (!train_voices_.empty()) {
         voices_text_ += "\n" + train_voices_;
         log += "\n" + std::string(ui::tr("САВПЭ: ")) + train_voices_;
@@ -316,7 +331,7 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     // The welcome, if it cannot be said: why (testers 2026-12-21: no
     // welcome and nothing told; Kuban's line has no stops' names alone).
     welcome_missing_.clear();
-    if (phrases.welcome_whole.empty() && !stops.empty()) {
+    if (phrases.welcome_whole.empty() && !stops.empty() && !silent()) {
         if (phrases.welcome.empty())
             welcome_missing_ = ui::trf("САВПЭ: no welcome: no file добро пожаловать.wav (or welcome.wav, ласкаво просимо.wav) in %s",
                                        own_folder.c_str());
@@ -329,6 +344,17 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     device_ = simulation::SavpeDevice(std::move(stops), std::move(along), phrases);
     device_.set_left_out(std::move(left_out));
     device_.set_express(express);
+    // "Двери закрываются" before the next stop: how many of the leavings
+    // can (the last stop's are never turned, a whole recording is as it is).
+    if (timetable && timetable->doors_first && !silent()) {
+        device_.set_doors_first(true);
+        std::size_t turned = 0, said = 0;
+        for (std::size_t i = 1; i + 1 < device_.stops().size(); ++i) {
+            turned += device_.doors_can_lead(i) ? 1 : 0;
+            said += device_.departure_files(i).empty() ? 0 : 1;
+        }
+        log += "\n" + ui::trf("САВПЭ: train %u: «двери закрываются» before the next stop: %zu of %zu leavings", timetable->number, turned, said);
+    }
     device_.set_keyed(keyed_);
     device_.set_power(powered);
     // The timetable's departures: "следующая" 15 s before each (none: 15 s
@@ -336,24 +362,73 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     device_.set_departures(departure_);
 }
 
+std::vector<simulation::SavpeVoiceChoice> SavpeVoice::voice_choices(const core::Vfs& vfs) const {
+    const auto script = !silent() && assets::exists(vfs, script_path_) ? formats::load_sound_script(vfs, script_path_) : formats::SoundScript{};
+    auto out = simulation::savpe_voice_choices(all_stops_, simulation::savpe_voice_lines(script), folder_, vfs, route_folder_);
+    // An informer's script is known with its timetable only: nothing told of its phrases.
+    if (silent())
+        for (auto& choice : out) std::fill(choice.fixed.begin(), choice.fixed.end(), std::uint8_t{0});
+    return out;
+}
+
+std::vector<int> SavpeVoice::carry_on(SavpeVoice&& before) {
+    announcer_ = std::move(before.announcer_);
+    said_ = std::move(before.said_);
+    return device_.carry_on(before.device_);
+}
+
 std::optional<double> SavpeVoice::locate(const simulation::Train& train) {
     if (!route_ || !train.placed()) return std::nullopt;
-    const auto front = train.front_end();
-    const auto rear = train.rear_end();
     // Its leg, else a later one (after a reverse point).
     for (auto leg = leg_; leg < route_->legs.size(); ++leg) {
-        const auto& l = route_->legs[leg];
-        std::size_t hint = leg == leg_ ? span_hint_ : 0;
-        std::optional<double> at_front, at_rear;
-        if (front) at_front = l.locate(front->node(), front->offset(), hint, &hint);
-        if (rear) at_rear = l.locate(rear->node(), rear->offset(), hint);
-        if (!at_front && !at_rear) continue;
+        std::size_t span = 0;
+        const auto at = leading_end(leg, train, leg == leg_ ? span_hint_ : 0, &span);
+        if (!at) continue;
         leg_ = leg;
-        span_hint_ = hint;
-        const double head = at_front && at_rear ? (std::max)(*at_front, *at_rear) : at_front ? *at_front : *at_rear;
-        return along(leg, head);
+        span_hint_ = span;
+        return along(leg, *at);
     }
     return std::nullopt;
+}
+
+std::optional<double> SavpeVoice::locate_on(const std::size_t leg, const double head, const simulation::Train& train) {
+    if (!route_ || !train.placed() || leg >= route_->legs.size()) return std::nullopt;
+    const auto& spans = route_->legs[leg].spans;
+    std::size_t hint = 0;
+    while (hint + 1 < spans.size() && spans[hint + 1].start <= head) ++hint;
+    const auto at = leading_end(leg, train, hint, nullptr);
+    if (!at) return std::nullopt;
+    leg_ = leg;
+    span_hint_ = hint;
+    return along(leg, *at);
+}
+
+void SavpeVoice::find_platforms(const simulation::TrackNetwork& network, const simulation::Train& train, const double place, const bool front_leads,
+                                std::string& log) {
+    const auto end = front_leads ? train.front_end() : train.rear_end();
+    if (!end || !train.placed()) return;
+    const auto ahead = simulation::savpe_platforms_ahead(network, {end->node(), end->offset(), front_leads ? end->forward() : !end->forward()},
+                                                         simulation::SavpeDevice::platform_reach);
+    for (const auto i : device_.set_platforms(ahead, place, leg_)) {
+        const auto& stop = device_.stops()[i];
+        if (!log.empty()) log += '\n';
+        if (device_.other_platform(i))
+            log += ui::trf("САВПЭ: %s: the switches lead to another track's platform, its far end %.0f m on, %.0f m long", stop.name.c_str(),
+                       device_.along()[i] - place, stop.length);
+        else
+            log += ui::trf("САВПЭ: %s: the path's own platform again, its far end %.0f m on", stop.name.c_str(), device_.along()[i] - place);
+    }
+}
+
+std::optional<double> SavpeVoice::leading_end(const std::size_t leg, const simulation::Train& train, const std::size_t hint, std::size_t* const span) {
+    const auto place = [](const std::optional<simulation::TrackTraveller>& end) {
+        return end ? std::optional(simulation::TrackLocation{end->node(), end->offset(), end->forward()}) : std::nullopt;
+    };
+    const auto& l = route_->legs[leg];
+    const auto at = simulation::savpe_leading_end(l, place(train.front_end()), place(train.rear_end()), train.length(), hint, span, &front_leads_);
+    // Past a reverse point: at it till the train goes back (the next leg's
+    // metres are on from there).
+    return at && leg + 1 < route_->legs.size() ? std::optional((std::min)(*at, l.length())) : at;
 }
 
 namespace {

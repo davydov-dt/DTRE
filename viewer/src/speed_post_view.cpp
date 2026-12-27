@@ -24,6 +24,12 @@ std::string world_file_name(const std::int32_t tile_x, const std::int32_t tile_z
     return name;
 }
 
+// How far the digits stand off the plate's point. It is the plate's face on some shapes only: the Russian
+// kilometre posts' plates stand out of it by 6.3 mm on one side (T_TrackSign_Milepost_Regional) and by
+// 10 mm on both (T_TrackSign_Milepost_Moscow), and 4 mm left those digits inside the plate (testers
+// 2026-12-26: Kuban's posts with one side blank).
+constexpr float digits_off = 0.016f;
+
 } // namespace
 
 std::vector<PostDigitVertex> post_digit_quads(const std::string& text, const std::array<float, 4>& sign, const std::array<float, 3>& size) {
@@ -39,7 +45,7 @@ std::vector<PostDigitVertex> post_digit_quads(const std::string& text, const std
     const glm::vec3 facing{-std::sin(a), 0.0f, -std::cos(a)};
     const glm::vec3 up{0.0f, 1.0f, 0.0f};
     const glm::vec3 right = glm::cross(up, -facing);
-    const glm::vec3 centre = glm::vec3{sign[0], sign[1] + size[2], sign[2]} + facing * 0.004f;
+    const glm::vec3 centre = glm::vec3{sign[0], sign[1] + size[2], sign[2]} + facing * digits_off;
     const float width = advance * static_cast<float>(digits.size());
     for (std::size_t i = 0; i < digits.size(); ++i) {
         const int d = digits[i] - '0';
@@ -139,7 +145,7 @@ std::vector<SpeedPostView::Batch> SpeedPostView::collect(const std::vector<rende
             post.size = object->speed_text_size;
             found = posts_.emplace(key, std::move(post)).first;
         }
-        const auto& post = found->second;
+        auto& post = found->second;
         if (!post.texture || (post.text.empty() && post.texts.empty()) || post.signs.empty()) continue;
         Batch* batch = nullptr;
         for (auto& b : batches)
@@ -149,13 +155,18 @@ std::vector<SpeedPostView::Batch> SpeedPostView::collect(const std::vector<rende
             batch = &batches.back();
         }
         const glm::mat4 to_scene = instance.transform;
-        for (std::size_t s = 0; s < post.signs.size(); ++s) {
-            const auto& sign = post.signs[s];
-            for (auto v : post_digit_quads(s < post.texts.size() ? post.texts[s] : post.text, sign, post.size)) {
-                v.position = glm::vec3{to_scene * glm::vec4{v.position, 1.0f}};
-                batch->vertices.push_back(v);
+        if (post.placed_by != to_scene) {
+            post.placed_by = to_scene;
+            post.placed.clear();
+            for (std::size_t s = 0; s < post.signs.size(); ++s) {
+                const auto& sign = post.signs[s];
+                for (auto v : post_digit_quads(s < post.texts.size() ? post.texts[s] : post.text, sign, post.size)) {
+                    v.position = glm::vec3{to_scene * glm::vec4{v.position, 1.0f}};
+                    post.placed.push_back(v);
+                }
             }
         }
+        batch->vertices.insert(batch->vertices.end(), post.placed.begin(), post.placed.end());
     }
     return batches;
 }

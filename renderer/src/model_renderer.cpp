@@ -10,6 +10,7 @@
 #include <openrts/renderer/video_memory.hpp>
 #include <chrono>
 
+#include <openrts/core/load_budget.hpp>
 #include <openrts/core/profile.hpp>
 
 #ifdef OPENRTS_HAS_WGPU
@@ -25,13 +26,15 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iostream>
 #include <map>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <functional>
 #include <set>
 #include <span>
 #include <sstream>
@@ -63,9 +66,13 @@
 #include <glm/packing.hpp>
 #include <glm/vector_relational.hpp>
 
+#include <openrts/renderer/still_runs.hpp>
+#include "catenary_shape.hpp"
+#include "draw_groups.hpp"
 #include "rts_light_shapes.hpp"
 #include <webgpu/wgpu.h>
 #include "shader_code.hpp"
+#include "shader_loops.hpp"
 
 namespace openrts::renderer {
 namespace {
@@ -110,7 +117,8 @@ struct MaterialUniform {
     float surface[4];
     // openRTS's material (PBR stage 4, formats/material.hpp): the base
     // colour's factor (linear), the emission (rgb: factor times strength,
-    // linear; w 1: an emissive map), the maps (x the occlusion map's
+    // linear; w 1: an emissive map, 2: the night's picture, x how dark its
+    // walls are, night_glow.hpp), the maps (x the occlusion map's
     // strength, y the normal map's, z 1: an ORM map, w 1: a normal map with
     // tangents).
     float base_color[4];
@@ -494,7 +502,7 @@ void fill_fog_ring(Uniform& uniform, const FogRing& ring, const glm::vec3& eye) 
         .code = {.data = code.data(), .length = code.size()},
     };
     const WGPUShaderModuleDescriptor descriptor{.nextInChain = &source.chain};
-    return wgpuDeviceCreateShaderModule(device, &descriptor);
+    return detail::create_own_shader_module(device, &descriptor);
 }
 
 // The depth passes' uniform: the view-projection and the portals (DepthFrame).
@@ -593,12 +601,21 @@ struct PipelineKey {
     // their real width's share of it: the experimental path's own
     // pipelines (wire_pipelines), not in the arrays of the others.
     bool thin_wire = false;
+    // An ordinary primitive in an ordinary frame (Impl::plain_for): the
+    // experimental path's short shader (`plain` in model/interface.wgsl),
+    // its pipelines apart too (plain_pipelines).
+    bool plain = false;
 
-    [[nodiscard]] std::size_t index() const noexcept {
-        return (thin_wire ? 8u : 0u) + (alpha_test ? 4u : 0u) + (blend ? 2u : 0u) + (depth_write ? 1u : 0u);
-    }
+    [[nodiscard]] std::size_t index() const noexcept { return (plain ? 16u : 0u) + (thin_wire ? 8u : 0u) + state(); }
+    // The fixed-function state alone: its place in the arrays.
+    [[nodiscard]] std::size_t state() const noexcept { return (alpha_test ? 4u : 0u) + (blend ? 2u : 0u) + (depth_write ? 1u : 0u); }
 };
 constexpr std::size_t pipeline_variant_count = 8;
+
+// Bit 17 of a draw's layer_data w: RTS cuts it out, its material's alpha_mode
+// draws it another way. The RTS path cuts it at RTS's 0.3 (model/rts.wgsl), the
+// uniform's cut-off (extent.w) being the alpha_mode's.
+constexpr std::uint32_t rts_cutout_draw_bit = 1u << 17;
 constexpr std::size_t shading_path_count = 2;
 
 [[nodiscard]] std::size_t path_index(const ShadingPath path) noexcept {
@@ -681,35 +698,38 @@ constexpr std::size_t shading_path_count = 2;
         .blend = key.blend ? &alpha_blend : nullptr,
         .writeMask = study == StudyPipeline::prepass ? WGPUColorWriteMask_None : WGPUColorWriteMask_All,
     };
-    const std::array<WGPUConstantEntry, 5> constants{{
+    const std::array<WGPUConstantEntry, 6> constants{{
         {.key = wgsl_name("alpha_test"), .value = key.alpha_test ? 1.0 : 0.0},
         {.key = wgsl_name("alpha_to_coverage"), .value = key.alpha_test && render_sample_count() > 1 ? 1.0 : 0.0},
         {.key = wgsl_name("hdr_output"), .value = scene_hdr() ? 1.0 : 0.0},
         {.key = wgsl_name("blended"), .value = key.blend ? 1.0 : 0.0},
+        {.key = wgsl_name("plain"), .value = key.plain ? 1.0 : 0.0},
         {.key = wgsl_name("early_alpha_test"), .value = 1.0}, // the study's `early` alone
     }};
     // The thin wires' (key.thin_wire): widened in the vertex stage, their
     // share of the pixel the fragment's alpha, blended without alpha to
     // coverage (it would round the share to the samples again) and shaded
     // as opaque (they are in the depth pre-pass, widened).
-    const std::array<WGPUConstantEntry, 5> wire_constants{{
+    const std::array<WGPUConstantEntry, 6> wire_constants{{
         {.key = wgsl_name("alpha_test"), .value = 0.0},
         {.key = wgsl_name("alpha_to_coverage"), .value = 0.0},
         {.key = wgsl_name("hdr_output"), .value = scene_hdr() ? 1.0 : 0.0},
         {.key = wgsl_name("blended"), .value = 0.0},
         {.key = wgsl_name("thin_wire_pipeline"), .value = 1.0},
+        {.key = wgsl_name("plain"), .value = key.plain ? 1.0 : 0.0},
     }};
     const WGPUConstantEntry wire_vertex_constant{.key = wgsl_name("thin_wire_pipeline"), .value = 1.0};
     // The cut-outs' shading after their depth (`equal`): a cut-out's in the
     // shader (alpha_test, its coverage as the alpha) that cuts nothing
     // (cut_before); the pipeline's key has no alpha test (no alpha to
     // coverage: the depth drawn first holds the samples).
-    const std::array<WGPUConstantEntry, 5> equal_constants{{
+    const std::array<WGPUConstantEntry, 6> equal_constants{{
         {.key = wgsl_name("alpha_test"), .value = 1.0},
         {.key = wgsl_name("alpha_to_coverage"), .value = render_sample_count() > 1 ? 1.0 : 0.0},
         {.key = wgsl_name("hdr_output"), .value = scene_hdr() ? 1.0 : 0.0},
         {.key = wgsl_name("blended"), .value = 0.0},
         {.key = wgsl_name("cut_before"), .value = 1.0},
+        {.key = wgsl_name("plain"), .value = key.plain ? 1.0 : 0.0},
     }};
     const bool equal = study == StudyPipeline::equal;
     const WGPUFragmentState fragment{
@@ -976,6 +996,20 @@ WGPUBufferUsage ray_input() {
     return WGPUBufferUsage_None;
 }
 
+// A shared page's buffer, whole and zero from the start. wgpu clears a
+// buffer's untouched ranges when it is first drawn from, in that frame's
+// commands, and what a loading thread writes to the page while the frame is
+// being sent runs before them: the clear wiped it, and those models stayed
+// unseen for good (an editor's picture of a consist without its tank wagons,
+// 2026-12-26; tests/model_pages_test.cpp). A buffer mapped when it is made has
+// no untouched ranges.
+WGPUBuffer whole_buffer(const WGPUDevice device, WGPUBufferDescriptor descriptor) {
+    descriptor.mappedAtCreation = true;
+    const auto buffer = wgpuDeviceCreateBuffer(device, &descriptor);
+    if (buffer) wgpuBufferUnmap(buffer);
+    return buffer;
+}
+
 struct GeometryPage {
     static constexpr std::uint64_t vertex_capacity = 1u << 20; // vertices (40 MB of GpuVertex)
     static constexpr std::uint64_t index_capacity = 1u << 22;  // indices (16 MB)
@@ -1041,7 +1075,7 @@ struct ModelPools {
             || index_count > GeometryPage::index_capacity) {
             return std::nullopt;
         }
-        const std::lock_guard lock(mutex);
+        std::unique_lock lock(mutex);
         const auto fit = [&](GeometryPage& page) -> std::optional<GeometryRange> {
             const auto v = page.vertex_ranges.allocate(vertex_count);
             if (!v) return std::nullopt;
@@ -1052,23 +1086,31 @@ struct ModelPools {
             }
             return GeometryRange{&page, *v, vertex_count, *i, index_count};
         };
-        std::optional<GeometryRange> range;
-        for (auto& page : geometry_pages) {
-            if ((range = fit(*page))) break;
-        }
+        const auto fit_any = [&]() -> std::optional<GeometryRange> {
+            for (auto& page : geometry_pages)
+                if (auto range = fit(*page)) return range;
+            return std::nullopt;
+        };
+        auto range = fit_any();
         if (!range) {
+            // Made with the pages let go: the frame does not wait for it.
+            lock.unlock();
             auto page = std::make_unique<GeometryPage>();
             WGPUBufferDescriptor vertex_descriptor{.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst | ray_input(),
                                                    .size = GeometryPage::vertex_capacity * stride};
             vertex_descriptor.label = {.data = "model vertices (shared)", .length = WGPU_STRLEN};
-            page->vertices = wgpuDeviceCreateBuffer(device, &vertex_descriptor);
+            page->vertices = whole_buffer(device, vertex_descriptor);
             WGPUBufferDescriptor index_descriptor{.usage = WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst | ray_input(),
                                                   .size = GeometryPage::index_capacity * sizeof(std::uint32_t)};
             index_descriptor.label = {.data = "model indices (shared)", .length = WGPU_STRLEN};
-            page->indices = wgpuDeviceCreateBuffer(device, &index_descriptor);
+            page->indices = whole_buffer(device, index_descriptor);
             if (!page->vertices || !page->indices) return std::nullopt;
-            geometry_pages.push_back(std::move(page));
-            range = fit(*geometry_pages.back());
+            lock.lock();
+            // Another thread's page may have come meanwhile.
+            if (!(range = fit_any())) {
+                geometry_pages.push_back(std::move(page));
+                range = fit(*geometry_pages.back());
+            }
             if (!range) return std::nullopt;
         }
         if (const auto queue = wgpuDeviceGetQueue(device)) {
@@ -1094,24 +1136,26 @@ struct ModelPools {
     // `count` MaterialUniforms (`bytes`) in a page, written now.
     [[nodiscard]] std::optional<MaterialRange> place_materials(const void* bytes, const std::uint32_t count, const std::uint64_t stride) {
         if (!enabled || count == 0 || count > material_slots) return std::nullopt;
-        const std::lock_guard lock(mutex);
-        std::optional<MaterialRange> range;
-        for (auto& page : material_pages) {
-            if (const auto at = page->ranges.allocate(count)) {
-                range = MaterialRange{page.get(), static_cast<std::uint32_t>(*at), count};
-                break;
-            }
-        }
+        std::unique_lock lock(mutex);
+        const auto fit_any = [&]() -> std::optional<MaterialRange> {
+            for (auto& page : material_pages)
+                if (const auto at = page->ranges.allocate(count)) return MaterialRange{page.get(), static_cast<std::uint32_t>(*at), count};
+            return std::nullopt;
+        };
+        auto range = fit_any();
         if (!range) {
+            lock.unlock(); // as a geometry page
             auto page = std::make_unique<MaterialPage>(material_slots);
             WGPUBufferDescriptor descriptor{.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, .size = material_slots * stride};
             descriptor.label = {.data = "model materials (shared)", .length = WGPU_STRLEN};
-            page->buffer = wgpuDeviceCreateBuffer(device, &descriptor);
+            page->buffer = whole_buffer(device, descriptor);
             if (!page->buffer) return std::nullopt;
-            const auto at = page->ranges.allocate(count);
-            if (!at) return std::nullopt;
-            range = MaterialRange{page.get(), static_cast<std::uint32_t>(*at), count};
-            material_pages.push_back(std::move(page));
+            lock.lock();
+            if (!(range = fit_any())) {
+                material_pages.push_back(std::move(page));
+                range = fit_any();
+            }
+            if (!range) return std::nullopt;
         }
         if (const auto queue = wgpuDeviceGetQueue(device)) {
             wgpuQueueWriteBuffer(queue, range->page->buffer, std::uint64_t{range->base} * stride, bytes, std::uint64_t{count} * stride);
@@ -1206,6 +1250,7 @@ struct RenderModel::Impl {
         glm::vec3 local_half{-1.0f};
         std::uint32_t image = UINT32_MAX; // the shape image it samples
         std::uint32_t slot{};             // its MaterialUniform slot (draws[] in the shaders)
+        bool night_unlit = false;         // drawn unlit as a night texture is (night_texture_material)
         // openRTS's material (PBR stage 4): with one, its surface, factors and
         // maps (stand-ins without); without one, RTS's by the light material.
         bool has_material = false;
@@ -1253,6 +1298,9 @@ struct RenderModel::Impl {
         std::uint8_t ray_cutoff = 229;
         std::uint32_t ray_tint = 0xFFFFFFu; // a transmission's RGB, 8 bits each
         float alpha_cutoff = 0.0f;
+        // How the experimental path and the depth passes draw its alpha: as
+        // RTS's data has it, or its material's alpha_mode.
+        formats::DrawnAlpha alpha;
         WGPUTextureView orm_view = nullptr;
         WGPUTextureView normal_view = nullptr;
         WGPUTextureView emissive_view = nullptr;
@@ -1279,6 +1327,75 @@ struct RenderModel::Impl {
     mutable ModelPools::MaterialRange unlit_range;
     mutable std::unique_ptr<MaterialPage> unlit_own; // when no shared page had room
 
+    // What an instance draws in the main pass, by its distance level and its
+    // pass (ModelRenderer::prepare), worked out when it is first drawn so:
+    // the materials do not change under a generation. The groups' numbers
+    // are the renderer's (detail::DrawGroups), given back at the end.
+    struct DrawLists {
+        struct Entry {
+            const Draw* draw = nullptr;
+            std::uint32_t group = detail::DrawGroups::none; // none: drawn in the order it comes, not grouped
+            PipelineKey pipeline;
+            std::uint8_t phase = 0;
+        };
+        struct Grouped {
+            std::uint32_t group;
+            std::uint32_t slot;
+        };
+        struct List {
+            std::uint32_t key = 0;
+            std::uint32_t plain = 0;             // its entries with the short pipelines
+            std::vector<Entry> entries;          // every primitive drawn, phase by phase
+            std::vector<Grouped> grouped;        // the grouped ones as an instance without changes of its own draws them
+            std::vector<std::uint32_t> ordered;  // the others, by their place in `entries`
+        };
+        struct GroupOf {
+            const Draw* draw;
+            const void* binding;
+            std::uint32_t tag; // the phase, the kind, the pipeline
+            bool operator==(const GroupOf&) const = default;
+        };
+        struct GroupOfHash {
+            [[nodiscard]] std::size_t operator()(const GroupOf& g) const noexcept {
+                auto h = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(g.draw));
+                h ^= static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(g.binding)) * 0xC2B2AE3D27D4EB4Full;
+                h ^= std::uint64_t{g.tag} * 0x165667B19E3779F9ull;
+                h *= 0x9E3779B97F4A7C15ull;
+                return static_cast<std::size_t>(h ^ (h >> 32));
+            }
+        };
+        std::shared_ptr<detail::DrawGroups> groups; // whose numbers these are
+        std::uint64_t epoch = 0;
+        std::uint64_t made = 0; // when they were begun, no other model's nor time's: a list kept elsewhere is of it
+        std::vector<std::unique_ptr<List>> lists;
+        std::unordered_map<GroupOf, std::uint32_t, GroupOfHash> known; // its groups, an override's bindings' too
+
+        DrawLists() = default;
+        DrawLists(const DrawLists&) = delete;
+        DrawLists& operator=(const DrawLists&) = delete;
+        ~DrawLists() { forget(); }
+        void forget() {
+            if (groups && !known.empty()) {
+                std::vector<std::uint32_t> ids;
+                ids.reserve(known.size());
+                for (const auto& [_, id] : known) ids.push_back(id);
+                groups->let_go(epoch, ids);
+            }
+            groups = nullptr;
+            lists.clear();
+            known.clear();
+        }
+    };
+    mutable DrawLists draw_lists;
+    // The frame that holds it already (ModelRenderer::Impl::hold).
+    mutable std::uint64_t held_in = 0;
+    // Its number among the models made in this run: another's never, as its
+    // address may be.
+    const std::uint64_t number = [] {
+        static std::atomic<std::uint64_t> made{0};
+        return made.fetch_add(1, std::memory_order_relaxed) + 1;
+    }();
+
     core::VirtualPath source;
     // Made with the experimental path's own data (its materials' maps beside
     // the base colour, the rays' masks and surfaces): not while only the RTS
@@ -1294,6 +1411,9 @@ struct RenderModel::Impl {
     // At night a shape with the night bit (ESD_Alternative_Texture 0x100) is
     // drawn unlit, all of it (rts1.exe 0x4B042C).
     bool night_unlit = false;
+    // The NIGHT pictures laid over the day's, or drawn instead (TextureVariant::
+    // night_over_day), by image: those a draw needs.
+    std::vector<std::shared_ptr<const GpuTexture>> night_textures;
     std::vector<formats::ShapeLight> lights;
     std::optional<formats::PickupDescription> pickup;
     std::vector<ModelPrimitive> primitives;
@@ -1307,6 +1427,9 @@ struct RenderModel::Impl {
     // By the model's draw: 1 its vertices' colours carry thin wires (renderer/thin_wires.hpp;
     // its MaterialUniform's layer_data w bit 16). Empty without any.
     std::vector<std::uint8_t> thin_wire_draws;
+    // openRTS's own contact line (catenary_shape.hpp): its wires are widened
+    // in the RTS path too, which draws a shape's own as RTS does.
+    bool own_wires = false;
     std::vector<std::shared_ptr<const GpuTexture>> textures; // by shape image index
     std::vector<TextureAvailability> availability;
     std::vector<Draw> draws;
@@ -1553,6 +1676,13 @@ struct ModelRenderer::Impl {
         // `frame_locals`, or -1 for the model's rest pose; how many.
         std::ptrdiff_t matrices = -1;
         std::size_t matrix_count = 0;
+        // Its place in the instances' buffer: the still objects first, by
+        // their places in set_still()'s list, then the frame's own.
+        std::uint32_t slot = 0;
+        // What it draws (draw_list), as found last, and of which lists.
+        std::uint8_t list_level = 0;
+        const RenderModel::Impl::DrawLists::List* list = nullptr;
+        std::uint64_t list_made = 0;
     };
 
     WGPUDevice device = nullptr;
@@ -1589,6 +1719,32 @@ struct ModelRenderer::Impl {
     // (0) or not (1) and depth written; all made or none used.
     std::array<std::array<std::array<WGPURenderPipeline, 2>, 2>, 2> wire_pipelines{};
     bool wire_pipelines_ready = false;
+    // The RTS path's, for openRTS's own contact line (RenderModel::Impl::own_wires).
+    std::array<WGPURenderPipeline, 2> rts_wire_pipelines{};
+    bool rts_wires_ready = false;
+    // The short pipelines of ordinary primitives (PipelineKey::plain), faces
+    // culled: by the state (none blended and alpha-tested both: no such
+    // primitive), the cut-outs' shading after their depth, the thin wires'
+    // that write depth; all made or none used. One set for the models with
+    // tangents too: a primitive without a normal map reads none.
+    std::array<WGPURenderPipeline, pipeline_variant_count> plain_pipelines{};
+    WGPURenderPipeline plain_equal = nullptr;
+    WGPURenderPipeline plain_wire = nullptr;
+    bool plain_ready = false;
+    // Whether this frame may use them (prepare); the glass alone takes the
+    // ordinary ones in rain or snow.
+    bool plain_frame = false;
+    bool plain_glass = false;
+    std::size_t last_plain = 0;
+    // The short pipelines' shader leaves out openRTS's material maps and
+    // mask layers, the portals and a script mod's colours: a primitive with
+    // none of them.
+    [[nodiscard]] bool plain_for(const QueuedModel& queued, const RenderModel::Impl::Draw& draw, const PipelineKey& key) const {
+        if (!plain_frame || queued.portal != 0 || queued.material != 0) return false;
+        if (draw.orm_view || draw.normal_view || draw.emissive_view || draw.height_view || draw.snow_view || draw.mask_view) return false;
+        if (key.thin_wire) return key.depth_write;
+        return !key.blend || (plain_glass && !key.alpha_test);
+    }
     // The benchmark's study of the cut-outs (benchmark_cutout_study, made
     // then alone), by faces culled or not and tangents: the alpha test
     // early; the last main pass's cut-outs counted.
@@ -1647,6 +1803,7 @@ struct ModelRenderer::Impl {
         // What it is in the main pass's split (GpuGroup: models, cutouts,
         // forests, trains; the translucent and the cab's go by their flags).
         std::uint8_t group = 0;
+        const void* buffers = nullptr; // its geometry's (GpuGeometry::buffers)
     };
     struct DepthBatch {
         const RenderModel::Impl::Draw* draw = nullptr;
@@ -1712,6 +1869,7 @@ struct ModelRenderer::Impl {
     // built-in one with every effect off.
     WGPUBindGroupLayout effects_layout = nullptr;
     WGPUBindGroup effects_binding = nullptr;
+    bool effects_ordinary = false; // set_effects
     std::unique_ptr<SceneEffects> fallback_effects;
     [[nodiscard]] WGPUBindGroup effects_group() {
         if (effects_binding) return effects_binding;
@@ -1720,44 +1878,114 @@ struct ModelRenderer::Impl {
     }
 
     ModelFrameContext frame{};
-    std::vector<QueuedModel> queue;
+    // The frame's instances, in the order they were submitted: still objects
+    // (submit_still, kept in `still`) and its own (the first own_count).
+    std::vector<QueuedModel*> queue;
+    std::deque<QueuedModel> own; // its entries kept between frames
+    std::size_t own_count = 0;
+    // The one submitted last, for what is said of it after (set_owner()):
+    // none, or a still object, which has all that itself.
+    [[nodiscard]] QueuedModel* last_own() {
+        return queue.empty() || own_count == 0 || queue.back() != &own[own_count - 1] ? nullptr : queue.back();
+    }
+    // The still objects (set_still) and their part of the instances' buffer:
+    // on the card but those of `still_changed`, or all of it to be sent.
+    struct Still {
+        RenderModel* source = nullptr;
+        std::uint64_t number = 0; // RenderModel::Impl::number its data are of
+        QueuedModel queued;
+    };
+    std::vector<Still> still;
+    std::vector<GpuInstance> still_data;
+    std::vector<std::uint8_t> still_rings; // GpuInstance::ring of each
+    std::vector<std::uint32_t> still_drawn;   // this frame
+    std::vector<std::uint32_t> still_changed;
+    // Their other halves (carry_over).
+    std::vector<Still> still_spare;
+    std::vector<GpuInstance> still_data_spare;
+    std::vector<std::uint8_t> still_rings_spare;
+    std::vector<glm::vec4> instance_spheres_spare;
+    bool still_whole = false;
+    bool still_ringed = false; // some of them in a ring but the first
+    // An instance as the shaders take it (its ring apart) and its bounding sphere.
+    [[nodiscard]] static std::pair<GpuInstance, glm::vec4> data_of(const QueuedModel& queued) {
+        const auto& bounds = queued.model->bounds;
+        const auto centre = glm::vec3{queued.transform * glm::vec4{bounds.center, 1.0f}};
+        const float scale = (std::max)({glm::length(glm::vec3{queued.transform[0]}), glm::length(glm::vec3{queued.transform[1]}),
+                                        glm::length(glm::vec3{queued.transform[2]})});
+        // transpose(inverse()) of the 3 x 3 part: the shaders take only
+        // the normal matrix's xyz rows (with w = 1), where it is the same.
+        return {{
+                    .transform = queued.transform,
+                    .normal = glm::mat4{glm::inverseTranspose(glm::mat3{queued.transform})},
+                    .locals = static_cast<std::int32_t>(queued.matrices),
+                    .ring = 0,
+                    .flags = (queued.transfer ? 1 : 0) | (queued.train ? 2 : 0) | (queued.last_pass ? 4 : 0)
+                             | static_cast<std::int32_t>(queued.material << 8),
+                    .portal = queued.portal,
+                },
+                glm::vec4{centre, bounds.radius * scale}};
+    }
+    // The distance level an instance is drawn at (MSTS rule, PROBABLE for
+    // RTS): the first level whose dlevel_selection reaches the camera
+    // distance to the model's centre; beyond all of them the last level.
+    [[nodiscard]] std::uint8_t level_at(const std::vector<float>& distances, const glm::vec3& centre) const {
+        const float distance = glm::distance(centre, frame.camera_position);
+        for (std::size_t i = 0; i < distances.size(); ++i)
+            if (distance <= distances[i]) return static_cast<std::uint8_t>(i);
+        return static_cast<std::uint8_t>(distances.size() - 1);
+    }
     // Generations drawn this frame stay alive until the next begin_frame().
     std::vector<std::shared_ptr<const RenderModel::Impl>> frame_models;
+    std::uint64_t frame_stamp = 0; // this frame's, no other renderer's nor another frame's
+    void hold(const std::shared_ptr<RenderModel::Impl>& model) {
+        if (model->held_in == frame_stamp) return;
+        model->held_in = frame_stamp;
+        frame_models.push_back(model);
+    }
     std::vector<GpuLocal> frame_locals;
     // prepare()'s arrays, kept between frames for their capacity: once a
     // scene has been seen, a frame allocates nothing for them.
-    struct Item {
+    //
+    // The main draws: the phases of the main pass. RTS's object passes -2..2
+    // (rts::transfer_pass and on), its pass 3 (the cab) in two parts, the
+    // opaque and alpha-tested primitives, then the blended; the experimental
+    // path's opaque, alpha-tested, widened wires and blended ones, then the cab
+    // so too.
+    static constexpr std::size_t main_phases = 7;
+    static constexpr std::uint8_t cab_phase = 5; // the first of the cab's two
+    enum ExperimentalPhase : std::uint8_t { opaque_phase = 0, masked_phase = 1, wires_phase = 2, blended_phase = 3 };
+    // A primitive drawn in the order it comes (blended, or not writing
+    // depth, or the cab's), not grouped.
+    struct Ordered {
         const RenderModel::Impl::Draw* draw;
         const RenderModel::Impl* model;
-        PipelineKey pipeline;
-        std::uint32_t instance;
-        int phase;
         WGPUBindGroup binding;
-        std::uint32_t slot; // its MaterialUniform (slot_for)
+        PipelineKey pipeline;
+        std::uint8_t kind; // GpuGroup, when the main pass is split
+        std::uint32_t instance;
+        std::uint32_t slot;      // its MaterialUniform (slot_for)
+        float distance2;         // the experimental path's blended ones': from the eye
     };
-    struct Translucent {
-        std::size_t instance;
-        const RenderModel::Impl::Draw* draw;
-        float distance2;
+    std::array<std::vector<Ordered>, main_phases> frame_ordered;
+    // The grouped ones: each one's group and its id entry, as they come.
+    std::vector<std::uint32_t> frame_item_groups;
+    std::vector<IdEntry> frame_item_ids;
+    std::shared_ptr<detail::DrawGroups> draw_groups = std::make_shared<detail::DrawGroups>();
+    // What a group's draw is, by its number: its first and count are the frame's.
+    struct GroupDraw {
+        Batch batch;
+        IndirectDraw indirect;
     };
-    std::vector<Item> frame_items;
-    std::vector<Translucent> frame_translucent;
-    std::vector<Translucent> frame_wires; // thin wires widened (prepare), their distance unused
+    std::vector<GroupDraw> group_draws;
+    std::vector<std::uint32_t> group_cursors; // where the frame's next id of each goes
+    std::uint32_t draw_mode = UINT32_MAX;     // how the lists were made (list_mode)
+    // Whether the main pass is split into its groups (GpuPassTimer).
+    bool split_frame = false;
+    bool widen_frame = false; // thin wires widened (set_thin_wires)
     std::vector<IdEntry> frame_ids;
     std::vector<IndirectDraw> frame_indirect;
     std::vector<GpuInstance> frame_instances;
-    // Batching the main draws (this thread): per item its group (or none);
-    // per group its first item, its instance count, the next id it fills;
-    // the groups in draw order; the items drawn in their own order.
-    struct BatchScratch {
-        GroupTable table;
-        std::vector<std::uint32_t> item_group;
-        std::vector<std::uint32_t> head;
-        std::vector<std::uint32_t> count;
-        std::vector<std::uint32_t> cursor;
-        std::vector<std::uint32_t> order;
-        std::vector<std::uint32_t> blended;
-    } batch_scratch;
     // Batching the depth draws (on a worker, at the same time): each depth
     // primitive's instance and group, in order; per group the next one.
     struct DepthScratch {
@@ -1935,6 +2163,155 @@ struct ModelRenderer::Impl {
         model.bindings.emplace(key, shared);
         return shared->group;
     }
+    // What an instance is in the main pass's split (GpuGroup), 0 without it.
+    [[nodiscard]] std::uint8_t kind_of(const QueuedModel& queued, const PipelineKey& pipeline) const noexcept {
+        if (!split_frame) return 0;
+        if (queued.train) return static_cast<std::uint8_t>(GpuGroup::trains);
+        if (queued.forest) return static_cast<std::uint8_t>(GpuGroup::forests);
+        return static_cast<std::uint8_t>(pipeline.alpha_test ? GpuGroup::cutouts : GpuGroup::models);
+    }
+    // The group of a model's primitive with a pipeline and a binding, made
+    // when first asked for. The model's draw_lists are of this epoch (draw_list).
+    [[nodiscard]] std::uint32_t group_for(const RenderModel::Impl& model, const RenderModel::Impl::Draw& draw, const PipelineKey pipeline,
+                                          const std::uint8_t phase, const std::uint8_t kind, const WGPUBindGroup binding) {
+        const auto index = static_cast<std::uint8_t>(pipeline.index());
+        const auto [found, added] = model.draw_lists.known.try_emplace({&draw, binding, phase | (std::uint32_t{kind} << 8) | (std::uint32_t{index} << 16)},
+                                                                       detail::DrawGroups::none);
+        if (!added) return found->second;
+        const auto& geometry = *model.geometry;
+        const auto group = draw_groups->add({.phase = phase,
+                                             .kind = kind,
+                                             .pipeline = index,
+                                             .buffers = geometry.buffers(),
+                                             .binding = binding,
+                                             .model = &model,
+                                             .draw = static_cast<std::uint32_t>(&draw - model.draws.data())});
+        found->second = group;
+        if (group >= group_draws.size()) group_draws.resize(std::size_t{group} + 1);
+        const bool translucent = phase >= (shading == ShadingPath::rts_compatible ? 4 : static_cast<int>(wires_phase));
+        group_draws[group] = {.batch = {&draw, &model, pipeline, 0, 0, translucent, binding, phase >= cab_phase, kind, geometry.buffers()},
+                              .indirect = {draw.range.index_count, 0, draw.range.first_index + geometry.first_index(), geometry.base_vertex(), 0}};
+        return group;
+    }
+    // What an instance draws and in which phases (prepare()), by its distance
+    // level and what decides its pass, the model's own list for each.
+    [[nodiscard]] const RenderModel::Impl::DrawLists::List& draw_list(QueuedModel& queued) {
+        const auto& model = *queued.model;
+        auto& kept = model.draw_lists;
+        if (kept.groups != draw_groups || kept.epoch != draw_groups->epoch()) {
+            kept.forget();
+            kept.groups = draw_groups;
+            kept.epoch = draw_groups->epoch();
+            static std::atomic<std::uint64_t> made{0};
+            kept.made = made.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+        // A still object's, found in a frame before.
+        if (queued.list && queued.list_made == kept.made && queued.list_level == queued.level) return *queued.list;
+        const auto& list = find_draw_list(queued);
+        queued.list = &list;
+        queued.list_made = kept.made;
+        queued.list_level = queued.level;
+        return list;
+    }
+    [[nodiscard]] const RenderModel::Impl::DrawLists::List& find_draw_list(const QueuedModel& queued) {
+        const auto& model = *queued.model;
+        auto& kept = model.draw_lists;
+        const bool rts_path = shading == ShadingPath::rts_compatible;
+        // RTS object passes -2..3 (0x408574): transfers (-2), Terrain-flagged
+        // objects (-1), Global ones' depthless primitives (0), every model in
+        // pass 1 and, with translucent primitives, again in 2; the cab in pass
+        // 3 after them. Each primitive sets its own blend and alpha test
+        // (0x4B042C); nothing is sorted.
+        const int object_pass = queued.last_pass ? rts::last_pass
+                                : !rts_path      ? rts::opaque_pass
+                                : queued.transfer ? rts::transfer_pass
+                                                  : rts::object_pass(model.model_flags, queued.static_flags);
+        const bool global = rts_path && (queued.static_flags & rts::static_flag_global) != 0; // draws_in_pass reads no other
+        const std::uint32_t part = !split_frame ? 0u : queued.train ? 1u : queued.forest ? 2u : 0u;
+        const std::uint32_t key = queued.level | (static_cast<std::uint32_t>(object_pass - rts::transfer_pass) << 8) | (global ? 1u << 12 : 0u) | (part << 13);
+        for (const auto& list : kept.lists)
+            if (list->key == key) return *list;
+        auto& list = *kept.lists.emplace_back(std::make_unique<RenderModel::Impl::DrawLists::List>());
+        list.key = key;
+        QueuedModel ordinary; // an instance without changes of its own
+        ordinary.model = queued.model;
+        ordinary.train = queued.train;
+        ordinary.forest = queued.forest;
+        const auto add = [&](const RenderModel::Impl::Draw& draw, PipelineKey pipeline, const std::uint8_t phase) {
+            pipeline.plain = plain_for(ordinary, draw, pipeline);
+            // Those that write depth without blending in groups, whatever
+            // their order: the depth test makes it irrelevant. The cab's keep
+            // the shape's order.
+            const bool in_order = (pipeline.blend && !pipeline.thin_wire) || !pipeline.depth_write || !batching || phase >= cab_phase;
+            const auto group = in_order ? detail::DrawGroups::none : group_for(model, draw, pipeline, phase, kind_of(ordinary, pipeline), draw.binding);
+            if (in_order) {
+                list.ordered.push_back(static_cast<std::uint32_t>(list.entries.size()));
+            } else {
+                list.grouped.push_back({group, draw.slot});
+            }
+            if (pipeline.plain) ++list.plain;
+            list.entries.push_back({&draw, group, pipeline, phase});
+        };
+        // The cab (pass 3). RTS draws it in the shape's order, and its
+        // glass (BlendATexDiff, z_buf_mode 1) writes depth: what the shape
+        // has after it behind a window (the ЧМЭ3эко's walkway and hood)
+        // shows there only by RTS's alpha-to-coverage ("4x MSAA +Alpha":
+        // the glass's alpha of about 0.3 writes few samples). openRTS
+        // draws its opaque and alpha-tested primitives first, then the
+        // blended ones, each in the shape's order: what lies behind the
+        // glass is there without MSAA too (TAA, DLSS), the glass over it
+        // (testers 2026-12-07: the walkway seen through, or gone).
+        if (rts_path) {
+            for (const int pass : {rts::transfer_pass, rts::terrain_pass, rts::global_pass, rts::opaque_pass, rts::translucent_pass, rts::last_pass}) {
+                if (!rts::visits(pass, object_pass)) continue;
+                const bool cab = pass == rts::last_pass;
+                for (const auto index : model.draws_at(queued.level)) {
+                    const auto& draw = model.draws[index];
+                    if (!cab && !rts::draws_in_pass(pass, object_pass, model.model_flags, draw.material.flags, queued.static_flags)) continue;
+                    // openRTS's own contact lines' wires, widened to a pixel
+                    // and blended by their share of it (set_thin_wires): after
+                    // the opaque passes, first of the translucent one's. RTS
+                    // has no such objects.
+                    if (widen_frame && model.own_wires && pass == rts::opaque_pass && (draw.layer_data[3] & thin_wire_draw_bit) != 0u) {
+                        add(draw, {.blend = true, .depth_write = true, .alpha_test = false, .thin_wire = true},
+                            static_cast<std::uint8_t>(rts::translucent_pass - rts::transfer_pass));
+                        continue;
+                    }
+                    const auto state = rts::apply_material(draw.material);
+                    add(draw, {.blend = state.blend, .depth_write = draw.material.depth_write, .alpha_test = state.alpha_test},
+                        static_cast<std::uint8_t>(cab ? cab_phase + (state.blend ? 1 : 0) : pass - rts::transfer_pass));
+                }
+            }
+            return list;
+        }
+        // Experimental: explicit per-material state, every primitive drawn,
+        // opaque and alpha-tested first, blended geometry back to front.
+        for (const auto index : model.draws_at(queued.level)) {
+            const auto& draw = model.draws[index];
+            // Depth is written as the material says, as RTS does in its
+            // translucent pass: MSTS content counts on it, and without it
+            // anything drawn later (track lines, a misordered pane) shows
+            // through the glass.
+            const PipelineKey own{.blend = draw.alpha.blend, .depth_write = draw.alpha.depth_write, .alpha_test = draw.alpha.alpha_test};
+            if (queued.last_pass) {
+                add(draw, own, static_cast<std::uint8_t>(cab_phase + (own.blend ? 1 : 0)));
+            } else if (own.blend) {
+                add(draw, {.blend = true, .depth_write = own.depth_write, .alpha_test = false}, blended_phase);
+            } else if (own.alpha_test) {
+                add(draw, own, masked_phase);
+            } else if (widen_frame && (draw.layer_data[3] & thin_wire_draw_bit) != 0u) {
+                // Thin wires widened (set_thin_wires): blended by their share of
+                // the pixel over what is behind them, so after every opaque and
+                // masked primitive, the sky and the water (before_translucent),
+                // grouped and instanced as the opaque ones (thin dark lines over
+                // one another show alike in any order), then the glass.
+                add(draw, {.blend = true, .depth_write = own.depth_write, .alpha_test = false, .thin_wire = true}, wires_phase);
+            } else {
+                add(draw, own, opaque_phase);
+            }
+        }
+        return list;
+    }
     GpuRetireQueue retired;
 
     Impl() = default;
@@ -1961,11 +2338,15 @@ struct ModelRenderer::Impl {
         if (black_view) wgpuTextureViewRelease(black_view);
         if (white_view) wgpuTextureViewRelease(white_view);
         if (flat_normal_view) wgpuTextureViewRelease(flat_normal_view);
-        for (const auto* set : {&tangent_pipelines, &tangent_pipelines_two_sided}) {
+        for (const auto pipeline : {plain_equal, plain_wire})
+            if (pipeline) wgpuRenderPipelineRelease(pipeline);
+        for (const auto* set : {&tangent_pipelines, &tangent_pipelines_two_sided, &plain_pipelines}) {
             for (const auto pipeline : *set) {
                 if (pipeline) wgpuRenderPipelineRelease(pipeline);
             }
         }
+        for (const auto pipeline : rts_wire_pipelines)
+            if (pipeline) wgpuRenderPipelineRelease(pipeline);
         for (const auto& by_tangents : wire_pipelines)
             for (const auto& by_cull : by_tangents)
                 for (const auto pipeline : by_cull)
@@ -2260,16 +2641,17 @@ void ModelRenderer::prepare_textures(StreamedModelAsset& asset) const {
     auto& impl = *impl_;
     if (!impl.bc_textures) return;
     const auto compression = texture_compression();
-    for (auto& texture : asset.textures) {
-        if (!texture.source_path || !texture.image || !texture.image->blocks.empty()) continue;
+    const auto prepare = [&](StreamedTextureAsset& texture) {
+        if (!texture.source_path || !texture.image || !texture.image->blocks.empty()) return;
         const auto key = texture.source_path->key();
         {
             const std::lock_guard lock(impl.shared_mutex);
-            if (const auto it = impl.texture_cache.find(key); it != impl.texture_cache.end() && !it->second.expired()) continue;
+            if (const auto it = impl.texture_cache.find(key); it != impl.texture_cache.end() && !it->second.expired()) return;
         }
-        auto& image = *texture.image;
-        // At the size upload_at would give it (its levels and the file's blocks with it).
-        if (auto smaller = limited(image, texture_size_limit())) image = std::move(*smaller);
+        // At the size upload_at would give it (its levels and the file's
+        // blocks with it): this model's own, the loaded one is shared.
+        auto own = limited(*texture.image, texture_size_limit());
+        const auto& image = own ? *own : *texture.image;
         std::optional<std::vector<std::vector<std::uint8_t>>> levels;
         if (!image.bc1.empty()) {
             if (smooth_train_textures() && key.rfind("trains/trainset/", 0) == 0)
@@ -2279,10 +2661,16 @@ void ModelRenderer::prepare_textures(StreamedModelAsset& asset) const {
             levels = compressed_levels(image.width, image.height, image.pixels, image.mips, BlockFormat::bc7,
                                        compression == TextureCompression::disk);
         }
-        if (!levels) continue;
-        image.blocks = std::move(*levels);
-        image.block_format = BlockFormat::bc7;
-    }
+        if (!own && !levels) return;
+        if (!own) own = *texture.image;
+        if (levels) {
+            own->blocks = std::move(*levels);
+            own->block_format = BlockFormat::bc7;
+        }
+        texture.image = std::make_shared<const formats::AceRgbaImage>(std::move(*own));
+    };
+    for (auto& texture : asset.textures) prepare(texture);
+    for (auto& night : asset.night) prepare(night.texture);
 }
 
 TextureAvailability ModelRenderer::Impl::texture_for(const StreamedTextureAsset& asset,
@@ -2388,11 +2776,11 @@ void mark_labels(const assets::Model& model, std::vector<Draw>& draws, const std
     };
     std::vector<std::size_t> candidates;
     for (std::size_t i = 0; i < draws.size(); ++i)
-        if ((draws[i].material.flags & rts::primitive_translucent) && draws[i].extent >= 0.25f) candidates.push_back(i);
+        if (draws[i].alpha.blend && draws[i].extent >= 0.25f) candidates.push_back(i);
     if (candidates.empty()) return;
     std::vector<Triangle> opaque;
     for (const auto& draw : draws)
-        if (!(draw.material.flags & rts::primitive_translucent)) triangles(draw, opaque);
+        if (!draw.alpha.blend) triangles(draw, opaque);
     if (opaque.empty()) return;
     constexpr float reach = 0.03f; // lies_on_surface's segment each way
     const std::uint8_t opaque_alpha = formats::cutoff_byte(rain_glass_opaque_alpha);
@@ -2433,6 +2821,13 @@ namespace {
 thread_local ModelRenderer::MakingSplit making_split;
 double ms_since(const std::chrono::steady_clock::time_point from) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+}
+// Drawn unlit by its own shader or light material (model/experimental.wgsl:
+// shaders 1, 3 and 6, FullBright).
+[[nodiscard]] bool unlit_by_itself(const rts::PrimitiveMaterial& material) {
+    const auto shader = material.shader_uniform;
+    return shader == rts::NamedShader::tex || shader == rts::NamedShader::blend_a_tex || shader == rts::NamedShader::add_a_tex
+        || material.light_material == -8;
 }
 } // namespace
 
@@ -2491,8 +2886,8 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
     std::vector<WGPUTextureView> views; // per kept draw
     std::vector<const formats::AceRgbaImage*> drawn_images; // per kept draw: its texture's pixels (none: not known)
     // Mipmap levels built for a cut-out's image without them (not from an
-    // ACE), by its index: formats::mip_cut_factors; for a cab's (cab_view).
-    std::unordered_map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> built_mips;
+    // ACE), by its picture: formats::mip_cut_factors; for a cab's (cab_view).
+    std::unordered_map<const StreamedTextureAsset*, std::vector<std::vector<std::uint8_t>>> built_mips;
     for (const auto& range : model.draws) {
         if (range.material >= model.materials.size()) continue;
         const auto& state = model.materials[range.material];
@@ -2542,36 +2937,70 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
         auto view = primitive_texture(gpu, state);
         if (!view) continue;
         if (const auto* drawn = state.drawn_texture()) draw.image = drawn->image;
+        // The picture it is drawn with, its texels read below.
+        const StreamedTextureAsset* picture = draw.image < asset.textures.size() ? &asset.textures[draw.image] : nullptr;
         // Its cut-off and how it casts the ray shadows (formats::shadow_caster):
         // RTS's, or openRTS's material's.
         const auto fixed = rts::apply_material(draw.material);
-        const bool blend_shader =
-            draw.material.shader == rts::NamedShader::blend_a_tex || draw.material.shader == rts::NamedShader::blend_a_tex_diff;
         const formats::Material* own_material =
             range.material < asset.materials.size() && !asset.materials[range.material].layers.empty()
             ? &asset.materials[range.material].material
             : nullptr;
-        // A blended one (BlendATexDiff) without its alpha test: the depth
-        // passes cut it out at a nearly opaque alpha (depth.wgsl).
-        const bool blended_cut = blend_shader && !draw.material.alpha_test_mode && !fixed.alpha_test;
+        // Its material's alpha_mode, on the experimental path only. A blended
+        // one: the depth passes cut it out at a nearly opaque alpha
+        // (depth.wgsl).
+        draw.alpha = formats::drawn_alpha(full ? own_material : nullptr,
+                                          {.alpha_test = fixed.alpha_test, .blend = fixed.blend, .depth_write = draw.material.depth_write});
+        const bool cuts = draw.alpha.alpha_test || draw.alpha.blend;
+        // The night's laid over it (renderer/night_glow.hpp), what shines of
+        // it given beside the light. A surface unlit by itself (a lamp's
+        // glow), or one seen at night alone (a lamp's halo: the day's picture
+        // clear all over it), has the night's instead, unlit, as RTS.
+        const NightPicture* shining = nullptr;
+        draw.night_unlit = gpu.night_unlit;
+        if (picture && picture->image && draw.image < asset.night.size() && asset.night[draw.image].texture.image) {
+            const auto& night = asset.night[draw.image];
+            const auto seen = [&](const formats::AceRgbaImage& image) {
+                constexpr std::uint8_t barely = 13; // 5 %
+                std::vector<float> uvs;
+                for (auto index = range.first_index; index < end; ++index) {
+                    const auto vertex = model.indices[index];
+                    if (vertex >= model.vertices.size()) return 1.0f;
+                    uvs.push_back(model.vertices[vertex].uv[0]);
+                    uvs.push_back(model.vertices[vertex].uv[1]);
+                }
+                return formats::kept_inside(uvs, image.width, image.height, image.pixels, barely);
+            };
+            const bool instead = unlit_by_itself(draw.material)
+                || (cuts && seen(*picture->image) < 0.02f && seen(*night.texture.image) >= 0.02f);
+            auto& texture = gpu.night_textures[draw.image];
+            if (!texture && (instead || (full && night.glow.shines))) (void)texture_for(night.texture, texture);
+            if (texture && instead) {
+                view = texture->view;
+                picture = &night.texture;
+                draw.night_unlit = true;
+            } else if (texture && night.glow.shines) {
+                shining = &night;
+            }
+        }
         const auto texels_from = std::chrono::steady_clock::now();
         std::uint8_t max_alpha = 255;
-        if (draw.image < asset.textures.size() && asset.textures[draw.image].image && (fixed.alpha_test || blended_cut)) {
-            const auto& pixels = asset.textures[draw.image].image->pixels;
+        if (picture && picture->image && cuts) {
+            const auto& pixels = picture->image->pixels;
             max_alpha = 0;
             for (std::size_t p = 3; p < pixels.size() && max_alpha < 255; p += 4) max_alpha = (std::max)(max_alpha, pixels[p]);
         }
-        const auto caster = formats::shadow_caster(own_material, fixed.alpha_test, blended_cut, max_alpha);
+        const auto caster = formats::shadow_caster(own_material, draw.alpha.alpha_test, draw.alpha.blend, max_alpha);
         draw.ray_kind = caster.kind;
         {
             const auto byte = [](const float v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
             draw.ray_tint = byte(caster.transmission[0]) | (byte(caster.transmission[1]) << 8) | (byte(caster.transmission[2]) << 16);
         }
         draw.ray_cutoff = formats::cutoff_byte(caster.cutoff);
-        draw.alpha_cutoff = fixed.alpha_test || blended_cut || (blend_shader && draw.material.alpha_test_mode) ? caster.cutoff : 0.0f;
+        draw.alpha_cutoff = cuts ? caster.cutoff : 0.0f;
         // How much of it is opaque (the ray scene's cut-outs, build_ray_scene).
-        if (draw.image < asset.textures.size() && asset.textures[draw.image].image && asset.textures[draw.image].image->width > 0) {
-            const auto& image = *asset.textures[draw.image].image;
+        if (picture && picture->image && picture->image->width > 0) {
+            const auto& image = *picture->image;
             std::uint32_t triangles = 0, opaque = 0;
             // Opaque all over: every triangle at its middle and towards its
             // corners and edges' middles. Its middle alone took a tree's
@@ -2645,7 +3074,7 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
                     const auto cut_from = std::chrono::steady_clock::now();
                     const std::vector<std::vector<std::uint8_t>>* levels = &image.mips;
                     if (levels->empty()) {
-                        auto& built = built_mips[draw.image];
+                        auto& built = built_mips[picture];
                         if (built.empty()) built = formats::build_rgba_mipmaps(image.width, image.height, image.pixels);
                         levels = &built;
                     }
@@ -2657,9 +3086,9 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
             // A cut-out (not all opaque): the rays read its alpha.
             if (draw.ray_kind == formats::ShadowCaster::Kind::mask && draw.opaque_all_over) draw.ray_kind = formats::ShadowCaster::Kind::solid;
             const bool transmits = draw.ray_kind == formats::ShadowCaster::Kind::transmission;
-            if (ray_data && (draw.material.depth_write || transmits)
-                && (draw.ray_kind == formats::ShadowCaster::Kind::mask || transmits) && asset.textures[draw.image].source_path) {
-                const auto& key = asset.textures[draw.image].source_path->key();
+            if (ray_data && (draw.alpha.depth_write || transmits)
+                && (draw.ray_kind == formats::ShadowCaster::Kind::mask || transmits) && picture->source_path) {
+                const auto& key = picture->source_path->key();
                 auto& rays = detail::RayScene::get();
                 if (const auto layer = transmits ? rays.alpha_layer(device, key, image.width, image.height, image.pixels.data())
                                                  : rays.mask_layer(device, key, draw.ray_cutoff, image.width, image.height, image.pixels.data())) {
@@ -2675,8 +3104,8 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
                         }
                         const double n = static_cast<double>(image.pixels.size() / 4);
                         std::printf("ray cut-out %s kind %d shader %d alpha_test %d blend %d cutoff %d share %.2f texels >0.3 %.2f >=0.9 %.2f some %.2f partial %.2f kept inside %.2f lit as solid %d\n",
-                                    asset.textures[draw.image].source_path->key().c_str(), static_cast<int>(draw.ray_kind), static_cast<int>(draw.material.shader),
-                                    fixed.alpha_test ? 1 : 0, fixed.blend ? 1 : 0, draw.ray_cutoff, draw.opaque_share, over03 / n, over09 / n,
+                                    picture->source_path->key().c_str(), static_cast<int>(draw.ray_kind), static_cast<int>(draw.material.shader),
+                                    draw.alpha.alpha_test ? 1 : 0, draw.alpha.blend ? 1 : 0, draw.ray_cutoff, draw.opaque_share, over03 / n, over09 / n,
                                     some / n, partial / n, draw.kept_inside, draw.lit_as_solid ? 1 : 0);
                     }
                     // Every corner's UV, in the index order (3 a triangle).
@@ -2738,6 +3167,12 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
                 | (second(f.height) ? 1u << 11 : 0u) | (second(f.snow) ? 1u << 12 : 0u) | (second(f.mask) ? 1u << 13 : 0u);
             if (const auto base = map_view(m.base_color)) view = base;
         }
+        // What shines of the night's picture: its emission, unless its
+        // material has one (the shader's night_glow, w 2).
+        if (shining && !draw.emissive_view && glm::vec3{draw.emissive} == glm::vec3{0.0f}) {
+            draw.emissive_view = gpu.night_textures[draw.image]->view;
+            draw.emissive = {(std::max)(shining->glow.level * night_glow_margin, 1e-4f), 0.0f, 0.0f, 2.0f};
+        }
         // The benchmark's study of the cut-outs (benchmark_cutout_study): a
         // cut-out whose texture never goes below its cut-off at any mip:
         // every texel at 1.25 times the cut-off or more (the alpha-to-
@@ -2745,12 +3180,12 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
         // without a material of its own (its maps and factors), its far
         // levels not lowered (mip_cut).
         if (benchmark_cutout_study() && draw.alpha_cutoff > 0.0f) {
-            bool never = !draw.has_material && draw.image < asset.textures.size() && asset.textures[draw.image].image &&
-                         !asset.textures[draw.image].image->pixels.empty() &&
+            bool never = !draw.has_material && picture && picture->image &&
+                         !picture->image->pixels.empty() &&
                          std::all_of(draw.mip_cut.begin(), draw.mip_cut.end(), [](const std::uint8_t f) { return f == 255; });
             if (never) {
                 const int least = static_cast<int>(std::ceil(draw.alpha_cutoff * 1.25f * 255.0f));
-                const auto& pixels = asset.textures[draw.image].image->pixels;
+                const auto& pixels = picture->image->pixels;
                 for (std::size_t p = 3; p < pixels.size() && never; p += 4) never = pixels[p] >= least;
             }
             draw.never_cut = never;
@@ -2791,14 +3226,16 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
             if (const auto* base = own ? map_image(own->base_color) : nullptr) {
                 draw.hit_colour = mean_of(base->key, *base->image->image, cutoff);
                 draw.hit_known = true;
-            } else if (draw.image < asset.textures.size() && asset.textures[draw.image].image && asset.textures[draw.image].image->width > 0
-                       && asset.textures[draw.image].source_path) {
-                draw.hit_colour = mean_of(asset.textures[draw.image].source_path->key(), *asset.textures[draw.image].image, cutoff);
+            } else if (picture && picture->image && picture->image->width > 0
+                       && picture->source_path) {
+                draw.hit_colour = mean_of(picture->source_path->key(), *picture->image, cutoff);
                 draw.hit_known = true;
             }
             draw.hit_colour *= glm::vec3{draw.base_color};
             draw.hit_glow = glm::vec3{draw.emissive};
-            if (draw.emissive.w > 0.5f) {
+            if (draw.emissive.w > 1.5f) {
+                draw.hit_glow = shining->glow.mean;
+            } else if (draw.emissive.w > 0.5f) {
                 if (const auto* glow = own ? map_image(own->emissive) : nullptr) draw.hit_glow *= mean_of(glow->key, *glow->image->image, 0);
             }
         }
@@ -2814,8 +3251,8 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
         // Its texture's pixels as drawn (an openRTS material's base colour
         // map instead of the shape's image): where it shows through (mark_labels).
         const formats::AceRgbaImage* drawn_image = nullptr;
-        if (draw.image < asset.textures.size() && asset.textures[draw.image].image && asset.textures[draw.image].image->width > 0)
-            drawn_image = &*asset.textures[draw.image].image;
+        if (picture && picture->image && picture->image->width > 0)
+            drawn_image = &*picture->image;
         if (range.material < asset.materials.size() && !asset.materials[range.material].layers.empty()) {
             const auto base = asset.materials[range.material].base_color;
             if (map_view(base)) {
@@ -2823,12 +3260,13 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
                 drawn_image = map.image && map.image->image && map.image->image->width > 0 ? &*map.image->image : nullptr;
             }
         }
+        if (fixed.alpha_test && !draw.alpha.alpha_test) draw.layer_data[3] |= rts_cutout_draw_bit;
         // Thin wires (renderer/thin_wires.hpp): its vertices' colours carry
         // their axes, the shaders widen them to a pixel at least.
         // Only an opaque material's (not glass, not a cut-out): the
         // experimental path draws them blended (ModelRenderer::prepare).
         if (const auto at = static_cast<std::size_t>(&range - model.draws.data()); at < gpu.thin_wire_draws.size() && gpu.thin_wire_draws[at]
-            && draw.material.shader != rts::NamedShader::blend_a_tex && draw.material.shader != rts::NamedShader::blend_a_tex_diff)
+            && !cuts && draw.material.shader != rts::NamedShader::blend_a_tex && draw.material.shader != rts::NamedShader::blend_a_tex_diff)
             draw.layer_data[3] |= thin_wire_draw_bit;
         gpu.draws.push_back(draw);
         views.push_back(*view);
@@ -2851,7 +3289,7 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
         const auto& draw = gpu.draws[i];
         // At night a shape with the night bit is drawn unlit (RTS 0x4B042C:
         // NamedShader 3): the Rostov backdrop's lit city, lit windows.
-        const auto uniform = material_uniform(draw, gpu.night_unlit ? night_texture_material : draw.material.light_material);
+        const auto uniform = material_uniform(draw, draw.night_unlit ? night_texture_material : draw.material.light_material);
         std::memcpy(materials.data() + i * material_stride, &uniform, sizeof(uniform));
     }
     gpu.slot_count = static_cast<std::uint32_t>(gpu.draws.size());
@@ -2928,6 +3366,18 @@ ModelRenderer::ModelRenderer(const WGPUDevice device, const WGPUTextureFormat ta
     const auto rts_layout = wgpuDeviceCreatePipelineLayout(device, &rts_layout_descriptor);
     const auto experimental_layout = wgpuDeviceCreatePipelineLayout(device, &experimental_layout_descriptor);
 
+    // The pipelines, some ninety, are listed first and made together at the
+    // end: the driver compiles each as it is made, 4 to 6 s one after another
+    // when its cache has none of them (the first start of a version or of a
+    // driver; an old processor 30). Each depends on its arguments alone.
+    std::vector<std::function<void()>> makers;
+    std::vector<WGPUShaderModule> shaders; // released once they are made
+    const auto make = [&makers, device, target_format](WGPURenderPipeline& into, const WGPUPipelineLayout layout, const WGPUShaderModule shader,
+                                                       const PipelineKey key, const bool cull, const bool tangents = false,
+                                                       const StudyPipeline study = StudyPipeline::none) {
+        makers.push_back([=, &into] { into = create_pipeline(device, layout, shader, target_format, key, cull, tangents, study); });
+    };
+
     // Without the experimental path (OpenGL: experimental_path_possible)
     // its pipelines are not made: on older AMD drivers they do not link.
     const bool experimental_possible = experimental_path_possible();
@@ -2935,100 +3385,99 @@ ModelRenderer::ModelRenderer(const WGPUDevice device, const WGPUTextureFormat ta
         const bool experimental = path == ShadingPath::experimental;
         if (experimental && !experimental_possible) continue;
         const auto shader = create_shader_module(device, experimental ? detail::shader_code("model/experimental") : detail::shader_code("model/rts"), experimental);
+        shaders.push_back(shader);
         const auto pipeline_layout = experimental ? experimental_layout : rts_layout;
         for (const bool blend : {false, true}) {
             for (const bool depth_write : {false, true}) {
                 for (const bool alpha_test : {false, true}) {
                     const PipelineKey key{.blend = blend, .depth_write = depth_write, .alpha_test = alpha_test};
-                    impl_->pipelines[path_index(path)][key.index()] =
-                        create_pipeline(device, pipeline_layout, shader, target_format, key, true);
-                    impl_->pipelines_two_sided[path_index(path)][key.index()] =
-                        create_pipeline(device, pipeline_layout, shader, target_format, key, false);
+                    make(impl_->pipelines[path_index(path)][key.index()], pipeline_layout, shader, key, true);
+                    make(impl_->pipelines_two_sided[path_index(path)][key.index()], pipeline_layout, shader, key, false);
                 }
             }
+        }
+        if (!experimental) {
+            for (const bool cull : {true, false})
+                make(impl_->rts_wire_pipelines[cull ? 0 : 1], pipeline_layout, shader,
+                     {.blend = true, .depth_write = true, .alpha_test = false, .thin_wire = true}, cull);
         }
         if (experimental) {
             for (const bool depth_write : {false, true}) {
                 const PipelineKey key{.blend = true, .depth_write = depth_write, .alpha_test = false, .thin_wire = true};
                 for (const bool cull : {true, false})
-                    impl_->wire_pipelines[0][cull ? 0 : 1][depth_write ? 1 : 0] =
-                        create_pipeline(device, pipeline_layout, shader, target_format, key, cull);
+                    make(impl_->wire_pipelines[0][cull ? 0 : 1][depth_write ? 1 : 0], pipeline_layout, shader, key, cull);
+            }
+            // The short ones of ordinary primitives (Impl::plain_for).
+            if (plain_shaders()) {
+                for (const bool blend : {false, true}) {
+                    for (const bool depth_write : {false, true}) {
+                        for (const bool alpha_test : {false, true}) {
+                            if (blend && alpha_test) continue;
+                            const PipelineKey key{.blend = blend, .depth_write = depth_write, .alpha_test = alpha_test, .plain = true};
+                            make(impl_->plain_pipelines[key.state()], pipeline_layout, shader, key, true);
+                        }
+                    }
+                }
+                make(impl_->plain_equal, pipeline_layout, shader,
+                     {.blend = false, .depth_write = false, .alpha_test = false, .plain = true}, true, false, StudyPipeline::equal);
+                make(impl_->plain_wire, pipeline_layout, shader,
+                     {.blend = true, .depth_write = true, .alpha_test = false, .thin_wire = true, .plain = true}, true);
             }
             for (const bool cull : {true, false}) {
-                impl_->depth_first_prepass[cull ? 0 : 1][0] = create_pipeline(device, pipeline_layout, shader, target_format,
-                                                                              {.blend = false, .depth_write = true, .alpha_test = true}, cull, false, StudyPipeline::prepass);
-                impl_->depth_first_equal[cull ? 0 : 1][0] = create_pipeline(device, pipeline_layout, shader, target_format,
-                                                                            {.blend = false, .depth_write = false, .alpha_test = false}, cull, false, StudyPipeline::equal);
-                impl_->cab_depth_opaque[cull ? 0 : 1][0] = create_pipeline(device, pipeline_layout, shader, target_format,
-                                                                           {.blend = false, .depth_write = true, .alpha_test = false}, cull, false, StudyPipeline::prepass);
+                make(impl_->depth_first_prepass[cull ? 0 : 1][0], pipeline_layout, shader,
+                     {.blend = false, .depth_write = true, .alpha_test = true}, cull, false, StudyPipeline::prepass);
+                make(impl_->depth_first_equal[cull ? 0 : 1][0], pipeline_layout, shader,
+                     {.blend = false, .depth_write = false, .alpha_test = false}, cull, false, StudyPipeline::equal);
+                make(impl_->cab_depth_opaque[cull ? 0 : 1][0], pipeline_layout, shader,
+                     {.blend = false, .depth_write = true, .alpha_test = false}, cull, false, StudyPipeline::prepass);
             }
         }
-        wgpuShaderModuleRelease(shader);
     }
     // The experimental path for models with tangents (a normal map).
     if (experimental_possible) {
         const auto shader = create_shader_module(device, detail::shader_code("model/experimental"), true, true);
+        shaders.push_back(shader);
         for (const bool blend : {false, true}) {
             for (const bool depth_write : {false, true}) {
                 for (const bool alpha_test : {false, true}) {
                     const PipelineKey key{.blend = blend, .depth_write = depth_write, .alpha_test = alpha_test};
-                    impl_->tangent_pipelines[key.index()] = create_pipeline(device, experimental_layout, shader, target_format, key, true, true);
-                    impl_->tangent_pipelines_two_sided[key.index()] =
-                        create_pipeline(device, experimental_layout, shader, target_format, key, false, true);
+                    make(impl_->tangent_pipelines[key.index()], experimental_layout, shader, key, true, true);
+                    make(impl_->tangent_pipelines_two_sided[key.index()], experimental_layout, shader, key, false, true);
                 }
             }
         }
         for (const bool cull : {true, false}) {
-            impl_->depth_first_prepass[cull ? 0 : 1][1] = create_pipeline(device, experimental_layout, shader, target_format,
-                                                                          {.blend = false, .depth_write = true, .alpha_test = true}, cull, true, StudyPipeline::prepass);
-            impl_->depth_first_equal[cull ? 0 : 1][1] = create_pipeline(device, experimental_layout, shader, target_format,
-                                                                        {.blend = false, .depth_write = false, .alpha_test = false}, cull, true, StudyPipeline::equal);
-            impl_->cab_depth_opaque[cull ? 0 : 1][1] = create_pipeline(device, experimental_layout, shader, target_format,
-                                                                       {.blend = false, .depth_write = true, .alpha_test = false}, cull, true, StudyPipeline::prepass);
+            make(impl_->depth_first_prepass[cull ? 0 : 1][1], experimental_layout, shader,
+                 {.blend = false, .depth_write = true, .alpha_test = true}, cull, true, StudyPipeline::prepass);
+            make(impl_->depth_first_equal[cull ? 0 : 1][1], experimental_layout, shader,
+                 {.blend = false, .depth_write = false, .alpha_test = false}, cull, true, StudyPipeline::equal);
+            make(impl_->cab_depth_opaque[cull ? 0 : 1][1], experimental_layout, shader,
+                 {.blend = false, .depth_write = true, .alpha_test = false}, cull, true, StudyPipeline::prepass);
         }
-        impl_->depth_first_ready = true;
-        for (const auto* set : {&impl_->depth_first_prepass, &impl_->depth_first_equal})
-            for (const auto& by_cull : *set)
-                for (const auto pipeline : by_cull)
-                    if (!pipeline) impl_->depth_first_ready = false;
-        impl_->cab_depth_ready = impl_->depth_first_ready;
-        for (const auto& by_cull : impl_->cab_depth_opaque)
-            for (const auto pipeline : by_cull)
-                if (!pipeline) impl_->cab_depth_ready = false;
         for (const bool depth_write : {false, true}) {
             const PipelineKey key{.blend = true, .depth_write = depth_write, .alpha_test = false, .thin_wire = true};
             for (const bool cull : {true, false})
-                impl_->wire_pipelines[1][cull ? 0 : 1][depth_write ? 1 : 0] =
-                    create_pipeline(device, experimental_layout, shader, target_format, key, cull, true);
+                make(impl_->wire_pipelines[1][cull ? 0 : 1][depth_write ? 1 : 0], experimental_layout, shader, key, cull, true);
         }
-        impl_->wire_pipelines_ready = true;
-        for (const auto& by_tangents : impl_->wire_pipelines)
-            for (const auto& by_cull : by_tangents)
-                for (const auto pipeline : by_cull)
-                    if (!pipeline) impl_->wire_pipelines_ready = false;
-        wgpuShaderModuleRelease(shader);
     }
     // The benchmark's study of the cut-outs: its pipelines, made only when
     // it runs (benchmark_cutout_study, set before the renderer is made).
     if (experimental_possible && benchmark_cutout_study()) {
         for (const bool tangents : {false, true}) {
             const auto shader = create_shader_module(device, detail::shader_code("model/experimental"), true, tangents);
+            shaders.push_back(shader);
             const std::size_t t = tangents ? 1 : 0;
             for (const bool cull : {true, false}) {
                 const std::size_t c = cull ? 0 : 1;
                 for (const bool blend : {false, true})
                     for (const bool depth_write : {false, true}) {
                         const PipelineKey key{.blend = blend, .depth_write = depth_write, .alpha_test = true};
-                        impl_->study_early[c][t][key.index()] =
-                            create_pipeline(device, experimental_layout, shader, target_format, key, cull, tangents, StudyPipeline::early);
+                        make(impl_->study_early[c][t][key.index()], experimental_layout, shader, key, cull, tangents, StudyPipeline::early);
                     }
             }
-            wgpuShaderModuleRelease(shader);
         }
         impl_->study_ready = true;
     }
-    wgpuPipelineLayoutRelease(rts_layout);
-    wgpuPipelineLayoutRelease(experimental_layout);
 
     // Depth only: group 1 is the pass's view-projection and the instances.
     {
@@ -3054,26 +3503,64 @@ ModelRenderer::ModelRenderer(const WGPUDevice device, const WGPUTextureFormat ta
         const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = wgsl_name(detail::shader_code("model/depth"))};
         const WGPUShaderModuleDescriptor shader_descriptor{.nextInChain = &source.chain};
         const auto shader = wgpuDeviceCreateShaderModule(device, &shader_descriptor);
-        auto& p = impl_->depth_pipelines;
-        p[0] = create_depth_pipeline(device, depth_pipeline_layout, shader, true, false, false);
-        p[1] = create_depth_pipeline(device, depth_pipeline_layout, shader, true, true, false);
-        p[2] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, false, true);
-        p[3] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, true);
-        p[4] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, false, false);
-        p[5] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, false);
-        p[6] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, false, true, true);
-        p[7] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, true, true);
-        p[8] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, false, false, true);
-        p[9] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, false, true);
-        p[10] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, false, true, false, true);
-        p[11] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, true, false, true);
-        p[12] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, false, false, false, true);
-        p[13] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, true, false, false, true);
-        for (std::size_t k = 0; k < 8; ++k) {
-            p[14 + k] = create_depth_pipeline(device, depth_pipeline_layout, shader, false, (k & 1) != 0, (k & 2) == 0, (k & 4) != 0, false, true);
+        shaders.push_back(shader);
+        const auto depth = [&](const std::size_t at, const bool shadow, const bool cutout, const bool cull, const bool portal = false,
+                               const bool pick = false, const bool surfaces = false) {
+            makers.push_back([=, &into = impl_->depth_pipelines[at]] {
+                into = create_depth_pipeline(device, depth_pipeline_layout, shader, shadow, cutout, cull, portal, pick, surfaces);
+            });
+        };
+        depth(0, true, false, false);
+        depth(1, true, true, false);
+        depth(2, false, false, true);
+        depth(3, false, true, true);
+        depth(4, false, false, false);
+        depth(5, false, true, false);
+        depth(6, false, false, true, true);
+        depth(7, false, true, true, true);
+        depth(8, false, false, false, true);
+        depth(9, false, true, false, true);
+        depth(10, false, false, true, false, true);
+        depth(11, false, true, true, false, true);
+        depth(12, false, false, false, false, true);
+        depth(13, false, true, false, false, true);
+        for (std::size_t k = 0; k < 8; ++k) depth(14 + k, false, (k & 1) != 0, (k & 2) == 0, (k & 4) != 0, false, true);
+
+        // OpenGL's one context goes from thread to thread under a lock: there
+        // in turn, as before.
+        if (models_made_off_thread()) {
+            TaskPool pool{std::clamp<std::size_t>(core::available_processors(), 2, 8) - 1};
+            pool.start(std::move(makers));
+            pool.wait();
+        } else {
+            for (const auto& maker : makers) maker();
         }
-        wgpuShaderModuleRelease(shader);
+        for (const auto each : shaders) wgpuShaderModuleRelease(each);
+        wgpuPipelineLayoutRelease(rts_layout);
+        wgpuPipelineLayoutRelease(experimental_layout);
         wgpuPipelineLayoutRelease(depth_pipeline_layout);
+    }
+    impl_->rts_wires_ready = impl_->rts_wire_pipelines[0] && impl_->rts_wire_pipelines[1];
+    if (experimental_possible) {
+        impl_->depth_first_ready = true;
+        for (const auto* set : {&impl_->depth_first_prepass, &impl_->depth_first_equal})
+            for (const auto& by_cull : *set)
+                for (const auto pipeline : by_cull)
+                    if (!pipeline) impl_->depth_first_ready = false;
+        impl_->cab_depth_ready = impl_->depth_first_ready;
+        for (const auto& by_cull : impl_->cab_depth_opaque)
+            for (const auto pipeline : by_cull)
+                if (!pipeline) impl_->cab_depth_ready = false;
+        impl_->wire_pipelines_ready = true;
+        for (const auto& by_tangents : impl_->wire_pipelines)
+            for (const auto& by_cull : by_tangents)
+                for (const auto pipeline : by_cull)
+                    if (!pipeline) impl_->wire_pipelines_ready = false;
+        if (plain_shaders()) {
+            impl_->plain_ready = impl_->plain_equal && impl_->plain_wire;
+            for (std::size_t state = 0; state < pipeline_variant_count; ++state) // blended and alpha-tested both: none
+                if ((state & 6u) != 6u && !impl_->plain_pipelines[state]) impl_->plain_ready = false;
+        }
     }
 }
 
@@ -3241,6 +3728,7 @@ RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
     // axis in their colours, which those draws read for nothing else.
     const auto wires = find_thin_wires(model);
     if (wires.any()) gpu->thin_wire_draws = wires.draws;
+    gpu->own_wires = wires.any() && model.origin.importer == catenary_importer;
     std::vector<GpuVertex> vertices;
     vertices.reserve(model.vertices.size());
     for (std::size_t i = 0; i < model.vertices.size(); ++i) {
@@ -3302,6 +3790,7 @@ RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
     split_at = split_clock::now();
     gpu->textures.resize(model.images.size());
     gpu->availability.resize(model.images.size(), TextureAvailability::missing);
+    gpu->night_textures.resize(asset.night.size());
     for (std::size_t i = 0; i < model.images.size() && i < asset.textures.size(); ++i) {
         gpu->availability[i] = impl_->texture_for(asset.textures[i], gpu->textures[i]);
     }
@@ -3510,17 +3999,30 @@ ModelRendererStats ModelRenderer::stats() const {
         .completed_frame = impl_->retired.completed_frame(),
         .instances = impl_->last_instances,
         .primitives = impl_->last_primitives,
+        .plain_primitives = impl_->last_plain,
         .draw_calls = impl_->last_draw_calls,
         .draw_commands = impl_->last_commands,
     };
 }
 
+ModelFrameCounts ModelRenderer::frame_counts() const noexcept {
+    if (!impl_) return {};
+    return {.instances = impl_->last_instances,
+            .primitives = impl_->last_primitives,
+            .draw_calls = impl_->last_draw_calls,
+            .draw_commands = impl_->last_commands};
+}
+
 void ModelRenderer::begin_frame(const ModelFrameContext& frame) {
     if (!impl_) return;
     impl_->frame = frame;
+    static std::atomic<std::uint64_t> frames{0};
+    impl_->frame_stamp = frames.fetch_add(1, std::memory_order_relaxed) + 1;
     impl_->prepared = false;
     impl_->uploaded = false;
     impl_->queue.clear();
+    impl_->own_count = 0;
+    impl_->still_drawn.clear();
     impl_->frame_materials.clear();
     impl_->frame_overrides.clear();
     impl_->frame_unlit.clear();
@@ -3531,26 +4033,109 @@ void ModelRenderer::begin_frame(const ModelFrameContext& frame) {
 
 void ModelRenderer::submit(RenderModel& model, const ModelTransform& transform) {
     if (!impl_ || !model.impl_) return;
-    if (impl_->frame_models.empty() || impl_->frame_models.back() != model.impl_) impl_->frame_models.push_back(model.impl_);
-    // Distance level (MSTS rule, PROBABLE for RTS): the first level whose
-    // dlevel_selection reaches the camera distance to the model's centre;
-    // beyond all of them the last level.
+    impl_->hold(model.impl_);
     std::uint8_t level = 0;
     const auto& distances = model.impl_->level_distances;
-    if (distances.size() > 1) {
-        const auto centre = glm::vec3{transform * glm::vec4{model.impl_->bounds.center, 1.0f}};
-        const float distance = glm::distance(centre, impl_->frame.camera_position);
-        level = static_cast<std::uint8_t>(distances.size() - 1);
-        for (std::size_t i = 0; i < distances.size(); ++i) {
-            if (distance <= distances[i]) {
-                level = static_cast<std::uint8_t>(i);
-                break;
-            }
-        }
+    if (distances.size() > 1) level = impl_->level_at(distances, glm::vec3{transform * glm::vec4{model.impl_->bounds.center, 1.0f}});
+    auto& impl = *impl_;
+    if (impl.own_count == impl.own.size()) impl.own.emplace_back();
+    auto& queued = impl.own[impl.own_count];
+    queued = {.model = model.impl_.get(), .transform = transform, .level = level};
+    queued.moving = impl.submit_moving;
+    queued.train = impl.submit_train;
+    queued.slot = static_cast<std::uint32_t>(impl.still.size() + impl.own_count);
+    ++impl.own_count;
+    impl.queue.push_back(&queued);
+}
+
+void ModelRenderer::set_still(const std::size_t count, const std::span<const StillRun> kept, const std::span<const StillObject> fresh) {
+    if (!impl_) return;
+    OPENRTS_ZONE("models: still objects");
+    auto& impl = *impl_;
+    carry_over(impl.still, impl.still_spare, count, kept);
+    carry_over(impl.still_data, impl.still_data_spare, count, kept);
+    carry_over(impl.still_rings, impl.still_rings_spare, count, kept);
+    carry_over(impl.instance_spheres, impl.instance_spheres_spare, count, kept);
+    impl.instance_owners.resize(count);
+    impl.instance_portals.assign(count, 0);
+    for (std::size_t k = 0; k < count; ++k) {
+        const auto owner = static_cast<std::uint32_t>(k + 1);
+        impl.instance_owners[k] = owner;
+        impl.still[k].queued.owner = owner;
+        impl.still[k].queued.slot = static_cast<std::uint32_t>(k);
     }
-    impl_->queue.push_back({.model = model.impl_.get(), .transform = transform, .level = level});
-    impl_->queue.back().moving = impl_->submit_moving;
-    impl_->queue.back().train = impl_->submit_train;
+    impl.still_changed.clear();
+    impl.still_whole = true;
+    std::size_t given = 0;
+    each_gap(count, kept, [&](const std::size_t first, const std::size_t many) {
+        for (std::size_t k = first; k < first + many; ++k, ++given) work_out_still(k, given < fresh.size() ? fresh[given] : StillObject{});
+    });
+}
+
+void ModelRenderer::move_still(const std::size_t index, const glm::vec4& place) {
+    if (!impl_ || index >= impl_->still.size()) return;
+    auto& impl = *impl_;
+    auto& one = impl.still[index];
+    one.queued.transform[3] = place;
+    const auto* model = one.source ? one.source->impl_.get() : nullptr;
+    if (!model || model->number != one.number) return; // none in, or made again: submit_still() works it out anew
+    impl.still_data[index].transform[3] = place;
+    impl.instance_spheres[index] = glm::vec4{glm::vec3{one.queued.transform * glm::vec4{model->bounds.center, 1.0f}}, impl.instance_spheres[index].w};
+    if (!impl.still_whole) impl.still_changed.push_back(static_cast<std::uint32_t>(index));
+}
+
+void ModelRenderer::set_still(const std::size_t index, const StillObject& object) {
+    if (!impl_ || index >= impl_->still.size()) return;
+    work_out_still(index, object);
+    impl_->still_changed.push_back(static_cast<std::uint32_t>(index));
+}
+
+// A still object's data, by its place in the list.
+void ModelRenderer::work_out_still(const std::size_t index, const StillObject& object) {
+    auto& impl = *impl_;
+    auto& one = impl.still[index];
+    one = {};
+    one.source = object.model;
+    const auto* model = object.model ? object.model->impl_.get() : nullptr;
+    auto& queued = one.queued;
+    queued.transform = object.transform;
+    queued.static_flags = object.static_flags;
+    queued.transfer = object.transfer;
+    queued.forest = object.forest;
+    queued.owner = static_cast<std::uint32_t>(index + 1);
+    queued.slot = static_cast<std::uint32_t>(index);
+    impl.still_rings[index] = 0;
+    impl.still_data[index] = {};
+    impl.instance_owners[index] = queued.owner;
+    impl.instance_portals[index] = 0;
+    if (!model) {
+        impl.instance_spheres[index] = glm::vec4{0.0f};
+        return;
+    }
+    one.number = model->number;
+    queued.model = object.model->impl_.get();
+    std::tie(impl.still_data[index], impl.instance_spheres[index]) = Impl::data_of(queued);
+}
+
+void ModelRenderer::submit_still(const std::size_t index, const bool shadow_only) {
+    if (!impl_ || index >= impl_->still.size()) return;
+    auto& impl = *impl_;
+    auto& one = impl.still[index];
+    if (!one.source || !one.source->impl_) return;
+    const auto& model = one.source->impl_;
+    impl.hold(model);
+    if (one.number != model->number) {
+        // Made again (a reload) since: its bounds may be others.
+        const auto& had = one.queued;
+        set_still(index, StillObject{.model = one.source, .transform = had.transform, .static_flags = had.static_flags,
+                                     .transfer = had.transfer, .forest = had.forest});
+    }
+    auto& queued = one.queued;
+    const auto& distances = model->level_distances;
+    queued.level = distances.size() > 1 ? impl.level_at(distances, glm::vec3{impl.instance_spheres[index]}) : std::uint8_t{0};
+    queued.shadow_only = shadow_only;
+    impl.queue.push_back(&queued);
+    impl.still_drawn.push_back(static_cast<std::uint32_t>(index));
 }
 
 void ModelRenderer::set_stochastic_alpha(const bool on, const std::uint32_t frame, const bool except_trains) noexcept {
@@ -3639,8 +4224,8 @@ void ModelRenderer::submit(RenderModel& model, const ModelTransform& transform, 
     const auto first = static_cast<std::ptrdiff_t>(impl_->frame_locals.size());
     append_locals(impl_->frame_locals, local, rig->parents);
     submit(model, transform);
-    impl_->queue.back().matrices = first;
-    impl_->queue.back().matrix_count = local.size();
+    impl_->queue.back()->matrices = first;
+    impl_->queue.back()->matrix_count = local.size();
 }
 
 void ModelRenderer::submit(RenderModel& model, const ModelTransform& transform, const std::span<const NodeAdjustment> adjustments,
@@ -3649,7 +4234,7 @@ void ModelRenderer::submit(RenderModel& model, const ModelTransform& transform, 
     const auto before = impl_->queue.size();
     submit(model, transform, adjustments);
     if (impl_->queue.size() == before) return;
-    auto& queued = impl_->queue.back();
+    auto& queued = *impl_->queue.back();
     queued.last_pass = object_pass == ObjectPass::last;
     if (textures.empty()) return;
     queued.overrides = static_cast<std::uint32_t>(impl_->frame_overrides.size());
@@ -3696,7 +4281,7 @@ void ModelRenderer::submit(RenderModel& model, const ModelTransform& transform,
     const auto before = impl_->queue.size();
     submit_posed(model, transform, adjustments);
     if (impl_->queue.size() != before) {
-        auto& queued = impl_->queue.back();
+        auto& queued = *impl_->queue.back();
         queued.unlit = static_cast<std::uint32_t>(unlit_first);
         queued.unlit_count = static_cast<std::uint32_t>(impl_->frame_unlit.size() - unlit_first);
         queued.hidden = static_cast<std::uint32_t>(hidden_first);
@@ -3726,8 +4311,8 @@ void ModelRenderer::submit_posed(RenderModel& model, const ModelTransform& trans
     const auto first = static_cast<std::ptrdiff_t>(impl_->frame_locals.size());
     append_locals(impl_->frame_locals, local, rig->parents);
     submit(model, transform);
-    impl_->queue.back().matrices = first;
-    impl_->queue.back().matrix_count = local.size();
+    impl_->queue.back()->matrices = first;
+    impl_->queue.back()->matrix_count = local.size();
 }
 
 void ModelRenderer::submit(RenderModel& model) {
@@ -3735,35 +4320,34 @@ void ModelRenderer::submit(RenderModel& model) {
 }
 
 void ModelRenderer::set_world_object(const std::uint32_t static_flags, const bool transfer) {
-    if (!impl_ || impl_->queue.empty()) return;
-    impl_->queue.back().static_flags = static_flags;
-    impl_->queue.back().transfer = transfer;
+    auto* last = impl_ ? impl_->last_own() : nullptr;
+    if (!last) return;
+    last->static_flags = static_flags;
+    last->transfer = transfer;
 }
 
 void ModelRenderer::set_forest(const bool forest) {
-    if (!impl_ || impl_->queue.empty()) return;
-    impl_->queue.back().forest = forest;
+    if (auto* last = impl_ ? impl_->last_own() : nullptr) last->forest = forest;
 }
 
 void ModelRenderer::set_owner(const std::uint32_t owner) {
-    if (!impl_ || impl_->queue.empty()) return;
-    impl_->queue.back().owner = owner;
+    if (auto* last = impl_ ? impl_->last_own() : nullptr) last->owner = owner;
 }
 
 void ModelRenderer::set_material(const glm::vec3& tint, const glm::vec3& emission) {
-    if (!impl_ || impl_->queue.empty() || impl_->frame_materials.size() >= mod_material_slots) return;
+    auto* last = impl_ ? impl_->last_own() : nullptr;
+    if (!last || impl_->frame_materials.size() >= mod_material_slots) return;
     if (tint == glm::vec3{1.0f} && emission == glm::vec3{0.0f}) return;
     const auto fits = [](const glm::vec3& v, const float most) {
         return glm::all(glm::greaterThanEqual(v, glm::vec3{0.0f})) && glm::all(glm::lessThanEqual(v, glm::vec3{most}));
     };
     if (!fits(tint, 16.0f) || !fits(emission, 64.0f)) return;
     impl_->frame_materials.emplace_back(tint, emission);
-    impl_->queue.back().material = static_cast<std::uint32_t>(impl_->frame_materials.size());
+    last->material = static_cast<std::uint32_t>(impl_->frame_materials.size());
 }
 
 void ModelRenderer::set_portal(const std::int32_t code) {
-    if (!impl_ || impl_->queue.empty()) return;
-    impl_->queue.back().portal = code;
+    if (auto* last = impl_ ? impl_->last_own() : nullptr) last->portal = code;
 }
 
 // Builds the frame's primitive list for the active shading path, merges
@@ -3802,20 +4386,18 @@ void ModelRenderer::prepare() {
         scratch.instance.clear();
         scratch.group.clear();
         scratch.table.reset(batches.capacity());
-        for (std::size_t instance = 0; instance < impl_->queue.size(); ++instance) {
-            const auto& queued = impl_->queue[instance];
+        for (const auto* each : impl_->queue) {
+            const auto& queued = *each;
             for (const auto index : queued.model->draws_at(queued.level)) {
                 const auto& draw = queued.model->draws[index];
                 if (impl_->hides(queued, draw)) continue;
-                const auto& material = draw.material;
-                const bool blend_shader = material.shader == rts::NamedShader::blend_a_tex || material.shader == rts::NamedShader::blend_a_tex_diff;
-                if (!material.depth_write) continue;
+                if (!draw.alpha.depth_write) continue;
                 // A blended primitive too, cut out where it is nearly opaque: a
                 // body drawn blended (the ВЛ60ПК's) hid what was behind it from
                 // the light shafts, the occlusion and the shadows (testers
                 // 2026-11-25: the footbridge's shafts showed on its side);
                 // glass stays out by its alpha.
-                const bool alpha_test = blend_shader;
+                const bool alpha_test = draw.alpha.alpha_test || draw.alpha.blend;
                 const auto binding = draw.binding;
                 // By primitive, binding, alpha test and whether only the shadows take it.
                 const auto fresh = static_cast<std::uint32_t>(batches.size());
@@ -3833,7 +4415,7 @@ void ModelRenderer::prepare() {
                     batches.push_back(head);
                 }
                 ++batches[group].count;
-                scratch.instance.push_back(static_cast<std::uint32_t>(instance));
+                scratch.instance.push_back(queued.slot);
                 scratch.group.push_back(group);
             }
         }
@@ -3863,279 +4445,184 @@ void ModelRenderer::prepare() {
 
     core::SequentialZone part;
     part.open("models: primitives");
-    using Item = Impl::Item;
-    auto& items = impl_->frame_items;
-    items.clear();
     const auto eye = impl_->frame.camera_position;
     const auto eye_projection = from_reference(impl_->frame.view_projection, eye);
-    const auto emit = [&](const std::size_t instance, const RenderModel::Impl::Draw& draw, const PipelineKey pipeline,
-                          const int phase) {
-        const auto& queued = impl_->queue[instance];
-        // GL submits each range separately. Test its animated box against
-        // the side planes before resolving textures or allocating slots.
-        // As in placement(), subtract the eye before applying projection.
-        if (impl_->frame.cull_ranges && draw.local_half.x >= 0.0f &&
-            (queued.last_pass || queued.train || queued.model->draws.size() > 1)) {
-            const auto node = draw.range.node;
-            const auto* local = &draw.world;
-            if (queued.matrices >= 0 && node >= 0 && static_cast<std::size_t>(node) < queued.matrix_count) {
-                const auto at = static_cast<std::size_t>(queued.matrices) + static_cast<std::size_t>(node);
-                if (at < impl_->frame_locals.size()) local = &impl_->frame_locals[at].matrix;
-            }
-            auto relative = queued.transform;
-            relative[3] -= glm::vec4{eye, 0.0f};
-            const auto clip = eye_projection * (relative * *local);
-            const auto center = clip * glm::vec4{draw.local_center, 1.0f};
-            const auto radius = glm::abs(clip[0]) * draw.local_half.x +
-                                glm::abs(clip[1]) * draw.local_half.y +
-                                glm::abs(clip[2]) * draw.local_half.z;
-            const float far_w = center.w + radius.w + 0.02f;
-            if (std::abs(center.x) > far_w + radius.x || std::abs(center.y) > far_w + radius.y) return;
+    const bool rts_path = impl_->shading == ShadingPath::rts_compatible;
+    // The short pipelines (Impl::plain_for): the new renderer's, without a
+    // debug view (set_effects), the faces culled, not under the cut-outs'
+    // study (its pipelines in place of the key's); the glass's not with
+    // drops or snow on it (rain_on_glass).
+    impl_->plain_frame = impl_->plain_ready && !rts_path && impl_->effects_binding
+                         && impl_->effects_ordinary && impl_->face_culling && !impl_->study_ready;
+    impl_->plain_glass = !impl_->frame.lighting.rain || impl_->frame.lighting.rain->amount <= 0.0f;
+    impl_->widen_frame = impl_->thin_wires > 0.0f && (rts_path ? impl_->rts_wires_ready : impl_->wire_pipelines_ready);
+    // The main pass split into its groups (GpuPassTimer, the benchmark's):
+    // each phase's groups drawn by group (the scenery, its cut-outs, the
+    // forests, the trains), then as before; without it, by their state.
+    impl_->split_frame = gpu_pass_timer() && gpu_pass_timer()->splits_passes();
+    // The lists the models keep (draw_list) are for one way of drawing:
+    // another shading path, rain on the glass, ... and they are made again.
+    const std::uint32_t mode = (rts_path ? 0u : 1u) | (impl_->batching ? 2u : 0u) | (impl_->plain_frame ? 4u : 0u)
+                               | (impl_->plain_frame && impl_->plain_glass ? 8u : 0u) | (impl_->widen_frame ? 16u : 0u)
+                               | (impl_->split_frame ? 32u : 0u);
+    auto& groups = *impl_->draw_groups;
+    if (mode != impl_->draw_mode) {
+        impl_->draw_mode = mode;
+        groups.clear();
+        impl_->group_draws.clear();
+    }
+    groups.begin();
+    impl_->last_plain = 0;
+    auto& item_groups = impl_->frame_item_groups;
+    auto& item_ids = impl_->frame_item_ids;
+    item_groups.clear();
+    item_ids.clear();
+    auto& ordered = impl_->frame_ordered;
+    for (auto& phase : ordered) phase.clear();
+    // GL submits each range separately. Test its animated box against
+    // the side planes before resolving textures or allocating slots.
+    // As in placement(), subtract the eye before applying projection.
+    const auto beside = [&](const Impl::QueuedModel& queued, const RenderModel::Impl::Draw& draw) {
+        if (draw.local_half.x < 0.0f || !(queued.last_pass || queued.train || queued.model->draws.size() > 1)) return false;
+        const auto node = draw.range.node;
+        const auto* local = &draw.world;
+        if (queued.matrices >= 0 && node >= 0 && static_cast<std::size_t>(node) < queued.matrix_count) {
+            const auto at = static_cast<std::size_t>(queued.matrices) + static_cast<std::size_t>(node);
+            if (at < impl_->frame_locals.size()) local = &impl_->frame_locals[at].matrix;
         }
-        const auto binding = impl_->binding_for(queued, draw); // before slot_for: it makes an unlit range
-        items.push_back({&draw, queued.model, pipeline, static_cast<std::uint32_t>(instance), phase, binding,
-                         impl_->slot_for(queued, draw)});
+        auto relative = queued.transform;
+        relative[3] -= glm::vec4{eye, 0.0f};
+        const auto clip = eye_projection * (relative * *local);
+        const auto center = clip * glm::vec4{draw.local_center, 1.0f};
+        const auto radius = glm::abs(clip[0]) * draw.local_half.x +
+                            glm::abs(clip[1]) * draw.local_half.y +
+                            glm::abs(clip[2]) * draw.local_half.z;
+        const float far_w = center.w + radius.w + 0.02f;
+        return std::abs(center.x) > far_w + radius.x || std::abs(center.y) > far_w + radius.y;
     };
-
-    if (impl_->shading == ShadingPath::rts_compatible) {
-        // RTS object passes -2..3 (0x408574): transfers (-2), Terrain-flagged
-        // objects (-1), Global ones' depthless primitives (0), every model in
-        // pass 1 and, with translucent primitives, again in 2; the cab in pass
-        // 3 after them. Each primitive sets its own blend and alpha test
-        // (0x4B042C); nothing is sorted.
-        for (const int object_pass_number : {rts::transfer_pass, rts::terrain_pass, rts::global_pass, rts::opaque_pass,
-                                             rts::translucent_pass, rts::last_pass}) {
-            // The cab (pass 3). RTS draws it in the shape's order, and its
-            // glass (BlendATexDiff, z_buf_mode 1) writes depth: what the shape
-            // has after it behind a window (the ЧМЭ3эко's walkway and hood)
-            // shows there only by RTS's alpha-to-coverage ("4x MSAA +Alpha":
-            // the glass's alpha of about 0.3 writes few samples). openRTS
-            // draws its opaque and alpha-tested primitives first, then the
-            // blended ones, each in the shape's order: what lies behind the
-            // glass is there without MSAA too (TAA, DLSS), the glass over it
-            // (testers 2026-12-07: the walkway seen through, or gone).
-            const bool cab = object_pass_number == rts::last_pass;
-            for (const bool blended_part : {false, true}) {
-                if (blended_part && !cab) break;
-                for (std::size_t instance = 0; instance < impl_->queue.size(); ++instance) {
-                    const auto& queued = impl_->queue[instance];
-                    if (queued.shadow_only || queued.last_pass != cab) continue;
-                    const auto& model = *queued.model;
-                    const auto object_pass = queued.transfer ? rts::transfer_pass : rts::object_pass(model.model_flags, queued.static_flags);
-                    for (const auto index : model.draws_at(queued.level)) {
-                        const auto& draw = model.draws[index];
-                        if (impl_->hides(queued, draw)) continue;
-                        if (!cab
-                            && !rts::draws_in_pass(object_pass_number, object_pass, model.model_flags, draw.material.flags,
-                                                   queued.static_flags)) {
-                            continue;
-                        }
-                        const auto state = rts::apply_material(draw.material);
-                        if (cab && state.blend != blended_part) continue;
-                        emit(instance, draw,
-                             {.blend = state.blend, .depth_write = draw.material.depth_write, .alpha_test = state.alpha_test},
-                             object_pass_number);
-                    }
-                }
+    const auto push_ordered = [&](const std::uint32_t instance, const Impl::QueuedModel& queued, const RenderModel::Impl::Draw& draw,
+                                  const PipelineKey pipeline, const std::uint8_t phase, const WGPUBindGroup binding, const std::uint32_t slot) {
+        float distance2 = 0.0f;
+        if (!rts_path && phase == Impl::blended_phase) {
+            const auto center = glm::vec3{queued.transform * glm::vec4{draw.center, 1.0f}};
+            const auto delta = center - eye;
+            distance2 = glm::dot(delta, delta);
+        }
+        ordered[phase].push_back({&draw, queued.model, binding, pipeline, impl_->kind_of(queued, pipeline), instance, slot, distance2});
+    };
+    for (auto* each : impl_->queue) {
+        auto& queued = *each;
+        const auto instance = queued.slot;
+        if (queued.shadow_only) continue;
+        const auto& list = impl_->draw_list(queued);
+        // Drawn as its model is: nothing of its own to look at.
+        if (queued.override_count == 0 && queued.unlit_count == 0 && queued.hidden_count == 0 && !impl_->frame.cull_ranges
+            && (!impl_->plain_frame || (queued.portal == 0 && queued.material == 0))) {
+            impl_->last_plain += list.plain;
+            const auto first = item_groups.size();
+            const auto count = list.grouped.size();
+            item_groups.resize(first + count);
+            item_ids.resize(first + count);
+            for (std::size_t g = 0; g < count; ++g) {
+                groups.meet(list.grouped[g].group);
+                item_groups[first + g] = list.grouped[g].group;
+                item_ids[first + g] = {instance, list.grouped[g].slot};
             }
-        }
-    } else {
-        // Experimental: explicit per-material state, every primitive drawn,
-        // opaque and alpha-tested first, blended geometry back to front.
-        auto& translucent = impl_->frame_translucent;
-        translucent.clear();
-        // Thin wires widened (set_thin_wires): blended by their share of
-        // the pixel over what is behind them, so after every opaque and
-        // masked primitive, the sky and the water (before_translucent),
-        // grouped and instanced as the opaque ones (thin dark lines over
-        // one another show alike in any order), then the glass.
-        auto& wires = impl_->frame_wires;
-        wires.clear();
-        const bool widen = impl_->thin_wires > 0.0f && impl_->wire_pipelines_ready;
-        for (const bool masked_pass : {false, true}) {
-            for (std::size_t instance = 0; instance < impl_->queue.size(); ++instance) {
-                const auto& submitted = impl_->queue[instance];
-                if (submitted.last_pass || submitted.shadow_only) continue;
-                for (const auto index : submitted.model->draws_at(submitted.level)) {
-                    const auto& draw = submitted.model->draws[index];
-                    if (impl_->hides(submitted, draw)) continue;
-                    const auto& material = draw.material;
-                    const bool blend_shader = material.shader == rts::NamedShader::blend_a_tex
-                        || material.shader == rts::NamedShader::blend_a_tex_diff;
-                    const bool blended = blend_shader && !material.alpha_test_mode;
-                    if (blended) {
-                        if (masked_pass) continue;
-                        const auto center = glm::vec3{submitted.transform * glm::vec4{draw.center, 1.0f}};
-                        const auto delta = center - impl_->frame.camera_position;
-                        translucent.push_back({instance, &draw, glm::dot(delta, delta)});
-                        continue;
-                    }
-                    const bool masked = blend_shader && material.alpha_test_mode;
-                    if (masked != masked_pass) continue;
-                    if (widen && !blend_shader && (draw.layer_data[3] & thin_wire_draw_bit) != 0u) {
-                        wires.push_back({instance, &draw, 0.0f});
-                        continue;
-                    }
-                    emit(instance, draw, {.blend = false, .depth_write = material.depth_write, .alpha_test = masked},
-                         masked ? 1 : 0);
-                }
+            for (const auto at : list.ordered) {
+                const auto& entry = list.entries[at];
+                push_ordered(instance, queued, *entry.draw, entry.pipeline, entry.phase, entry.draw->binding, entry.draw->slot);
             }
+            continue;
         }
-        for (const auto& item : wires) {
-            emit(item.instance, *item.draw,
-                 {.blend = true, .depth_write = item.draw->material.depth_write, .alpha_test = false, .thin_wire = true}, 2);
-        }
-        std::stable_sort(translucent.begin(), translucent.end(),
-                         [](const auto& a, const auto& b) { return a.distance2 > b.distance2; });
-        for (const auto& item : translucent) {
-            // Depth is written as the material says, as RTS does in its
-            // translucent pass: MSTS content counts on it, and without it
-            // anything drawn later (track lines, a misordered pane) shows
-            // through the glass.
-            emit(item.instance, *item.draw, {.blend = true, .depth_write = item.draw->material.depth_write, .alpha_test = false}, 2);
-        }
-        // The cab last (RTS pass 3): its opaque and alpha-tested primitives,
-        // then the blended ones, each in the shape's order (as the RTS path
-        // above: what lies behind its glass is drawn before the glass).
-        for (const bool blended_part : {false, true}) {
-            for (std::size_t instance = 0; instance < impl_->queue.size(); ++instance) {
-                const auto& submitted = impl_->queue[instance];
-                if (!submitted.last_pass || submitted.shadow_only) continue;
-                for (const auto index : submitted.model->draws_at(submitted.level)) {
-                    const auto& draw = submitted.model->draws[index];
-                    if (impl_->hides(submitted, draw)) continue;
-                    const auto& material = draw.material;
-                    const bool blend_shader = material.shader == rts::NamedShader::blend_a_tex
-                        || material.shader == rts::NamedShader::blend_a_tex_diff;
-                    const bool blended = blend_shader && !material.alpha_test_mode;
-                    if (blended != blended_part) continue;
-                    emit(instance, draw, {.blend = blended, .depth_write = material.depth_write, .alpha_test = blend_shader && material.alpha_test_mode},
-                         rts::last_pass);
-                }
+        for (const auto& entry : list.entries) {
+            const auto& draw = *entry.draw;
+            if (impl_->hides(queued, draw)) continue;
+            if (impl_->frame.cull_ranges && beside(queued, draw)) continue;
+            const auto binding = impl_->binding_for(queued, draw); // before slot_for: it makes an unlit range
+            const auto slot = impl_->slot_for(queued, draw);
+            auto key = entry.pipeline;
+            key.plain = false;
+            key.plain = impl_->plain_for(queued, draw, key);
+            if (key.plain) ++impl_->last_plain;
+            if (entry.group == detail::DrawGroups::none) {
+                push_ordered(instance, queued, draw, key, entry.phase, binding, slot);
+                continue;
             }
+            const auto group = binding == draw.binding && key.plain == entry.pipeline.plain
+                                   ? entry.group
+                                   : impl_->group_for(*queued.model, draw, key, entry.phase, impl_->kind_of(queued, key), binding);
+            groups.meet(group);
+            item_groups.push_back(group);
+            item_ids.push_back({instance, slot});
         }
     }
+    // The experimental path's blended ones back to front.
+    if (!rts_path) {
+        std::stable_sort(ordered[Impl::blended_phase].begin(), ordered[Impl::blended_phase].end(),
+                         [](const auto& a, const auto& b) { return a.distance2 > b.distance2; });
+    }
+    std::size_t primitives = item_groups.size();
+    for (const auto& phase : ordered) primitives += phase.size();
     impl_->last_instances = impl_->queue.size();
-    impl_->last_primitives = items.size();
+    impl_->last_primitives = primitives;
     impl_->last_draw_calls = 0;
 
     part.open("models: batches");
-    // Merge into batches: runs of instance ids per (primitive, pipeline).
-    const int translucent_phase = impl_->shading == ShadingPath::rts_compatible ? rts::translucent_pass : 2;
+    // The batches: runs of instance ids per (primitive, pipeline). Phase by
+    // phase: the groups the frame met, in their order (DrawGroups), each
+    // one's ids in the instances' order; then the phase's ordered ones, only
+    // consecutive ones of one kind merged. With them the main pass's indirect
+    // arguments, one per batch, in order; the depth slots' regions follow
+    // (render_depth).
+    const std::size_t first_translucent = rts_path ? std::size_t{4} : std::size_t{Impl::wires_phase}; // RTS's pass 2
     auto& batches = impl_->batches;
     auto& ids = impl_->frame_ids;
-    ids.clear();
-    ids.reserve(items.size());
-    // Phase by phase, in flat arrays kept between frames: the groupable items
-    // get a group by primitive, binding and pipeline (a draw with an
-    // overridden texture is a group of its own); the groups go by pipeline
-    // and model, else as they came (a stable sort's order); each group's ids
-    // follow the items' order. Then the others, in their own order.
-    auto& scratch = impl_->batch_scratch;
-    scratch.item_group.resize(items.size());
-    constexpr std::uint32_t ungrouped = UINT32_MAX;
-    // The main pass split into its groups (GpuPassTimer, the benchmark's):
-    // each phase's groups drawn by group (the scenery, its cut-outs, the
-    // forests, the trains), then as before; without it, as they come.
-    const bool by_group = gpu_pass_timer() && gpu_pass_timer()->splits_passes();
-    const auto group_of = [&](const Item& item) -> std::uint8_t {
-        const auto& queued = impl_->queue[item.instance];
-        if (queued.train) return static_cast<std::uint8_t>(GpuGroup::trains);
-        if (queued.forest) return static_cast<std::uint8_t>(GpuGroup::forests);
-        return static_cast<std::uint8_t>(item.pipeline.alpha_test ? GpuGroup::cutouts : GpuGroup::models);
-    };
-    const auto batch_of = [&](const Item& item, const std::uint32_t first, const std::uint32_t count) {
-        return Impl::Batch{item.draw, item.model, item.pipeline, first, count, item.phase >= translucent_phase, item.binding,
-                           item.phase == rts::last_pass, group_of(item)};
-    };
-    for (std::size_t from = 0; from < items.size();) {
-        const int phase = items[from].phase;
-        std::size_t to = from + 1;
-        while (to < items.size() && items[to].phase == phase) ++to;
-        scratch.table.reset(scratch.head.capacity());
-        scratch.head.clear();
-        scratch.count.clear();
-        scratch.blended.clear();
-        for (std::size_t k = from; k < to; ++k) {
-            const auto& item = items[k];
-            // Pass 3 keeps the shape's order: opaque and blended primitives interleave.
-            if ((item.pipeline.blend && !item.pipeline.thin_wire) || !item.pipeline.depth_write || !impl_->batching || item.phase == rts::last_pass) {
-                scratch.item_group[k] = ungrouped;
-                scratch.blended.push_back(static_cast<std::uint32_t>(k));
-                continue;
-            }
-            const auto fresh = static_cast<std::uint32_t>(scratch.head.size());
-            const auto group = scratch.table.find_or_add(item.draw, item.binding, static_cast<std::uint32_t>(item.pipeline.index()), fresh);
-            if (group == fresh) {
-                scratch.head.push_back(static_cast<std::uint32_t>(k));
-                scratch.count.push_back(0);
-            }
-            ++scratch.count[group];
-            scratch.item_group[k] = group;
-        }
-        scratch.order.resize(scratch.head.size());
-        std::iota(scratch.order.begin(), scratch.order.end(), std::uint32_t{0});
-        std::sort(scratch.order.begin(), scratch.order.end(), [&](const std::uint32_t a, const std::uint32_t b) {
-            const auto& x = items[scratch.head[a]];
-            const auto& y = items[scratch.head[b]];
-            if (by_group) {
-                const auto gx = group_of(x);
-                const auto gy = group_of(y);
-                if (gx != gy) return gx < gy;
-            }
-            const auto px = x.pipeline.index();
-            const auto py = y.pipeline.index();
-            if (px != py) return px < py;
-            // By the buffers and the binding: the draws of every model in a
-            // page with the same textures one after another, one multi-draw.
-            const auto bx = x.model->geometry->buffers();
-            const auto by = y.model->geometry->buffers();
-            if (bx != by) return std::less<const void*>{}(bx, by);
-            if (x.binding != y.binding) return std::less<const void*>{}(x.binding, y.binding);
-            if (x.model != y.model) return std::less<const void*>{}(x.model, y.model);
-            return a < b;
-        });
-        scratch.cursor.resize(scratch.head.size());
-        auto next = static_cast<std::uint32_t>(ids.size());
-        for (const auto group : scratch.order) {
-            scratch.cursor[group] = next;
-            batches.push_back(batch_of(items[scratch.head[group]], next, scratch.count[group]));
-            next += scratch.count[group];
-        }
-        ids.resize(next);
-        for (std::size_t k = from; k < to; ++k) {
-            const auto group = scratch.item_group[k];
-            if (group != ungrouped) ids[scratch.cursor[group]++] = {items[k].instance, items[k].slot};
-        }
-        for (const auto k : scratch.blended) {
-            const auto& item = items[k];
+    auto& indirect = impl_->frame_indirect;
+    ids.resize(primitives);
+    indirect.clear();
+    std::uint32_t next = 0;
+    std::size_t phases_done = 0;
+    const auto add_ordered = [&](const std::size_t phase) {
+        const bool translucent = phase >= first_translucent;
+        const bool last_pass = phase >= Impl::cab_phase;
+        for (const auto& item : ordered[phase]) {
             auto* last = batches.empty() ? nullptr : &batches.back();
-            const bool same = impl_->batching && last && last->draw == item.draw && last->binding == item.binding &&
-                last->pipeline.index() == item.pipeline.index()
-                && last->first + last->count == ids.size() && last->translucent == (item.phase >= translucent_phase)
-                && last->last == (item.phase == rts::last_pass) && last->group == group_of(item);
+            const bool same = impl_->batching && last && last->draw == item.draw && last->binding == item.binding
+                              && last->pipeline.index() == item.pipeline.index() && last->translucent == translucent
+                              && last->last == last_pass && last->group == item.kind;
             if (same) {
                 ++last->count;
+                if (impl_->multi_draw_supported) ++indirect.back().instance_count;
             } else {
-                batches.push_back(batch_of(item, static_cast<std::uint32_t>(ids.size()), 1));
+                const auto& geometry = *item.model->geometry;
+                batches.push_back({item.draw, item.model, item.pipeline, next, 1, translucent, item.binding, last_pass, item.kind,
+                                   geometry.buffers()});
+                if (impl_->multi_draw_supported) {
+                    indirect.push_back({item.draw->range.index_count, 1, item.draw->range.first_index + geometry.first_index(),
+                                        geometry.base_vertex(), next});
+                }
             }
-            ids.push_back({item.instance, item.slot});
+            ids[next++] = {item.instance, item.slot};
         }
-        from = to;
-    }
+    };
+    impl_->group_cursors.resize(groups.size());
+    groups.walk([&](const std::uint32_t group, const detail::DrawGroupKey& key, const std::uint32_t count) {
+        while (phases_done < key.phase) add_ordered(phases_done++);
+        auto& draw = impl_->group_draws[group];
+        draw.batch.first = next;
+        draw.batch.count = count;
+        batches.push_back(draw.batch);
+        if (impl_->multi_draw_supported) {
+            draw.indirect.instance_count = count;
+            draw.indirect.first_instance = next;
+            indirect.push_back(draw.indirect);
+        }
+        impl_->group_cursors[group] = next;
+        next += count;
+    });
+    while (phases_done < Impl::main_phases) add_ordered(phases_done++);
+    for (std::size_t k = 0; k < item_groups.size(); ++k) ids[impl_->group_cursors[item_groups[k]]++] = item_ids[k];
     impl_->last_draw_calls = batches.size();
-    // The main pass's indirect arguments: one per primitive drawn, in order;
-    // the depth slots' regions follow (render_depth).
-    auto& indirect = impl_->frame_indirect;
-    indirect.clear();
-    if (impl_->multi_draw_supported) {
-        indirect.reserve(batches.size());
-        for (const auto& batch : batches) {
-            const auto& geometry = *batch.model->geometry;
-            indirect.push_back({batch.draw->range.index_count, batch.count, batch.draw->range.first_index + geometry.first_index(),
-                                geometry.base_vertex(), batch.first});
-        }
-    }
 
     // Depth-only draws for SceneEffects (the experimental path): every
     // depth-writing primitive that is not blended, the cab's too, instanced
@@ -4145,7 +4632,11 @@ void ModelRenderer::prepare() {
     impl_->depth_id_base = ids.size();
     if (depth_on_worker) impl_->pool->wait();
     part.open("models: instances");
-    {
+    if (!build_depth_batches) {
+        // No depth draws, so nothing a map kept from them would show: a value
+        // of this frame's own, so the first frame with them draws the maps.
+        impl_->moving_signature = impl_->moving_signature_outside = impl_->frame_stamp;
+    } else {
         // The moving instances' signature (moving_signature): the model, its
         // level, a caster out of view or not, its place and its nodes' poses,
         // rounded so a body's settling by a hair does not count.
@@ -4163,7 +4654,8 @@ void ModelRenderer::prepare() {
         };
         // The cab (RTS pass 3, its needles and displays alive every frame)
         // in the full signature only.
-        for (const auto& queued : impl_->queue) {
+        for (const auto* each : impl_->queue) {
+            const auto& queued = *each;
             if (!queued.moving || queued.last_pass) continue;
             mix(reinterpret_cast<std::uintptr_t>(queued.model));
             mix((static_cast<std::uint64_t>(queued.level) << 1) | (queued.shadow_only ? 1u : 0u));
@@ -4177,7 +4669,8 @@ void ModelRenderer::prepare() {
         }
         // The cab's own, after the rest.
         const auto without_cab = h;
-        for (const auto& queued : impl_->queue) {
+        for (const auto* each : impl_->queue) {
+            const auto& queued = *each;
             if (!queued.moving || !queued.last_pass) continue;
             mix(reinterpret_cast<std::uintptr_t>(queued.model));
             mix_matrix(queued.transform);
@@ -4192,35 +4685,42 @@ void ModelRenderer::prepare() {
         impl_->moving_signature_outside = without_cab;
     }
 
-    const auto count = impl_->queue.size();
+    // The frame's own instances; the still objects' are worked out already
+    // (set_still), but for their rings of further lights, which go by the eye.
+    const auto still = impl_->still.size();
+    const auto count = impl_->own_count;
     auto& instances = impl_->frame_instances;
     instances.resize(count);
-    impl_->instance_spheres.resize(count);
-    impl_->instance_owners.resize(count);
-    impl_->instance_portals.resize(count);
+    impl_->instance_spheres.resize(still + count);
+    impl_->instance_owners.resize(still + count);
+    impl_->instance_portals.resize(still + count);
     const auto& rings = impl_->frame.lighting.light_rings;
+    if (!rings.lights[0].empty()) {
+        for (const auto k : impl_->still_drawn) {
+            // By its bounding sphere (RTS 0x4B042C).
+            const auto& sphere = impl_->instance_spheres[k];
+            const auto ring = static_cast<std::uint8_t>(rings.ring_for(glm::vec3{sphere}, sphere.w));
+            if (ring == impl_->still_rings[k]) continue;
+            impl_->still_rings[k] = ring;
+            impl_->still_data[k].ring = ring;
+            impl_->still_changed.push_back(k);
+            impl_->still_ringed = true;
+        }
+    } else if (impl_->still_ringed) {
+        // No lights: every one in the first ring (LightRings::ring_for).
+        for (std::size_t k = 0; k < still; ++k) impl_->still_rings[k] = 0, impl_->still_data[k].ring = 0;
+        impl_->still_ringed = false;
+        impl_->still_whole = true;
+    }
     const auto fill = [&](const std::size_t from, const std::size_t to) {
         for (std::size_t k = from; k < to; ++k) {
-            const auto& submitted = impl_->queue[k];
-            // Its ring of further lights by its bounding sphere (RTS 0x4B042C).
-            const auto& bounds = submitted.model->bounds;
-            const auto centre = glm::vec3{submitted.transform * glm::vec4{bounds.center, 1.0f}};
-            const float scale = (std::max)({glm::length(glm::vec3{submitted.transform[0]}), glm::length(glm::vec3{submitted.transform[1]}),
-                                            glm::length(glm::vec3{submitted.transform[2]})});
-            // transpose(inverse()) of the 3 x 3 part: the shaders take only
-            // the normal matrix's xyz rows (with w = 1), where it is the same.
-            instances[k] = {
-                .transform = submitted.transform,
-                .normal = glm::mat4{glm::inverseTranspose(glm::mat3{submitted.transform})},
-                .locals = static_cast<std::int32_t>(submitted.matrices),
-                .ring = static_cast<std::int32_t>(rings.ring_for(centre, bounds.radius * scale)),
-                .flags = (submitted.transfer ? 1 : 0) | (submitted.train ? 2 : 0) | (submitted.last_pass ? 4 : 0)
-                         | static_cast<std::int32_t>(submitted.material << 8),
-                .portal = submitted.portal,
-            };
-            impl_->instance_spheres[k] = glm::vec4{centre, bounds.radius * scale};
-            impl_->instance_owners[k] = submitted.owner;
-            impl_->instance_portals[k] = submitted.portal;
+            const auto& submitted = impl_->own[k];
+            auto [data, sphere] = Impl::data_of(submitted);
+            data.ring = static_cast<std::int32_t>(rings.ring_for(glm::vec3{sphere}, sphere.w));
+            instances[k] = data;
+            impl_->instance_spheres[still + k] = sphere;
+            impl_->instance_owners[still + k] = submitted.owner;
+            impl_->instance_portals[still + k] = submitted.portal;
         }
     };
     constexpr std::size_t chunk = 1024;
@@ -4234,9 +4734,11 @@ void ModelRenderer::prepare() {
     }
     part.open("models: uploads");
     impl_->depth_indirect_base = indirect.size();
-    impl_->ensure_capacity(instances.size(), (std::max)(ids.size() + Impl::depth_slots * impl_->depth_id_total, std::size_t{1}),
+    const auto had = impl_->instance_buffer ? impl_->instance_capacity : 0;
+    impl_->ensure_capacity(still + instances.size(), (std::max)(ids.size() + Impl::depth_slots * impl_->depth_id_total, std::size_t{1}),
                            (std::max)(impl_->frame_locals.size(), std::size_t{1}),
                            indirect.size() + Impl::depth_slots * 2 * impl_->depth_batches.size());
+    if (impl_->instance_capacity != had) impl_->still_whole = true; // another buffer
     if (!impl_->frame_binding) return;
     impl_->uploaded = true;
 
@@ -4256,7 +4758,27 @@ void ModelRenderer::prepare() {
     }
     const auto queue = wgpuDeviceGetQueue(impl_->device);
     wgpuQueueWriteBuffer(queue, impl_->frame_buffer, 0, &lighting, sizeof(lighting));
-    if (!instances.empty()) wgpuQueueWriteBuffer(queue, impl_->instance_buffer, 0, instances.data(), instances.size() * sizeof(GpuInstance));
+    const auto write_still = [&](const std::size_t from, const std::size_t to) {
+        wgpuQueueWriteBuffer(queue, impl_->instance_buffer, from * sizeof(GpuInstance), impl_->still_data.data() + from, (to - from) * sizeof(GpuInstance));
+    };
+    auto& changed = impl_->still_changed;
+    if (impl_->still_whole) {
+        if (still > 0) write_still(0, still);
+    } else if (!changed.empty()) {
+        // Near ones together: a write costs as much as some hundred objects.
+        std::sort(changed.begin(), changed.end());
+        constexpr std::uint32_t near_one = 128;
+        std::size_t first = 0;
+        for (std::size_t k = 1; k <= changed.size(); ++k) {
+            if (k < changed.size() && changed[k] - changed[k - 1] <= near_one) continue;
+            write_still(changed[first], std::size_t{changed[k - 1]} + 1);
+            first = k;
+        }
+    }
+    impl_->still_whole = false;
+    changed.clear();
+    if (!instances.empty())
+        wgpuQueueWriteBuffer(queue, impl_->instance_buffer, still * sizeof(GpuInstance), instances.data(), instances.size() * sizeof(GpuInstance));
     if (!ids.empty()) wgpuQueueWriteBuffer(queue, impl_->id_buffer, 0, ids.data(), ids.size() * sizeof(IdEntry));
     if (!indirect.empty() && impl_->indirect_buffer)
         wgpuQueueWriteBuffer(queue, impl_->indirect_buffer, 0, indirect.data(), indirect.size() * sizeof(IndirectDraw));
@@ -4279,9 +4801,6 @@ void ModelRenderer::prepare() {
 bool ModelRenderer::in_rays(const RenderModel::Impl& model, const std::size_t index) {
     using Kind = formats::ShadowCaster::Kind;
     const auto& draw = model.draws[index];
-    const auto fixed = rts::apply_material(draw.material);
-    const bool blend_shader =
-        draw.material.shader == rts::NamedShader::blend_a_tex || draw.material.shader == rts::NamedShader::blend_a_tex_diff;
     // A mask without its own (the masks' array or the UVs' buffer full)
     // nearly all opaque counts as solid (a body with a mask for its rails
     // and ladders, a wheel's disc: their shadows were rings, testers
@@ -4290,7 +4809,7 @@ bool ModelRenderer::in_rays(const RenderModel::Impl& model, const std::size_t in
     // A transmission (glass) only with its own layer; drawn without
     // depth too.
     if (draw.ray_kind == Kind::transmission) return draw.ray_mask >= 0 && draw.range.index_count >= 3;
-    return draw.material.depth_write && (!fixed.blend || blend_shader) && casts && draw.range.index_count >= 3;
+    return draw.alpha.depth_write && casts && draw.range.index_count >= 3;
 }
 
 void ModelRenderer::build_ray_scene() {
@@ -4319,9 +4838,7 @@ void ModelRenderer::build_ray_scene() {
             std::vector<std::uint32_t> words;
             words.reserve(model.draws.size() * 4);
             for (const auto& draw : model.draws) {
-                const auto shader = draw.material.shader_uniform;
-                const bool unlit = shader == rts::NamedShader::tex || shader == rts::NamedShader::blend_a_tex ||
-                                   shader == rts::NamedShader::add_a_tex || draw.material.light_material == -8 || model.night_unlit;
+                const bool unlit = unlit_by_itself(draw.material) || draw.night_unlit;
                 const glm::vec3 albedo = unlit ? glm::vec3{0.0f} : glm::min(draw.hit_colour, glm::vec3{0.95f});
                 const glm::vec3 emission = (unlit ? draw.hit_colour : glm::vec3{0.0f}) + draw.hit_glow;
                 auto packed = detail::pack_hit_material(albedo, emission);
@@ -4434,7 +4951,8 @@ void ModelRenderer::build_ray_scene() {
     };
     const auto queue_handle = wgpuDeviceGetQueue(impl_->device);
     if (ray_scene_wanted()) {
-        for (const auto& queued : impl_->queue) {
+        for (const auto* each : impl_->queue) {
+            const auto& queued = *each;
             auto& model = *queued.model;
             if (!model.geometry) continue;
             const auto& geometry = *model.geometry;
@@ -4662,7 +5180,7 @@ void ModelRenderer::render_cab_depth(const WGPURenderPassEncoder pass) {
             run();
             continue;
         }
-        const bool with_tangents = b.model->geometry->tangents;
+        const bool with_tangents = b.model->geometry->tangents && !b.pipeline.plain;
         const std::size_t t = with_tangents ? 1 : 0;
         // The cut-outs' with their alpha test (as their shading's), the
         // opaque ones' whole.
@@ -4677,7 +5195,7 @@ void ModelRenderer::render_cab_depth(const WGPURenderPassEncoder pass) {
             const auto& geometry = *b.model->geometry;
             buffers = geometry.buffers();
             wgpuRenderPassEncoderSetVertexBuffer(pass, 0, geometry.vertices, 0, WGPU_WHOLE_SIZE);
-            if (with_tangents) wgpuRenderPassEncoderSetVertexBuffer(pass, 1, geometry.tangents, 0, WGPU_WHOLE_SIZE);
+            if (geometry.tangents) wgpuRenderPassEncoderSetVertexBuffer(pass, 1, geometry.tangents, 0, WGPU_WHOLE_SIZE);
             wgpuRenderPassEncoderSetIndexBuffer(pass, geometry.indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
         }
         if (group != b.binding) {
@@ -4693,11 +5211,17 @@ void ModelRenderer::render_cab_depth(const WGPURenderPassEncoder pass) {
 }
 
 void ModelRenderer::render(const WGPURenderPassEncoder pass, const std::function<void()>& before_translucent,
-                           const std::function<void()>& before_last) {
+                           const std::function<void()>& before_last, const std::function<void()>& after_solids) {
     // The helpers' calls happen exactly once each and in order, whatever returns early.
+    bool called_solids = !after_solids;
     bool called = false;
     bool called_last = false;
+    const auto call_solids = [&] {
+        if (!called_solids) after_solids();
+        called_solids = true;
+    };
     const auto call = [&] {
+        call_solids();
         if (!called && before_translucent) before_translucent();
         called = true;
     };
@@ -4802,7 +5326,7 @@ void ModelRenderer::render(const WGPURenderPassEncoder pass, const std::function
                 run();
                 continue;
             }
-            const bool with_tangents = b.model->geometry->tangents;
+            const bool with_tangents = b.model->geometry->tangents && !b.pipeline.plain;
             const auto pipeline = impl_->depth_first_prepass[culled][with_tangents ? 1 : 0];
             if (pipeline != set) {
                 run();
@@ -4814,7 +5338,7 @@ void ModelRenderer::render(const WGPURenderPassEncoder pass, const std::function
                 const auto& geometry = *b.model->geometry;
                 buffers = geometry.buffers();
                 wgpuRenderPassEncoderSetVertexBuffer(pass, 0, geometry.vertices, 0, WGPU_WHOLE_SIZE);
-                if (with_tangents) wgpuRenderPassEncoderSetVertexBuffer(pass, 1, geometry.tangents, 0, WGPU_WHOLE_SIZE);
+                if (geometry.tangents) wgpuRenderPassEncoderSetVertexBuffer(pass, 1, geometry.tangents, 0, WGPU_WHOLE_SIZE);
                 wgpuRenderPassEncoderSetIndexBuffer(pass, geometry.indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
             }
             if (group != b.binding) {
@@ -4827,8 +5351,29 @@ void ModelRenderer::render(const WGPURenderPassEncoder pass, const std::function
         }
         run();
     };
+    // The helpers set their own pipelines and bindings.
+    const auto unbound = [&] {
+        bound_pipeline.reset();
+        bound_buffers = nullptr;
+        bound_draw = nullptr;
+        study_bound = nullptr;
+        bind_frame();
+        marked.reset();
+    };
     for (std::size_t i = 0; i < batches.size(); ++i) {
         const auto& batch = batches[i];
+        // Past the solid ones (a phase's depth writers come first): the
+        // cut-outs' depth and the ground.
+        if (!called_solids && (batch.translucent || batch.last || batch.pipeline.alpha_test || !batch.pipeline.depth_write)) {
+            flush();
+            if (depth_first && !batch.translucent && !batch.last) {
+                if (marking) timer->mark(pass, GpuGroup::cutout_depth);
+                draw_depth_first();
+                predrawn = true;
+            }
+            call_solids();
+            unbound();
+        }
         if ((batch.translucent && !called) || (batch.last && !called_last)) {
             flush();
             if (batch.last) {
@@ -4836,13 +5381,7 @@ void ModelRenderer::render(const WGPURenderPassEncoder pass, const std::function
             } else {
                 call();
             }
-            // The helpers set their own pipelines and bindings.
-            bound_pipeline.reset();
-            bound_buffers = nullptr;
-            bound_draw = nullptr;
-            study_bound = nullptr;
-            bind_frame();
-            marked.reset();
+            unbound();
         }
         if (marking) {
             const auto group = batch.last ? GpuGroup::cab : batch.translucent ? GpuGroup::transparent : static_cast<GpuGroup>(batch.group);
@@ -4854,8 +5393,9 @@ void ModelRenderer::render(const WGPURenderPassEncoder pass, const std::function
         }
         // A normal-mapped model's tangents (PBR stage 4): the experimental
         // path's pipelines with them, their buffer.
-        const bool tangents = experimental && batch.model->geometry->tangents;
-        const auto pipeline_index = batch.pipeline.index() + (tangents ? 2 * pipeline_variant_count : 0);
+        const bool plain = batch.pipeline.plain;
+        const bool tangents = experimental && !plain && batch.model->geometry->tangents;
+        const auto pipeline_index = batch.pipeline.index() + (tangents ? 4 * pipeline_variant_count : 0);
         // The depth-first or the study's pipeline for this cut-out, if any.
         WGPURenderPipeline studied = nullptr;
         if (batch.pipeline.alpha_test && (study || depth_first)) {
@@ -4883,7 +5423,7 @@ void ModelRenderer::render(const WGPURenderPassEncoder pass, const std::function
                     bound_draw = nullptr;
                     study_bound = nullptr;
                 }
-                studied = impl_->depth_first_equal[culled][t];
+                studied = plain ? impl_->plain_equal : impl_->depth_first_equal[culled][t];
             } else if (as_opaque && batch.draw->never_cut) {
                 auto key = batch.pipeline;
                 key.alpha_test = false;
@@ -4898,7 +5438,7 @@ void ModelRenderer::render(const WGPURenderPassEncoder pass, const std::function
         // (the depth holds their samples); its opaque primitives keep their
         // own pipelines, the depth test leaving the hidden ones out.
         if (!studied && cab_depth_drawn && batch.pipeline.alpha_test && cab_depth_takes(batch)) {
-            studied = impl_->depth_first_equal[culled][tangents ? 1 : 0];
+            studied = plain ? impl_->plain_equal : impl_->depth_first_equal[culled][tangents ? 1 : 0];
         }
         if (studied) {
             if (study_bound != studied) {
@@ -4911,7 +5451,11 @@ void ModelRenderer::render(const WGPURenderPassEncoder pass, const std::function
             study_bound = nullptr;
             flush();
             bound_pipeline = pipeline_index;
-            if (batch.pipeline.thin_wire) {
+            if (plain) {
+                wgpuRenderPassEncoderSetPipeline(pass, batch.pipeline.thin_wire ? impl_->plain_wire : impl_->plain_pipelines[batch.pipeline.state()]);
+            } else if (batch.pipeline.thin_wire && !experimental) {
+                wgpuRenderPassEncoderSetPipeline(pass, impl_->rts_wire_pipelines[impl_->face_culling ? 0 : 1]);
+            } else if (batch.pipeline.thin_wire) {
                 wgpuRenderPassEncoderSetPipeline(
                     pass, impl_->wire_pipelines[tangents ? 1 : 0][impl_->face_culling ? 0 : 1][batch.pipeline.depth_write ? 1 : 0]);
             } else if (tangents) {
@@ -4927,7 +5471,9 @@ void ModelRenderer::render(const WGPURenderPassEncoder pass, const std::function
             const auto& geometry = *batch.model->geometry;
             bound_buffers = geometry.buffers();
             wgpuRenderPassEncoderSetVertexBuffer(pass, 0, geometry.vertices, 0, WGPU_WHOLE_SIZE);
-            if (tangents) wgpuRenderPassEncoderSetVertexBuffer(pass, 1, geometry.tangents, 0, WGPU_WHOLE_SIZE);
+            // The tangents' too, whether this pipeline reads them or not: a
+            // later one on the same buffers may (a plain primitive first).
+            if (experimental && geometry.tangents) wgpuRenderPassEncoderSetVertexBuffer(pass, 1, geometry.tangents, 0, WGPU_WHOLE_SIZE);
             wgpuRenderPassEncoderSetIndexBuffer(pass, geometry.indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
         }
         if (bound_draw != batch.binding) {
@@ -4997,6 +5543,8 @@ void ModelRenderer::render_depth(const WGPURenderPassEncoder pass, const std::ui
     ids.reserve(impl.depth_id_total);
     for (const auto& batch : impl.depth_batches) {
         if (batch.shadow_only && !shadow) continue;
+        // The contact line's own wires throw none: thinner than a texel.
+        if (shadow && batch.model->own_wires && (batch.draw->layer_data[3] & thin_wire_draw_bit) != 0u) continue;
         if (casters == DepthCasters::untraced && in_rays(*batch.model, static_cast<std::size_t>(batch.draw - batch.model->draws.data()))) continue;
         if ((casters == DepthCasters::still && batch.moving) || (casters == DepthCasters::moving && !batch.moving)
             || (casters == DepthCasters::trains && !batch.train))
@@ -5138,11 +5686,13 @@ std::vector<std::uint32_t> ModelRenderer::instance_owners() const {
 void ModelRenderer::submit_shadow_caster(RenderModel& model, const ModelTransform& transform) {
     if (!impl_ || !model.impl_) return;
     submit(model, transform);
-    if (!impl_->queue.empty()) impl_->queue.back().shadow_only = true;
+    if (auto* last = impl_->last_own()) last->shadow_only = true;
 }
 
-void ModelRenderer::set_effects(const WGPUBindGroup effects) {
-    if (impl_) impl_->effects_binding = effects;
+void ModelRenderer::set_effects(const WGPUBindGroup effects, const bool ordinary) {
+    if (!impl_) return;
+    impl_->effects_binding = effects;
+    impl_->effects_ordinary = ordinary;
 }
 
 void ModelRenderer::set_cover(const bool wanted) {

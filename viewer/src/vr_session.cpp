@@ -25,6 +25,7 @@
 #include <vector>
 
 #include <openrts/renderer/depth.hpp>
+#include <openrts/renderer/webgpu_context.hpp>
 
 #include "ui_text.hpp"
 
@@ -153,6 +154,7 @@ struct VrSession::Impl {
                                                   .mipLevelCount = 1, .sampleCount = 1};
                 e.eye.hdr_texture = wgpuDeviceCreateTexture(device, &frame);
                 e.eye.hdr = wgpuTextureCreateView(e.eye.hdr_texture, nullptr);
+                renderer::clear_new_targets(device, {e.eye.hdr});
             }
         }
     }

@@ -1,6 +1,7 @@
 // openrts-server: the openRTS server, Legacy on (docs/server.md). rts1.exe
 // and openRTS clients log in to it as to rts_server.exe; its console is the
 // dispatcher's (type "help").
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -54,9 +55,9 @@ void on_signal(int) { stop_requested = true; }
 constexpr const char* usage =
     "usage: openrts-server [--route <folder>] [--root <RTS installation>] [--port 800]\n"
     "                      [--season spring|summer|autumn|winter] [--weather clear|snow|rain|storm] [--weather-dynamic] [--time HH:MM]\n"
-    "                      [--no-admit] [--data <folder>] [--dispatcher-password <text>]\n"
+    "                      [--no-admit] [--old-versions] [--data <folder>] [--dispatcher-password <text>]\n"
     "                      [--discord-join] [--public-address <host:port>] [--max-players <n>] [--autosave <minutes>]\n"
-    "                      [--no-fast-positions] [--udp-positions] [--server-runs-trains] [--physical-air] [--no-derail] [--no-voice] [--record-voice] [--run <seconds>] [--command \"<line>\"]... [--no-window]\n"
+    "                      [--no-fast-positions] [--udp-positions] [--server-runs-trains] [--physical-air] [--no-derail] [--no-release-delay] [--tick-threads <n>|auto] [--no-voice] [--record-voice] [--run <seconds>] [--command \"<line>\"]... [--no-window]\n"
     "                      [--protocol 1|2] [--mod <id>]... [--no-mod-watch] [--mods-folder <folder>]\n"
     "                      [--silence-limit <seconds>] [--packet-dump-keep <n>] [--proxy-protocol <address>[,<address>...]]\n"
     "                      [--native-modules] [--native-module <sha256>]...\n"
@@ -66,6 +67,7 @@ constexpr const char* usage =
     "  --data      where the server keeps its files (openRTS's user data folder by default)\n"
     "  --dispatcher-password  the dispatcher's console from another computer logs in with it\n"
     "              (none: only from this one)\n"
+    "  --old-versions  openRTS and the dispatchers' АРМ older than this server are let in too (else refused, told the version)\n"
     "  --discord-join  openRTS players may be joined from their Discord profiles (\"Join\"),\n"
     "              at --public-address (else the address each one connected to)\n"
     "  --weather-dynamic  the openRTS dynamic weather from the start (docs/weather.md)\n"
@@ -75,9 +77,13 @@ constexpr const char* usage =
     "                      at the controls as its helpers; by default each player's game runs its own (--client-runs-trains)\n"
     "  --physical-air       (experimental) the trains the server runs take the physical air: the pipe, the 395 and\n"
     "                      the cars' ВР 483, 292 and ЭВР 305 of parts (docs/pneumatics.md)\n"
+    "  --no-release-delay   a route given up with a train at its signal is let go in 4 s, not in 3 min (shunting: 1 min)\n"
     "  --no-derail          no train the server runs comes off the rails (its own, TRAFFIC, nobody's cars), not on a\n"
     "                      curve too fast nor at a hard hit: for routes whose limits do not match their curves; a train\n"
     "                      a player's openRTS runs (the default, without --server-runs-trains) derails as before\n"
+    "  --tick-threads <n>|auto  how many threads step the trains the server runs (their DLL hosts' exchanges and their\n"
+    "                      physics): 1, one after another on the server's own thread (the default); auto, the computer's\n"
+    "                      cores less one; the same game whatever the number (console: threads, ticks)\n"
     "  --udp-positions      experimental: those positions by UDP (the same port number) where it gets through\n"
     "  --no-voice           no voice between openRTS players and dispatchers (the text chat stays)\n"
     "  --protocol 1|2       the network protocol: 2, openRTS's protocol v2 (openRTS v0.72.0 and newer; the default);\n"
@@ -223,6 +229,7 @@ int main(int argc, char** argv) {
     bool weather_dynamic = false;
     double time_of_day = 12.0 * 3600.0;
     bool admit = true;
+    bool old_versions = false; // --old-versions
     fs::path data;
     std::string dispatcher_password;
     bool root_given = false, port_given = false, password_given = false;
@@ -234,6 +241,8 @@ int main(int argc, char** argv) {
     bool server_runs_trains = false;
     bool physical_air = false;
     bool derailment = true; // --no-derail: off
+    bool release_delay = true; // --no-release-delay: off
+    unsigned tick_threads = 1; // --tick-threads (0: auto)
     bool voice = true;
     bool record_voice = false;
     bool packet_dump = false;
@@ -308,8 +317,21 @@ int main(int argc, char** argv) {
             server_runs_trains = false;
         } else if (a == "--physical-air") {
             physical_air = true;
+        } else if (a == "--no-release-delay") {
+            release_delay = false;
         } else if (a == "--no-derail") {
             derailment = false;
+        } else if (a == "--tick-threads" && has_value) {
+            const std::string value = args[++i];
+            if (value == "auto") {
+                tick_threads = 0;
+            } else if (!value.empty() && value.size() <= 2 && std::all_of(value.begin(), value.end(), [](const char c) { return c >= '0' && c <= '9'; }) &&
+                       std::stoi(value) >= 1 && std::stoi(value) <= 64) {
+                tick_threads = static_cast<unsigned>(std::stoi(value));
+            } else {
+                std::cerr << usage;
+                return 2;
+            }
         } else if (a == "--no-voice") {
             voice = false;
         } else if (a == "--record-voice") {
@@ -366,6 +388,8 @@ int main(int argc, char** argv) {
             time_of_day = *t;
         } else if (a == "--no-admit") {
             admit = false;
+        } else if (a == "--old-versions") {
+            old_versions = true;
         } else if (a == "--run" && has_value) {
             run_for = std::stod(args[++i]);
         } else if (a == "--command" && has_value) {
@@ -403,11 +427,11 @@ int main(int argc, char** argv) {
         }
     }
     server::SessionSettings settings{.root = root, .route = route_name, .data = data, .port = port, .season = season,
-                                     .weather = weather, .weather_dynamic = weather_dynamic, .time_of_day = time_of_day, .admit = admit, .local = local_only,
+                                     .weather = weather, .weather_dynamic = weather_dynamic, .time_of_day = time_of_day, .admit = admit, .old_versions = old_versions, .local = local_only,
                                      .consoles = consoles, .host_nick = host_nick, .host_token = host_token,
                                      .dispatcher_password = dispatcher_password, .discord_join = discord_join,
                                      .public_address = public_address, .max_players = max_players,
-                                     .fast_positions = fast_positions, .udp_positions = udp_positions, .server_runs_trains = server_runs_trains, .physical_air = physical_air, .derailment = derailment,
+                                     .fast_positions = fast_positions, .udp_positions = udp_positions, .server_runs_trains = server_runs_trains, .physical_air = physical_air, .derailment = derailment, .release_delay = release_delay, .tick_threads = tick_threads,
                                      .voice = voice, .record_voice = voice && record_voice, .autosave_minutes = autosave_minutes,
                                      .packet_dump = packet_dump, .packet_dump_file = packet_dump_file,
                                      .packet_dump_keep = packet_dump_keep, .silence_limit = silence_limit, .protocol = protocol,

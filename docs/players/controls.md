@@ -118,6 +118,21 @@ and the mouse, so it drives any train, with a DLL too:
 The gamepad is switched off in the settings ("Gamepad as the keyboard and
 the mouse").
 
+## A desk or a joystick of your own
+
+A joystick, a wheel or a home-made desk works the cab's controls directly:
+the handle in the cab stands where yours does. Sit in the cab, open Esc →
+"Controls" → "Desks and joysticks", choose a control, press "Assign" and
+move the handle from stop to stop. A handle that presses its own button in
+every position is assigned with "A button for each position". More in
+[Control desks and joysticks](../control-desk.md).
+
+If you plug the desk in on the move and a handle stands elsewhere than in
+the cab, the control waits; the screen says where to move the handle.
+
+Real gauges and lamps can be driven by a program of your own:
+[The cab for your own programs](../controls-api.md).
+
 ## How the controls differ from RTS
 
 - **A layout for laptops** without a numeric keypad.
@@ -132,6 +147,7 @@ the mouse").
 - **New windows:** the track profile (Ctrl+F4), the card (F4), the speed
   recorder tape (Ctrl+F9), the console (Ctrl+F2), sidings on F6.
 - **A gamepad** works as the keyboard and the mouse.
+- **A desk or a joystick of your own** works the cab's controls.
 - The rest is as in RTS: the cab's keys from the DLL, Num0 / Num1 / Num3,
   F5 / F6 / F7, pause, the flashlight, the tape, the field of view
   Num+ / Num−.

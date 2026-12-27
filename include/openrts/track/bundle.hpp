@@ -243,7 +243,11 @@ struct FittedAlignment {
     std::vector<ProfilePoint> profile;
     double deviation = 0.0; // m: the samples' farthest from it
     double kink = 0.0;      // radians: its end's heading off the last sample's
+    std::size_t breaks = 0; // the places no arc follows the samples (they turn at a point)
 };
-[[nodiscard]] FittedAlignment fit_alignment(std::span<const BundleSample> samples);
+// `join`: how far, in metres, the line may leave the samples where they
+// turn at a point (a kink between two laid tracks): the turn is spread over
+// as many metres as that allows. 0: made within one step of the samples.
+[[nodiscard]] FittedAlignment fit_alignment(std::span<const BundleSample> samples, double join = 0.0);
 
 } // namespace openrts::track

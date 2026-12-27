@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <unordered_set>
 #include <utility>
 
 #include <glm/geometric.hpp>
@@ -77,7 +76,7 @@ void CrossingSystem::clear() {
     crossings_.clear();
     by_road_item_.clear();
     by_rail_item_.clear();
-    last_direction_.clear();
+    headings_.clear();
     max_approach_ = 0.0;
 }
 
@@ -91,7 +90,7 @@ void CrossingSystem::set_speed_limits(const SpeedLimits* limits) {
 void CrossingSystem::set_mode(const CrossingMode mode) {
     if (mode == settings_.mode) return;
     settings_.mode = mode;
-    last_direction_.clear();
+    headings_.clear();
     for (auto& [_, crossing] : crossings_) {
         crossing.held = false;
         crossing.approach_now = false;
@@ -160,9 +159,34 @@ void CrossingSystem::rebuild_max_approach() {
     for (const auto& [_, crossing] : crossings_) max_approach_ = (std::max)(max_approach_, crossing.info.approach_length);
 }
 
+const CrossingSystem::Heading& CrossingSystem::follow(const Train& train, const double elapsed) {
+    auto& heading = headings_[train.id()];
+    heading.seen = true;
+    const double speed = train.cars().front().velocity; // towards the train front
+    // Some room between starting and standing, for a speed about the limit.
+    heading.moving = std::abs(speed) > (heading.moving ? 0.02 : 0.05);
+    if (heading.direction == 0.0f) {
+        heading.back += speed * elapsed;
+        if (std::abs(heading.back) < settings_.turn_distance) return heading;
+        heading.direction = heading.back > 0.0 ? 1.0f : -1.0f;
+        heading.back = 0.0;
+        return heading;
+    }
+    heading.back = (std::max)(0.0, heading.back - speed * elapsed * heading.direction);
+    if (heading.back >= settings_.turn_distance) {
+        heading.direction = -heading.direction;
+        heading.back = 0.0;
+    }
+    return heading;
+}
+
+void CrossingSystem::forget_gone() {
+    std::erase_if(headings_, [](auto& entry) { return !std::exchange(entry.second.seen, false); });
+}
+
 void CrossingSystem::update(std::span<const Train* const> trains, const double elapsed) {
     if (settings_.mode == CrossingMode::rts) {
-        update_rts(trains);
+        update_rts(trains, elapsed);
     } else {
         update_approach(trains, elapsed);
     }
@@ -197,10 +221,8 @@ void CrossingSystem::update_approach(std::span<const Train* const> trains, const
         }
     };
 
-    std::unordered_set<std::uint64_t> seen;
     for (const auto* train : trains) {
         if (!train || !train->placed() || train->cars().empty()) continue;
-        seen.insert(train->id());
         const float speed = train->cars().front().velocity; // towards the train front
         const auto front = train->front_end();
         const auto rear = train->rear_end();
@@ -212,21 +234,11 @@ void CrossingSystem::update_approach(std::span<const Train* const> trains, const
         // A train that has not moved since it appeared has no side to look
         // towards: it holds a crossing only by standing on it. Otherwise a
         // consist placed 500 m before a crossing would keep it closed for the
-        // whole session, just because its front faces that way.
-        bool moving_known = false;
-        float direction = 0.0f;
-        if (speed > 0.05f || speed < -0.05f) {
-            direction = speed > 0.05f ? 1.0f : -1.0f;
-            last_direction_[train->id()] = direction;
-            moving_known = true;
-        } else if (const auto last = last_direction_.find(train->id()); last != last_direction_.end()) {
-            // A train that stopped after moving keeps the side it last moved
-            // towards: its approach section stays occupied, as a real track
-            // circuit's.
-            direction = last->second;
-            moving_known = true;
-        }
-        if (!moving_known) continue;
+        // whole session, just because its front faces that way. One that
+        // stopped after moving keeps the side it last moved towards: its
+        // approach section stays occupied, as a real track circuit's.
+        const float direction = follow(*train, elapsed).direction;
+        if (direction == 0.0f) continue;
 
         const auto lead = direction >= 0.0f ? front : rear;
         if (lead) {
@@ -236,13 +248,7 @@ void CrossingSystem::update_approach(std::span<const Train* const> trains, const
         }
     }
 
-    for (auto entry = last_direction_.begin(); entry != last_direction_.end();) {
-        if (seen.contains(entry->first)) {
-            ++entry;
-        } else {
-            entry = last_direction_.erase(entry);
-        }
-    }
+    forget_gone();
 
     for (auto& [_, crossing] : crossings_) {
         const bool active = crossing.approach_now || crossing.occupied_now;
@@ -291,7 +297,7 @@ void CrossingSystem::update_approach(std::span<const Train* const> trains, const
     }
 }
 
-void CrossingSystem::update_rts(std::span<const Train* const> trains) {
+void CrossingSystem::update_rts(std::span<const Train* const> trains, const double elapsed) {
     struct Mark {
         double time = 1.0e9;
         double distance = 1.0e9;
@@ -329,10 +335,13 @@ void CrossingSystem::update_rts(std::span<const Train* const> trains) {
         const float speed = train->cars().front().velocity;
         const auto front = train->front_end();
         const auto rear = train->rear_end();
-        if (speed > 0.05f && front) {
+        // The front thrown back by the couplers is not a train backing.
+        const auto& heading = follow(*train, elapsed);
+        const float way = heading.moving && speed * heading.direction > 0.0f ? heading.direction : 0.0f;
+        if (way > 0.0f && front) {
             const auto ahead = look_ahead(network_, front->node(), front->offset(), front->forward(), 2000.0, is_crossing_item);
             for (const auto& item : ahead.items) mark(item.item, item.distance / speed, item.distance);
-        } else if (speed < -0.05f && rear) {
+        } else if (way < 0.0f && rear) {
             const auto ahead =
                 look_ahead(network_, rear->node(), rear->offset(), !rear->forward(), 2000.0, is_crossing_item);
             for (const auto& item : ahead.items) mark(item.item, item.distance / -speed, item.distance);
@@ -343,6 +352,7 @@ void CrossingSystem::update_rts(std::span<const Train* const> trains) {
             for (const auto& item : under.items) mark_occupied(item.item);
         }
     }
+    forget_gone();
 
     for (auto& [uid, crossing] : crossings_) {
         bool closed = false;

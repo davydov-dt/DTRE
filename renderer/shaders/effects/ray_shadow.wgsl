@@ -58,15 +58,9 @@ fn ray_shadow(@builtin(global_invocation_id) id: vec3<u32>) {
     let world = world_at(p, size);
     let to_eye = normalize(effects.eye.xyz - world);
     let n = surface_normal(p, world, size);
-    // Off the surface by a pixel's size there (the normal from neighbours a
-    // pixel apart; the depth's error along the view, a fraction of one).
-    // By the distance alone (0.002 and 0.003 of it, metres at 300 m) the
-    // shadows moved: a lamp's seemed nearer the eye and higher from afar
-    // (testers 2026-11-29, Novokuznetsk's station square).
+    // Where its rays start: effects/ray_common's shadow_start.
     let far = distance(world, effects.eye.xyz);
     let pixel = far * 2.0 * abs(effects.inv_projection[1][1]) / size.y;
-    let reach = 0.02 + pixel;
-    let base = world + n * reach + to_eye * (0.25 * pixel);
 
     // The sun's points turned each frame (views.w - 1) by the golden ratio
     // when the temporal AA averages the frames; else still (a turning
@@ -83,7 +77,8 @@ fn ray_shadow(@builtin(global_invocation_id) id: vec3<u32>) {
         let axis_up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(sun.y) > 0.9);
         let across = normalize(cross(sun, axis_up));
         let along = cross(across, sun);
-        sun_lit = light_through(base + sun * reach, sun_point(sun, across, along, spread, p, turn), 3000.0, far > cut_out_reach, 0u);
+        let start = shadow_start(world, n, to_eye, sun, far, pixel, 0.0);
+        sun_lit = light_through(start.xyz, sun_point(sun, across, along, spread, p, turn), 3000.0, far > cut_out_reach, 0u);
     }
 
     // The three lamps lighting it most of those without a map (the clustered list).
@@ -153,12 +148,14 @@ fn ray_shadow(@builtin(global_invocation_id) id: vec3<u32>) {
                 // head's shadow all round (testers 2026-11-29: Novokuznetsk's
                 // station square, dark under the lamps where they had no map).
                 let short = max(light.size[3], 0.0) + clamp(0.5 * length_to, 0.15, 1.0);
-                // Off the surface towards the lamp too (as the sun's ray): a
-                // surface lit at a grazing angle (a hopper's rounded ends)
-                // shaded itself (testers 2026-11-27).
+                // A face turned a little away from the lamp on a rounded
+                // body (a hopper's ends) is lit by the body's smooth normals:
+                // its ray starts as far off as from afar, over the bend, else
+                // the face's edges showed (testers 2026-11-27).
                 let towards = to_lamp / length_to;
-                let start = base + towards * reach;
-                let through = light_through(start, towards, length_to - short - reach, far > cut_out_reach, bitcast<u32>(light.kind.w));
+                let away = 1.0 - smoothstep(0.0, 0.05, dot(n, towards));
+                let start = shadow_start(world, n, to_eye, towards, far, pixel, away);
+                let through = light_through(start.xyz, towards, length_to - short - start.w, far > cut_out_reach, bitcast<u32>(light.kind.w));
                 lit[k] = u32(round(clamp(dot(through, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0) * 255.0));
             }
         }

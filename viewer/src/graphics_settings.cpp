@@ -146,6 +146,7 @@ using Lookup = std::function<std::optional<std::string>(std::string_view)>;
         {"world_draw_distance", text(s.world_draw_distance)},
         {"signal_lights_real_size", text(s.signal_lights_real_size)},
         {"night_textures", text(s.night_textures)},
+        {"night_over_day", text(s.night_over_day)},
         {"screen_supersampling", text(s.screen_supersampling)},
         {"reshade_depth", text(s.reshade_depth)},
         {"smooth_train_textures", text(s.smooth_train_textures)},
@@ -253,6 +254,7 @@ void read_settings(GraphicsSettings& s, const Lookup& value_of) {
     s.world_draw_distance = number(value_of, "world_draw_distance", s.world_draw_distance, 500.0f, 4000.0f);
     s.signal_lights_real_size = flag_not_zero(value_of, "signal_lights_real_size", s.signal_lights_real_size);
     s.night_textures = flag_not_zero(value_of, "night_textures", s.night_textures);
+    s.night_over_day = flag_one(value_of, "night_over_day", s.night_over_day);
     s.screen_supersampling = flag_not_zero(value_of, "screen_supersampling", s.screen_supersampling);
     s.reshade_depth = flag_one(value_of, "reshade_depth", s.reshade_depth);
     s.smooth_train_textures = flag_one(value_of, "smooth_train_textures", s.smooth_train_textures);

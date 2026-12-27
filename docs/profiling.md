@@ -454,3 +454,198 @@ then, `StreamedModelAsset::all_material_maps`), and a decoded map is
 shared by every model holding it (`load_model_materials`). The peak went
 from 13.0 to 3.3 GB, the load from 80 to 55 s (cold texture cache) and
 from 30 to 13 s (warm).
+
+## Two shaders in one run (2026-12-25)
+
+Two runs of the same scene differ by 3-5 % (the card's clock, its heat, what
+else the PC does), so an edit worth 2 % cannot be seen between runs. For the
+new renderer's edits of 2026-12-25 the old and the new shader were drawn in
+turn in one run, a second each, 15-20 rounds, and each second was set against
+its neighbours: the spread fell to about 0.5 %. (A stand-in for wgpu's library
+changed the shaders; it is not in the repository.) The card's time comes from
+the frame log (`--frame-log`), uncapped, with DLSS and TAA off. All below: RTX
+4070 Ti SUPER, the card's milliseconds; other makers' cards were not measured.
+
+### The lamps that miss a pixel
+
+At night the main pass is most of the frame and the lamps are two thirds of it:
+a pixel tries every lamp of its cluster, up to 24 at High. Most of them miss
+the pixel: they are floodlights and headlights with narrow cones. The pixel now
+tests the cone from two numbers kept with the lamp before it reads the rest of
+it (`light_misses`, `common/light_shapes.wgsl`).
+
+Vulkan:
+
+| Scene | Main pass | Frame |
+| --- | --- | --- |
+| Novokuznetsk at night, High, 1440p | 3.61 -> 2.56 (-29 %) | 5.13 -> 4.10 (-20 %) |
+| Moskva at night, High, 1440p | 4.09 -> 3.29 (-20 %) | -13 % |
+| Novokuznetsk at night, Medium, 1080p | 2.39 -> 1.75 (-27 %) | 3.16 -> 2.42 (-23 %) |
+| Novokuznetsk at night, Low, 1080p | 1.30 -> 1.13 (-13 %) | -6 % |
+| Uspensk by day, High, 1440p | no change | no change |
+
+### The loops' count
+
+wgpu writes a count into every loop of a shader, so that none runs for ever.
+The program's own shaders whose loops are all proven to end go without it
+([shaders](shaders.md)). The card's frame, High, 1440p:
+
+| Scene | With the count | Without it |
+| --- | --- | --- |
+| Uspensk by day, Vulkan | 3.01 | 2.73 (-9 %) |
+| Uspensk by day, D3D12 | 3.46 | 3.16 (-9 %) |
+| Novokuznetsk at night, D3D12 | 4.20 | 4.17 (-1 %, within the spread) |
+| the RTS renderer, Uspensk by day, D3D12 | 2.66 | 2.41 (-9 %) |
+
+The RTS renderer on Vulkan: -10 % by day, -7 % at night.
+
+### The ground after the models
+
+The main pass drew the ground first and the models over it, so all the ground
+behind a train, a platform or a wood was lit and then covered. The new renderer
+now draws it after them (`ModelRenderer::render`, `after_solids`):
+
+1. the solid models that write depth;
+2. the cut-outs' depth (`renderer::cutout_depth_first`);
+3. the ground with its grass, where it is nearer than what is drawn
+   (`depth_nearer`: at the same depth the model stays, as before);
+4. the solid models that write no depth (MSTS's `z_buf_mode` 3: roads, marks);
+5. the cut-outs' colours, then the sky, the water and the see-through models.
+
+Where RTS's own see-through water lies in view (openRTS's water off, or
+winter), the ground is still drawn first: the water is laid right after it.
+The RTS renderer keeps its order. `OPENRTS_GROUND_AFTER_MODELS=off` draws the
+ground first for a whole run; `openrts.ground_order` draws a small scene both
+ways and compares the pixels.
+
+| Scene | Main pass | Video card's frame |
+| --- | --- | --- |
+| Moskva at night, High, 1440p | 3.12 -> 2.05 (-34 %) | 4.59 -> 3.53 (-23 %) |
+| Novokuznetsk at night, High, 1440p | 1.85 -> 1.34 (-28 %) | 3.20 -> 2.69 (-16 %) |
+| Uspensk by day, High, 1440p | 1.39 -> 1.17 (-16 %) | 2.77 -> 2.47 (-11 %) |
+| Carpathians by day, High, 1440p | 1.06 -> 1.01 (-5 %) | 2.31 -> 2.27 (-2 %) |
+| Kuban, a wood by day, Low, 1080p | 0.87 -> 0.44 (-50 %) | 1.24 -> 1.00 (-19 %) |
+
+In the frame's stages the ground's drawing on the CPU (0.06-0.10 ms) is now
+counted in `models`, not in `background`.
+
+### All of them together
+
+RTX 4070 Ti SUPER, Vulkan, before the four edits and with them, in turn in one
+run, the video card's ms:
+
+| Scene | Main pass | Frame |
+| --- | --- | --- |
+| Uspensk by day, High, 1440p | 1.35 -> 1.11 (-18 %) | 2.73 -> 2.45 (-10 %) |
+| Novokuznetsk at night, High, 1440p | 3.49 -> 1.55 (-56 %) | 4.84 -> 2.91 (-40 %) |
+| Moskva at night, High, 1440p | 3.52 -> 1.77 (-50 %) | 5.02 -> 3.21 (-36 %) |
+| Novokuznetsk at night, Medium, 1080p | 2.32 -> 1.22 (-48 %) | 2.93 -> 1.88 (-36 %) |
+| Kuban, a wood by day, Low, 1080p | 0.90 -> 0.48 (-47 %) | 1.27 -> 1.04 (-18 %) |
+| Uspensk by day, Low, 1080p | 0.99 -> 0.87 (-12 %) | 1.45 -> 1.32 (-9 %) |
+| Novokuznetsk at night, Low, 1080p | 1.61 -> 1.12 (-31 %) | 2.23 -> 1.68 (-25 %) |
+
+By stages, High, 1440p:
+
+| Stage | Uspensk by day | Novokuznetsk at night | Moskva at night |
+| --- | --- | --- | --- |
+| the whole frame | 2.73 -> 2.45 | 4.84 -> 2.91 | 5.02 -> 3.21 |
+| main pass | 1.35 -> 1.11 | 3.49 -> 1.55 | 3.52 -> 1.77 |
+| GTAO | 0.31 -> 0.31 | 0.28 -> 0.28 | 0.42 -> 0.43 |
+| GTAO's blur | 0.09 -> 0.09 | 0.09 -> 0.09 | 0.09 -> 0.09 |
+| depth pre-pass | 0.16 -> 0.16 | 0.16 -> 0.16 | 0.10 -> 0.10 |
+| clouds | 0.12 -> 0.12 | 0.10 -> 0.10 | 0.12 -> 0.12 |
+| clouds' shadows | 0.05 -> 0.05 | - | - |
+| bloom | 0.08 -> 0.08 | 0.08 -> 0.08 | 0.08 -> 0.08 |
+| lamps' clusters | - | 0.06 -> 0.06 | 0.08 -> 0.08 |
+| lamps' shadows | - | 0.04 -> 0.04 | 0.04 -> 0.04 |
+| tone curve | 0.04 -> 0.04 | 0.06 -> 0.06 | 0.06 -> 0.06 |
+| sky's probe | 0.04 -> 0.04 | 0.03 -> 0.03 | 0.03 -> 0.03 |
+
+On the Radeon graphics of a Ryzen 7 9800X3D (RDNA2, `OPENRTS_GPU=amd`,
+captures at 1280x720, Low, the PC not idle), the video card's frame: Kuban's
+wood by day 30.0 -> 22.4 ms (-25 %), Uspensk by day 40.0 -> 35.2 ms (-12 %),
+Novokuznetsk at night 61.2 -> 44.6 ms (-27 %), the same pictures. Older Radeon
+cards (GCN: RX 580) were not tried.
+
+### Tried and left out
+
+At night, High, 1440p: a shorter GTAO search gave 0.026 ms of a 4 ms frame, two
+ways to read less in the GTAO blur 0.006 ms and nothing. The clouds (0.11 ms)
+and the bloom (0.08 ms) are too small to gain 0.1 ms on. A lamp's shadow map is
+already drawn every other frame while nothing moves, its casters culled by the
+lamp's view.
+
+The solid models' depth drawn first too, as the cut-outs': on the Radeon
+graphics above -3 % at night, -1.6 % in the wood, nothing by day at Uspensk
+(-0.4 %, within the spread). On the RTX 4070 Ti SUPER, the four edits in: -5 % at
+Moskva at night, High, and at Novokuznetsk at night, Low, but +2 % there at
+Medium and nothing by day.
+
+## The RTS path's frame on the processor (2026-12-25)
+
+A flight over Novokuznetsk at night (`--benchmark novokuznetsk-night
+--fly-test 75`, a window of 1280 x 720, the RTS path, no limit; a Ryzen 7
+9800X3D and an RTX 4070 Ti SUPER): the video card drew the frame in 0.62 ms,
+the processor needed 1.38 ms for it. So every change here is the
+processor's, and none of them touches the picture.
+
+- **The draw groups are kept between frames** (`renderer/src/draw_groups.hpp`).
+  A group is a primitive with its pipeline, its binding and its place in the
+  pass; all its instances are one draw. Every frame made the groups anew and
+  sorted them. Now a model remembers what it draws at each distance level
+  and in each pass, its groups keep their numbers and their order, and a
+  frame only counts the instances.
+- **The world's still objects are sent once** (`ModelRenderer::set_still`,
+  `viewer/src/still_objects.cpp`). Their matrices, normals and spheres were
+  worked out and uploaded every frame. Now they stand in the instances'
+  buffer from the moment the tile comes in, and a frame names those in view.
+  Whether an object is in view is asked of four spheres at a time
+  (`renderer/sphere_cull.hpp`), with the same answer to the bit as before.
+  When a tile comes or goes the other tiles' objects are moved to their new
+  places as they are (`renderer/still_runs.hpp`) and only the new tile's are
+  worked out; when the scene's origin moves they are moved with it.
+- **The terrain's patches** keep their spheres and bindings, and neighbours
+  in the index buffer with the same binding are one draw.
+- **Small things asked for every frame**: the monitors' modes (four times a
+  second now), the gamepad (one question instead of four), the light of the
+  air (when the sun or the eye has moved), the glass in front of a signal's
+  lamp and the digits on the speed posts (once an object).
+
+What the frame's stages took on the processor, microseconds (the median of a
+frame, then of four or five runs of ten seconds):
+
+| Stage | before | draw groups | + still objects | all four |
+|---|---|---|---|---|
+| `prepare` | 328 | 136 | 83 | 82 |
+| `cull` | 234 | 229 | 165 | 155 |
+| `encode` | 291 | 295 | 291 | 264 |
+| `backgr` | 80 | 79 | 77 | 40 |
+| `update` | 121 | 120 | 118 | 91 |
+| `submit` | 104 | 104 | 105 | 102 |
+| the rest | 139 | 137 | 131 | 118 |
+| together | 1297 | 1100 | 970 | 852 |
+
+Whether they go in was decided by a series with its rule written down first
+(2026-12-26: both builds in turn, A B B A; six runs of ten seconds a side with
+no limit, eight at the limit of 240, four in a cab at 1920 x 1080; a run during
+which another program took over 5 s of the processor was made again, before any
+number was seen). The medians, before -> all four:
+
+| | no limit | limit 240 | the cab, no limit |
+|---|---|---|---|
+| frames a second | 746 -> 1074 | 240 -> 240 | 646 -> 672 |
+| 1 % low | 513 -> 628 | 220 -> 220 | 355 -> 384 |
+| p99, ms | 1.61 -> 1.27 | 4.43 -> 4.44 | 2.68 -> 2.43 |
+| the processor's work, ms | 1.32 -> 0.89 | 1.36 -> 0.98 | 1.20 -> 0.99 |
+| the video card, ms | 0.62 -> 0.62 | 1.07 -> 1.07 | 1.30 -> 1.24 |
+
+In the cab the video card's work is the longer of the two, so the frame rate
+gains little. With a limit the frame rate is the same and the processor sleeps
+longer. A frame shorter than about a millisecond meets the window itself: it has
+three images, the desktop's compositor holds some of them until the next
+refresh, and now and then a frame waits for one (`wait`).
+
+Three tests hold the parts that must not change: `openrts.draw_groups` (the
+kept groups against a plain sort), `openrts.sphere_cull` (four at a time
+against one by one) and `openrts.still_objects` (tiles coming and going in
+every order, the list brought over against one made from nothing).

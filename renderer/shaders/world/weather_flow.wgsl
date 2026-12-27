@@ -254,7 +254,7 @@ fn cs_powder(@builtin(global_invocation_id) id: vec3<u32>) {
     let fresh = (i + size - u32(f.powder.x)) % size;
     if (fresh < u32(f.powder.y)) {
         // New this step: from the emitter whose running total passes it.
-        let count = u32(f.powder.z);
+        let count = min(u32(f.powder.z), 64u);
         var e = 0u;
         for (var k = 0u; k < count; k = k + 1u) {
             if (f32(fresh) < emitters[k].place.w) {

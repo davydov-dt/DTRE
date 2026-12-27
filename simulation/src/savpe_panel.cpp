@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <utility>
 
 namespace openrts::simulation {
 
@@ -43,6 +45,14 @@ namespace {
 
 } // namespace
 
+std::u16string savpe_grade_text(const std::optional<float> grade) {
+    // Rounded first: no "-0.0".
+    const long tenths = grade && std::isfinite(*grade) ? std::lround(std::clamp(*grade, -999.0f, 999.0f) * 10.0f) : 0L;
+    char text[16];
+    std::snprintf(text, sizeof text, "%s%ld.%ld", tenths < 0 ? "-" : "", std::abs(tenths) / 10, std::abs(tenths) % 10);
+    return ascii16(text);
+}
+
 SavpeControls savpe_controls(const std::vector<formats::EngineParameter>& parameters) {
     SavpeControls c;
     for (const auto& p : parameters) {
@@ -69,6 +79,23 @@ SavpeControls savpe_controls(const std::vector<formats::EngineParameter>& parame
         else if (name.size() == 2 && name[0] >= '0' && name[0] <= '9' && name[1] == 'B') c.digits[static_cast<std::size_t>(name[0] - '0')] = id;
     }
     return c;
+}
+
+bool savpe_informer(const std::vector<formats::EngineParameter>& parameters) {
+    if (savpe_controls(parameters).any()) return false;
+    return std::any_of(parameters.begin(), parameters.end(),
+                       [](const auto& p) { return upper_ascii(p.name) == "USAVP_MODE" && std::lround(p.value) != 0; });
+}
+
+std::optional<std::uint32_t> InformerNumber::step(const std::uint32_t entered, const std::uint32_t going_by) noexcept {
+    const bool first = !std::exchange(looked_, true);
+    // None entered (the other cab's КЛУБ, one just switched on): the train
+    // goes on by what it had.
+    if (entered == 0 || entered == last_) return std::nullopt;
+    last_ = entered;
+    // A saved game's: its timetable is taken with it, whatever the КЛУБ has.
+    if (entered == going_by || (first && going_by != 0)) return std::nullopt;
+    return entered;
 }
 
 std::u16string savpe_screen_text(const std::string_view utf8) {
@@ -124,6 +151,19 @@ void SavpePanel::set_stops(std::vector<double> along, std::vector<double> length
     }
     counting_ = false;
     started_ = false;
+}
+
+void SavpePanel::change_stops(std::vector<double> along, std::vector<double> lengths, std::vector<double> arrival,
+                              std::vector<double> departure, const std::vector<int>& were) {
+    const bool counting = counting_, started = started_;
+    std::size_t target = 0;
+    for (std::size_t i = 0; i < were.size(); ++i)
+        if (were[i] >= 0 && static_cast<std::size_t>(were[i]) < target_) target = i + 1;
+    set_stops(std::move(along), std::move(lengths), std::move(arrival), std::move(departure));
+    started_ = started;
+    target_ = target;
+    counting_ = counting && target_ < along_.size();
+    last_place_.reset(); // metres of the path before
 }
 
 void SavpePanel::set_dates(const std::string_view today, const std::string_view base) {
@@ -335,7 +375,7 @@ void SavpePanel::show(const SavpePanelInputs& in) {
     if (star_) t[3] = u"*";
     t[4] = u"0";
     if (counting_ && in.place && target_ < along_.size()) t[4] = number16((std::max)(0L, std::lround((along_[target_] - *in.place) / 100.0)));
-    t[5] = u"0.0";
+    t[5] = savpe_grade_text(in.grade);
     t[6] = signal_letter(in.aspect);
     t[7] = in.signal_distance >= 0.0f ? number16((std::min)(9999L, std::lround(in.signal_distance))) : std::u16string(u"0");
     // The timetable: the time left to the departure (standing at a stop)

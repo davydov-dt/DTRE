@@ -13,7 +13,8 @@
 // (tiles of the route, or a box of latitudes and longitudes) becomes a
 // heightmap in degrees for the heightmap import (terrain_edit.hpp): its
 // voids filled, smoothed if asked, placed by its edges' latitudes and
-// longitudes by MSTS's map. The work runs on a thread of its own
+// longitudes by the route's place on the globe (formats/route_geo.hpp: its
+// own point, or MSTS's map). The work runs on a thread of its own
 // (DemLoader), cancellable, the downloads with the program's User-Agent.
 // No ImGui here (the tests reach all of it).
 
@@ -33,6 +34,7 @@
 #include <openrts/editor/overlays.hpp>
 #include <openrts/editor/terrain_edit.hpp>
 #include <openrts/formats/msts_geo.hpp>
+#include <openrts/formats/route_geo.hpp>
 #include <openrts/platform/http.hpp>
 
 namespace openrts::editor {
@@ -148,20 +150,24 @@ struct DemSource {
 [[nodiscard]] std::uint64_t dem_cache_bytes(const std::filesystem::path& folder);
 bool clear_dem_cache(const std::filesystem::path& folder, std::string& error);
 
-// What the area of a request is on the route: the tiles touched by a box
-// of latitudes and longitudes (sampled every 128 m and along its edges), and
-// the box round tiles (their edges sampled: MSTS's map turns them against
-// north), with `margin` degrees round it.
-[[nodiscard]] std::vector<TerrainKey> tiles_in_box(const GeoBox& box);
-[[nodiscard]] std::optional<GeoBox> box_of_tiles(std::span<const TerrainKey> tiles, double margin = 0.0);
-// The tile a latitude and longitude lies on (nullopt off MSTS's map).
-[[nodiscard]] std::optional<TerrainKey> tile_at(double latitude, double longitude);
+// What the area of a request is on the route (`geo`: where the route is on
+// the globe): the tiles touched by a box of latitudes and longitudes
+// (sampled every 128 m and along its edges), and the box round tiles (their
+// edges sampled: MSTS's map turns them against north), with `margin` degrees
+// round it.
+[[nodiscard]] std::vector<TerrainKey> tiles_in_box(const formats::RouteGeo& geo, const GeoBox& box);
+[[nodiscard]] std::optional<GeoBox> box_of_tiles(const formats::RouteGeo& geo, std::span<const TerrainKey> tiles, double margin = 0.0);
+// The tile a latitude and longitude lies on (nullopt off the route's map).
+[[nodiscard]] std::optional<TerrainKey> tile_at(const formats::RouteGeo& geo, double latitude, double longitude);
 
 inline constexpr std::size_t dem_most_tiles = 64;  // at once: 64 tiles of 2 x 2 km, about 128 MB of memory
 inline constexpr std::uint32_t dem_most_side = 4096; // the heightmap's pixels a side at most
 
 struct DemRequest {
     DemSourceKind source = DemSourceKind::terrain_tiles;
+    // Where the route is on the globe as it is asked for (the work runs on
+    // its own thread: the project may be tied elsewhere meanwhile).
+    formats::RouteGeo geo;
     // The area: whole tiles; with `box`, only inside it (tiles with no
     // ground it touches are made whole).
     std::vector<TerrainKey> tiles;

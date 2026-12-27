@@ -13,6 +13,7 @@
 #include <openrts/signalling/sim/remote.hpp>
 #include <openrts/signalling/sim/room.hpp>
 #include <openrts/signalling/sim/simulator.hpp>
+#include <openrts/ui/cargo_text.hpp>
 #include <openrts/ui/layout.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -263,6 +264,7 @@ struct Workplace::Impl {
     // A real route's line: the train chosen in «Линия» (its id on the server), the number typed for it.
     std::uint64_t chosen_real = 0;
     char real_number[16] = "";
+    std::string picked_real; // the train chosen on the diagram, as last seen
     // A new train's form.
     char number[16] = "2501";
     int kind = 1;
@@ -482,7 +484,7 @@ struct Workplace::Impl {
         bool open = true;
         ImGui::SetNextWindowPos(work_centre(), ImGuiCond_Appearing, {0.5f, 0.5f});
         ImGui::SetNextWindowSize({640.0f, 0.0f}, ImGuiCond_Always);
-        if (ImGui::Begin((std::string(tr("A route of RTS as the training line")) + "###route").c_str(), &open,
+        if (begin_floating((std::string(tr("A route of RTS as the training line")) + "###route").c_str(), &open,
                          ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse)) {
             ui::wrapped_text(tr("The trainer reads the route's own track and signals from the game's folder and builds the line, the stations' "
                                 "diagrams and the interlocking's routes, as the server does. Nothing is written into the game's folder; the trains "
@@ -631,7 +633,9 @@ struct Workplace::Impl {
         const bool known = client && (simulator || client->mirror.valid);
         if (known && !(simulator && paused)) {
             bells_ringing = dispatch::calls_now(client->voice);
-            bells_ringing.approach = approach_watch.step(infra(), &state(), role == sg::Role::dsp ? station : sg::StationId::none, time);
+            const auto coming = approach_watch.step(infra(), &state(), role == sg::Role::dsp ? station : sg::StationId::none, time);
+            bells_ringing.approach = coming.approach;
+            bells_ringing.home = coming.home;
         }
         if (options.sound) options.sound->play(bells_ringing, sound);
     }
@@ -835,7 +839,7 @@ struct Workplace::Impl {
         bool open = true;
         ImGui::SetNextWindowPos(work_centre(), ImGuiCond_Appearing, {0.5f, 0.5f});
         ImGui::SetNextWindowSize({560.0f, 0.0f}, ImGuiCond_Always);
-        if (ImGui::Begin((std::string(tr("Connection to a server")) + "###connect").c_str(), &open, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse)) {
+        if (begin_floating((std::string(tr("Connection to a server")) + "###connect").c_str(), &open, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse)) {
             if (lost) banner(Tone::error, nullptr, trf("The connection is lost: %s. The windows show the last state.", server->error().c_str()));
             else if (!connect_error.empty()) banner(Tone::error, nullptr, trf("Not connected: %s", connect_error.c_str()));
             else if (busy) banner(Tone::info, nullptr, remote ? tr("Logged in: the server's line is being read...") : tr("Connecting..."));
@@ -898,7 +902,7 @@ struct Workplace::Impl {
         ImGui::SetNextWindowPos(work_centre(), ImGuiCond_Appearing, {0.5f, 0.5f});
         ImGui::SetNextWindowSize({640.0f, 0.0f}, ImGuiCond_Always);
         bool open = true;
-        if (ImGui::Begin((std::string(tr("A seat on the line")) + "###seat_picker").c_str(), must ? nullptr : &open, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse)) {
+        if (begin_floating((std::string(tr("A seat on the line")) + "###seat_picker").c_str(), must ? nullptr : &open, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse)) {
             ui::wrapped_text(trf("Server %s · the line «%s» · you are %s", server->address().c_str(), line->name.c_str(), remote->my_name().c_str()).c_str());
             if (!remote->seat_refusal().empty()) banner(Tone::error, tr("The seat is not given:"), remote->seat_refusal());
             if (remote->seat_pending()) ImGui::TextDisabled("%s", tr("the server is asked for the seat..."));
@@ -1106,7 +1110,7 @@ struct Workplace::Impl {
 
     // A capture's step on the simulator's own window: dnc:bot|none,
     // control:<station>:nobody|bot|dc|you, request:<station>, ring:dnc|<station>,
-    // save:recording|snapshot, seat:dnc|<station>.
+    // save:recording|snapshot, seat:dnc|<station>, far:on|off[:<station>] (routes to a far signal).
     void scripted(const std::string& step) {
         const auto colon = step.find(':');
         if (colon == std::string::npos) return;
@@ -1134,6 +1138,16 @@ struct Workplace::Impl {
             a.kind = sim::SimAction::Kind::bot_request;
             a.object = rest;
             act(std::move(a));
+        } else if (what == "far") {
+            const auto of = rest.find(':');
+            for (const auto& s : in.stations) {
+                if (of != std::string::npos && s.name != rest.substr(of + 1)) continue;
+                sim::SimAction a;
+                a.kind = sim::SimAction::Kind::compound;
+                a.object = s.name;
+                a.on = rest.substr(0, of) == "on";
+                act(std::move(a));
+            }
         } else if (what == "line") {
             // line:<a file's name>: «Файл» → «Учебная линия».
             for (const auto& choice : lines)
@@ -1282,6 +1296,7 @@ struct Workplace::Impl {
         if (key != layout_role) {
             write_layout(); // the seat left: its layout as it stood
             ImGui::ClearIniSettings();
+            dispatch::panels().mini_placed = false; // this seat's file says where its own is
             layout_role = key;
             layout_restored = false;
             layout_midway = frames > 0;
@@ -1320,6 +1335,7 @@ struct Workplace::Impl {
     }
 
     void lay_out(const ImGuiID dockspace, const ImVec2 size) {
+        dispatch::panels().mini_placed = false; // it finds its place beside the graph anew
         ImGui::DockBuilderRemoveNode(dockspace);
         ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
         ImGui::DockBuilderSetNodeSize(dockspace, size);
@@ -1404,7 +1420,23 @@ struct Workplace::Impl {
             if (ImGui::MenuItem(tr("Lay the windows out anew"))) {
                 relayout = true;
                 use_saved = false;
+                dispatch::panels() = {};
             }
+            // The panels a cross closes.
+            auto& shown = dispatch::panels();
+            const auto panel = [](const char* name, bool& on) {
+                if (!ImGui::MenuItem(name, nullptr, on)) return;
+                on = !on;
+                ImGui::MarkIniSettingsDirty();
+            };
+            if (line_desk) {
+                panel(tr("Trains on the line (a panel)"), shown.line_trains);
+                panel(tr("The line's journal"), shown.line_journal);
+            }
+            if (desk) panel(tr("The station's protocol (a panel)"), shown.journal);
+            panel(tr("The line's mini-diagram (a window)"), shown.mini);
+            panel(tr("The legend under a diagram"), shown.legend);
+            ImGui::Separator();
             if (ImGui::MenuItem(tr("Hint a route's possible ends"), nullptr, hint_ends)) {
                 hint_ends = !hint_ends;
                 if (desk) desk->hint_ends = hint_ends;
@@ -1706,6 +1738,47 @@ struct Workplace::Impl {
         if (ImGui::RadioButton(tr("«Игровые» (a switch is thrown in 1 s)"), !st.professional) && st.professional) rules(false);
         if (ImGui::RadioButton(tr("«Профессиональные» (a switch is thrown in 3 s)"), st.professional) && !st.professional) rules(true);
         ImGui::EndDisabled();
+        }
+        // Routes past the first train signal: each station's setting. An older server has none.
+        if (client && client->hello().knows(6)) {
+            const auto set = [&](const std::size_t i, const bool on) {
+                sim::SimAction a;
+                a.kind = sim::SimAction::Kind::compound;
+                a.object = in.stations[i].name;
+                a.on = on;
+                act(std::move(a));
+            };
+            std::string where;
+            std::size_t on = 0;
+            for (std::size_t i = 0; i < in.stations.size(); ++i)
+                if (st.stations[i].compound) {
+                    ++on;
+                    where += (where.empty() ? "" : ", ") + in.stations[i].name;
+                }
+            if (on == 0) where = tr("off (a setting)");
+            else if (on == in.stations.size()) where = tr("every station");
+            if (real_line()) {
+                ui::wrapped_text((std::string(tr("Routes to a far signal:")) + " " + where + " · " + tr("the server's setting")).c_str());
+            } else {
+                ui::wrapped_text(tr("Routes to a far signal:"));
+                ImGui::BeginDisabled(!open_menu);
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::BeginCombo("##far", where.c_str())) {
+                    bool every = on == in.stations.size();
+                    if (ImGui::Checkbox(tr("every station"), &every))
+                        for (std::size_t i = 0; i < in.stations.size(); ++i)
+                            if (st.stations[i].compound != every) set(i, every);
+                    ImGui::Separator();
+                    for (std::size_t i = 0; i < in.stations.size(); ++i) {
+                        bool station_on = st.stations[i].compound;
+                        ImGui::PushID(static_cast<int>(i));
+                        if (ImGui::Checkbox(in.stations[i].name.c_str(), &station_on)) set(i, station_on);
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::EndDisabled();
+            }
         }
         // Who holds each station.
         if (ImGui::BeginTable("##holders", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
@@ -2085,10 +2158,67 @@ struct Workplace::Impl {
         ImGui::EndDisabled();
     }
 
+    // Where the chosen train's cars go to be loaded and unloaded, and from a
+    // seat another place for them (docs/cargo.md, "Destinations"). A route
+    // without such places: nothing here.
+    void destinations_part(const sim::LineTrain& train) {
+        const auto& trains = remote->trains();
+        if (std::none_of(trains.begin(), trains.end(), [](const sim::LineTrain& t) { return !t.works.empty(); })) return;
+        ImGui::SeparatorText(tr("Where its cars go"));
+        for (const auto& w : train.works)
+            ui::wrapped_text(ui::cars_going_text(w.action, w.name, w.tracks, static_cast<unsigned>(w.cars), w.by_hand).c_str());
+        if (train.works.empty()) ImGui::TextDisabled("%s", tr("no destination"));
+        if (!remote->session()) return;
+        using What = sim::DestinationAsk::What;
+        const auto& offer = remote->destinations();
+        const bool here = offer && offer->train == train.id;
+        const auto order = [&](sim::DestinationAsk ask) {
+            ask.train = train.id;
+            remote->ask_destinations(ask);
+            say(tr("The server is asked to change the train's destination"));
+        };
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##destination", tr("Send elsewhere..."), ImGuiComboFlags_HeightLarge)) {
+            // The places as they are now: the cars' cargo and way change.
+            if (ImGui::IsWindowAppearing()) remote->ask_destinations({.train = train.id, .what = What::places});
+            if (here) {
+                for (std::size_t k = 0; k < offer->places.size(); ++k) {
+                    const auto& p = offer->places[k];
+                    const auto text = ui::work_choice_text({.action = p.action, .name = p.name, .tracks = p.tracks, .purpose = p.purpose, .km = p.km, .other_cargo = p.other_cargo});
+                    if (ImGui::Selectable((text + "##place" + std::to_string(k)).c_str())) order({.what = What::send, .place = p.key, .action = p.action});
+                }
+                if (offer->places.empty()) ImGui::TextDisabled("%s", tr("nothing suits now"));
+            } else {
+                ImGui::TextDisabled("%s", tr("waiting for the server's state..."));
+            }
+            ImGui::Separator();
+            if (ImGui::Selectable(tr("Nowhere"))) order({.what = What::nowhere});
+            if (ImGui::Selectable(tr("Chosen by the server"))) order({.what = What::by_itself});
+            ImGui::EndCombo();
+        }
+        if (here && !offer->error.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, dispatch::tone_colour(Tone::warn));
+            ui::wrapped_text(offer->error.c_str());
+            ImGui::PopStyleColor();
+        }
+    }
+
     // A real line's trains: whose each is and where. Nothing here moves one.
     void real_trains_part() {
         const auto& in = infra();
         const auto& trains = remote->trains();
+        // A train chosen on the diagram: its row here (where its cars go).
+        const auto picked = desk && desk->selected() && desk->selected()->kind == diagram::PickKind::train ? desk->selected()->key : std::string();
+        if (picked != picked_real) {
+            const auto it = std::find_if(trains.begin(), trains.end(), [&](const sim::LineTrain& t) { return t.number == picked; });
+            if (picked.empty() || it != trains.end()) picked_real = picked; // else once the list has it
+            // Two trains may have one number: the row clicked stays.
+            const bool same = std::any_of(trains.begin(), trains.end(), [&](const sim::LineTrain& t) { return t.id == chosen_real && t.number == picked; });
+            if (!picked.empty() && it != trains.end() && !same) {
+                chosen_real = it->id;
+                std::snprintf(real_number, sizeof real_number, "%s", it->number.c_str());
+            }
+        }
         const sim::LineTrain* chosen = nullptr;
         const float rows = std::min<float>(static_cast<float>(trains.size()), 10.0f) + 1.3f;
         // Three columns for a narrow window: the number over its kind, who drives, where over what it does.
@@ -2141,6 +2271,7 @@ struct Workplace::Impl {
         }
         if (trains.empty()) ImGui::TextDisabled("%s", tr("no trains on the server now"));
         ui::wrapped_hint(tr("The trains are the players' and the server's: a console moves none. A row chosen here is the train chosen on the diagram."));
+        if (chosen) destinations_part(*chosen);
         // A number is the ДНЦ's to give.
         if (role == sg::Role::dnc) {
             ImGui::BeginDisabled(!chosen);
@@ -2334,7 +2465,7 @@ struct Workplace::Impl {
     void help_window() {
         if (!help_open) return;
         ImGui::SetNextWindowSize({720.0f, 0.0f}, ImGuiCond_Appearing);
-        if (ImGui::Begin((std::string(tr("How to work with the console")) + "###sim_help").c_str(), &help_open, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        if (begin_floating((std::string(tr("How to work with the console")) + "###sim_help").c_str(), &help_open, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
             const char* lines[] = {
                 tr("A route: LMB on the start signal, LMB on the end (the end signal or the track), RMB on the diagram to confirm. Esc drops what is picked."),
                 tr("A shunting route toward a stretch ends behind the shunting signal at the throat's boundary: click that signal as the end. "
@@ -2451,6 +2582,11 @@ struct Workplace::Impl {
                 set_time(speed, token != "pause:0", 0);
             } else if (token.starts_with("sim.")) {
                 scripted(token.substr(4));
+            } else if (token.starts_with("panel:")) {
+                // panel:<trains, journal, protocol, legend or mini>:<0 or 1>, as «Вид» has them
+                auto& shown = dispatch::panels();
+                for (const auto& [name, on] : {std::pair<std::string_view, bool*>{"trains", &shown.line_trains}, {"journal", &shown.line_journal}, {"protocol", &shown.journal}, {"legend", &shown.legend}, {"mini", &shown.mini}})
+                    if (std::string_view(token).substr(6).starts_with(name)) *on = !token.ends_with(":0");
             } else if (token.starts_with("menu:")) {
                 script_menu = token.substr(5);
             } else if (token == "station.back") {
@@ -2477,27 +2613,43 @@ struct Workplace::Impl {
                 paused = client->clock.paused;
             }
             tell_trains();
-            if (desk) {
-                desk->train_places.clear();
-                for (const auto& t : trainer.trains)
-                    if (t.at_mm != 0) desk->train_places[t.number] = t.at_mm;
-                desk->update();
-            }
+            place_trains();
+            if (desk) desk->update();
             if (line_desk) line_desk->update();
         }
         ring(time);
         carry_voice(time);
     }
 
+    // Where each train is along the line: a real line's from its server's list, the simulator's from the trainer.
+    void place_trains() {
+        client->train_places.clear();
+        if (remote)
+            for (const auto& t : remote->trains())
+                if (t.at_mm) client->train_places[static_cast<sg::TrainId>(t.id)] = *t.at_mm;
+        for (const auto& t : trainer.trains) {
+            if (t.at_mm == 0) continue;
+            for (const auto& mark : client->state().trains)
+                if (mark.number == t.number) client->train_places[mark.id] = t.at_mm;
+        }
+    }
+
     // What is known of each train besides the interlocking's mark, for its card: a real line's from
     // the server (who drives, what the train is made of), a trainer's line's from the trainer.
     void tell_trains() {
+        // The trains' cars: a real route's, from a server that has words for them.
+        const bool tells = remote && on_line && line && !line->route.empty() && client->hello().knows(8);
+        if (tells && !client->ask_papers) client->ask_papers = [this](const sg::PapersAsk& ask) { if (remote) remote->ask_papers(ask); };
+        else if (!tells) client->ask_papers = nullptr;
+        if (remote)
+            for (auto& consist : remote->take_papers()) client->take(std::move(consist));
         std::vector<dispatch::TrainFacts> facts;
         if (remote && on_line)
             for (const auto& t : remote->trains()) {
                 if (t.number.empty()) continue;
                 dispatch::TrainFacts f;
                 f.number = t.number;
+                f.id = t.id;
                 f.who = t.who == sim::LineTrain::Who::server ? dispatch::TrainFacts::Who::server
                         : t.who == sim::LineTrain::Who::player ? dispatch::TrainFacts::Who::player : dispatch::TrainFacts::Who::nobody;
                 f.driver = t.driver;

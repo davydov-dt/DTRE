@@ -146,9 +146,24 @@ area.
 
 ### Elsewhere
 
-- Consist: `FreightAnim` with `FreightAnimCargoID`, `FreightAnimCargoType`,
-  `CargoObjectID`, `ServiceObjectID`, `FreightAnimRemove` (openRTS reads
-  it: `ConsistFreight`, the car's mass, the cargo dialog).
+- Consist: `FreightAnim` of a car's entry (`rts1.exe` `0x4D7AE8`, called by
+  the consist reader at `0x4781FB`; CONFIRMED from its code and RTS's
+  reference): `FreightAnimShape ( shape place )` (place 0 and 3 the car's
+  folder, 1 the scenarios', 2 the route's), `FreightAnimPosition` (from the
+  car's pivot), `FreightAnimMaxY`, `FreightAnimMass` (a quantity: `50t`, a
+  bare number kg), `FreightAnimVolume` (m³), `FreightAnimContainerID` (the
+  car's loading area from 1, 0 none, -1 the object's own box),
+  `FreightAnimCargoType` (a kind by its name, `0x45B930`),
+  `FreightAnimCargoID` (the load's own number on the car, 0 of no account,
+  -1 the next: **not** an object of RTSObjects.dat), `CargoObjectID` (that
+  is: a CargoObject by its ID, `0x4EA860`), `ServiceObjectID`,
+  `FreightAnimRemove`. A block with no shape, object, mass, volume or number
+  is refused. Each goes into the car's list of loads by the function the
+  pickups' loading uses too (`0x50155C`), its mass and volume as written.
+  openRTS: `ConsistFreight`, and one that names a cargo is the car's load
+  (`cargo.md`, "Loaded from the start"). No consist or scenario installed
+  here names a cargo in one (2026-12-25): two consists have the block at
+  all, both for a fastened shape.
 - Activity: the `PickupEvent` condition (`Location`, `Radius`,
   `WagonList`, `CargoMassLoad`, `CargoMassUnload`, `CargoType`,
   `PickupTask`, `TrainID`); `CargoMass` of a wagon group.
@@ -202,7 +217,9 @@ Static analysis (IDA), CONFIRMED unless marked:
 - A car's room (`0x501D80`): with loading areas their summed volume,
   else `Capacity` × the car's `Size` box; the load's mass is capped at
   `MaximumWeight` × that box (`0x5020E0`: kg per m³ of the box; 370 for
-  a hopper). A car's loads are records (cargo, area, volume, mass); the
+  a hopper; no limit without it, as every tank car of the build: openRTS
+  takes one from the car's loaded pair, `../cargo.md`, "A car's weight
+  limit"). A car's loads are records (cargo, area, volume, mass); the
   car's mass grows by volume × density.
 - **Num3 on a pickup** (`0x4121BC` → `0x4210FC`): the state cycles off →
   ready → active → off; Ctrl+Num3 asks to unload (types 5, 7, 8, 13,

@@ -8,6 +8,7 @@
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
+#include <map>
 
 namespace openrts::signalling {
 
@@ -38,6 +39,18 @@ std::string names(const std::vector<SectionId>& sections, const Infrastructure& 
         text += known(s, in.sections) ? in.at(s).name : std::string("?");
     }
     return text;
+}
+
+// Asked of a route that does not hold the lock of the track it leads onto: has it let that track go for
+// good? It locked the track when it was set, and a train has used it since, so its signal is closed and is
+// not opened again (Reopen): the track was taken out of it by the artificial release. What is left of such
+// a route holds its own sections and nothing more (rules 15; the testers, 2026-12-24: a shunting route onto
+// the track was refused for as long as any section of the old one was left locked). A route no train has
+// come by may still bring one onto the track, a way out past an entry signal never locks the track the move
+// comes back to: these stay hostile.
+bool let_track_go(const Route& r, const RouteInstance& inst) {
+    if (inst.phase != Phase::closed_by_train || r.beyond_entry || !(r.track_end || r.locks_destination())) return false;
+    return inst.beyond_entered || std::any_of(inst.progress.begin(), inst.progress.end(), [](std::uint8_t p) { return p >= 2; });
 }
 
 } // namespace
@@ -120,11 +133,18 @@ std::string describe(const CommandBody& body, const Infrastructure& in, const St
     return std::visit(
         overloaded{
             [&](const SetRoute& c) {
+                if (c.compound && !c.chain.empty() && std::all_of(c.chain.begin(), c.chain.end(), [&](RouteId id) { return ix(id) < in.routes.size(); }))
+                    return trf("Route %s", chain_name(in, c.chain).c_str());
                 const bool own = c.route != RouteId::none && ix(c.route) < in.routes.size();
                 const auto name = own ? in.at(c.route).name : route_name(c.start, c.end, c.kind);
                 return c.kind == RouteKind::shunting ? trf("Shunting route %s", name.c_str()) : trf("Route %s", name.c_str());
             },
-            [&](const CancelRoute& c) { return trf("Cancel of route %s", instance_name(c.instance).c_str()); },
+            [&](const CancelRoute& c) {
+                // Of a compound route: the ones after it go with it (World::Impl::execute).
+                RouteChain chain;
+                for (const auto id : st.cancelled_with(c.instance)) chain.push_back(st.instance(id)->route);
+                return trf("Cancel of route %s", chain.size() > 1 ? chain_name(in, chain).c_str() : instance_name(c.instance).c_str());
+            },
             [&](const ArtificialRelease& c) { return trf("Artificial release of %s", names(c.sections, in).c_str()); },
             [&](const ThrowSwitch& c) {
                 const auto number = known(c.sw, in.switches) ? in.at(c.sw).number : std::string("?");
@@ -192,13 +212,65 @@ const Route* World::Impl::find_route(const SetRoute& c) const {
     return r.start == c.start && r.kind == c.kind ? &r : nullptr;
 }
 
+void World::Impl::check_chain(const std::span<const RouteId> chain, const std::span<const RouteInstanceId> selves,
+                              std::vector<Reason>& reasons) const {
+    for (std::size_t i = 0; i < chain.size(); ++i) {
+        const auto from = reasons.size();
+        check(in.at(chain[i]), false, i < selves.size() ? selves[i] : RouteInstanceId::none, reasons);
+        for (auto k = from; k < reasons.size(); ++k) reasons[k].route = chain[i];
+    }
+}
+
+RouteChain World::Impl::find_chain(const SetRoute& c, std::vector<Reason>& reasons) const {
+    if (c.kind != RouteKind::train || c.auto_working) {
+        reasons.push_back(reason(ReasonCode::not_built));
+        return {};
+    }
+    const auto station = known(c.start, in.signals) ? in.at(c.start).station : StationId::none;
+    if (station != StationId::none && !st.stations[ix(station)].compound) {
+        reasons.push_back(reason(ReasonCode::compound_off, ref(station)));
+        return {};
+    }
+    if (!c.chain.empty()) {
+        if (is_chain(in, c.chain, c.start, c.end.signal, c.end.section)) {
+            check_chain(c.chain, {}, reasons);
+            return c.chain;
+        }
+    } else {
+        // The best way with nothing against any of its routes; where there is none, the best way of all and why not.
+        std::map<RouteId, bool> known_free;
+        const auto usable = [&](const RouteId id) {
+            const auto [at, first] = known_free.try_emplace(id, false);
+            if (first) {
+                std::vector<Reason> against;
+                check(in.at(id), false, RouteInstanceId::none, against);
+                at->second = against.empty();
+            }
+            return at->second;
+        };
+        if (auto ways = find_chains(in, c.start, c.end.signal, c.end.section, 1, usable); !ways.empty()) return std::move(ways.front());
+        if (auto ways = find_chains(in, c.start, c.end.signal, c.end.section, 1); !ways.empty()) {
+            check_chain(ways.front(), {}, reasons);
+            return std::move(ways.front());
+        }
+    }
+    reasons.push_back(reason(ReasonCode::no_path, known(c.start, in.signals) ? ref(c.start) : ObjectRef{},
+                             known(c.end.signal, in.signals)    ? ref(c.end.signal)
+                             : known(c.end.section, in.sections) ? ref(c.end.section)
+                                                                 : ObjectRef{}));
+    return {};
+}
+
 void World::Impl::check(const Route& r, bool invitation, RouteInstanceId self, std::vector<Reason>& reasons) const {
     const auto route_of = [&](RouteInstanceId id) {
         const auto* inst = st.instance(id);
         return inst ? ref(inst->route) : ObjectRef{};
     };
     if (st.signals[ix(r.start)].blocked) reasons.push_back(reason(ReasonCode::signal_blocked, ref(r.start)));
-    if (const auto* other = st.from_signal(in, r.start); other && other->id != self) {
+    // A route its train has used, or one being cancelled, does not hold the signal, only the sections and
+    // switches it still has: those are looked at below, one by one (rules 17).
+    if (const auto* other = st.from_signal(in, r.start);
+        other && other->id != self && other->phase != Phase::closed_by_train && other->phase != Phase::cancelling) {
         // Nothing else matters: its sections are that route's own.
         reasons.push_back(reason(ReasonCode::route_already_set, ref(other->route), ref(r.start)));
         return;
@@ -224,7 +296,8 @@ void World::Impl::check(const Route& r, bool invitation, RouteInstanceId self, s
         for (const auto& other : st.routes) {
             if (other.id == self || other.phase == Phase::waiting) continue;
             const auto& o = in.at(other.route);
-            if (o.destination == r.destination && o.dir != r.dir && st.sections[ix(r.destination)].locked_by != other.id)
+            if (o.destination == r.destination && o.dir != r.dir && st.sections[ix(r.destination)].locked_by != other.id &&
+                !let_track_go(o, other))
                 reasons.push_back(reason(ReasonCode::conflicting_route, ref(other.route), {}, true));
         }
     }
@@ -474,10 +547,34 @@ void World::Impl::lock(RouteInstance& inst) {
 void World::Impl::retry_waiting() {
     for (std::size_t i = 0; i < st.routes.size(); ++i) {
         if (st.routes[i].phase != Phase::waiting || st.routes[i].consent_wanted) continue;
+        // A compound route waits whole: it is tried at its first route.
+        if (st.before(st.routes[i].id)) continue;
+        if (st.routes[i].next != RouteInstanceId::none) {
+            retry_chain(st.routes[i].id);
+            continue;
+        }
         std::vector<Reason> reasons;
         const auto& r = in.at(st.routes[i].route);
         check(r, false, st.routes[i].id, reasons);
         auto& inst = st.routes[i];
+        if (reasons.empty()) {
+            lock(inst);
+        } else if (!(inst.why == reasons.front())) {
+            inst.why = reasons.front();
+            touch(inst);
+        }
+    }
+}
+
+void World::Impl::retry_chain(const RouteInstanceId first) {
+    const auto ids = st.chain(first);
+    RouteChain chain;
+    for (const auto id : ids) chain.push_back(st.instance(id)->route);
+    std::vector<Reason> reasons;
+    check_chain(chain, ids, reasons);
+    // From the far one, as they were made (World::Impl::execute).
+    for (auto id = ids.rbegin(); id != ids.rend(); ++id) {
+        auto& inst = *st.instance(*id);
         if (reasons.empty()) {
             lock(inst);
         } else if (!(inst.why == reasons.front())) {
@@ -597,6 +694,15 @@ void World::Impl::conditions(const Command& command, std::vector<Reason>& reason
     std::visit(
         overloaded{
             [&](const SetRoute& c) {
+                if (c.compound) {
+                    const auto chain = find_chain(c, reasons);
+                    for (const auto& other : st.routes)
+                        if (other.phase == Phase::waiting && std::find(chain.begin(), chain.end(), other.route) != chain.end()) {
+                            reasons.push_back(reason(ReasonCode::route_already_queued, ref(other.route)));
+                            return;
+                        }
+                    return;
+                }
                 const auto* r = find_route(c);
                 if (!r) {
                     reasons.push_back(reason(ReasonCode::no_path, c.start == SignalId::none ? ObjectRef{} : ref(c.start),
@@ -630,7 +736,7 @@ void World::Impl::conditions(const Command& command, std::vector<Reason>& reason
                             reasons.push_back(reason(ReasonCode::beyond_not_back, ref(r.end_signal), ref(sec)));
                             break;
                         }
-                } else if (!inst->invitation && !inst->progress.empty() && inst->progress[0] != 0)
+                } else if (!inst->invitation && inst->entered())
                     reasons.push_back(reason(ReasonCode::route_in_use, ref(inst->route)));
             },
             [&](const ArtificialRelease& c) {
@@ -709,6 +815,12 @@ void World::Impl::conditions(const Command& command, std::vector<Reason>& reason
                     reasons.push_back(reason(ReasonCode::no_path, c.signal == SignalId::none ? ObjectRef{} : ref(c.signal),
                                              c.end.signal != SignalId::none ? ref(c.end.signal)
                                              : c.end.section != SectionId::none ? ref(c.end.section) : ObjectRef{}));
+                    return;
+                }
+                // Rules 16: a mast with no lunar-white lens has nothing to show the invitation by (an
+                // additional entry signal's yellow, red, yellow).
+                if (!invitation_light(in.at(c.signal))) {
+                    reasons.push_back(reason(ReasonCode::invitation_no_light, ref(c.signal)));
                     return;
                 }
                 // РУ-56-2018, 3.2.4 (p. 7) and 9.2 (p. 11): no departure onto the wrong track by an invitation.
@@ -802,7 +914,7 @@ void World::Impl::conditions(const Command& command, std::vector<Reason>& reason
                 // A route its train never used may be opened again: nothing released, nothing occupied.
                 const auto& r = in.at(inst->route);
                 const bool idle = inst->phase == Phase::closed_by_train && !inst->beyond_entered &&
-                                  std::none_of(inst->progress.begin(), inst->progress.end(), [](std::uint8_t p) { return p == 2; }) &&
+                                  std::none_of(inst->progress.begin(), inst->progress.end(), [](std::uint8_t p) { return p >= 2; }) &&
                                   std::none_of(r.sections.begin(), r.sections.end(), [&](SectionId s) { return occupied(s); });
                 if (!inst->needs_reopen && !idle) reasons.push_back(reason(ReasonCode::route_not_closed, ref(c.signal)));
             },
@@ -841,6 +953,30 @@ void World::Impl::execute(const Command& command, Reply& reply) {
     std::visit(
         overloaded{
             [&](const SetRoute& c) {
+                if (c.compound) {
+                    std::vector<Reason> found; // the conditions' own, known already
+                    auto whole = c;
+                    whole.chain = find_chain(c, found);
+                    const bool waits = !reply.reasons.empty();
+                    if (waits) reply.outcome = Outcome::queued;
+                    const auto station = in.at(whole.chain.front()).station;
+                    if (waits)
+                        say(JournalKind::command, station,
+                            trf("%s is in the queue: %s", describe(CommandBody{whole}, in, st).c_str(), describe(reply.reasons, in, &st).c_str()), by);
+                    else say(JournalKind::command, station, trf("%s: the routes are set together", describe(CommandBody{whole}, in, st).c_str()), by);
+                    // From the far one to the near one: each is made knowing the one after it, and the journal
+                    // tells them in the order their signals open.
+                    for (auto route = whole.chain.rbegin(); route != whole.chain.rend(); ++route) {
+                        const auto id = create(*route, command.actor, command.id, RouteInstanceId::none, Phase::waiting);
+                        auto& inst = *st.instance(id);
+                        inst.next = reply.instance;
+                        if (!by_hand(command.actor)) inst.source = c.source;
+                        reply.instance = id;
+                        if (waits) inst.why = reply.reasons.front();
+                        else lock(inst);
+                    }
+                    return;
+                }
                 const auto* r = find_route(c);
                 const auto route = static_cast<RouteId>(r - in.routes.data());
                 const bool waits = !reply.reasons.empty();
@@ -859,7 +995,10 @@ void World::Impl::execute(const Command& command, Reply& reply) {
                 }
             },
             [&](const CancelRoute& c) {
-                cancel(*st.instance(c.instance), by);
+                // Of a compound route, the ones after it go with it, each with its own time delay. Collected
+                // first: a cancel may take an instance out of the list.
+                const auto together = st.cancelled_with(c.instance);
+                for (const auto id : together) cancel(*st.instance(id), by);
             },
             [&](const ArtificialRelease& c) {
                 std::uint32_t longest = 0;
@@ -1036,8 +1175,9 @@ void World::Impl::execute(const Command& command, Reply& reply) {
                 touch(c.station);
             },
             [&](const Reopen& c) {
+                const auto* standing = st.from_signal(in, c.signal);
                 for (auto& inst : st.routes) {
-                    if (inst.phase == Phase::waiting || in.at(inst.route).start != c.signal) continue;
+                    if (!standing || inst.id != standing->id) continue;
                     if (inst.phase == Phase::closed_by_train) {
                         std::fill(inst.progress.begin(), inst.progress.end(), static_cast<std::uint8_t>(0));
                         inst.phase = Phase::locked_full;
@@ -1148,6 +1288,7 @@ void World::Impl::cancel(RouteInstance& inst, const Actor* by) {
     if (inst.phase == Phase::waiting) {
         say(JournalKind::command, r.station, trf("Route %s is taken out of the queue", r.name.c_str()), by);
         const auto id = inst.id;
+        unlink(id, inst.next);
         std::erase_if(st.routes, [&](const RouteInstance& x) { return x.id == id; });
         log.routes.push_back(id);
         return;
@@ -1239,6 +1380,12 @@ Reply World::Impl::handle(const Command& command) {
                                                [&](const auto&) { return controls(command.actor, station); }},
                                     command.body);
     if (!allowed && !own && command.actor.role == Role::dnc) return refuse({reason(ReasonCode::not_your_section, ref(station))});
+    // The direction is asked by the station that is to send: the one that sends now is told whom to ask.
+    if (const auto* d = std::get_if<ChangeDirection>(&command.body); !allowed && d && station != StationId::none) {
+        const auto& stretch = in.at(d->stretch);
+        if (controls(command.actor, station == stretch.a ? stretch.b : stretch.a))
+            return refuse({reason(ReasonCode::sends_already, ref(d->stretch, d->track), ref(station))});
+    }
     if (!allowed) return refuse({reason(ReasonCode::not_your_station, station == StationId::none ? ObjectRef{} : ref(station),
                                         station == StationId::none ? ObjectRef{} : ref(station))});
 

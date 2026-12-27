@@ -24,6 +24,7 @@
 #include <openrts/net/v2/messages.hpp>
 #include <openrts/server/console.hpp>
 #include <openrts/server/server_log.hpp>
+#include <openrts/server/spawn_points.hpp>
 #include <openrts/simulation/car_data.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -124,6 +125,12 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     options.time_of_day = settings.time_of_day;
     options.admit = settings.admit;
     options.consoles = settings.consoles;
+    if (!settings.old_versions) options.oldest_program = std::string(core::version());
+    if (options.protocol == 2) {
+        server_log(settings.old_versions ? std::string(tr("versions: openRTS and the АРМ older than the server are let in"))
+                                         : trf("versions: openRTS and the АРМ from %s on are let in", options.oldest_program.c_str()));
+    }
+    options.consoles = settings.consoles;
     options.dispatcher_password = settings.dispatcher_password;
     options.host_nick = settings.host_nick;
     options.host_token = settings.host_token;
@@ -134,6 +141,9 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     options.server_runs_trains = settings.server_runs_trains;
     options.physical_air = settings.physical_air;
     options.derailment = settings.derailment;
+    options.release_delay = settings.release_delay;
+    if (!settings.release_delay) server_log(tr("routes given up: let go in seconds, a train at the signal or not (no 3 min delay)"));
+    options.tick_threads = settings.tick_threads;
     server_log(settings.derailment ? tr("derailment: on (a car of the server's trains comes off the rails on a curve too fast and at a hard hit)")
                                    : tr("derailment: off (no train the server runs comes off the rails)"));
     options.udp_positions = settings.udp_positions;
@@ -182,6 +192,7 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     s.game_->set_electrification(route.electrification());
     // The trains the server runs itself load their DLLs from the route's content.
     s.game_->set_content(&route.vfs(), route.route_path(), &route.route_database());
+    s.game_->set_industries(route.industries());
     {
         // The journal names the signals as the route database does (any
         // item of a named signal object).
@@ -205,6 +216,9 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
                               std::string(line).c_str()));
             return std::string(tr("the script mods' settings, reloads and pauses are the server admin's: not from a dispatcher's console"));
         }
+        // The points where trains appear are the host's; what they do anyone sees.
+        if (words.size() > 1 && core::fold_case(words[0]) == "spawn") return std::string(tr("the points where trains appear are the server's host's: not from a dispatcher's console"));
+        if (!words.empty() && core::fold_case(words[0]) == "spawn") return s.spawn_points_->command(words);
         bool ignored = false;
         return run_command(game, route, line, ignored);
     });
@@ -214,6 +228,8 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     // The industry's statistics go on from the last run on this route.
     if (const auto line = load_industry(game, route); !line.empty()) lines.push_back(line);
     s.industry_saved_ = game.industry().changes();
+    s.spawn_points_ = std::make_unique<SpawnPoints>(game, SpawnPoints::Route::of(route));
+    if (const auto line = s.spawn_points_->load(); !line.empty()) lines.push_back(line);
     if (!settings.mods.empty()) s.start_mods(lines);
     // The dispatchers' consoles' line (signalling_host.hpp).
     if (!settings.signalling_line.empty()) {
@@ -234,7 +250,7 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
                             tr("--signalling-route is left out: the consoles have the trainer's line (--signalling-line), one line a server"));
         } else {
             std::string why;
-            s.signalling_route_ = SignallingRouteHost::start(game, route.network(), route.signals(), route.route_database(), settings.route, settings.data, why, lines);
+            s.signalling_route_ = SignallingRouteHost::start(game, route.network(), route.signals(), route.route_database(), settings.route, settings.data, why, lines, &route.line());
             if (!s.signalling_route_) lines.push_back(std::string(tr("error: ")) + why + tr("; the server runs without the interlocking"));
         }
 #else
@@ -706,11 +722,15 @@ std::string ServerSession::mods_command(const std::vector<std::string>& words) {
 ServerSession::~ServerSession() {
     // The mods first: MOD.Unloading while the game is there.
     mods_.reset();
+    spawn_points_.reset();
     server_activity(ServerActivity::saving);
     if (game_ && route_ && settings_.autosave_minutes > 0.0) (void)autosave_placement(*game_, *route_);
     if (game_ && route_ && game_->industry().changes() != industry_saved_) (void)save_industry(*game_, *route_);
     // Protocol v2's goodbye, a moment to go out before the sockets shut.
     if (game_ && game_->farewell() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // Before the game: each takes its hook off it as it goes.
+    signalling_route_.reset();
+    signalling_.reset();
     game_.reset();
     if (dump_) dump_->stop("server stopped");
     if (tcp_) tcp_->stop();
@@ -785,6 +805,7 @@ void ServerSession::step(const double now) {
     // Trains lifted off the track once their player's openRTS sent their
     // state (lift_train; told in the journal and to the consoles).
     (void)finish_lifts(*game_, *route_);
+    spawn_points_->step(now);
     // The packet dump stopped by itself (its size limit, a write error).
     if (const auto stopped = dump_->take_stopped(); !stopped.empty()) game_->log_line(stopped);
     if (settings_.autosave_minutes > 0.0 && now - autosaved_at_ >= settings_.autosave_minutes * 60.0) {
@@ -842,6 +863,19 @@ std::string ServerSession::command(const std::string_view line, bool& quit) {
     const auto words = command_words(line);
     const auto first = words.empty() ? std::string{} : core::fold_case(words[0]);
     if (first == "mods" || first == "mod") return mods_command(words);
+    if (first == "spawn") return spawn_points_->command(words);
+    // What the sending and the receiving are made of (KindTraffic).
+    if (first == "packets" && words.size() >= 2 && core::fold_case(words[1]) == "counts") {
+        const bool reset = words.size() == 3 && core::fold_case(words[2]) == "reset";
+        if (words.size() > 3 || (words.size() == 3 && !reset)) return "usage: packets counts [reset]";
+        auto answer = kinds_report();
+        if (reset) {
+            reset_kinds();
+            answer += '\n';
+            answer += tr("counted anew from now");
+        }
+        return answer;
+    }
 #ifdef OPENRTS_SERVER_SIGNALLING
     if (first == "signalling" && signalling_) return signalling_->command(words);
     if (first == "signalling" && signalling_route_) return signalling_route_->command(words);
@@ -863,6 +897,20 @@ std::string ServerSession::command(const std::string_view line, bool& quit) {
                      "  mod native allow <sha256>      a native module's file confirmed: it may be loaded");
         answer += '\n';
         answer += tr("  signalling [pause|go|speed <n>|restart]  the dispatchers' consoles' line: who sits where, its time, its scenario anew");
+        answer += '\n';
+        answer += tr("  spawn                          the points where freight trains appear: how many of each's trains are there, what holds it\n"
+                     "  spawn add <node> <offset> <forward|back> [name]  a point put: the trains' front there; the cars suit the route's industries,\n"
+                     "                                 the engine the line; each comes on a free track, stands and waits for a driver\n"
+                     "  spawn <point> now              one train more, by the host's word\n"
+                     "  spawn <point> on|off|remove    trains by themselves or not; the point removed (its trains stay)\n"
+                     "  spawn <point> keep <trains>    so many of its trains on the track; every <s>: how often it looks\n"
+                     "  spawn <point> consists <text>|any  cars only of the consists with the text in their name or folder\n"
+                     "  spawn <point> place <industry>|any  cars only for one place (its number: destination)\n"
+                     "  spawn <point> name <text> | move <node> <offset> <forward|back>\n"
+                     "  spawn limit <trains>           the most trains of all the points together");
+        answer += '\n';
+        answer += tr("  packets counts [reset]         what went out and came in by kind of package: how many, bytes, a second, its share\n"
+                     "                                 (reset: counted anew from now)");
     }
     return answer;
 }
@@ -873,6 +921,71 @@ std::uint16_t ServerSession::port() const {
 
 std::vector<ConnectionTraffic> ServerSession::traffic() const {
     return tcp_->traffic();
+}
+
+std::string ServerSession::kinds_report() const {
+    const auto kinds = tcp_->kinds();
+    const double seconds = std::max(1.0, now_ - kinds_began_);
+    std::size_t connected = 0;
+    for (const auto& user : game_->users()) connected += user.connected ? 1 : 0;
+    std::string out;
+    for (const bool incoming : {false, true}) {
+        std::uint64_t bytes = 0, count = 0;
+        for (const auto& k : kinds) {
+            if ((k.way == KindTraffic::Way::in_tcp || k.way == KindTraffic::Way::in_udp) != incoming) continue;
+            bytes += k.bytes;
+            count += k.count;
+        }
+        if (!out.empty()) out += '\n';
+        const double kb = static_cast<double>(bytes) / 1024.0;
+        const auto packages = static_cast<unsigned long long>(count);
+        const double rate = static_cast<double>(count) / seconds;
+        const double each = connected ? kb / seconds / static_cast<double>(connected) : 0.0;
+        out += incoming ? trf("received in %.0f s: %.1f KB (%.2f KB/s), %llu packages (%.0f a second); connected now: %zu (%.2f KB/s each)", seconds, kb,
+                              kb / seconds, packages, rate, connected, each)
+                        : trf("sent in %.0f s: %.1f KB (%.2f KB/s), %llu packages (%.0f a second); connected now: %zu (%.2f KB/s each)", seconds, kb,
+                              kb / seconds, packages, rate, connected, each);
+        // The kinds of this way, TCP and UDP together, the largest first.
+        std::vector<const KindTraffic*> rows;
+        for (const auto& k : kinds)
+            if ((k.way == KindTraffic::Way::in_tcp || k.way == KindTraffic::Way::in_udp) == incoming) rows.push_back(&k);
+        std::stable_sort(rows.begin(), rows.end(), [](const KindTraffic* a, const KindTraffic* b) { return a->bytes > b->bytes; });
+        for (const auto* k : rows) {
+            const bool udp = k->way == KindTraffic::Way::out_udp || k->way == KindTraffic::Way::in_udp;
+            char kind[64];
+            if (k->message && k->kind == KindTraffic::other) {
+                std::snprintf(kind, sizeof kind, "v2 ?");
+            } else if (k->message) {
+                const auto name = net::v2::message_name(k->kind);
+                std::snprintf(kind, sizeof kind, "v2 %-4u %.*s", static_cast<unsigned>(k->kind), static_cast<int>(name.size()), name.data());
+            } else {
+                const auto name = net::package_name(static_cast<std::uint16_t>(k->kind));
+                std::snprintf(kind, sizeof kind, "0x%04X  %.*s", static_cast<unsigned>(k->kind), static_cast<int>(name.size()), name.data());
+            }
+            out += '\n';
+            out += trf("  %s %-36s %9llu %8.1f/s %10.1f KB %8.2f KB/s %5.1f %% %6.0f B each", udp ? "UDP" : "TCP", kind,
+                       static_cast<unsigned long long>(k->count), static_cast<double>(k->count) / seconds, static_cast<double>(k->bytes) / 1024.0,
+                       static_cast<double>(k->bytes) / 1024.0 / seconds, bytes ? 100.0 * static_cast<double>(k->bytes) / static_cast<double>(bytes) : 0.0,
+                       k->count ? static_cast<double>(k->bytes) / static_cast<double>(k->count) : 0.0);
+        }
+    }
+    // What the sockets took meanwhile: less than the kinds' sum by what a
+    // newer package took the place of in a slow connection's queue.
+    const auto net = tcp_->stats();
+    const double wire_out = static_cast<double>(net.bytes_out - kinds_base_out_) / 1024.0;
+    const double wire_in = static_cast<double>(net.bytes_in - kinds_base_in_) / 1024.0;
+    out += '\n';
+    out += trf("through the sockets in that time: out %.1f KB (%.2f KB/s), in %.1f KB (%.2f KB/s)", wire_out, wire_out / seconds, wire_in,
+               wire_in / seconds);
+    return out;
+}
+
+void ServerSession::reset_kinds() {
+    tcp_->reset_kinds();
+    kinds_began_ = now_;
+    const auto net = tcp_->stats();
+    kinds_base_out_ = net.bytes_out;
+    kinds_base_in_ = net.bytes_in;
 }
 
 } // namespace openrts::server

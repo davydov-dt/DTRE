@@ -23,7 +23,7 @@ jobs:
       # openRTS's wgpu-native (github.com/SmileDoge/wgpu-native, branch
       # openrts: the official one with the D3D11 shared-texture import, for
       # VR and DLSS; built and released by its own GitHub Actions).
-      WGPU_VERSION: v27.0.4.0-openrts.9
+      WGPU_VERSION: v27.0.4.0-openrts.10
       WGPU_REPO: SmileDoge/wgpu-native
       # NVIDIA Streamline (DLSS): its official SDK release; the game loads
       # its DLLs at run time (LICENSE-EXCEPTIONS.md).
@@ -173,6 +173,9 @@ jobs:
           # Opus's (BSD 3-clause): the voice chat's codec, built in.
           New-Item -ItemType Directory -Force "$out/licenses/opus" | Out-Null
           Copy-Item build/_deps/opus-src/COPYING "$out/licenses/opus"
+          # ufbx's (MIT): the editor's FBX importer, built in.
+          New-Item -ItemType Directory -Force "$out/licenses/ufbx" | Out-Null
+          Copy-Item third_party/ufbx/LICENSE "$out/licenses/ufbx"
           # openRTS's own packs (the thunder) and their authors.
           Copy-Item build/game/Release/PACKS "$out/PACKS" -Recurse
           Copy-Item packs/thunder/CREDITS.txt "$out/PACKS/openrts-thunder-CREDITS.txt"

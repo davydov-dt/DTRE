@@ -1,13 +1,17 @@
 #include <openrts/project/project.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <sstream>
 
 #include <openrts/assets/world_scene.hpp>
 #include <openrts/core/json5.hpp>
 #include <openrts/project/build.hpp>
+#include <openrts/project/walk.hpp>
 #include <openrts/scene/scene_file.hpp>
 
 #ifdef _WIN32
@@ -50,6 +54,43 @@ fs::path Project::output_for(const fs::path& installation) const {
     return installation / "ROUTES_OPENRTS" / from_utf8(id);
 }
 
+fs::path source_file(const Project& project, const Source& source) {
+    const auto folder = source.root == Root::content   ? project.content()
+                        : source.root == Root::scenes  ? project.scenes()
+                        : source.root == Root::terrain ? project.terrain()
+                        : source.root == Root::scatter ? project.scatter()
+                        : source.root == Root::trains  ? project.trains()
+                                                       : project.root;
+    return source.path.empty() ? folder : folder / from_utf8(source.path);
+}
+
+std::string shown_name(const Source& source) {
+    const auto in = [&](const char* folder) { return source.path.empty() ? std::string(folder) : std::string(folder) + "/" + source.path; };
+    switch (source.root) {
+    case Root::content: break;
+    case Root::scenes: return in("Scenes");
+    case Root::terrain: return in("Terrain");
+    case Root::scatter: return in("Scatter");
+    case Root::trains: return in("Trains");
+    case Root::project: return source.path;
+    }
+    return !source.path.empty() && source_named(source.path) == source ? source.path : in("Content");
+}
+
+Source source_named(const std::string_view shown) {
+    std::string key(shown);
+    for (auto& c : key)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    for (const auto& [root, folder] : {std::pair{Root::content, std::string_view("content")}, std::pair{Root::scenes, std::string_view("scenes")},
+                                       std::pair{Root::terrain, std::string_view("terrain")}, std::pair{Root::scatter, std::string_view("scatter")},
+                                       std::pair{Root::trains, std::string_view("trains")}}) {
+        if (key == folder) return {root, {}};
+        if (key.starts_with(folder) && key[folder.size()] == '/') return {root, std::string(shown.substr(folder.size() + 1))};
+    }
+    if (key == project_file_name) return {Root::project, std::string(shown)};
+    return {Root::content, std::string(shown)};
+}
+
 bool valid_route_id(const std::string_view id) {
     if (id.empty() || id.size() > 64 || id.front() == '.') return false;
     for (const char c : id) {
@@ -57,6 +98,50 @@ bool valid_route_id(const std::string_view id) {
         if (!ok) return false;
     }
     return true;
+}
+
+std::string route_id_of(const std::string_view name) {
+    // U+0430..U+044F, then the letters outside that run (their capitals are
+    // 0x20, or for those 0x50, below).
+    constexpr std::array<const char*, 32> letters{"a", "b", "v", "g",  "d",  "e",  "zh", "z",    "i", "y", "k", "l", "m",  "n",  "o", "p",
+                                                  "r", "s", "t", "u",  "f",  "kh", "ts", "ch",   "sh", "shch", "", "y", "", "e", "yu", "ya"};
+    const auto in_latin = [&](const std::uint32_t c) -> const char* {
+        if (c >= 0x430 && c <= 0x44F) return letters[c - 0x430];
+        switch (c) {
+        case 0x451: return "e";  // yo
+        case 0x454: return "ye"; // Ukrainian
+        case 0x456: return "i";
+        case 0x457: return "yi";
+        case 0x45E: return "u"; // Belarusian
+        case 0x491: return "g";
+        default: return nullptr;
+        }
+    };
+    std::string id;
+    for (std::size_t i = 0; i < name.size();) {
+        const auto lead = static_cast<unsigned char>(name[i]);
+        const std::size_t bytes = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+        if (bytes == 1) {
+            const char c = name[i];
+            if (c == ' ') {
+                if (!id.empty() && id.back() != '_') id += '_';
+            } else if (valid_route_id(std::string("x") + c) && (c != '.' || !id.empty())) {
+                id += c;
+            }
+        } else if (bytes == 2 && i + 1 < name.size()) {
+            const std::uint32_t c = (lead & 0x1Fu) << 6u | (static_cast<unsigned char>(name[i + 1]) & 0x3Fu);
+            const bool capital = (c >= 0x400 && c <= 0x42F) || c == 0x490;
+            if (const char* latin = in_latin(!capital ? c : c == 0x490 ? 0x491 : c < 0x410 ? c + 0x50 : c + 0x20)) {
+                const auto at = id.size();
+                id += latin;
+                if (capital && id.size() > at) id[at] = static_cast<char>(id[at] - 'a' + 'A');
+            }
+        }
+        i += bytes;
+    }
+    if (id.size() > 64) id.resize(64);
+    while (!id.empty() && id.back() == '_') id.pop_back();
+    return id;
 }
 
 std::optional<Project> load_project(const fs::path& folder, std::string& error) {
@@ -220,6 +305,46 @@ bool save_project(const Project& project, std::string& error) {
     return true;
 }
 
+bool rename_drop_folders(const fs::path& root, const std::map<std::string, std::string>& folders, std::string& error) {
+    const auto file = root / project_file_name;
+    auto text = read_whole(file);
+    if (!text) {
+        error = utf8(file) + ": cannot be read";
+        return false;
+    }
+    const auto before = *text;
+    const auto parsed = json5::parse(before);
+    const auto* all = parsed.ok() ? parsed.value->find("drop_folders") : nullptr;
+    if (!all || !all->is_object()) {
+        error = utf8(file) + ": drop_folders: an object expected";
+        return false;
+    }
+    // Where each is written, the last one first: those before it stay in place.
+    std::map<std::size_t, std::pair<std::size_t, std::string>, std::greater<>> places; // begin: end, the new text
+    for (const auto& [kind, folder] : folders) {
+        const auto* value = all->find(kind);
+        std::size_t at = 0;
+        for (int line = 1; value && line < value->line && at != std::string::npos; ++line) at = before.find('\n', at) + 1;
+        for (int column = 1; value && column < value->column && at < before.size(); ++column)
+            do ++at;
+            while (at < before.size() && (static_cast<unsigned char>(before[at]) & 0xC0) == 0x80); // a column per character
+        if (!value || !value->is_string() || at >= before.size() || (before[at] != '"' && before[at] != '\'')) {
+            error = utf8(file) + ": drop_folders: " + kind + ": a folder expected";
+            return false;
+        }
+        std::size_t end = at + 1;
+        while (end < before.size() && before[end] != before[at]) end += before[end] == '\\' ? 2 : 1;
+        places[at] = {(std::min)(end + 1, before.size()), json5::quote(folder)};
+    }
+    for (const auto& [begin, change] : places) text->replace(begin, change.first - begin, change.second);
+    // As the file is still: another program's change is never written over.
+    if (!write_file_atomically(file, *text, [&] { return read_whole(file) == before; })) {
+        error = utf8(file) + ": cannot be written";
+        return false;
+    }
+    return true;
+}
+
 std::optional<Project> create_project(const fs::path& folder, const std::string& name, const std::string& id, std::string& error) {
     if (!valid_route_id(id)) {
         error = "the route id may hold letters, digits, _ - . only";
@@ -255,6 +380,11 @@ formats::RouteDefinition project_route_definition(const Project& project) {
     route.route_id = project.id;
     route.name = project.name.empty() ? project.id : project.name;
     route.start = formats::RoutePosition{.tile_x = project.start_tile_x, .tile_z = project.start_tile_z};
+    // A main line's: 120 km/h where no post says otherwise, 25 km/h at a
+    // restriction (0 was "not given": no limit at all). The route scene's
+    // Route holds them: the author's to change.
+    route.speed_limit = 120.0f / 3.6f;
+    route.temp_restricted_speed = 25.0f / 3.6f;
     return route;
 }
 

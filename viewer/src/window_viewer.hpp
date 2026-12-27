@@ -164,6 +164,7 @@ struct WindowOptions {
     std::string editor_mcp_token;
     // --project: the editor's project opened at start.
     std::filesystem::path editor_project;
+    std::string editor_play; // --editor-play: Play once the route is loaded (editor::Options::play)
     // --editor-fps: the editor's windows at most this many frames a second
     // (0: the screen's refresh rate); the game's picture keeps fps_limit.
     int editor_fps = 0;
@@ -324,6 +325,7 @@ struct WindowOptions {
 struct EditorRestart {
     std::string route;
     std::string project; // the project's folder, UTF-8
+    std::string play;    // --editor-play: Play from there once loaded ("" none)
 };
 [[nodiscard]] std::optional<EditorRestart> take_editor_restart();
 // The A/B run's first start done (its parts written): the part without

@@ -161,6 +161,14 @@ public:
                        ViewerCamera& camera);
     // The chair he sits in or stands by (the start's, the last one taken).
     [[nodiscard]] std::size_t chair() const noexcept { return chair_; }
+    // His eye in `cab` (its coordinates), wherever the camera looks from: in
+    // the cab, his own (RTS 0x61D370, the engineer's place, which the keys
+    // measure from); out of it (the free camera), as seated at the desk he
+    // was at when last in it.
+    [[nodiscard]] glm::vec3 eye_in(const CabView& cab) const;
+    // Another cab to drive from, he is not in it: its desk by chair `chair`.
+    void take_chair(std::size_t chair) noexcept;
+    void forget_place() noexcept { last_eye_.reset(); }
     // At the chair, risen to its Pos2 (Enter in the chair, RTS's chair action
     // 3): still bound to it, the arrows do not walk; Enter sits him back down.
     [[nodiscard]] bool risen() const noexcept { return mode_ == Mode::seated && up_; }
@@ -292,6 +300,7 @@ private:
     // Where he looks from and to this frame (cab frame): a seat or a window
     // is picked so, the one most in the middle of the view.
     glm::vec3 eye_cab_{}, look_cab_{0.0f, 0.0f, -1.0f};
+    std::optional<glm::vec3> last_eye_; // his eye in the cab when he was last in it (eye_in)
     glm::vec3 up_feet_{};         // where he stands then (Pos2; on the shape, on its floor)
     glm::vec3 lean_{}, lean_goal_{}; // the wheel's offset of the head at the chair, cab space
     bool rebase_ = false;         // keep the camera's heading on entering a car

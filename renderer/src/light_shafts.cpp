@@ -10,6 +10,7 @@
 #include <openrts/renderer/gpu_pass_timer.hpp>
 #include <openrts/renderer/scene_effects.hpp>
 #include "shader_code.hpp"
+#include "shader_loops.hpp"
 
 namespace openrts::renderer {
 namespace {
@@ -102,7 +103,7 @@ struct LightShaftRenderer::Impl {
     WGPURenderPipeline pipeline(const std::string& code, const char* entry, const bool with_effects, WGPUBindGroupLayout own = nullptr) {
         const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {.data = code.c_str(), .length = code.size()}};
         const WGPUShaderModuleDescriptor shader_descriptor{.nextInChain = &source.chain, .label = wgsl_name("light shafts")};
-        const auto shader = wgpuDeviceCreateShaderModule(device, &shader_descriptor);
+        const auto shader = detail::create_own_shader_module(device, &shader_descriptor);
         if (!shader) return nullptr;
         const WGPUBindGroupLayout layouts[] = {own ? own : layout, effects_layout};
         const WGPUPipelineLayoutDescriptor layout_descriptor{.bindGroupLayoutCount = with_effects ? 2u : 1u, .bindGroupLayouts = layouts};

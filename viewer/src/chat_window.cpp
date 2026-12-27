@@ -27,8 +27,8 @@ namespace openrts::viewer {
 
 namespace {
 
-// A talk waits for 60 ms of it before it plays (the network's unevenness),
-// and keeps 60 ms from before the key was pressed.
+// Hearing oneself, 60 ms wait before they play; a talk keeps 60 ms from
+// before the key was pressed.
 constexpr std::size_t talk_prime = audio::voice_frame * 3;
 constexpr std::size_t talk_preroll = audio::voice_frame * 3;
 constexpr std::size_t lines_kept = 200;
@@ -220,7 +220,7 @@ void ChatWindow::hear_myself(audio::AudioEngine* sound, const float* fresh, cons
 std::vector<std::string> ChatWindow::talkers(const double now) const {
     std::vector<std::string> out;
     for (const auto& [_, t] : talks_) {
-        if (t.ended || now - t.heard > 0.4) continue;
+        if (!t.playout->going() || now - t.heard > 0.4) continue;
         const int signal = static_cast<int>(std::lround(t.signal * 100.0f));
         if (t.dispatcher) {
             out.push_back(trf("Dispatcher \"%s\" is talking", t.nick.c_str()));
@@ -252,102 +252,99 @@ void ChatWindow::hear(NetSession& net, audio::AudioEngine* sound, const double n
         close_talks(sound);
         return;
     }
-    float samples[audio::voice_frame];
     // On the air ourselves (the radio's key; aloud the radio is not keyed):
     // the radio's talks go on in silence (decoded still, so their talk goes
     // on where it is when we let the key go). A voice heard directly is
     // heard on, as it is, without the radio.
     const bool deaf = talking_ && !talking_aloud_;
-    const auto put = [&](Talk& t, const float signal) {
-        if (!deaf) t.leveler.process(samples, audio::voice_frame);
-        if (t.place) {
-            audio::plain_voice(samples, audio::voice_frame);
-        } else if (deaf) {
-            std::fill(std::begin(samples), std::end(samples), 0.0f);
-        } else if (radio_) {
-            t.radio->process(samples, audio::voice_frame, signal, true);
-        } else {
-            audio::plain_voice(samples, audio::voice_frame);
+    // What came of a talk into its stream; when it is over, the squelch and
+    // its line in the log.
+    const auto play = [&](Talk& t) {
+        const bool over = t.playout->feed(*sound, t.stream, now, [&](float* samples) {
+            if (!deaf) t.leveler.process(samples, audio::voice_frame);
+            if (t.place) {
+                audio::plain_voice(samples, audio::voice_frame);
+            } else if (deaf) {
+                std::fill(samples, samples + audio::voice_frame, 0.0f);
+            } else if (radio_) {
+                t.radio->process(samples, audio::voice_frame, t.signal, true);
+            } else {
+                audio::plain_voice(samples, audio::voice_frame);
+            }
+        });
+        if (!over) return;
+        if (radio_ && !deaf && !t.place) {
+            const auto tail = t.radio->squelch_tail(t.signal);
+            sound->push_stream(t.stream, tail.data(), tail.size());
         }
-        sound->push_stream(t.stream, samples, audio::voice_frame);
+        const auto& count = t.playout->count();
+        const double seconds = count.frames * 0.02;
+        std::string line;
+        if (t.place) {
+            const auto away = static_cast<unsigned>(t.distance);
+            line = t.aloud ? trf("voice: %s talked aloud %.1f s (%u frames lost), heard directly %u m away", t.nick.c_str(), seconds,
+                                 static_cast<unsigned>(count.lost), away)
+                           : trf("voice: %s talked on the radio %.1f s (%u frames lost), heard directly %u m away", t.nick.c_str(), seconds,
+                                 static_cast<unsigned>(count.lost), away);
+        } else {
+            line = trf("voice: %s talked %.1f s (%u frames lost), at %d%%, signal %d%%", t.nick.c_str(), seconds, static_cast<unsigned>(count.lost),
+                       static_cast<int>(std::lround(t.gain * 100.0f)), static_cast<int>(std::lround(t.signal * 100.0f)));
+        }
+        std::cout << line << trf("; %u frames restored, reserve %d ms", static_cast<unsigned>(count.restored), t.playout->reserve_ms()) << std::endl;
     };
     for (auto& f : frames) {
         auto it = talks_.find(f.speaker);
         if (it == talks_.end()) {
             if (f.last || f.opus.empty()) continue;
-            // At most net::voice_channels talks: one that has played out
-            // makes room, else the new one is not heard.
+            // At most net::voice_channels talks: the one that has played out
+            // longest ago makes room, else the new one is not heard.
             if (talks_.size() >= net::voice_channels) {
-                const auto idle = std::find_if(talks_.begin(), talks_.end(),
-                                               [&](const auto& item) { return item.second.ended && sound->stream_queued(item.second.stream) == 0; });
+                auto idle = talks_.end();
+                for (auto other = talks_.begin(); other != talks_.end(); ++other) {
+                    if (other->second.playout->going() || sound->stream_queued(other->second.stream) != 0) continue;
+                    if (idle == talks_.end() || other->second.heard < idle->second.heard) idle = other;
+                }
                 if (idle == talks_.end()) continue;
                 sound->close_stream(idle->second.stream);
                 talks_.erase(idle);
             }
             Talk t;
-            t.stream = sound->open_stream(audio::voice_rate, talk_prime);
+            t.stream = sound->open_stream(audio::voice_rate, audio::VoicePlayout::stream_prime);
             if (t.stream == 0) continue;
-            t.decoder = std::make_unique<audio::VoiceDecoder>();
+            t.playout = std::make_unique<audio::VoicePlayout>();
             t.radio = std::make_unique<audio::RadioVoice>(f.speaker * 2654435761u + 1u);
             it = talks_.emplace(f.speaker, std::move(t)).first;
         }
         auto& t = it->second;
-        t.nick = net::to_utf8(f.nick);
-        t.dispatcher = f.dispatcher;
-        t.gain = f.gain;
-        t.signal = f.signal;
-        t.distance = f.distance;
-        t.aloud = f.aloud;
-        if (!f.last || f.place) t.place = f.place; // the end frame alone carries none
-        if (t.ended) {
-            if (f.last) continue;
-            // A new talk.
-            t.ended = false;
-            t.next = f.sequence;
-            t.frames = t.lost = 0;
-            sound->end_stream(t.stream, false);
+        auto came = t.in.take(std::move(f), now);
+        if (came.empty()) continue; // all of it came before
+        // Another talk, the end of the one before it lost: that one plays out.
+        if (came.front().begins && t.playout->going()) {
+            t.playout->cut();
+            play(t);
         }
+        const auto& h = came.back(); // how he is heard, the same for all of them
+        t.nick = net::to_utf8(h.nick);
+        t.dispatcher = h.dispatcher;
+        t.gain = h.gain;
+        t.signal = h.signal;
+        t.distance = h.distance;
+        t.aloud = h.aloud;
+        if (!h.last || h.place) t.place = h.place; // the end frame alone carries none
         t.heard = now;
-        const auto gap = static_cast<std::uint16_t>(f.sequence - t.next);
-        if (gap >= 0x8000) continue; // older than one played (UDP's order)
-        // Frames lost (UDP): made up, the last from this one's correction.
-        const int lost = (std::min)(static_cast<int>(gap), 3);
-        t.lost += gap;
-        for (int i = 0; i < lost; ++i) {
-            t.decoder->conceal(i + 1 == lost && !f.opus.empty() ? &f.opus : nullptr, samples);
-            put(t, f.signal);
-        }
-        if (!f.opus.empty() && t.decoder->decode(f.opus, samples)) {
-            put(t, f.signal);
-            ++t.frames;
-        }
-        t.next = static_cast<std::uint16_t>(f.sequence + 1);
-        if (f.last) {
-            if (radio_ && !deaf && !t.place) {
-                const auto tail = t.radio->squelch_tail(f.signal);
-                sound->push_stream(t.stream, tail.data(), tail.size());
-            }
-            sound->end_stream(t.stream, true);
-            t.ended = true;
-            if (t.place) {
-                const auto lost = static_cast<unsigned>(t.lost);
-                const auto away = static_cast<unsigned>(t.distance);
-                std::cout << (t.aloud ? trf("voice: %s talked aloud %.1f s (%u frames lost), heard directly %u m away", t.nick.c_str(),
-                                            t.frames * 0.02, lost, away)
-                                      : trf("voice: %s talked on the radio %.1f s (%u frames lost), heard directly %u m away",
-                                            t.nick.c_str(), t.frames * 0.02, lost, away))
-                          << std::endl;
-            } else {
-                std::cout << trf("voice: %s talked %.1f s (%u frames lost), at %d%%, signal %d%%", t.nick.c_str(), t.frames * 0.02,
-                                 static_cast<unsigned>(t.lost), static_cast<int>(std::lround(t.gain * 100.0f)),
-                                 static_cast<int>(std::lround(t.signal * 100.0f)))
-                          << std::endl;
+        if (came.front().begins) t.playout->begin(now);
+        for (auto& one : came) {
+            const bool restored = one.restored;
+            t.playout->put(one.sequence, std::move(one.opus), restored, now);
+            if (one.last) {
+                t.playout->end(one.sequence);
+                play(t);
             }
         }
     }
     // A talk whose frames stopped without its end (lost, gone): what came
-    // plays out; one silent for a while gives its place up. Each frame: its
-    // loudness (a voice heard directly by the server's distance,
+    // plays out; one silent for a while (his link's reserve is kept till
+    // then) gives its place up. Each frame: its loudness (a voice heard directly by the server's distance,
     // net::direct_voice_gain), and its side from the speaker's place in the
     // scene (the listener turns).
     for (auto it = talks_.begin(); it != talks_.end();) {
@@ -368,11 +365,8 @@ void ChatWindow::hear(NetSession& net, audio::AudioEngine* sound, const double n
                            static_cast<float>((t.place->tile_z - origin_->tile_z) * tile + t.place->z - origin_->z)};
         }
         sound->set_stream_place(t.stream, at);
-        if (!t.ended && now - t.heard > 0.5) {
-            sound->end_stream(t.stream, true);
-            t.ended = true;
-        }
-        if (t.ended && now - t.heard > 10.0 && sound->stream_queued(t.stream) == 0) {
+        play(t);
+        if (!t.playout->going() && now - t.heard > audio::VoicePlayout::remembered && sound->stream_queued(t.stream) == 0) {
             sound->close_stream(t.stream);
             it = talks_.erase(it);
         } else {
@@ -382,7 +376,7 @@ void ChatWindow::hear(NetSession& net, audio::AudioEngine* sound, const double n
     // Someone heard now (a talk going on or what came of it still playing),
     // but not while we are on the air ourselves.
     const bool voiced = !deaf && std::any_of(talks_.begin(), talks_.end(), [&](const auto& item) {
-        return (!item.second.ended && now - item.second.heard < 0.3) || sound->stream_queued(item.second.stream) > audio::voice_frame;
+        return (item.second.playout->going() && now - item.second.heard < 0.3) || sound->stream_queued(item.second.stream) > audio::voice_frame;
     });
     duck(sound, voiced, now);
 }

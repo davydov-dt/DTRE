@@ -90,26 +90,6 @@ constexpr std::uint32_t mph_flag = 0x100u;
     return base;
 }
 
-// A model's file: typed, or dragged from the Assets window. True: given
-// (typed and left, Enter, or dropped).
-bool model_field(const char* id, const char* hint, std::string& value) {
-    char buffer[260];
-    std::snprintf(buffer, sizeof buffer, "%s", value.c_str());
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    bool given = false;
-    if (ImGui::InputTextWithHint(id, hint, buffer, sizeof buffer, ImGuiInputTextFlags_EnterReturnsTrue)) given = true;
-    if (ImGui::IsItemDeactivatedAfterEdit()) given = true;
-    if (given) value = buffer;
-    if (ImGui::BeginDragDropTarget()) {
-        if (const auto* payload = ImGui::AcceptDragDropPayload("OPENRTS_ASSET")) {
-            value.assign(static_cast<const char*>(payload->Data), static_cast<std::size_t>(payload->DataSize));
-            given = true;
-        }
-        ImGui::EndDragDropTarget();
-    }
-    return given;
-}
-
 // A generator's kilometre post (its pickets: a model, or a numbered post
 // with no items).
 [[nodiscard]] bool is_generated_post(const scene::Object& object) {
@@ -159,6 +139,12 @@ const std::vector<SpeedPostTemplate>& TrackObjectTools::speed_post_templates() {
         if (t.count++ == 0) {
             t.model = model->file.path;
             t.sample = object->id();
+        } else if (!post->plates.empty()) {
+            // The first with a sign to copy (a new model's posts placed
+            // before its plates were set have none).
+            const auto* first = s->find(t.sample);
+            const auto* sign = first ? first->get<track::TrackSpeedPost>() : nullptr;
+            if (!sign || sign->plates.empty()) t.sample = object->id();
         }
         ++t.kinds[static_cast<std::size_t>(track::speed_post_kind(post->flags))];
     }
@@ -271,6 +257,23 @@ std::string TrackObjectTools::set_speed_post(const ObjectKey& key, const SpeedPo
         item.trains = spec.trains & trains_mask;
         item.data.clear(); // its own values: the post's now
     }
+    world->changed(key.scene);
+    world->commit(name);
+    return {};
+}
+
+std::string TrackObjectTools::set_speed_post_sign(const ObjectKey& key, const std::optional<std::string>& digit_texture,
+                                                  const std::optional<std::vector<track::SpeedPostPlate>>& plates,
+                                                  const std::optional<std::array<float, 3>>& text_size, const std::string& name) {
+    auto* world = frame_.world;
+    auto* object = world ? world->find(key) : nullptr;
+    auto* post = object ? object->get<track::TrackSpeedPost>() : nullptr;
+    if (!post) return tr("Not a speed post.");
+    if (const auto why = world->why_fixed(key); !why.empty()) return why;
+    world->touch(key);
+    if (digit_texture) post->digit_texture = *digit_texture;
+    if (plates) post->plates = *plates;
+    if (text_size) post->text_size = *text_size;
     world->changed(key.scene);
     world->commit(name);
     return {};
@@ -492,7 +495,7 @@ void TrackObjectTools::speed_post_window() {
     ImGui::SeparatorText(placing == TrackPlacing::speed_post ? tr("New speed posts") : tr("New kilometre post generators"));
     ui::wrapped_text(tr("The model (the track scene's speed posts; a new one copies their plates and digits):"));
     if (templates.empty()) {
-        ui::wrapped_hint(tr("The track scene has no speed posts to copy: convert the route's (they come with its track) first."));
+        ui::wrapped_hint(tr("No speed posts to copy: convert the route's first."));
     } else if (ImGui::BeginChild("##speed_post_models", {0.0f, 130.0f}, ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar)) {
         for (const auto& t : templates) {
             const std::string line = trf("%s: %zu (limits %zu, ends %zu, warnings %zu, kilometre posts %zu)", file_name(t.model).c_str(), t.count, t.kinds[0],
@@ -529,8 +532,7 @@ void TrackObjectTools::speed_post_window() {
         }
         double_row(tr("Its items also on the tracks within, m (0: its own track alone)"), "##post_abreast", post.abreast, 1.0, 5.0, "%.1f");
         post.abreast = std::clamp(post.abreast, 0.0, 50.0);
-        ui::wrapped_hint(tr("A click on the track places it for the trains that see it on their chosen side; the build numbers its items and "
-                            "works out its angle from the way it faces."));
+        ui::wrapped_hint(tr("A click on the track places it for the trains of the chosen side."));
         return;
     }
     // A generator.
@@ -551,15 +553,12 @@ void TrackObjectTools::speed_post_window() {
     model_field("##chain_picket_model", tr("a model's file in the route"), picket_model);
     if (picket_model.empty()) {
         const auto fallback = default_picket_model();
-        ui::wrapped_hint(fallback.empty() ? tr("Empty: the track scene has no speed post model with plates, so no pickets; the Problems list "
-                                               "says so until one is chosen.")
+        ui::wrapped_hint(fallback.empty() ? tr("Empty: no model with plates, so no pickets.")
                                           : trf("Empty: %s, the track scene's most used post model with plates (numbered pickets).",
                                                 fallback.c_str())
                                                 .c_str());
     }
-    ui::wrapped_hint(tr("A click on the track places the generator: the kilometres grow the way the trains that see it on their chosen side "
-                        "run; from there along the track (through switches the straighter way) a picket every so many metres of the "
-                        "chainage and a kilometre post (a speed post with no limit, its number the kilometres) on each whole step."));
+    ui::wrapped_hint(tr("A click on the track places it: the kilometres grow the way its trains run."));
 }
 
 void TrackObjectTools::speed_post_chosen_ui(const ObjectKey& key, scene::Object& object) {
@@ -618,9 +617,8 @@ void TrackObjectTools::speed_post_chosen_ui(const ObjectKey& key, scene::Object&
     ui::wrapped_text(trf("Its items: %zu", post->items.size()).c_str());
     for (std::size_t i = 0; i < post->items.size(); ++i) {
         const auto& item = post->items[i];
-        const auto* t = object.scene().find(item.track.id);
-        std::string line = trf("%s, path %u, %.1f m; for the trains: %s; item %s", t ? World::label(*t).c_str() : tr("(its track is gone)"), item.path,
-                               item.distance, trains_text(item.trains), item.item ? std::to_string(*item.item).c_str() : tr("(the build gives one)"));
+        std::string line = trf("%s, %.1f m; for the trains: %s; item %s", World::track_label(object.scene().find(item.track.id), item.path).c_str(), item.distance,
+                               trains_text(item.trains), item.item ? std::to_string(*item.item).c_str() : tr("(the build gives one)"));
         if (item.kept) line += std::string("; ") + tr("where the RTS route has it (not on the built track)");
         ui::wrapped_hint(line.c_str());
     }
@@ -711,9 +709,7 @@ void TrackObjectTools::chainage_chosen_ui(const ObjectKey& key, scene::Object& o
         last_result_ = trf("Deleted %zu.", result.removed);
         return;
     }
-    ui::wrapped_hint(tr("Dragged along the track, turned round or put on the other side, it makes them again in the same step (a drag: once "
-                        "it ends); moved another way, \"Make them again\" does. A post or picket it made is deleted with the next making, an "
-                        "edit of it with it."));
+    ui::wrapped_hint(tr("Moved along the track, it makes its posts again; their edits are lost."));
 }
 
 // MCP
@@ -821,6 +817,7 @@ void TrackObjectTools::add_speed_post_tools(mcp::Endpoint& endpoint) {
                                        {"sideways", typed_schema("number", "Metres from the track's centre line.")},
                                        {"reversed", typed_schema("boolean", "For the trains running against the path (instead of by the side).")},
                                        {"reach", typed_schema("number", "The track found within these metres (25 default).")},
+                                       {"track", typed_schema("integer", "A track object's id: put on that one alone (between tracks side by side).")},
                                        {"name", typed_schema("string", "Its name.")}},
                                       {"model", "place"}),
         .changes = true,
@@ -833,7 +830,7 @@ void TrackObjectTools::add_speed_post_tools(mcp::Endpoint& endpoint) {
                 const auto saved_sideways = sideways;
                 if (const auto* v = args.find("stand"); v && v->is_string()) stand = v->string == "left" ? track::TrackSide::left : track::TrackSide::right;
                 sideways = std::clamp(number_of(args.find("sideways"), 3.0), 0.0, 50.0);
-                auto placing_now = placing_at(*at, std::clamp(number_of(args.find("reach"), 25.0), 0.1, 500.0));
+                auto placing_now = placing_at(*at, std::clamp(number_of(args.find("reach"), 25.0), 0.1, 500.0), only_track(args));
                 stand = saved_stand;
                 sideways = saved_sideways;
                 if (!placing_now) return reply(mcp::text_result("no track there", true));
@@ -853,7 +850,11 @@ void TrackObjectTools::add_speed_post_tools(mcp::Endpoint& endpoint) {
         .description = "A speed post on the track changed (one step of the undo; docs/editor.md stage 5, part 3): `kind`, `speed`, `number`, "
                        "`mph`, `trains` as track_place_speed_post's; `abreast` (metres) makes its items again on its track and those "
                        "that near (the numbers kept on the tracks it stays on). Its items' own values go: the post's are theirs. "
-                       "Answers the object.",
+                       "Its sign (a new model's own, a step of its own; the posts placed after it and the generators copy it from "
+                       "this post): `digit_texture` (a texture of the route's TEXTURES or GLOBAL/TEXTURES: the digits 0-9 in a "
+                       "4 x 4 grid, row by row), `plates` ([{x, y, z, turn}]: each plate's middle in the model, metres, and its turn "
+                       "about y in degrees: 0 faces the model's -z, 180 its +z), `text_size` ([height, advance, "
+                       "raise], metres). Answers the object.",
         .input_schema = object_schema({{"id", id_schema},
                                        {"kind", mcp::enum_schema({"limit", "end", "warning", "post"}, "What it says.")},
                                        {"speed", typed_schema("number", "The speed.")},
@@ -861,7 +862,10 @@ void TrackObjectTools::add_speed_post_tools(mcp::Endpoint& endpoint) {
                                        {"two_sided", typed_schema("boolean", "A kilometre post: its trains see its number, the others the next kilometre (default true).")},
                                        {"mph", typed_schema("boolean", "In mph.")},
                                        {"trains", mcp::enum_schema({"passenger", "freight", "both"}, "The trains it is for.")},
-                                       {"abreast", typed_schema("number", "Its items made again on the tracks within these metres.")}},
+                                       {"abreast", typed_schema("number", "Its items made again on the tracks within these metres.")},
+                                       {"digit_texture", typed_schema("string", "The digits' texture (4 x 4 grid of 0-9).")},
+                                       {"plates", typed_schema("array", "[{x, y, z, turn}]: the plates' middles in the model, m; turn degrees about y.")},
+                                       {"text_size", typed_schema("array", "[height, advance, raise], m.")}},
                                       {"id"}),
         .changes = true,
         .call =
@@ -870,9 +874,39 @@ void TrackObjectTools::add_speed_post_tools(mcp::Endpoint& endpoint) {
                 const auto key = object_key(args);
                 const auto spec = key ? speed_post_spec(*key) : std::nullopt;
                 if (!spec) return reply(mcp::text_result("no speed post of that id in the track scene", true));
+                // The sign's own fields, read before anything changes.
+                std::optional<std::string> digits;
+                std::optional<std::vector<track::SpeedPostPlate>> plates;
+                std::optional<std::array<float, 3>> size;
+                if (const auto* v = args.find("digit_texture")) {
+                    if (!v->is_string()) return reply(mcp::text_result("digit_texture: a texture's file name", true));
+                    digits = v->string;
+                }
+                if (const auto* v = args.find("plates")) {
+                    if (!v->is_array() || v->items.size() > 8) return reply(mcp::text_result("plates: up to 8 of {x, y, z, turn}", true));
+                    plates.emplace();
+                    for (const auto& item : v->items) {
+                        if (!item.is_object()) return reply(mcp::text_result("plates: each {x, y, z, turn}", true));
+                        plates->push_back({static_cast<float>(number_of(item.find("x"), 0.0)), static_cast<float>(number_of(item.find("y"), 0.0)),
+                                           static_cast<float>(number_of(item.find("z"), 0.0)),
+                                           static_cast<float>(number_of(item.find("turn"), 0.0) * 3.14159265358979323846 / 180.0)});
+                    }
+                }
+                if (const auto* v = args.find("text_size")) {
+                    if (!v->is_array() || v->items.size() != 3 || !v->items[0].is_number() || !v->items[1].is_number() || !v->items[2].is_number())
+                        return reply(mcp::text_result("text_size: [height, advance, raise]", true));
+                    size = std::array<float, 3>{static_cast<float>(v->items[0].number), static_cast<float>(v->items[1].number),
+                                                static_cast<float>(v->items[2].number)};
+                }
                 const auto* abreast = args.find("abreast");
+                bool spec_given = abreast && abreast->is_number();
+                for (const char* name : {"kind", "speed", "number", "two_sided", "mph", "trains"}) spec_given = spec_given || args.find(name);
+                const bool sign_given = digits || plates || size;
                 frame_.world->set_step_prefix("MCP: ");
-                const auto error = set_speed_post(*key, spec_from(args, *spec), abreast && abreast->is_number(), tr("Change a speed post"));
+                std::string error;
+                if (spec_given || !sign_given)
+                    error = set_speed_post(*key, spec_from(args, *spec), abreast && abreast->is_number(), tr("Change a speed post"));
+                if (error.empty() && sign_given) error = set_speed_post_sign(*key, digits, plates, size, tr("Change a speed post's sign"));
                 frame_.world->set_step_prefix({});
                 if (!error.empty()) return reply(mcp::text_result(error, true));
                 reply(result(describe(*key)));
@@ -900,6 +934,7 @@ void TrackObjectTools::add_speed_post_tools(mcp::Endpoint& endpoint) {
                                        {"post_model", typed_schema("string", "The posts' model (track_speed_post_models).")},
                                        {"picket_model", typed_schema("string", "The pickets' model (empty: none).")},
                                        {"sideways", typed_schema("number", "Metres from the track's centre line (3 default).")},
+                                       {"track", typed_schema("integer", "A track object's id: put on that one alone.")},
                                        {"abreast", typed_schema("number", "Metres: the tracks this near get the posts' items (6 default).")},
                                        {"number", mcp::enum_schema({"at_post", "next_km"}, "A post's number: the chainage at it (default) or the kilometre beginning there.")},
                                        {"remove", typed_schema("boolean", "What it made deleted (not made again).")}}),
@@ -922,7 +957,8 @@ void TrackObjectTools::add_speed_post_tools(mcp::Endpoint& endpoint) {
                     }
                     c.sideways = std::clamp(number_of(args.find("sideways"), c.sideways), 0.0, 50.0);
                     c.abreast = std::clamp(number_of(args.find("abreast"), c.abreast), 0.0, 50.0);
-                    if (const auto* v = args.find("post_model"); v && v->is_string() && lower(v->string) != lower(c.post_model)) {
+                    // Given again as it is: the model's sign copied anew (set since).
+                    if (const auto* v = args.find("post_model"); v && v->is_string()) {
                         c.post_model = v->string;
                         for (const auto& t : speed_post_templates())
                             if (lower(t.model) == lower(c.post_model))
@@ -953,7 +989,7 @@ void TrackObjectTools::add_speed_post_tools(mcp::Endpoint& endpoint) {
                     chainage_pickets = std::clamp(number_of(args.find("picket_every"), chainage_pickets), 0.0, 100000.0);
                     chainage_abreast = std::clamp(number_of(args.find("abreast"), chainage_abreast), 0.0, 50.0);
                     sideways = std::clamp(number_of(args.find("sideways"), 3.0), 0.0, 50.0);
-                    auto placing_now = placing_at(*at, 25.0);
+                    auto placing_now = placing_at(*at, 25.0, only_track(args));
                     if (placing_now)
                         if (const auto* v = args.find("reversed"); v && v->is_boolean()) placing_now->reversed = v->boolean;
                     if (placing_now) key = place_chainage(*placing_now, {}, error);

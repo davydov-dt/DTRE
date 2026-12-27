@@ -13,7 +13,14 @@ fn vs_main(input: VertexIn) -> VertexOut {
     out.draw_slot = instance_ids[input.instance].y;
     draw = draws[out.draw_slot];
     let place = placement(input.instance);
-    let from_eye = place.model * vec4<f32>(input.position, 1.0);
+    var from_eye = place.model * vec4<f32>(input.position, 1.0);
+    // openRTS: its own contact line's wires no thinner than a pixel
+    // (widen_thin_wire), in their own pipeline (blended by their share).
+    if (thin_wire_pipeline && frame.temporal.w > 0.0 && (draw.layer_data.w & thin_wire_draw) != 0u) {
+        let wire = widen_thin_wire(from_eye.xyz, place.model, input.colour1, input.colour2, frame.temporal.w, frame.view_projection_eye);
+        from_eye = vec4<f32>(wire.at, from_eye.w);
+        out.wire = vec2<f32>(wire.real, wire.drawn);
+    }
     out.clip = frame.view_projection_eye * from_eye;
     out.world = vec4<f32>(from_eye.xyz + frame.eye.xyz, from_eye.w);
     // openRTS: a transfer lies in the terrain's own triangles' planes
@@ -154,8 +161,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
 
     // Fixed-function alpha test of RTS: GL_GREATER 0.3 (draw.extent.w: a
     // material's alpha_cutoff instead); with MSAA its edge as coverage.
+    // Its alpha_mode (bit 17: not a cut-out by it) is the other path's.
     if (alpha_test) {
-        let cutoff = draw.extent.w;
+        let cutoff = select(draw.extent.w, 0.3, (draw.layer_data.w & 0x20000u) != 0u);
         if (alpha_to_coverage) {
             color.w = coverage_alpha(color.w, cutoff, alpha_width, alpha_mip);
             if (color.w <= 0.0) {
@@ -168,6 +176,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         } else if (!(mip_cut_alpha(color.w, cutoff, alpha_mip) > cutoff)) {
             discard;
         }
+    }
+    if (thin_wire_pipeline) {
+        return vec4<f32>(color.xyz, thin_wire_share(input.wire));
     }
     return color;
 }

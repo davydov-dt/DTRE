@@ -70,3 +70,16 @@ fn fs_over(input: VertexOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(colour * intensity, intensity);
 }
+
+// Paint among lights added: laid over by its alpha, the texture premultiplied
+// in linear light (the sampler decodes it) as a cab screen's characters are.
+@fragment
+fn fs_paint(input: VertexOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(light_texture, light_sampler, input.uv);
+    let intensity = texel.a * input.colour.a;
+    var colour = texel.rgb / max(texel.a, 1e-4) * pow(input.colour.rgb, vec3<f32>(2.2));
+    if (frame.up.w <= 0.5) {
+        colour = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    }
+    return vec4<f32>(colour * intensity, intensity);
+}

@@ -78,14 +78,15 @@ public:
             std::uint16_t kind{};   // RTS's: 0 STATIC, 1 PLAYER, 2 TRAFFIC, 3 LOOSE
             std::uint8_t state{};   // 0 cold, 1 on, 2 running
             std::uint8_t chocks{};  // under its head 1, its tail 2 (RTS's PlaceDrag)
+            simulation::OwnCargoChoice own_cargo; // its loaded cars' (docs/cargo.md)
         };
         std::function<void(const std::string& consist, const simulation::TrackLocation& front, const PlaceOptions& options)> place_consist;
         std::function<void(std::uint64_t train)> remove_train; // the train as drawn here
         // RTS's hand route from the console: the selected train to a place
         // of the track (its junctions thrown, then 0x4619), cancelled; and
         // the route a train has (the distance left, laid from its rear).
-        // Through the points to pass in order (Track control's "Точка
-        // проезда"), not through another train; what was wrong, or empty.
+        // Through the points to pass (Track control's "Точка проезда"),
+        // marked in any order, not through another train; what was wrong, or empty.
         std::function<std::string(std::uint64_t train, const std::vector<simulation::TrackLocation>& via, const simulation::TrackLocation& to)> route_to;
         std::function<void(std::uint64_t train)> cancel_route;
         // Setting a route on the map as the server's own map does
@@ -374,6 +375,7 @@ private:
         bool active = false;
         std::string consist; // what TrainView::spawn takes
         TrainView::ConsistLayout layout;
+        simulation::OwnCargoChoice own_cargo; // its loaded cars', out of layout.own_cargoes
         simulation::TrackLocation head; // the front of car 0, facing the way the train runs
         int grabbed = -1;               // the car being dragged
         // From the last layout: each car's front and rear where it fits.
@@ -418,6 +420,7 @@ private:
     void poll_routing();
     void routing_banner();
     void routing_menu();
+    [[nodiscard]] std::vector<std::size_t> routing_numbers() const;
     void draw_routing(ImDrawList* draw);
     std::vector<simulation::TrackLocation> route_via_;
     std::uint64_t route_via_train_ = 0;

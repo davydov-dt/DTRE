@@ -5,6 +5,7 @@
 #include <array>
 #include <bit>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -26,14 +27,18 @@ namespace {
 
 PngDecodeResult failed(std::string error) { return {.image = std::nullopt, .error = std::move(error)}; }
 
+// The largest side read: 1 GB of pixels at most.
+constexpr std::int64_t largest_side = 16384;
+
 // A channel of a 32/16-bit BI_BITFIELDS pixel scaled to 8 bits.
 [[nodiscard]] std::uint8_t channel(const std::uint32_t pixel, const std::uint32_t mask) {
     if (mask == 0) return 0;
     const int shift = std::countr_zero(mask);
     const std::uint32_t bits = std::popcount(mask);
     const std::uint32_t value = (pixel & mask) >> shift;
+    if (bits >= 8) return static_cast<std::uint8_t>(value >> (bits - 8));
     const std::uint32_t top = (1u << bits) - 1u;
-    return static_cast<std::uint8_t>(bits >= 8 ? value >> (bits - 8) : (value * 255u + top / 2) / top);
+    return static_cast<std::uint8_t>((value * 255u + top / 2) / top);
 }
 
 } // namespace
@@ -42,8 +47,10 @@ PngDecodeResult decode_bmp(const std::string_view b) {
     if (b.size() < 26 || b[0] != 'B' || b[1] != 'M') return failed("not a BMP");
     const auto data = u32(b, 10);
     const auto header = u32(b, 14);
-    if (header < 12 || 14 + header > b.size()) return failed("a BMP header cut short");
-    std::int32_t width{}, height{};
+    // 12 bytes OS/2's first, 40 and more Windows's; OS/2's second may be cut
+    // after any field from the 16th byte on, the others then 0.
+    if ((header != 12 && header < 16) || 14 + std::size_t{header} > b.size()) return failed("a BMP header cut short");
+    std::int64_t width{}, height{};
     std::uint32_t bits{}, compression = 0, colours = 0;
     if (header == 12) { // OS/2 BITMAPCOREHEADER
         width = static_cast<std::int16_t>(u16(b, 18));
@@ -53,12 +60,13 @@ PngDecodeResult decode_bmp(const std::string_view b) {
         width = static_cast<std::int32_t>(u32(b, 18));
         height = static_cast<std::int32_t>(u32(b, 22));
         bits = u16(b, 28);
-        compression = u32(b, 30);
-        colours = u32(b, 46);
+        if (header >= 20) compression = u32(b, 30);
+        if (header >= 36) colours = u32(b, 46);
     }
     const bool top_down = height < 0;
     height = height < 0 ? -height : height;
-    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return failed("a BMP of no size");
+    if (width <= 0 || height <= 0 || width > largest_side || height > largest_side) return failed("a BMP of no size, or of one too large");
+    if (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16 && bits != 24 && bits != 32) return failed("a BMP of " + std::to_string(bits) + " bits");
     if (compression != 0 && compression != 3) return failed("a compressed BMP (RLE) is not read");
     // Masks: BI_BITFIELDS's after the header (or inside a V4/V5 one).
     std::uint32_t red = 0x00FF0000u, green = 0x0000FF00u, blue = 0x000000FFu, alpha = 0xFF000000u;
@@ -68,8 +76,8 @@ PngDecodeResult decode_bmp(const std::string_view b) {
         blue = 0x001Fu;
         alpha = 0;
     }
-    if (compression == 3 && 14 + header + (header >= 52 ? 0 : 12) <= b.size()) {
-        const std::size_t at = header >= 52 ? 54 : 14 + header;
+    if (compression == 3 && 14 + std::size_t{header} + (header >= 52 ? 0 : 12) <= b.size()) {
+        const std::size_t at = header >= 52 ? 54 : 14 + std::size_t{header};
         red = u32(b, at);
         green = u32(b, at + 4);
         blue = u32(b, at + 8);
@@ -79,22 +87,21 @@ PngDecodeResult decode_bmp(const std::string_view b) {
     std::vector<std::array<std::uint8_t, 4>> palette;
     if (bits <= 8) {
         const std::size_t entry = header == 12 ? 3 : 4;
-        const std::size_t count = colours ? colours : (1u << bits);
-        for (std::size_t i = 0, at = 14 + header; i < count && at + 3 <= b.size(); ++i, at += entry)
+        const std::size_t count = (std::min)(colours ? colours : 256u, 1u << bits);
+        for (std::size_t i = 0, at = 14 + std::size_t{header}; i < count && at + 3 <= b.size(); ++i, at += entry)
             palette.push_back({byte(b, at + 2), byte(b, at + 1), byte(b, at), 255});
         if (palette.empty()) return failed("a BMP palette missing");
-    } else if (bits != 16 && bits != 24 && bits != 32) {
-        return failed("a BMP of " + std::to_string(bits) + " bits");
     }
+    // The pixels there before their memory is taken.
     const std::size_t stride = ((static_cast<std::size_t>(width) * bits + 31) / 32) * 4;
     if (data + stride * static_cast<std::size_t>(height) > b.size()) return failed("a BMP's pixels cut short");
     PngImage image{.width = static_cast<std::uint32_t>(width), .height = static_cast<std::uint32_t>(height)};
     image.pixels.resize(static_cast<std::size_t>(width) * height * 4);
     bool any_alpha = false;
-    for (std::int32_t y = 0; y < height; ++y) {
+    for (std::int64_t y = 0; y < height; ++y) {
         const std::size_t row = data + stride * static_cast<std::size_t>(top_down ? y : height - 1 - y);
         auto* out = image.pixels.data() + static_cast<std::size_t>(y) * width * 4;
-        for (std::int32_t x = 0; x < width; ++x, out += 4) {
+        for (std::int64_t x = 0; x < width; ++x, out += 4) {
             if (bits <= 8) {
                 const std::size_t bit = static_cast<std::size_t>(x) * bits;
                 const auto value = (byte(b, row + bit / 8) >> (8 - bits - bit % 8)) & ((1u << bits) - 1u);
@@ -135,7 +142,10 @@ PngDecodeResult decode_tga(const std::string_view b) {
     const bool rle = type >= 9;
     const auto kind = rle ? type - 8 : type;
     if (kind != 1 && kind != 2 && kind != 3) return failed("a TGA of type " + std::to_string(type));
-    if (width == 0 || height == 0) return failed("a TGA of no size");
+    if (width == 0 || height == 0 || width > largest_side || height > largest_side) return failed("a TGA of no size, or of one too large");
+    // A palette's numbers take 8 or 16 bits, a colour (a palette's too) 8, 15, 16, 24 or 32.
+    const auto colour_bits = [](const std::uint32_t n) { return n == 8 || n == 15 || n == 16 || n == 24 || n == 32; };
+    if (!colour_bits(bits) || (kind == 1 && bits > 16)) return failed("a TGA of " + std::to_string(bits) + " bits");
     std::size_t at = 18 + id_length;
     std::vector<std::array<std::uint8_t, 4>> palette;
     const auto read_colour = [&](const std::size_t from, const std::uint32_t pixel_bits) -> std::array<std::uint8_t, 4> {
@@ -151,14 +161,20 @@ PngDecodeResult decode_tga(const std::string_view b) {
     if (map_type == 1) {
         const std::size_t entry = (map_bits + 7) / 8;
         if (at + entry * map_length > b.size()) return failed("a TGA palette cut short");
-        palette.resize(map_first + map_length, {0, 0, 0, 255});
-        for (std::size_t i = 0; i < map_length; ++i) palette[map_first + i] = read_colour(at + i * entry, map_bits);
+        // One a true-colour image brings along is stepped over.
+        if (kind == 1) {
+            if (!colour_bits(map_bits)) return failed("a TGA palette of " + std::to_string(map_bits) + " bits");
+            palette.resize(map_first + map_length, {0, 0, 0, 255});
+            for (std::size_t i = 0; i < map_length; ++i) palette[map_first + i] = read_colour(at + i * entry, map_bits);
+        }
         at += entry * map_length;
     }
     if (kind == 1 && palette.empty()) return failed("a colour-mapped TGA without its map");
     const std::size_t bytes_per_pixel = (bits + 7) / 8;
-    if (bytes_per_pixel == 0 || bytes_per_pixel > 4) return failed("a TGA of " + std::to_string(bits) + " bits");
     const std::size_t count = static_cast<std::size_t>(width) * height;
+    // The pixels there before their memory is taken: a packet has 128 at most.
+    const std::size_t left = b.size() - (std::min)(at, b.size());
+    if (rle ? left / (1 + bytes_per_pixel) < (count + 127) / 128 : left / bytes_per_pixel < count) return failed("a TGA's pixels cut short");
     std::vector<std::array<std::uint8_t, 4>> pixels;
     pixels.reserve(count);
     const auto pixel_at = [&](const std::size_t from) -> std::array<std::uint8_t, 4> {

@@ -45,6 +45,21 @@ struct Catalog {
 // PACKS/patch), by name.
 [[nodiscard]] Catalog player_mods(const std::filesystem::path& root, const core::InstallationConfig& config);
 
+// Every mod an installation has, plain and script ones, as the start menu's
+// Mods tab lists them: what lies in MODS_OPENRTS and what [Mods] names.
+struct InstalledMod {
+    std::string file;    // the folder's or the .zip's name, as [Mods] has it
+    std::string name;    // mod.json5's or openrts-pack.ini's (empty: neither)
+    std::string version; // the same
+    bool on = false;     // named in [Mods]
+    bool there = true;   // false: named there, but not in MODS_OPENRTS
+    bool script = false; // has a mod.json5
+    std::string problem; // why the game would leave it out, in the interface language
+};
+
+// The mods switched on in their load order, then the rest by name.
+[[nodiscard]] std::vector<InstalledMod> installed_mods(const std::filesystem::path& root);
+
 // The server's own list (--mod <id>): each id from MODS_OPENRTS (a folder or
 // a .zip of that name) or a pack whose mod.json5 has that id; in the list's order.
 [[nodiscard]] Catalog server_mods(const std::filesystem::path& root, const std::vector<std::string>& ids);

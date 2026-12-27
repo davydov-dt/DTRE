@@ -72,7 +72,11 @@ Extend `docs/reverse/runtime-overview.md`, or a new `docs/reverse/train.md`:
     the tread (the first WHEELS* node of each name's axle height less the
     wheel's radius) on the rail head, 0.1..0.5 m; the radius is
     WheelRadius unless the drawn wheel's tread (`formats::shape_wheels`,
-    `RenderModel::wheel`) is off it by over 1.5 cm either way. The drawn
+    `RenderModel::wheel`) is off it by over 1.5 cm either way. A WHEELS*
+    node drawn smaller than a railway's wheel (a tread to 15 cm, up to 30 cm
+    high) is none (`formats::rail_wheel`): a passenger car's generator drive
+    is a pulley under the axles, and `tsrPass_Pavlovsk-kupe1` stood 10 cm
+    over the rails by its (testers 2026-12-27). The drawn
     tread, in the node's own space: the points near the vertical through
     the axle and near the horizontal, in 1 cm bands across the wheel; of
     the bands at 0.8 of the largest or more, the outermost (the flange,
@@ -1757,7 +1761,18 @@ Brakes.dll's does, set against it run by run:
   beyond the nearest car of another train, whichever mode (2026-12-17,
   testers: on a track a train occupied in front of the coding signal the
   КЛУБ took its codes; `SignalSystem::other_train`, the КЛУБ's signal
-  flag 0x10). The DLLs' ALSN arrays are given as before.
+  flag 0x10). The same for the cabs with a speed recorder on openRTS's
+  own ALSN (without Brakes.dll; 2026-12-25, testers: a ВЛ60ПК before the
+  cars it was to couple to showed КЖ): Б behind the cars, К after КЖ, as
+  wherever there are no codes (`LegacyConsist::recorder_after`, test
+  `openrts.content.recorder_cars_ahead_own`). The DLLs' ALSN arrays are
+  given as before.
+  A shunting signal gives no codes on those cabs either (2026-12-25,
+  testers: the КЛУБ, the speed recorder and the КПД on one principle):
+  Б before a closed one, КЖ only for a train come in the train order (a З
+  or Ж taken since the ЭПК key was turned on). A shunting signal is told by
+  its lamps (`simulation::shunting_signal`, docs/brakes-dll-replacement.md;
+  test `openrts.content.recorder_shunting_own`).
 - **The signal beyond the yellow one is taken as closed** (2026-12-21,
   testers: the КЛУБ does not see past its target; before, since
   2026-12-17, openRTS looked at that signal's real aspect, for a short
@@ -1882,7 +1897,9 @@ The other two choices take the air after the valve from the model:
   10 s, and with it the pipe. The vent's sound (130) plays while there is
   air in the pipe; the ЭПТ's demand goes as in an emergency. Until then
   the ЭПК vented the pipe as VI does, the valve's feed cut off: 0
-  whatever the handle (RTS's air still so).
+  whatever the handle (RTS's air still so). Under the pneumatics of parts
+  the ЭПК is a device of its own: its breakaway valve shuts by itself at
+  1.5 ([pneumatics.md](pneumatics.md)).
 - **openRTS's valve over Brakes.dll** (`own_valve`, experimental): for an
   engine whose AuxLibraries run MaDaDev's Brakes.dll, its parameters say
   where its valve is (`BR_395ID1`, the cab control), its УР gauge

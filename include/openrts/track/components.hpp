@@ -75,12 +75,16 @@ struct TrackJoint {
 // `mirrored`: the piece as its mirror image across its own z axis (a left
 // turnout of a right one); the build makes the mirrored shape itself, the
 // game draws it by its paths (a model's mirror is not drawn yet).
+// `by_hand`: this turnout is thrown by hand, whatever its piece says
+// (TrackPieceDefinition::by_hand): the build gives it a shape of the
+// route's own too, the model stays the piece's.
 struct TrackPiece final : scene::ComponentOf<TrackPiece> {
     reflect::AssetPath piece;
     std::optional<std::uint32_t> msts_shape;
     std::vector<TrackJoint> joints;
     TrackUse use = TrackUse::main;
     bool mirrored = false;
+    bool by_hand = false;
 };
 
 // An intersection point in the object's space (x, z): its radius (0: a

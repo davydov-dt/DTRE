@@ -1,4 +1,7 @@
 #include "terrain_tools.hpp"
+
+#include "field_ui.hpp"
+#include "slow_copy.hpp"
 #include "terrain_geodata.hpp"
 
 #include <openrts/assets/height_field.hpp>
@@ -7,9 +10,9 @@
 #include <openrts/core/core.hpp>
 #include <openrts/core/json5.hpp>
 #include <openrts/core/vfs.hpp>
-#include <openrts/formats/msts_geo.hpp>
 #include <openrts/formats/terrain.hpp>
 #include <openrts/formats/track_database.hpp>
+#include <openrts/project/files.hpp>
 #include <openrts/project/project.hpp>
 #include <openrts/scene/scene.hpp>
 #include <openrts/track/attach.hpp>
@@ -17,6 +20,7 @@
 #include <openrts/track/placements.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
+#include <openrts/ui/look.hpp>
 #include <openrts/ui/text.hpp>
 
 #include <imgui.h>
@@ -150,7 +154,7 @@ bool double_row(const char* label, const char* id, double& value, const double s
 }
 
 // The mode buttons' names.
-constexpr const char* mode_names[] = {"Brushes", "Add ground", "Remove a tile", "Relief from geodata"};
+constexpr const char* mode_names[] = {"Brushes", "Add ground", "Remove a tile", "Real relief (click the tiles)"};
 
 } // namespace
 
@@ -193,20 +197,23 @@ void TerrainTools::attach() {
     const void* route = active && frame_.frame ? frame_.frame->route_content.get() : nullptr;
     if (key == attached_ && route == attached_route_) return;
     // Not in the middle of an edit (its tiles are held): the next frame.
-    if (key == attached_ && (edit_ || import_)) return;
+    if (key == attached_ && (edit_ || import_ || tried_)) return;
     // Another project (or none): its tiles forgotten, the preview dropped.
     if (key != attached_) {
         if (edit_) cancel_stroke();
         if (import_) cancel_heightmap();
+        drop_ground();
         tiles_.clear();
         shown_at_.reset();
         height_taken_ = false;
         height_typed_ = false;
         restored_pending_.clear();
+        geodata_forget();
     } else {
         // The same project, the route read again (built): the tiles not
         // changed read again when next asked.
         for (const auto& [x, z] : tiles_.keys()) tiles_.forget(x, z);
+        for (const auto& [x, z] : tiles_.all_kept()) tiles_.forget(x, z);
     }
     attached_ = key;
     attached_route_ = route;
@@ -246,15 +253,23 @@ std::shared_ptr<assets::TerrainTile> TerrainTools::load_tile(const std::int32_t 
     if (!frame_.project) return nullptr;
     const auto name = std::to_string(tile_x) + "_" + std::to_string(tile_z) + ".terrain.json5";
     const auto folder = frame_.project->terrain();
-    const auto read = [](const fs::path& file) -> std::optional<std::string> {
-        std::ifstream in(file, std::ios::binary);
-        if (!in) return std::nullopt;
-        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    };
-    if (const auto text = read(folder / core::utf8_path(name))) {
-        auto imported = assets::import_terrain_tile(*text, name, [&](const std::string_view file) { return read(folder / core::utf8_path(file)); });
+    const auto description = project::read_file_text(folder / core::utf8_path(name));
+    if (description.unreadable()) {
+        // Never the MSTS ground in its place: an edit of that would be saved over it.
+        std::fprintf(stderr, "%s\n",
+                     trf("%s is there but cannot be read: does another program hold it? Nothing is written over it. Open the project again.",
+                         ("Terrain/" + name).c_str())
+                         .c_str());
+        tiles_.keep_files(tile_x, tile_z);
+        return nullptr;
+    }
+    if (description.text) {
+        auto imported = assets::import_terrain_tile(*description.text, name, [&](const std::string_view file) {
+            return project::read_file_text(folder / core::utf8_path(file)).text;
+        });
         if (!imported.ok()) {
             std::fprintf(stderr, "%s\n", trf("Terrain/%s: %s", name.c_str(), imported.error.c_str()).c_str());
+            tiles_.keep_files(tile_x, tile_z);
             return nullptr;
         }
         return std::make_shared<assets::TerrainTile>(std::move(imported.tile));
@@ -337,13 +352,152 @@ bool TerrainTools::save(std::string& error) {
     return ok;
 }
 
+// The autosave (docs/editor.md, "Autosave")
+
+namespace {
+
+const std::string terrain_kind = "terrain";
+
+std::string tile_name(const TerrainKey& key) { return std::to_string(key.first) + "_" + std::to_string(key.second); }
+
+// All of a tile but its samples and its cells (a few numbers and names).
+assets::TerrainTile without_samples(const assets::TerrainTile& tile) {
+    // Every member named: a new one is not forgotten here.
+    const auto& [tile_x, tile_z, floor, step, heights, holes, layers, weights, water, patch_shaders, patches_per_side, patches, min_max] = tile;
+    (void)heights, (void)holes, (void)weights, (void)min_max;
+    assets::TerrainTile out;
+    out.tile_x = tile_x;
+    out.tile_z = tile_z;
+    out.floor = floor;
+    out.step = step;
+    out.layers = layers;
+    out.water = water;
+    out.patch_shaders = patch_shaders;
+    out.patches_per_side = patches_per_side;
+    out.patches = patches;
+    return out;
+}
+
+json5::Value yes() {
+    json5::Value value;
+    value.kind = json5::Kind::boolean;
+    value.boolean = true;
+    return value;
+}
+
+} // namespace
+
+void TerrainTools::unsaved_parts(std::vector<UnsavedPart>& out) const {
+    if (!frame_.project) return;
+    for (const auto& key : tiles_.unsaved()) {
+        if (tiles_.files_kept(key.first, key.second)) continue; // save() does not write over them either
+        UnsavedPart part{.unit = {terrain_kind, tile_name(key)}, .version = tiles_.version(key)};
+        if (const bool cleared = tiles_.files_removed(key.first, key.second), back = tiles_.to_come_back(key); cleared || back) {
+            part.note.kind = json5::Kind::object;
+            part.note.members.emplace_back(cleared ? "cleared" : "put_back", yes());
+            if (const auto trash = tiles_.trashed(key); !trash.empty())
+                part.note.members.emplace_back("trash", mcp::string_value(core::path_text(trash.filename())));
+        }
+        out.push_back(std::move(part));
+    }
+}
+
+project::AutosaveStore::Make TerrainTools::unsaved_files(const UnsavedPart& part, const Until until) {
+    const auto parsed = assets::terrain_tile_of(part.unit.name + ".terrain.json5");
+    if (!frame_.project || !parsed) return {};
+    const TerrainKey key = *parsed;
+    const auto* tile = tiles_.loaded(key.first, key.second);
+    if (!tile) {
+        // Its files as they are there now.
+        std::vector<project::AutosaveFile> files;
+        for (const auto& file : tiles_.files_going(key, frame_.project->terrain(), msts_tiles_folder())) {
+            const auto path = file.lexically_relative(frame_.project->root).generic_u8string();
+            files.push_back({.path = {path.begin(), path.end()}, .removed = true});
+        }
+        return [files = std::move(files)] { return files; };
+    }
+    const auto version = tiles_.version(key);
+    if (!slow_copy_ || slow_copy_->key != key || slow_copy_->version != version)
+        slow_copy_ = SlowCopy{key, version, std::make_shared<assets::TerrainTile>(without_samples(*tile))};
+    auto& copy = *slow_copy_->tile;
+    if (!copy_more(copy.heights, tile->heights, until) || !copy_more(copy.weights[0], tile->weights[0], until)
+        || !copy_more(copy.weights[1], tile->weights[1], until) || !copy_more(copy.holes, tile->holes, until))
+        return {};
+    return [whole = std::shared_ptr<const assets::TerrainTile>(std::exchange(slow_copy_, std::nullopt)->tile), name = part.unit.name] {
+        auto sources = assets::terrain_tile_sources(*whole);
+        std::vector<project::AutosaveFile> files{{.path = "Terrain/" + name + ".terrain.json5", .bytes = std::move(sources.description)}};
+        for (auto& [file, bytes] : sources.files) files.push_back({.path = "Terrain/" + file, .bytes = std::move(bytes)});
+        return files;
+    };
+}
+
+bool TerrainTools::restore(const project::AutosaveCopy& copy, std::string& error) {
+    struct Put {
+        TerrainKey key;
+        std::shared_ptr<assets::TerrainTile> tile; // null: no ground there
+        bool cleared = false, back = false;
+        std::string trash;
+    };
+    std::vector<Put> all;
+    for (const auto& part : copy.parts) {
+        if (part.unit.kind != terrain_kind) continue;
+        const auto name = part.unit.name + ".terrain.json5";
+        const auto key = assets::terrain_tile_of(name);
+        if (!key) continue;
+        const auto said = [&](const char* what) {
+            const auto* value = part.note.find(what);
+            return value && value->is_boolean() && value->boolean;
+        };
+        const auto* trash = part.note.find("trash");
+        Put put{.key = *key, .cleared = said("cleared"), .back = said("put_back"), .trash = trash && trash->is_string() ? trash->string : std::string()};
+        const auto file = [&](const std::string_view beside) -> const std::string* {
+            for (const auto& one : part.files)
+                if (!one.removed && one.path == "Terrain/" + std::string(beside)) return &one.bytes;
+            return nullptr;
+        };
+        if (const auto* description = file(name)) {
+            auto imported = assets::import_terrain_tile(*description, name, [&](const std::string_view beside) {
+                const auto* bytes = file(beside);
+                return bytes ? std::optional(*bytes) : std::nullopt;
+            });
+            if (!imported.ok()) {
+                error = trf("Terrain/%s: %s", name.c_str(), imported.error.c_str());
+                return false;
+            }
+            put.tile = std::make_shared<assets::TerrainTile>(std::move(imported.tile));
+            put.tile->tile_x = key->first;
+            put.tile->tile_z = key->second;
+            assets::update_terrain_min_max(*put.tile);
+        }
+        all.push_back(std::move(put));
+    }
+    for (auto& put : all) {
+        const auto [x, z] = put.key;
+        // The files there now: what a later undo of an edit may come back to is not them.
+        (void)tiles_.shared(x, z);
+        if (tiles_.files_kept(x, z)) continue;
+        if (put.back && !put.trash.empty()) tiles_.remember_trashed(put.key, frame_.project->trash() / core::utf8_path(put.trash));
+        const bool ground = put.tile != nullptr;
+        if (!ground) tiles_.remove(x, z, put.cleared);
+        else if (put.back) tiles_.put_back(std::move(put.tile));
+        else tiles_.put(std::move(put.tile), put.cleared);
+        (void)tiles_.new_state(x, z);
+        push_change({.tile = put.key, .whole = ground, .removed = !ground});
+    }
+    if (all.empty()) return true;
+    files_ground_.clear();
+    contents_seen_.reset();
+    usual_ground_.reset();
+    return true;
+}
+
 void TerrainTools::apply_patches(const std::vector<std::string>& patches) {
     for (const auto& change : apply_terrain_patches(tiles_, patches)) push_change(change);
     contents_seen_.reset();
 }
 
 // An edit's end: its step, the objects on the ground moved with it.
-StrokeResult TerrainTools::finish(std::unique_ptr<TerrainEdit> edit, const bool keep, const std::string& name) {
+StrokeResult TerrainTools::finish(std::unique_ptr<TerrainEdit> edit, const bool keep, const std::string& name, const Stays& stays, const bool commit) {
     StrokeResult result;
     auto* world = frame_.world;
     if (!edit) return result;
@@ -380,7 +534,7 @@ StrokeResult TerrainTools::finish(std::unique_ptr<TerrainEdit> edit, const bool 
                 const auto before = edit->height_before(at);
                 const auto after = edit->ground_at(at);
                 if (!before || !after || std::abs(pose->position.y - *before) > on_ground || std::abs(*after - *before) < 0.001) continue;
-                if (!world->why_fixed(key).empty() || world->model_lamp(key)) {
+                if (!world->why_fixed(key).empty() || world->model_lamp(key) || (stays && stays(key, at))) {
                     ++result.objects_fixed;
                     continue;
                 }
@@ -392,7 +546,7 @@ StrokeResult TerrainTools::finish(std::unique_ptr<TerrainEdit> edit, const bool 
     take_changes(*edit);
     edit.reset();
     if (step.empty()) {
-        if (world && world->stepping()) world->cancel();
+        if (commit && world && world->stepping()) world->cancel();
         return result;
     }
     result.changed = true;
@@ -406,6 +560,7 @@ StrokeResult TerrainTools::finish(std::unique_ptr<TerrainEdit> edit, const bool 
         world->set_route_pose(move.key, move.pose);
         ++result.objects_moved;
     }
+    if (!commit) return result; // (a part of the step under way)
     // Geodata in a project with no ground: the route's start in the same step.
     if (geo_->before_commit) std::exchange(geo_->before_commit, {})();
     world->commit(name);
@@ -457,6 +612,7 @@ void TerrainTools::cancel_stroke() {
 }
 
 bool TerrainTools::escape() {
+    if (geodata_map_escape()) return true;
     if (marking_) {
         marking_ = false;
         marked_.clear();
@@ -581,11 +737,54 @@ StrokeResult TerrainTools::stroke(const BrushSettings& brush, const std::span<co
     return result;
 }
 
+// The ground brought to a track
+
+StrokeResult TerrainTools::put_ground(const std::span<const GroundSample> samples, const bool keep,
+                                      const std::function<bool(const ObjectKey& key, const RoutePoint& at)>& stays, const std::string& name) {
+    StrokeResult result;
+    if (edit_ || import_ || (frame_.world && frame_.world->stepping())) {
+        result.error = tr("a gesture is under way in the editor: try again");
+        return result;
+    }
+    auto edit = std::make_unique<TerrainEdit>(tiles_, BrushSettings{});
+    if (edit->put_samples(samples) == 0) return result;
+    result = finish(std::move(edit), keep, name, stays);
+    if (result.objects_moved > 0 || result.objects_fixed > 0)
+        last_result_ = trf("%zu objects followed the ground, %zu fixed ones (the track's) stayed", result.objects_moved, result.objects_fixed);
+    return result;
+}
+
+void TerrainTools::drop_ground() {
+    if (!tried_) return;
+    tried_->cancel();
+    take_changes(*tried_);
+    tried_.reset();
+}
+
+void TerrainTools::try_ground(const std::span<const GroundSample> samples) {
+    drop_ground();
+    if (edit_ || import_ || samples.empty()) return;
+    auto edit = std::make_unique<TerrainEdit>(tiles_, BrushSettings{});
+    if (edit->put_samples(samples) == 0) return;
+    tried_ = std::move(edit);
+    take_changes(*tried_);
+}
+
+StrokeResult TerrainTools::keep_ground(const std::function<bool(const ObjectKey& key, const RoutePoint& at)>& stays) {
+    if (!tried_) return {};
+    return finish(std::move(tried_), keep_objects, {}, stays, false);
+}
+
 // Heightmaps
 
 bool TerrainTools::preview_heightmap(const HeightmapSettings& settings, const bool make_tiles, std::string& error) {
     if (edit_) {
         error = "a stroke is under way";
+        return false;
+    }
+    // The import writes no place of its own (relief from geodata does).
+    if (settings.geographic && place_open()) {
+        error = tr("The project has no place on the globe yet: give it one in \"Real relief: choose on a map\", \"Change...\".");
         return false;
     }
     auto image = read_heightmap(settings, error);
@@ -597,7 +796,9 @@ bool TerrainTools::preview_heightmap(const HeightmapSettings& settings, const bo
     }
     // A file's heightmap over the geodata's relief shown: no longer that.
     geo_->shown.reset();
-    return preview_image(settings, std::move(*image), make_tiles, error);
+    auto placed = settings;
+    placed.geo = route_geo();
+    return preview_image(placed, std::move(*image), make_tiles, error);
 }
 
 bool TerrainTools::preview_image(const HeightmapSettings& settings, HeightmapImage image, const bool make_tiles, std::string& error) {
@@ -689,6 +890,7 @@ constexpr ImU32 colour_kept = IM_COL32(255, 80, 70, 240);
 } // namespace
 
 bool TerrainTools::has_ground(const std::int32_t tile_x, const std::int32_t tile_z) {
+    if (tiles_.files_kept(tile_x, tile_z)) return true; // there, not read
     if (const auto held = tiles_.held(tile_x, tile_z)) return *held;
     const TerrainKey key{tile_x, tile_z};
     if (const auto it = files_ground_.find(key); it != files_ground_.end()) return it->second;
@@ -707,6 +909,26 @@ bool TerrainTools::has_ground(const std::int32_t tile_x, const std::int32_t tile
     }
     files_ground_[key] = ground;
     return ground;
+}
+
+bool TerrainTools::no_ground_near() {
+    if (!frame_.world || !frame_.world->active() || !frame_.frame || !frame_.frame->edit_camera.valid) return false;
+    const auto& camera = frame_.frame->edit_camera;
+    const glm::dvec3 eye = glm::dvec3{camera.origin.tile_x * tile_size + camera.origin.x, 0.0, camera.origin.tile_z * tile_size + camera.origin.z}
+                           + glm::dvec3(glm::vec3(glm::inverse(camera.view)[3]));
+    const auto [x, z] = tile_of(eye.x, eye.z);
+    for (int dx = -1; dx <= 1; ++dx)
+        for (int dz = -1; dz <= 1; ++dz)
+            if (has_ground(x + dx, z + dz)) return false;
+    return true;
+}
+
+std::string TerrainTools::tool_line() const {
+    if (!frame_.world || !frame_.world->active()) return {};
+    if (mode_ == TerrainMode::add_tiles) return tr("A click on an empty square makes ground there, a drag on several");
+    if (mode_ == TerrainMode::remove_tiles) return tr("A click removes a tile with nothing on it");
+    if (mode_ == TerrainMode::geodata) return tr("A click or a drag marks the tiles the relief is for");
+    return {};
 }
 
 void TerrainTools::set_mode(const TerrainMode mode) {
@@ -808,6 +1030,7 @@ TileContents TerrainTools::tile_contents(const std::int32_t tile_x, const std::i
     out.ground = has_ground(tile_x, tile_z);
     auto* world = frame_.world;
     if (!world || !world->active()) return out;
+    if (frame_.planted) out.planted = frame_.planted(tile_x, tile_z);
     const auto scenes = world->scenes();
     const auto listed = [&](const SceneKey& key) { return std::find(scenes.begin(), scenes.end(), key) != scenes.end(); };
     // Its scene's objects (track among them: track).
@@ -832,7 +1055,8 @@ TileContents TerrainTools::tile_contents(const std::int32_t tile_x, const std::i
 
 const TileContents& TerrainTools::hovered_contents(const TerrainKey& key) {
     const auto revision = frame_.world ? frame_.world->revision() : 0;
-    if (!contents_seen_ || contents_seen_->key != key || contents_seen_->revision != revision)
+    if (!contents_seen_ || contents_seen_->key != key || contents_seen_->revision != revision
+        || (frame_.planted && contents_seen_->contents.planted != frame_.planted(key.first, key.second)))
         contents_seen_ = ContentsSeen{key, revision, tile_contents(key.first, key.second)};
     return contents_seen_->contents;
 }
@@ -843,6 +1067,7 @@ std::string TerrainTools::why_kept(const std::int32_t tile_x, const std::int32_t
         return trf("Tile %d, %d stays: %zu objects and track are on it. Take them away first.", tile_x, tile_z, contents.objects);
     if (contents.objects > 0) return trf("Tile %d, %d stays: %zu objects are on it. Take them away first.", tile_x, tile_z, contents.objects);
     if (contents.track) return trf("Tile %d, %d stays: track runs over it. Take the track away first.", tile_x, tile_z);
+    if (contents.planted > 0) return trf("Tile %d, %d stays: the Fill tool's trees are on it (%zu). Erase them first.", tile_x, tile_z, contents.planted);
     return {};
 }
 
@@ -856,6 +1081,11 @@ StrokeResult TerrainTools::add_tiles(const std::span<const TerrainKey> keys, con
     for (const auto& key : keys)
         if (std::find(make.begin(), make.end(), key) == make.end() && !has_ground(key.first, key.second)) make.push_back(key);
     if (make.empty()) {
+        for (const auto& [x, z] : keys)
+            if (tiles_.files_kept(x, z)) {
+                result.error = trf("Tile %d, %d is left alone: its file is there and was not read.", x, z);
+                return result;
+            }
         result.error = tr("There is ground on every square chosen already.");
         return result;
     }
@@ -887,6 +1117,10 @@ StrokeResult TerrainTools::remove_tile(const std::int32_t tile_x, const std::int
     StrokeResult result;
     if (edit_ || import_ || (frame_.world && frame_.world->stepping())) {
         result.error = tr("Something else is being changed (a stroke, a heightmap shown): finish it first.");
+        return result;
+    }
+    if (tiles_.shared(tile_x, tile_z) == nullptr && tiles_.files_kept(tile_x, tile_z)) {
+        result.error = trf("Tile %d, %d is left alone: its file is there and was not read.", tile_x, tile_z);
         return result;
     }
     if (const auto why = why_kept(tile_x, tile_z, tile_contents(tile_x, tile_z)); !why.empty()) {
@@ -927,6 +1161,22 @@ GroundCover TerrainTools::fallback_cover() {
         if (!ground.texture.empty()) return texture_cover(ground.texture, ground.microtexture);
     }
     return usual_ground();
+}
+
+void TerrainTools::rename_files(
+    const std::function<std::vector<std::optional<std::string>>(const TerrainKey*, const std::vector<project::Reference>&)>& names) {
+    for (const auto& key : tiles_.keys()) {
+        auto* tile = tiles_.loaded(key.first, key.second);
+        if (!tile) continue;
+        const auto references = project::ground_references({}, *tile).references;
+        project::rename_in_ground(*tile, project::names_by_place(references, names(&key, references)));
+        tiles_.renamed(key);
+    }
+    if (auto& material = brush_.layer.material; !material.empty()) {
+        const auto now = names(nullptr, {{.text = material, .look = project::LookIn::content, .what = "new_ground.material"}});
+        if (now.size() == 1 && now.front()) material = *now.front();
+    }
+    usual_ground_.reset();
 }
 
 const GroundCover& TerrainTools::usual_ground() {
@@ -1244,17 +1494,12 @@ void TerrainTools::tiles_in_picture(const ImVec2 pos, const ImVec2 size, const b
 }
 
 void TerrainTools::add_ui() {
-    ui::wrapped_text(tr("Squares with no ground are drawn as a grid in the picture. Click one to make a tile of ground there, or drag over "
-                        "several."));
-    ui::wrapped_hint(tr("A new tile joins the ground beside it: an edge it shares takes the neighbour's heights point for point, and inside "
-                        "it runs smoothly from edge to edge."));
     if (double_row(tr("New tile's height, m"), "##terrain_new_height", new_tile_height, 1.0, "%.2f")) height_typed_ = true;
     if (ui::wrapped_button(tr("Take the ground's height in the middle of the view"))) {
         if (take_view_height()) height_typed_ = true;
         else tiles_result_ = tr("No ground in the middle of the view.");
     }
-    ui::wrapped_hint(tr("The new ground lies at this height where no ground is beside it; from a tile of ground beside it, it carries on "
-                        "smoothly from that tile's edge. A tile with no ground beside it is flat at this height; the grid is drawn at it too."));
+    ui::wrapped_hint(tr("Beside other ground a new tile carries on from its edge."));
     // Typed in (or taken): kept in the project once no field is being typed in.
     if (height_typed_ && !ImGui::IsAnyItemActive() && frame_.project) {
         height_typed_ = false;
@@ -1302,10 +1547,8 @@ void TerrainTools::new_ground_ui() {
         tiling_field_ = static_cast<float>(ground.tiling);
     }
     ImGui::Spacing();
-    ui::wrapped_text(tr("The ground for a new tile with no ground beside it"));
-    ui::wrapped_hint(tr("A new tile is covered with the ground of the tiles beside it: what covers most of the edges it shares with them. "
-                        "A tile with none beside it gets this ground, kept in the project (project.json5)."));
-    row_label(tr("A material of the route (.material.json5), or an MSTS texture of its TERRTEX folder (.ace)"));
+    ui::wrapped_text(tr("The cover of a tile with no ground beside it"));
+    row_label(tr("A material (.material.json5) or a TERRTEX texture (.ace)"));
     char text[512]{};
     std::snprintf(text, sizeof text, "%s", ground_field_.c_str());
     if (ImGui::InputText("##terrain_new_ground", text, sizeof text)) ground_field_ = text;
@@ -1347,8 +1590,7 @@ void TerrainTools::trash_ui() {
         ui::wrapped_hint(tr("Empty. A removed tile comes here when the project is saved, and can be put back from here."));
         return;
     }
-    ui::wrapped_hint(tr("Removed tiles saved away: their files lie in the project's Trash folder till deleted for good. A tile put back is in "
-                        "the project again as it was."));
+    ui::wrapped_hint(tr("They lie in the project's Trash folder till deleted for good."));
     std::optional<std::string> put_back, ask;
     const float row = ImGui::GetTextLineHeightWithSpacing() * 2.0f + ImGui::GetFrameHeightWithSpacing();
     const float height = (std::min)(static_cast<float>(items.size()), 5.0f) * row + ImGui::GetStyle().WindowPadding.y * 2.0f;
@@ -1392,8 +1634,7 @@ void TerrainTools::trash_ui() {
 }
 
 void TerrainTools::remove_ui() {
-    ui::wrapped_text(tr("Click a tile of ground in the picture to remove it: no ground is left there. Only a tile with no objects and no track "
-                        "on it can be removed."));
+    ui::wrapped_text(tr("Click a tile with no objects and no track on it to remove it."));
     if (hovered_tile_) {
         const auto [x, z] = *hovered_tile_;
         const auto why = why_kept(x, z, hovered_contents(*hovered_tile_));
@@ -1402,9 +1643,7 @@ void TerrainTools::remove_ui() {
     } else {
         ui::wrapped_text(tr("Point at a tile of ground in the picture."));
     }
-    ui::wrapped_hint(tr("Saving (Ctrl+S) takes the tile out of the project: its files (its own ground and its MSTS tile) go to the project's "
-                        "Trash folder, and after a build the route has no ground there. The tiles beside it keep their edges. Ctrl+Z brings "
-                        "it back, and so does \"Put back\" in the trash below, after a restart too."));
+    ui::wrapped_hint(tr("Ctrl+Z brings it back; after saving, the trash below."));
 }
 
 // Settings
@@ -1492,9 +1731,7 @@ void TerrainTools::brush_settings_ui() {
         const char* label = tr(brush_name(kind));
         if (i > 0) ui::same_line_for(label);
         const bool on = brush_.kind == kind;
-        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (ImGui::Button(label)) brush_.kind = kind;
-        if (on) ImGui::PopStyleColor();
+        if (ui::look::button(ui::look::Icon::none, label, {.selected = on})) brush_.kind = kind;
     }
     ImGui::Spacing();
     auto radius = static_cast<float>(brush_.radius);
@@ -1570,8 +1807,7 @@ void TerrainTools::brush_settings_ui() {
     case BrushKind::ramp: {
         auto width = static_cast<float>(brush_.ramp_width);
         if (float_row(tr("The ramp's top width"), "##terrain_ramp_width", width, 0.0f, 200.0f, tr("%.1f m"))) brush_.ramp_width = width;
-        ui::wrapped_hint(tr("Press where the ramp begins and let go where it ends: the ground between goes from one's height to the "
-                            "other's, its sides falling off over the radius."));
+        ui::wrapped_hint(tr("Press where the ramp begins, let go where it ends."));
         break;
     }
     case BrushKind::paint: {
@@ -1599,15 +1835,14 @@ void TerrainTools::brush_settings_ui() {
     }
     ImGui::Spacing();
     ui::wrapped_checkbox(tr("Keep objects on the ground"), &keep_objects);
-    ui::wrapped_hint(tr("Ctrl: the opposite (lower, rub out, fill); Shift: smooth; Esc while held: the stroke dropped; each stroke one "
-                        "step of the undo."));
+    ui::wrapped_hint(tr("Ctrl: the opposite; Shift: smooth; Esc: the stroke dropped."));
 }
 
 void TerrainTools::import_ui() {
     auto& u = *ui_;
     auto& s = u.settings;
     row_label(tr("File (a path, or in the project)"));
-    ImGui::InputText("##terrain_import_file", u.file, sizeof u.file);
+    (void)file_field(frame_.bridge, "##terrain_import_file", u.file, sizeof u.file, tr("Height map"), "*.png;*.raw;*.r16");
     {
         const std::string name(u.file);
         auto lower = name;
@@ -1668,7 +1903,7 @@ void TerrainTools::import_ui() {
     }
     if (s.blend == HeightmapBlend::mask) {
         row_label(tr("Mask (a grey PNG lying as the image: white taken, black kept)"));
-        ImGui::InputText("##terrain_import_mask", u.mask, sizeof u.mask);
+        (void)file_field(frame_.bridge, "##terrain_import_mask", u.mask, sizeof u.mask, tr("Mask"), "*.png");
     }
     double_row(tr("Fading in from its edges over, m"), "##terrain_import_feather", s.feather, 1.0, "%.1f");
     s.feather = (std::max)(s.feather, 0.0);
@@ -1721,14 +1956,17 @@ std::string TerrainTools::import_cost() const {
 void TerrainTools::draw_window() {
     const bool tool_on = frame_.tool == Tool::terrain;
     const bool chosen = tool_on && last_tool_ != Tool::terrain;
+    const bool left = !tool_on && last_tool_ == Tool::terrain;
     last_tool_ = frame_.tool;
     if (chosen) window_open_ = true;
+    // Its tab goes with the tool (a heightmap's preview is applied there).
+    if (left && !import_) window_open_ = false;
     draw_geodata_map();
     if (!window_open_) return;
     ui::dockable_next_window();
     ImGui::SetNextWindowSize({380.0f, 620.0f}, ImGuiCond_FirstUseEver);
     if (chosen) ImGui::SetNextWindowFocus();
-    const std::string title = std::string(tr("Ground: brushes and heightmaps")) + "###editor_terrain";
+    const std::string title = std::string(tr("Ground")) + "###editor_terrain";
     if (!ImGui::Begin(title.c_str(), &window_open_)) {
         ImGui::End();
         return;
@@ -1746,13 +1984,21 @@ void TerrainTools::draw_window() {
         const char* label = tr(mode_names[i]);
         if (i > 0) ui::same_line_for(label);
         const bool on = mode_ == mode;
-        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (ImGui::Button(label)) set_mode(mode);
-        if (on) ImGui::PopStyleColor();
+        if (ui::look::button(ui::look::Icon::none, label, {.selected = on})) set_mode(mode);
     }
-    if (ui::wrapped_button(tr("Relief from a map..."))) open_geodata_map();
+    if (ui::wrapped_button(tr("Real relief: choose on a map..."))) open_geodata_map();
     ImGui::Separator();
     if (mode_ == TerrainMode::brushes) {
+        // Ground with no cover is grey (a new project's): what lays one.
+        if (frame_.frame && frame_.frame->edit_camera.valid) {
+            const auto& camera = frame_.frame->edit_camera;
+            const glm::dvec3 origin{camera.origin.tile_x * tile_size + camera.origin.x, camera.origin.y, camera.origin.tile_z * tile_size + camera.origin.z};
+            const glm::dvec3 eye = origin + glm::dvec3(glm::vec3(glm::inverse(camera.view)[3]));
+            const auto under = tile_of(eye.x, eye.z);
+            if (const auto* tile = tiles_.get(under.first, under.second); tile && tile->layers.empty() && tile->patches.empty())
+                ui::look::note(ui::look::Icon::info, tr("The ground here has no cover (grey): the \"Paint a layer\" brush lays a material."),
+                               ui::look::Tone::warn);
+        }
         brush_settings_ui();
         ImGui::Separator();
         ui::wrapped_text(tile_line().c_str());
@@ -2084,6 +2330,7 @@ void TerrainTools::add_tools(mcp::Endpoint& endpoint) {
                                                                        {"ground", mcp::boolean_value(contents.ground)},
                                                                        {"objects", mcp::number_value(static_cast<double>(contents.objects))},
                                                                        {"track", mcp::boolean_value(contents.track)},
+                                                                       {"planted", mcp::number_value(static_cast<double>(contents.planted))},
                                                                        {"why", mcp::string_value(why)},
                                                                        {"unsaved_tiles", mcp::number_value(static_cast<double>(unsaved()))},
                                                                        {"undo_next", mcp::string_value(frame_.world->undo().undo_name())}}),

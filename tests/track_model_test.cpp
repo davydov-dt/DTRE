@@ -408,6 +408,32 @@ void drawing() {
     const auto small = track::draw_alignment(from, tight, std::nullopt, {.radius = 1000.0});
     check(small.ok() && small.issues.empty() && small.points[1].radius < 1000.0, "a tight corner's radius made less");
     check(!track::draw_alignment(from, {}, std::nullopt, settings).ok(), "a connector alone is not an alignment");
+    // Into a connector, the last place already on its line: that place is
+    // the corner there with the radius asked, as the first is on the
+    // start's line; no second corner halfway (its legs halved, the curve
+    // came out four times tighter: the acceptance, 2026-12-25).
+    {
+        const double out = 190.0 * degrees; // out of its track: south, a little west
+        const Connector into{{100.0, 0.0, 300.0}, out, 0.0, 0.0};
+        const glm::dvec3 corner{100.0 + 40.0 * std::sin(out) + 0.0001, 0.0, 300.0 + 40.0 * std::cos(out)};
+        const std::vector<glm::dvec3> places{{0.0, 0.0, 0.0}, corner};
+        const auto on_line = track::draw_alignment(std::nullopt, places, into, {.radius = 200.0, .transition = 0.0});
+        check(on_line.ok() && on_line.issues.empty() && on_line.points.size() == 3, "a place on the end's line is its corner ("
+                                                                                       + std::to_string(on_line.points.size()) + " points)");
+        check(on_line.points.size() == 3 && std::abs(on_line.points[1].radius - 200.0) < 1e-9, "with the radius asked");
+        const std::vector<glm::dvec3> beside{{0.0, 0.0, 0.0}, {corner.x + 3.0, 0.0, corner.z}};
+        check(track::draw_alignment(std::nullopt, beside, into, {.radius = 200.0}).points.size() == 4, "a place off the line: a corner of its own on it");
+    }
+    // Two connectors facing each other on one line: a straight, no corners.
+    {
+        const Connector a{{0.0, 5.0, 0.0}, 0.0, 0.0, 0.0};
+        const Connector b{{0.000005, 5.0, 500.0}, pi + 2e-7, 0.0, 0.0};
+        const auto straight = track::draw_alignment(a, {}, b, settings);
+        check(straight.ok() && straight.issues.empty() && straight.points.size() == 2, "facing connectors on one line joined by a straight ("
+                                                                                          + std::to_string(straight.points.size()) + " points)");
+        const Connector off{{0.5, 5.0, 500.0}, pi, 0.0, 0.0};
+        check(track::draw_alignment(a, {}, off, settings).points.size() == 4, "half a metre apart: a corner on each one's line");
+    }
 
     // Its centre line for the game: on the alignment, heights and roll.
     auto& cant = o.get<track::TrackAlignment>()->points[1].cant;

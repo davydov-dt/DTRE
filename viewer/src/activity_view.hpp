@@ -110,6 +110,10 @@ public:
     // ModifyVelocity: the train's maximum speed (m/s) and its rates (m/s^2);
     // not positive leaves one as it is.
     virtual void modify_velocity(ActivityTrainId /*train*/, float /*speed*/, float /*acceleration*/, float /*deceleration*/) {}
+    // Start / StopIgnoringSignals ( NORMAL ), Start / StopIgnoringSpeedLimits:
+    // what a traffic train keeps to from now on.
+    virtual void ignore_signals(ActivityTrainId /*train*/, bool /*on*/) {}
+    virtual void ignore_speed_limits(ActivityTrainId /*train*/, bool /*on*/) {}
     // WaitHere: a traffic train stands for `time` s (not positive: till told otherwise).
     virtual void wait_here(ActivityTrainId /*train*/, double /*time*/) {}
 };
@@ -117,7 +121,8 @@ public:
 // An RTS scenario while it runs (docs/activities.md; RTS's activity.pdf):
 // its events and what they say. Once the trains stand, the start's events
 // (ActivityStarts) run; then every frame the armed events (enabled, their
-// activation level above 0, their service in play) whose condition holds:
+// activation level above 0; their service in play, but for the start, the
+// menu, the messages, the clock and the timers) whose condition holds:
 // ReachLocation, PlayerBoardsTrain, CoupleCars, timers, WagonState (while
 // its train's state is tracked, or once by CheckWagonState); the menu items
 // picked (OnMenuSelect, F8), the messages closed (OnCloseMessageBox) and
@@ -136,8 +141,10 @@ public:
     // The start's events, once (`time_of_day`: s into the day).
     void start(double time_of_day, ActivityWorld& world);
     [[nodiscard]] bool started() const noexcept { return started_; }
-    // One frame of `elapsed` s of game time.
-    void update(float elapsed, double time_of_day, ActivityWorld& world);
+    // One frame of `elapsed` s; `game`: s of the game's time in it, when
+    // that runs faster (SceneClock::pace). The scripts wait by the game's
+    // time, a hint and a message stay on the screen by the frame's.
+    void update(float elapsed, double time_of_day, ActivityWorld& world, std::optional<float> game = std::nullopt);
     void toggle_journal() noexcept { journal_open_ = !journal_open_; }
     // F8: the scenario's menu (SetMainMenu's) open or shut.
     // ShowActivityMenu's menu is shown once: F8 opens the main one again.
@@ -147,6 +154,8 @@ public:
     }
     // An item of a menu picked: its OnMenuSelect events run at the next update.
     void choose(std::int32_t menu, std::int32_t item);
+    // An item as it is now: (visible, enabled); nullopt: no such item.
+    [[nodiscard]] std::optional<std::pair<bool, bool>> menu_item(std::int32_t menu, std::int32_t item) const;
     // A modal message is open: the game waits for it.
     [[nodiscard]] bool holds() const;
     // The open message closed by a button (ID_OK, ID_CANCEL, ID_YES, ID_NO).
@@ -208,6 +217,11 @@ private:
     };
     [[nodiscard]] ActivityTrainId train_of(std::uint32_t service) const;
     [[nodiscard]] bool armed(const EventState& state) const;
+    // Enabled, its level above 0, its service in play or not: what the start,
+    // a menu's item, a message closed, the clock and a timer ask (RTS
+    // 0x5C9C08, 0x5CC91C: every service's events).
+    [[nodiscard]] static bool ready(const EventState& state) { return state.enabled && state.level > 0; }
+    [[nodiscard]] bool in_play(std::uint32_t service) const { return service == 0 || services_.contains(service); }
     // Service numbers as written: -1 the global events, -2 `own`.
     [[nodiscard]] std::uint32_t service_in(double written, std::uint32_t own) const;
     [[nodiscard]] bool holds_now(EventState& state, ActivityWorld& world,
@@ -240,6 +254,13 @@ private:
     ActivityTrainId player_{};               // the player's train
     std::int32_t main_menu_ = -1;
     std::int32_t shown_menu_ = -1; // ShowActivityMenu's, open now (-1: the main one)
+    // ModifyMenuItem: the items shown and allowed otherwise than the file has them.
+    struct ItemState {
+        bool visible = true;
+        bool enabled = true;
+    };
+    [[nodiscard]] ItemState item_state(std::int32_t menu, const formats::ActivityMenuItem& item) const;
+    std::map<std::pair<std::int32_t, std::int32_t>, ItemState> items_; // by (MenuID, MenuItemID)
     std::vector<std::pair<std::int32_t, std::int32_t>> choices_;      // menu items picked, for the next update
     std::vector<std::pair<std::int32_t, std::string>> closed_;       // messages closed (MsgID, button)
     Outcome outcome_ = Outcome::running;

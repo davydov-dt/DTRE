@@ -41,7 +41,8 @@ namespace {
 } // namespace
 
 struct SignalView::Loaded {
-    formats::RouteDatabase database;
+    std::shared_ptr<const formats::RouteDatabase> database;
+    std::vector<assets::RoutePickup> pickups;
     std::shared_ptr<formats::SignalConfig> config;
     std::map<std::string, formats::AceRgbaImage> light_images; // LightTex name (lower case)
     std::shared_ptr<formats::SignalScriptFile> scripts;
@@ -50,15 +51,16 @@ struct SignalView::Loaded {
 };
 
 SignalView::SignalView(std::shared_ptr<const core::Vfs> vfs, core::VirtualPath route, const formats::RoutePosition origin,
-                       simulation::TrackNetwork& network)
-    : vfs_(std::move(vfs)), route_(std::move(route)), origin_(origin), network_(&network) {
-    loading_ = std::async(std::launch::async, [vfs = vfs_, route = route_] {
+                       simulation::TrackNetwork& network, const bool find_pickups)
+    : vfs_(std::move(vfs)), route_(std::move(route)), origin_(origin), network_(&network), find_pickups_(find_pickups) {
+    loading_ = std::async(std::launch::async, [vfs = vfs_, route = route_, find_pickups] {
         const core::LoadSlot load_slot; // the loading threads' budget
         auto loaded = std::make_unique<Loaded>();
-        loaded->database = formats::load_route_database(*vfs, route);
+        loaded->database = std::make_shared<const formats::RouteDatabase>(formats::load_route_database(*vfs, route));
         loaded->config = std::make_shared<formats::SignalConfig>(formats::load_signal_config(*vfs, route));
         if (!loaded->config->ok()) {
             loaded->error = loaded->config->error;
+            if (find_pickups) loaded->pickups = assets::route_pickups(*vfs, route);
             return loaded;
         }
         loaded->scripts = std::make_shared<formats::SignalScriptFile>(formats::load_signal_scripts(*vfs, route, *loaded->config));
@@ -77,17 +79,27 @@ SignalView::SignalView(std::shared_ptr<const core::Vfs> vfs, core::VirtualPath r
         }
         // Every world signal of the route (the streamer only loads tiles near the camera).
         // Through the route's content: a built route's tiles are scenes.
+        // Its pickups on the way (take_pickups).
         {
+            assets::PickupWalk pickups(*vfs, route);
             const auto content = assets::RouteContent::open(*vfs, route);
             for (const auto& [_, file] : content->world_tiles()) {
                 const auto tile = content->read_world_tile(file);
                 for (const auto& object : tile.objects) {
                     if (object.kind == formats::WorldObjectKind::signal) loaded->signals.push_back(object);
                 }
+                if (find_pickups) pickups.add(tile);
             }
+            loaded->pickups = pickups.take();
         }
         return loaded;
     });
+}
+
+std::optional<SignalView::RoutePickups> SignalView::take_pickups() {
+    if (!find_pickups_ || !loaded_ || !loaded_->database) return std::nullopt;
+    find_pickups_ = false;
+    return RoutePickups{.database = loaded_->database, .pickups = std::move(loaded_->pickups)};
 }
 
 SignalView::~SignalView() {
@@ -161,7 +173,7 @@ std::string SignalView::head_name(const std::uint32_t head) const {
     return it == item_names_.end() ? std::string{} : it->second;
 }
 
-void SignalView::set_authority(std::function<std::optional<double>(const simulation::Train&)> authority) {
+void SignalView::set_authority(std::function<std::optional<simulation::ReservedWay>(const simulation::Train&)> authority) {
     authority_ = std::move(authority);
     if (system_) system_->set_authority(authority_);
 }
@@ -213,8 +225,8 @@ void SignalView::update(const float elapsed, const simulation::Train* train,
         // heads; it stands over its first item's place. A unit with no
         // object keeps its own position, as RTS draws it.
         const auto& items = network_->database().items;
-        const auto& units = loaded_->database.signal_units;
-        const auto named = simulation::rts_signal_name_items(*network_, loaded_->database, network_);
+        const auto& units = loaded_->database->signal_units;
+        const auto named = simulation::rts_signal_name_items(*network_, *loaded_->database, network_);
         for (std::size_t u = 0; u < units.size(); ++u) {
             if (units[u].name.empty()) continue;
             const auto first = u < named.size() && !named[u].empty() ? named[u].front() : 0xFFFFFFFFu;
@@ -248,11 +260,11 @@ void SignalView::update(const float elapsed, const simulation::Train* train,
         textures_uploaded_ = true;
         for (const auto& [name, image] : loaded_->light_images) {
             light_textures_[name] =
-                glows_->add_texture({.width = image.width, .height = image.height, .pixels = &image.pixels, .mips = &image.mips});
+                glows_->add_texture({.width = image.width, .height = image.height, .pixels = &image.pixels, .mips = &image.mips}, true);
             light_texture_widths_[name] = image.width;
         }
     }
-    accumulator_ += (std::min)(elapsed, 0.25f);
+    accumulator_ += (std::min)(elapsed, 0.25f * game_pace_limit); // a hitch is cut by the caller
     const auto placed = placed_trains(trains);
     while (accumulator_ >= simulation::train_step) {
         accumulator_ -= simulation::train_step;
@@ -274,17 +286,21 @@ void SignalView::update(const float elapsed, const simulation::Train* train,
     }
 }
 
-std::vector<renderer::NodeAdjustment> SignalView::hidden_parts(const renderer::StreamedInstance& instance,
-                                                               renderer::ModelLibrary& library) const {
-    std::vector<renderer::NodeAdjustment> hidden;
-    if (!system_ || instance.kind != formats::WorldObjectKind::signal) return hidden;
+std::span<const renderer::NodeAdjustment> SignalView::hidden_parts(const renderer::StreamedInstance& instance,
+                                                                   const renderer::RenderModel& model) {
+    if (!system_ || instance.kind != formats::WorldObjectKind::signal) return {};
     const auto found = by_world_object.find({instance.world_tile_x, instance.world_tile_z, instance.uid});
-    if (found == by_world_object.end()) return hidden;
+    const auto* rig = model.rig();
+    if (found == by_world_object.end() || !rig) return {};
+    if (hidden_parts_.size() != system_->objects().size()) hidden_parts_.assign(system_->objects().size(), {});
+    auto& kept = hidden_parts_[found->second];
+    if (kept.rig == rig) return kept.parts;
+    kept.rig = rig;
+    auto& hidden = kept.parts;
+    hidden.clear();
     const auto& object = system_->objects()[found->second];
     const auto* shape = system_->config().find_shape(core::path_text(object.placement.shape_file.filename()));
-    const auto* model = library.find(instance.source_path);
-    const auto* rig = model ? model->rig() : nullptr;
-    if (!shape || !rig) return hidden;
+    if (!shape) return {};
     // RTS 0x4491E8 (CONFIRMED): a DECOR sub-object whose bit is clear in
     // the world's SignalSubObjs hides the shape matrix of that name (matrix
     // flag 1). Heads are never hidden, OPTIONAL plays no part. Collapsing
@@ -371,6 +387,7 @@ void SignalView::collect_lights(const std::span<const renderer::StreamedInstance
             names->shape = config.find_shape(core::path_text(object.placement.shape_file.filename()));
             names->rig = rig;
             names->head_offsets.clear();
+            names->fronts.clear();
             for (const auto h : object.heads) names->head_offsets.push_back(head_offset(rig, names->shape, heads[h].sub_object));
             names->found = true;
         }
@@ -456,7 +473,16 @@ void SignalView::collect_lights(const std::span<const renderer::StreamedInstance
                 // lens's glass (lens_front).
                 const float z = offset.z - light->position[2];
                 const glm::vec3 at{offset.x - light->position[0], light->position[1] + offset.y, z};
-                const float front = lens_front(instance.source_path, type.name, light->index, at);
+                float front = 0.0f;
+                if (names) {
+                    // By its shape's and its type's names: once an object's light.
+                    auto kept = std::find_if(names->fronts.begin(), names->fronts.end(), [&](const auto& each) { return each.first == light; });
+                    if (kept == names->fronts.end())
+                        kept = names->fronts.insert(kept, {light, lens_front(instance.source_path, type.name, light->index, at)});
+                    front = kept->second;
+                } else {
+                    front = lens_front(instance.source_path, type.name, light->index, at);
+                }
                 const auto world = glm::vec3{frame * glm::vec4{at.x, at.y, front, 1.0f}};
                 const auto axis_x = glm::normalize(glm::vec3{frame[0]});
                 const auto axis_y = glm::normalize(glm::vec3{frame[1]});

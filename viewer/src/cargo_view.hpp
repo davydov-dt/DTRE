@@ -54,6 +54,9 @@ public:
     [[nodiscard]] std::optional<core::VirtualPath> shape(const formats::CargoObject& object) const;
     // The name shown (Russian first: tr() for RTS's, RussianName for own).
     [[nodiscard]] std::string name(const formats::CargoKind& kind) const;
+    // A load's: its object's or its kind's; "cargo not named" for a loaded
+    // file's own cargo nobody has named; "" neither known.
+    [[nodiscard]] std::string name(const simulation::CarLoad& load) const;
 
 private:
     std::shared_ptr<const core::Vfs> vfs_;
@@ -126,6 +129,8 @@ public:
     void update(float elapsed, const std::vector<renderer::StreamedInstance>& visible, std::span<const SceneLists::Entry> entries,
                 renderer::ModelLibrary& library, TrainView& trains, const glm::vec3& listener = {}, audio::VoiceSink* sink = nullptr, float gain = 1.0f);
     void stop_sound(audio::VoiceSink& sink);
+    // A crane holds a load now: only then adjustments() has something.
+    [[nodiscard]] bool cranes_work() const noexcept { return !lowering_.empty() || !lifted_.empty(); }
     // A crane's nodes moving to the load it lowers (PickupCraneShapeNodes).
     [[nodiscard]] std::optional<std::vector<renderer::NodeAdjustment>> adjustments(const renderer::StreamedInstance& instance,
                                                                                   renderer::ModelLibrary& library) const;

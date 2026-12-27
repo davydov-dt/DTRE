@@ -8,11 +8,21 @@
 // the penumbra in dashes (testers 2026-11-29). Each lamp's light among the
 // pixels that traced the same lamp in the same place only. Packed as the
 // rays' (ray_mask_format).
+//
+// The sun's light among the pixels its ray was traced from only: one facing
+// away from the sun has no value of its own (written as lit, the maps have
+// its shadow). Counted in, it lit the faces beside it: a light line two
+// pixels wide along every edge between a face turned to the sun and one
+// turned away, in full shadow too (testers 2026-12-25: a cab's handles and
+// knobs; the corners of houses).
 
 @group(0) @binding(0) var<uniform> effects: Effects;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
 @group(0) @binding(2) var raw: texture_2d<u32>;
 @group(0) @binding(3) var mask: texture_storage_2d<rgba32uint, write>;
+
+// The mask's a: the sun's ray traced at the pixel (effects/ray_shadow).
+const sun_traced = 1u << 24u;
 
 // The view depth of a pre-pass depth value.
 fn view_depth_of(d: f32) -> f32 {
@@ -35,6 +45,10 @@ fn ray_shadow_blur(@builtin(global_invocation_id) id: vec3<u32>) {
     let last = dims - 1;
     let slope = vec2<f32>(select(left, right, p.x == 0 || (p.x < last.x && abs(right) < abs(left))),
                           select(above, below, p.y == 0 || (p.y < last.y && abs(below) < abs(above))));
+    // How far off that plane is the same surface still: 1% and 2 cm, less
+    // near the eye (from 8 m in, a tenth at 0.8 m): a cab's knob stands two
+    // centimetres off its panel.
+    let within = (0.01 * centre + 0.02) * clamp(centre / 8.0, 0.1, 1.0);
     let own = textureLoad(raw, p, 0);
     let own_keys = vec3<u32>(own.g & 65535u, own.g >> 16u, own.b);
     var sums = vec4<f32>(0.0);
@@ -43,13 +57,15 @@ fn ray_shadow_blur(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var x = -2; x <= 2; x = x + 1) {
             let q = clamp(p + vec2<i32>(x, y), vec2<i32>(0), dims - 1);
             let depth = view_depth_of(textureLoad(scene_depth, q, 0));
-            // Within 1% (and 2 cm) of where the plane has it: the same surface.
+            // Near where the plane has it: the same surface.
             let expected = centre + dot(slope, vec2<f32>(f32(q.x - p.x), f32(q.y - p.y)));
-            if (abs(depth - expected) > 0.01 * centre + 0.02) { continue; }
+            if (abs(depth - expected) > within) { continue; }
             let texel = textureLoad(raw, q, 0);
             let keys = vec3<u32>(texel.g & 65535u, texel.g >> 16u, texel.b);
-            sums.x = sums.x + f32(texel.r & 255u);
-            weights.x = weights.x + 1.0;
+            if ((texel.a & sun_traced) != 0u) {
+                sums.x = sums.x + f32(texel.r & 255u);
+                weights.x = weights.x + 1.0;
+            }
             for (var k = 0u; k < 3u; k = k + 1u) {
                 if (own_keys[k] == 0u) { continue; }
                 // The same lamp wherever it stands in the neighbour's three.
@@ -62,7 +78,9 @@ fn ray_shadow_blur(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
-    var packed = u32(round(sums.x / max(weights.x, 1.0))) & 255u;
+    // Not traced: as written (the maps' shadow is taken there).
+    var packed = own.r & 255u;
+    if ((own.a & sun_traced) != 0u) { packed = u32(round(sums.x / max(weights.x, 1.0))) & 255u; }
     for (var k = 0u; k < 3u; k = k + 1u) {
         var value = (own.r >> (8u * (k + 1u))) & 255u;
         if (weights[k + 1u] > 0.0) { value = u32(round(sums[k + 1u] / weights[k + 1u])) & 255u; }

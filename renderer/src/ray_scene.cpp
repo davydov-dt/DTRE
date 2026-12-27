@@ -161,6 +161,7 @@ WGPUTlas RayScene::tlas(const WGPUDevice device) {
             .updateMode = WGPUAccelerationStructureUpdateMode_Build,
         };
         tlas_ = wgpuDeviceCreateTlas(device, &descriptor);
+        built_empty_ = false;
         instances_ = new WGPUTlasInstance[max_instances];
         owners_.assign(max_instances, 0u);
         const WGPUBufferDescriptor owners{.label = {.data = "ray instance owners", .length = WGPU_STRLEN},
@@ -177,7 +178,7 @@ void RayScene::ensure_cut_outs(const WGPUDevice device) {
     if (mask_texture_ || !device) return;
     const WGPUTextureDescriptor texture{
         .label = {.data = "ray cut-out masks", .length = WGPU_STRLEN},
-        .usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst,
+        .usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc,
         .dimension = WGPUTextureDimension_2D,
         .size = {.width = mask_size, .height = mask_size, .depthOrArrayLayers = max_masks},
         .format = WGPUTextureFormat_R8Unorm,
@@ -211,9 +212,30 @@ void RayScene::ensure_cut_outs(const WGPUDevice device) {
                                          .usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst,
                                          .size = static_cast<std::uint64_t>(max_materials) * 16};
     material_buffer_ = wgpuDeviceCreateBuffer(device, &materials);
+    const auto queue = wgpuDeviceGetQueue(device);
+    // Whole and zero before anything is put in them: else wgpu clears what
+    // was never written at the first traced frame, over what the loading
+    // threads wrote while it was being sent (as a model page's buffers,
+    // whole_buffer in model_renderer.cpp; tests/ray_tables_test.cpp). A
+    // layer read from is cleared whole.
+    const auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
+    for (const auto buffer : {uv_buffer_, table_buffer_, normal_buffer_, material_buffer_})
+        if (buffer) wgpuCommandEncoderClearBuffer(encoder, buffer, 0, WGPU_WHOLE_SIZE);
+    const WGPUBufferDescriptor corner{.usage = WGPUBufferUsage_CopyDst, .size = 256ull * max_masks};
+    const auto corners = wgpuDeviceCreateBuffer(device, &corner);
+    if (mask_texture_ && corners) {
+        const WGPUTexelCopyTextureInfo from{.texture = mask_texture_};
+        const WGPUTexelCopyBufferInfo to{.layout = {.bytesPerRow = 256, .rowsPerImage = 1}, .buffer = corners};
+        const WGPUExtent3D extent{.width = 1, .height = 1, .depthOrArrayLayers = max_masks};
+        wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
+    }
+    const auto commands = wgpuCommandEncoderFinish(encoder, nullptr);
+    wgpuCommandEncoderRelease(encoder);
+    wgpuQueueSubmit(queue, 1, &commands);
+    wgpuCommandBufferRelease(commands);
+    if (corners) wgpuBufferRelease(corners);
     // Entry 0: opaque, its surface not known (what has no entry of its own).
     const std::uint32_t opaque[entry_words] = {0u, opaque_layer, 0u, 0u, none, none, 0u, 0u};
-    const auto queue = wgpuDeviceGetQueue(device);
     if (table_buffer_) wgpuQueueWriteBuffer(queue, table_buffer_, 0, opaque, sizeof(opaque));
     wgpuQueueRelease(queue);
     (void)entry_ranges_.take(1);
@@ -266,20 +288,27 @@ std::vector<std::uint8_t> coverage_mask(const std::uint32_t width, const std::ui
 std::optional<std::uint32_t> RayScene::mask_layer(const WGPUDevice device, const std::string& key, const std::uint8_t cutoff,
                                                   const std::uint32_t width, const std::uint32_t height, const std::uint8_t* rgba) {
     ensure_cut_outs(device);
-    const std::lock_guard lock(mutex_);
     const auto name = key + '#' + std::to_string(cutoff);
+    {
+        const std::lock_guard lock(mutex_);
+        if (const auto it = mask_layers_.find(name); it != mask_layers_.end()) return it->second;
+        if (!mask_texture_ || !rgba || width == 0 || height == 0 || mask_layers_.size() >= max_masks) return std::nullopt;
+    }
+    // Worked out without the lock: the frame takes it too, and waited there
+    // for a loading thread's milliseconds.
+    auto alpha = coverage_mask(width, height, rgba, cutoff, mask_size);
+    const std::lock_guard lock(mutex_);
     if (const auto it = mask_layers_.find(name); it != mask_layers_.end()) return it->second;
-    if (!mask_texture_ || !rgba || width == 0 || height == 0 || mask_layers_.size() >= max_masks) return std::nullopt;
+    if (mask_layers_.size() >= max_masks) return std::nullopt;
     const auto layer = static_cast<std::uint32_t>(mask_layers_.size());
-    const auto alpha = coverage_mask(width, height, rgba, cutoff, mask_size);
-    if (mask_pixels_.size() <= layer) mask_pixels_.resize(layer + 1);
-    mask_pixels_[layer] = alpha;
     const WGPUTexelCopyTextureInfo target{.texture = mask_texture_, .origin = {.x = 0, .y = 0, .z = layer}};
     const WGPUTexelCopyBufferLayout layout{.bytesPerRow = mask_size, .rowsPerImage = mask_size};
     const WGPUExtent3D extent{.width = mask_size, .height = mask_size, .depthOrArrayLayers = 1};
     const auto queue = wgpuDeviceGetQueue(device);
     wgpuQueueWriteTexture(queue, &target, alpha.data(), alpha.size(), &layout, &extent);
     wgpuQueueRelease(queue);
+    if (mask_pixels_.size() <= layer) mask_pixels_.resize(layer + 1);
+    mask_pixels_[layer] = std::move(alpha);
     mask_layers_.emplace(name, layer);
     return layer;
 }
@@ -287,12 +316,13 @@ std::optional<std::uint32_t> RayScene::mask_layer(const WGPUDevice device, const
 std::optional<std::uint32_t> RayScene::alpha_layer(const WGPUDevice device, const std::string& key, const std::uint32_t width,
                                                    const std::uint32_t height, const std::uint8_t* rgba) {
     ensure_cut_outs(device);
-    const std::lock_guard lock(mutex_);
     const auto name = key + "#alpha";
-    if (const auto it = mask_layers_.find(name); it != mask_layers_.end()) return it->second;
-    if (!mask_texture_ || !rgba || width == 0 || height == 0 || mask_layers_.size() >= max_masks) return std::nullopt;
-    const auto layer = static_cast<std::uint32_t>(mask_layers_.size());
-    std::vector<std::uint8_t> alpha(static_cast<std::size_t>(mask_size) * mask_size);
+    {
+        const std::lock_guard lock(mutex_);
+        if (const auto it = mask_layers_.find(name); it != mask_layers_.end()) return it->second;
+        if (!mask_texture_ || !rgba || width == 0 || height == 0 || mask_layers_.size() >= max_masks) return std::nullopt;
+    }
+    std::vector<std::uint8_t> alpha(static_cast<std::size_t>(mask_size) * mask_size); // without the lock, as mask_layer's
     for (std::uint32_t y = 0; y < mask_size; ++y) {
         const auto y0 = (std::min)(static_cast<std::uint32_t>(static_cast<std::uint64_t>(y) * height / mask_size), height - 1);
         const auto y1 = (std::max)(y0 + 1, (std::min)(static_cast<std::uint32_t>(static_cast<std::uint64_t>(y + 1) * height / mask_size), height));
@@ -305,6 +335,10 @@ std::optional<std::uint32_t> RayScene::alpha_layer(const WGPUDevice device, cons
             alpha[static_cast<std::size_t>(y) * mask_size + x] = static_cast<std::uint8_t>((sum + n / 2) / n);
         }
     }
+    const std::lock_guard lock(mutex_);
+    if (const auto it = mask_layers_.find(name); it != mask_layers_.end()) return it->second;
+    if (mask_layers_.size() >= max_masks) return std::nullopt;
+    const auto layer = static_cast<std::uint32_t>(mask_layers_.size());
     const WGPUTexelCopyTextureInfo target{.texture = mask_texture_, .origin = {.x = 0, .y = 0, .z = layer}};
     const WGPUTexelCopyBufferLayout layout{.bytesPerRow = mask_size, .rowsPerImage = mask_size};
     const WGPUExtent3D extent{.width = mask_size, .height = mask_size, .depthOrArrayLayers = 1};
@@ -439,6 +473,10 @@ void RayScene::add(const WGPUBlas blas, const glm::mat4& m, const std::uint32_t 
 
 void RayScene::build(const WGPUDevice device, const WGPUBlasBuildEntry* blas, const std::size_t blas_count) {
     if (!tlas(device)) return;
+    // No effect casts rays: the groups that hold it want a scene built, not
+    // one built anew. Every frame it was a command buffer and a submission
+    // of their own for nothing.
+    if (!ray_scene_wanted() && built_empty_ && blas_count == 0 && count_ == 0) return;
     for (const auto& [_, adder] : adders_) adder(*this);
     const WGPUTlasBuildEntry entry{.tlas = tlas_, .instanceCount = count_, .instances = instances_};
     if (owner_buffer_ && count_ > 0) {
@@ -454,6 +492,7 @@ void RayScene::build(const WGPUDevice device, const WGPUBlasBuildEntry* blas, co
     wgpuQueueRelease(queue);
     if (commands) wgpuCommandBufferRelease(commands);
     wgpuCommandEncoderRelease(encoder);
+    built_empty_ = commands != nullptr && count_ == 0;
     count_ = 0;
 }
 

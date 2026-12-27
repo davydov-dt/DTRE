@@ -108,6 +108,11 @@ inline constexpr std::uint32_t static_flag_global = 0x200000;
 // object's animation looped at its own frame rate (a crossing's lights
 // blinking, R-rrcros_lighters.s).
 inline constexpr std::uint32_t static_flag_animate = 0x80000;
+// The frame such an object shows at `time` (s): round and round over its
+// `frame_count` frames. An animation of one frame does not play, as in RTS
+// (0x4AD23A: up to one frame is always frame 0): gates and doors, whose only
+// frame is the whole swing, stand as the first key has them.
+[[nodiscard]] float looped_frame(std::uint32_t frame_count, std::uint32_t frame_rate, double time) noexcept;
 [[nodiscard]] int object_pass(std::uint16_t model_flags, std::uint32_t static_flags) noexcept;
 
 // Whether pass `pass` visits an object of pass `object_pass` (0x408574):

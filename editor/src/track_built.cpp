@@ -15,6 +15,10 @@ void TrackBuilt::reset() {
     built_.reset();
     network_.reset();
     network_made_ = false;
+    finder_.reset();
+    paths_.clear();
+    paths_found_ = false;
+    ways_.clear();
     error_.clear();
     took_ms_ = 0.0;
     ++generation_;
@@ -48,6 +52,10 @@ const track::BuiltTrack* TrackBuilt::get(const TrackFrame& frame) {
     built_.reset();
     network_.reset();
     network_made_ = false;
+    finder_.reset();
+    paths_.clear();
+    paths_found_ = false;
+    ways_.clear();
     ++generation_;
     error_.clear();
     if (!inputs_->ok()) {
@@ -75,13 +83,46 @@ std::shared_ptr<simulation::TrackNetwork> TrackBuilt::network(const TrackFrame& 
     if (!built) return nullptr;
     if (!network_made_) {
         network_made_ = true;
-        // GLOBAL's and the route's sections with the build's own over them.
-        auto sections = *inputs_->sections;
-        auto own = formats::parse_track_sections(built->sections_text);
-        if (own.ok()) sections.merge(std::move(own));
-        network_ = std::make_shared<simulation::TrackNetwork>(built->database, std::move(sections));
+        network_ = project::built_track_network(*inputs_, *built);
     }
     return network_;
+}
+
+std::shared_ptr<const project::TrainPathFinder> TrackBuilt::path_finder(const TrackFrame& frame) {
+    const auto network = this->network(frame);
+    if (!network) return nullptr;
+    if (!finder_) finder_ = std::make_shared<const project::TrainPathFinder>(network, *built_);
+    return finder_;
+}
+
+const std::vector<project::TrainPathFound>& TrackBuilt::train_paths(const TrackFrame& frame) {
+    if (!get(frame)) return paths_; // empty: no build
+    if (paths_found_) return paths_;
+    paths_found_ = true;
+    paths_.clear();
+    auto before = std::move(ways_);
+    ways_.clear();
+    const auto* scene = frame.world->scene(SceneKey::track_scene());
+    // A track with no paths needs no network for them.
+    const auto finder = scene && project::has_train_paths(*scene) ? path_finder(frame) : nullptr;
+    if (!finder) return paths_;
+    const auto pieces = track::library_piece_source(inputs_->sections, inputs_->pieces);
+    for (const auto* object : scene->ordered()) {
+        const auto* path = object->get<track::TrackTrainPath>();
+        if (!path || !object->active_in_hierarchy()) continue;
+        auto was = before.find(object->id());
+        auto way = was != before.end() && was->second.first == path->points ? std::move(was->second.second)
+                                                                           : finder->find(*scene, pieces, path->points, object->name);
+        paths_.push_back({object->id(), object->name, way});
+        ways_.emplace(object->id(), std::pair{path->points, std::move(way)});
+    }
+    return paths_;
+}
+
+void TrackBuilt::train_paths_changed(const std::uint64_t from, const std::uint64_t to) {
+    if (!built_ || revision_ != from) return;
+    revision_ = to;
+    paths_found_ = false;
 }
 
 } // namespace openrts::editor

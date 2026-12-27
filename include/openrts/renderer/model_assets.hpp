@@ -15,6 +15,7 @@
 #include <openrts/formats/shape_binary.hpp>
 #include <openrts/formats/shape_description.hpp>
 #include <openrts/formats/shape_override.hpp>
+#include <openrts/renderer/night_glow.hpp>
 #include <openrts/renderer/rts_season.hpp>
 
 namespace openrts::renderer {
@@ -26,7 +27,9 @@ struct StreamedTextureAsset {
     // Every candidate looked at, so a texture that appears later (a new file,
     // a mod) is noticed by hot reload.
     std::vector<core::VirtualPath> candidates;
-    std::optional<formats::AceRgbaImage> image;
+    // One for all the models loaded together that use the file: not changed
+    // in place, a model that needs it otherwise takes a copy.
+    std::shared_ptr<const formats::AceRgbaImage> image;
     std::string error;
 };
 
@@ -34,6 +37,10 @@ struct StreamedTextureAsset {
 // and the weather pick an image's subfolder (TEXTURES\NIGHT, \WINTER, ...).
 struct TextureVariant {
     bool night = false;
+    // The night's pictures laid over the day's (renderer/night_glow.hpp),
+    // the experimental path's: a shape's images stay the day's (the snow's
+    // in winter), its NIGHT ones come beside them (StreamedModelAsset::night).
+    bool night_over_day = false;
     rts::Season season = rts::Season::summer;
     rts::Weather weather = rts::Weather::clear;
     bool operator==(const TextureVariant&) const = default;
@@ -47,6 +54,9 @@ struct TextureVariant {
 // summer. An image missing there is taken from the folder itself (openRTS).
 [[nodiscard]] std::vector<std::string> alternative_texture_folders(std::uint32_t flags, const TextureVariant& variant);
 // What a model's textures depend on in this world: its folders.
+// Whether a shape with this value has its NIGHT pictures laid over the day's
+// (TextureVariant::night_over_day) in this world.
+[[nodiscard]] bool night_over_day(std::uint32_t flags, const TextureVariant& variant);
 [[nodiscard]] std::vector<std::string> texture_variant_key(std::uint32_t flags, const TextureVariant& variant);
 
 // Shapes the world places as TrackObj (track and road sections) and the
@@ -86,6 +96,11 @@ struct PrimitiveMaterialAsset {
 // (scenery): below it the track, signals, posts, crossings, trains.
 inline constexpr int first_scenery_rank = 64;
 
+struct NightPicture {
+    StreamedTextureAsset texture;
+    NightGlow glow;
+};
+
 struct StreamedModelAsset {
     core::VirtualPath source_path;
     // openRTS's model (assets/model.hpp), with the .sd's data (its
@@ -93,6 +108,10 @@ struct StreamedModelAsset {
     // `description` and the normal maps' tangents in its `tangents`.
     assets::Model model;
     std::vector<StreamedTextureAsset> textures;
+    // At night, laid over the day's (TextureVariant::night_over_day), of a
+    // shape with the night bit: by image its NIGHT picture (none: no
+    // source_path) and what of it shines. Empty otherwise.
+    std::vector<NightPicture> night;
     // The folders the alternative textures gave for the variant it was loaded with.
     std::vector<std::string> texture_folders;
     std::vector<std::string> texture_key; // texture_variant_key it was loaded with
@@ -136,6 +155,11 @@ struct StreamedModelAsset {
 
 // Decoded textures shared between the models of one load batch.
 using TextureDecodeCache = std::unordered_map<std::string, std::shared_ptr<const formats::AceDecodeResult>>;
+
+// The images load_model_asset() decoded lately are kept a while for the next
+// models that use them (RecentImages, model_assets.cpp). Called each frame
+// (ModelLibrary::update): lets them go once none was asked for in seconds.
+void let_go_recent_images() noexcept;
 
 // Where an image name of `shape` may live, in search order: the preferred
 // folders (a route's TEXTURES: global track shapes keep their textures there),

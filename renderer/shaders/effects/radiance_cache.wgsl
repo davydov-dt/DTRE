@@ -5,12 +5,20 @@
 // - cache_resolve: the last frame's pixels on a cell (effects/radiance_keep)
 //   its light, its normal; what it gave back of the light its rays found
 //   (its albedo) and gave of its own; a cell neither seen nor looked up for
-//   long, or far off, let go;
-// - cache_update: each cell seen or looked up now finds the light reaching
+//   long, or far off, let go; the cells whose turn it is into the frame's
+//   list;
+// - cache_update: each cell of that list (seen or looked up now) finds the
+//   light reaching
 //   it by its own rays (the sun, the sky or what a ray meets, a lamp; every
 //   cache_update_every frames, a cell in turn), so a cell not seen keeps a
 //   light as it is lit now: into a tunnel, under a lamp turned off, it goes
 //   dark; one never seen gives back a grey's share.
+//
+// The list (2026-12-25): a cell's place in the table is its key's hash, so
+// the few thousand worked out in a frame lie one here, one there among its
+// 262 144 places. Dispatched over the table, a workgroup of 64 traced the
+// rays of one or two and the rest of its lanes stood idle; from the list
+// every lane has a cell.
 
 // The lamps (the clustered list's, SceneEffects) and the sky's SH9
 // (SkyLight; the main pass's sky_irradiance).
@@ -59,6 +67,22 @@ fn cache_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     let slot = id.x;
     if (slot >= cache_count()) { return; }
     if (atomicLoad(&cache_words[slot]) == 0u) { return; }
+    if (!cache_resolved(slot)) { return; }
+    // Worked out this frame: seen or looked up now, and its turn (a new
+    // cell's at once).
+    let frame = effects.cache.y;
+    let stamps = cache_cells[slot].stamps;
+    if (frame - stamps.x > cache_update_every && frame - stamps.y > cache_update_every) { return; }
+    if (((slot + frame) & (cache_update_every - 1u)) != 0u && cache_cells[slot].irradiance.w > 0.0) { return; }
+    let list = cache_list();
+    let place = atomicAdd(&cache_words[list + 1u], 1u);
+    // A workgroup more for every 64 cells.
+    if ((place & 63u) == 0u) { atomicAdd(&cache_words[list], 1u); }
+    atomicStore(&cache_words[list + 2u + place], slot);
+}
+
+// cache_resolve's work on the cell `slot` (not free): false once let go.
+fn cache_resolved(slot: u32) -> bool {
     let frame = effects.cache.y;
     let base = cache_count() + slot * cache_sum_words;
     let pixels = atomicLoad(&cache_words[base + 3u]);
@@ -85,7 +109,7 @@ fn cache_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         cell.stamps.x = frame;
         cache_cells[slot] = cell;
         for (var k = 0u; k < 7u; k = k + 1u) { atomicStore(&cache_words[base + k], 0u); }
-        return;
+        return true;
     }
     let stamps = cache_cells[slot].stamps;
     var away = frame - max(stamps.x, max(stamps.y, stamps.w)) > cache_keep_frames;
@@ -93,24 +117,20 @@ fn cache_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         let home = cache_cells[slot].home;
         away = distance(cache_corner(0u, home.xyz, u32(home.w) & 15u), effects.eye.xyz) > cache_keep_far;
     }
-    if (!away) { return; }
+    if (!away) { return true; }
     // Let go: emptied first, then freed (a cell taken again starts afresh).
     cache_cells[slot] = CacheCell(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<i32>(0), vec4<u32>(0u), vec4<u32>(0u));
     for (var k = 0u; k < 7u; k = k + 1u) { atomicStore(&cache_words[base + k], 0u); }
     atomicStore(&cache_words[slot], 0u);
+    return false;
 }
 
 @compute @workgroup_size(64)
 fn cache_update(@builtin(global_invocation_id) id: vec3<u32>) {
-    let slot = id.x;
-    if (slot >= cache_count()) { return; }
-    if (atomicLoad(&cache_words[slot]) == 0u) { return; }
+    let list = cache_list();
+    if (id.x >= atomicLoad(&cache_words[list + 1u])) { return; }
+    let slot = atomicLoad(&cache_words[list + 2u + id.x]);
     let frame = effects.cache.y;
-    // Only what is seen or looked up now, a cell's turn (its fields read
-    // one by one first: the whole cell is 112 bytes).
-    let stamps = cache_cells[slot].stamps;
-    if (frame - stamps.x > cache_update_every && frame - stamps.y > cache_update_every) { return; }
-    if (cache_cells[slot].irradiance.w > 0.0 && ((slot + frame) & (cache_update_every - 1u)) != 0u) { return; }
     var cell = cache_cells[slot];
     let level = u32(cell.home.w) & 15u;
     var point = cache_corner(cell.info.x, cell.home.xyz, level) + cache_unpack_within(cell.info.z) * cache_size_of(level);

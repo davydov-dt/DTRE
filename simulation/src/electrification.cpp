@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include <openrts/simulation/track_network.hpp>
+#include <openrts/simulation/track_traveller.hpp>
 #include <openrts/simulation/train.hpp>
 #include <openrts/simulation/train_route.hpp>
 
@@ -552,6 +553,85 @@ const formats::ElectricSupplyType* Electrification::supply_type(const std::size_
     const int current = current_[section];
     const auto& source = sources[current >= 0 ? static_cast<std::size_t>(current) : 0u];
     return type_of(source);
+}
+
+Electrification::FileWire Electrification::file_wire(const std::uint32_t node, const double offset) const {
+    const auto* data = node < nodes_.size() ? nodes_[node] : nullptr;
+    if (!data || !wire_at(*data, offset)) return FileWire::none;
+    const auto* piece = piece_at(*data, offset);
+    if (!piece || piece->section == 0 || piece->section >= section_by_id_.size() || section_by_id_[piece->section] < 0) return FileWire::neutral;
+    // A docking section (both kinds) counts as alternating.
+    bool dc = false;
+    for (const auto& source : data_.database.sections[static_cast<std::size_t>(section_by_id_[piece->section])].sources) {
+        const auto* type = type_of(source);
+        if (type && type->frequency > 0.0f) return FileWire::ac;
+        dc = dc || type;
+    }
+    return dc ? FileWire::dc : FileWire::neutral;
+}
+
+std::vector<Electrification::NeutralInsert> Electrification::neutral_inserts(const TrackTraveller& lead, const double ahead, const double behind) const {
+    std::vector<NeutralInsert> out;
+    if (mode_ != Mode::sections || !network_) return out;
+    struct Run {
+        double from{}, to{};
+        FileWire wire{};
+    };
+    // The way's runs of one kind of wire from the leading end on, m walked.
+    const auto walk = [&](TrackTraveller walker, const double limit) {
+        std::vector<Run> runs;
+        double done = 0.0;
+        while (done < limit) {
+            const auto n = walker.node();
+            const auto* node = network_->node(n);
+            if (!node || node->kind != formats::TrackNodeKind::vector) break;
+            const double at = walker.offset();
+            const bool forward = walker.forward();
+            // To the node's end; at the end a centimetre on, into the next one.
+            const double step = (std::min)((std::max)(forward ? node->length - at : at, 0.01), limit - done);
+            std::vector<double> cuts{0.0, step};
+            if (const auto* data = n < nodes_.size() ? nodes_[n] : nullptr) {
+                const auto add = [&](const double offset) {
+                    if (const double d = forward ? offset - at : at - offset; d > 0.0 && d < step) cuts.push_back(d);
+                };
+                for (const auto& piece : data->electricity) add(piece.start);
+                for (const auto& piece : data->catenary) {
+                    add(piece.start);
+                    if (piece.length > 0.0f) add(piece.start + piece.length);
+                }
+            }
+            std::sort(cuts.begin(), cuts.end());
+            for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
+                if (cuts[i + 1] - cuts[i] < 0.05) continue;
+                const double middle = (cuts[i] + cuts[i + 1]) * 0.5;
+                const auto wire = file_wire(n, forward ? at + middle : at - middle);
+                if (!runs.empty() && runs.back().wire == wire) runs.back().to = done + cuts[i + 1];
+                else runs.push_back({done + cuts[i], done + cuts[i + 1], wire});
+            }
+            const auto moved = walker.move(step);
+            done += moved.moved;
+            if (moved.moved <= 1e-9 || !moved.ok()) break;
+        }
+        // The track ended there: no wire past it.
+        if (done < limit - 0.1) runs.push_back({done, done, FileWire::none});
+        return runs;
+    };
+    TrackTraveller turned = lead;
+    turned.reverse();
+    std::vector<Run> runs;
+    const auto back = walk(turned, behind);
+    for (auto it = back.rbegin(); it != back.rend(); ++it) runs.push_back({-it->to, -it->from, it->wire});
+    for (const auto& run : walk(lead, ahead)) {
+        if (!runs.empty() && runs.back().wire == run.wire) runs.back().to = run.to;
+        else runs.push_back(run);
+    }
+    for (std::size_t i = 0; i < runs.size(); ++i) {
+        if (runs[i].wire != FileWire::neutral) continue;
+        const bool before = i > 0, after = i + 1 < runs.size();
+        if ((!before && !after) || (before && runs[i - 1].wire != FileWire::ac) || (after && runs[i + 1].wire != FileWire::ac)) continue;
+        out.push_back({runs[i].from, runs[i].to, before, after});
+    }
+    return out;
 }
 
 std::vector<Electrification::Stretch> Electrification::stretches(const std::uint32_t node) const {

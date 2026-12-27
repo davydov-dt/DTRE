@@ -207,8 +207,7 @@ void TrackMapWindow::draw_window() {
         map_->set_scale(1e-6);
         map_->fit(points, 1.5);
     }
-    ui::wrapped_hint(tr("A click chooses the track object there and takes the camera to it; the wheel zooms, a right drag pans. Red rings: "
-                        "errors, yellow: warnings (the kinds the Problems window shows)."));
+    ui::wrapped_hint(tr("A click chooses the object there. Red rings: errors, yellow: warnings."));
 
     // The chosen track objects over the track.
     map_->lines.clear();

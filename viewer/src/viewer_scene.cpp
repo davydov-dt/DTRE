@@ -20,15 +20,19 @@
 
 #ifdef OPENRTS_HAS_WGPU
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <limits>
+#include <future>
 #include <thread>
 #include <iostream>
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <sstream>
 #include <optional>
 #include <tuple>
@@ -42,7 +46,9 @@
 #include <openrts/formats/terrain.hpp>
 #include <openrts/audio/world_sounds.hpp>
 #include <deque>
+#include <unordered_map>
 #include <unordered_set>
+#include <openrts/renderer/benchmark_overrides.hpp>
 #include <openrts/renderer/photometric.hpp>
 #include <openrts/renderer/weather_particles.hpp>
 #include <openrts/renderer/bc7.hpp>
@@ -89,6 +95,7 @@
 #include "viewer_state.hpp"
 #include "track_control.hpp"
 #include "inspector.hpp"
+#include "desks.hpp"
 #include "tape_view.hpp"
 #include "net_session.hpp"
 #include "chat_window.hpp"
@@ -103,6 +110,7 @@
 #include "thunder_view.hpp"
 #include "weather_cycle.hpp"
 #include "scene_lists.hpp"
+#include "still_objects.hpp"
 #include "update_parts.hpp"
 
 #include <openrts/ui/weather_controls.hpp>
@@ -184,6 +192,40 @@ void apply_snapshot(const net::Snapshot& snapshot, simulation::TrackNetwork& net
     return directory.resolve(name).value_or(directory);
 }
 
+// A route with no environment of its own (one made from nothing in the map
+// editor: no ENVFILES, no Environment block): openRTS's, so that the world
+// is lit and openRTS's sky is drawn. A sun up from 05:00 to 21:00 and a
+// moon for the night; no dome's layers and no textures (RTS's sky then
+// shows the sun's colour only), no rain or snow of its own.
+[[nodiscard]] const formats::EnvironmentDefinition& builtin_environment() {
+    static const formats::EnvironmentDefinition made = [] {
+        formats::EnvironmentDefinition e;
+        e.fog_distance = 4000.0f;
+        e.fog_day_colour = 0xFFB4C4D4u;
+        e.fog_night_colour = 0xFF05070Au;
+        formats::SkySatellite sun;
+        sun.low_scale = 150;
+        sun.high_scale = 100;
+        sun.rise_position = 90;
+        sun.rise_time = 5 * 3600;
+        sun.set_time = 21 * 3600;
+        sun.direct_colours[0] = 0xFFB0A27Cu, sun.direct_colours[1] = 0xFFFFFFFFu, sun.direct_colours[2] = 0xFFB0A688u;
+        sun.ambient_colours[0] = 0xFF666460u, sun.ambient_colours[1] = 0xFF808080u, sun.ambient_colours[2] = 0xFF666460u;
+        sun.light = true;
+        formats::SkySatellite moon;
+        moon.low_scale = 80;
+        moon.high_scale = 70;
+        moon.rise_position = 90;
+        moon.rise_time = 21 * 3600 - 86400; // before the midnight, as the parser keeps it
+        moon.set_time = 5 * 3600;
+        moon.direct_colours[0] = 0xFF15151Bu, moon.direct_colours[1] = 0xFF0A0A0Au, moon.direct_colours[2] = 0xFF15151Bu;
+        moon.ambient_colours[0] = 0xFF171717u, moon.ambient_colours[1] = 0xFF101010u, moon.ambient_colours[2] = 0xFF171717u;
+        e.satellites = {sun, moon};
+        return e;
+    }();
+    return made;
+}
+
 // The world a scenario's events see (ActivityView): the trains by their
 // scenario ids (TrainView), the signals by their world objects.
 class SceneActivityWorld final : public ActivityWorld {
@@ -254,6 +296,12 @@ public:
     }
     void modify_velocity(const ActivityTrainId train, const float speed, const float acceleration, const float deceleration) override {
         trains_.activity_modify_velocity({train.service, train.train}, speed, acceleration, deceleration);
+    }
+    void ignore_signals(const ActivityTrainId train, const bool on) override {
+        trains_.activity_ignore({train.service, train.train}, on, std::nullopt);
+    }
+    void ignore_speed_limits(const ActivityTrainId train, const bool on) override {
+        trains_.activity_ignore({train.service, train.train}, std::nullopt, on);
     }
     void wait_here(const ActivityTrainId train, const double time) override {
         trains_.activity_wait_here({train.service, train.train}, time);
@@ -333,6 +381,22 @@ public:
         }
         return rts_config_;
     }
+    // Its game window, asked for every frame (rts_pixels_per_pixel): read
+    // from the text once.
+    struct RtsWindow {
+        float fov = 45.0f; // vertical, degrees
+        bool fullscreen = true;
+        float height = 768.0f; // pixels
+    };
+    [[nodiscard]] const RtsWindow& rts_window() const {
+        if (!rts_window_) {
+            const auto& config = rts_config();
+            rts_window_ = RtsWindow{.fov = rts_config_value(config, "fov").value_or(45.0f),
+                                    .fullscreen = rts_config_value(config, "fullscreen").value_or(1.0f) != 0.0f,
+                                    .height = rts_config_value(config, "windowheight").value_or(768.0f)};
+        }
+        return *rts_window_;
+    }
 
     // Hands this frame's VFS changes to the model library; they returned
     // for the rest of the scene.
@@ -370,6 +434,7 @@ public:
 private:
     mutable std::string rts_config_;
     mutable bool rts_config_read_ = false;
+    mutable std::optional<RtsWindow> rts_window_;
     SceneContent content_;
     std::size_t last_changes_ = 0;
 };
@@ -381,6 +446,9 @@ public:
         : content_(std::move(content)), asset_(std::move(asset)), path_(asset_->source_path) {}
 
     [[nodiscard]] std::string_view title() const override { return "Shape model"; }
+    // The game's files for the editor's windows that need no route (its
+    // consist editor: docs/consist-editor.md, "Without a route").
+    [[nodiscard]] std::shared_ptr<const core::Vfs> shared_vfs() const override { return content_.vfs(); }
 
     [[nodiscard]] std::string attach(const SceneGpu& gpu, ViewerCamera& camera) override {
         frame_vertices(camera, asset_->model);
@@ -464,11 +532,13 @@ public:
     RouteScene(SceneContent content,
                core::VirtualPath route,
                const formats::RoutePosition origin,
+               const formats::RouteGeo& geo,
                std::vector<formats::RouteEnvironment> environments,
                std::unique_ptr<simulation::TrackNetwork> network)
         : content_(std::move(content)),
           route_(std::move(route)),
           origin_(origin),
+          geo_(geo),
           environments_(std::move(environments)) {
         if (network) track_.emplace(std::move(network), origin_);
         // A console's game: its window docks the АРМ's windows and has its fonts (arm_console.hpp).
@@ -495,8 +565,7 @@ public:
         streamer_ = std::make_unique<renderer::RouteStreamer>(content_.vfs(), route_, origin_, draw_distance_now() > 1900.0f ? tile_radius + 1 : tile_radius);
         streamer_->update(origin_);
         library_ = std::make_unique<renderer::ModelLibrary>(gpu.models, content_.vfs(), streamer_->texture_directories());
-        model_cache_.clear();
-        model_cache_generation_ = ~std::uint64_t{0};
+        still_.clear();
         scene_lists_.clear();
 
         sky_renderer_ = std::make_unique<renderer::SkyRenderer>(gpu.device, gpu.target_format);
@@ -539,7 +608,8 @@ public:
         if (!probe_->ready()) probe_.reset();
         if (track_) {
             track_->attach(gpu.device, gpu.target_format);
-            signals_ = std::make_unique<SignalView>(content_.vfs(), route_, origin_, track_->network());
+            // Where cars are loaded and unloaded: a network game's server tells it.
+            signals_ = std::make_unique<SignalView>(content_.vfs(), route_, origin_, track_->network(), content_.connection() == nullptr);
             // Objects whose model is found nowhere: a list in the user data folder.
             missing_models_ = std::make_unique<MissingModels>(content_.vfs(), route_);
             signals_->attach(gpu.device, gpu.target_format);
@@ -565,6 +635,7 @@ public:
         camera.fly = true;
         if (track_) {
             train_ = std::make_unique<TrainView>(content_.vfs(), route_, origin_, track_->network());
+            train_->set_desks(&desks_);
             // The cars' data before a train is built (the server's steps,
             // mods/train_spawn.hpp; single player's trains.Spawning).
             train_->set_car_spawning([this](const mods::SpawnTrain& draft, const mods::SpawnBuild& build) { return mod_world()->spawn(draft, build); });
@@ -598,7 +669,7 @@ public:
             // Signals beyond a routed train's reserved way stay at danger.
             if (signals_) {
                 signals_->set_authority([dispatcher = &train_->dispatcher()](const simulation::Train& train) {
-                    return dispatcher->authority_ahead(train.id());
+                    return dispatcher->reserved_way(train.id());
                 });
                 // The keyboard-driven train is the player's (RTS type 1).
                 signals_->set_player([trains = train_.get()](const simulation::Train& train) { return trains->is_player(train.id()); });
@@ -638,9 +709,9 @@ public:
                                 net->send_command("signal " + std::to_string(item) + " " +
                                                   (aspect ? std::to_string(static_cast<int>(*aspect)) : std::string("auto")));
                             },
-                            .place_consist = [net = net_.get(), vfs = content_.vfs()](
-                                                 const std::string& consist, const simulation::TrackLocation& front,
-                                                 const TrackControl::NetworkActions::PlaceOptions& options) {
+                            .place_consist = [net = net_.get(), trains = train_.get(), vfs = content_.vfs()](const std::string& consist,
+                                                                                    const simulation::TrackLocation& front,
+                                                                                    const TrackControl::NetworkActions::PlaceOptions& options) {
                                 // By its cars, not its name: the consist is the
                                 // dispatcher's, the server needs only the cars' files.
                                 std::string error;
@@ -651,10 +722,8 @@ public:
                                     place->number = options.number;
                                     place->kind = options.kind;
                                     place->state = options.state;
-                                    if (!place->cars.empty()) {
-                                        if (options.chocks & 1) place->cars.front().chocks |= 1;
-                                        if (options.chocks & 2) place->cars.back().chocks |= 2;
-                                    }
+                                    put_chocks(*place, options.chocks);
+                                    trains->name_own_cargo(*place, options.own_cargo);
                                     net->send_place(*place);
                                 } else {
                                     net->note(consist + ": " + error);
@@ -671,42 +740,62 @@ public:
                                             const simulation::TrackLocation& to) -> std::string {
                                 const auto id = net->server_train(train);
                                 const auto* t = trains->train_by_id(train);
-                                if (!id || !t || !t->placed()) return {};
+                                if (!id || !t || !t->placed()) return tr("the train is not on the track");
+                                // Another train on the way: the first one met
+                                // along the leg (its cars looked at every 5 m).
+                                const auto blocker = [&](const simulation::RouteLeg& leg) -> std::optional<std::string> {
+                                    for (const auto& s : trains->summaries()) {
+                                        if (s.id == train) continue;
+                                        const auto* other = trains->train_by_id(s.id);
+                                        const auto front = other && other->placed() ? other->front_end() : std::nullopt;
+                                        if (!front) continue;
+                                        auto walk = *front;
+                                        walk.reverse();
+                                        for (double done = 0.0; done <= other->length() + 0.1; done += 5.0) {
+                                            if (const auto at = leg.locate(walk.node(), walk.offset()); at && *at > 1.0) return s.name;
+                                            if (!walk.move((std::min)(5.0, other->length() - done + 0.1)).ok()) break;
+                                        }
+                                    }
+                                    return std::nullopt;
+                                };
                                 std::optional<simulation::TrainRoute> best;
                                 bool rear_first = false;
+                                std::string blocked;
                                 for (const bool rear : {false, true}) {
                                     const auto end = rear ? t->rear_end() : t->front_end();
                                     if (!end) continue;
                                     simulation::PathPlan plan;
                                     plan.name = "route";
                                     plan.start = {end->node(), end->offset(), rear ? !end->forward() : end->forward()};
-                                    for (const auto& point : via)
-                                        plan.points.push_back(
-                                            {.kind = simulation::PlanPointKind::end, .node = point.node, .offset = point.offset});
+                                    // The points to pass, marked in any order, then the end.
+                                    for (const auto& p : via) plan.points.push_back({.kind = simulation::PlanPointKind::via, .node = p.node, .offset = p.offset});
                                     plan.points.push_back({.kind = simulation::PlanPointKind::end, .node = to.node, .offset = to.offset});
-                                    auto route = simulation::build_route(*network, plan);
-                                    if (!route.ok() || route.legs.size() != via.size() + 1) continue;
-                                    double length = 0.0;
-                                    for (const auto& leg : route.legs) length += leg.length();
-                                    if (!best || length < [&] {
-                                            double was = 0.0;
-                                            for (const auto& leg : best->legs) was += leg.length();
-                                            return was;
-                                        }()) {
+                                    auto route = simulation::build_route(*network, simulation::order_points(*network, std::move(plan)));
+                                    if (!route.ok() || route.legs.size() != 1) continue;
+                                    // Not through a train standing there (testers
+                                    // 2026-11-21: the shortest way ran through them).
+                                    if (const auto who = blocker(route.legs[0])) {
+                                        if (blocked.empty()) blocked = *who;
+                                        continue;
+                                    }
+                                    if (!best || route.legs[0].length() < best->legs[0].length()) {
                                         best = std::move(route);
                                         rear_first = rear;
                                     }
                                 }
-                                if (!best) return trf("train %u: no way to there", id);
-                                for (const auto& leg : best->legs) {
-                                    for (const auto& j : leg.junctions) {
-                                        const auto* state = network->junction(j.junction);
-                                        if (state && state->selected != j.branch) net->request_junction(j.junction, j.branch);
-                                    }
+                                if (!best) {
+                                    const auto text = blocked.empty() ? trf("train %u: no way to there", id)
+                                                                      : trf("train %u: the way runs into %s; add a point to pass round it", id, blocked.c_str());
+                                    net->note(text);
+                                    return text;
                                 }
-                                float length = 0.0f;
-                                for (const auto& leg : best->legs) length += static_cast<float>(leg.length());
-                                net->send_route(id, length, rear_first);
+                                // The train's old route first lets its switches go.
+                                if (net->route_left(id)) net->send_route(id, -1.0f, false);
+                                for (const auto& j : best->legs[0].junctions) {
+                                    const auto* state = network->junction(j.junction);
+                                    if (state && state->selected != j.branch) net->request_junction(j.junction, j.branch);
+                                }
+                                net->send_route(id, static_cast<float>(best->legs[0].length()), rear_first);
                                 return {};
                             },
                             .cancel_route = [net = net_.get()](const std::uint64_t train) {
@@ -890,6 +979,8 @@ public:
                     std::cout << trf("train: %s", error.c_str()) << '\n';
                 } else if (const auto* path = train_->find_path(content_.path())) {
                     train_->select_path(*path);
+                } else if (content_.path().empty()) {
+                    train_->request_start(); // a route with no paths: by its start
                 } else {
                     std::cout << trf("train: no path '%s' on the route", content_.path().c_str()) << '\n';
                 }
@@ -960,8 +1051,7 @@ public:
         train_glows_.reset();
         train_glow_textures_.clear();
         probe_.reset();
-        model_cache_.clear();
-        model_cache_generation_ = ~std::uint64_t{0};
+        still_.clear();
         scene_lists_.clear();
         library_.reset();
         streamer_.reset();
@@ -973,6 +1063,7 @@ public:
         SceneClock clock = given;
         apply_dynamic_weather(clock);
         last_clock_ = clock;
+        time_ahead_ = 0.0;
         OPENRTS_ZONE("scene: update");
         if (input.toggle_labels) labels_ = !labels_;
         rebase_near(camera, input.game_camera);
@@ -1042,6 +1133,7 @@ public:
         // The editor's live world: its Hierarchy and Inspector; this one's
         // properties the Model window of its active object.
         if (input.editor) inspector_.set_objects_mode(input.editor_objects, input.editor_active_object);
+        inspector_.set_claimed(input.editor_tree, input.editor_properties);
         inspector_.set_shared_undo(input.editor ? input.editor_undo : nullptr);
         editor_objects_ = input.editor_objects;
         editor_marks_ = input.editor_marks;
@@ -1054,21 +1146,20 @@ public:
         ViewerCamera& train_camera = input.game_camera ? *input.game_camera : camera;
         // A car's light the lamps' editor held on goes back to its rules.
         if (train_ && !inspector_.open()) train_->hold_car_light(0, 0, std::nullopt);
+        if (train_ && editor_lamp_ >= 0 && editor_consist_id_ != 0) {
+            const auto cars = train_->inspected_cars(editor_consist_id_);
+            const auto it = std::find_if(cars.begin(), cars.end(), [&](const auto& car) { return core::fold_case(car.file) == editor_lamp_car_; });
+            if (it != cars.end()) train_->hold_car_light(editor_consist_id_, it->index, std::pair{static_cast<std::size_t>(editor_lamp_), std::size_t{0}});
+        }
         // The inspector or the editor chooses models by their meshes: kept
         // from now on (ModelRenderer::editor_resources), the models made
         // without them made again (ModelLibrary).
         if (inspector_.open() || input.editor) scene_models.want_editor_resources();
         if (input.tape_window) tape_view_.toggle();
+        desks_.read(clock.elapsed, train_ && train_->cab_hands() != nullptr);
         // The ray under the mouse, from the last frame's camera.
         std::optional<glm::vec3> direction;
-        if (input.pointer) {
-            const auto inverse = glm::inverse(last_view_projection_);
-            const glm::vec4 far = inverse * glm::vec4{input.pointer_x, input.pointer_y, 0.5f, 1.0f};
-            if (std::abs(far.w) > 1e-9f) {
-                const glm::vec3 to = glm::vec3(far) / far.w - last_eye_;
-                if (glm::length(to) > 1e-6f) direction = glm::normalize(to);
-            }
-        }
+        if (input.pointer) direction = ray_at(input.pointer_x, input.pointer_y);
         // The inspector choosing with a click: the click is its, not a control's.
         bool click = input.click;
         // The lamps' gizmo first: a lamp's marker, a handle dragged while
@@ -1189,7 +1280,10 @@ public:
                 train_->focus_car_at(last_eye_, last_view_projection_, {input.pointer_x, input.pointer_y}, train_camera);
             }
             train_->set_display_clock(clock.time_of_day_exact);
+            train_->set_pace(clock.pace);
             train_->update(input, train_camera, clock.elapsed, *library_, audio_);
+            // With no train to run the time goes as fast as asked.
+            time_ahead_ = train_->ran() ? train_->time_ahead() : static_cast<double>(clock.elapsed) * (clock.pace - 1);
             // --load: the saved game once the world stands (a scenario's
             // trains placed, its start not run: the save has its state).
             if (!content_.load_game().empty() && !start_game_loaded_ && loading_.done
@@ -1203,19 +1297,23 @@ public:
                 // screen is gone; then the events every frame.
                 SceneActivityWorld world(*train_, signals_ ? signals_->system() : nullptr);
                 if (!activity_->started() && train_->activity_started() && loading_.done) activity_->start(clock.time_of_day_exact, world);
-                activity_->update(clock.elapsed, clock.time_of_day_exact, world);
+                activity_->update(clock.elapsed, clock.time_of_day_exact, world, clock.elapsed + static_cast<float>(time_ahead_));
             }
         }
+        desks_.answer(train_ ? train_->cab_hands() : nullptr, train_ ? train_->cab_panel() : CabPanel{}, clock.elapsed);
         parts.mark(UpdatePart::train);
         if (signals_) {
             const auto trains = train_ ? train_->trains() : std::vector<const simulation::Train*>{};
             OPENRTS_ZONE("signals");
-            signals_->update(clock.elapsed, train_ ? train_->train() : nullptr, trains, camera.eye());
+            signals_->update((std::min)(clock.elapsed, 0.25f) + static_cast<float>(time_ahead_), train_ ? train_->train() : nullptr, trains, camera.eye());
             if (signals_->system()) {
                 if (!alsn_) alsn_ = std::make_unique<simulation::AlsnSystem>();
                 alsn_->update(*signals_->system(), trains, clock.elapsed);
             }
-            if (train_) train_->set_alsn(alsn_.get());
+            if (train_) {
+                train_->set_alsn(alsn_.get());
+                if (auto found = signals_->take_pickups()) train_->find_car_works(std::move(found->database), std::move(found->pickups));
+            }
             // OPENRTS_TEST_HELD_SIGNALS (automated runs): every 5 s the heads
             // a scenario holds (SignalOverride), as they show.
             if (static const bool trace = std::getenv("OPENRTS_TEST_HELD_SIGNALS") != nullptr; trace && signals_->system()) {
@@ -1274,9 +1372,18 @@ public:
             terrain_->update_water(clock.elapsed, camera.eye());
         }
         if (sky_simulation_) {
+            // openRTS's own sun: its colours steady in both (RTS's formula
+            // would tint them), its height by a place on the map.
+            // A route with a point of its own on the globe: by its latitude.
+            const bool own = environment_ == &builtin_environment();
+            const auto place = geo_.anchor() ? geo_.geo_point(camera_position.tile_x, camera_position.tile_z, camera_position.x, camera_position.z)
+                                             : std::nullopt;
+            const auto row = place ? renderer::rts::latitude_row(place->latitude)
+                             : own ? renderer::rts::own_sky_row(camera_position.tile_z)
+                                   : camera_position.tile_z;
             // The physically based path lights by the sun's steady colours
             // (rts_sky.cpp: RTS's leap about with the time of day).
-            sky_state_ = sky_simulation_->update(clock.time_of_day_exact, clock.elapsed, camera_position.tile_z, clock.season, experimental_);
+            sky_state_ = sky_simulation_->update(clock.time_of_day_exact, clock.elapsed, row, clock.season, experimental_ || own);
         }
         // A thunderstorm: the game's (or the server's) with the rain.
         storm_ = clock.weather == renderer::rts::Weather::rain && (clock.storm || (net_ && net_->server_storm()));
@@ -1327,6 +1434,7 @@ public:
             sky.elapsed = clock.elapsed * std::clamp(clock.time_speed, 0.0f, 60.0f);
             // The dynamic weather's storm darkens the clouds as it gathers.
             sky.storm = dynamic_weather_ ? std::clamp(weather_cycle().shown.storm, 0.0f, 1.0f) : storm_ ? 1.0f : 0.0f;
+            if (bare_ground_) sky.ground_below = (std::max)(static_cast<float>(camera_position.y), 2.0f);
             sky.flash_id = sky_flash_id_;
             sky.flash_at = sky_flash_at_;
             sky.flash = sky_flash_;
@@ -1364,6 +1472,7 @@ public:
         // Night, season and weather for the models' alternative textures
         // (TEXTURES\NIGHT, \WINTER, ...): RTS reloads them when night falls.
         const renderer::TextureVariant variant{.night = sky_state_ && sky_state_->night && renderer::night_textures(),
+                                               .night_over_day = renderer::night_over_day(),
                                                .season = clock.season,
                                                .weather = clock.weather};
         library_->set_texture_variant(variant);
@@ -1379,6 +1488,9 @@ public:
             forest_distance_ = distance;
             library_->reload_extension(".forest");
         }
+        // The editor's road through a forest: once it is let be, the trees
+        // are planted again off it.
+        if (!changed_structures_.empty() && std::chrono::steady_clock::now() - structures_changed_ > std::chrono::milliseconds(500)) replant_forests();
         // The terrain's tiles changed (a build of the project): drawn and
         // stood on as they are now.
         if (const auto changed = content_.forward_changes(*library_); !changed.empty()) {
@@ -1486,7 +1598,7 @@ public:
             coupler_sounds_->update(clock.elapsed, jerks, camera.eye(), audio_, outside_gain);
         }
         if (roads_ && effects_.traffic) roads_->update(clock.elapsed, streamer_->visible_instances(), scene_lists_.spawners(), crossings_.get(), *library_);
-        if (cargo_ && train_) cargo_->update(clock.elapsed, streamer_->visible_instances(), scene_lists_.pickups(), *library_, *train_, camera.eye(), audio_, outside_gain);
+        if (cargo_ && train_) cargo_->update(clock.elapsed + static_cast<float>(time_ahead_), streamer_->visible_instances(), scene_lists_.pickups(), *library_, *train_, camera.eye(), audio_, outside_gain);
         parts.mark(UpdatePart::world);
         refresh_wind();
         if (precipitation_ || smoke_) {
@@ -1519,17 +1631,17 @@ public:
                 precipitation_->update(clock.elapsed, camera.eye(), right, effects_.precipitation ? amount : 0.0f, opaque);
             }
             if (smoke_) {
-                std::vector<ExhaustSource> sources;
-                if (train_ && effects_.smoke) train_->collect_exhausts(sources);
-                smoke_->update(clock.elapsed, sources, opaque);
+                exhausts_.clear();
+                if (train_ && effects_.smoke) train_->collect_exhausts(exhausts_, camera.eye(), culling_ ? draw_distance_now() : 0.0f);
+                smoke_->update(clock.elapsed, exhausts_, opaque);
             }
             // The lying snow blown up from under the wheels.
             if (snow_dust_) {
-                std::vector<ExhaustSource> sources;
+                exhausts_.clear();
                 // With the air round the eye its own grains instead (PrecipitationView).
                 if (train_ && !(precipitation_ && precipitation_->air_on()))
-                    train_->collect_snow_dust(sources, snow_cover_, effects_.snow_dust, camera.eye());
-                snow_dust_->update(clock.elapsed, sources, opaque);
+                    train_->collect_snow_dust(exhausts_, snow_cover_, effects_.snow_dust, camera.eye());
+                snow_dust_->update(clock.elapsed, exhausts_, opaque);
             }
         }
         // The snow lying on the models (their materials' snow maps): it
@@ -1694,7 +1806,7 @@ public:
             }
         }
         return {
-            .lighting = lighting,
+            .lighting = std::move(lighting),
             .clear_colour = clear,
             .time_of_day_applies = true,
             .cloud_shadow = native_sky_on() ? native_sky_->cloud_shadow() : renderer::CloudShadow{},
@@ -1703,7 +1815,9 @@ public:
         };
     }
 
-    // Sky first (no depth test), then terrain; models follow.
+    // Sky first (no depth test), then terrain; models follow. The new
+    // renderer's terrain after the solid models (draw_after_solids), unless a
+    // see-through water layer lies on it.
     void draw_background(const WGPURenderPassEncoder pass, const FrameView& frame) override {
         // openRTS's own sky is drawn after the opaque objects instead
         // (draw_before_translucent), where only the sky is left; the RTS
@@ -1717,11 +1831,20 @@ public:
                 sky_renderer_->render(pass, frame.projection, frame.view, *sky_state_);
             }
         }
-        if (terrain_) {
-            renderer::gpu_group_mark(pass, renderer::GpuGroup::terrain);
-            terrain_->set_sky_probe(sky_renderer_ ? sky_renderer_->reflection_probe() : nullptr);
-            terrain_->render(pass, frame.projection * frame.view, environment().lighting, frame.effects);
-        }
+        terrain_after_solids_ =
+            experimental_ && renderer::ground_after_models() && terrain_ && !terrain_->lays_clear_water(frame.projection * frame.view);
+        if (!terrain_after_solids_) draw_terrain(pass, frame);
+    }
+
+    void draw_after_solids(const WGPURenderPassEncoder pass, const FrameView& frame) override {
+        if (std::exchange(terrain_after_solids_, false)) draw_terrain(pass, frame);
+    }
+
+    void draw_terrain(const WGPURenderPassEncoder pass, const FrameView& frame) {
+        if (!terrain_) return;
+        renderer::gpu_group_mark(pass, renderer::GpuGroup::terrain);
+        terrain_->set_sky_probe(sky_renderer_ ? sky_renderer_->reflection_probe() : nullptr);
+        terrain_->render(pass, frame.projection * frame.view, environment().lighting, frame.effects);
     }
 
     void draw_depth(const WGPURenderPassEncoder pass, const std::uint32_t slot, const glm::mat4& view_projection,
@@ -1739,7 +1862,7 @@ public:
 
     void submit(ModelRenderer& renderer, const FrameView& frame) override {
         OPENRTS_ZONE("scene: submit");
-        // The terrain is drawn before (draw_background): it takes the path from the next frame.
+        // The terrain draws by the models' path, in this frame's main pass already.
         if (terrain_) terrain_->set_shading_path(renderer.shading_path());
         experimental_ = renderer.shading_path() == renderer::ShadingPath::experimental;
         last_view_projection_ = frame.steady_projection.value_or(frame.projection) * frame.view;
@@ -1758,62 +1881,37 @@ public:
         renderer.set_cover(cover);
         const float caster_range = (std::max)(frame.shadow_range, cover ? precipitation_->cover_range() : 0.0f);
 
-        update_grass_blockers(frame.eye);
         drawn_instances_ = 0;
-        // Which instances are drawn, or only cast a shadow into view: decided
-        // on the workers (the library is only read meanwhile), applied below
-        // in order on this thread.
         const auto& visible = streamer_->visible_instances();
-        picks_.resize(visible.size());
-        // Each instance's model, found once a set of tiles (a model loaded
-        // later is looked for until it is there; a reload keeps its slot).
-        if (model_cache_generation_ != streamer_->visible_generation() || model_cache_.size() != visible.size()) {
-            model_cache_.assign(visible.size(), nullptr);
-            model_cache_generation_ = streamer_->visible_generation();
-        }
-        const auto decide = [&](const std::size_t from, const std::size_t to) {
-            for (std::size_t k = from; k < to; ++k) {
-                const auto& instance = visible[k];
-                auto* model = model_cache_[k];
-                if (!model) model = model_cache_[k] = library_->find(instance.source_path);
-                picks_[k] = {model, Pick::skip};
-                if (!model) continue;
-                const auto bounds = model->bounds();
-                const auto center = glm::vec3{instance.transform * glm::vec4{bounds.center, 1.0f}};
-                if (culling_ && beyond_draw_distance(center, bounds.radius, frame.eye)) continue;
-                if (culling_ && !frustum.intersects_sphere(center, bounds.radius)) {
-                    // Out of view but near: it may still cast a shadow into it.
-                    if (caster_range > 0.0f && glm::distance(center, frame.eye) - bounds.radius < caster_range)
-                        picks_[k].kind = Pick::shadow;
-                    continue;
-                }
-                picks_[k].kind = Pick::draw;
-            }
-        };
-        constexpr std::size_t chunk = 512;
-        if (frame.pool && visible.size() > chunk) {
-            std::vector<std::function<void()>> tasks;
-            for (std::size_t from = 0; from < visible.size(); from += chunk)
-                tasks.emplace_back([&decide, from, &visible] { decide(from, (std::min)(from + chunk, visible.size())); });
-            frame.pool->start(std::move(tasks));
-            frame.pool->wait();
+        still_.refresh(*streamer_, origin_, *library_, renderer, [this](const renderer::StreamedInstance& instance) {
+            using Kind = formats::WorldObjectKind;
+            return instance.kind == Kind::signal || instance.kind == Kind::level_crossing
+                   || (instance.static_flags & renderer::rts::static_flag_animate) != 0 || (track_ && track_->is_switch(instance));
+        });
+        update_grass_blockers(frame.eye);
+        // Those in view, and with `caster_range` those out of it but near:
+        // they may still cast a shadow into it.
+        if (culling_) {
+            renderer::cull_spheres(still_.spheres(), frustum, frame.eye, draw_distance_now(), caster_range, seen_);
         } else {
-            decide(0, visible.size());
+            seen_.resize(visible.size());
+            for (std::size_t k = 0; k < visible.size(); ++k) seen_[k] = {static_cast<std::uint32_t>(k), true};
         }
-        for (std::size_t k = 0; k < visible.size(); ++k) {
-            const auto& pick = picks_[k];
-            if (pick.kind == Pick::skip) continue;
-            const auto& instance = visible[k];
-            auto* model = pick.model;
-            // Its tag (the instance's place + 1): its lamps carry it (collect_lights).
-            const auto owner = static_cast<std::uint32_t>(k + 1);
-            if (pick.kind == Pick::shadow) {
-                renderer.submit_shadow_caster(*model, instance.transform);
-                renderer.set_world_object(instance.static_flags, instance.kind == formats::WorldObjectKind::transfer);
-                renderer.set_owner(owner);
+        const bool cranes = cargo_ && cargo_->cranes_work();
+        for (const auto [k, in_view] : seen_) {
+            if (!in_view) {
+                renderer.submit_still(k, true);
                 continue;
             }
-
+            auto* model = still_.model(k);
+            if (!model) continue;
+            ++drawn_instances_;
+            // Nearly all are at rest and whole, as the renderer keeps them.
+            if (!still_.special(k) && !cranes) {
+                renderer.submit_still(k);
+                continue;
+            }
+            const auto& instance = visible[k];
             // Switch shapes follow their junction; other shapes stay at rest.
             // Switch blades and crossing gates move: the sun's shadow cache
             // draws them every frame.
@@ -1829,8 +1927,8 @@ public:
                 renderer.set_moving(true);
                 renderer.submit(*model, instance.transform, *crane);
                 renderer.set_moving(false);
-            } else if (const auto hidden = signals_ ? signals_->hidden_parts(instance, *library_)
-                                                    : std::vector<renderer::NodeAdjustment>{};
+            } else if (const auto hidden = signals_ ? signals_->hidden_parts(instance, *model)
+                                                    : std::span<const renderer::NodeAdjustment>{};
                        !hidden.empty()) {
                 renderer.submit(*model, instance.transform, hidden);
             } else if (const auto looped = (instance.static_flags & renderer::rts::static_flag_animate) != 0 ? model->animation()
@@ -1838,19 +1936,22 @@ public:
                        looped.frame_count > 0) {
                 // The Animate flag: its animation looped by the game's clock
                 // (stopped with it), at its frame rate. The crossings' lights
-                // stood dark (testers 2026-12-03).
-                const double rate = static_cast<double>((std::max)(looped.frame_rate, 1u));
-                const auto at = static_cast<float>(std::fmod(last_clock_.time_of_day_exact * rate, static_cast<double>(looped.frame_count)));
-                renderer.set_moving(true);
+                // stood dark (testers 2026-12-03). One of a single frame
+                // stands at it: Pavlovsk's gates (a Static rm_vorota2_2.s)
+                // swung by themselves in front of a standing train (testers
+                // 2026-12-27).
+                const float at = renderer::rts::looped_frame(looped.frame_count, looped.frame_rate, last_clock_.time_of_day_exact);
+                renderer.set_moving(looped.frame_count > 1);
                 renderer.submit(*model, instance.transform, at);
                 renderer.set_moving(false);
             } else {
-                renderer.submit(*model, instance.transform);
+                renderer.submit_still(k);
+                continue;
             }
             renderer.set_world_object(instance.static_flags, instance.kind == formats::WorldObjectKind::transfer);
-            renderer.set_owner(owner);
+            // Its tag, as the still objects' (ModelRenderer::set_still).
+            renderer.set_owner(k + 1);
             if (instance.kind == formats::WorldObjectKind::forest) renderer.set_forest(true);
-            ++drawn_instances_;
         }
         // Trains and road traffic move (the sun's shadow cache).
         renderer.set_moving(true);
@@ -1879,6 +1980,7 @@ public:
     }
 
     [[nodiscard]] std::optional<formats::RoutePosition> origin() const override { return origin_; }
+    void set_route_geo(const formats::RouteGeo& geo) override { geo_ = geo; }
 
     // Signal and train light glows where RTS draws its lights (0x408574):
     // after every object of passes -2..2, the glass included, and before the
@@ -2438,6 +2540,7 @@ public:
     void restore_screen_focus() override {
         if (train_) train_->restore_screen_focus();
     }
+    [[nodiscard]] double time_ahead() const override { return time_ahead_; }
     [[nodiscard]] std::optional<double> take_time_of_day() override {
         return net_ ? net_->take_time_of_day() : std::nullopt;
     }
@@ -2447,6 +2550,7 @@ public:
     // "@@ <part>" lines: the junctions, the trains (TrainView::save_game),
     // the scenario (ActivityView::save).
     [[nodiscard]] bool networked() const override { return net_ != nullptr; }
+    [[nodiscard]] bool in_scenario() const override { return activity_ != nullptr; }
     [[nodiscard]] bool networked_without_train() const override { return net_ && net_->without_train(); }
     // The script mods' world (game_mods_world.hpp), made on its first use;
     // its parts asked anew each time (the signals come as they load).
@@ -2458,6 +2562,7 @@ public:
                 .signals = [this]() -> const simulation::SignalSystem* { return signals_ ? signals_->system() : nullptr; },
                 .signal_names = [this]() -> const std::map<std::uint32_t, std::string>* { return signals_ ? &signals_->item_names() : nullptr; },
                 .origin = origin_,
+                .geo = [this] { return geo_; },
                 .route = std::string(route_.filename()),
                 .networked = net_ != nullptr,
                 .server_trains = [this] {
@@ -2843,6 +2948,8 @@ public:
     }
     [[nodiscard]] std::string inspector_report() const override { return inspector_.report(inspector_world()); }
     [[nodiscard]] std::string tape_report() const override { return tape_view_.report(); }
+    void open_desks() override { desks_.open(); }
+    [[nodiscard]] bool desks_open() const override { return desks_.is_open(); }
     void open_air_inspector(const std::size_t car) override {
         if (train_) train_->open_air_inspector(car);
     }
@@ -3065,6 +3172,7 @@ public:
             // The editor's marks only in its Edit tab: the Play tab is the game's picture.
             if (!editor_ || (editor_edit_ && editor_selection_ && !editor_objects_)) inspector_.add_selection_lines(world, pending_lines_);
             if (editor_edit_ && editor_selection_ && editor_objects_) add_editor_marks();
+            if (editor_edit_ && editor_selection_) add_consist_marks();
         }
         // The map editor's Edit tab: its grid and the tiles' borders.
         if (editor_edit_) add_editor_lines(camera);
@@ -3116,19 +3224,24 @@ public:
         // content's SOUND/OPENRTS/CONSOLE/approach_bell.wav (a mod's) when
         // there, else console_bell.cpp's.
         if (net_ && net_->console()) {
-            bool ring = false;
-            for (const auto& a : net_->take_approaches()) ring = console_panel_.approach(a) || ring;
-            if (ring && audio_) {
-                if (!approach_bell_) {
-                    const auto path = core::VirtualPath::parse("SOUND/OPENRTS/CONSOLE/approach_bell.wav");
-                    if (path && assets::exists(*content_.vfs(), *path)) approach_bell_ = audio::SoundBank(content_.vfs()).get(*path);
-                    if (!approach_bell_) approach_bell_ = make_approach_bell();
+            // Two bells: on the way to the signal in front of the home
+            // signal, and past it (testers 2026-12-09), each once a frame.
+            bool far_bell = false, home_bell = false;
+            for (const auto& a : net_->take_approaches())
+                if (console_panel_.approach(a)) (a.section == 1 ? home_bell : far_bell) = true;
+            const auto ring = [&](std::shared_ptr<const audio::AudioClip>& clip, const char* file, const auto& make) {
+                if (!clip) {
+                    const auto path = core::VirtualPath::parse(file);
+                    if (path && assets::exists(*content_.vfs(), *path)) clip = audio::SoundBank(content_.vfs()).get(*path);
+                    if (!clip) clip = make();
                 }
                 // Its volume given: a voice starts silent until set (the
                 // САВПЭ's announcements were played at 0 so, 2026-12-20).
-                if (const auto bell = audio_->play(approach_bell_, audio::VoicePlayback::once, audio::VoiceSpace::flat))
+                if (const auto bell = audio_->play(clip, audio::VoicePlayback::once, audio::VoiceSpace::flat))
                     audio_->set(bell, 1.0f, 1.0f, glm::vec3(0.0f));
-            }
+            };
+            if (far_bell && audio_) ring(approach_bell_, "SOUND/OPENRTS/CONSOLE/approach_bell.wav", [] { return make_approach_bell(); });
+            if (home_bell && audio_) ring(home_bell_, "SOUND/OPENRTS/CONSOLE/approach_bell_home.wav", [] { return make_home_bell(); });
             // The radio calls the chat heard: notices too, a click on one
             // the map to the caller's train.
             for (const auto& c : chat_.take_calls())
@@ -3176,6 +3289,7 @@ public:
             static const std::filesystem::path none;
             tape_view_.draw(train_ && train_->tape_rolling() ? train_->tape_path() : none, content_.root());
         }
+        desks_.draw(train_ ? train_->cab_hands() : nullptr);
         // The game's HUD: not in the map editor's Edit tab.
         if (!editor_edit_) {
             if (train_) train_->draw_hud();
@@ -3362,17 +3476,24 @@ private:
         environment_ = nullptr;
         sky_simulation_.reset();
         sky_state_.reset();
-        if (!entry) return;
 
         const auto envfiles = child(route_, "ENVFILES");
-        auto [it, inserted] = loaded_environments_.try_emplace(entry->file);
-        if (inserted) {
-            it->second = formats::load_environment(*content_.vfs(), child(envfiles, entry->file));
-            if (!it->second.ok()) std::cout << trf("environment '%s' not loaded: %s", entry->file.c_str(), it->second.error.c_str()) << '\n';
+        if (entry) {
+            auto [it, inserted] = loaded_environments_.try_emplace(entry->file);
+            if (inserted) {
+                it->second = formats::load_environment(*content_.vfs(), child(envfiles, entry->file));
+                if (!it->second.ok()) std::cout << trf("environment '%s' not loaded: %s", entry->file.c_str(), it->second.error.c_str()) << '\n';
+            }
+            if (it->second.ok()) environment_ = &it->second;
         }
-        if (!it->second.ok()) return;
-
-        environment_ = &it->second;
+        if (!environment_) {
+            // None of its own (a route made in the map editor), or it does
+            // not read: openRTS's, said once.
+            environment_ = &builtin_environment();
+            environment_name_ = "openRTS";
+            if (!builtin_environment_said_) std::cout << tr("environment: the route has none of its own, openRTS's sun and sky are used") << '\n';
+            builtin_environment_said_ = true;
+        }
         sky_simulation_.emplace(*environment_);
         if (terrain_) {
             // The environment's water over the water patches (RTS 0x4A2144).
@@ -3415,13 +3536,16 @@ private:
     }
 
     ContentView content_;
+    std::future<bool> mounting_; // editor_route_built; before content_ goes
     core::VirtualPath route_;
     formats::RoutePosition origin_;
+    formats::RouteGeo geo_; // where the route is on the globe
     std::vector<formats::RouteEnvironment> environments_;
     std::map<std::string, formats::EnvironmentDefinition> loaded_environments_;
     std::optional<std::pair<renderer::rts::Season, renderer::rts::Weather>> conditions_;
     const formats::EnvironmentDefinition* environment_ = nullptr;
     std::string environment_name_;
+    bool builtin_environment_said_ = false;
     std::unique_ptr<renderer::TerrainRenderer> terrain_;
     audio::AudioEngine* audio_ = nullptr;
     std::unique_ptr<audio::WorldSounds> world_sounds_;
@@ -3515,6 +3639,7 @@ private:
             other->target -= shift;
         }
         if (streamer_) streamer_->set_origin(origin_);
+        grass_blockers_generation_ = ~std::uint64_t{0}; // those round the eye here
         if (terrain_) terrain_->set_origin(origin_);
         if (track_) track_->set_origin(origin_);
         if (train_) train_->set_origin(origin_);
@@ -3542,41 +3667,103 @@ private:
         return otherwise;
     }
 
+    // The consist editor's chosen cars on the track (docs/consist-editor.md):
+    // their models' boxes, the active one brighter.
+    void add_consist_marks() const {
+        if (!train_ || !library_ || editor_consist_id_ == 0 || editor_consist_marks_.empty()) return;
+        static constexpr int edges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        const auto cars = train_->inspected_cars(editor_consist_id_);
+        for (std::size_t i = 0; i < editor_consist_marks_.size(); ++i) {
+            const auto place = editor_consist_marks_[i];
+            if (place >= cars.size() || !cars[place].transform || cars[place].shape.empty()) continue;
+            const auto* model = library_->find(cars[place].shape);
+            if (!model || model->bounds().radius <= 0.0f) continue;
+            const auto bounds = model->bounds();
+            glm::vec3 corners[8];
+            for (int k = 0; k < 8; ++k) {
+                const glm::vec3 local{(k & 1) ? bounds.max.x : bounds.min.x, (k & 2) ? bounds.max.y : bounds.min.y, (k & 4) ? bounds.max.z : bounds.min.z};
+                corners[k] = glm::vec3{*cars[place].transform * glm::vec4{local, 1.0f}};
+            }
+            const bool active = i + 1 == editor_consist_marks_.size();
+            for (const auto& edge : edges) pending_lines_.push_back({corners[edge[0]], corners[edge[1]], active ? 0xff20e0ffu : 0xffffa040u, active ? 2.5f : 1.8f});
+        }
+    }
+
     // The map editor's helper lines in the Edit tab: a grid of 5 m round the
     // camera's foot and the 2048 m tiles' borders near it, laid over the
     // ground, seen through nothing (drawn with the scene's depth).
     // The live world's chosen objects (docs/editor.md 3.1): a world object's
-    // box by its model, the active one brighter; one without a model a cross.
+    // box by its model, the active one brighter; one without a model a cross;
+    // a prefab's copy one box round all that stands in it.
     void add_editor_marks() const {
-        if (!streamer_ || !library_) return;
-        const auto& visible = streamer_->visible_instances();
+        if (!streamer_ || !library_ || editor_marks_.empty()) return;
         constexpr double tile_size = formats::route_tile_size;
-        static constexpr int edges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        // They as they are drawn, by their tile and UiD: one look for all.
+        const auto key_of = [](const std::int32_t tile_x, const std::int32_t tile_z, const std::uint32_t uid) {
+            return std::uint64_t{uid} | std::uint64_t{static_cast<std::uint16_t>(tile_x)} << 32 | std::uint64_t{static_cast<std::uint16_t>(tile_z)} << 48;
+        };
+        std::unordered_map<std::uint64_t, const renderer::StreamedInstance*> drawn;
+        glm::ivec2 low_tile{(std::numeric_limits<int>::max)()}, high_tile{std::numeric_limits<int>::lowest()}; // the marks'
         for (const auto& mark : editor_marks_) {
-            const std::uint32_t colour = mark.active ? 0xff20e0ffu : 0xffffa040u;
-            const float width = mark.active ? 2.5f : 1.8f;
-            const renderer::StreamedInstance* instance = nullptr;
-            if (mark.uid != 0)
-                for (const auto& v : visible)
-                    if (v.uid == mark.uid && v.world_tile_x == mark.tile_x && v.world_tile_z == mark.tile_z) {
-                        instance = &v;
-                        break;
-                    }
-            auto* model = instance ? library_->find(instance->source_path) : nullptr;
-            if (model && model->bounds().radius > 0.0f) {
-                const auto bounds = model->bounds();
-                glm::vec3 corners[8];
-                for (int k = 0; k < 8; ++k) {
-                    const glm::vec3 local{(k & 1) ? bounds.max.x : bounds.min.x, (k & 2) ? bounds.max.y : bounds.min.y, (k & 4) ? bounds.max.z : bounds.min.z};
-                    corners[k] = glm::vec3{instance->transform * glm::vec4{local, 1.0f}};
-                }
-                for (const auto& edge : edges) pending_lines_.push_back({corners[edge[0]], corners[edge[1]], colour, width});
-                continue;
+            if (mark.uid == 0) continue;
+            drawn.emplace(key_of(mark.tile_x, mark.tile_z, mark.uid), nullptr);
+            low_tile = glm::min(low_tile, glm::ivec2{mark.tile_x, mark.tile_z});
+            high_tile = glm::max(high_tile, glm::ivec2{mark.tile_x, mark.tile_z});
+        }
+        if (!drawn.empty())
+            for (const auto& v : streamer_->visible_instances()) {
+                if (v.world_tile_x < low_tile.x || v.world_tile_x > high_tile.x || v.world_tile_z < low_tile.y || v.world_tile_z > high_tile.y) continue;
+                if (const auto it = drawn.find(key_of(v.world_tile_x, v.world_tile_z, v.uid)); it != drawn.end() && !it->second) it->second = &v;
             }
-            // A cross of its axes, a metre each way.
+        using Corners = std::array<glm::vec3, 8>;
+        const auto corners_between = [](const glm::vec3& low, const glm::vec3& high) {
+            Corners out;
+            for (std::size_t k = 0; k < out.size(); ++k) out[k] = {(k & 1) ? high.x : low.x, (k & 2) ? high.y : low.y, (k & 4) ? high.z : low.z};
+            return out;
+        };
+        // Its model's box in the scene (none: not drawn now).
+        const auto box_of = [&](const EditorMark& mark) -> std::optional<Corners> {
+            const auto it = mark.uid != 0 ? drawn.find(key_of(mark.tile_x, mark.tile_z, mark.uid)) : drawn.end();
+            const auto* instance = it != drawn.end() ? it->second : nullptr;
+            const auto* model = instance ? library_->find(instance->source_path) : nullptr;
+            if (!model || model->bounds().radius <= 0.0f) return std::nullopt;
+            auto corners = corners_between(model->bounds().min, model->bounds().max);
+            for (auto& corner : corners) corner = glm::vec3{instance->transform * glm::vec4{corner, 1.0f}};
+            return corners;
+        };
+        const auto add_box = [this](const Corners& corners, const std::uint32_t colour, const float width) {
+            static constexpr int edges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+            for (const auto& edge : edges) pending_lines_.push_back({corners[edge[0]], corners[edge[1]], colour, width});
+        };
+        for (std::size_t i = 0; i < editor_marks_.size(); ++i) {
+            const auto& mark = editor_marks_[i];
+            if (mark.within) continue; // in its copy's box
+            const std::uint32_t colour = mark.open ? 0xffffc785u : mark.active ? 0xff20e0ffu : 0xffffa040u;
+            const float width = mark.open ? 1.2f : mark.active ? 2.5f : 1.8f;
             const glm::vec3 at{static_cast<float>((mark.place.tile_x - origin_.tile_x) * tile_size + mark.place.x - origin_.x),
                                static_cast<float>(mark.place.y - origin_.y),
                                static_cast<float>((mark.place.tile_z - origin_.tile_z) * tile_size + mark.place.z - origin_.z)};
+            if (mark.whole) {
+                // Along the copy's own axes, a little air round it.
+                const auto turn = glm::mat3_cast(mark.rotation), back = glm::transpose(turn);
+                glm::vec3 low{(std::numeric_limits<float>::max)()}, high{std::numeric_limits<float>::lowest()};
+                for (std::size_t k = i + 1; k < editor_marks_.size() && editor_marks_[k].within; ++k)
+                    if (const auto box = box_of(editor_marks_[k]))
+                        for (const auto& corner : *box) {
+                            low = glm::min(low, back * (corner - at));
+                            high = glm::max(high, back * (corner - at));
+                        }
+                if (low.x <= high.x) {
+                    auto corners = corners_between(low - 0.1f, high + 0.1f);
+                    for (auto& corner : corners) corner = at + turn * corner;
+                    add_box(corners, colour, width);
+                    continue;
+                }
+            } else if (const auto box = box_of(mark)) {
+                add_box(*box, colour, width);
+                continue;
+            }
+            // A cross of its axes, a metre each way.
             for (int axis = 0; axis < 3; ++axis) {
                 glm::vec3 d{0.0f};
                 d[axis] = 1.0f;
@@ -3599,10 +3786,14 @@ private:
         if (library_) {
             const auto rebuilt = streamer_->take_rebuilt_models();
             if (!rebuilt.empty()) library_->notify_changes(rebuilt);
+            if (const auto roads = streamer_->take_changed_structures(); !roads.empty()) {
+                changed_structures_.insert(changed_structures_.end(), roads.begin(), roads.end());
+                structures_changed_ = std::chrono::steady_clock::now();
+            }
         }
-        // The grass's blockers and the models' cache looked for again.
+        // The grass's blockers looked for again (the still objects see the
+        // change themselves, StillObjects::refresh).
         grass_blockers_generation_ = ~std::uint64_t{0};
-        model_cache_generation_ = ~std::uint64_t{0};
     }
 
 #ifdef OPENRTS_HAS_IMGUI
@@ -3616,6 +3807,8 @@ private:
         if (!update.tile) {
             if (terrain_) terrain_->set_no_tile(update.tile_x, update.tile_z);
             edited_ground_.erase(key);
+            removed_ground_.insert(key);
+            if (own_ground_) own_ground_->forget(update.tile_x, update.tile_z);
             if (train_) {
                 auto none = std::make_shared<assets::HeightGrid>();
                 none->samples = 2;
@@ -3636,9 +3829,11 @@ private:
                 if (update.cells) terrain_->update_own_cells(update.tile, update.row0, update.column0, update.rows, update.columns);
             }
         }
+        removed_ground_.erase(key);
         auto& grid = edited_ground_[key];
         if (update.whole || !grid || grid->heights.size() != tile.heights.size()) {
             grid = std::make_shared<assets::HeightGrid>(assets::height_grid(tile));
+            if (own_ground_) own_ground_->forget(update.tile_x, update.tile_z);
             if (train_) train_->set_ground_tile(update.tile_x, update.tile_z, grid);
             return;
         }
@@ -3654,10 +3849,14 @@ private:
     }
     [[nodiscard]] bool take_terrain_files_changed() override { return std::exchange(terrain_files_changed_, false); }
     std::map<std::pair<std::int32_t, std::int32_t>, std::shared_ptr<assets::HeightGrid>> edited_ground_;
+    std::set<std::pair<std::int32_t, std::int32_t>> removed_ground_; // the editor's tiles taken off: no ground there
 #else
     [[nodiscard]] bool take_terrain_files_changed() override { return std::exchange(terrain_files_changed_, false); }
 #endif
     bool terrain_files_changed_ = false;
+    void show_bare_ground(const bool on) override { bare_ground_ = on; }
+    // The ground asked with no trains' view (editor_ground): a route with no track.
+    mutable std::unique_ptr<assets::HeightField> own_ground_;
 
     [[nodiscard]] std::vector<EditorObjectId> editor_object_ids() const override {
         std::vector<EditorObjectId> ids;
@@ -3669,8 +3868,30 @@ private:
     }
 
     [[nodiscard]] std::optional<float> editor_ground(const glm::vec3& local) const override {
-        if (!train_) return std::nullopt;
-        return train_->ground_at(local);
+        if (train_) return train_->ground_at(local);
+        // No trains' view: a route with no track yet (one made from nothing
+        // in the map editor). Its ground all the same, so that the first
+        // track and objects land on it: the editor's tiles first, a removed
+        // one no ground, else the route's files.
+        if (!own_ground_)
+            own_ground_ = std::make_unique<assets::HeightField>(
+                [this, route = assets::HeightField::route_tiles(*content_.vfs(), route_)](const std::int32_t x, const std::int32_t z)
+                    -> std::shared_ptr<const assets::HeightGrid> {
+#ifdef OPENRTS_HAS_IMGUI
+                    if (const auto it = edited_ground_.find({x, z}); it != edited_ground_.end()) return it->second;
+                    if (removed_ground_.contains({x, z})) return nullptr;
+#endif
+                    return route(x, z);
+                });
+        constexpr double tile_size = formats::route_tile_size;
+        const double absolute_x = static_cast<double>(origin_.tile_x) * tile_size + origin_.x + local.x;
+        const double absolute_z = static_cast<double>(origin_.tile_z) * tile_size + origin_.z + local.z;
+        const auto tile_x = static_cast<std::int32_t>(std::floor((absolute_x + tile_size * 0.5) / tile_size));
+        const auto tile_z = static_cast<std::int32_t>(std::floor((absolute_z + tile_size * 0.5) / tile_size));
+        const auto height = own_ground_->height(tile_x, tile_z, absolute_x - static_cast<double>(tile_x) * tile_size,
+                                                absolute_z - static_cast<double>(tile_z) * tile_size);
+        if (!height) return std::nullopt;
+        return *height - static_cast<float>(origin_.y);
     }
 
     [[nodiscard]] std::optional<std::pair<glm::vec3, float>> editor_track_near(const glm::vec3& local, const float metres) const override {
@@ -3695,6 +3916,196 @@ private:
                            static_cast<float>((point->tile_z - origin_.tile_z) * tile_size + point->z - origin_.z)};
         return std::pair{at, point->heading};
     }
+
+    [[nodiscard]] std::string editor_show_consist(const std::filesystem::path& file, const glm::vec3& near,
+                                                  std::optional<std::pair<glm::vec3, glm::vec3>>& look) override {
+        if (!train_ || !track_ || !loading_.done) return tr("the route is not loaded yet");
+        if (editor_consist_id_ != 0) {
+            if (train_->remove_train(editor_consist_id_)) std::cout << tr("editor: the consist taken off the track") << std::endl;
+            editor_consist_id_ = 0;
+        }
+        if (file.empty()) {
+            editor_consist_where_.reset();
+            return {};
+        }
+        constexpr double tile_size = formats::route_tile_size;
+        constexpr int reach = 2000; // m
+        auto& network = track_->network();
+        const bool again = editor_consist_where_.has_value();
+        simulation::TrackLocation where;
+        if (again) {
+            where = *editor_consist_where_;
+        } else {
+            const double x = origin_.x + near.x, z = origin_.z + near.z;
+            const auto tx = static_cast<std::int32_t>(std::floor((x + tile_size * 0.5) / tile_size));
+            const auto tz = static_cast<std::int32_t>(std::floor((z + tile_size * 0.5) / tile_size));
+            simulation::TrackPoint target;
+            target.tile_x = origin_.tile_x + tx;
+            target.tile_z = origin_.tile_z + tz;
+            target.x = x - tx * tile_size;
+            target.y = origin_.y + near.y;
+            target.z = z - tz * tile_size;
+            const auto found = network.locate(target, reach);
+            if (!found) return trf("no track within %d m of the Edit camera", reach);
+            where = {found->node, found->offset, true};
+        }
+        // Its front there, its cars behind it: along the track, else against it.
+        const auto name = core::path_text(file);
+        std::string error;
+        std::uint64_t id = 0;
+        double length = 0.0;
+        simulation::TrackPoint head, tail;
+        for (int attempt = 0; attempt < (again ? 1 : 2); ++attempt) {
+            if (attempt == 1) where.forward = !where.forward;
+            error = train_->put_asleep(name, where, id, length, head, tail);
+            if (error.empty()) break;
+        }
+        if (!error.empty()) return error;
+        editor_consist_id_ = id;
+        editor_consist_where_ = where;
+        std::cout << trf("editor: the consist put on the track (%.0f m)", length) << std::endl;
+        // Looked at anew when first put down and when it grew or shrank
+        // (an edit that keeps its length leaves the view where it is).
+        if (again && std::abs(length - editor_consist_length_) < 0.5) return {};
+        editor_consist_length_ = length;
+        const auto local = [&](const simulation::TrackPoint& point) {
+            return glm::vec3{static_cast<float>((point.tile_x - origin_.tile_x) * tile_size + point.x - origin_.x), static_cast<float>(point.y - origin_.y),
+                             static_cast<float>((point.tile_z - origin_.tile_z) * tile_size + point.z - origin_.z)};
+        };
+        const auto front = local(head), rear = local(tail);
+        glm::vec3 along{front.x - rear.x, 0.0f, front.z - rear.z};
+        if (glm::dot(along, along) < 1.0f) return {};
+        along = glm::normalize(along);
+        // The head to the left of the view, as the window's side view has it
+        // (the screen's right is {-cos yaw, 0, sin yaw}: ViewerCamera::move).
+        const glm::vec3 side{-along.z, 0.0f, along.x};
+        const auto middle = (front + rear) * 0.5f;
+        const float away = std::clamp(glm::distance(front, rear) * 0.75f, 30.0f, 600.0f);
+        look = std::pair{middle + side * away + glm::vec3{0.0f, 4.0f + away * 0.12f, 0.0f}, middle + glm::vec3{0.0f, 2.0f, 0.0f}};
+        return {};
+    }
+
+    void editor_hide_consist() override {
+        if (!train_ || editor_consist_id_ == 0) return;
+        (void)train_->remove_train(editor_consist_id_);
+        editor_consist_id_ = 0;
+    }
+
+    [[nodiscard]] bool editor_consist_place(editor::PlayStart& start) override {
+        if (!track_ || editor_consist_id_ == 0 || !editor_consist_where_) return false;
+        const auto& where = *editor_consist_where_;
+        const auto at = simulation::TrackTraveller(track_->network(), where.node, where.offset, where.forward).pose();
+        start.kind = editor::PlayStart::Kind::place;
+        start.place = {.tile_x = at.tile_x, .tile_z = at.tile_z, .x = at.x, .y = at.y, .z = at.z};
+        start.heading = at.heading;
+        return true;
+    }
+
+    void editor_mark_consist(const std::vector<std::size_t>& cars) override { editor_consist_marks_ = cars; }
+
+    void editor_route_built(const std::filesystem::path& installation) override {
+        // One after another; mounted already while the build only began it:
+        // read again.
+        mounting_ = std::async(std::launch::async, [before = std::move(mounting_), files = content_.vfs(), installation] {
+            if (before.valid()) before.wait();
+            return core::mount_new_built_routes(*files, installation) > 0 || core::reread_built_routes(*files, installation);
+        });
+    }
+    void editor_car_companions(const std::map<std::string, std::string>& companions, const std::string& route) override {
+        if (train_) train_->set_car_companions(companions, core::VirtualPath::parse(route).value_or(core::VirtualPath{}));
+    }
+    void editor_car_lamp(const std::string& folder, const std::string& name, const bool engine, const std::int32_t lamp) override {
+        editor_lamp_ = lamp;
+        if (lamp >= 0) editor_lamp_car_ = core::fold_case("TRAINS/TRAINSET/" + folder + "/" + name + (engine ? ".eng" : ".wag"));
+    }
+    [[nodiscard]] bool editor_cars_outdated() const override { return train_ && train_->cars_outdated(); }
+
+    [[nodiscard]] std::optional<std::pair<std::size_t, float>> editor_consist_car_at(const float x, const float y, const bool through) const override {
+        if (!train_ || editor_consist_id_ == 0) return std::nullopt;
+        const auto direction = ray_at(x * 2.0f - 1.0f, 1.0f - y * 2.0f);
+        if (!direction) return std::nullopt;
+        const auto hit = inspector_.pick_car(last_eye_, *direction, inspector_world(), editor_consist_id_, through);
+        if (!hit) return std::nullopt;
+        // The ground before it hides it as an object does.
+        if (!through) {
+            constexpr int steps = 64;
+            for (int i = 1; i < steps; ++i) {
+                const auto at = last_eye_ + *direction * (hit->second * static_cast<float>(i) / steps);
+                if (const auto ground = editor_ground(at); ground && at.y < *ground - 0.5f) return std::nullopt;
+            }
+        }
+        // How far along it from the end towards the train's head: by where its
+        // neighbour stands (the first car's: away from the second), alone by
+        // its own front.
+        const auto cars = train_->inspected_cars(editor_consist_id_);
+        const auto place = hit->first;
+        if (place >= cars.size() || !cars[place].transform) return std::pair{place, 0.0f};
+        const auto& transform = *cars[place].transform;
+        const auto* model = library_->find(cars[place].shape);
+        const auto bounds = model ? model->bounds() : renderer::ModelBounds{};
+        const float extent = bounds.max.z - bounds.min.z;
+        if (extent < 0.1f) return std::pair{place, 0.0f};
+        const glm::vec3 local{glm::inverse(transform) * glm::vec4{last_eye_ + *direction * hit->second, 1.0f}};
+        const float from_back = std::clamp((local.z - bounds.min.z) / extent, 0.0f, 1.0f);
+        const glm::vec3 centre{transform[3]}, front{transform[2]};
+        glm::vec3 ahead = front;
+        if (place > 0 && cars[place - 1].transform) ahead = glm::vec3{(*cars[place - 1].transform)[3]} - centre;
+        else if (place + 1 < cars.size() && cars[place + 1].transform) ahead = centre - glm::vec3{(*cars[place + 1].transform)[3]};
+        return std::pair{place, glm::dot(front, ahead) >= 0.0f ? 1.0f - from_back : from_back};
+    }
+
+    [[nodiscard]] bool editor_has_track() const override {
+        if (!track_) return false;
+        const auto& network = const_cast<TrackView&>(*track_).network();
+        for (std::uint32_t i = 0; i < network.node_count(); ++i)
+            if (const auto* node = network.node(i); node && node->kind == formats::TrackNodeKind::vector && !node->sections.empty()) return true;
+        return false;
+    }
+
+#ifdef OPENRTS_HAS_IMGUI
+    // A consist by its name: the one the built route carries, by its place in
+    // the route (in the editor it is not over TRAINS), else the name itself.
+    [[nodiscard]] std::string own_consist(const std::string& name) const {
+        auto file = core::fold_case(name);
+        if (!file.ends_with(".con")) file += ".con";
+        if (const auto vfs = content_.vfs())
+            for (const auto& path : assets::route_consists(*vfs, route_))
+                if (core::fold_case(path.filename()) == file) return path.str();
+        return name;
+    }
+
+    [[nodiscard]] std::string editor_play(const editor::PlayStart& start) override {
+        using Kind = editor::PlayStart::Kind;
+        if (net_) return {}; // the server's trains
+        if (!train_ || !editor_has_track()) return tr("the route has no track: lay it (Track, Y) and build the route");
+        if (!start.consist.empty()) {
+            // The consist editor's, in place of the trains there are: Stop
+            // puts them back.
+            if (activity_) return tr("the scenario has its own trains");
+            if (audio_) train_->stop_sound(*audio_);
+            if (const auto error = train_->load(core::path_text(start.consist)); !error.empty()) return error;
+        }
+        // A scenario has its own trains.
+        if (start.kind == Kind::as_is && (activity_ || (train_->loaded() && train_->placed()))) return {};
+        std::string why;
+        if (!train_->loaded()) {
+            const auto consist = remembered("launcher_consist").value_or("");
+            if (consist.empty()) why = tr("no consist chosen yet: Shift+Esc, Train, Consist");
+            else if (const auto error = train_->load(own_consist(consist)); !error.empty()) why = trf("consist %s: %s", consist.c_str(), error.c_str());
+        }
+        // (One chosen later stands there too.)
+        switch (start.kind) {
+        case Kind::as_is:
+            if (start.path.nodes.empty()) train_->request_start();
+            else train_->request_start({.path = start.path, .place = {}, .heading = {}});
+            break;
+        case Kind::path: train_->request_start({.path = start.path, .place = {}, .heading = {}}); break;
+        case Kind::place: train_->request_start({.path = {}, .place = start.place, .heading = start.heading}); break;
+        }
+        train_->set_start_view(TrainView::StartView::cab);
+        return why;
+    }
+#endif
 
     [[nodiscard]] std::optional<std::pair<std::string, std::vector<formats::ShapeLight>>> editor_model_lamps(const std::string& model) const override {
         const auto vfs = content_.vfs();
@@ -3726,6 +4137,11 @@ private:
         if (library_)
             if (auto* drawn = library_->find(*path)) drawn->set_lights(lights);
     }
+
+    [[nodiscard]] std::string editor_unsaved_model() const override { return inspector_.unsaved_model(); }
+    std::string editor_save_model() override { return inspector_.save_models(inspector_world()); }
+    [[nodiscard]] std::vector<editor::ModelEdit> editor_model_edits() const override { return inspector_.edits(inspector_world()); }
+    bool editor_put_model_back(const editor::ModelEdit& edit) override { return inspector_.put_back(inspector_world(), edit); }
 
     [[nodiscard]] std::optional<std::pair<glm::vec3, glm::vec3>> editor_model_box(const EditorObjectId& id) const override {
         if (!streamer_ || !library_) return std::nullopt;
@@ -3803,10 +4219,9 @@ private:
     // config: FOV, WindowHeight; FullScreen: our height), over ours.
     [[nodiscard]] float rts_pixels_per_pixel() const {
         if (last_viewport_height_ <= 0.0f || last_vertical_fov_ <= 0.0f) return 1.0f;
-        const auto& config = content_.rts_config();
-        const float fov = rts_config_value(config, "fov").value_or(45.0f) * 3.14159265f / 180.0f;
-        const bool fullscreen = rts_config_value(config, "fullscreen").value_or(1.0f) != 0.0f;
-        const float height = fullscreen ? last_viewport_height_ : rts_config_value(config, "windowheight").value_or(768.0f);
+        const auto& window = content_.rts_window();
+        const float fov = window.fov * 3.14159265f / 180.0f;
+        const float height = window.fullscreen ? last_viewport_height_ : window.height;
         if (fov <= 0.0f || height <= 0.0f) return 1.0f;
         const float rts = height / (2.0f * std::tan(fov * 0.5f));
         const float ours = last_viewport_height_ / (2.0f * std::tan(last_vertical_fov_ * 0.5f));
@@ -4153,54 +4568,53 @@ private:
         update_parts().lamps = static_cast<std::uint32_t>(lamps);
     }
     std::size_t scenery_lamps_lit_ = 0;
-    // submit(): each visible instance's model and whether it is drawn.
-    struct Pick {
-        enum Kind : std::uint8_t { skip, draw, shadow };
-        renderer::RenderModel* model = nullptr;
-        Kind kind = skip;
-    };
-    std::vector<Pick> picks_;
-    std::vector<renderer::RenderModel*> model_cache_;
-    std::uint64_t model_cache_generation_ = ~std::uint64_t{0};
+    // submit(): the visible instances as they are drawn, and this frame's in view.
+    StillObjects still_;
+    std::vector<renderer::SeenSphere> seen_;
     // The world's models no loaded tile around has placed for half a minute
     // leave the library (and the card), unless a train or the road traffic
     // uses them: they stayed for the whole run, so the memory grew all along
     // the line (testers 2026-11-18, a multiplayer event coming).
     static constexpr auto world_model_linger = std::chrono::seconds(30);
+    // So many a frame at most: a tile's edge leaves hundreds behind, some
+    // milliseconds of one frame.
+    static constexpr std::size_t world_models_a_frame = 32;
     // The decoded images the models read and not yet made may carry before
     // the streamer reads more (update()): enough to keep the making busy.
     static constexpr std::uint64_t waiting_image_budget = std::uint64_t{1024} << 20;
     std::chrono::steady_clock::time_point world_models_checked_{};
     std::optional<std::uint32_t> texture_limit_; // renderer::texture_size_limit() at the last update
     std::size_t world_models_let_go_ = 0;
+    std::size_t world_models_letting_go_ = 0; // of them those of this turn, not told yet
+    bool world_models_more_ = false;          // the last frame let go of as many as it may
     void let_go_world_models() {
         const auto now = std::chrono::steady_clock::now();
-        if (!streamer_ || !library_ || now - world_models_checked_ < std::chrono::seconds(2)) return;
+        if (!streamer_ || !library_ || (!world_models_more_ && now - world_models_checked_ < std::chrono::seconds(2))) return;
         world_models_checked_ = now;
-        const auto released = streamer_->take_released_models(world_model_linger);
-        if (released.empty()) return;
-        const auto trains = train_ ? train_->shapes_in_use() : std::unordered_set<std::string>{};
+        const auto released = streamer_->take_released_models(world_model_linger, world_models_a_frame);
+        world_models_more_ = released.size() == world_models_a_frame;
+        if (released.empty() && world_models_letting_go_ == 0) return;
+        const auto trains = train_ && !released.empty() ? train_->shapes_in_use() : std::unordered_set<std::string>{};
         std::size_t let_go = 0;
         for (const auto& path : released) {
             const auto key = path.key();
             if (trains.contains(key) || (roads_ && roads_->holds_shape(key)) || (mod_objects_ && mod_objects_->holds_shape(key))) continue;
-            // The visible tiles may stay the same while a model is released.
-            // Invalidate borrowed pointers before destroying their owner.
-            if (let_go == 0) {
-                model_cache_.clear();
-                picks_.clear();
-                grass_blockers_generation_ = ~std::uint64_t{0};
-            }
+            // The still objects look their models up again before the next
+            // use (StillObjects::refresh: ModelLibrary::changes).
+            if (let_go == 0) grass_blockers_generation_ = ~std::uint64_t{0};
             library_->remove(path);
             ++let_go;
         }
         world_models_let_go_ += let_go;
-        if (let_go > 0)
-            std::cout << trf("world: %zu models of tiles left behind let go (%zu in all; the route keeps %zu, the library %zu)", let_go,
-                             world_models_let_go_, streamer_->held_models(), library_->stats().models)
+        world_models_letting_go_ += let_go;
+        if (world_models_letting_go_ > 0 && !world_models_more_)
+            std::cout << trf("world: %zu models of tiles left behind let go (%zu in all; the route keeps %zu, the library %zu)",
+                             std::exchange(world_models_letting_go_, std::size_t{0}), world_models_let_go_, streamer_->held_models(),
+                             library_->stats().models)
                       << std::endl;
     }
     bool experimental_ = false; // the renderer's shading path, from the last frame
+    bool terrain_after_solids_ = false; // this frame's terrain waits for draw_after_solids
     float max_light_distance_ = 0.0f; // RTS config MaxLightDistance, m (0: none)
     float view_distance_ = 0.0f;      // RTS config ViewDistance, m (RTS: 1000 without it)
 
@@ -4212,7 +4626,7 @@ private:
         const auto decoded = assets::load_texture_image(*content_.vfs(), path);
         if (decoded.ok()) {
             const auto& image = *decoded.image;
-            id = train_glows_->add_texture({.width = image.width, .height = image.height, .pixels = &image.pixels, .mips = &image.mips});
+            id = train_glows_->add_texture({.width = image.width, .height = image.height, .pixels = &image.pixels, .mips = &image.mips}, true);
         }
         train_glow_textures_.emplace(path.key(), id);
         return id;
@@ -4464,6 +4878,7 @@ private:
     std::uint64_t test_strikes_made_ = 0;
     std::unordered_map<std::uint64_t, std::vector<renderer::LightningSegment>> lightning_channels_;
     glm::vec4 flash_light_{0.0f};       // ModelLighting::flash
+    bool bare_ground_ = false;          // NativeSkyFrame's ground_below
     std::uint64_t sky_flash_id_ = 0;    // NativeSkyFrame's flash
     glm::vec3 sky_flash_at_{0.0f};
     float sky_flash_ = 0.0f;
@@ -4612,6 +5027,17 @@ private:
     mutable Inspector inspector_;
     // Ctrl+F9: the tapes drawn as a speed recorder's paper.
     mutable TapeView tape_view_;
+    // The player's own control desks: read here, at work in the train
+    // (TrainView::step_desk), their window drawn with the others.
+    mutable Desks desks_;
+    // The ray through a point of the picture (-1..1, up), by the last frame's camera.
+    [[nodiscard]] std::optional<glm::vec3> ray_at(const float x, const float y) const {
+        const glm::vec4 far = glm::inverse(last_view_projection_) * glm::vec4{x, y, 0.5f, 1.0f};
+        if (std::abs(far.w) <= 1e-9f) return std::nullopt;
+        const glm::vec3 to = glm::vec3(far) / far.w - last_eye_;
+        if (glm::length(to) <= 1e-6f) return std::nullopt;
+        return glm::normalize(to);
+    }
     [[nodiscard]] InspectorWorld inspector_world() const {
         return {.instances = streamer_ ? &streamer_->visible_instances() : nullptr,
                 .library = library_.get(),
@@ -4681,11 +5107,19 @@ private:
     double loading_report_ = 0.0; // s into the loading of its last progress line
     std::optional<TrackView> track_;
     std::unique_ptr<TrainView> train_;
+    // The consist editor's train on the track (editor_show_consist) and where it stands.
+    std::uint64_t editor_consist_id_ = 0;
+    std::int32_t editor_lamp_ = -1; // editor_car_lamp
+    std::string editor_lamp_car_;
+    std::optional<simulation::TrackLocation> editor_consist_where_;
+    double editor_consist_length_ = 0.0;
+    std::vector<std::size_t> editor_consist_marks_; // its cars outlined
     std::unique_ptr<ActivityView> activity_; // a scenario (--activity)
     std::set<std::int32_t> reported_;        // --capture-report: the menus picked from
     std::unique_ptr<NetSession> net_; // --mp-connect: the server's game
     std::unique_ptr<GameModWorld> mod_world_; // the script mods' (mod_world)
     const TrainView* car_overrides_given_ = nullptr; // this train_ knows where to ask what is set for a car
+    double time_ahead_ = 0.0;              // the last update's (time_ahead())
     SceneClock last_clock_;                // the last update's (a save takes it)
     bool start_game_loaded_ = false;        // --load's save put back
     std::optional<SavedClock> saved_clock_; // a loaded game's, for the window's clock
@@ -4731,8 +5165,10 @@ private:
     bool screens_late_ = false;       // set_screens_late: the cab screens over DLAA's or the TAA's output
     std::unique_ptr<SmokeView> smoke_;
     std::unique_ptr<SmokeView> snow_dust_; // the snow from under the wheels
+    std::vector<ExhaustSource> exhausts_;  // this frame's nozzles, for each in turn
     std::unique_ptr<audio::SoundBank> weather_bank_;
     mutable std::shared_ptr<const audio::AudioClip> approach_bell_; // the console's (make_approach_bell)
+    mutable std::shared_ptr<const audio::AudioClip> home_bell_;     // ... past the signal in front of the home signal (make_home_bell)
     WeatherSound weather_out_; // rain_ex / snow_ex
     WeatherSound weather_in_;  // rain_in / snow_in (openRTS)
     // The world's extras the viewer panel turns on and off (remembered).
@@ -4847,16 +5283,28 @@ private:
     // objects around the camera when they or their models change.
     void update_grass_blockers(const glm::vec3& eye) {
         if (!streamer_ || !library_) return;
+        if (!experimental_ || renderer::grass_density() <= 0.0f) return; // no grass grown
         const auto& visible = streamer_->visible_instances();
-        if (model_cache_.size() != visible.size()) return;
-        const auto models = static_cast<std::size_t>(std::count_if(model_cache_.begin(), model_cache_.end(), [](const auto* m) { return m != nullptr; }));
+        const auto found = still_.models();
+        if (found.size() != visible.size()) return;
+        const auto models = static_cast<std::size_t>(std::count_if(found.begin(), found.end(), [](const auto* m) { return m != nullptr; }));
         if (streamer_->visible_generation() == grass_blockers_generation_ && models == grass_blockers_models_) return;
         grass_blockers_generation_ = streamer_->visible_generation();
         grass_blockers_models_ = models;
         auto blockers = std::make_shared<renderer::GrassBlockers>();
         for (std::size_t k = 0; k < visible.size(); ++k) {
-            const auto* model = model_cache_[k];
+            const auto* model = found[k];
             const auto& instance = visible[k];
+            if (instance.structure) {
+                // openRTS's own road, platform or fence: the ground it covers.
+                const double x = instance.position.tile_x * 2048.0 + instance.position.x, z = instance.position.tile_z * 2048.0 + instance.position.z;
+                for (const auto& box : instance.structure->footprint) {
+                    const auto centre = glm::vec3{instance.transform * glm::vec4{box.centre[0], 0.0f, box.centre[1], 0.0f}};
+                    const auto along = glm::vec3{instance.transform * glm::vec4{box.along[0], 0.0f, box.along[1], 0.0f}};
+                    blockers->add(x + centre.x, z + centre.z, along.x, along.z, box.half_length, box.half_width);
+                }
+                continue;
+            }
             if (!model) continue;
             using Kind = formats::WorldObjectKind;
             if (instance.kind != Kind::static_object && instance.kind != Kind::collide_object && instance.kind != Kind::level_crossing
@@ -4886,6 +5334,23 @@ private:
         }
         renderer::set_grass_blockers(std::move(blockers));
     }
+    void replant_forests() {
+        std::vector<core::VirtualPath> forests;
+        for (const auto& instance : streamer_->visible_instances()) {
+            if (instance.kind != formats::WorldObjectKind::forest) continue;
+            const auto* model = library_->find(instance.source_path);
+            const double reach = (model ? model->bounds().radius + glm::length(model->bounds().center) : 300.0f) + 80.0; // a piece of a road: some 100 m
+            const auto& p = instance.position;
+            if (std::any_of(changed_structures_.begin(), changed_structures_.end(), [&](const formats::RoutePosition& o) {
+                    return std::hypot((o.tile_x - p.tile_x) * 2048.0 + o.x - p.x, (o.tile_z - p.tile_z) * 2048.0 + o.z - p.z) < reach;
+                }))
+                forests.push_back(instance.source_path);
+        }
+        changed_structures_.clear();
+        if (!forests.empty()) library_->notify_changes(forests);
+    }
+    std::vector<formats::RoutePosition> changed_structures_; // pieces put or taken away, their forests not planted again yet
+    std::chrono::steady_clock::time_point structures_changed_{};
     std::uint64_t grass_blockers_generation_ = ~0ull;
     std::size_t grass_blockers_models_ = 0;
 };
@@ -4917,7 +5382,8 @@ SceneLoadResult load_route_scene(SceneContent content, const core::VirtualPath& 
             std::cout << trf("track retarders: %zu, their points %zu (not on the track %zu)", retarders.retarders, retarders.points, retarders.unplaced)
                       << '\n';
     }
-    return {.scene = std::make_unique<RouteScene>(std::move(content), route, *definition.start, definition.environments,
+    return {.scene = std::make_unique<RouteScene>(std::move(content), route, *definition.start,
+                                                  formats::RouteGeo(definition.geo_anchor), definition.environments,
                                                   std::move(network))};
 }
 

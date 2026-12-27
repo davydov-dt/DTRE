@@ -16,6 +16,7 @@
 #include <glm/matrix.hpp>
 
 #include "shader_code.hpp"
+#include "shader_loops.hpp"
 
 namespace openrts::renderer::detail {
 
@@ -221,7 +222,7 @@ SnowAir::SnowAir(const WGPUDevice device, const WGPUTextureView noise, const WGP
         impl.cover_layout = wgpuDeviceCreateBindGroupLayout(device, &layout);
         const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = name(shader_code("world/snow_cover"))};
         const WGPUShaderModuleDescriptor module_descriptor{.nextInChain = &source.chain};
-        const auto module = wgpuDeviceCreateShaderModule(device, &module_descriptor);
+        const auto module = detail::create_own_shader_module(device, &module_descriptor);
         const WGPUPipelineLayoutDescriptor pipeline_layout_descriptor{.bindGroupLayoutCount = 1, .bindGroupLayouts = &impl.cover_layout};
         const auto pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &pipeline_layout_descriptor);
         const auto pipeline = [&](const char* entry) {
@@ -271,7 +272,7 @@ SnowAir::SnowAir(const WGPUDevice device, const WGPUTextureView noise, const WGP
         impl.solve_layout = wgpuDeviceCreateBindGroupLayout(device, &layout);
         const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = name(shader_code("world/wind_volume"))};
         const WGPUShaderModuleDescriptor module_descriptor{.nextInChain = &source.chain};
-        const auto module = wgpuDeviceCreateShaderModule(device, &module_descriptor);
+        const auto module = detail::create_own_shader_module(device, &module_descriptor);
         const WGPUPipelineLayoutDescriptor pipeline_layout_descriptor{.bindGroupLayoutCount = 1, .bindGroupLayouts = &impl.solve_layout};
         const auto pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &pipeline_layout_descriptor);
         const auto pipeline = [&](const char* entry) {

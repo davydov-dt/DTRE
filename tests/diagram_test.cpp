@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace {
@@ -155,7 +156,65 @@ int main() {
         const auto middle = layout.section_middle("8СП");
         check(middle && near_point(p, 44.0, middle->y), "a number with its own x keeps the middle's row, got " + text_of(p));
     }
+    {
+        // The tracks with no overhead wire (2026-12-27): a blue hatching along the line, under it, where the
+        // layout says, and nowhere else.
+        const auto wired = parse_layout("{ station: 'С', tracks: [ { section: '1П', a: [0, 0], b: [10, 0] }, { section: '3П', a: [10, 0], b: [20, 0] },"
+                                        " { section: '5П', a: [0, 3], b: [20, 3] } ], wire: 'parts', bare: [ [0, 0, 6, 0], [0, 3, 20, 3] ] }");
+        check(wired.ok(), "a layout with its wire reads: " + wired.error);
+        if (wired.ok()) {
+            check(wired.layout->wire == WireCover::parts && wired.layout->bare.size() == 2 && wired.layout->bare[0].b.x == 6.0, "the wire's parts are read");
+            const auto again = parse_layout(write_layout(*wired.layout));
+            check(again.ok() && again.layout->wire == WireCover::parts && again.layout->bare.size() == 2 && again.layout->bare[1].b.x == 20.0, "and written");
+            for (const bool occupied : {false, true}) {
+                LiveState live;
+                if (occupied) live.occupied.insert("1П");
+                ImGui::NewFrame();
+                ImGui::SetNextWindowPos({0.0f, 0.0f});
+                ImGui::SetNextWindowSize(io.DisplaySize);
+                ImGui::Begin("diagram", nullptr, ImGuiWindowFlags_NoDecoration);
+                auto* list = ImGui::GetWindowDrawList();
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                const ImVec2 size = ImGui::GetContentRegionAvail();
+                const auto g = draw(list, ImRect{p, {p.x + size.x, p.y + size.y}}, *wired.layout, live, DrawOptions{});
+                std::size_t strokes = 0, strays = 0;
+                int last_stroke = -1, first_red = -1;
+                bool out_past = false;
+                for (int i = 0; i < list->VtxBuffer.Size; ++i) {
+                    const auto& v = list->VtxBuffer[i];
+                    const auto rgb = v.col & ~IM_COL32_A_MASK;
+                    if (occupied && first_red < 0 && rgb == (colour("occupied") & ~IM_COL32_A_MASK)) first_red = i;
+                    if (rgb != (colour("bare") & ~IM_COL32_A_MASK)) continue;
+                    ++strokes;
+                    last_stroke = i;
+                    const double x = (v.pos.x - g.origin.x) / g.unit, y = (g.origin.y - v.pos.y) / g.unit_y;
+                    const double off = std::min(std::abs(y), std::abs(y - 3.0)) * g.unit_y;
+                    out_past = out_past || off > g.line / 2 + 1.5;
+                    if (off > g.line * 2.5 || (std::abs(y) < 1.0 && x > 6.4)) ++strays;
+                }
+                check(strokes > 100 && strays == 0, "the strokes lie along the tracks with no wire only (" + std::to_string(strokes) + " vertices, " + std::to_string(strays) + " elsewhere)");
+                check(out_past, "they stand out past the line's edges");
+                if (occupied) check(first_red > last_stroke, "and under the line: an occupied track's red is whole");
+                ImGui::End();
+                ImGui::Render();
+            }
+        }
+        const auto silent = parse_layout("{ station: 'С', tracks: [ { section: '1П', a: [0, 0], b: [10, 0] } ] }");
+        check(silent.ok() && silent.layout->wire == WireCover::unknown && silent.layout->bare.empty() && write_layout(*silent.layout).find("wire") == std::string::npos,
+              "a layout that says nothing of the wire stays so");
+    }
     ImGui::DestroyContext();
+
+    {
+        // The three yellows of a reception up to a dividing signal: the mast's three yellow lenses, not its red.
+        std::set<int> lit, flashing;
+        check(aspect_from("YYY") == Aspect::three_yellow, "a scene names the three yellows «YYY»");
+        aspect_lenses(Aspect::three_yellow, "ЖЖКЖ", lit, flashing);
+        check(lit == std::set<int>{0, 1, 3} && flashing.empty(), "three yellows light the three yellow lenses, steady");
+        lit.clear();
+        aspect_lenses(Aspect::two_yellow, "ЖЖКЖ", lit, flashing);
+        check(lit.size() == 2 && !lit.contains(2), "two yellows light two of them");
+    }
 
     // The trainer's hand-made stations in the diagram's part of a 1920 × 1080 console: no text lies
     // over another or over a signal's lamps.

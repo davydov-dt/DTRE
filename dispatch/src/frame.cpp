@@ -8,6 +8,7 @@
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <vector>
 #include <cfloat>
@@ -213,15 +214,22 @@ void status_row(const std::vector<StatusItem>& items) {
 
 namespace {
 
+constexpr float command_sub_size = 13.0f;
+
+float command_width(const Command& c, const Fonts& fonts) {
+    const float sub_w = fonts.ui->CalcTextSizeA(command_sub_size, FLT_MAX, 0.0f, c.sub.c_str()).x;
+    return std::ceil(std::max(ImGui::CalcTextSize(c.label.c_str()).x, sub_w) + 2 * ImGui::GetStyle().FramePadding.x + 8.0f);
+}
+
 // A command of the bar: its name and the dim line under it; the chosen one
 // lit and framed, a responsible one red.
 bool command_button(const Command& c, const Fonts& fonts, const float height) {
     const ImGuiStyle& style = ImGui::GetStyle();
     ImFont* small = fonts.ui;
-    const float small_size = 13.0f;
+    const float small_size = command_sub_size;
     const float label_w = ImGui::CalcTextSize(c.label.c_str()).x;
     const float sub_w = small->CalcTextSizeA(small_size, FLT_MAX, 0.0f, c.sub.c_str()).x;
-    const float w = std::ceil(std::max(label_w, sub_w) + 2 * style.FramePadding.x + 8.0f);
+    const float w = command_width(c, fonts);
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::PushID(c.label.c_str());
     if (c.disabled) ImGui::BeginDisabled();
@@ -257,15 +265,28 @@ void command_bar(Console& console, const Fonts& fonts) {
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse;
     if (ImGui::Begin(command_bar_name().c_str(), nullptr, flags)) {
         const float height = 42.0f;
+        // What does not fit in the row goes on in the next one, and the bar is as high as its rows.
+        const float left = ImGui::GetCursorScreenPos().x;
+        const float width = ImGui::GetContentRegionAvail().x;
+        const float top = ImGui::GetCursorScreenPos().y;
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, 6.0f});
         for (std::size_t i = 0; i < console.commands.size(); ++i) {
-            if (i > 0) ImGui::SameLine(0.0f, 6.0f);
+            if (i > 0 && ImGui::GetItemRectMax().x - left + 6.0f + command_width(console.commands[i], fonts) <= width) ImGui::SameLine(0.0f, 6.0f);
             if (command_button(console.commands[i], fonts, height)) {
                 for (auto& c : console.commands) c.chosen = false;
                 console.commands[i].chosen = true;
                 console.mode = trf("Mode: %s", console.commands[i].label.c_str());
             }
         }
-        ImGui::SameLine(0.0f, 14.0f);
+        // The mode beside the last button where its words fit in two lines there, else under the buttons.
+        ImGui::PushFont(fonts.bold);
+        const float mode_w = ImGui::CalcTextSize(console.mode.c_str()).x;
+        ImGui::PopFont();
+        const float buttons_end = console.commands.empty() ? top : ImGui::GetItemRectMax().y;
+        const float room = console.commands.empty() ? 0.0f : width - (ImGui::GetItemRectMax().x - left) - 14.0f;
+        const float hint_h = ImGui::CalcTextSize(console.mode_hint.c_str(), nullptr, false, std::max(room, 1.0f)).y;
+        if (mode_w <= room && hint_h <= ImGui::GetTextLineHeight() * 2.5f) ImGui::SameLine(0.0f, 14.0f);
+        ImGui::PopStyleVar();
         ImGui::BeginGroup();
         ImGui::PushFont(fonts.bold);
         ImGui::PushStyleColor(ImGuiCol_Text, tone_colour(console.mode_tone));
@@ -278,6 +299,14 @@ void command_bar(Console& console, const Fonts& fonts) {
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
         ImGui::EndGroup();
+        const float needed = std::ceil(std::max(ImGui::GetItemRectMax().y, buttons_end) - top + 2 * ImGui::GetStyle().WindowPadding.y);
+        // Its place in the layout follows: the others have the rest.
+        ImGuiDockNode* node = ImGui::GetCurrentWindow()->DockNode;
+        if (node && node->ParentNode && node->ParentNode->SplitAxis == ImGuiAxis_Y && std::abs(node->Size.y - needed) > 0.5f &&
+            needed < node->ParentNode->Size.y * 0.5f) {
+            node->Size.y = node->SizeRef.y = needed;
+            node->WantLockSizeOnce = true;
+        }
     }
     ImGui::End();
 }
@@ -348,6 +377,48 @@ void dim_behind(const float amount, const bool blocks_input) {
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
+}
+
+bool begin_floating(const char* name, bool* open, const int window_flags) {
+    ImGui::PushStyleColor(ImGuiCol_TitleBg, IM_COL32(44, 66, 96, 255));
+    ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, IM_COL32(44, 66, 96, 255));
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, IM_COL32(48, 104, 176, 255));
+    ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(98, 140, 192, 255));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 2.0f);
+    const bool shown = ImGui::Begin(name, open, window_flags);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(4);
+    return shown;
+}
+
+Panels& panels() {
+    static Panels kept;
+    return kept;
+}
+
+bool begin_panel(const char* name, bool& shown) {
+    bool open = true;
+    const bool drawn = ImGui::Begin(name, &open);
+    if (!open) {
+        shown = false;
+        ImGui::MarkIniSettingsDirty();
+    }
+    return drawn;
+}
+
+float legend_width(const float width) { return std::max(1.0f, width - ImGui::GetFontSize() - ImGui::GetStyle().ItemSpacing.x); }
+
+void closable_legend(const float height, const std::function<void()>& draw) {
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float width = ImGui::GetContentRegionAvail().x;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(0, 0, 0, 0));
+    if (ImGui::BeginChild("##legend", {legend_width(width), height}, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) draw();
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+    if (ImGui::CloseButton(ImGui::GetID("##legend_close"), {at.x + width - ImGui::GetFontSize(), at.y})) {
+        panels().legend = false;
+        ImGui::MarkIniSettingsDirty();
+    }
 }
 
 void panel_window(const std::string& name, std::vector<Block>& blocks, Context& context, const int window_flags, bool* open) {

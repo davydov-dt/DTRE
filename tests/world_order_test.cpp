@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <openrts/simulation/dispatcher.hpp>
+#include <openrts/simulation/job_pool.hpp>
 #include <openrts/simulation/speed_limits.hpp>
 #include <openrts/simulation/state_text.hpp>
 #include <openrts/simulation/track_network.hpp>
@@ -79,8 +80,9 @@ enum class Order { given, reversed, shuffled };
 // they changed in (a switch free under a train for one step is a difference
 // too), then every train's saved state and the junctions at the end, owners
 // by the trains' places in the list.
+// `jobs`: the worker threads the trains step on (step 4), none: the caller's.
 std::string run_world(const Stock& stock, const std::vector<Start>& starts, const int steps, const Order how, const std::uint32_t seed,
-                      Seen* seen = nullptr) {
+                      Seen* seen = nullptr, simulation::JobPool* const jobs = nullptr) {
     auto network = passing_loop();
     if (!network) return {};
     std::vector<std::unique_ptr<simulation::TrainRun>> owned;
@@ -121,7 +123,7 @@ std::string run_world(const Stock& stock, const std::vector<Start>& starts, cons
         const auto* j20 = network->junction(20);
         const bool first_held = j20 && j20->clearance.contains(first_id);
         const auto second_front = owned.size() > 1 ? owned[1]->train->front_end() : std::nullopt;
-        const simulation::TrainWorld world{.dispatcher = dispatcher, .signals = nullptr, .limits = limits, .order = order};
+        const simulation::TrainWorld world{.dispatcher = dispatcher, .signals = nullptr, .limits = limits, .order = order, .jobs = jobs};
         simulation::step_world(runs, world, hooks);
         if (auto now = junction_text(20) + junction_text(40); now != last) {
             text += "step " + std::to_string(i) + '\n' + now;
@@ -166,6 +168,13 @@ void test_shuffled_order() {
         check(shuffled == given, "the same world whatever order the trains step in (seed " + std::to_string(seed) + ")");
         if (shuffled != given && failures < 4) show_difference(given, shuffled);
     }
+    // On worker threads (step 4), 2 and 8 of them.
+    for (const unsigned workers : {2u, 8u}) {
+        simulation::JobPool pool(workers);
+        const auto threaded = run_world(stock, loop, steps, Order::shuffled, 5, nullptr, &pool);
+        check(threaded == given, "the same world on " + std::to_string(workers) + " threads");
+        if (threaded != given && failures < 4) show_difference(given, threaded, "given", "threads");
+    }
 }
 
 // Two like trains 25 m and a bit apart into J20 facing: the second one's
@@ -177,6 +186,7 @@ void test_following_train() {
     const Stock stock;
     const double length = 3 * 20.0;
     int same_step = 0;
+    simulation::JobPool pool(2); // the two trains each on a thread of its own
     for (int k = 0; k <= 15; ++k) {
         const double gap = 25.0 + 0.02 * k;
         const std::vector<Start> pair{{1, 395.0, 5.0f}, {1, 395.0 - length - gap, 5.0f}};
@@ -190,6 +200,9 @@ void test_following_train() {
             check(shuffled == given, "following " + std::to_string(gap) + " m: the same with the second train stepping first");
             if (shuffled != given && failures < 4) show_difference(given, shuffled);
         }
+        const auto threaded = run_world(stock, pair, steps, Order::reversed, 0, nullptr, &pool);
+        check(threaded == given, "following " + std::to_string(gap) + " m: the same on two threads");
+        if (threaded != given && failures < 4) show_difference(given, threaded, "given", "threads");
     }
     check(same_step > 0, "in some gap the second train entered the switch in the step the first let it go");
 }

@@ -1,6 +1,7 @@
 #include <openrts/assets/container.hpp>
 #include <openrts/assets/texture.hpp>
 
+#include <array>
 #include <cstring>
 #include <type_traits>
 
@@ -164,6 +165,14 @@ constexpr auto sec_origin = fourcc("ORIG");
 // The model's own PBR materials (a glTF's), when it has them: an older
 // model has no such section and reads as none.
 constexpr auto sec_patches = fourcc("PBRM");
+// Which of their maps are read by the second uv set, when some are: an
+// older model has no such section, its maps read by the first.
+constexpr auto sec_patch_uvs = fourcc("PBRU");
+
+// A material patch's maps, in one order.
+template <class Patch> auto maps_of(Patch& p) {
+    return std::array{&p.base_color, &p.orm, &p.ao_map, &p.roughness_map, &p.metallic_map, &p.normal, &p.emissive, &p.height, &p.snow};
+}
 
 // A material patch: a mask of the fields set, then each set one in order.
 void put_patch(Writer& w, const formats::MaterialPatch& p) {
@@ -467,6 +476,18 @@ Container model_container(const Model& m) {
         w.put(static_cast<std::uint32_t>(m.material_patches.size()));
         for (const auto& p : m.material_patches) put_patch(w, p);
         c.sections.push_back({sec_patches, std::move(w.out)});
+        Writer uvs;
+        bool some = false;
+        uvs.put(static_cast<std::uint32_t>(m.material_patches.size()));
+        for (const auto& p : m.material_patches) {
+            std::uint32_t second = 0;
+            const auto maps = maps_of(p);
+            for (std::size_t i = 0; i < maps.size(); ++i)
+                if (*maps[i] && (*maps[i])->uv) second |= 1u << i;
+            some = some || second;
+            uvs.put(second);
+        }
+        if (some) c.sections.push_back({sec_patch_uvs, std::move(uvs.out)});
     }
     {
         Writer w;
@@ -670,6 +691,17 @@ std::optional<Model> model_from_container(const Container& c, std::string& error
         const auto n = r.get<std::uint32_t>();
         if (n > 1u << 20) r.bad = true;
         for (std::uint32_t i = 0; i < n && !r.bad; ++i) m.material_patches.push_back(get_patch(r));
+        finish(r);
+    }
+    if (c.find(sec_patch_uvs)) {
+        Reader r(section(sec_patch_uvs));
+        if (r.get<std::uint32_t>() != m.material_patches.size()) r.bad = true;
+        for (std::size_t p = 0; p < m.material_patches.size() && !r.bad; ++p) {
+            const auto second = r.get<std::uint32_t>();
+            const auto maps = maps_of(m.material_patches[p]);
+            for (std::size_t i = 0; i < maps.size(); ++i)
+                if (*maps[i] && second & 1u << i) (*maps[i])->uv = 1;
+        }
         finish(r);
     }
     {

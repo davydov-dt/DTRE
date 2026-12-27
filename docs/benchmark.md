@@ -529,6 +529,82 @@ file (wave64, 256 registers a lane, the heaviest shader over most of the
 screen in a cab), its alpha-to-coverage with MSAA (the cab's 56
 alpha-tested materials, now shaded with the depth EQUAL), the resolution.
 
+### The RX 580 again: v0.75.1 and v0.78.0 (2026-12-25)
+
+A tester ran the same cab on an RX 580 (1920x1080, Vulkan, MSAA 4x, the
+settings low) by two versions: the main pass 11.0-12.1 ms and 72 FPS in
+v0.75.1, 26.3-29.0 ms and 32 FPS in v0.78.0, with the cab's depth already
+drawn first. The developer's cards do not show it (below). So each version's
+models' shader was compiled for that card by its own driver (26.12.1, the
+tester's), and a group of 64 pixels of the cab followed through its machine
+code with a real frame's data (how: [what a pixel pays
+for](shaders.md#what-a-pixel-pays-for-2026-12-25)):
+
+| the cab's opaque primitives | registers of a pixel | of a vertex | together, of 256 | instructions in the code | run by the group |
+|---|---|---|---|---|---|
+| v0.75.1 | 140 | 88 | 228 | 5587 | 2044 |
+| v0.76.0, v0.76.1 | 168 | 88 | 256 | 6191 | 2128 |
+| v0.77.0, v0.78.0 | 168 | 92 | 260 | 6191 | 2128 |
+| now, the whole shader | 128 | 92 | 220 | 6154 | 2101 |
+| now, the short shader | 128 | 92 | 220 | 4532 | 1825 |
+
+- By itself the table does not explain 2.4 times. The group runs 4 % more
+  instructions, and by the pixels' registers alone a unit of the card takes
+  one group of them at a time in both versions.
+- What grew is what a pixel holds while it runs: 25 registers more, 28 as
+  the card gives them, by fours. All of them are v0.76.0's, for the
+  materials' mask layers and the second UV set. No primitive of the cab has
+  either; without both the shader takes 140 again. v0.77.0 added 4 to the
+  vertices (`@invariant` on their position).
+- One limit was crossed: the pixels' and the vertices' registers together. A
+  unit has 256 a lane for both, and the vertices run ahead and wait for the
+  pixels before them, their registers held: AMD's open driver lets 28 groups
+  of them (or 32) wait on the 36 units of each quarter of the card. Beside
+  one waiting group v0.75.1's pixels still fitted, v0.77.0's do not. If the
+  vertices wait one group to a unit, the pixels are left 8 units where they
+  had all 36; if two to a unit, 22 in both versions.
+- So with 28 waiting the calculation gives any loss from none to 4.5 times.
+  The tester's 2.4 times lie within it, and so do the 4 or so that a drawn
+  pixel lost: the cab's depth drawn first had already made the cab 1.8 times
+  faster (14 FPS in v0.77.0, 24-26 in v0.78.0 at the tester's usual
+  settings). That is no proof: how the groups lie on that card is not seen
+  from here.
+- The code's size is not it: the ground's shader has 35 KB of code, the
+  models' 30, takes 120 registers beside 24 of its vertices, and is quick on
+  the same card.
+
+Done:
+
+- **The short shader** (`renderer::plain_shaders`, on): a primitive without
+  openRTS's material maps, a portal or a script mod's colours is drawn by
+  pipelines whose shader has none of their code. The same picture (the test
+  `openrts.plain_shader`).
+- **The whole shader** takes less too (128 registers, the glass 143): the
+  emission map read before the light, the mask's layers read from the
+  buffer.
+
+Either way a group of pixels fits beside a waiting one of vertices again, as
+in v0.75.1, and where none waits a unit runs two of them instead of one (the
+whole shader's glass still one). On the RX 580 itself it is not measured
+yet. v0.76.1 there would show whether the calculation holds: its opaque
+pixels and their vertices take 256 exactly, so it should be nearly as quick
+as v0.75.1. If it is as slow as v0.78.0, the cause is another one.
+
+The developer's cards show no such loss. The same cab with the same
+settings, the whole frame on the card, ms (the versions in turn, two to four
+runs of each; a run's median over its last 5 s, the lowest and the highest):
+
+| | v0.75.1 | v0.78.0 | now, the whole shader | now, the short shader |
+|---|---|---|---|---|
+| integrated Radeon (RDNA 2), 1280x720 | 30.2-36.5 | 21.1-22.4 | - | 17.3-17.7 |
+| RTX 4070 Ti SUPER, 5120x1421 | 4.6 | 2.6-2.8 | 2.2-2.6 | 2.0-2.4 |
+
+On both v0.78.0 is quicker than v0.75.1, with the cab's depth drawn first.
+On the Radeon the short shader takes another fifth off. On the RTX the
+spread is larger than the difference between v0.78.0 and the new shaders:
+inside one run the frame goes from 2.1 to 2.9 ms, and the fastest tenth of
+the frames is at 2.1 ms by all three. No gain is claimed there.
+
 ## The scene
 
 | key | route | what |
@@ -940,6 +1016,9 @@ An id is the day and five letters or digits: `2026-12-20-k7x2q`.
   saves, or of a picture it might spoil).
 - `OPENRTS_CAB_DEPTH_FIRST=off`: the cab drawn as before 2026-12-24 for a
   whole viewer run, its depth not drawn first ([the cab](#the-cab-2026-12-24)).
+- `OPENRTS_PLAIN_SHADERS=off`: every model drawn by the whole shader, none
+  by the short one, for a whole viewer run
+  ([the RX 580 again](#the-rx-580-again-v0751-and-v0780-2026-12-25)).
 - `OPENRTS_GPU_SPLIT=off` keeps the main pass whole in a benchmark (no
   timestamps inside it, the models in their usual order): a check of what
   the split costs.
