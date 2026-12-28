@@ -119,19 +119,30 @@ std::u32string utf32_of_utf8(const std::string_view text) {
         else if ((byte & 0xE0) == 0xC0) cp = byte & 0x1F, extra = 1;
         else if ((byte & 0xF0) == 0xE0) cp = byte & 0x0F, extra = 2;
         else if ((byte & 0xF8) == 0xF0) cp = byte & 0x07, extra = 3;
+        else {
+            out.push_back(0xFFFD);
+            ++i;
+            continue;
+        }
         if (i + extra >= text.size()) {
             out.push_back(0xFFFD);
             break;
         }
-        bool good = extra == 0 || cp >= (extra == 1 ? 0x80u : extra == 2 ? 0x800u : 0x10000u);
+        bool good = true;
         for (std::size_t k = 1; good && k <= extra; ++k) {
             const auto next = static_cast<unsigned char>(text[i + k]);
             if ((next & 0xC0) != 0x80) good = false;
             else cp = (cp << 6) | (next & 0x3F);
         }
-        good = good && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
-        out.push_back(static_cast<char32_t>(good ? cp : 0xFFFD));
-        i += good ? extra + 1 : 1;
+        const std::uint32_t minimum = extra == 1 ? 0x80u : extra == 2 ? 0x800u : 0x10000u;
+        good = good && (extra == 0 || cp >= minimum) && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+        if (good) {
+            out.push_back(static_cast<char32_t>(cp));
+            i += extra + 1;
+        } else {
+            out.push_back(0xFFFD);
+            ++i;
+        }
     }
     return out;
 }
@@ -225,6 +236,8 @@ Value enc_light(const ShapeLight& l) {
     put(o, "candela", f32(l.candela));
     put(o, "lumens", f32(l.lumens));
     put(o, "kelvin", f32(l.kelvin));
+    put(o, "projection", u32(l.projection));
+    put(o, "compress_to_dxt", boolean(l.compress_to_dxt));
     put(o, "name", str(l.name));
     put(o, "shadow_priority", i32(l.shadow_priority));
     return o;
@@ -248,6 +261,8 @@ ShapeLight dec_light(const Value* o) {
     l.candela = float_of(member(o, "candela"), l.candela);
     l.lumens = float_of(member(o, "lumens"), l.lumens);
     l.kelvin = float_of(member(o, "kelvin"), l.kelvin);
+    l.projection = u32_of(member(o, "projection"), l.projection);
+    l.compress_to_dxt = bool_of(member(o, "compress_to_dxt"), l.compress_to_dxt);
     l.name = string_of(member(o, "name"), l.name);
     l.shadow_priority = i32_of(member(o, "shadow_priority"), l.shadow_priority);
     return l;
@@ -403,6 +418,19 @@ Value enc_shape_description(const ShapeDescription& d) {
     Value o = object();
     put(o, "shape_file", str(path_text(d.shape_file)));
     put(o, "alternative_texture", u32(d.alternative_texture));
+    put(o, "detail_level", i32(d.detail_level));
+    put(o, "software_detail_level", i32(d.software_detail_level));
+    put(o, "no_visual_obstruction", boolean(d.no_visual_obstruction));
+    put(o, "check_details_visible", boolean(d.check_details_visible));
+    put(o, "cover_terrain", u32(d.cover_terrain));
+    put(o, "grass_height", f32(d.grass_height));
+    put(o, "snow_height", f32(d.snow_height));
+    put(o, "sub_object", boolean(d.sub_object));
+    put(o, "snapable", boolean(d.snapable));
+    put(o, "has_tunnel", boolean(d.has_tunnel));
+    put(o, "tunnel", floats(d.tunnel));
+    put(o, "has_sphere", boolean(d.has_sphere));
+    put(o, "sphere", floats(d.sphere));
     Value lights = array();
     for (const auto& l : d.lights) lights.items.push_back(enc_light(l));
     put(o, "lights", std::move(lights));
@@ -420,6 +448,19 @@ ShapeDescription dec_shape_description(const Value* o) {
     if (!o) return d;
     d.shape_file = path_of(string_of(member(o, "shape_file")));
     d.alternative_texture = u32_of(member(o, "alternative_texture"), d.alternative_texture);
+    d.detail_level = i32_of(member(o, "detail_level"), d.detail_level);
+    d.software_detail_level = i32_of(member(o, "software_detail_level"), d.software_detail_level);
+    d.no_visual_obstruction = bool_of(member(o, "no_visual_obstruction"), d.no_visual_obstruction);
+    d.check_details_visible = bool_of(member(o, "check_details_visible"), d.check_details_visible);
+    d.cover_terrain = u32_of(member(o, "cover_terrain"), d.cover_terrain);
+    d.grass_height = float_of(member(o, "grass_height"), d.grass_height);
+    d.snow_height = float_of(member(o, "snow_height"), d.snow_height);
+    d.sub_object = bool_of(member(o, "sub_object"), d.sub_object);
+    d.snapable = bool_of(member(o, "snapable"), d.snapable);
+    d.has_tunnel = bool_of(member(o, "has_tunnel"), d.has_tunnel);
+    d.tunnel = floats_of(member(o, "tunnel"), d.tunnel);
+    d.has_sphere = bool_of(member(o, "has_sphere"), d.has_sphere);
+    d.sphere = floats_of(member(o, "sphere"), d.sphere);
     if (const auto* lights = member(o, "lights"); lights && lights->is_array())
         for (const auto& l : lights->items) d.lights.push_back(dec_light(&l));
     if (const auto* boxes = member(o, "boxes"); boxes && boxes->is_array())
@@ -476,6 +517,8 @@ Value enc_cab_animation(const CabAnimation& a) {
     put(o, "key_frames", u32(a.key_frames));
     put(o, "flags", str(a.flags));
     put(o, "nodes", strings(a.nodes));
+    put(o, "has_speed", boolean(a.has_speed));
+    put(o, "speed", floats(a.speed));
     return o;
 }
 CabAnimation dec_cab_animation(const Value* o) {
@@ -486,6 +529,8 @@ CabAnimation dec_cab_animation(const Value* o) {
     a.key_frames = u32_of(member(o, "key_frames"), a.key_frames);
     a.flags = string_of(member(o, "flags"), a.flags);
     a.nodes = strings_of(member(o, "nodes"));
+    a.has_speed = bool_of(member(o, "has_speed"), a.has_speed);
+    a.speed = floats_of(member(o, "speed"), a.speed);
     return a;
 }
 Value enc_cab_switch(const CabSwitch& s) {
@@ -504,6 +549,12 @@ Value enc_cab_switch(const CabSwitch& s) {
     put(o, "anim_time", f32(s.anim_time));
     put(o, "precision", floats(s.precision));
     put(o, "parent", i32(s.parent));
+    put(o, "toggle_lights", u32_list(s.toggle_lights));
+    put(o, "toggle_animations", u32_list(s.toggle_animations));
+    put(o, "unlock_doors", u32_list(s.unlock_doors));
+    put(o, "triggers", u16s(s.triggers));
+    put(o, "hide_nodes", strings(s.hide_nodes));
+    put(o, "show_nodes", strings(s.show_nodes));
     return o;
 }
 CabSwitch dec_cab_switch(const Value* o) {
@@ -523,6 +574,12 @@ CabSwitch dec_cab_switch(const Value* o) {
     s.anim_time = float_of(member(o, "anim_time"), s.anim_time);
     s.precision = floats_of(member(o, "precision"), s.precision);
     s.parent = i32_of(member(o, "parent"), s.parent);
+    s.toggle_lights = u32_list_of(member(o, "toggle_lights"));
+    s.toggle_animations = u32_list_of(member(o, "toggle_animations"));
+    s.unlock_doors = u32_list_of(member(o, "unlock_doors"));
+    s.triggers = u16s_of(member(o, "triggers"), s.triggers);
+    s.hide_nodes = strings_of(member(o, "hide_nodes"));
+    s.show_nodes = strings_of(member(o, "show_nodes"));
     return s;
 }
 Value enc_animation_node(const CabAnimationNode& a) {
@@ -610,6 +667,8 @@ Value enc_screen_object(const ScreenObject& s) {
     for (const auto& f : s.frames) frames.items.push_back(enc_screen_frame(f));
     put(o, "frames", std::move(frames));
     put(o, "anim_time_scale", float_list(s.anim_time_scale));
+    put(o, "copy_screen", i32(s.copy_screen));
+    put(o, "copy_subobject", i32(s.copy_subobject));
     return o;
 }
 ScreenObject dec_screen_object(const Value* o) {
@@ -653,6 +712,8 @@ ScreenObject dec_screen_object(const Value* o) {
     if (const auto* frames = member(o, "frames"); frames && frames->is_array())
         for (const auto& f : frames->items) s.frames.push_back(dec_screen_frame(&f));
     s.anim_time_scale = float_list_of(member(o, "anim_time_scale"));
+    s.copy_screen = i32_of(member(o, "copy_screen"), s.copy_screen);
+    s.copy_subobject = i32_of(member(o, "copy_subobject"), s.copy_subobject);
     return s;
 }
 Value enc_cab_screen(const CabScreen& s) {
@@ -672,6 +733,7 @@ Value enc_cab_screen(const CabScreen& s) {
         put(e, "start", u32(c.start));
         put(e, "count", u32(c.count));
         put(e, "insert_before", i32(c.insert_before));
+        put(e, "increment_id", u32(c.increment_id));
         copies.items.push_back(std::move(e));
     }
     put(o, "copies", std::move(copies));
@@ -694,6 +756,7 @@ CabScreen dec_cab_screen(const Value* o) {
             c.start = u32_of(member(&e, "start"), c.start);
             c.count = u32_of(member(&e, "count"), c.count);
             c.insert_before = i32_of(member(&e, "insert_before"), c.insert_before);
+            c.increment_id = u32_of(member(&e, "increment_id"), c.increment_id);
             s.copies.push_back(c);
         }
     return s;
@@ -753,6 +816,8 @@ Value enc_cab_light(const CabLight& l) {
     put(o, "source_radius", f32(l.source_radius));
     put(o, "attenuation", floats(l.attenuation));
     put(o, "auto_when_world_lit", f32(l.auto_when_world_lit));
+    put(o, "projection", u32(l.projection));
+    put(o, "compress_to_dxt", boolean(l.compress_to_dxt));
     return o;
 }
 CabLight dec_cab_light(const Value* o) {
@@ -770,6 +835,8 @@ CabLight dec_cab_light(const Value* o) {
     l.source_radius = float_of(member(o, "source_radius"), l.source_radius);
     l.attenuation = floats_of(member(o, "attenuation"), l.attenuation);
     l.auto_when_world_lit = float_of(member(o, "auto_when_world_lit"), l.auto_when_world_lit);
+    l.projection = u32_of(member(o, "projection"), l.projection);
+    l.compress_to_dxt = bool_of(member(o, "compress_to_dxt"), l.compress_to_dxt);
     return l;
 }
 Value enc_texture_change(const CabTextureChange& c) {
@@ -815,6 +882,7 @@ Value enc_chair(const CabChair& c) {
     put(o, "seated", floats(c.seated));
     put(o, "standing", floats(c.standing));
     put(o, "window", floats(c.window));
+    put(o, "start_direction", floats(c.start_direction));
     put(o, "radius", f32(c.radius));
     put(o, "name", str(c.name));
     put(o, "head_out_window", str(c.head_out_window));
@@ -827,6 +895,7 @@ CabChair dec_chair(const Value* o) {
     c.seated = floats_of(member(o, "seated"), c.seated);
     c.standing = floats_of(member(o, "standing"), c.standing);
     c.window = floats_of(member(o, "window"), c.window);
+    c.start_direction = floats_of(member(o, "start_direction"), c.start_direction);
     c.radius = float_of(member(o, "radius"), c.radius);
     c.name = string_of(member(o, "name"), c.name);
     c.head_out_window = string_of(member(o, "head_out_window"), c.head_out_window);
@@ -948,6 +1017,72 @@ CabWindow dec_cab_window(const Value* o) {
     w.parent = i32_of(member(o, "parent"), w.parent);
     return w;
 }
+Value enc_closeup_background(const CabCloseUpBackground& b) {
+    Value o = object();
+    put(o, "texture", str(b.texture));
+    put(o, "uv", floats(b.uv));
+    return o;
+}
+CabCloseUpBackground dec_closeup_background(const Value* o) {
+    CabCloseUpBackground b;
+    if (!o) return b;
+    b.texture = string_of(member(o, "texture"), b.texture);
+    b.uv = floats_of(member(o, "uv"), b.uv);
+    return b;
+}
+Value enc_closeup_scene(const CabCloseUpScene& s) {
+    Value o = object();
+    put(o, "name", str(s.name));
+    put(o, "hint", str(s.hint));
+    put(o, "position", floats(s.position));
+    put(o, "radius", f32(s.radius));
+    put(o, "colour", u32(s.colour));
+    put(o, "has_colour", boolean(s.has_colour));
+    put(o, "shader", u32(s.shader));
+    put(o, "to_left", i32(s.to_left));
+    put(o, "to_right", i32(s.to_right));
+    put(o, "to_top", i32(s.to_top));
+    put(o, "to_bottom", i32(s.to_bottom));
+    put(o, "camera_position", floats(s.camera_position));
+    put(o, "camera_direction", floats(s.camera_direction));
+    put(o, "camera_fov", f32(s.camera_fov));
+    put(o, "cabin_visible", boolean(s.cabin_visible));
+    put(o, "reference_closeup", i32(s.reference_closeup));
+    Value backgrounds = array();
+    for (const auto& b : s.backgrounds) backgrounds.items.push_back(enc_closeup_background(b));
+    put(o, "backgrounds", std::move(backgrounds));
+    Value objects = array();
+    for (const auto& obj : s.objects) objects.items.push_back(enc_screen_object(obj));
+    put(o, "objects", std::move(objects));
+    put(o, "subobject_count", u32(s.subobject_count));
+    return o;
+}
+CabCloseUpScene dec_closeup_scene(const Value* o) {
+    CabCloseUpScene s;
+    if (!o) return s;
+    s.name = string_of(member(o, "name"), s.name);
+    s.hint = string_of(member(o, "hint"), s.hint);
+    s.position = floats_of(member(o, "position"), s.position);
+    s.radius = float_of(member(o, "radius"), s.radius);
+    s.colour = u32_of(member(o, "colour"), s.colour);
+    s.has_colour = bool_of(member(o, "has_colour"), s.has_colour);
+    s.shader = u32_of(member(o, "shader"), s.shader);
+    s.to_left = i32_of(member(o, "to_left"), s.to_left);
+    s.to_right = i32_of(member(o, "to_right"), s.to_right);
+    s.to_top = i32_of(member(o, "to_top"), s.to_top);
+    s.to_bottom = i32_of(member(o, "to_bottom"), s.to_bottom);
+    s.camera_position = floats_of(member(o, "camera_position"), s.camera_position);
+    s.camera_direction = floats_of(member(o, "camera_direction"), s.camera_direction);
+    s.camera_fov = float_of(member(o, "camera_fov"), s.camera_fov);
+    s.cabin_visible = bool_of(member(o, "cabin_visible"), s.cabin_visible);
+    s.reference_closeup = i32_of(member(o, "reference_closeup"), s.reference_closeup);
+    if (const auto* v = member(o, "backgrounds"); v && v->is_array())
+        for (const auto& x : v->items) s.backgrounds.push_back(dec_closeup_background(&x));
+    if (const auto* v = member(o, "objects"); v && v->is_array())
+        for (const auto& x : v->items) s.objects.push_back(dec_screen_object(&x));
+    s.subobject_count = u32_of(member(o, "subobject_count"), s.subobject_count);
+    return s;
+}
 Value enc_cab(const CabDescription& c) {
     Value o = object();
     Value switches = array();
@@ -994,6 +1129,9 @@ Value enc_cab(const CabDescription& c) {
     for (const auto& x : c.windows) windows.items.push_back(enc_cab_window(x));
     put(o, "windows", std::move(windows));
     put(o, "exterior_nodes", strings(c.exterior_nodes));
+    Value closeups = array();
+    for (const auto& x : c.closeups) closeups.items.push_back(enc_closeup_scene(x));
+    put(o, "closeups", std::move(closeups));
     return o;
 }
 CabDescription dec_cab(const Value* o) {
@@ -1030,6 +1168,8 @@ CabDescription dec_cab(const Value* o) {
     if (const auto* v = member(o, "windows"); v && v->is_array())
         for (const auto& x : v->items) c.windows.push_back(dec_cab_window(&x));
     c.exterior_nodes = strings_of(member(o, "exterior_nodes"));
+    if (const auto* v = member(o, "closeups"); v && v->is_array())
+        for (const auto& x : v->items) c.closeups.push_back(dec_closeup_scene(&x));
     return c;
 }
 
@@ -1077,6 +1217,8 @@ Value enc_wagon_object(const WagonObject& w) {
     put(o, "num_states", u32(w.num_states));
     put(o, "first_state_invisible", boolean(w.first_state_invisible));
     put(o, "state_key_frames", float_list(w.state_key_frames));
+    put(o, "start_state", u32(w.start_state));
+    put(o, "num_key_frames", u32(w.num_key_frames));
     put(o, "anim_time", f32(w.anim_time));
     put(o, "shape", str(w.shape));
     put(o, "position", floats(w.position));
@@ -1091,6 +1233,8 @@ WagonObject dec_wagon_object(const Value* o) {
     w.num_states = u32_of(member(o, "num_states"), w.num_states);
     w.first_state_invisible = bool_of(member(o, "first_state_invisible"), w.first_state_invisible);
     w.state_key_frames = float_list_of(member(o, "state_key_frames"));
+    w.start_state = u32_of(member(o, "start_state"), w.start_state);
+    w.num_key_frames = u32_of(member(o, "num_key_frames"), w.num_key_frames);
     w.anim_time = float_of(member(o, "anim_time"), w.anim_time);
     w.shape = string_of(member(o, "shape"), w.shape);
     w.position = floats_of(member(o, "position"), w.position);
@@ -1232,6 +1376,70 @@ SdJson5 parse_sd_json5(const std::string_view text) {
         out.exterior = dec_exterior(e);
     }
     return out;
+}
+
+std::string encode_repaint_json5(const Repaint& repaint) {
+    Value root = object();
+    put(root, "format", str(std::string(repaint_json5_format)));
+    put(root, "shape", str(repaint.shape));
+    put(root, "description", str(repaint.description));
+    Value textures = array();
+    for (const auto& [from, to] : repaint.textures) {
+        Value entry = object();
+        put(entry, "from", str(from));
+        put(entry, "to", str(to));
+        textures.items.push_back(std::move(entry));
+    }
+    put(root, "textures", std::move(textures));
+    return core::json5::write(root) + "\n";
+}
+
+RepaintJson5 parse_repaint_json5(const std::string_view text) {
+    RepaintJson5 out;
+    const auto parsed = core::json5::parse(text);
+    if (!parsed.ok()) {
+        out.error = parsed.error;
+        return out;
+    }
+    const auto* root = &*parsed.value;
+    if (!root->is_object()) {
+        out.error = "not a JSON5 object";
+        return out;
+    }
+    const auto* format = member(root, "format");
+    if (!format || !format->is_string() || format->string != repaint_json5_format) {
+        out.error = "not " + std::string(repaint_json5_format);
+        return out;
+    }
+    Repaint repaint;
+    repaint.shape = string_of(member(root, "shape"));
+    repaint.description = string_of(member(root, "description"));
+    if (const auto* textures = member(root, "textures"); textures && textures->is_array()) {
+        for (const auto& entry : textures->items) {
+            auto from = string_of(member(&entry, "from"));
+            auto to = string_of(member(&entry, "to"));
+            if (!from.empty() || !to.empty()) repaint.textures.emplace_back(std::move(from), std::move(to));
+        }
+    }
+    if (repaint.shape.empty()) {
+        out.error = "no shape";
+        return out;
+    }
+    out.value = std::move(repaint);
+    return out;
+}
+
+Repaint load_repaint(const core::Vfs& vfs, const core::VirtualPath& file) {
+    if (const auto sidecar = sidecar_of(file); sidecar && vfs.exists(*sidecar)) {
+        if (const auto text = vfs.read(*sidecar)) {
+            auto parsed = parse_repaint_json5(*text);
+            if (parsed.ok()) return *parsed.value;
+        }
+        return {};
+    }
+    const auto bytes = vfs.read(file);
+    if (!bytes) return {};
+    return parse_repaint(*bytes);
 }
 
 CabDescription load_cab_description(const core::Vfs& vfs, const core::VirtualPath& file) {

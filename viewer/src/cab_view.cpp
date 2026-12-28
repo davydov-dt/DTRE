@@ -457,8 +457,7 @@ std::unique_ptr<CabView> CabView::create(const core::Vfs& vfs, const formats::Wa
     auto shape = drawn;
     auto sd = shape->with_extension(".sd");
     if (core::fold_case(std::string(shape->extension())) == ".repaint") {
-        const auto text = vfs.read(*shape);
-        const auto repaint = text ? formats::parse_repaint(*text) : formats::Repaint{};
+        const auto repaint = formats::load_repaint(vfs, *shape);
         if (!repaint.ok()) return nullptr;
         const auto base = shape->parent();
         shape = base.resolve(repaint.shape);

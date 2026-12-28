@@ -141,6 +141,29 @@ void read_extensions(const std::string_view text, ShapeDescription& description)
     if (const auto* alternative = find_node(root, "esd_alternative_texture")) {
         description.alternative_texture = static_cast<std::uint32_t>((std::max)(0.0, alternative->number(0, 0.0)));
     }
+    if (const auto* node = find_node(root, "esd_detail_level")) {
+        description.detail_level = static_cast<std::int32_t>(node->number(0, 0.0));
+    }
+    if (const auto* node = find_node(root, "esd_software_dlev")) {
+        description.software_detail_level = static_cast<std::int32_t>(node->number(0, 0.0));
+    }
+    description.no_visual_obstruction = find_node(root, "esd_no_visual_obstruction") != nullptr;
+    description.check_details_visible = find_node(root, "esd_checkdetailsvisible") != nullptr;
+    if (const auto* node = find_node(root, "esd_cover_terrain")) {
+        description.cover_terrain = static_cast<std::uint32_t>((std::max)(0.0, node->number(0, 0.0)));
+    }
+    description.grass_height = value(find_node(root, "esd_grassheight"), 0);
+    description.snow_height = value(find_node(root, "esd_snowheight"), 0);
+    description.sub_object = find_node(root, "esd_subobj") != nullptr;
+    description.snapable = find_node(root, "esd_snapable") != nullptr;
+    if (const auto* tunnel = find_node(root, "esd_tunnel")) {
+        description.has_tunnel = true;
+        for (std::size_t k = 0; k < description.tunnel.size(); ++k) description.tunnel[k] = value(tunnel, k);
+    }
+    if (const auto* sphere = find_node(root, "esd_sphere")) {
+        description.has_sphere = true;
+        for (std::size_t k = 0; k < description.sphere.size(); ++k) description.sphere[k] = value(sphere, k);
+    }
     // RTS 0x4BB7BC: ESD_Complex's boxes, else the one ESD_Bounding_Box.
     auto box = [&](const detail::TextNode& node, const std::size_t first) {
         WalkBox b;
@@ -224,6 +247,11 @@ std::vector<ShapeLight> read_light_sources(const TextNode& list) {
         light.distance = value(node.child("distance"), 0);
         light.spot_exponent = value(node.child("spotexponent"), 0);
         light.source_radius = value(node.child("sourceradius"), 0);
+        if (const auto* projection = node.child("projection")) {
+            light.projection = static_cast<std::uint32_t>(
+                std::clamp(static_cast<int>(projection->number(0, 128.0)), 16, 1024));
+        }
+        light.compress_to_dxt = node.child("compresstodxt") != nullptr;
         light.auto_when_world_lit = value(node.child("autowhenworldlit"), 0);
         light.light_fade = value(node.child("lightfade"), 0);
         light.candela = value(node.child("ortscandela"), 0);
@@ -275,6 +303,8 @@ std::string write_shape_lights(const std::vector<ShapeLight>& lights, const std:
         out += numbers("Attenuation", {l.attenuation[1], l.attenuation[2], l.attenuation[0]});
         if (l.spot_exponent != 0.0f) out += numbers("SpotExponent", {l.spot_exponent});
         if (l.source_radius != 0.0f) out += numbers("SourceRadius", {l.source_radius});
+        if (l.projection != 128) out += numbers("Projection", {static_cast<float>(l.projection)});
+        if (l.compress_to_dxt) out += " CompressToDXT ()";
         if (l.auto_when_world_lit > 0.0f) out += numbers("AutoWhenWorldLit", {l.auto_when_world_lit});
         if (l.light_fade != 0.0f) out += numbers("LightFade", {l.light_fade});
         if (l.candela > 0.0f) out += numbers("ORTSCandela", {l.candela});

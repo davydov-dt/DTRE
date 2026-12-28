@@ -125,6 +125,32 @@ CabSwitch read_switch(const TextNode& node) {
     if (const auto* keys = node.child("assignkey")) s.keys = keys->values;
     s.anim_time = number(node.child("animtime"), 0);
     s.precision = {number(node.child("switchprecision"), 0), number(node.child("switchprecision"), 1)};
+    // Switch(pass): lists led by their count.
+    const auto indices = [&](const char* key) {
+        std::vector<std::uint32_t> out;
+        if (const auto* list = node.child(key)) {
+            const auto count = static_cast<std::size_t>((std::max)(0.0f, number(list, 0)));
+            for (std::size_t k = 1; k <= count && k < list->values.size(); ++k)
+                out.push_back(static_cast<std::uint32_t>(number(list, k)));
+        }
+        return out;
+    };
+    const auto names = [&](const char* key) {
+        std::vector<std::string> out;
+        if (const auto* list = node.child(key)) {
+            const auto count = static_cast<std::size_t>((std::max)(0.0f, number(list, 0)));
+            for (std::size_t k = 1; k <= count && k < list->values.size(); ++k) out.push_back(list->values[k]);
+        }
+        return out;
+    };
+    s.toggle_lights = indices("togglelights");
+    s.toggle_animations = indices("toggleanimations");
+    s.unlock_doors = indices("unlockdoors");
+    s.hide_nodes = names("hide");
+    s.show_nodes = names("show");
+    if (const auto* triggers = node.child("triggers")) {
+        s.triggers = {static_cast<std::uint16_t>(number(triggers, 0)), static_cast<std::uint16_t>(number(triggers, 1))};
+    }
     return s;
 }
 
@@ -170,121 +196,153 @@ std::uint16_t screen_alignment(std::string_view word) {
     return l == "center" ? 1 : l == "right" ? 2 : l == "justified" ? 3 : l == "bottom" ? 4 : l == "top" ? 5 : 0;
 }
 
-// RTS 0x519B8C.
-ScreenObject read_screen_object(const TextNode& node) {
+// Fields of a SubObject the .sd gives, for CopySubObjectFromScreen: the
+// object's fields from this block replace the copied ones.
+namespace screen_bits {
+constexpr std::uint64_t type = 1ull << 0;
+constexpr std::uint64_t sub_id = 1ull << 1;
+constexpr std::uint64_t id = 1ull << 2;
+constexpr std::uint64_t parent = 1ull << 3;
+constexpr std::uint64_t hint = 1ull << 4;
+constexpr std::uint64_t area = 1ull << 5;
+constexpr std::uint64_t uv = 1ull << 6;
+constexpr std::uint64_t activation = 1ull << 7;
+constexpr std::uint64_t textures = 1ull << 8;
+constexpr std::uint64_t shader = 1ull << 9;
+constexpr std::uint64_t initial_state = 1ull << 10;
+constexpr std::uint64_t flags = 1ull << 11;
+constexpr std::uint64_t anim_flags = 1ull << 12;
+constexpr std::uint64_t anim_time = 1ull << 13;
+constexpr std::uint64_t subfade = 1ull << 14;
+constexpr std::uint64_t subcolour = 1ull << 15;
+constexpr std::uint64_t center = 1ull << 16;
+constexpr std::uint64_t range = 1ull << 17;
+constexpr std::uint64_t bar_style = 1ull << 18;
+constexpr std::uint64_t link = 1ull << 19;
+constexpr std::uint64_t char_width = 1ull << 20;
+constexpr std::uint64_t char_height = 1ull << 21;
+constexpr std::uint64_t char_spacing = 1ull << 22;
+constexpr std::uint64_t line_spacing = 1ull << 23;
+constexpr std::uint64_t alignment = 1ull << 24;
+constexpr std::uint64_t alphabet = 1ull << 25;
+constexpr std::uint64_t max_length = 1ull << 26;
+constexpr std::uint64_t grid_rows = 1ull << 27;
+constexpr std::uint64_t grid_columns = 1ull << 28;
+constexpr std::uint64_t sector_shape = 1ull << 29;
+constexpr std::uint64_t sector_fill = 1ull << 30;
+constexpr std::uint64_t sector_granularity = 1ull << 31;
+constexpr std::uint64_t frames = 1ull << 32;
+constexpr std::uint64_t anim_time_scale = 1ull << 33;
+} // namespace screen_bits
+
+struct ParsedScreenObject {
+    ScreenObject object;
+    std::uint64_t present{};
+};
+
+// RTS 0x519B8C. Every field is read whatever the type, so a
+// CopySubObjectFromScreen target without Type keeps its overrides; the
+// type-dependent clean-up is finalize_screen_object.
+ParsedScreenObject read_screen_object(const TextNode& node) {
+    using namespace screen_bits;
     ScreenObject o;
-    if (const auto* id = node.child("subid")) o.sub_id = static_cast<std::int32_t>(number(id, 0, -1.0f));
-    if (const auto* id = node.child("id")) o.id = static_cast<std::int32_t>(number(id, 0));
-    const auto type = lower(text(node.child("type")));
-    o.type = type == "arrow"    ? ScreenObjectType::arrow
-        : type == "link"        ? ScreenObjectType::link
-        : type == "label"       ? ScreenObjectType::label
-        : type == "bar"         ? ScreenObjectType::bar
-        : type == "grid"        ? ScreenObjectType::grid
-        : type == "sector"      ? ScreenObjectType::sector
-                                : ScreenObjectType::frame;
-    if (const auto* p = node.child("parentsub")) o.parent = static_cast<std::int32_t>(number(p, 0));
-    o.hint = text(node.child("hint"));
-    if (const auto* a = node.child("area")) {
+    std::uint64_t present = 0;
+    const auto seen = [&](const char* key, const std::uint64_t bit) {
+        if (node.child(key)) present |= bit;
+        return node.child(key);
+    };
+    if (const auto* id_node = seen("subid", sub_id)) o.sub_id = static_cast<std::int32_t>(number(id_node, 0, -1.0f));
+    if (const auto* id_node = seen("id", id)) o.id = static_cast<std::int32_t>(number(id_node, 0));
+    if (seen("type", type)) {
+        const auto type_name = lower(text(node.child("type")));
+        o.type = type_name == "arrow"    ? ScreenObjectType::arrow
+            : type_name == "link"        ? ScreenObjectType::link
+            : type_name == "label"       ? ScreenObjectType::label
+            : type_name == "bar"         ? ScreenObjectType::bar
+            : type_name == "grid"        ? ScreenObjectType::grid
+            : type_name == "sector"      ? ScreenObjectType::sector
+                                         : ScreenObjectType::frame;
+    }
+    if (const auto* copy = node.child("copysubobjectfromscreen")) {
+        o.copy_screen = static_cast<std::int32_t>(number(copy, 0, -1.0f));
+        o.copy_subobject = static_cast<std::int32_t>(number(copy, 1, -1.0f));
+    }
+    if (const auto* p = seen("parentsub", parent)) o.parent = static_cast<std::int32_t>(number(p, 0));
+    if (node.child("hint")) {
+        present |= hint;
+        o.hint = text(node.child("hint"));
+    }
+    if (const auto* a = seen("area", area)) {
         o.flags |= screen_has_area;
         o.area = vec4(a);
     }
-    if (const auto* uv = node.child("uv")) {
+    if (const auto* uv_node = seen("uv", uv)) {
         o.flags |= screen_has_uv;
-        o.uv = vec4(uv);
+        o.uv = vec4(uv_node);
     }
-    if (const auto* a = node.child("activation")) {
+    if (const auto* a = seen("activation", activation)) {
         o.flags |= screen_has_activation;
         o.activation = vec4(a);
     }
-    if (const auto* t = node.child("textures")) {
+    if (const auto* t = seen("textures", textures)) {
         const auto n = static_cast<std::size_t>(number(t, 0));
         for (std::size_t i = 1; i <= n && i < t->values.size(); ++i) o.textures.push_back(t->values[i]);
     }
-    o.shader = named_shader(text(node.child("namedshader")));
-    o.initial_state = static_cast<std::int32_t>(number(node.child("initialstate"), 0));
-    if (const auto* f = node.child("flags")) {
+    if (seen("namedshader", shader)) o.shader = named_shader(text(node.child("namedshader")));
+    if (const auto* state = seen("initialstate", initial_state)) o.initial_state = static_cast<std::int32_t>(number(state, 0));
+    if (const auto* f = seen("flags", flags)) {
         const auto words = lower(joined(f));
         o.flags |= cab_flags(words) & 0xFFFFFF1Fu;
         if (words.find("controllery") != std::string::npos) o.flags |= screen_controller_y;
         if (words.find("precise") != std::string::npos) o.flags |= screen_precise;
     }
-    o.anim_flags = static_cast<std::uint32_t>(number(node.child("animflags"), 0));
-    o.anim_time = number(node.child("animtime"), 0);
-    if (const auto* f = node.child("subfade")) {
+    if (const auto* f = seen("animflags", anim_flags)) o.anim_flags = static_cast<std::uint32_t>(number(f, 0));
+    if (const auto* t = seen("animtime", anim_time)) o.anim_time = number(t, 0);
+    if (const auto* f = seen("subfade", subfade)) {
         o.fade = (std::max)(number(f, 0), 0.0f);
         o.blink = (std::max)(number(f, 1), 0.0f);
     }
-    if (const auto* c = node.child("subcolour")) {
+    if (const auto* c = seen("subcolour", subcolour)) {
         o.colour = static_cast<std::uint32_t>(std::strtoul(text(c).c_str(), nullptr, 16));
         o.flags |= screen_has_colour;
     }
-    const auto* range = node.child("valuesrange");
-    auto read_range = [&] {
-        if (range) o.range = vec4(range);
-        if (o.range[0] >= o.range[1]) o.range[1] = o.range[0] + 1.0f;
-    };
-    switch (o.type) {
-    case ScreenObjectType::arrow:
-        if (const auto* c = node.child("center")) o.center = {number(c, 0), number(c, 1)};
-        read_range();
-        break;
-    case ScreenObjectType::link:
-        if (const auto* l = node.child("linkto")) o.link = static_cast<std::int32_t>(number(l, 0));
-        break;
-    case ScreenObjectType::label: {
-        auto pair = [&](const char* key, std::array<float, 2>& to) {
-            if (const auto* v = node.child(key)) to = {number(v, 0), number(v, 1)};
-        };
-        pair("characterwidth", o.char_width);
-        pair("characterheight", o.char_height);
-        pair("characterspacing", o.char_spacing);
-        pair("linespacing", o.line_spacing);
-        if (o.char_height[1] <= 0.0f) o.char_width[1] = 0.0f;
-        if (const auto* a = node.child("alignment")) {
-            o.h_align = screen_alignment(text(a, 0));
-            o.v_align = screen_alignment(text(a, 1));
-        }
-        if (o.char_width[1] > 0.0f) {
-            // A texture area given right to left / bottom to top runs the font backwards.
-            if (o.uv[2] < o.uv[0]) o.char_width[1] = -o.char_width[1];
-            if (o.uv[3] < o.uv[1]) o.char_height[1] = -o.char_height[1];
-            const float step = o.char_width[1] + o.char_spacing[1];
-            const float per_row = step != 0.0f ? std::floor((o.uv[2] - o.uv[0]) / step) : 0.0f;
-            o.chars_per_row = per_row > 0.0f && per_row < 65536.0f ? static_cast<std::uint16_t>(per_row) : 0;
-            if (o.chars_per_row == 0) o.char_width[1] = 0.0f;
-            o.alphabet = utf32(text(node.child("alphabet")));
-            const auto length = static_cast<std::uint32_t>(number(node.child("maxstringlength"), 0));
-            if (length > 0 && length < 0x2000) o.max_length = static_cast<std::uint16_t>(length);
-        }
-        break;
-    }
-    case ScreenObjectType::bar: {
-        const auto style = lower(text(node.child("barstyle")));
+    if (const auto* c = seen("center", center)) o.center = {number(c, 0), number(c, 1)};
+    if (const auto* r = seen("valuesrange", range)) o.range = vec4(r);
+    if (const auto* s = seen("barstyle", bar_style)) {
+        const auto style = lower(text(s));
         o.bar_style = style == "h_left" ? 1 : style == "h_right" ? 4 : style == "v_up" ? 2 : style == "v_down" ? 3 : 0;
-        read_range();
-        break;
     }
-    case ScreenObjectType::grid:
-        if (const auto* r = node.child("gridnumrows"))
-            o.grid_rows = {static_cast<std::uint32_t>(number(r, 0)), static_cast<std::uint32_t>(number(r, 1))};
-        if (const auto* c = node.child("gridnumcols"))
-            o.grid_columns = {static_cast<std::uint32_t>(number(c, 0)), static_cast<std::uint32_t>(number(c, 1))};
-        break;
-    case ScreenObjectType::sector: {
-        const auto shape = lower(text(node.child("sectorshape")));
-        o.sector_shape = shape == "rect" ? 1 : 0;
-        const auto fill = lower(text(node.child("sectorfilltype")));
-        o.sector_fill = fill == "startpos" ? 1 : fill == "endpos" ? 2 : 0;
-        o.sector_granularity = number(node.child("sectorgranularity"), 0);
-        read_range();
-        break;
+    if (const auto* l = seen("linkto", link)) o.link = static_cast<std::int32_t>(number(l, 0));
+    const auto pair = [&](const char* key, std::array<float, 2>& to, const std::uint64_t bit) {
+        if (const auto* v = seen(key, bit)) to = {number(v, 0), number(v, 1)};
+    };
+    pair("characterwidth", o.char_width, char_width);
+    pair("characterheight", o.char_height, char_height);
+    pair("characterspacing", o.char_spacing, char_spacing);
+    pair("linespacing", o.line_spacing, line_spacing);
+    if (const auto* a = seen("alignment", alignment)) {
+        o.h_align = screen_alignment(text(a, 0));
+        o.v_align = screen_alignment(text(a, 1));
     }
-    case ScreenObjectType::frame:
-        break;
+    if (seen("alphabet", alphabet)) o.alphabet = utf32(text(node.child("alphabet")));
+    if (const auto* length = seen("maxstringlength", max_length)) {
+        const auto value = static_cast<std::uint32_t>(number(length, 0));
+        if (value > 0 && value < 0x2000) o.max_length = static_cast<std::uint16_t>(value);
     }
-    if (const auto* frames = node.child("animationframes")) {
-        for (const auto& f : frames->children) {
+    if (const auto* r = seen("gridnumrows", grid_rows))
+        o.grid_rows = {static_cast<std::uint32_t>(number(r, 0)), static_cast<std::uint32_t>(number(r, 1))};
+    if (const auto* c = seen("gridnumcols", grid_columns))
+        o.grid_columns = {static_cast<std::uint32_t>(number(c, 0)), static_cast<std::uint32_t>(number(c, 1))};
+    if (const auto* shape = seen("sectorshape", sector_shape)) {
+        o.sector_shape = lower(text(shape)) == "rect" ? 1 : 0;
+    }
+    if (const auto* fill = seen("sectorfilltype", sector_fill)) {
+        const auto word = lower(text(fill));
+        o.sector_fill = word == "startpos" ? 1 : word == "endpos" ? 2 : 0;
+    }
+    if (const auto* g = seen("sectorgranularity", sector_granularity)) o.sector_granularity = number(g, 0);
+    if (const auto* frames_node = seen("animationframes", frames)) {
+        for (const auto& f : frames_node->children) {
             if (f.name != "frame") continue;
             ScreenFrame frame;
             if (const auto* a = f.child("area")) {
@@ -306,15 +364,176 @@ ScreenObject read_screen_object(const TextNode& node) {
             o.frames.push_back(frame);
         }
     }
-    if (o.frames.size() > 2) {
-        if (const auto* scale = node.child("animtimescale")) {
-            for (std::size_t i = 0; i + 1 < o.frames.size(); ++i) o.anim_time_scale.push_back((std::max)(number(scale, i), 0.0f));
-        }
+    if (const auto* scale = seen("animtimescale", anim_time_scale)) {
+        for (std::size_t i = 0; i + 1 < o.frames.size(); ++i) o.anim_time_scale.push_back((std::max)(number(scale, i), 0.0f));
     }
-    return o;
+    return {std::move(o), present};
 }
 
-CabScreen read_screen(const TextNode& node) {
+void finalize_screen_object(ScreenObject& o) {
+    if (o.type == ScreenObjectType::arrow || o.type == ScreenObjectType::bar || o.type == ScreenObjectType::sector) {
+        if (o.range[0] >= o.range[1]) o.range[1] = o.range[0] + 1.0f;
+    } else {
+        o.range = {};
+    }
+    if (o.type != ScreenObjectType::arrow) o.center = {};
+    if (o.type != ScreenObjectType::bar) o.bar_style = 0;
+    if (o.type != ScreenObjectType::link) o.link = -1;
+    if (o.type != ScreenObjectType::grid) {
+        o.grid_rows = {};
+        o.grid_columns = {};
+    }
+    if (o.type != ScreenObjectType::sector) {
+        o.sector_shape = 0;
+        o.sector_fill = 0;
+        o.sector_granularity = 0;
+    }
+    if (o.type == ScreenObjectType::label) {
+        // A texture area given right to left / bottom to top runs the font backwards.
+        if (o.char_height[1] <= 0.0f) o.char_width[1] = 0.0f;
+        if (o.char_width[1] > 0.0f) {
+            if (o.uv[2] < o.uv[0]) o.char_width[1] = -o.char_width[1];
+            if (o.uv[3] < o.uv[1]) o.char_height[1] = -o.char_height[1];
+            const float step = o.char_width[1] + o.char_spacing[1];
+            const float per_row = step != 0.0f ? std::floor((o.uv[2] - o.uv[0]) / step) : 0.0f;
+            o.chars_per_row = per_row > 0.0f && per_row < 65536.0f ? static_cast<std::uint16_t>(per_row) : 0;
+            if (o.chars_per_row == 0) o.char_width[1] = 0.0f;
+        } else {
+            o.chars_per_row = 0;
+            o.alphabet.clear();
+            o.max_length = 0;
+        }
+    } else {
+        o.char_width = {};
+        o.char_height = {};
+        o.char_spacing = {};
+        o.line_spacing = {};
+        o.h_align = 0;
+        o.v_align = 0;
+        o.chars_per_row = 0;
+        o.alphabet.clear();
+        o.max_length = 0;
+    }
+    if (!o.anim_time_scale.empty() && o.frames.size() > 2) o.anim_time_scale.resize(o.frames.size() - 1, 0.0f);
+    else if (o.frames.size() <= 2) o.anim_time_scale.clear();
+}
+
+void apply_screen_overrides(ScreenObject& base, const ScreenObject& over, const std::uint64_t mask) {
+    using namespace screen_bits;
+    const auto has = [&](const std::uint64_t bit) { return (mask & bit) != 0; };
+    if (has(type)) base.type = over.type;
+    if (has(sub_id)) base.sub_id = over.sub_id;
+    if (has(id)) base.id = over.id;
+    if (has(parent)) base.parent = over.parent;
+    if (has(hint)) base.hint = over.hint;
+    if (has(flags)) {
+        constexpr std::uint32_t has_bits = screen_has_area | screen_has_activation | screen_has_uv | screen_has_colour;
+        base.flags = (base.flags & has_bits) | (over.flags & ~has_bits);
+    }
+    if (has(area)) {
+        base.area = over.area;
+        base.flags |= screen_has_area;
+    }
+    if (has(uv)) {
+        base.uv = over.uv;
+        base.flags |= screen_has_uv;
+    }
+    if (has(activation)) {
+        base.activation = over.activation;
+        base.flags |= screen_has_activation;
+    }
+    if (has(textures)) base.textures = over.textures;
+    if (has(shader)) base.shader = over.shader;
+    if (has(initial_state)) base.initial_state = over.initial_state;
+    if (has(anim_flags)) base.anim_flags = over.anim_flags;
+    if (has(anim_time)) base.anim_time = over.anim_time;
+    if (has(subfade)) {
+        base.fade = over.fade;
+        base.blink = over.blink;
+    }
+    if (has(subcolour)) {
+        base.colour = over.colour;
+        base.flags |= screen_has_colour;
+    }
+    if (has(center)) base.center = over.center;
+    if (has(range)) base.range = over.range;
+    if (has(bar_style)) base.bar_style = over.bar_style;
+    if (has(link)) base.link = over.link;
+    if (has(char_width)) base.char_width = over.char_width;
+    if (has(char_height)) base.char_height = over.char_height;
+    if (has(char_spacing)) base.char_spacing = over.char_spacing;
+    if (has(line_spacing)) base.line_spacing = over.line_spacing;
+    if (has(alignment)) {
+        base.h_align = over.h_align;
+        base.v_align = over.v_align;
+    }
+    if (has(alphabet)) base.alphabet = over.alphabet;
+    if (has(max_length)) base.max_length = over.max_length;
+    if (has(grid_rows)) base.grid_rows = over.grid_rows;
+    if (has(grid_columns)) base.grid_columns = over.grid_columns;
+    if (has(sector_shape)) base.sector_shape = over.sector_shape;
+    if (has(sector_fill)) base.sector_fill = over.sector_fill;
+    if (has(sector_granularity)) base.sector_granularity = over.sector_granularity;
+    if (has(frames)) base.frames = over.frames;
+    if (has(anim_time_scale)) base.anim_time_scale = over.anim_time_scale;
+}
+
+void read_subobjects(const TextNode& subs, std::vector<ScreenObject>& objects, std::vector<std::uint64_t>* presence) {
+    const auto declared = static_cast<std::size_t>(number(&subs, 0));
+    std::vector<std::uint64_t> masks;
+    for (const auto& c : subs.children) {
+        if (c.name != "subobject") continue;
+        if (objects.size() >= declared) break;
+        auto parsed = read_screen_object(c);
+        objects.push_back(std::move(parsed.object));
+        masks.push_back(parsed.present);
+    }
+    // RTS makes the n objects declared, those not given empty (zeroed:
+    // a FRAME of no area, no texture), in the file's order: it reads no
+    // SubID. The 3ЭС4К's MPSU declares 383 and gives 371, its ЭПТ's
+    // (SubID 366 .. 377) taken out and the rest not renumbered: its DLL
+    // sets them by those numbers, and in the file's order the fault
+    // window's black background (SubID 378) came at 366, shown as the
+    // ЭПТ's current; before, the host made only the 371 and the DLL wrote
+    // past them, its screen stuck on the event window (testers
+    // 2026-11-25). So an openRTS step beyond RTS: where every object
+    // has a SubID, all different, ascending, with gaps, the last the
+    // n's last (the objects taken out, the n and the numbers kept),
+    // each takes its SubID's place (the authors number them as their
+    // DLLs do). Where they are its position (376 of the 380 screens with
+    // them), as RTS; where the numbers stop short of the n, too: the
+    // ЭД9М's УПУ declares 50, gives 34 numbered 0-26 and 30-36, and its
+    // DLL counts them in the file's order (by their SubIDs, 2026-12-02
+    // till 2026-12-10, its controller's squares stood three places on,
+    // testers). Of the screens installed, only the 3ЭС4К's MPSU (383,
+    // 371, the last 382) is placed by its SubIDs.
+    if (declared <= 4096) {
+        bool by_id = !objects.empty();
+        std::int32_t last = -1;
+        for (const auto& o : objects) {
+            if (o.sub_id <= last || o.sub_id >= static_cast<std::int32_t>(declared)) by_id = false;
+            last = o.sub_id;
+        }
+        if (by_id && last + 1 == static_cast<std::int32_t>(declared) && last + 1 > static_cast<std::int32_t>(objects.size())) {
+            std::vector<ScreenObject> placed(declared);
+            std::vector<std::uint64_t> placed_masks(declared, 0);
+            for (std::size_t i = 0; i < objects.size(); ++i) {
+                const auto index = static_cast<std::size_t>(objects[i].sub_id);
+                placed[index] = std::move(objects[i]);
+                placed_masks[index] = masks[i];
+            }
+            objects = std::move(placed);
+            masks = std::move(placed_masks);
+        }
+        while (objects.size() < declared) {
+            objects.emplace_back();
+            masks.push_back(0);
+        }
+    }
+    if (presence) *presence = std::move(masks);
+}
+
+CabScreen read_screen(const TextNode& node, std::vector<std::uint64_t>* presence = nullptr) {
     CabScreen s;
     const auto* tl = node.child("topleft");
     const auto* tr = node.child("topright");
@@ -328,47 +547,7 @@ CabScreen read_screen(const TextNode& node) {
         s.reference_screen = static_cast<std::int32_t>(number(r, 0));
         return s;
     }
-    if (const auto* subs = node.child("subobjects")) {
-        const auto declared = static_cast<std::size_t>(number(subs, 0));
-        for (const auto& c : subs->children) {
-            if (c.name != "subobject") continue;
-            if (s.objects.size() >= declared) break;
-            s.objects.push_back(read_screen_object(c));
-        }
-        // RTS makes the n objects declared, those not given empty (zeroed:
-        // a FRAME of no area, no texture), in the file's order: it reads no
-        // SubID. The 3ЭС4К's MPSU declares 383 and gives 371, its ЭПТ's
-        // (SubID 366 .. 377) taken out and the rest not renumbered: its DLL
-        // sets them by those numbers, and in the file's order the fault
-        // window's black background (SubID 378) came at 366, shown as the
-        // ЭПТ's current; before, the host made only the 371 and the DLL wrote
-        // past them, its screen stuck on the event window (testers
-        // 2026-11-25). So an openRTS step beyond RTS: where every object
-        // has a SubID, all different, ascending, with gaps, the last the
-        // n's last (the objects taken out, the n and the numbers kept),
-        // each takes its SubID's place (the authors number them as their
-        // DLLs do). Where they are its position (376 of the 380 screens with
-        // them), as RTS; where the numbers stop short of the n, too: the
-        // ЭД9М's УПУ declares 50, gives 34 numbered 0-26 and 30-36, and its
-        // DLL counts them in the file's order (by their SubIDs, 2026-12-02
-        // till 2026-12-10, its controller's squares stood three places on,
-        // testers). Of the screens installed, only the 3ЭС4К's MPSU (383,
-        // 371, the last 382) is placed by its SubIDs.
-        if (declared <= 4096) {
-            bool by_id = !s.objects.empty();
-            std::int32_t last = -1;
-            for (const auto& o : s.objects) {
-                if (o.sub_id <= last || o.sub_id >= static_cast<std::int32_t>(declared)) by_id = false;
-                last = o.sub_id;
-            }
-            if (by_id && last + 1 == static_cast<std::int32_t>(declared) && last + 1 > static_cast<std::int32_t>(s.objects.size())) {
-                std::vector<ScreenObject> placed(declared);
-                for (auto& o : s.objects) placed[static_cast<std::size_t>(o.sub_id)] = std::move(o);
-                s.objects = std::move(placed);
-            }
-            while (s.objects.size() < declared) s.objects.emplace_back();
-        }
-    }
+    if (const auto* subs = node.child("subobjects")) read_subobjects(*subs, s.objects, presence);
     for (const auto& c : node.children) {
         if (c.name != "copysubobjects") continue;
         const auto* from = c.child("screenid");
@@ -378,6 +557,7 @@ CabScreen read_screen(const TextNode& node) {
         copy.start = static_cast<std::uint32_t>((std::max)(number(c.child("startfrom"), 0, 0.0f), 0.0f));
         copy.count = static_cast<std::uint32_t>((std::max)(number(c.child("numobjects"), 0, 0.0f), 0.0f));
         copy.insert_before = static_cast<std::int32_t>(number(c.child("insertbefore"), 0, -1.0f));
+        copy.increment_id = static_cast<std::uint32_t>((std::max)(number(c.child("incrementid"), 0, 0.0f), 0.0f));
         s.copies.push_back(copy);
     }
     return s;
@@ -385,19 +565,28 @@ CabScreen read_screen(const TextNode& node) {
 
 // CopySubObjects: each screen takes the objects it copies, in the file's
 // order (a copy of a copy has what that one has by then). Parents and links
-// move with the objects.
-void copy_screen_objects(std::vector<CabDisplay>& displays) {
-    for (auto& d : displays) {
+// move with the objects and their IDs grow by IncrementID. Then
+// CopySubObjectFromScreen: an object starts as that one of the named display
+// and its own fields replace the copied ones.
+void copy_screen_objects(std::vector<CabDisplay>& displays, std::vector<std::vector<std::uint64_t>>& presence) {
+    if (presence.size() < displays.size()) presence.resize(displays.size());
+    for (std::size_t di = 0; di < displays.size(); ++di) {
+        auto& d = displays[di];
+        if (d.type != CabDisplayType::screen) continue;
+        auto& masks = presence[di];
+        if (masks.size() < d.screen.objects.size()) masks.resize(d.screen.objects.size(), 0);
         for (const auto& c : d.screen.copies) {
-            const CabDisplay* from = nullptr;
-            for (const auto& other : displays) {
-                if (&other != &d && other.type == CabDisplayType::screen && static_cast<std::int32_t>(other.id) == c.screen) {
-                    from = &other;
+            std::size_t from_index = displays.size();
+            for (std::size_t k = 0; k < displays.size(); ++k) {
+                if (k != di && displays[k].type == CabDisplayType::screen
+                    && static_cast<std::int32_t>(displays[k].id) == c.screen) {
+                    from_index = k;
                     break;
                 }
             }
-            if (!from) continue;
-            const auto& source = from->screen.objects;
+            if (from_index == displays.size()) continue;
+            const auto& source = displays[from_index].screen.objects;
+            const auto& source_masks = presence[from_index];
             const std::size_t start = (std::min)(static_cast<std::size_t>(c.start), source.size());
             const std::size_t left = source.size() - start;
             const std::size_t count = c.count == 0 ? left : (std::min)(static_cast<std::size_t>(c.count), left);
@@ -405,18 +594,47 @@ void copy_screen_objects(std::vector<CabDisplay>& displays) {
             const std::size_t at = c.insert_before < 0 ? objects.size() : (std::min)(static_cast<std::size_t>(c.insert_before), objects.size());
             std::vector<ScreenObject> part(source.begin() + static_cast<std::ptrdiff_t>(start),
                                            source.begin() + static_cast<std::ptrdiff_t>(start + count));
+            std::vector<std::uint64_t> part_masks(count, 0);
+            for (std::size_t k = 0; k < count; ++k)
+                if (start + k < source_masks.size()) part_masks[k] = source_masks[start + k];
             const auto shift = static_cast<std::int32_t>(at) - static_cast<std::int32_t>(start);
             for (auto& o : part) {
                 if (o.parent >= 0) o.parent += shift;
                 if (o.link >= 0) o.link += shift;
+                if (c.increment_id != 0) o.id += static_cast<std::int32_t>(c.increment_id);
             }
             objects.insert(objects.begin() + static_cast<std::ptrdiff_t>(at), part.begin(), part.end());
+            masks.insert(masks.begin() + static_cast<std::ptrdiff_t>(at), part_masks.begin(), part_masks.end());
             d.screen_subobjects = static_cast<std::uint32_t>(objects.size());
         }
+        for (std::size_t oi = 0; oi < d.screen.objects.size(); ++oi) {
+            auto& object = d.screen.objects[oi];
+            if (object.copy_screen < 0 || object.copy_subobject < 0) continue;
+            std::size_t from_index = displays.size();
+            for (std::size_t k = 0; k < displays.size(); ++k) {
+                if (displays[k].type == CabDisplayType::screen
+                    && static_cast<std::int32_t>(displays[k].id) == object.copy_screen) {
+                    from_index = k;
+                    break;
+                }
+            }
+            if (from_index == displays.size()) continue;
+            const auto& source_objects = displays[from_index].screen.objects;
+            if (static_cast<std::size_t>(object.copy_subobject) >= source_objects.size()) continue;
+            ScreenObject merged = source_objects[static_cast<std::size_t>(object.copy_subobject)];
+            const ScreenObject target = object;
+            const std::uint64_t mask = oi < masks.size() ? masks[oi] : 0;
+            apply_screen_overrides(merged, target, mask);
+            merged.copy_screen = target.copy_screen;
+            merged.copy_subobject = target.copy_subobject;
+            object = std::move(merged);
+        }
     }
+    for (auto& d : displays)
+        for (auto& o : d.screen.objects) finalize_screen_object(o);
 }
 
-CabDisplay read_display(const TextNode& node) {
+CabDisplay read_display(const TextNode& node, std::vector<std::uint64_t>* object_presence = nullptr) {
     CabDisplay d;
     d.id = static_cast<std::uint32_t>(number(node.child("id"), 0));
     d.name = text(node.child("name"));
@@ -455,7 +673,7 @@ CabDisplay read_display(const TextNode& node) {
             for (const auto& c : subs->children)
                 if (c.name == "subobject") ++d.screen_subobjects;
         }
-        if (d.type == CabDisplayType::screen) d.screen = read_screen(*screen);
+        if (d.type == CabDisplayType::screen) d.screen = read_screen(*screen, object_presence);
     }
     return d;
 }
@@ -524,6 +742,10 @@ CabAnimation read_animation(const TextNode& node) {
     a.flags = joined(node.child("flags"));
     if (const auto* nodes = node.child("childnodes"))
         for (std::size_t i = 1; i < nodes->values.size(); ++i) a.nodes.push_back(nodes->values[i]);
+    if (const auto* speed = node.child("speed")) {
+        a.has_speed = true;
+        a.speed = {number(speed, 0), number(speed, 1)};
+    }
     return a;
 }
 
@@ -626,6 +848,8 @@ ExteriorDetails parse_exterior_details(std::string_view bytes) {
                 for (std::size_t k = 1; k < children->values.size(); ++k) object.nodes.push_back(children->values[k]);
             }
             object.num_states = static_cast<std::uint32_t>(number(node.child("numstates"), 0, 2.0f));
+            object.start_state = static_cast<std::uint32_t>(number(node.child("startstate"), 0, 0.0f));
+            object.num_key_frames = static_cast<std::uint32_t>(number(node.child("numkeyframes"), 0, 0.0f));
             object.first_state_invisible = number(node.child("firststateinvisible"), 0, 0.0f) != 0.0f;
             if (const auto* frames = node.child("statekeyframes")) {
                 for (std::size_t k = 0; k < frames->values.size(); ++k) object.state_key_frames.push_back(static_cast<float>(frames->number(k)));
@@ -672,8 +896,8 @@ Repaint parse_repaint(std::string_view bytes) {
 
 core::VirtualPath shape_description(const core::Vfs& vfs, const core::VirtualPath& shape) {
     if (core::fold_case(shape.extension()) != ".repaint") return shape.with_extension(".sd");
-    if (const auto text = vfs.read(shape)) {
-        const auto repaint = parse_repaint(*text);
+    const auto repaint = load_repaint(vfs, shape);
+    if (repaint.ok()) {
         const auto& name = !repaint.description.empty() ? repaint.description : repaint.shape;
         if (const auto target = shape.parent().resolve(name)) {
             return repaint.description.empty() ? target->with_extension(".sd") : *target;
@@ -727,9 +951,62 @@ CabDescription parse_cab_description(std::string_view bytes) {
     }
     if (const auto* displays = interior->child("displays")) {
         cab.display_count = static_cast<std::uint32_t>(number(displays, 0, 0));
-        for (const auto& node : displays->children)
-            if (node.name == "display") cab.displays.push_back(read_display(node));
-        copy_screen_objects(cab.displays);
+        std::vector<std::vector<std::uint64_t>> object_presence;
+        for (const auto& node : displays->children) {
+            if (node.name != "display") continue;
+            std::vector<std::uint64_t> presence;
+            cab.displays.push_back(read_display(node, &presence));
+            object_presence.push_back(std::move(presence));
+        }
+        copy_screen_objects(cab.displays, object_presence);
+    }
+    // CloseUps ( n Scene ( ... ) ): 2-D full-screen scenes. Data only for
+    // now; RTS draws them as screens with backgrounds (ts.h CloseUpScene).
+    if (const auto* closeups = interior->child("closeups")) {
+        for (const auto& node : closeups->children) {
+            if (node.name != "scene") continue;
+            CabCloseUpScene scene;
+            scene.name = text(node.child("name"));
+            scene.hint = text(node.child("hint"));
+            scene.position = vec3(node.child("position"));
+            scene.radius = number(node.child("radius"), 0);
+            if (const auto* colour = node.child("scenecolour")) {
+                scene.colour = static_cast<std::uint32_t>(std::strtoul(text(colour).c_str(), nullptr, 16));
+                scene.has_colour = true;
+            }
+            scene.shader = named_shader(text(node.child("basicnamedshader")));
+            const auto scene_link = [&](const char* key) -> std::int32_t {
+                const auto* link = node.child(key);
+                return link ? static_cast<std::int32_t>(number(link, 0, -1.0f)) : -1;
+            };
+            scene.to_left = scene_link("scenetotheleft");
+            scene.to_right = scene_link("scenetotheright");
+            scene.to_top = scene_link("scenetotop");
+            scene.to_bottom = scene_link("scenetobottom");
+            scene.camera_position = vec3(node.child("cameraposition"));
+            scene.camera_direction = vec3(node.child("cameradirection"));
+            scene.camera_fov = number(node.child("camerafov"), 0);
+            scene.cabin_visible = number(node.child("cabinvisible"), 0) != 0.0f;
+            if (const auto* reference = node.child("referencecloseup")) {
+                scene.reference_closeup = static_cast<std::int32_t>(number(reference, 0, -1.0f));
+            }
+            if (const auto* backgrounds = node.child("backgrounds")) {
+                const auto count = backgrounds->values.empty() ? std::size_t{0}
+                                                               : static_cast<std::size_t>(to_uint(backgrounds->values[0]));
+                for (std::size_t k = 0; k < count && 1 + k * 5 + 4 < backgrounds->values.size(); ++k) {
+                    CabCloseUpBackground background;
+                    background.texture = text(backgrounds, 1 + k * 5);
+                    for (std::size_t c = 0; c < 4; ++c) background.uv[c] = number(backgrounds, 1 + k * 5 + 1 + c);
+                    scene.backgrounds.push_back(std::move(background));
+                }
+            }
+            if (const auto* subs = node.child("subobjects")) {
+                scene.subobject_count = static_cast<std::uint32_t>(number(subs, 0));
+                read_subobjects(*subs, scene.objects, nullptr);
+                for (auto& object : scene.objects) finalize_screen_object(object);
+            }
+            cab.closeups.push_back(std::move(scene));
+        }
     }
     if (const auto* lights = interior->child("lightsources")) {
         for (const auto& node : lights->children) {
@@ -746,6 +1023,11 @@ CabDescription parse_cab_description(std::string_view bytes) {
             l.global_id = static_cast<std::uint32_t>(number(node.child("globalid"), 0, 0.0f));
             l.source_radius = number(node.child("sourceradius"), 0, 0.0f);
             l.auto_when_world_lit = number(node.child("autowhenworldlit"), 0, 0.0f);
+            if (const auto* projection = node.child("projection")) {
+                l.projection = static_cast<std::uint32_t>(
+                    std::clamp(static_cast<int>(number(projection, 0, 128.0f)), 16, 1024));
+            }
+            l.compress_to_dxt = node.child("compresstodxt") != nullptr;
             if (const auto* a = node.child("attenuation")) {
                 const float start = number(a, 0), length = number(a, 1), kind = number(a, 2);
                 if (start >= 0.0f && length > 0.0f) l.attenuation = {kind, start, length};
@@ -767,17 +1049,8 @@ CabDescription parse_cab_description(std::string_view bytes) {
     // 2ЭС4К's cabs close their lights with "}" for ")", which leaves their
     // Animations inside the lights' block (their wipers stood still).
     if (const auto* animations = child_or_nested(*interior, "animations")) {
-        for (const auto& node : animations->children) {
-            if (node.name != "animnode") continue;
-            CabAnimation a;
-            a.name = text(node.child("name"));
-            a.anim_time = number(node.child("animtime"), 0);
-            a.key_frames = static_cast<std::uint32_t>(number(node.child("numkeyframes"), 0));
-            a.flags = joined(node.child("flags"));
-            if (const auto* nodes = node.child("childnodes"))
-                for (std::size_t i = 1; i < nodes->values.size(); ++i) a.nodes.push_back(nodes->values[i]);
-            cab.animations.push_back(std::move(a));
-        }
+        for (const auto& node : animations->children)
+            if (node.name == "animnode") cab.animations.push_back(read_animation(node));
     }
     if (const auto* signals = interior->child("locomotivesignalization")) {
         auto& s = cab.signalization;
@@ -895,6 +1168,7 @@ CabDescription parse_cab_description(std::string_view bytes) {
                 if (node.name != "chair") continue;
                 CabChair c;
                 c.position = vec3(node.child("position"));
+                c.start_direction = vec3(node.child("startdirection"));
                 c.radius = number(node.child("radius"), 0, 1.5f);
                 c.name = text(node.child("skip"));
                 c.seated = node.child("pos1") ? vec3(node.child("pos1")) : c.position;

@@ -646,13 +646,12 @@ StreamedModelAsset load_model_asset_unguarded(const core::Vfs& vfs,
     core::VirtualPath description_file = shape.with_extension(".sd");
     formats::Repaint repaint;
     if (core::fold_case(shape.extension()) == ".repaint") {
-        const auto text = vfs.read(shape);
-        if (!text) {
+        repaint = formats::load_repaint(vfs, shape);
+        if (!repaint.ok()) {
             result.error = "cannot read the repaint";
             return result;
         }
-        repaint = formats::parse_repaint(*text);
-        const auto target = repaint.ok() ? shape.parent().resolve(repaint.shape) : std::nullopt;
+        const auto target = shape.parent().resolve(repaint.shape);
         if (!target) {
             result.error = "a repaint without a Shape";
             return result;

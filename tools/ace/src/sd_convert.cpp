@@ -1,7 +1,8 @@
-// openrts-sd-convert: old RTS .sd files (shape, cab and exterior blocks) to
-// their new-format JSON5 sidecars <name>.sd.json5, with the old file kept.
+// openrts-sd-convert: old RTS .sd files (shape, cab and exterior blocks) and
+// .repaint files (a shape with replaced textures) to their new-format JSON5
+// sidecars <name>.sd.json5 / <name>.repaint.json5, with the old file kept.
 //
-//   openrts-sd-convert <file.sd | folder> [--out <folder>] [--recursive]
+//   openrts-sd-convert <file.sd | file.repaint | folder> [--out <folder>] [--recursive]
 
 #include <algorithm>
 #include <filesystem>
@@ -36,6 +37,27 @@ bool convert_one(const fs::path& input, const fs::path& out_folder) {
         return false;
     }
     const std::string bytes(std::istreambuf_iterator<char>(in), {});
+    auto name = input.filename();
+    name += ".json5";
+    const auto target = out_folder.empty() ? input.parent_path() / name : out_folder / name;
+    std::error_code ec;
+    if (!target.parent_path().empty()) fs::create_directories(target.parent_path(), ec);
+    if (lower(utf8(input.extension())) == ".repaint") {
+        const auto repaint = openrts::formats::parse_repaint(bytes);
+        if (!repaint.ok()) {
+            std::cerr << utf8(input) << ": no Repaint block\n";
+            return false;
+        }
+        std::ofstream out(target, std::ios::binary | std::ios::trunc);
+        const std::string text = openrts::formats::encode_repaint_json5(repaint);
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        if (!out) {
+            std::cerr << "openrts-sd-convert: cannot write " << utf8(target) << '\n';
+            return false;
+        }
+        std::cout << utf8(input) << " -> " << utf8(target) << " (repaint)\n";
+        return true;
+    }
     openrts::formats::SdJson5 data;
     if (const auto shape = openrts::formats::load_shape_description(input); shape.ok()) {
         data.has_shape = true;
@@ -56,11 +78,6 @@ bool convert_one(const fs::path& input, const fs::path& out_folder) {
         std::cerr << utf8(input) << ": no shape, cab or exterior block\n";
         return false;
     }
-    auto name = input.filename();
-    name += ".json5";
-    const auto target = out_folder.empty() ? input.parent_path() / name : out_folder / name;
-    std::error_code ec;
-    if (!target.parent_path().empty()) fs::create_directories(target.parent_path(), ec);
     std::ofstream out(target, std::ios::binary | std::ios::trunc);
     const std::string text = openrts::formats::encode_sd_json5(data);
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
@@ -88,20 +105,23 @@ int main(int argc, char** argv) {
         else paths.push_back(from_utf8(args[i]));
     }
     if (paths.empty()) {
-        std::cout << "Usage: openrts-sd-convert <file.sd | folder> [--out <folder>] [--recursive]\n";
+        std::cout << "Usage: openrts-sd-convert <file.sd | file.repaint | folder> [--out <folder>] [--recursive]\n";
         return 1;
     }
     std::vector<fs::path> files;
     std::error_code ec;
-    const auto is_sd = [](const fs::path& p) { return lower(utf8(p.extension())) == ".sd"; };
+    const auto is_input = [](const fs::path& p) {
+        const auto extension = lower(utf8(p.extension()));
+        return extension == ".sd" || extension == ".repaint";
+    };
     for (const auto& path : paths) {
         if (fs::is_directory(path, ec)) {
             if (recursive) {
                 for (const auto& entry : fs::recursive_directory_iterator(path, ec))
-                    if (entry.is_regular_file(ec) && is_sd(entry.path())) files.push_back(entry.path());
+                    if (entry.is_regular_file(ec) && is_input(entry.path())) files.push_back(entry.path());
             } else {
                 for (const auto& entry : fs::directory_iterator(path, ec))
-                    if (entry.is_regular_file(ec) && is_sd(entry.path())) files.push_back(entry.path());
+                    if (entry.is_regular_file(ec) && is_input(entry.path())) files.push_back(entry.path());
             }
         } else if (fs::is_regular_file(path, ec)) {
             files.push_back(path);

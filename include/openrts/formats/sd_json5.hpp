@@ -34,4 +34,16 @@ struct SdJson5 {
 // Reads the JSON5 sidecar.
 [[nodiscard]] SdJson5 parse_sd_json5(std::string_view text);
 
+// The new-format sidecar of an RTS .repaint: <file>.repaint.json5.
+inline constexpr std::string_view repaint_json5_format = "openrts-repaint/1";
+
+struct RepaintJson5 {
+    std::optional<Repaint> value;
+    std::string error;
+    [[nodiscard]] bool ok() const noexcept { return value.has_value(); }
+};
+
+[[nodiscard]] std::string encode_repaint_json5(const Repaint& repaint);
+[[nodiscard]] RepaintJson5 parse_repaint_json5(std::string_view text);
+
 } // namespace openrts::formats

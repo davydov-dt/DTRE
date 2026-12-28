@@ -358,8 +358,7 @@ void add_shortcuts(const core::Vfs& vfs, const core::VirtualPath& cabin, const f
     if (cab.animation_nodes.empty()) return;
     core::VirtualPath shape = cabin;
     if (core::fold_case(cabin.extension()) == ".repaint") {
-        const auto text = vfs.read(cabin);
-        const auto repaint = text ? formats::parse_repaint(*text) : formats::Repaint{};
+        const auto repaint = formats::load_repaint(vfs, cabin);
         const auto target = repaint.ok() ? cabin.parent().resolve(repaint.shape) : std::nullopt;
         if (!target) return;
         shape = *target;

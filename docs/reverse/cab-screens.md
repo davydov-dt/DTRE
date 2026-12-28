@@ -23,7 +23,11 @@ rts1.exe; findings from the decompiled code, on a copy of the database.
   NumObjects InsertBefore IncrementID )` copies others. openRTS (2026-11-13,
   `formats/src/cab_description.cpp`): ScreenID copies, NumObjects 0 as all
   from StartFrom, InsertBefore (< 0 or none: at the end), parents and links
-  moved with the objects; SceneID and IncrementID are not taken yet. The
+  moved with the objects; IncrementID (2026-12-28) is added to each copied
+  object's `ID`; SceneID is not taken yet. `CopySubObjectFromScreen` (2026-12-28)
+  copies the named object of another display first and then applies the
+  fields written in this block over it (TEP70BC's SPEED2, StationName 2 and
+  PC2/SCR_BIL2 copies). The
   ЭП20's second cab copies all eight of the first cab's screens so (its
   screens were dark in openRTS before).
 - **CONFIRMED** RTS has no `SubID` token (its list of sub-object tokens

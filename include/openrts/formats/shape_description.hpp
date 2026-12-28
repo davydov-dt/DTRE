@@ -48,6 +48,11 @@ struct ShapeLight {
     // openRTS's photometric lamp (renderer/photometric.hpp; the experimental
     // path): ORTSCandela, ORTSLumens, ORTSKelvin; 0 not given.
     float candela{}, lumens{}, kelvin{};
+    // Projection ( size ): the generated projection texture's size, 16..1024,
+    // 128 by default (RTSFileReference, LightSource static); CompressToDXT ():
+    // the generated texture in DXT.
+    std::uint32_t projection = 128;
+    bool compress_to_dxt = false;
     // openRTS's own label (ORTSName ( "..." )), to tell lamps apart in the
     // inspector; RTS skips it.
     std::string name;
@@ -90,6 +95,33 @@ struct PickupObject {
 struct ShapeDescription {
     std::filesystem::path shape_file;
     std::uint32_t alternative_texture{}; // ESD_Alternative_Texture bits
+    // ESD_Detail_Level ( i ): the minimal detail level at which the shape is
+    // shown (RTSFileFormat.dat: "минимальный уровень детализации, при котором
+    // отображается модель"). All 0..10 in the content; 0 in most.
+    std::int32_t detail_level{};
+    // ESD_Software_DLev ( i ): RTS's software renderer detail level (the
+    // reference has no description; 0 is usual, 2 and 3 occur).
+    std::int32_t software_detail_level{};
+    bool no_visual_obstruction{}; // ESD_No_Visual_Obstruction ()
+    bool check_details_visible{}; // ESD_CheckDetailsVisible (): visibility per primitive
+    // ESD_Cover_Terrain ( bitmask ): the terrain objects the shape affects:
+    // 1 blocks grass, 2 blocks snow, 4 rain pools on it, 8 snow cover on it,
+    // 16 shields what is below it from rain (RTSFileFormat.dat).
+    std::uint32_t cover_terrain{};
+    // ESD_GrassHeight / ESD_SnowHeight ( f ): grass / snow height factors in
+    // the shape's bounds; 0 (the default) draws none.
+    float grass_height{};
+    float snow_height{};
+    // ESD_Tunnel ( length borderwidth tunnelwidth tunnelheight mouthlength ):
+    // a tunnel mouth's collision volume (MSTS and RTS .sd; 242 shapes).
+    std::array<float, 5> tunnel{};
+    bool has_tunnel{};
+    // ESD_Sphere ( x y z r ): carried by four shapes (birds, deer), all with
+    // the same values; its meaning is not known.
+    std::array<float, 4> sphere{};
+    bool has_sphere{};
+    bool sub_object{}; // ESD_SubObj (): the shape has a night sub-object (MSTS)
+    bool snapable{};   // ESD_Snapable (): editor snapping hint (MSTS)
     std::vector<ShapeLight> lights;      // ESD_LightSources
     std::vector<WalkBox> boxes;          // ESD_Complex, else ESD_Bounding_Box
     std::optional<PickupObject> pickup_object; // our cargo_system's

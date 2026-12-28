@@ -54,6 +54,18 @@ struct CabSwitch {
     // (0x52586C) gives it the parent's SetState: the EP1M's blind is twelve
     // pieces, shtora8_2.. following shtora8_1.
     std::int32_t parent = -1;
+    // Switch(pass) actions of a salon's switches (RTSFileReference):
+    // ToggleLights / ToggleAnimations / UnlockDoors ( n id ... ): indices
+    // switched on with state 1, off with 0.
+    std::vector<std::uint32_t> toggle_lights;
+    std::vector<std::uint32_t> toggle_animations;
+    std::vector<std::uint32_t> unlock_doors;
+    // Triggers ( open [close] ): SMS trigger codes when the switch opens and
+    // closes.
+    std::array<std::uint16_t, 2> triggers{};
+    // Hide / Show ( n node ... ): model nodes hidden / shown at state 1.
+    std::vector<std::string> hide_nodes;
+    std::vector<std::string> show_nodes;
 };
 
 enum class CabDisplayType : std::uint8_t { lamp, arrow, display, screen };
@@ -116,6 +128,12 @@ struct ScreenObject {
     float sector_granularity{};
     std::vector<ScreenFrame> frames;
     std::vector<float> anim_time_scale;
+    // CopySubObjectFromScreen ( screen subobject ): this object starts as
+    // that one of the display and keeps only the fields the block names.
+    // -1: no copy. RTS's loader copies the given object, then reads the
+    // fields here over it.
+    std::int32_t copy_screen = -1;
+    std::int32_t copy_subobject = -1;
 };
 
 // DisplayScreen ( TopLeft TopRight BottomRight SubObjects ( ... ) ): a flat
@@ -136,8 +154,38 @@ struct CabScreen {
         std::uint32_t start{};
         std::uint32_t count{};
         std::int32_t insert_before = -1;
+        // IncrementID ( n ): added to each copied object's ID (RTS: the ID
+        // parameters of the copies grow by it; the TEP70BC's PC2 copies PC1
+        // with 50, so its ID 200 / 201 become 250 / 251).
+        std::uint32_t increment_id{};
     };
     std::vector<Copy> copies;
+};
+
+// CloseUps ( n Scene ( ... ) ): 2-D full-screen scenes (RTSFileReference
+// Scene(CloseUp), ts.h CloseUpScene): backgrounds and screen sub-objects on
+// screen, the camera place for transparent ones, links to neighbouring
+// scenes. openRTS keeps them in the data model; drawing them is not done.
+struct CabCloseUpBackground {
+    std::string texture;
+    std::array<float, 4> uv{}; // U1 V1 U2 V2
+};
+struct CabCloseUpScene {
+    std::string name;
+    std::string hint;
+    std::array<float, 3> position{}; // Position ( X Y Z ) as written in the content
+    float radius{};
+    std::uint32_t colour{};
+    bool has_colour{}; // SceneColour ( AARRGGBB )
+    std::uint32_t shader{}; // BasicNamedShader: 1 Tex .. 7 AddATexDiff, 0 none
+    std::int32_t to_left = -1, to_right = -1, to_top = -1, to_bottom = -1;
+    std::array<float, 3> camera_position{}, camera_direction{};
+    float camera_fov{};
+    bool cabin_visible{};
+    std::int32_t reference_closeup = -1; // ReferenceCloseup ( SceneID )
+    std::vector<CabCloseUpBackground> backgrounds;
+    std::vector<ScreenObject> objects; // SubObjects
+    std::uint32_t subobject_count{};
 };
 
 struct CabDisplay {
@@ -183,6 +231,10 @@ struct CabLight {
     // AutoWhenWorldLit (InternalLight +88): a NIGHT_AUTO lamp burns while the
     // world is at most this lit (0: at night).
     float auto_when_world_lit{};
+    // Projection ( size ): generated projection texture size, 16..1024,
+    // 128 by default; CompressToDXT (): the generated texture in DXT.
+    std::uint32_t projection = 128;
+    bool compress_to_dxt{};
 };
 
 // TextureChanges Change ( TexID "file" Change GlobalID ) (RTS 0x51CD88):
@@ -199,6 +251,10 @@ struct CabAnimation {
     std::uint32_t key_frames{};
     std::string flags;
     std::vector<std::string> nodes;
+    // Speed ( min max ) of an AnimNode with SPEEDCONTROLLED (the salon
+    // curtains: 2.1 15.0, km/h over which the animation runs).
+    std::array<float, 2> speed{};
+    bool has_speed{};
 };
 
 struct CabSignalization {
@@ -215,6 +271,7 @@ struct CabSignalization {
 // Pos3 where Ctrl+Enter does.
 struct CabChair {
     std::array<float, 3> position{}, seated{}, standing{}, window{};
+    std::array<float, 3> start_direction{}; // StartDirection ( 0 0 0 ) in all content
     float radius = 1.5f;
     std::string name; // Skip ( "..." ): the seat's caption
     std::string head_out_window;
@@ -330,6 +387,7 @@ struct CabDescription {
     std::vector<CabDoor> doors;
     std::vector<CabWindow> windows;
     std::vector<std::string> exterior_nodes;
+    std::vector<CabCloseUpScene> closeups;
     std::string error;
     [[nodiscard]] bool ok() const noexcept { return error.empty(); }
     [[nodiscard]] const CabSwitch* find_switch(std::uint32_t id) const;
@@ -402,6 +460,8 @@ struct WagonObject {
     // -1 not drawn; every car of the test install has NumStates values;
     // until 2026-12-21 the first was taken for a count and dropped).
     std::vector<float> state_key_frames;
+    std::uint32_t start_state{};    // StartState ( n ): 1 in all content that has it
+    std::uint32_t num_key_frames{}; // NumKeyFrames ( n )
     float anim_time{};
     // Or a shape of its own (most cars' chocks: Shape ( DRAG.s 0 )), placed
     // at Position in the car's shape, turned by Direction (degrees about x,
@@ -457,6 +517,8 @@ struct Repaint {
     [[nodiscard]] bool ok() const noexcept { return !shape.empty(); }
 };
 [[nodiscard]] Repaint parse_repaint(std::string_view bytes);
+// A .repaint or its new-format sidecar `<file>.json5` when that is there.
+[[nodiscard]] Repaint load_repaint(const core::Vfs& vfs, const core::VirtualPath& file);
 // The .sd of a shape path: <shape>.sd, or for an RTS .repaint the
 // ShapeDescription (or its Shape's .sd) it names, relative to the repaint.
 [[nodiscard]] core::VirtualPath shape_description(const core::Vfs& vfs, const core::VirtualPath& shape);
