@@ -2,3 +2,7 @@
 // Named GLFW_ICON: GLFW gives its windows the icon of that name (the title
 // bar, the taskbar), Explorer shows the file's first icon.
 GLFW_ICON ICON "openrts.ico"
+
+// Common Controls 6: the configuration manager's window subclassing
+// (platform/src/event_pump.cpp) is in comctl32 6, not Windows' 5.82 default.
+1 24 "openrts.manifest"

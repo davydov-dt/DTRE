@@ -937,7 +937,7 @@ struct OpenrtsCarView {
 };
 [[nodiscard]] Bytes encode_openrts_car_view(const OpenrtsCarView& view);
 [[nodiscard]] std::optional<OpenrtsCarView> decode_openrts_car_view(ByteView body);
-// openrts_host_rights (0x47FC, openRTS's own): server -> a player of a
+// openrts_host_rights (0x45FF, openRTS's own): server -> a player of a
 // user-hosted room: the dispatcher powers the server gives him (the room's
 // host, or an assistant host the host made). u8 flags: 1 the host, 2 an
 // assistant host. Sent when they change, and with the world and the answer

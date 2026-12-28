@@ -1737,6 +1737,7 @@ struct Launcher::State {
         case NetStep::failed: break;
         }
         if (net_reason == "unreachable") return trf("The server %s does not answer: check the address and the port.", net_address.c_str());
+        if (net_reason == "no-answer") return tr("The server does not answer, try again.");
         if (net_reason == "refused") {
             if (net_detail == "nick") return trf("The nick %s is in use on the server: choose another.", net_nick.c_str());
             if (net_detail == "full") return tr("The server takes no new players.");
@@ -1750,7 +1751,15 @@ struct Launcher::State {
             if (net_detail == "password") return tr("The dispatcher password is wrong.");
             return trf("The server refused the login (code %s).", net_detail.c_str());
         }
-        if (net_reason == "closed") return tr("The server closed the connection.");
+        if (net_reason == "closed") {
+            if (net_detail == "taken-over")
+                return tr("Someone logged in under your nick again (another game window or another computer): the server keeps the latest login.");
+            if (net_detail == "kicked") return tr("The dispatcher disconnected you from the server.");
+            if (net_detail == "stops") return tr("The server was stopped.");
+            if (net_detail == "timed-out") return tr("The server heard nothing from the game for too long and closed the connection.");
+            if (net_detail == "flooding") return tr("The server disconnected the game: it sent too much at once.");
+            return tr("The server closed the connection.");
+        }
         if (net_reason == "no-world") return tr("The server did not send the world.");
         if (net_reason == "timeout") return tr("No train was assigned in 30 minutes.");
         if (net_reason == "no-route") return trf("The server plays route %s, and it is not in the RTS folder.", net_detail.c_str());

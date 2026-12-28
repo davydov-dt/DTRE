@@ -3654,6 +3654,7 @@ void install_input_callbacks(GLFWwindow* window, CameraInput& input) {
 struct FovKeys {
     int key = 0;        // 1 narrower, -1 wider, 0 none
     double held = 0.0;  // s since the press
+    double next = 0.0;  // s at the next repeat
     bool changed = false;
 };
 

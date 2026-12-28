@@ -5,6 +5,7 @@
 #include <iostream>
 #include <thread>
 
+#include <openrts/core/core.hpp>
 #include <openrts/net/packages.hpp>
 #include <openrts/net/play.hpp>
 
@@ -20,15 +21,25 @@ std::optional<openrts::net::LoginReply> login_server(openrts::net::RtsConnection
                                                      const std::string& relay_ticket) {
     namespace net = openrts::net;
     report_status("connecting " + address);
+    // openRTS's protocol v2 first, RTS's when the server speaks only that
+    // (docs/net.md, "Protocol v2").
+    connection.set_program("openRTS " + openrts::core::version_text());
     const auto login = connection.connect(address, net::from_utf8(nick), 10000, console, net::from_utf8(password),
                                           net::Protocol::automatic, relay_room, relay_ticket);
     if (!login.ok()) {
         std::cerr << trf("Server %s: %s", address.c_str(), login.error.c_str());
         std::string why = "unreachable";
         std::string message;
+        // The server took the connection and said nothing, twice: not "not
+        // there", not "another version".
+        if (login.no_answer) {
+            why = "no-answer";
+            message = tr("The server does not answer, try again.");
+        }
         switch (login.refused) {
         case 0:
-            message = trf("The server %s does not answer: check the address and the port.", address.c_str());
+            if (why == "unreachable")
+                message = trf("The server %s does not answer: check the address and the port.", address.c_str());
             break;
         case 0x4701:
             std::cerr << tr(" (the nickname is in use)");
@@ -39,17 +50,36 @@ std::optional<openrts::net::LoginReply> login_server(openrts::net::RtsConnection
             std::cerr << (console ? tr(" (a dispatcher from another computer: the server has no dispatcher password, or not this nick)")
                                   : tr(" (the server takes no new players)"));
             why = console ? "refused console" : "refused full";
-            message = tr("The server takes no new players.");
+            message = console ? tr("The server lets in the dispatcher from another computer only with its dispatcher password, and it has none set.")
+                              : tr("The server takes no new players.");
             break;
         case 0x4707:
             std::cerr << tr(" (a wrong dispatcher password)");
             why = "refused password";
-            message = trf("The server refused the login (code %s).", "0x4707");
+            message = tr("The dispatcher password is wrong.");
             break;
         case 0x4705:
-            std::cerr << tr(" (not protocol 101)");
-            why = "refused version";
-            message = tr("The server speaks another protocol version (RTS's is 101).");
+            // A v2 server names the revisions it speaks; RTS's, its protocol
+            // 101; a v2 server refuses RTS's login as such.
+            if (login.refusal && !login.refusal->needs.empty()) {
+                std::cerr << trf(" (the server takes openRTS %s or newer, this one is %s)", login.refusal->needs.c_str(),
+                                 std::string(openrts::core::version()).c_str());
+                why = "refused old " + login.refusal->needs;
+                message = trf("The server takes openRTS %s or newer, this one is %s: update the game.", login.refusal->needs.c_str(),
+                              std::string(openrts::core::version()).c_str());
+            } else if (login.refusal) {
+                std::cerr << trf(" (the server speaks protocol 2 revisions %u to %u)", login.refusal->oldest, login.refusal->newest);
+                why = "refused revision";
+                message = tr("The server speaks another revision of openRTS's protocol: the game or the server needs an update.");
+            } else if (login.rts_on_v2) {
+                std::cerr << tr(" (the server speaks openRTS's protocol 2 alone)");
+                why = "refused rts-on-v2";
+                message = tr("The server takes openRTS's protocol 2 alone, not RTS's login.");
+            } else {
+                std::cerr << tr(" (not protocol 101)");
+                why = "refused version";
+                message = tr("The server speaks another protocol version (RTS's is 101).");
+            }
             break;
         default: {
             std::cerr << trf(" (code 0x%x)", static_cast<unsigned>(login.refused));
@@ -69,6 +99,9 @@ std::optional<openrts::net::LoginReply> login_server(openrts::net::RtsConnection
     const auto& reply = *login.reply;
     std::cout << trf("net: logged in to %s as %s; route %s; season %d, weather %d; %s", address.c_str(), nick.c_str(),
                      net::to_utf8(reply.route).c_str(), int(reply.season), int(reply.weather), net::to_utf8(reply.description).c_str())
+              << std::endl;
+    std::cout << (login.protocol == 2 ? trf("net: protocol 2, revision %u", static_cast<unsigned>(reply.version))
+                                      : std::string(tr("net: RTS's protocol (the server speaks no protocol 2)")))
               << std::endl;
     return reply;
 }
@@ -116,8 +149,34 @@ std::optional<openrts::net::Bytes> wait_for_world(openrts::net::RtsConnection& c
             }
             if (package.id == net::id(net::Package::server_down)) {
                 std::cerr << trf("Server %s closed the connection", address.c_str()) << std::endl;
-                report_status("closed");
-                if (error) *error = tr("The server closed the connection.");
+                // Why, when it said (a player waiting for a train saw only
+                // "closed" when his nick logged in again elsewhere).
+                const auto bye = connection.bye();
+                const char* reason = "";
+                if (bye) {
+                    switch (bye->reason) {
+                    case net::v2::ByeReason::taken_over: reason = " taken-over"; break;
+                    case net::v2::ByeReason::kicked: reason = " kicked"; break;
+                    case net::v2::ByeReason::server_stops: reason = " stops"; break;
+                    case net::v2::ByeReason::timed_out: reason = " timed-out"; break;
+                    case net::v2::ByeReason::flooding: reason = " flooding"; break;
+                    default: break;
+                    }
+                    if (!bye->text.empty()) std::cerr << trf("the server's reason: %s", bye->text.c_str()) << std::endl;
+                }
+                report_status(std::string("closed") + reason);
+                if (error) {
+                    const std::string_view detail = reason[0] == ' ' ? std::string_view(reason + 1) : std::string_view();
+                    if (bye && !bye->text.empty()) *error = bye->text;
+                    else if (detail == "taken-over")
+                        *error = tr("Someone logged in under your nick again (another game window or another computer): the server keeps the latest login.");
+                    else if (detail == "kicked") *error = tr("The dispatcher disconnected you from the server.");
+                    else if (detail == "stops") *error = tr("The server was stopped.");
+                    else if (detail == "timed-out")
+                        *error = tr("The server heard nothing from the game for too long and closed the connection.");
+                    else if (detail == "flooding") *error = tr("The server disconnected the game: it sent too much at once.");
+                    else *error = tr("The server closed the connection.");
+                }
                 return std::nullopt;
             }
             // The chat's lines while waiting (its history, the dispatcher's

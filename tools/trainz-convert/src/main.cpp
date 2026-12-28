@@ -169,7 +169,7 @@ int main(int argc, char* argv[]) {
     std::size_t failed_shown = 0;
     for (const auto& source : built.sources) {
         if (source.state == openrts::project::SourceState::State::failed) {
-            if (failed_shown++ < 40) std::cerr << "failed: " << source.source << ": " << source.message << "\n";
+            if (failed_shown++ < 40) std::cerr << "failed: " << openrts::project::shown_name(source.source) << ": " << source.message << "\n";
         }
     }
     if (built.failed > failed_shown) std::cerr << "failed: " << (built.failed - failed_shown) << " more\n";

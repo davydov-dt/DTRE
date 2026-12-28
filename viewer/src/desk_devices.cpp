@@ -1,3 +1,17 @@
+// The configuration manager's device notifications are Windows 8+: set
+// before any header that brings <windows.h> (the compiler's pre-included
+// hooks bring mingw's default 0x0601).
+#ifdef _WIN32
+#if !defined(_WIN32_WINNT) || (_WIN32_WINNT < 0x0602)
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602
+#endif
+#if !defined(WINVER) || (WINVER < 0x0602)
+#undef WINVER
+#define WINVER 0x0602
+#endif
+#endif
+
 #include "desk_devices.hpp"
 
 #include <algorithm>
@@ -17,10 +31,21 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+// The configuration manager's device notifications are Windows 8+.
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602
+#endif
+#ifndef WINVER
+#define WINVER _WIN32_WINNT
+#endif
 #include <windows.h>
 // After windows.h.
 #include <cfgmgr32.h>
 #include <hidsdi.h>
+#include <hidusage.h>
+#ifndef HID_USAGE_GENERIC_MULTI_AXIS_CONTROLLER
+#define HID_USAGE_GENERIC_MULTI_AXIS_CONTROLLER 0x08
+#endif
 #elif defined(OPENRTS_HAS_GLFW)
 #include <GLFW/glfw3.h>
 #endif

@@ -130,7 +130,6 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
         server_log(settings.old_versions ? std::string(tr("versions: openRTS and the АРМ older than the server are let in"))
                                          : trf("versions: openRTS and the АРМ from %s on are let in", options.oldest_program.c_str()));
     }
-    options.consoles = settings.consoles;
     options.dispatcher_password = settings.dispatcher_password;
     options.host_nick = settings.host_nick;
     options.host_token = settings.host_token;
