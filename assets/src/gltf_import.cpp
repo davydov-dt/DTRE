@@ -398,8 +398,10 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
 
     // The default scene's nodes, parents before children.
     const cgltf_scene* scene = data->scene ? data->scene : (data->scenes_count ? &data->scenes[0] : nullptr);
-    // The scene's own data (openRTS's shape export): its distance levels.
+    // The scene's own data (openRTS's shape export): its distance levels and
+    // image table.
     std::vector<float> file_lod_distances;
+    std::vector<std::string> exported_image_table;
     if (scene && scene->extras.data) {
         if (auto parsed = core::json5::parse(scene->extras.data); parsed.ok()) {
             if (const auto* orts = parsed.value->find("openrts"); orts) {
@@ -408,9 +410,18 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                         if (value.is_number() && std::isfinite(value.number) && value.number > 0.0 && value.number <= 1e9)
                             file_lod_distances.push_back(static_cast<float>(value.number));
                 }
+                if (const auto* list = orts->find("image_table"); list && list->is_array()) {
+                    for (const auto& value : list->items) {
+                        if (!value.is_string()) continue;
+                        std::string image = value.string;
+                        std::replace(image.begin(), image.end(), '\\', '/');
+                        exported_image_table.push_back(std::move(image));
+                    }
+                }
             }
         }
     }
+    if (!exported_image_table.empty()) m.images = exported_image_table;
     std::vector<const cgltf_node*> order;
     std::map<const cgltf_node*, std::int32_t> index_of;
     std::vector<std::pair<const cgltf_node*, std::int32_t>> waiting; // the last first
@@ -567,6 +578,23 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
     };
     std::map<std::string, std::uint32_t> drawn_images;
     const auto drawn_image = [&](const std::string& image) {
+        if (!exported_image_table.empty()) {
+            if (const auto it = drawn_images.find(image); it != drawn_images.end()) return it->second;
+            for (std::size_t k = 0; k < m.images.size(); ++k) {
+                if (m.images[k] == image) {
+                    drawn_images.emplace(image, static_cast<std::uint32_t>(k));
+                    return static_cast<std::uint32_t>(k);
+                }
+            }
+            for (std::size_t k = 0; k < m.images.size(); ++k) {
+                const auto slash = m.images[k].find_last_of('/');
+                const std::string_view base = slash == std::string::npos ? std::string_view(m.images[k]) : std::string_view(m.images[k]).substr(slash + 1);
+                if (base == image) {
+                    drawn_images.emplace(image, static_cast<std::uint32_t>(k));
+                    return static_cast<std::uint32_t>(k);
+                }
+            }
+        }
         const auto [it, fresh] = drawn_images.emplace(image, static_cast<std::uint32_t>(m.images.size()));
         if (fresh) m.images.push_back(image);
         return it->second;
@@ -656,6 +684,10 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
         };
         // A number of the file's within its range; one that is none (nan) is what the format takes without it.
         const auto within = [](const float x, const float low, const float high, const float otherwise) { return std::isfinite(x) ? std::clamp(x, low, high) : otherwise; };
+        // openRTS's own shape export keeps the RTS primitive state in extras;
+        // its glTF material is only a picture for that state (the PBR values
+        // were made from it), not a second material layer.
+        const bool openrts_export = orts && orts->find("index");
         if (source) {
             // Glass seen through by its transmission, not its alpha: openRTS
             // blends it, a quarter of it staying.
@@ -682,7 +714,7 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 static_cast<void>(place_of(source, texture)); // the first: always read so
                 draw_with(image);
                 patch.base_color_factor = factor;
-            } else {
+            } else if (!openrts_export) {
                 draw_with(images.colour(factor));
             }
             if (older) {
@@ -742,6 +774,17 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
             if (const auto v = orts_number("z_buffer")) made.z_buffer = to_u32(*v);
             if (const auto v = orts_number("light_config")) made.light_config = to_u32(*v);
             if (const auto v = orts_number("vertex_flags")) made.vertex_flags = to_u32(*v);
+            if (const auto v = orts_number("texture_count")) made.texture_count = to_u32(*v);
+            if (const auto v = orts_number("image_index")) {
+                const auto image = to_u32(*v);
+                if (image < m.images.size()) {
+                    if (made.textures.empty()) made.textures.push_back({});
+                    made.textures[0].image = image;
+                }
+            }
+            if (const auto text = orts_text("filter"); !text.empty() && !made.textures.empty()) made.textures[0].filter = text;
+            if (const auto v = orts_number("mip_bias"); v && std::isfinite(*v) && !made.textures.empty()) made.textures[0].mip_bias = static_cast<float>(*v);
+            if (openrts_export) patch = {};
         }
         const auto index = static_cast<std::uint32_t>(m.materials.size());
         int state_index = -1;
@@ -1032,6 +1075,7 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
 
     std::array<float, 3> low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f};
     std::vector<char> drawn(order.size(), 0);
+    std::vector<std::size_t> draw_orders; // parallel to m.draws; -1 when the file gives none
     std::size_t measured = 0;
     for (std::size_t i = 0; i < order.size() && !too_detailed; ++i) {
         const auto* node = order[i];
@@ -1052,19 +1096,25 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 break;
             }
             int primitive_level = level[i];
+            std::size_t primitive_order = static_cast<std::size_t>(-1);
             if (primitive.extras.data) {
                 if (auto parsed = core::json5::parse(primitive.extras.data); parsed.ok()) {
                     if (const auto* orts = parsed.value->find("openrts"); orts) {
                         if (const auto* value = orts->find("level"); value && value->is_number() && std::isfinite(value->number))
                             primitive_level = static_cast<int>(std::clamp(std::lround(value->number), 0L, 255L));
+                        if (const auto* value = orts->find("order"); value && value->is_number() && std::isfinite(value->number) && value->number >= 0.0)
+                            primitive_order = static_cast<std::size_t>(std::min(value->number, 1e15));
                     }
                 }
             }
             const auto lod = static_cast<std::uint8_t>(std::clamp(primitive_level, 0, 255));
             drawn[i] = 1;
             m.draws.push_back({.first_index = range.first, .index_count = range.count, .material = material_index, .node = node_index, .level = lod});
-            if (range.back_count)
+            draw_orders.push_back(primitive_order);
+            if (range.back_count) {
                 m.draws.push_back({.first_index = range.back_first, .index_count = range.back_count, .material = material_index, .node = node_index, .level = lod});
+                draw_orders.push_back(primitive_order);
+            }
             // The bounds in the model's space (the node's place in it): by its
             // vertices, by its box's corners when a mesh stands many times.
             const auto widen = [&](const std::array<double, 3>& at) {
@@ -1116,6 +1166,20 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 m.material_patches = std::move(patches);
             }
         }
+    }
+    const bool any_model_patch = std::any_of(m.material_patches.begin(), m.material_patches.end(), [](const auto& patch) { return !patch.empty(); });
+    if (!any_model_patch) m.material_patches.clear();
+    // openRTS's shape export keeps each primitive's original draw number: the
+    // draws go back in the shape's order.
+    if (draw_orders.size() == m.draws.size() && !draw_orders.empty()
+        && std::none_of(draw_orders.begin(), draw_orders.end(), [](const std::size_t o) { return o == static_cast<std::size_t>(-1); })) {
+        std::vector<std::size_t> indices(draw_orders.size());
+        for (std::size_t k = 0; k < indices.size(); ++k) indices[k] = k;
+        std::stable_sort(indices.begin(), indices.end(), [&](const std::size_t a, const std::size_t b) { return draw_orders[a] < draw_orders[b]; });
+        std::vector<Draw> ordered;
+        ordered.reserve(m.draws.size());
+        for (const auto k : indices) ordered.push_back(m.draws[k]);
+        m.draws = std::move(ordered);
     }
     if (too_detailed) {
         detail::fail(out, ImportText::too_detailed, {">" + std::to_string(detail::most_triangles), std::to_string(detail::most_triangles)});

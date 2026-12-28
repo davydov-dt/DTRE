@@ -274,7 +274,13 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
             << ",\"image\":" << json5::quote(signature.image) << ",\"matrix\":" << json5::quote(signature.matrix) << ",\"shader\":"
             << json5::quote(signature.shader) << ",\"light_material\":" << signature.light_material
             << ",\"flags\":" << state.flags << ",\"z_bias\":" << num(state.z_bias) << ",\"alpha_test\":" << state.alpha_test_mode
-            << ",\"z_buffer\":" << state.z_buffer_mode;
+            << ",\"z_buffer\":" << state.z_buffer_mode << ",\"texture_count\":" << state.texture_count;
+        if (state.texture_index < model.textures.size()) {
+            const auto& texture = model.textures[state.texture_index];
+            const auto filter = texture.filter_mode_index < model.filter_names.size() ? model.filter_names[texture.filter_mode_index] : std::string{};
+            out << ",\"image_index\":" << texture.image_index << ",\"filter\":" << json5::quote(filter)
+                << ",\"mip_bias\":" << num(texture.mipmap_lod_bias);
+        }
         if (state.vertex_state_index >= 0 && state.vertex_state_index < model.vertex_states.size()) {
             const auto& vertex = model.vertex_states[state.vertex_state_index];
             out << ",\"light_config\":" << vertex.light_config_index << ",\"vertex_flags\":" << vertex.flags;
@@ -296,7 +302,8 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
         out.push_back(static_cast<float>(colour & 0xFFu) / 255.0f);
         out.push_back(static_cast<float>((colour >> 24) & 0xFFu) / 255.0f);
     };
-    for (const auto& draw : model.draws) {
+    for (std::size_t draw_index = 0; draw_index < model.draws.size(); ++draw_index) {
+        const auto& draw = model.draws[draw_index];
         if (draw.primitive_state_index >= model.primitive_states.size()) continue;
         const auto end = std::min<std::size_t>(std::size_t{draw.first_index} + draw.index_count, model.indices.size());
         std::map<std::uint32_t, std::uint32_t> local;
@@ -351,7 +358,8 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
         out << "{\"attributes\":{\"POSITION\":" << position << ",\"NORMAL\":" << normal << ",\"TEXCOORD_0\":" << uv;
         if (model.second_uv) out << ",\"TEXCOORD_1\":" << uv2;
         out << ",\"COLOR_0\":" << colour << ",\"_ORTS_COLOR2\":" << colour2 << "},\"indices\":" << index
-            << ",\"material\":" << material_of(draw.primitive_state_index) << ",\"extras\":{\"openrts\":{\"level\":" << int(draw.level) << "}}}";
+            << ",\"material\":" << material_of(draw.primitive_state_index) << ",\"extras\":{\"openrts\":{\"level\":" << int(draw.level)
+            << ",\"order\":" << draw_index << "}}}";
         node_primitives[draw.matrix_index].push_back(out.str());
     }
 
@@ -506,6 +514,13 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
     std::ostringstream scene_extras;
     scene_extras << ",\"extras\":{\"openrts\":{\"shape\":" << json5::quote(shape->str()) << ",\"lod_distances\":[";
     for (std::size_t k = 0; k < model.level_distances.size(); ++k) scene_extras << (k ? "," : "") << num(model.level_distances[k]);
+    scene_extras << "],\"image_table\":[";
+    for (std::size_t k = 0; k < model.images.size(); ++k) {
+        auto image = model.images[k].generic_string();
+        for (char& c : image)
+            if (c == '\\') c = '/';
+        scene_extras << (k ? "," : "") << json5::quote(image);
+    }
     scene_extras << "]}}";
 
     const auto bin_name = name + ".bin";
