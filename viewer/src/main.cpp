@@ -191,6 +191,7 @@ struct ContentTarget {
 // `--benchmark-ab-study` (with --benchmark: the A/B run's study of the cut-outs, the fragments counted),
 // `--benchmark-ab-height <lines>` (with --benchmark-ab: every part drawn at that height),
 // `--time HH:MM[:SS]`, `--speed <multiplier>`, `--paused` (start paused),
+// `--shape-frame <frame>` (shape mode: the animation frame shown at the start),
 // `--window-mode windowed|borderless|fullscreen`, `--shader-dir <folder>`
 // (the renderer's WGSL read from there, docs/shaders.md),
 // `--season spring|summer|autumn|winter` and `--weather clear|snow|rain|storm`.
@@ -601,6 +602,8 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
             fps_given = true;
         } else if (flags[i] == "--capture-drive" && has_value) {
             options.capture_drive = static_cast<std::size_t>(std::atoi(std::string(flags[++i]).c_str()));
+        } else if (flags[i] == "--shape-frame" && has_value) {
+            options.shape_frame = static_cast<float>(std::atof(std::string(flags[++i]).c_str()));
         } else if (flags[i] == "--developer") {
             // "For developers" on for this run only (viewer_state.hpp).
             openrts::viewer::set_developer_mode(true, false);
@@ -1156,7 +1159,7 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
         .server_address = mp_connect, .server_nick = mp_nick, .server_password = mp_password,
         .early = std::move(early), .console = mp_console, .host = mp_host, .activity = activity, .activity_folder = activity_folder,
         .load_game = load_game, .activity_name = activity_name};
-    auto loaded = mode == "--shape" ? openrts::viewer::load_shape_scene(content, target->path)
+    auto loaded = mode == "--shape" ? openrts::viewer::load_shape_scene(content, target->path, options.shape_frame)
                                     : openrts::viewer::load_route_scene(content, target->path);
 
     const auto root_text = target->root.u8string();

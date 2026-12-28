@@ -442,8 +442,8 @@ private:
 // Shows a single shape file, orbiting around its bounding box.
 class ShapeScene final : public ViewerScene {
 public:
-    ShapeScene(SceneContent content, renderer::StreamedModelAsset asset)
-        : content_(std::move(content)), asset_(std::move(asset)), path_(asset_->source_path) {}
+    ShapeScene(SceneContent content, renderer::StreamedModelAsset asset, const float initial_frame)
+        : content_(std::move(content)), asset_(std::move(asset)), path_(asset_->source_path), frame_(initial_frame) {}
 
     [[nodiscard]] std::string_view title() const override { return "Shape model"; }
     // The game's files for the editor's windows that need no route (its
@@ -5357,12 +5357,12 @@ private:
 
 } // namespace
 
-SceneLoadResult load_shape_scene(SceneContent content, const core::VirtualPath& shape) {
+SceneLoadResult load_shape_scene(SceneContent content, const core::VirtualPath& shape, const float initial_frame) {
     // Said as it goes: a big shape's textures take seconds (2026-11-22).
     std::cout << trf("shape: loading %s and its textures", shape.str().c_str()) << std::endl;
     auto asset = renderer::load_model_asset(*content.vfs, shape, {});
     if (!asset.ok()) return {.error = "Shape load failed: " + asset.error};
-    return {.scene = std::make_unique<ShapeScene>(std::move(content), std::move(asset))};
+    return {.scene = std::make_unique<ShapeScene>(std::move(content), std::move(asset), initial_frame)};
 }
 
 SceneLoadResult load_route_scene(SceneContent content, const core::VirtualPath& route) {

@@ -260,6 +260,8 @@ struct WindowOptions {
     // trains' order, from 0) becomes the driven one, as the Train window's
     // "drive" does.
     std::optional<std::size_t> capture_drive;
+    // --shape-frame <frame>: the shape mode's animation frame at the start.
+    float shape_frame = 0.0f;
     // --capture-board <index> (repeatable): from 0.3 of capture_at, one
     // after another, the engineer stands on the ground at a cab door of car
     // `index` (from 0) of the driven train, then Enter (to that cab, its door

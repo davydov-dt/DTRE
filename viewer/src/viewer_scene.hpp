@@ -777,7 +777,7 @@ struct SceneContent {
     std::string activity_name;
 };
 
-[[nodiscard]] SceneLoadResult load_shape_scene(SceneContent content, const core::VirtualPath& shape);
+[[nodiscard]] SceneLoadResult load_shape_scene(SceneContent content, const core::VirtualPath& shape, float initial_frame = 0.0f);
 [[nodiscard]] SceneLoadResult load_route_scene(SceneContent content, const core::VirtualPath& route);
 
 } // namespace openrts::viewer
