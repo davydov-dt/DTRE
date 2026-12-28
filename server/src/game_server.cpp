@@ -6408,9 +6408,8 @@ void GameServer::send_own_looks() {
                     const auto folder = slash == std::string::npos ? std::string() : file.substr(0, slash);
                     const auto shape = core::VirtualPath::parse("TRAINS/TRAINSET/" + folder + "/" + definition->shape);
                     if (!shape) continue;
-                    if (const auto bytes = impl.vfs->read(formats::shape_description(*impl.vfs, *shape))) {
-                        for (const auto& door : formats::parse_exterior_details(*bytes).door_details) t.door_ids[car].push_back(door.global_id);
-                    }
+                    const auto exterior = formats::load_exterior_details(*impl.vfs, formats::shape_description(*impl.vfs, *shape));
+                    for (const auto& door : exterior.door_details) t.door_ids[car].push_back(door.global_id);
                 }
                 t.doors_sent.clear();
             }

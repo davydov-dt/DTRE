@@ -1358,8 +1358,8 @@ BuiltCar build_spec(const core::Vfs& vfs, const std::filesystem::path& cache_roo
             const auto cabin = car.file.parent().resolve(e.cabin);
             if (cabin) sd = shape_description(vfs, *cabin);
             if (sd) {
-                if (const auto bytes = vfs.read(*sd)) {
-                    auto cab = formats::parse_cab_description(*bytes);
+                {
+                    auto cab = formats::load_cab_description(vfs, *sd);
                     if (cab.ok()) {
                         CabSpec& c = spec.cab;
                         c.present = true;
@@ -1474,17 +1474,15 @@ BuiltCar build_spec(const core::Vfs& vfs, const std::filesystem::path& cache_roo
     // The car's own shape: free animations and doors a DLL looks up by name.
     if (!d.shape.empty()) {
         if (const auto shape = car.file.parent().resolve(d.shape)) {
-            if (const auto bytes = vfs.read(shape_description(vfs, *shape))) {
-                const auto ext = formats::parse_exterior_details(*bytes);
-                for (const auto& a : ext.animations) {
-                    spec.animations.push_back(u16(a.name));
-                    spec.animation_specs.push_back(anim_spec(a));
-                }
-                spec.doors = static_cast<std::uint32_t>(ext.doors.size());
-                for (const auto& door : ext.door_details) {
-                    spec.door_times.push_back(door.anim_time);
-                    spec.door_groups.push_back(door.global_id);
-                }
+            const auto ext = formats::load_exterior_details(vfs, shape_description(vfs, *shape));
+            for (const auto& a : ext.animations) {
+                spec.animations.push_back(u16(a.name));
+                spec.animation_specs.push_back(anim_spec(a));
+            }
+            spec.doors = static_cast<std::uint32_t>(ext.doors.size());
+            for (const auto& door : ext.door_details) {
+                spec.door_times.push_back(door.anim_time);
+                spec.door_groups.push_back(door.global_id);
             }
         }
     }

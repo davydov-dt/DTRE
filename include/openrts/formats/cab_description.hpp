@@ -341,6 +341,8 @@ struct CabDescription {
 
 // Parses a cab .sd file (bytes as read).
 [[nodiscard]] CabDescription parse_cab_description(std::string_view bytes);
+// A cab `.sd` or its new-format sidecar `<file>.json5` when that is there.
+[[nodiscard]] CabDescription load_cab_description(const core::Vfs& vfs, const core::VirtualPath& file);
 
 // What a car's own shape .sd adds outside (ESD_Exterior_Details): free
 // animations a DLL finds by name (FindAnim), doors, and what the engineer
@@ -443,6 +445,8 @@ struct ExteriorDetails {
     }
 };
 [[nodiscard]] ExteriorDetails parse_exterior_details(std::string_view bytes);
+// A shape `.sd` or its new-format sidecar `<file>.json5` when that is there.
+[[nodiscard]] ExteriorDetails load_exterior_details(const core::Vfs& vfs, const core::VirtualPath& file);
 
 // An RTS .repaint file: another shape with replaced textures
 // ( Repaint ( Shape ( "x.s" ) ShapeDescription ( "x.sd" ) TextureReplace ( "a.ace" "b.ace" ) ) ).

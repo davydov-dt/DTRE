@@ -13,6 +13,7 @@
     src/shape_text.cpp
     src/sound.cpp
     src/shape_description.cpp
+    src/sd_json5.cpp
     src/rolling_stock.cpp
     src/consist_writer.cpp
     src/consist_document.cpp

@@ -96,9 +96,7 @@ ConsistCarLook consist_read_look(const core::Vfs& vfs, const std::string& folder
     }
     look.own_freight = assets::freight_model_path(vfs, folder, look.definition.freight_shape);
     for (const auto& point : look.definition.attached) look.attached.push_back(assets::car_model_path(vfs, folder, point.model, route));
-    if (!look.shape.str().empty()) {
-        if (const auto bytes = vfs.read(formats::shape_description(vfs, look.shape))) look.details = formats::parse_exterior_details(*bytes);
-    }
+    if (!look.shape.str().empty()) look.details = formats::load_exterior_details(vfs, formats::shape_description(vfs, look.shape));
     const float width = look.definition.width >= 1.0f ? look.definition.width : consist_stand_in_width;
     const float height = look.definition.height >= 1.0f ? look.definition.height : consist_stand_in_height;
     look.box_low = {-0.5f * width, 0.0f, -0.5f * look.definition.length};

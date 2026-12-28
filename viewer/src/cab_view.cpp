@@ -469,8 +469,7 @@ std::unique_ptr<CabView> CabView::create(const core::Vfs& vfs, const formats::Wa
             sd = shape->with_extension(".sd");
         }
     }
-    const auto bytes = vfs.read(sd);
-    if (!bytes || !assets::exists(vfs, *shape)) return nullptr;
+    if (!assets::exists(vfs, *shape)) return nullptr;
     auto view = std::make_unique<CabView>();
     view->shape_ = *drawn;
     view->shape_file_ = *shape;
@@ -478,7 +477,7 @@ std::unique_ptr<CabView> CabView::create(const core::Vfs& vfs, const formats::Wa
     // Cabin ( "x.s" 1 ) turns the cab round (0x44247C: == 1); InteriorFile's
     // Flipped any value but 0 (0x515434: & 0xC).
     view->turned_ = cabin ? car.engine->cabin_param == 1 : car.interior_flipped != 0;
-    view->cab_ = formats::parse_cab_description(*bytes);
+    view->cab_ = formats::load_cab_description(vfs, sd);
     if (!view->cab_.ok()) return nullptr;
     view->screens_ = std::make_unique<CabScreens>(view->cab_, view->shape_file_, &vfs);
     if (view->screens_->empty()) view->screens_.reset();

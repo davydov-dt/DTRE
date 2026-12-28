@@ -229,12 +229,7 @@ int cab_check(const core::Vfs& vfs, const std::vector<std::string>& args) {
         std::printf("repaint: shape %s, %zu texture replacements\n", repaint.shape.c_str(), repaint.textures.size());
     }
     std::printf("cab shape %s\ncab sd    %s\n", std::string(shape->str()).c_str(), std::string(sd.str()).c_str());
-    const auto sd_bytes = vfs.read(sd);
-    if (!sd_bytes) {
-        std::fprintf(stderr, "no .sd\n");
-        return 2;
-    }
-    const auto cab = formats::parse_cab_description(*sd_bytes);
+    const auto cab = formats::load_cab_description(vfs, sd);
     if (!cab.ok()) {
         std::fprintf(stderr, "sd: %s\n", cab.error.c_str());
         return 2;

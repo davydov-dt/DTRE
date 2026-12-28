@@ -11,6 +11,7 @@
 
 #include "cargo_internal.hpp"
 #include "shape_lights.hpp"
+#include <openrts/formats/sd_json5.hpp>
 #include "text_tree.hpp"
 
 namespace openrts::formats {
@@ -305,6 +306,18 @@ ShapeDescriptionResult parse_shape_description(std::string_view text) {
 }
 
 ShapeDescriptionResult load_shape_description(const std::filesystem::path& file) {
+    auto sidecar = file;
+    sidecar += ".json5";
+    std::error_code ec;
+    if (std::filesystem::exists(sidecar, ec)) {
+        std::ifstream in(sidecar, std::ios::binary);
+        if (!in) return {.error = "Cannot open SD sidecar: " + core::path_text(sidecar)};
+        const std::string json(std::istreambuf_iterator<char>(in), {});
+        auto parsed = parse_sd_json5(json);
+        if (!parsed.ok()) return {.error = core::path_text(sidecar) + ": " + parsed.error};
+        if (!parsed.has_shape) return {.error = core::path_text(sidecar) + ": no shape description"};
+        return {.value = std::move(parsed.shape)};
+    }
     std::ifstream input(file, std::ios::binary);
     if (!input) return {.error = "Cannot open SD file: " + core::path_text(file)};
     const std::string text(std::istreambuf_iterator<char>(input), {});
@@ -315,6 +328,14 @@ ShapeDescriptionResult load_shape_description(const std::filesystem::path& file)
 }
 
 ShapeDescriptionResult load_shape_description(const core::Vfs& vfs, const core::VirtualPath& file) {
+    if (const auto sidecar = core::VirtualPath::parse(std::string(file.str()) + ".json5"); sidecar && vfs.exists(*sidecar)) {
+        if (const auto json = vfs.read(*sidecar)) {
+            auto parsed = parse_sd_json5(*json);
+            if (!parsed.ok()) return {.error = sidecar->str() + ": " + parsed.error};
+            if (!parsed.has_shape) return {.error = sidecar->str() + ": no shape description"};
+            return {.value = std::move(parsed.shape)};
+        }
+    }
     std::string error;
     const auto bytes = vfs.read(file, &error);
     if (!bytes) return {.error = std::move(error)};

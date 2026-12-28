@@ -2346,8 +2346,8 @@ void TrainView::fit_shapes(renderer::ModelLibrary& library) {
                 std::cout << std::endl;
             }
         }
-        if (const auto bytes = vfs_->read(formats::shape_description(*vfs_, car.shape))) {
-            const auto details = formats::parse_exterior_details(*bytes);
+        {
+            const auto details = formats::load_exterior_details(*vfs_, formats::shape_description(*vfs_, car.shape));
             if (details.walkable() || details.door_ways()) car.outside = std::make_shared<const formats::ExteriorDetails>(details);
             // A node's own key frames: the ED9M's doors move over frames
             // 0..5 of a 250-frame shape animation.
