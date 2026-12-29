@@ -404,10 +404,12 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
     std::vector<float> file_lod_distances;
     std::vector<std::string> exported_image_table;
     bool openrts_scene = false;
+    bool openrts_empty = false;
     if (scene && scene->extras.data) {
         if (auto parsed = core::json5::parse(scene->extras.data); parsed.ok()) {
             if (const auto* orts = parsed.value->find("openrts"); orts) {
                 if (const auto* shape = orts->find("shape"); shape && shape->is_string()) openrts_scene = true;
+                if (const auto* empty = orts->find("empty"); empty && empty->is_boolean() && empty->boolean) openrts_empty = true;
                 if (const auto* list = orts->find("lod_distances"); list && list->is_array()) {
                     for (const auto& value : list->items)
                         if (value.is_number() && std::isfinite(value.number) && value.number >= 0.0 && value.number <= 1e9)
@@ -423,6 +425,12 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 }
             }
         }
+    }
+    if (openrts_empty) {
+        m.origin.importer = "gltf";
+        m.origin.importer_version = gltf_importer_version;
+        detail::complete_model(out, options);
+        return out;
     }
     if (!exported_image_table.empty()) m.images = exported_image_table;
     std::vector<const cgltf_node*> order;

@@ -815,10 +815,7 @@ int export_tree(const fs::path& folder, const fs::path& out_root, const bool res
             }
             if (h % shard_count != shard_index) continue;
         }
-        if (fs::file_size(file, error) == 0) {
-            ++empty;
-            continue;
-        }
+        const bool empty_shape = fs::file_size(file, error) == 0;
         fs::path out_folder = file.parent_path();
         if (!stage.empty()) {
             std::error_code rel_error;
@@ -833,6 +830,26 @@ int export_tree(const fs::path& folder, const fs::path& out_root, const bool res
         const auto bin = out_folder / (file.stem().u8string() + u8".bin");
         if (resume && fs::is_regular_file(gltf, error) && fs::is_regular_file(bin, error)) {
             ++skipped;
+            continue;
+        }
+        if (empty_shape) {
+            auto relative_utf8 = utf8(relative.generic_u8string());
+            for (char& c : relative_utf8)
+                if (c == '\\') c = '/';
+            const auto parsed = core::VirtualPath::parse(relative_utf8);
+            if (!parsed) {
+                std::cerr << "openrts-shape: " << utf8(file) << " is outside " << utf8(root) << '\n';
+                ++failed;
+                continue;
+            }
+            const auto name = utf8(file.stem());
+            std::ofstream(out_folder / (file.stem().u8string() + u8".bin"), std::ios::binary);
+            std::ofstream(out_folder / (file.stem().u8string() + u8".gltf"), std::ios::binary)
+                << "{\"asset\":{\"version\":\"2.0\",\"generator\":\"openRTS openrts-shape\"},\"scene\":0,\"scenes\":[{\"name\":"
+                << json5::quote(name) << ",\"nodes\":[],\"extras\":{\"openrts\":{\"shape\":" << json5::quote(parsed->str())
+                << ",\"empty\":true}}}],\"nodes\":[]}\n";
+            std::cout << parsed->str() << " -> " << utf8(gltf) << ": empty model\n";
+            ++exported;
             continue;
         }
         if (export_shape(file, out_folder, false, &vfs, &root, true, true, stage.empty() ? nullptr : &stage) == 0) {
