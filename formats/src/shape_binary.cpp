@@ -205,7 +205,14 @@ bool set_second_uv(ShapeMeshVertex& vertex, const VertexReference& reference, co
         points.push_back(value);
         offset = point->end;
     }
-    return offset == table.end ? std::optional(std::move(points)) : std::nullopt;
+    // Some tools appended unused points without updating the count header
+    // (N1tEndPnt3d.s: 55 declared, 24 trailing unreferenced point blocks).
+    while (offset < table.end) {
+        const auto extra = read_block(body, offset, table.end);
+        if (!extra || extra->token != token_point) return std::nullopt;
+        offset = extra->end;
+    }
+    return std::optional(std::move(points));
 }
 
 [[nodiscard]] std::optional<std::vector<float>> read_uv_points(std::string_view body, const Block& table) {
@@ -463,7 +470,7 @@ struct RawLodLevel {
             if (primitive_offset != child->end) return std::nullopt;
         }
     }
-    return result.vertices.empty() ? std::nullopt : std::optional(std::move(result));
+    return result;
 }
 
 constexpr std::uint32_t token_dlevel_selection = 35;
@@ -523,7 +530,7 @@ constexpr std::uint32_t token_dlevel_selection = 35;
                     object_offset = subobject->end;
                     const auto parsed = read_subobject_all(body, *subobject);
                     if (!parsed) return std::nullopt;
-                    result.subobjects.push_back(*parsed);
+                    if (!parsed->vertices.empty() || !parsed->lists.empty()) result.subobjects.push_back(*parsed);
                 }
                 if (object_offset != level_child->end) return std::nullopt;
             }
@@ -586,7 +593,7 @@ constexpr std::uint32_t token_dlevel_selection = 35;
                     object_offset = subobject->end;
                     const auto parsed = read_subobject_all(body, *subobject);
                     if (!parsed) return std::nullopt;
-                    result.subobjects.push_back(*parsed);
+                    if (!parsed->vertices.empty() || !parsed->lists.empty()) result.subobjects.push_back(*parsed);
                 }
                 return object_offset == level_child->end ? std::optional(std::move(result)) : std::nullopt;
             }
