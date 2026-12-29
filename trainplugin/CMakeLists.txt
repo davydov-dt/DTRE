@@ -14,7 +14,7 @@ add_library(openrts_trainplugin STATIC
     src/script_plugin.cpp
     src/wasm_plugin.cpp)
 openrts_configure_target(openrts_trainplugin)
-target_link_libraries(openrts_trainplugin PUBLIC openrts_simulation openrts_formats openrts_core)
+target_link_libraries(openrts_trainplugin PUBLIC openrts_simulation openrts_formats openrts_core PRIVATE openrts_assets)
 # Luau train plugins (docs/mods-api.md §7): a VM of their own each.
 target_link_libraries(openrts_trainplugin PRIVATE ${CMAKE_DL_LIBS} openrts_text openrts_script)
 # WebAssembly train plugins run in-process in Wasmtime.

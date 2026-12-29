@@ -477,6 +477,7 @@ types 1, 2 and 4).** For each locomotive with a bound DLL (`LocoFlags &
   `0x525D1C`, `0x525DB0`) copies `SetState` into `State` and calls it; also
   from input and the network. Auxiliary handlers before and after (event 4).
   So `Switched` is the end of the switch's animation, not the click.
+- **TU6.dll's `_CanSwitch` falls off its end** (CONFIRMED 2026-12-29): for every switch other than 11 (`sw_accu` in TU6A) the export returns with EAX still the `Engine*` argument, so its `bool` result is the low byte of that pointer and all switches refuse whenever the byte is 0. RTS's caller tests only `AL` too (`0x528654`), so the DLL relies on its Engine addresses not landing on a 256-byte boundary; `CarMirror` keeps `engine_padding` before its Engine mirror so the low byte is never 0 (`dllhost/src/host.hpp`).
 
 ## 7. Host functions and adapters
 

@@ -86,6 +86,12 @@ struct AuxMirror {
 struct CarMirror {
     // ElectricLocomotive / DieselLocomotive / Wagon, as the kind says.
     alignas(4) std::array<std::uint8_t, sizeof(abi::ElectricLocomotive)> object{};
+    // TU6.dll's _CanSwitch returns no value for switches other than 11: its
+    // bool result is EAX, the low byte of the Engine* argument. Keep the
+    // mirror's Engine off a 256-byte boundary so that byte is never zero
+    // (RTS's Engine addresses are not either), or its switches all refuse
+    // whenever the allocation lands on one.
+    std::uint32_t engine_padding{};
     alignas(4) std::array<std::uint8_t, sizeof(abi::DieselEngine)> engine{};
     CarSpec spec;
     std::uint32_t index{};

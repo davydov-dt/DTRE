@@ -24,6 +24,7 @@
 #include <openrts/simulation/klub_screen.hpp>
 #include <openrts/simulation/savpe_panel.hpp>
 #include <openrts/simulation/speed_limits.hpp>
+#include <openrts/assets/model_loader.hpp>
 #include <openrts/formats/shape_binary.hpp>
 #include <openrts/formats/shape_file.hpp>
 #include <openrts/ui/text.hpp>
@@ -363,9 +364,7 @@ void add_shortcuts(const core::Vfs& vfs, const core::VirtualPath& cabin, const f
         if (!target) return;
         shape = *target;
     }
-    const auto body = formats::load_binary_shape_body(vfs, shape);
-    if (!body.ok()) return;
-    const auto model = formats::parse_binary_shape_model(*body.body);
+    const auto model = assets::load_msts_shape(vfs, shape).model;
     if (!model.ok() || model.animations.empty()) return;
     for (const auto& node : cab.animation_nodes) {
         // The node's keys: first frame and span.

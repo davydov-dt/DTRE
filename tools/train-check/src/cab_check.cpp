@@ -17,7 +17,9 @@
 #include <string>
 #include <vector>
 
+#include <openrts/assets/model_loader.hpp>
 #include <openrts/audio/interior_acoustics.hpp>
+#include <openrts/core/core.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/cab_description.hpp>
 #include <openrts/formats/rolling_stock.hpp>
@@ -35,6 +37,70 @@ std::string lower(std::string s) {
 
 using Point = std::array<float, 3>;
 using Triangle = std::array<Point, 3>;
+
+// The shape through the model loader (the hybrid .gltf/.bin or the legacy
+// .s), in the ShapeModel shape the diagnostics below read.
+formats::ShapeModel load_shape_model(const core::Vfs& vfs, const core::VirtualPath& path) {
+    const auto loaded = assets::load_msts_shape(vfs, path);
+    const auto& model = loaded.model;
+    formats::ShapeModel out;
+    if (!model.ok()) {
+        out.error = model.error;
+        return out;
+    }
+    out.vertices = model.vertices;
+    out.indices = model.indices;
+    out.matrices = model.nodes;
+    out.hierarchy = model.parents;
+    out.animations = model.animations;
+    out.level_distances = model.level_distances;
+    out.second_uv = model.second_uv;
+    for (const auto& image : model.images) out.images.push_back(core::utf8_path(image));
+    const auto intern = [](std::vector<std::string>& list, const std::string& text) {
+        for (std::size_t i = 0; i < list.size(); ++i)
+            if (list[i] == text) return static_cast<std::uint32_t>(i);
+        list.push_back(text);
+        return static_cast<std::uint32_t>(list.size() - 1);
+    };
+    for (const auto& material : model.materials) {
+        formats::ShapePrimitiveState state;
+        state.flags = material.flags;
+        state.name = material.name;
+        state.z_bias = material.z_bias;
+        state.alpha_test_mode = material.alpha_test;
+        state.z_buffer_mode = material.z_buffer;
+        state.texture_count = material.texture_count;
+        state.texture_index = static_cast<std::uint32_t>(out.textures.size());
+        for (const auto& slot : material.textures) {
+            formats::ShapeTextureState texture;
+            texture.image_index = slot.image;
+            texture.filter_mode_index = intern(out.filter_names, slot.filter);
+            texture.mipmap_lod_bias = slot.mip_bias;
+            out.textures.push_back(std::move(texture));
+        }
+        state.shader_index = intern(out.shader_names, material.shader);
+        if (material.vertex_state) {
+            formats::ShapeVertexState vertex;
+            vertex.flags = material.vertex_flags;
+            vertex.matrix_index = material.node;
+            vertex.light_material_index = material.light_material;
+            vertex.light_config_index = material.light_config;
+            state.vertex_state_index = static_cast<std::int32_t>(out.vertex_states.size());
+            out.vertex_states.push_back(vertex);
+        }
+        out.primitive_states.push_back(std::move(state));
+    }
+    for (const auto& draw : model.draws) {
+        formats::ShapeDrawRange range;
+        range.first_index = draw.first_index;
+        range.index_count = draw.index_count;
+        range.primitive_state_index = draw.material;
+        range.matrix_index = draw.node;
+        range.level = draw.level;
+        out.draws.push_back(range);
+    }
+    return out;
+}
 
 // MSTS row-vector matrix: v' = v * M, rows are the basis images, then the translation.
 Point to_parent(const formats::ShapeMatrix& m, const Point& p) {
@@ -234,12 +300,11 @@ int cab_check(const core::Vfs& vfs, const std::vector<std::string>& args) {
         std::fprintf(stderr, "sd: %s\n", cab.error.c_str());
         return 2;
     }
-    const auto body = formats::load_binary_shape_body(vfs, *shape);
-    if (!body.ok()) {
-        std::fprintf(stderr, "shape: %s\n", body.error.c_str());
+    const auto model = load_shape_model(vfs, *shape);
+    if (!model.ok()) {
+        std::fprintf(stderr, "shape: %s\n", model.error.c_str());
         return 2;
     }
-    const auto model = formats::parse_binary_shape_model(*body.body);
     std::map<std::string, std::size_t> nodes;
     for (std::size_t i = 0; i < model.matrices.size(); ++i) nodes[lower(model.matrices[i].name)] = i;
     // The shape's images, by index (TextureChanges name them by it).
@@ -422,12 +487,11 @@ int shape_check(const core::Vfs& vfs, const std::vector<std::string>& args) {
         std::fprintf(stderr, "--shape <virtual path of a .s>\n");
         return 2;
     }
-    const auto body = formats::load_binary_shape_body(vfs, *path);
-    if (!body.ok()) {
-        std::fprintf(stderr, "shape: %s\n", body.error.c_str());
+    const auto model = load_shape_model(vfs, *path);
+    if (!model.ok()) {
+        std::fprintf(stderr, "shape: %s\n", model.error.c_str());
         return 2;
     }
-    const auto model = formats::parse_binary_shape_model(*body.body);
     for (std::size_t i = 0; i < model.images.size(); ++i) std::printf("image %zu: %s\n", i, model.images[i].string().c_str());
     // Each texture: its image and filter (MipLinear, Point, ...: RTS sets the
     // GL min and mag filters to it, so Point reads texels sharp up close).
@@ -500,12 +564,11 @@ int wheel_profile(const core::Vfs& vfs, const std::vector<std::string>& args) {
         std::fprintf(stderr, "--wheel-profile <virtual path of a .s> [verts [node]]\n");
         return 2;
     }
-    const auto body = formats::load_binary_shape_body(vfs, *path);
-    if (!body.ok()) {
-        std::fprintf(stderr, "shape: %s\n", body.error.c_str());
+    const auto model = load_shape_model(vfs, *path);
+    if (!model.ok()) {
+        std::fprintf(stderr, "shape: %s\n", model.error.c_str());
         return 2;
     }
-    const auto model = formats::parse_binary_shape_model(*body.body);
     const auto wheels = formats::shape_wheels(model);
     for (std::size_t m = 0; m < wheels.size(); ++m) {
         if (!wheels[m].drawn()) continue;
@@ -600,8 +663,7 @@ int wheel_survey(const core::Vfs& vfs, const std::vector<std::string>& args) {
             auto found = shapes.find(shape->key());
             if (found == shapes.end()) {
                 std::vector<formats::ShapeWheel> wheels;
-                if (const auto body = formats::load_binary_shape_body(vfs, *shape); body.ok()) {
-                    const auto model = formats::parse_binary_shape_model(*body.body);
+                if (const auto model = load_shape_model(vfs, *shape); model.ok()) {
                     wheels = formats::shape_wheels(model);
                     // The axle node as TrainView picks it: the first node of
                     // each WHEELS* name that is a wheel, the lowest of them; its wheel first.
