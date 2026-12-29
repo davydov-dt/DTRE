@@ -45,7 +45,13 @@
     src/bmp_tga.cpp
     src/jpeg_file.cpp
     src/msts_geo.cpp
-    src/route_geo.cpp)
+    src/route_geo.cpp
+    "${PROJECT_SOURCE_DIR}/third_party/basisu/basisu_transcoder.cpp")
 openrts_configure_target(openrts_formats)
+target_include_directories(openrts_formats PRIVATE "${PROJECT_SOURCE_DIR}/third_party/basisu")
+target_compile_definitions(openrts_formats PRIVATE BASISD_SUPPORT_KTX2=1 BASISD_SUPPORT_KTX2_ZSTD=0)
+if(NOT MSVC)
+    set_source_files_properties("${PROJECT_SOURCE_DIR}/third_party/basisu/basisu_transcoder.cpp" PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing;-w")
+endif()
 target_link_libraries(openrts_formats PUBLIC openrts_core)
 target_link_libraries(openrts_formats PRIVATE ZLIB::ZLIB openrts_stb)

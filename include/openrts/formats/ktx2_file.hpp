@@ -1,10 +1,9 @@
 #pragma once
 
 // KTX 2.0 textures (docs/hybrid-ktx2.md): the BC block formats openRTS draws
-// and uncompressed RGBA8, read into the same AceRgbaImage the ACE reader
-// gives the renderer (blocks and decoded pixels, levels), and written from
-// it. No Basis Universal transcoding: KTX2 files must carry GPU blocks or
-// RGBA8 (supercompressionScheme 0).
+// and uncompressed RGBA8, plus Basis Universal ETC1S (BasisLZ, vkFormat 0),
+// transcoded to RGBA8, read into the same AceRgbaImage the ACE reader gives
+// the renderer (blocks and decoded pixels, levels), and written from it.
 
 #include <cstdint>
 #include <string>

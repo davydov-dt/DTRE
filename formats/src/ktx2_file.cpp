@@ -4,9 +4,11 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <vector>
 
+#include <basisu_transcoder.h>
 #include <openrts/formats/block_compression.hpp>
 
 namespace openrts::formats {
@@ -206,6 +208,41 @@ std::string make_dfd(const std::uint32_t color_model, const std::uint32_t block_
     return dfd;
 }
 
+// Basis Universal ETC1S (BasisLZ, supercompression scheme 1, vkFormat 0):
+// transcoded to RGBA8 levels, as the renderer takes them.
+AceDecodeResult decode_basis_ktx2(const std::string_view bytes, const std::uint32_t width, const std::uint32_t height,
+                                  const std::uint32_t levels) {
+    static std::once_flag init_once;
+    std::call_once(init_once, [] { basist::basisu_transcoder_init(); });
+    basist::ktx2_transcoder trans;
+    if (!trans.init(bytes.data(), static_cast<std::uint32_t>(bytes.size()))) return {.error = "KTX2 Basis Universal data is invalid"};
+    if (!trans.is_etc1s()) return {.error = "KTX2 Basis Universal format is not supported (only ETC1S)"};
+    if (trans.get_width() != width || trans.get_height() != height || trans.get_levels() != levels)
+        return {.error = "KTX2 Basis Universal dimensions differ from the header"};
+    if (trans.get_faces() != 1 || trans.get_layers() > 1) return {.error = "KTX2 arrays, cubes and 3D textures are not supported"};
+    if (!trans.start_transcoding()) return {.error = "KTX2 Basis Universal transcoding could not start"};
+    AceRgbaImage image{.width = width, .height = height};
+    std::vector<std::vector<std::uint8_t>> decoded;
+    decoded.reserve(levels);
+    for (std::uint32_t k = 0; k < levels; ++k) {
+        const auto w = (std::max)(width >> k, 1u);
+        const auto h = (std::max)(height >> k, 1u);
+        std::vector<std::uint8_t> rgba(static_cast<std::size_t>(w) * h * 4);
+        if (!trans.transcode_image_level(k, 0, 0, rgba.data(), static_cast<std::uint32_t>(static_cast<std::size_t>(w) * h),
+                                         basist::transcoder_texture_format::cTFRGBA32))
+            return {.error = "KTX2 Basis Universal level " + std::to_string(k) + " could not be transcoded"};
+        decoded.push_back(std::move(rgba));
+    }
+    image.pixels = std::move(decoded.front());
+    if (levels > 1) {
+        image.mips.assign(std::make_move_iterator(decoded.begin() + 1), std::make_move_iterator(decoded.end()));
+        image.mips_from_file = true;
+    } else {
+        image.mips = build_rgba_mipmaps(image.width, image.height, image.pixels);
+    }
+    return {.image = std::move(image)};
+}
+
 } // namespace
 
 AceDecodeResult decode_ktx2(const std::string_view bytes) {
@@ -227,8 +264,7 @@ AceDecodeResult decode_ktx2(const std::string_view bytes) {
     const auto sgd_offset = get_u64(bytes, 64);
     const auto sgd_length = get_u64(bytes, 72);
     (void)type_size;
-    if (vk == 0) return {.error = "KTX2 needs Basis Universal transcoding (not supported)"};
-    if (supercompression != 0) return {.error = "KTX2 supercompression is not supported"};
+    if (supercompression != 0 && supercompression != 1) return {.error = "KTX2 supercompression is not supported"};
     if (width == 0 || height == 0 || width > 16384 || height > 16384) return {.error = "KTX2 dimensions are invalid or exceed the decoder limit"};
     if (depth > 1 || layers > 1 || faces != 1) return {.error = "KTX2 arrays, cubes and 3D textures are not supported"};
     if (dfd_length != 0 && !fits(dfd_offset, dfd_length, bytes.size())) return {.error = "KTX2 DFD is out of the file"};
@@ -236,6 +272,11 @@ AceDecodeResult decode_ktx2(const std::string_view bytes) {
     if (sgd_length != 0 && !fits(sgd_offset, sgd_length, bytes.size())) return {.error = "KTX2 supercompression data is out of the file"};
     const auto levels = declared_levels == 0 ? 1u : declared_levels;
     if (levels > 32) return {.error = "KTX2 has too many mip levels"};
+    if (vk == 0) {
+        if (supercompression != 1) return {.error = "KTX2 Basis Universal format is not supported (only BasisLZ ETC1S)"};
+        return decode_basis_ktx2(bytes, width, height, levels);
+    }
+    if (supercompression != 0) return {.error = "KTX2 supercompression is not supported"};
     if (!fits(header_size, std::uint64_t{levels} * level_index_entry_size, bytes.size())) return {.error = "KTX2 level index is out of the file"};
 
     bool rgba8 = false;

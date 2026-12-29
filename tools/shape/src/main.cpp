@@ -17,8 +17,8 @@
 // are as they are: both put (0, 0) at the image's top left.
 
 #include <algorithm>
-#include <chrono>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+
 #include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/json5.hpp>
@@ -38,6 +39,7 @@
 #include <openrts/formats/ace_file.hpp>
 #include <openrts/formats/ktx2_file.hpp>
 #include <openrts/formats/material.hpp>
+#include <openrts/formats/shape_animation.hpp>
 #include <openrts/formats/png_file.hpp>
 #include <openrts/formats/shape_animation.hpp>
 #include <openrts/formats/shape_binary.hpp>
@@ -49,7 +51,6 @@ namespace {
 namespace fs = std::filesystem;
 namespace json5 = openrts::core::json5;
 using namespace openrts;
-
 [[nodiscard]] std::string utf8(const fs::path& path) {
     const auto text = path.u8string();
     return {text.begin(), text.end()};
@@ -61,9 +62,12 @@ using namespace openrts;
 
 void usage() {
     std::cout << "openrts-shape export <file.s> [--out <folder>] [--ktx2]\n"
-                 "  The shape's nearest distance level as glTF 2.0 (.gltf, .bin, PNG textures, or KTX2 with\n"
-                 "  KHR_texture_basisu when --ktx2 is given) for Substance Painter and Blender: a material per\n"
-                 "  primitive state, what openRTS's material files select it by in its extras (docs/pbr-materials.md).\n";
+                 "  The shape's levels, animations, colours and materials as glTF 2.0 (.gltf, .bin, PNG or\n"
+                 "  KTX2 with KHR_texture_basisu textures): a material per primitive state, what openRTS's\n"
+                 "  material files select it by in its extras (docs/pbr-materials.md).\n"
+                 "openrts-shape export-tree <folder> [--out-root <folder>] [--resume] [--list <file>] [--shard <i> <n>]\n"
+                 "  Every .s under the folder as glTF (beside it, or mirrored under --out-root), referring to the\n"
+                 "  .ktx2 beside its textures. --list names the shapes (relative to the root) instead.\n";
 }
 
 // Where an image of a shape is: beside it, its TEXTURES, its parent's TEXTURES.
@@ -130,7 +134,10 @@ struct Gltf {
 // seconds since the start.
 class Progress {
 public:
+    explicit Progress(const bool quiet = false) : quiet_(quiet) {}
+
     void step(const std::string& what) const {
+        if (quiet_) return;
         const std::chrono::duration<double> since = std::chrono::steady_clock::now() - start_;
         char time[32];
         std::snprintf(time, sizeof time, "[%5.1f s] ", since.count());
@@ -138,11 +145,72 @@ public:
     }
 
 private:
+    bool quiet_ = false;
     std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
 };
 
-int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
-    const Progress progress;
+// The path of `to` relative to the folder `from_folder` (both virtual), as
+// glTF image URIs write it (`../GLOBAL/TEXTURES/foo.ktx2`).
+[[nodiscard]] std::string relative_virtual(const core::VirtualPath& from_folder, const core::VirtualPath& to) {
+    const auto split = [](const std::string& text) {
+        std::vector<std::string> parts;
+        std::size_t at = 0;
+        while (at < text.size()) {
+            const auto slash = text.find('/', at);
+            const auto end = slash == std::string::npos ? text.size() : slash;
+            if (end > at) parts.push_back(text.substr(at, end - at));
+            at = end + 1;
+        }
+        return parts;
+    };
+    const auto from = split(from_folder.str());
+    const auto into = split(to.str());
+    std::size_t common = 0;
+    while (common < from.size() && common < into.size() && core::fold_case(from[common]) == core::fold_case(into[common])) ++common;
+    std::string out;
+    for (std::size_t i = common; i < from.size(); ++i) out += "../";
+    for (std::size_t i = common; i < into.size(); ++i) {
+        if (i > common) out += "/";
+        out += into[i];
+    }
+    return out;
+}
+
+// The texture of the shape for reference mode: its staged/VFS KTX2 when
+// there is one, else the original image beside the shape or its TEXTURES
+// (PNG/JPEG/BMP/TGA, or ACE for one the conversion could not make).
+[[nodiscard]] std::optional<core::VirtualPath> find_reference_texture(const core::Vfs& vfs, const core::VirtualPath& shape,
+                                                                      const std::string& image, const fs::path* staged,
+                                                                      bool& is_ktx2) {
+    auto name = image;
+    std::replace(name.begin(), name.end(), '\\', '/');
+    const auto folder = shape.parent();
+    std::vector<std::optional<core::VirtualPath>> candidates{folder.resolve(name)};
+    if (const auto textures = folder.resolve(std::string_view("TEXTURES"))) candidates.push_back(textures->resolve(name));
+    if (const auto textures = folder.parent().resolve(std::string_view("TEXTURES"))) candidates.push_back(textures->resolve(name));
+    std::error_code error;
+    const auto there = [&](const core::VirtualPath& p) {
+        return staged ? fs::is_regular_file(*staged / from_utf8(p.str()), error) : vfs.exists(p);
+    };
+    for (const auto& candidate : candidates) {
+        if (!candidate) continue;
+        const auto modern = core::fold_case(candidate->extension()) == ".ktx2" ? *candidate : candidate->with_extension(".ktx2");
+        if (there(modern)) {
+            is_ktx2 = true;
+            return modern;
+        }
+        if (core::fold_case(candidate->extension()) != ".ktx2" && (there(*candidate) || vfs.exists(*candidate))) {
+            is_ktx2 = false;
+            return *candidate;
+        }
+    }
+    return std::nullopt;
+}
+
+int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2, core::Vfs* shared_vfs = nullptr,
+                 const fs::path* shared_root = nullptr, const bool reference_ktx2 = false, const bool quiet = false,
+                 const fs::path* staged_textures = nullptr) {
+    const Progress progress(quiet);
     std::error_code error;
     const auto absolute = fs::absolute(file, error);
     if (!fs::is_regular_file(absolute, error)) {
@@ -151,26 +219,30 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
     }
     // The installation the shape is in, as the game mounts it; else its
     // folder's parent (TEXTURES beside the shape's folder).
-    core::Vfs vfs;
+    core::Vfs local_vfs;
+    const core::Vfs* vfs = shared_vfs ? shared_vfs : &local_vfs;
     fs::path root;
-    if (const auto installation = core::find_installation_root(absolute.parent_path())) {
+    if (shared_vfs && shared_root) {
+        root = *shared_root;
+    } else if (const auto installation = core::find_installation_root(absolute.parent_path())) {
         root = *installation;
         progress.step("Reading the installation's file list: " + utf8(root));
-        core::mount_installation(vfs, root, core::load_installation_config(root));
+        core::mount_installation(local_vfs, root, core::load_installation_config(root));
     } else {
         progress.step("Not in an installation: textures from " + utf8(absolute.parent_path().parent_path()));
         root = absolute.parent_path().parent_path();
-        vfs.mount_directory(root, {});
-        vfs.build_index();
+        local_vfs.mount_directory(root, {});
+        local_vfs.build_index();
     }
-    const auto relative = fs::relative(absolute, root, error);
+    auto relative = absolute.lexically_relative(root);
+    if (relative.empty() || *relative.begin() == "..") relative = fs::relative(absolute, root, error);
     const auto shape = core::VirtualPath::parse(utf8(relative.generic_u8string() == u8"" ? absolute.filename() : relative));
     if (!shape) {
         std::cerr << "openrts-shape: " << utf8(absolute) << " is not inside " << utf8(root) << '\n';
         return 1;
     }
     progress.step("Reading the shape " + shape->str());
-    const auto body = formats::load_binary_shape_body(vfs, *shape);
+    const auto body = formats::load_binary_shape_body(*vfs, *shape);
     if (!body.ok()) {
         std::cerr << "openrts-shape: " << shape->str() << ": " << body.error << '\n';
         return 1;
@@ -189,6 +261,7 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
     }
     const auto name = utf8(absolute.stem());
     Gltf gltf;
+    bool basis_used = ktx2;
     const auto signatures = formats::primitive_signatures(model);
 
     // Images: each texture once, as PNG or KTX2 (--ktx2).
@@ -197,7 +270,36 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
         if (const auto it = image_texture.find(image); it != image_texture.end()) return it->second;
         if (image >= model.images.size()) return std::nullopt;
         const auto image_name = model.images[image].generic_string();
-        const auto path = find_texture(vfs, *shape, image_name);
+        if (reference_ktx2) {
+            bool is_ktx2 = false;
+            const auto tex = find_reference_texture(*vfs, *shape, image_name, staged_textures, is_ktx2);
+            auto logical = image_name;
+            std::replace(logical.begin(), logical.end(), '\\', '/');
+            const auto slash = logical.rfind('/');
+            if (slash != std::string::npos) logical.erase(0, slash + 1);
+            if (!tex) {
+                // The texture is resolved when the model loads (a route's
+                // texture folders), or stays missing: keep the material's
+                // reference to it.
+                gltf.images.push_back("{\"uri\":" + json5::quote(logical) + ",\"name\":" + json5::quote(logical) + "}");
+                gltf.textures.push_back("{\"sampler\":0,\"source\":" + std::to_string(gltf.images.size() - 1) + "}");
+                image_texture[image] = gltf.textures.size() - 1;
+                return gltf.textures.size() - 1;
+            }
+            const auto uri = relative_virtual(shape->parent(), *tex);
+            if (is_ktx2) {
+                basis_used = true;
+                gltf.images.push_back("{\"uri\":" + json5::quote(uri) + ",\"name\":" + json5::quote(logical) + ",\"mimeType\":\"image/ktx2\"}");
+                gltf.textures.push_back("{\"sampler\":0,\"extensions\":{\"KHR_texture_basisu\":{\"source\":"
+                                        + std::to_string(gltf.images.size() - 1) + "}}}");
+            } else {
+                gltf.images.push_back("{\"uri\":" + json5::quote(uri) + ",\"name\":" + json5::quote(logical) + "}");
+                gltf.textures.push_back("{\"sampler\":0,\"source\":" + std::to_string(gltf.images.size() - 1) + "}");
+            }
+            image_texture[image] = gltf.textures.size() - 1;
+            return gltf.textures.size() - 1;
+        }
+        const auto path = find_texture(*vfs, *shape, image_name);
         if (!path) {
             std::cerr << "  texture not found: " << image_name << '\n';
             return std::nullopt;
@@ -205,10 +307,10 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
         progress.step("Texture " + std::to_string(image_texture.size() + 1) + ": " + path->str());
         formats::AceDecodeResult decoded;
         if (core::fold_case(path->extension()) == ".ktx2") {
-            if (const auto bytes = vfs.read(*path)) decoded = formats::decode_ktx2(*bytes);
+            if (const auto bytes = vfs->read(*path)) decoded = formats::decode_ktx2(*bytes);
             if (!decoded.ok() && decoded.error.empty()) decoded.error = "cannot read " + path->str();
         } else {
-            decoded = formats::decode_ace_rgba(vfs, *path);
+            decoded = formats::decode_ace_rgba(*vfs, *path);
         }
         if (!decoded.ok()) {
             std::cerr << "  texture " << path->str() << ": " << decoded.error << '\n';
@@ -238,7 +340,8 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
         return gltf.textures.size() - 1;
     };
 
-    // Materials: one per primitive state drawn at the nearest level.
+    // Materials: one per primitive state, unused states too (the model's
+    // materials and their numbers stay 1:1).
     std::map<std::uint32_t, std::size_t> state_material;
     const auto material_of = [&](const std::uint32_t index) -> std::size_t {
         if (const auto it = state_material.find(index); it != state_material.end()) return it->second;
@@ -275,21 +378,38 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
             << json5::quote(signature.shader) << ",\"light_material\":" << signature.light_material
             << ",\"flags\":" << state.flags << ",\"z_bias\":" << num(state.z_bias) << ",\"alpha_test\":" << state.alpha_test_mode
             << ",\"z_buffer\":" << state.z_buffer_mode << ",\"texture_count\":" << state.texture_count;
+        const bool has_vertex_state = state.vertex_state_index >= 0 && state.vertex_state_index < model.vertex_states.size();
         if (state.texture_index < model.textures.size()) {
             const auto& texture = model.textures[state.texture_index];
             const auto filter = texture.filter_mode_index < model.filter_names.size() ? model.filter_names[texture.filter_mode_index] : std::string{};
             out << ",\"image_index\":" << texture.image_index << ",\"filter\":" << json5::quote(filter)
                 << ",\"mip_bias\":" << num(texture.mipmap_lod_bias);
         }
-        if (state.vertex_state_index >= 0 && state.vertex_state_index < model.vertex_states.size()) {
+        out << ",\"vertex_state\":" << (has_vertex_state ? 1 : 0) << ",\"matrix_index\":"
+            << (has_vertex_state ? model.vertex_states[state.vertex_state_index].matrix_index : -1);
+        if (has_vertex_state) {
             const auto& vertex = model.vertex_states[state.vertex_state_index];
             out << ",\"light_config\":" << vertex.light_config_index << ",\"vertex_flags\":" << vertex.flags;
         }
+        out << ",\"textures\":[";
+        bool first_slot = true;
+        for (std::uint32_t k = 0; k < (std::max)(state.texture_count, 1u); ++k) {
+            const auto at = static_cast<std::size_t>(state.texture_index) + k;
+            if (at >= model.textures.size()) break;
+            const auto& texture = model.textures[at];
+            const auto filter = texture.filter_mode_index < model.filter_names.size() ? model.filter_names[texture.filter_mode_index] : std::string{};
+            out << (first_slot ? "" : ",") << "{\"image\":" << texture.image_index << ",\"filter\":" << json5::quote(filter)
+                << ",\"mip_bias\":" << num(texture.mipmap_lod_bias) << "}";
+            first_slot = false;
+        }
+        out << "]";
         out << ",\"match\":{" << selector << "}}}}";
         gltf.materials.push_back(out.str());
         state_material[index] = gltf.materials.size() - 1;
         return gltf.materials.size() - 1;
     };
+
+    for (std::uint32_t state_index = 0; state_index < model.primitive_states.size(); ++state_index) material_of(state_index);
 
     // Meshes: every distance level's primitives, by the node they hang on;
     // each primitive with its own vertices (those its triangles use) and its
@@ -306,13 +426,17 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
         const auto& draw = model.draws[draw_index];
         if (draw.primitive_state_index >= model.primitive_states.size()) continue;
         const auto end = std::min<std::size_t>(std::size_t{draw.first_index} + draw.index_count, model.indices.size());
+        // MSTS's z is mirrored for glTF; the triangle order is reversed to
+        // keep the front face.
+        constexpr bool reversed = true;
         std::map<std::uint32_t, std::uint32_t> local;
         std::vector<float> positions, normals, uvs, uvs2, colours, colours2;
         std::vector<std::uint32_t> indices;
         std::array<float, 3> low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f};
         for (std::size_t first = draw.first_index; first + 3 <= end; first += 3) {
-            // Reversed: (a, c, b), z negated below.
-            for (const std::size_t corner : {first, first + 2, first + 1}) {
+            const std::array<std::size_t, 3> corners = reversed ? std::array<std::size_t, 3>{first, first + 2, first + 1}
+                                                               : std::array<std::size_t, 3>{first, first + 1, first + 2};
+            for (const std::size_t corner : corners) {
                 const auto vertex = model.indices[corner];
                 if (vertex >= model.vertices.size()) continue;
                 auto [it, added] = local.emplace(vertex, static_cast<std::uint32_t>(local.size()));
@@ -328,7 +452,7 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
                     const auto length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
                     if (length > 1e-6f) {
                         for (auto& c : n) c /= length;
-                    } else {
+                    } else if (!reference_ktx2) {
                         n = {0.0f, 1.0f, 0.0f};
                     }
                     normals.insert(normals.end(), n.begin(), n.end());
@@ -407,7 +531,7 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
 
     // Animations: each key frame's local pose, z mirrored as the nodes are,
     // with the original frame numbers (the rate and length in extras).
-    const auto pose_trs = [](const formats::ShapeMatrix& matrix, float (&translation)[3], float (&rotation)[4]) {
+    const auto pose_trs = [](const formats::ShapeMatrix& matrix, float (&translation)[3], float (&rotation)[4], float (&scale)[3]) {
         const auto& v = matrix.values;
         const double s[3]{1.0, 1.0, -1.0};
         translation[0] = v[9];
@@ -416,6 +540,10 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
         double r[3][3];
         for (int row = 0; row < 3; ++row)
             for (int col = 0; col < 3; ++col) r[row][col] = s[row] * s[col] * static_cast<double>(v[col * 3 + row]);
+        for (int col = 0; col < 3; ++col) {
+            const double length = std::sqrt(r[0][col] * r[0][col] + r[1][col] * r[1][col] + r[2][col] * r[2][col]);
+            scale[col] = static_cast<float>(length);
+        }
         const double trace = r[0][0] + r[1][1] + r[2][2];
         double qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0;
         if (trace > 0.0) {
@@ -444,38 +572,64 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
             qz = 0.25 * k;
         }
         const double length = std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
-        const double scale = length > 1e-12 ? 1.0 / length : 1.0;
-        rotation[0] = static_cast<float>(qx * scale);
-        rotation[1] = static_cast<float>(qy * scale);
-        rotation[2] = static_cast<float>(qz * scale);
-        rotation[3] = static_cast<float>(qw * scale);
+        const double qscale = length > 1e-12 ? 1.0 / length : 1.0;
+        rotation[0] = static_cast<float>(qx * qscale);
+        rotation[1] = static_cast<float>(qy * qscale);
+        rotation[2] = static_cast<float>(qz * qscale);
+        rotation[3] = static_cast<float>(qw * qscale);
     };
     std::vector<std::string> animations;
     for (std::size_t ai = 0; ai < model.animations.size(); ++ai) {
         const auto& source = model.animations[ai];
         const float rate = source.frame_rate > 0 ? static_cast<float>(source.frame_rate) : 30.0f;
+        std::map<std::size_t, const formats::ShapeAnimationNode*> rotation_owner;
+        for (const auto& node : source.nodes)
+            if (node.matrix_index > 0 && !node.rotations.empty()) rotation_owner[static_cast<std::size_t>(node.matrix_index)] = &node;
         struct Track {
             std::size_t node;
             bool move;
             bool turn;
+            bool resize;
             std::vector<std::uint32_t> frames;
         };
-        std::vector<Track> tracks;
+        std::map<std::size_t, std::set<std::uint32_t>> grouped;
+        std::map<std::size_t, std::pair<bool, bool>> kinds;
         std::set<std::uint32_t> all_frames;
         for (const auto& node : source.nodes) {
             if (node.matrix_index <= 0 || static_cast<std::size_t>(node.matrix_index) >= model.matrices.size()) continue;
-            std::set<std::uint32_t> frames;
+            const auto target = static_cast<std::size_t>(node.matrix_index);
+            auto& frames = grouped[target];
             for (const auto& key : node.positions) frames.insert(key.frame);
             for (const auto& key : node.rotations) frames.insert(key.frame);
             if (frames.empty()) continue;
-            Track track{static_cast<std::size_t>(node.matrix_index), !node.positions.empty(), !node.rotations.empty(),
-                        std::vector<std::uint32_t>(frames.begin(), frames.end())};
-            all_frames.insert(track.frames.begin(), track.frames.end());
-            tracks.push_back(std::move(track));
+            kinds[target].first = kinds[target].first || !node.positions.empty();
+            kinds[target].second = kinds[target].second || !node.rotations.empty();
+            all_frames.insert(frames.begin(), frames.end());
+        }
+        std::vector<Track> tracks;
+        for (const auto& [target, frames] : grouped) {
+            if (frames.empty()) continue;
+            const auto kind = kinds[target];
+            tracks.push_back(Track{target, kind.first, kind.second, false, std::vector<std::uint32_t>(frames.begin(), frames.end())});
         }
         if (tracks.empty()) continue;
         std::map<std::uint32_t, std::vector<formats::ShapeMatrix>> poses;
         for (const auto frame : all_frames) poses.emplace(frame, formats::animate_matrices(model, ai, static_cast<float>(frame)));
+        // A turn key replaces the node's basis with a unit rotation: where
+        // the shape's rest node is scaled, the glTF pose needs its scale too.
+        for (auto& track : tracks) {
+            if (!track.turn) continue;
+            const auto& v = model.matrices[track.node].values;
+            float rest_scale[3];
+            for (int c = 0; c < 3; ++c)
+                rest_scale[c] = std::sqrt(v[c * 3] * v[c * 3] + v[c * 3 + 1] * v[c * 3 + 1] + v[c * 3 + 2] * v[c * 3 + 2]);
+            for (const auto frame : track.frames) {
+                float move[3], turn[4], scale[3];
+                pose_trs(poses.at(frame)[track.node], move, turn, scale);
+                for (int c = 0; c < 3; ++c)
+                    if (std::abs(scale[c] - rest_scale[c]) > 1e-4f) track.resize = true;
+            }
+        }
         std::vector<std::string> channels, samplers;
         for (const auto& track : tracks) {
             std::vector<float> times;
@@ -483,31 +637,85 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
             for (const auto frame : track.frames) times.push_back(static_cast<float>(frame) / rate);
             const std::string bounds = ",\"min\":[" + num(times.front()) + "],\"max\":[" + num(times.back()) + "]";
             const auto input = gltf.accessor(gltf.view(times.data(), times.size() * 4, 0), times.size(), "SCALAR", 5126, bounds);
-            const auto add_track = [&](const bool translation) {
+            const auto add_track = [&](const int kind) {
+                const bool vec4 = kind == 1;
+                const int each = vec4 ? 4 : 3;
                 std::vector<float> values;
-                values.reserve(track.frames.size() * (translation ? 3 : 4));
+                values.reserve(track.frames.size() * each);
                 for (const auto frame : track.frames) {
                     const auto& pose = poses.at(frame)[track.node];
-                    float move[3], turn[4];
-                    pose_trs(pose, move, turn);
-                    if (translation) values.insert(values.end(), move, move + 3);
-                    else values.insert(values.end(), turn, turn + 4);
+                    float move[3], turn[4], scale[3];
+                    pose_trs(pose, move, turn, scale);
+                    if (kind == 1) {
+                        // A matrix loses the sign of its quaternion; keep the
+                        // shape key's sign so an ambiguous 180-degree turn
+                        // interpolates the same way as the source.
+                        if (const auto owner = rotation_owner.find(track.node); owner != rotation_owner.end()) {
+                            float raw[4];
+                            if (formats::animate_rotation(*owner->second, static_cast<float>(frame), raw)) {
+                                const float unit = std::sqrt(raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2] + raw[3] * raw[3]);
+                                if (unit > 1e-12f) {
+                                    const float shape[4]{raw[0] / unit, raw[1] / unit, -raw[2] / unit, raw[3] / unit};
+                                    const float dot = shape[0] * turn[0] + shape[1] * turn[1] + shape[2] * turn[2] + shape[3] * turn[3];
+                                    if (dot < 0.0f)
+                                        for (auto& value : turn) value = -value;
+                                }
+                            }
+                        }
+                    }
+                    const float* from = kind == 0 ? move : kind == 1 ? turn : scale;
+                    values.insert(values.end(), from, from + each);
                 }
                 const auto output = gltf.accessor(gltf.view(values.data(), values.size() * 4, 0), track.frames.size(),
-                                                  translation ? "VEC3" : "VEC4", 5126);
+                                                  vec4 ? "VEC4" : "VEC3", 5126);
                 const auto sampler = samplers.size();
                 samplers.push_back("{\"input\":" + std::to_string(input) + ",\"interpolation\":\"LINEAR\",\"output\":" + std::to_string(output) + "}");
+                const char* path = kind == 0 ? "translation" : kind == 1 ? "rotation" : "scale";
                 channels.push_back("{\"sampler\":" + std::to_string(sampler) + ",\"target\":{\"node\":" + std::to_string(track.node) + ",\"path\":\""
-                                   + (translation ? "translation" : "rotation") + "\"}}");
+                                   + path + "\"}}");
             };
-            if (track.move) add_track(true);
-            if (track.turn) add_track(false);
+            if (track.move) add_track(0);
+            if (track.turn) add_track(1);
+            if (track.resize) add_track(2);
         }
         if (channels.empty()) continue;
+        // A malformed key list (frames repeated or out of order) can make a
+        // pose jump at a frame that a strictly increasing glTF timeline
+        // cannot express. Keep those keys verbatim in extras too.
+        const auto increasing = [](const auto& keys) {
+            for (std::size_t k = 1; k < keys.size(); ++k)
+                if (keys[k].frame <= keys[k - 1].frame) return false;
+            return true;
+        };
+        bool raw_needed = false;
+        for (const auto& node : source.nodes) {
+            if (node.matrix_index <= 0 || static_cast<std::size_t>(node.matrix_index) >= model.matrices.size()) continue;
+            if (!increasing(node.positions) || !increasing(node.rotations)) raw_needed = true;
+        }
         std::ostringstream out;
         out << "{\"name\":" << json5::quote("animation_" + std::to_string(ai)) << ",\"channels\":[" << join(channels) << "],\"samplers\":["
             << join(samplers) << "],\"extras\":{\"openrts\":{\"frame_rate\":" << num(rate)
-            << ",\"frame_count\":" << source.frame_count << "}}}";
+            << ",\"frame_count\":" << source.frame_count;
+        if (raw_needed) {
+            out << ",\"raw_nodes\":[";
+            for (std::size_t n = 0; n < source.nodes.size(); ++n) {
+                const auto& node = source.nodes[n];
+                out << (n ? "," : "") << "{\"name\":" << json5::quote(node.name) << ",\"matrix_index\":" << node.matrix_index << ",\"positions\":[";
+                for (std::size_t k = 0; k < node.positions.size(); ++k) {
+                    const auto& key = node.positions[k];
+                    out << (k ? "," : "") << "[" << key.frame << "," << num(key.value[0]) << "," << num(key.value[1]) << "," << num(key.value[2]) << "]";
+                }
+                out << "],\"rotations\":[";
+                for (std::size_t k = 0; k < node.rotations.size(); ++k) {
+                    const auto& key = node.rotations[k];
+                    out << (k ? "," : "") << "[" << key.frame << "," << num(key.value[0]) << "," << num(key.value[1]) << "," << num(key.value[2])
+                        << "," << num(key.value[3]) << "]";
+                }
+                out << "]}";
+            }
+            out << "]";
+        }
+        out << "}}}";
         animations.push_back(out.str());
     }
 
@@ -516,7 +724,7 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
     for (std::size_t k = 0; k < model.level_distances.size(); ++k) scene_extras << (k ? "," : "") << num(model.level_distances[k]);
     scene_extras << "],\"image_table\":[";
     for (std::size_t k = 0; k < model.images.size(); ++k) {
-        auto image = model.images[k].generic_string();
+        auto image = model.images[k].string();
         for (char& c : image)
             if (c == '\\') c = '/';
         scene_extras << (k ? "," : "") << json5::quote(image);
@@ -527,7 +735,7 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
     std::ofstream(out_folder / from_utf8(bin_name), std::ios::binary) << gltf.buffer;
     std::ostringstream json;
     json << "{";
-    if (ktx2) json << "\"extensionsUsed\":[\"KHR_texture_basisu\"],\"extensionsRequired\":[\"KHR_texture_basisu\"],";
+    if (basis_used) json << "\"extensionsUsed\":[\"KHR_texture_basisu\"],\"extensionsRequired\":[\"KHR_texture_basisu\"],";
     json << "\"asset\":{\"version\":\"2.0\",\"generator\":\"openRTS openrts-shape\"},\"scene\":0,\"scenes\":[{\"name\":" << json5::quote(name)
          << ",\"nodes\":[";
     for (std::size_t k = 0; k < roots.size(); ++k) json << (k ? "," : "") << roots[k];
@@ -545,6 +753,106 @@ int export_shape(const fs::path& file, fs::path out_folder, const bool ktx2) {
     return 0;
 }
 
+// Exports every .s under `folder`, referring to the KTX2 textures already
+// converted beside their ACE files (hybrid content). Without out_root the
+// glTF goes beside its shape; with it, mirrored under out_root. One VFS
+// index for the whole tree.
+int export_tree(const fs::path& folder, const fs::path& out_root, const bool resume, const std::size_t shard_index = 0,
+                const std::size_t shard_count = 1, const fs::path& list_file = {}) {
+    std::error_code error;
+    const auto absolute = fs::absolute(folder, error);
+    if (!fs::is_directory(absolute, error)) {
+        std::cerr << "openrts-shape: no folder " << utf8(folder) << '\n';
+        return 1;
+    }
+    core::Vfs vfs;
+    fs::path root;
+    if (const auto installation = core::find_installation_root(absolute)) {
+        root = *installation;
+        core::mount_installation(vfs, root, core::load_installation_config(root));
+    } else {
+        root = absolute;
+        vfs.mount_directory(root, {});
+        vfs.build_index();
+    }
+    const fs::path stage = out_root.empty() ? fs::path{} : fs::absolute(out_root, error);
+    std::vector<fs::path> files;
+    if (!list_file.empty()) {
+        std::ifstream list(list_file, std::ios::binary);
+        if (!list) {
+            std::cerr << "openrts-shape: cannot open " << utf8(list_file) << '\n';
+            return 1;
+        }
+        std::string line;
+        while (std::getline(list, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            fs::path p = from_utf8(line);
+            if (p.is_relative()) p = root / p;
+            if (fs::is_regular_file(p, error)) files.push_back(p);
+        }
+    } else {
+        for (fs::recursive_directory_iterator it(absolute, error), end; !error && it != end; it.increment(error)) {
+            if (!it->is_regular_file(error)) continue;
+            auto extension = utf8(it->path().extension());
+            for (auto& c : extension)
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (extension == ".s") files.push_back(it->path());
+        }
+    }
+    std::sort(files.begin(), files.end());
+    std::size_t exported = 0, skipped = 0, empty = 0, failed = 0;
+    const auto started = std::chrono::steady_clock::now();
+    for (const auto& file : files) {
+        auto relative = file.lexically_relative(root);
+        if (relative.empty() || *relative.begin() == "..") relative = fs::relative(file, root, error);
+        if (shard_count > 1) {
+            const auto text = utf8(relative.generic_u8string());
+            std::uint64_t h = 1469598103934665603ull;
+            for (const unsigned char c : text) {
+                h ^= c;
+                h *= 1099511628211ull;
+            }
+            if (h % shard_count != shard_index) continue;
+        }
+        if (fs::file_size(file, error) == 0) {
+            ++empty;
+            continue;
+        }
+        fs::path out_folder = file.parent_path();
+        if (!stage.empty()) {
+            std::error_code rel_error;
+            if (error || relative.empty() || *relative.begin() == "..") {
+                std::cerr << "openrts-shape: " << utf8(file) << " is outside " << utf8(root) << '\n';
+                ++failed;
+                continue;
+            }
+            out_folder = stage / relative.parent_path();
+        }
+        const auto gltf = out_folder / (file.stem().u8string() + u8".gltf");
+        const auto bin = out_folder / (file.stem().u8string() + u8".bin");
+        if (resume && fs::is_regular_file(gltf, error) && fs::is_regular_file(bin, error)) {
+            ++skipped;
+            continue;
+        }
+        if (export_shape(file, out_folder, false, &vfs, &root, true, true, stage.empty() ? nullptr : &stage) == 0) {
+            ++exported;
+        } else {
+            ++failed;
+            std::cerr << "openrts-shape: failed " << utf8(file) << '\n';
+        }
+        const auto done = exported + skipped + failed;
+        if (done % 250 == 0) {
+            const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+            std::cout << "export-tree: " << done << "/" << files.size() << " (" << exported << " exported, " << failed
+                      << " failed) " << static_cast<int>(seconds) << " s\n" << std::flush;
+        }
+    }
+    std::cout << "export-tree: " << exported << " exported, " << skipped << " skipped, " << empty << " empty, " << failed
+              << " failed of " << files.size() << "\n";
+    return failed == 0 ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -554,6 +862,33 @@ int main(int argc, char** argv) {
     if (args.empty() || args[0] == "--help" || args[0] == "-h") {
         usage();
         return args.empty() ? 1 : 0;
+    }
+    if (args[0] == "export-tree") {
+        if (args.size() < 2) {
+            usage();
+            return 1;
+        }
+        fs::path out_root;
+        fs::path list_file;
+        bool resume = false;
+        std::size_t shard_index = 0, shard_count = 1;
+        for (std::size_t i = 2; i < args.size(); ++i) {
+            if (args[i] == "--resume") resume = true;
+            else if (args[i] == "--out-root" && i + 1 < args.size()) out_root = from_utf8(args[++i]);
+            else if (args[i] == "--list" && i + 1 < args.size()) list_file = from_utf8(args[++i]);
+            else if (args[i] == "--shard" && i + 2 < args.size()) {
+                shard_index = static_cast<std::size_t>(std::strtoull(args[++i].c_str(), nullptr, 10));
+                shard_count = static_cast<std::size_t>(std::strtoull(args[++i].c_str(), nullptr, 10));
+                if (shard_count == 0 || shard_index >= shard_count) {
+                    std::cerr << "openrts-shape: bad --shard\n";
+                    return 1;
+                }
+            } else {
+                std::cerr << "openrts-shape: unknown option " << args[i] << '\n';
+                return 1;
+            }
+        }
+        return export_tree(from_utf8(args[1]), out_root, resume, shard_index, shard_count, list_file);
     }
     if (args[0] != "export" || args.size() < 2) {
         usage();

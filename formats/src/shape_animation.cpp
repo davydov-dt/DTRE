@@ -21,8 +21,17 @@ template <typename Key>
 }
 
 void slerp(const float (&a)[4], const float (&b)[4], const float t, float (&out)[4]) {
+    float from[4] = {a[0], a[1], a[2], a[3]};
     float to[4] = {b[0], b[1], b[2], b[3]};
-    float cosine = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    const auto unit = [](float (&q)[4]) {
+        const float length = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+        if (length > 1e-12f)
+            for (auto& v : q) v /= length;
+    };
+    unit(from);
+    unit(to);
+    float cosine = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3];
+    if (std::abs(cosine) < 1e-5f) cosine = 0.0f; // 180 degrees: either way is as short
     if (cosine < 0.0f) { // shortest path
         cosine = -cosine;
         for (auto& v : to) v = -v;
@@ -37,7 +46,7 @@ void slerp(const float (&a)[4], const float (&b)[4], const float t, float (&out)
     }
     float length = 0.0f;
     for (int i = 0; i < 4; ++i) {
-        out[i] = wa * a[i] + wb * to[i];
+        out[i] = wa * from[i] + wb * to[i];
         length += out[i] * out[i];
     }
     length = std::sqrt(length);
@@ -61,16 +70,8 @@ void set_rotation(ShapeMatrix& matrix, const float (&q)[4]) {
 }
 
 void pose(const ShapeAnimationNode& node, const float frame, ShapeMatrix& matrix) {
-        if (!node.rotations.empty()) {
-            const auto [i, t] = bracket(node.rotations, frame);
-            float q[4];
-            if (i + 1 < node.rotations.size()) {
-                slerp(node.rotations[i].value, node.rotations[i + 1].value, t, q);
-            } else {
-                std::copy(std::begin(node.rotations[i].value), std::end(node.rotations[i].value), q);
-            }
-            set_rotation(matrix, q);
-        }
+        float q[4];
+        if (animate_rotation(node, frame, q)) set_rotation(matrix, q);
         if (!node.positions.empty()) {
             const auto [i, t] = bracket(node.positions, frame);
             for (int c = 0; c < 3; ++c) {
@@ -90,6 +91,20 @@ const ShapeAnimationNode* node_of(const std::vector<ShapeAnimation>& animations,
 }
 
 } // namespace
+
+bool animate_rotation(const ShapeAnimationNode& node, const float frame, float (&out)[4]) {
+    if (node.rotations.empty()) return false;
+    const auto [i, t] = bracket(node.rotations, frame);
+    if (i + 1 < node.rotations.size()) {
+        slerp(node.rotations[i].value, node.rotations[i + 1].value, t, out);
+    } else {
+        std::copy(std::begin(node.rotations[i].value), std::end(node.rotations[i].value), out);
+        const float length = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2] + out[3] * out[3]);
+        if (length > 1e-12f)
+            for (auto& v : out) v /= length;
+    }
+    return true;
+}
 
 std::vector<ShapeMatrix> animate_matrices(const std::vector<ShapeMatrix>& stored, const std::vector<ShapeAnimation>& animations,
                                           const std::size_t animation, const float frame) {

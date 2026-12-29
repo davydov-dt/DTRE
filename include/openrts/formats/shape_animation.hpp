@@ -22,6 +22,10 @@ namespace openrts::formats {
     return animate_matrices(model.matrices, model.animations, animation, frame);
 }
 
+// One animation node's interpolated rotation key at `frame` (unit x y z w,
+// with the keys' own sign after interpolation). False without rotation keys.
+[[nodiscard]] bool animate_rotation(const ShapeAnimationNode& node, float frame, float (&out)[4]);
+
 // One node's local matrix at `frame` (its stored value when the animation has
 // no keys for it): what animate_matrices gives for that node, without the rest.
 [[nodiscard]] ShapeMatrix animate_matrix(const std::vector<ShapeMatrix>& matrices, const std::vector<ShapeAnimation>& animations,

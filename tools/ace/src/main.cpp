@@ -458,6 +458,33 @@ int main(int argc, char* argv[]) {
     }
 #endif
 
+    // to-raw: an ACE as raw RGBA8 at a path, with its size on stdout
+    // (`RAW <width> <height>`), for KTX-Software `ktx create --raw`.
+    if (args[0] == "to-raw") {
+        if (args.size() < 3) {
+            usage();
+            return 1;
+        }
+        const auto decoded = openrts::formats::decode_structured_ace_rgba_path(from_utf8(args[1]));
+        if (!decoded.ok()) {
+            std::cout << args[1] << ": " << decoded.error << '\n';
+            return 1;
+        }
+        const auto& image = *decoded.image;
+        auto pixels = image.pixels;
+        if (!image.blocks.empty() && image.block_format == openrts::formats::BlockFormat::bc4) {
+            for (std::size_t i = 0; i + 3 < pixels.size(); i += 4) pixels[i + 1] = pixels[i + 2] = pixels[i];
+        }
+        std::ofstream out(from_utf8(args[2]), std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
+        if (!out) {
+            std::cout << args[2] << ": cannot be written\n";
+            return 1;
+        }
+        std::cout << "RAW " << image.width << ' ' << image.height << '\n';
+        return 0;
+    }
+
     // The command, then the paths and the options.
     std::string command;
     std::size_t first = 0;
